@@ -98,6 +98,9 @@ Create a todo for each item.
    as current fact — never kept and labelled historical.
 7. **Scratch space.** Before deleting anything under `.temp/`, write deferred
    findings and decisions carried forward into the repository documents.
+   Then delete what is there but the comparison reports, which are never
+   deleted: `.temp/comparison-*.md` and everything under
+   `.temp/comparison-reports/`.
 8. **The pull request.** Work reaches `master` only through a pull request,
    so offer it, in one question: push the branch and open the pull request
    against `master`. On the user's word, push with a bare `git push -u
