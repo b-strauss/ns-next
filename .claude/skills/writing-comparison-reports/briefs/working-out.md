@@ -47,7 +47,7 @@ changes, and the tests, goldens and gates that would hold it.>
 |---|---|---|---|
 | 1 | [title](runtime-comparison/<topic>.md) | one sentence | e.g. spec conformance, performance |
 
-Rank by what the finished system gains, in this order of weight: specification conformance (a deviation from the specification is a defect), then performance, then robustness and safety, then liveness and tooling, then everything else; several of them together outrank one. **Effort, cost and size of the work are never a criterion and never mentioned**, in the overview or in a topic document. Below the table, one line per rank explaining its place.
+Rank by what the finished system gains, in this order of weight: specification conformance (a deviation from the specification is a defect), then performance, then robustness and safety, then liveness and tooling, then everything else; several of them together outrank one. **Effort, cost and size of the work are never a criterion and never mentioned**, in the overview or in a topic document: the reports give a cost for each lesson, and you carry none of it over. Below the table, one line per rank explaining its place.
 
 **The map.** `docs/design/README.md` names the overview once, where it lists the documents beside the design documents, with this note in its words: the improvements there are open topics of interest, not decided work and no order to work through; they are named when the question is what ns-next could do next, beside `docs/OPEN-WORK.md`'s "Next". If the line is there, keep it current; add nothing else to `docs/design/README.md`.
 
