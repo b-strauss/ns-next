@@ -122,7 +122,9 @@ verdicts are not softened for an audience.
 4. **Check its work against the brief**: every topic document has the
    brief's sections and no word on effort or cost; `docs/RUNTIME-COMPARISON.md`
    ranks every topic document and links each; nothing points at `.temp/`
-   or a report; existing documents were changed in place, not copied.
+   or a report; existing documents were changed in place, not copied;
+   `docs/design/README.md` names the overview once, as open topics of
+   interest and no order of work.
    What misses goes back to the same agent.
 5. **Commit** the documents (Markdown only: `cargo xtask spec` passing is
    the gate), `docs: …` with the attribution trailer. Then tell the user,
@@ -134,7 +136,9 @@ The documents are living: a later run changes them in place and ranks the
 table afresh. They describe what ns-next could improve, and what the other
 systems do without grading them. Neither the overview nor a topic
 document is decided work: what of it is built is the user's decision, and
-`docs/OPEN-WORK.md` takes it only then.
+`docs/OPEN-WORK.md` takes it only then. When the user asks what ns-next
+could do next, name the overview's topics beside `docs/OPEN-WORK.md`'s
+"Next", as candidates, not as a list to work through.
 
 ## Common mistakes
 
