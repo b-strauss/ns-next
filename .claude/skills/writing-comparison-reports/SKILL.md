@@ -120,7 +120,9 @@ verdicts are not softened for an audience.
    commits, `{NS_NEXT_COMMIT}`. It writes the documents and commits
    nothing.
 4. **Check its work against the brief**: every topic document has the
-   brief's sections and no word on effort or cost; `docs/RUNTIME-COMPARISON.md`
+   brief's sections, its cost to the running system (performance,
+   memory) stated, and no word on the effort of building it;
+   `docs/RUNTIME-COMPARISON.md`
    ranks every topic document and links each; nothing points at `.temp/`
    or a report; existing documents were changed in place, not copied;
    `docs/design/README.md` names the overview once, as open topics of
@@ -150,6 +152,7 @@ could do next, name the overview's topics beside `docs/OPEN-WORK.md`'s
 | Quoting or adapting the other project's code | Prose and a citation |
 | Turning findings into work right away | Report them; the user decides what follows |
 | Several agents, or an agent of another model, for a report or the working out | A fresh Fable agent each report; one fresh Fable agent for the working out |
-| Effort or cost in a topic document or the ranking | Never; rank by what the finished system gains |
+| The effort of building it in a topic document or the ranking | Never; rank by what the finished system gains |
+| Leaving out what it costs at run time | Always state performance, memory, start-up and image costs, and weigh them in the rank |
 | A topic document citing `.temp/` or a report | Cite `prior-art/` and ns-next directly |
 | A new dated overview beside the old one | Change `docs/RUNTIME-COMPARISON.md` and the topic documents in place |
