@@ -29,9 +29,7 @@ can be read side by side:
 | `eurasia` | `prior-art/eurasia/`, the new reference VM | [briefs/eurasia.md](briefs/eurasia.md) |
 | `eastasia` | `prior-art/eastasia/`, the high-performance native VM | [briefs/eastasia.md](briefs/eastasia.md) |
 
-Each brief is the brief the first reports (2026-11-28) were written from,
-with this skill's output rules added. Use it verbatim: the shape of the
-result comes from it.
+Use each brief verbatim: the shape of the result comes from it.
 
 A report states clear verdicts. Where one system is better, it says which
 and why; where ns-next is worse, it says so plainly; for each difference
@@ -66,7 +64,7 @@ verdicts are not softened for an audience.
    for example
    `.temp/comparison-reports/eurasia-f2dd5c4-ns-next-80a82b06-2026-11-28-1043.md`.
    Create the directory if it is missing. Never write over an existing
-   report, and never write to `.temp/comparison-*.md`, the first reports.
+   report.
 3. **Dispatch one subagent per report, all three at once**, each with its
    brief from `briefs/`, the placeholders filled: `{OUTPUT}` the path of
    step 2, `{REPOSITORY_COMMIT}` and `{NEWSPEAK_COMMIT}` the compared
@@ -104,14 +102,14 @@ verdicts are not softened for an audience.
 - English, the repository's language; the conversation stays German.
 - The reports stay in `.temp/comparison-reports/` and are never deleted,
   committed, pushed or published; cleaning `.temp/` after a branch
-  leaves them and the first reports alone.
+  leaves them alone.
 
 ## Step 2: working the reports out
 
 1. **Take the newest report of each kind** under
    `.temp/comparison-reports/` (by the time in its name); where a kind has
-   none there, the first report, `.temp/comparison-<kind>.md`. Record the
-   commits each was written at, from its name or header.
+   none, run step 1 for it first. Record the commits each was written at,
+   from its name.
 2. **Work on a branch of its own**, created before anything is written,
    unless the user names one.
 3. **Dispatch one fresh Fable agent** (`model: "fable"`), a single one for
@@ -146,7 +144,7 @@ could do next, name the overview's topics beside `docs/OPEN-WORK.md`'s
 
 | Mistake | Right |
 |---|---|
-| Writing to `.temp/comparison-eurasia.md` or replacing an older report | A new file under `.temp/comparison-reports/`, named by both commits and the time |
+| Replacing an older report, or a name without the commits | A new file under `.temp/comparison-reports/`, named by both commits and the time |
 | A neutral survey without verdicts, "no scoreboard" | Say which is better or worse, and why |
 | A structure of one's own | The brief's topics in the brief's order, and its end sections |
 | Quoting or adapting the other project's code | Prose and a citation |
