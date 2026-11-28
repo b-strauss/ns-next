@@ -18,9 +18,9 @@ session is a regression test of every tier).
   replay to any earlier stop can step backwards; `docs/design/debugger.md`
   plans none today.
 - **A check of machine code on long, interactive runs.** A log recorded
-  interpreted and replayed under the JIT must produce the same outputs;
-  with [heap-digest-oracle-between-tiers.md](heap-digest-oracle-between-tiers.md)
-  the same heaps.
+  interpreted and replayed under the JIT must produce the same outputs; with
+  [heap-digest-oracle-between-tiers.md](heap-digest-oracle-between-tiers.md) the
+  same heaps.
 
 Eurasia reports a recorded session of its IDE in a browser -- 395
 top-level events, about 105,000 log events -- replaying on the command

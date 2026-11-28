@@ -46,29 +46,60 @@ serves several outranks one that serves a single criterion.
 
 Why each stands where it does:
 
-1. The only check of ns-next's semantics that ns-next's authors did not write, over the whole kernel, at no cost to a running program.
-2. Conformance again at no running cost, but over fewer cases, most of which goldens already hold; its one new rule states what the code does.
-3. Actors are a gap of the specification, and this fixes the two properties -- E-order and isolation -- that the actor rules promise; it costs a program without actors nothing.
-4. The same gap, and it decides what a thousand actors cost in memory and warm-up; below 3 because sharing puts a write discipline and cohort-wide stops on the running system.
-5. A second gap of the specification, smaller in reach than actors, with liveness and tooling beside it; it costs only programs that reach an activation.
-6. The largest gain in speed among the topics for code written in Newspeak's own style; it costs machine-code size within the inlining limits.
-7. Three criteria at no cost on any path, but its performance part pays only when the optimizing tier's later stages read the classes.
-8. It raises no program's speed itself; it decides which work does, and three unexplained measurements wait for it.
-9. A real cost in identity-keyed tables for the price of a multiplication per lookup, limited to programs that hash in a rhythm; unmeasured on ns-next.
-10. A valid program that fails today, fixed at no cost to the path of two kernel numbers; it stands below the performance topics because Bracha's specification does not require it and a recorded decision excludes it.
-11. The strongest of the robustness topics: it widens what every existing gate checks, and costs nothing unless asked for.
-12. Measurements that guard the baseline JIT's and the collector's purpose; they change nothing by themselves.
-13. Shorter full-collection pauses on large stable heaps at no cost per store in its first form; its full form needs new barrier state.
-14. Shorter pauses and prompt release of memory for programs with large objects, against page-rounded blocks and a region every heap walker must know.
-15. Faster start from an image, against image size, load-time verification and compile time moved to the start; it presupposes an image written after a program ran.
-16. A measurement of what no current benchmark shows; it informs 13, 14 and 22 and changes nothing by itself.
-17. Robustness and tooling together, but it binds every tier to a lasting discipline, restricts when weak references clear while recording, and rests on 7 and 21.
-18. Removes a platform dependence no test has yet seen fail, for a possible constant factor on programs that live in these functions.
-19. Turns the one bound that still ends the process into an error, for a reserve of memory held back.
-20. Holds a rule the specification already states against the ways it breaks silently; no cost, and no failure known today.
-21. Structure that 17 and any embedding need; by itself it gives a redirected transcript and a controllable clock, for one indirect call per effect.
-22. Performance, but its net is unknown and may be negative: fewer instructions per store against a costlier scavenge and a weaker invariant.
-23. Design rules for a feature not built; they cost nothing until then and belong to its design.
-24. A capability for live programs at the cost of a heap walk per query; it raises an authority question before it brings anything.
-25. Rules for a feature ns-next may never get, which would put native frames below a safepoint -- the largest cost to the running system of any topic.
+1. The only check of ns-next's semantics that ns-next's authors did not write,
+   over the whole kernel, at no cost to a running program.
+2. Conformance again at no running cost, but over fewer cases, most of which
+   goldens already hold; its one new rule states what the code does.
+3. Actors are a gap of the specification, and this fixes the two properties --
+   E-order and isolation -- that the actor rules promise; it costs a program
+   without actors nothing.
+4. The same gap, and it decides what a thousand actors cost in memory and
+   warm-up; below 3 because sharing puts a write discipline and cohort-wide
+   stops on the running system.
+5. A second gap of the specification, smaller in reach than actors, with
+   liveness and tooling beside it; it costs only programs that reach an
+   activation.
+6. The largest gain in speed among the topics for code written in Newspeak's own
+   style; it costs machine-code size within the inlining limits.
+7. Three criteria at no cost on any path, but its performance part pays only
+   when the optimizing tier's later stages read the classes.
+8. It raises no program's speed itself; it decides which work does, and three
+   unexplained measurements wait for it.
+9. A real cost in identity-keyed tables for the price of a multiplication per
+   lookup, limited to programs that hash in a rhythm; unmeasured on ns-next.
+10. A valid program that fails today, fixed at no cost to the path of two kernel
+    numbers; it stands below the performance topics because Bracha's
+    specification does not require it and a recorded decision excludes it.
+11. The strongest of the robustness topics: it widens what every existing gate
+    checks, and costs nothing unless asked for.
+12. Measurements that guard the baseline JIT's and the collector's purpose; they
+    change nothing by themselves.
+13. Shorter full-collection pauses on large stable heaps at no cost per store in
+    its first form; its full form needs new barrier state.
+14. Shorter pauses and prompt release of memory for programs with large objects,
+    against page-rounded blocks and a region every heap walker must know.
+15. Faster start from an image, against image size, load-time verification and
+    compile time moved to the start; it presupposes an image written after a
+    program ran.
+16. A measurement of what no current benchmark shows; it informs 13, 14 and 22
+    and changes nothing by itself.
+17. Robustness and tooling together, but it binds every tier to a lasting
+    discipline, restricts when weak references clear while recording, and rests
+    on 7 and 21.
+18. Removes a platform dependence no test has yet seen fail, for a possible
+    constant factor on programs that live in these functions.
+19. Turns the one bound that still ends the process into an error, for a reserve
+    of memory held back.
+20. Holds a rule the specification already states against the ways it breaks
+    silently; no cost, and no failure known today.
+21. Structure that 17 and any embedding need; by itself it gives a redirected
+    transcript and a controllable clock, for one indirect call per effect.
+22. Performance, but its net is unknown and may be negative: fewer instructions
+    per store against a costlier scavenge and a weaker invariant.
+23. Design rules for a feature not built; they cost nothing until then and
+    belong to its design.
+24. A capability for live programs at the cost of a heap walk per query; it
+    raises an authority question before it brings anything.
+25. Rules for a feature ns-next may never get, which would put native frames
+    below a safepoint -- the largest cost to the running system of any topic.
 26. A small diagnostic at build time; nothing in the running system changes.

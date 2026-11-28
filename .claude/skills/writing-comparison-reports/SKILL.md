@@ -50,9 +50,9 @@ verdicts are not softened for an audience.
    date +%Y-%m-%d-%H%M
    ```
 
-   `<repository>` is `newspeak`, `eurasia` or `eastasia`; the Eastasia
-   report also reads `newspeak`'s `EASTASIA_DESIGN_*.md`, so record
-   `newspeak`'s commit for it too. A submodule not checked out is fetched
+   `<repository>` is `newspeak`, `eurasia` or `eastasia`; the Eurasia
+   and Eastasia reports also read the design documents in `newspeak`,
+   so record `newspeak`'s commit for them too. A submodule not checked out is fetched
    by name: `git submodule update --init <repository>`. The checked-out
    commit is what is compared. When the user asks for the newest state,
    run `git -C prior-art/<repository> fetch` and `git -C

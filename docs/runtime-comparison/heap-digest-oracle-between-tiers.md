@@ -103,13 +103,13 @@ and population queries
    an interpreted run recorded, then compared under the JIT and under
    each stress mode, as a nextest profile at the end of a batch.
 
-It adds a `vm.*` rule -- the reachable graph at a statement start is
-the same under every tier -- whose detector is this gate, and gives
-several existing rules a detector that is not an output comparison.
-Weak structures need the rule of
+It adds a `vm.*` rule -- the reachable graph at a statement start is the same
+under every tier -- whose detector is this gate, and gives several existing
+rules a detector that is not an output comparison. Weak structures need the rule
+of
 [record-and-replay-at-the-host-boundary.md](record-and-replay-at-the-host-boundary.md):
-what a `WeakArray` still holds depends on when a collection ran, so the
-walk either collects first or leaves weak slots out.
+what a `WeakArray` still holds depends on when a collection ran, so the walk
+either collects first or leaves weak slots out.
 
 ## Open questions
 

@@ -133,9 +133,8 @@ With the suspend and resume work, as parts of its design:
    marks and an evaluation's leftovers are named when reached.
 5. **Lineage.** An id per run in the header of a running-world image;
    a started image, which must stay byte-identical, carries none.
-6. **Weak references and order.** Whether a suspension keeps weakly
-   reachable objects matters only if a resumed run must match a
-   recorded one
+6. **Weak references and order.** Whether a suspension keeps weakly reachable
+   objects matters only if a resumed run must match a recorded one
    ([record-and-replay-at-the-host-boundary.md](record-and-replay-at-the-host-boundary.md));
    a traversal order for locality is a measurement on a large image.
 

@@ -30,9 +30,9 @@ rows. A class per row, held by a test, gives three things:
   evaluation of the context `hover` can refuse a row that writes the
   heap, changes the program or does output, and so show a getter's value
   without the getter's print or its cached write.
-- **Everything nondeterministic is one list.** The rows of class input
-  -- the clock, entropy, whatever a file or socket facet adds -- are
-  exactly what a record and replay layer logs
+- **Everything nondeterministic is one list.** The rows of class input -- the
+  clock, entropy, whatever a file or socket facet adds -- are exactly what a
+  record and replay layer logs
   ([record-and-replay-at-the-host-boundary.md](record-and-replay-at-the-host-boundary.md)),
   and a test can hold that no other row reads the host.
 

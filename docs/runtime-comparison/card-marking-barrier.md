@@ -68,22 +68,20 @@ as "simpler, and cheaper to emit" than Strongtalk's cards
 
 ## What other systems do
 
-Eastasia's barrier "marks the card (512 bytes) of the object written,
-not of the slot: one byte store, the same for old and young objects",
-in the one function every write goes through, and its compiled code
-stores the same byte inline; a start table finds the first object of a
-marked card
+Eastasia's barrier "marks the card (512 bytes) of the object written, not of the
+slot: one byte store, the same for old and young objects", in the one function
+every write goes through, and its compiled code stores the same byte inline; a
+start table finds the first object of a marked card
 (`prior-art/newspeak/EASTASIA_DESIGN_2026-11-23.md:378-382`;
-`prior-art/eastasia/crates/eastasia-core/src/object.rs:495-504`). It
-uses the cards a second time, to bound the reference update of a full
-collection (`EASTASIA_DESIGN_2026-11-23.md:388-392`). Eurasia keeps a
-remembered bit in the header and remembers conservatively wherever a
-mutable slice is handed out
-(`prior-art/newspeak/EURASIA_NURSERY_DESIGN_2026-11-19.md:50`, section 3),
-and tried and dropped a laxer inline barrier in its compiler
-(`prior-art/newspeak/EURASIA_COMPILER_DESIGN_2026-11-19.md:1038`). Strongtalk and HotSpot mark cards; Spur and Primordial Soup
-remember objects, as ns-next does
-(`prior-art/primordialsoup/vm/object.h:257-273`).
+`prior-art/eastasia/crates/eastasia-core/src/object.rs:495-504`). It uses the
+cards a second time, to bound the reference update of a full collection
+(`EASTASIA_DESIGN_2026-11-23.md:388-392`). Eurasia keeps a remembered bit in the
+header and remembers conservatively wherever a mutable slice is handed out
+(`prior-art/newspeak/EURASIA_NURSERY_DESIGN_2026-11-19.md:50`, section 3), and
+tried and dropped a laxer inline barrier in its compiler
+(`prior-art/newspeak/EURASIA_COMPILER_DESIGN_2026-11-19.md:1038`). Strongtalk
+and HotSpot mark cards; Spur and Primordial Soup remember objects, as ns-next
+does (`prior-art/primordialsoup/vm/object.h:257-273`).
 
 ## How ns-next could build it
 
@@ -119,6 +117,6 @@ verification rewritten for cards.
   says where the store-heavy programs spend their time?
 - Card per object header, as Eastasia marks, or per slot written, which
   scans less and needs the slot's address?
-- Would a card table be wanted anyway, to bound a full collection's
-  reference update
+- Would a card table be wanted anyway, to bound a full collection's reference
+  update
   ([dense-prefix-in-the-full-collection.md](dense-prefix-in-the-full-collection.md))?

@@ -80,8 +80,8 @@ memory held beside the scores
 3. Variants worth their own lines: the walk after a full collection
    (objects in slide order), after scavenges only, and with the nodes
    reached through a `List` or a `Map`.
-4. Its figures recorded in `docs/design/memory.md` beside the growth
-   policy's, as the baseline for
+4. Its figures recorded in `docs/design/memory.md` beside the growth policy's,
+   as the baseline for
    [unmoved-large-object-space.md](unmoved-large-object-space.md),
    [dense-prefix-in-the-full-collection.md](dense-prefix-in-the-full-collection.md)
    and [card-marking-barrier.md](card-marking-barrier.md).

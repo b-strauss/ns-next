@@ -97,10 +97,9 @@ runs, as `docs/OPEN-WORK.md` notes.
 3. The loader fills the caches after the graph is stamped
    (`r[vm.image.code-runs-after-stamping]`) and requests optimization of
    the hot bodies at the first safepoint.
-4. `ns-next build` gains a way to produce the feedback: a training run
-   before packaging. A started image is written before `main:args:`,
-   so today's writer has nothing to save; this is where the feature
-   meets the running-world image
+4. `ns-next build` gains a way to produce the feedback: a training run before
+   packaging. A started image is written before `main:args:`, so today's writer
+   has nothing to save; this is where the feature meets the running-world image
    ([resume-rules-for-a-running-world-image.md](resume-rules-for-a-running-world-image.md)).
 5. Rules in the book for the section and its verification; the
    round-trip gate (`images`) runs every golden with feedback written

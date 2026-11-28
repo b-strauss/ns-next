@@ -124,14 +124,14 @@ This is the design input to the actor work, not a step before it:
 4. `Promise`, the resolver and the actor facet as Newspeak in a shipped
    module, its factory a value; the mirror rows for records are locked
    as every row is (`r[runtime.vm-mirror]`).
-5. The book: `r[semantics.gap.actors]` goes; the actor rules gain their
-   run-time operations; the formal semantics' three questions on broken
-   promises, promise transport and value transfer are answered
+5. The book: `r[semantics.gap.actors]` goes; the actor rules gain their run-time
+   operations; the formal semantics' three questions on broken promises, promise
+   transport and value transfer are answered
    ([formal-semantics-cases-and-questions.md](formal-semantics-cases-and-questions.md)).
 6. Tests: Primordial Soup's `ActorsTesting`
    ([conformance-against-primordial-soups-test-suites.md](conformance-against-primordial-soups-test-suites.md)),
-   goldens for forwarding chains and pipelining, a stress mode that
-   reorders deliveries wherever E-order allows.
+   goldens for forwarding chains and pipelining, a stress mode that reorders
+   deliveries wherever E-order allows.
 
 An image of a world with actors writes records and mailboxes; the
 decoder treats them as untrusted like every record (`r[image.untrusted]`).

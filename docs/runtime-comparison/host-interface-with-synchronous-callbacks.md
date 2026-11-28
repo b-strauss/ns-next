@@ -119,8 +119,8 @@ As the first decisions of the feature's design:
 4. Machine code: a call out is an exit, never a leaf, since the host
    may call back and collect; no compiled frame's return address may be
    live across it (`r[vm.machine.no-return-address-at-safepoint]`).
-5. Host objects as a builtin format with a table the collector sweeps;
-   in an image they are dead
+5. Host objects as a builtin format with a table the collector sweeps; in an
+   image they are dead
    ([resume-rules-for-a-running-world-image.md](resume-rules-for-a-running-world-image.md)).
 6. The capability: the interface is a facet of the platform, never the
    mirror; a program without the facet can call nothing.

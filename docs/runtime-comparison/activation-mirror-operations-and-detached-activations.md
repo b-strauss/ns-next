@@ -122,15 +122,14 @@ the protocol as tests (`prior-art/primordialsoup/newspeak/`).
 4. The withheld values: a mirror hands out no value of a shipped level
    and no kernel-private activation object, as every mirror
    (`r[runtime.vm-mirror]`).
-5. The book: the gap rule goes, the reflection part gains the
-   activation's operations and their failures. Tests: as much of
-   `ActivationMirrorTesting.ns` as the protocol offers
+5. The book: the gap rule goes, the reflection part gains the activation's
+   operations and their failures. Tests: as much of `ActivationMirrorTesting.ns`
+   as the protocol offers
    ([conformance-against-primordial-soups-test-suites.md](conformance-against-primordial-soups-test-suites.md)),
    goldens for a dead mirror and for a broken computation resumed.
 
-Images: a detached, unreturned frame would be the first frame an image
-carries that has not returned, which is the running-world image's
-question
+Images: a detached, unreturned frame would be the first frame an image carries
+that has not returned, which is the running-world image's question
 ([resume-rules-for-a-running-world-image.md](resume-rules-for-a-running-world-image.md)).
 
 ## Open questions

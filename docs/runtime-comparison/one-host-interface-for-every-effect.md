@@ -46,11 +46,11 @@ field holding the host.
   (`Interpreter::set_trace`), the debugger's remote
   (`Interpreter::attach_debugger`). Those are the model: a typed
   interface the embedding binary implements.
-- `ns-runtime` uses `std` freely beyond effects -- thread-locals for the
-  shipped modules' tables (`crates/ns-runtime/src/interpreter/core_library.rs:135`,
-  `interpreter/kernel.rs:24`), paths in module identities, and
-  `ns-memory`'s reservations -- so a host interface covers a program's
-  effects, not the runtime's dependence on an operating system.
+- `ns-runtime` uses `std` freely beyond effects -- thread-locals for the shipped
+  modules' tables (`crates/ns-runtime/src/interpreter/core_library.rs:135`,
+  `interpreter/kernel.rs:24`), paths in module identities, and `ns-memory`'s
+  reservations -- so a host interface covers a program's effects, not the
+  runtime's dependence on an operating system.
 
 ## What other systems do
 
