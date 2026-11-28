@@ -1,11 +1,23 @@
 ---
 name: writing-comparison-reports
-description: Use when the user asks to compare ns-next with Gilad Bracha's work -- the design documents in prior-art/newspeak, Eurasia (prior-art/eurasia) or Eastasia (prior-art/eastasia) -- or asks where ns-next stands against them, what it could learn or adopt from them, or for the comparison reports to be made again.
+description: Use when the user asks to compare ns-next with Gilad Bracha's work -- the design documents in prior-art/newspeak, Eurasia (prior-art/eurasia) or Eastasia (prior-art/eastasia) -- or asks where ns-next stands against them, what it could learn or adopt from them, for the comparison reports to be made again, or for the reports to be worked out into docs/runtime-comparison and docs/RUNTIME-COMPARISON.md.
 ---
 
-# Writing the comparison reports
+# Writing the comparison reports, and working them out
 
 ## Overview
+
+Two steps, the second taking the first's output:
+
+1. **The reports** (private): three reports compare ns-next with Bracha's
+   sources, one each, under `.temp/comparison-reports/`.
+2. **The working out** (tracked): one agent reads the three newest reports
+   and writes, for every improvement ns-next could make, a document under
+   `docs/runtime-comparison/`, and ranks them in `docs/RUNTIME-COMPARISON.md`.
+
+The user says which step to run; "compare" alone is step 1.
+
+## Step 1: the reports
 
 Three reports compare ns-next with Bracha's three Rust-era sources, one
 report each, every time in the same shape, so that two runs months apart
@@ -27,7 +39,7 @@ it says what ns-next could adopt or should consider, and at what cost.
 These reports are private working documents, never published, so their
 verdicts are not softened for an audience.
 
-## Steps
+### Steps
 
 1. **Record what is compared.** For each report, the commit of the
    compared repository and of ns-next, and the time:
@@ -59,8 +71,11 @@ verdicts are not softened for an audience.
    brief from `briefs/`, the placeholders filled: `{OUTPUT}` the path of
    step 2, `{REPOSITORY_COMMIT}` and `{NEWSPEAK_COMMIT}` the compared
    commits and their dates, `{NS_NEXT_COMMIT}` and `{NS_NEXT_BRANCH}`
-   ns-next's. Use the most capable model; the reading is long. A run the
-   user asked for one report of dispatches that one.
+   ns-next's. **Each is a fresh Fable agent** (`model: "fable"`), never a
+   resumed one and never another model: the report's judgement is the
+   point. A Fable dispatch that hits the session limit is resumed after
+   the reset, not re-dispatched. A run the user asked for one report of
+   dispatches that one.
 4. **Check each report against its brief** when it arrives: every topic
    the brief names has its section; each section says what both sides
    do, with citations, and gives a verdict; the end sections are there
@@ -73,7 +88,7 @@ verdicts are not softened for an audience.
    Nothing else changes: no repository document, no `OPEN-WORK.md`
    entry, no fix. What becomes work is the user's next step.
 
-## Rules for every report
+### Rules for every report
 
 - Read-only. Nothing is built or changed in `prior-art/`; a probe of
   ns-next's own behaviour with its existing binary is allowed and named.
@@ -91,6 +106,36 @@ verdicts are not softened for an audience.
   committed, pushed or published; cleaning `.temp/` after a branch
   leaves them and the first reports alone.
 
+## Step 2: working the reports out
+
+1. **Take the newest report of each kind** under
+   `.temp/comparison-reports/` (by the time in its name); where a kind has
+   none there, the first report, `.temp/comparison-<kind>.md`. Record the
+   commits each was written at, from its name or header.
+2. **Work on a branch of its own**, created before anything is written,
+   unless the user names one.
+3. **Dispatch one fresh Fable agent** (`model: "fable"`), a single one for
+   all three reports, with [briefs/working-out.md](briefs/working-out.md),
+   the placeholders filled: `{BRANCH}`, the three report paths, their
+   commits, `{NS_NEXT_COMMIT}`. It writes the documents and commits
+   nothing.
+4. **Check its work against the brief**: every topic document has the
+   brief's sections and no word on effort or cost; `docs/RUNTIME-COMPARISON.md`
+   ranks every topic document and links each; nothing points at `.temp/`
+   or a report; existing documents were changed in place, not copied.
+   What misses goes back to the same agent.
+5. **Commit** the documents (Markdown only: `cargo xtask spec` passing is
+   the gate), `docs: …` with the attribution trailer. Then tell the user,
+   in German, the ranked titles and what the agent dropped or corrected,
+   and offer the pull request; the push, the pull request and the merge
+   wait for the user's word.
+
+The documents are living: a later run changes them in place and ranks the
+table afresh. They describe what ns-next could improve, and what the other
+systems do without grading them. Neither the overview nor a topic
+document is decided work: what of it is built is the user's decision, and
+`docs/OPEN-WORK.md` takes it only then.
+
 ## Common mistakes
 
 | Mistake | Right |
@@ -100,3 +145,7 @@ verdicts are not softened for an audience.
 | A structure of one's own | The brief's topics in the brief's order, and its end sections |
 | Quoting or adapting the other project's code | Prose and a citation |
 | Turning findings into work right away | Report them; the user decides what follows |
+| Several agents, or an agent of another model, for a report or the working out | A fresh Fable agent each report; one fresh Fable agent for the working out |
+| Effort or cost in a topic document or the ranking | Never; rank by what the finished system gains |
+| A topic document citing `.temp/` or a report | Cite `prior-art/` and ns-next directly |
+| A new dated overview beside the old one | Change `docs/RUNTIME-COMPARISON.md` and the topic documents in place |
