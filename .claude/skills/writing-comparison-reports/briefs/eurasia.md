@@ -1,4 +1,4 @@
-Read-only research in D:\Workspace\ns-next, a native Rust runtime for Newspeak (ns-next). Run every command in the foreground. Do not modify any file except your report; do not dispatch subagents. Copy no code out of `prior-art/`: describe and cite.
+Read-only research in the working directory, the repository of ns-next, a native Rust runtime for Newspeak (ns-next). Run every command in the foreground. Do not modify any file except your report; do not dispatch subagents. Copy no code out of `prior-art/`: describe and cite.
 
 `prior-art/eurasia/` is Gilad Bracha's own Newspeak VM in Rust (native and wasm32 from one code base, meant to replace Primordial Soup as the reference implementation; read its README, docs/ and crates), at {REPOSITORY_COMMIT}. Its design documents are in `prior-art/newspeak/` (`NEW_VM_IMPLEMENTATION_PLAN_*.md`, `VM_KERNEL_CONTRACT_DESIGN_*.md`, `EURASIA_*.md`), at {NEWSPEAK_COMMIT}. Compare it with ns-next and say what ns-next can learn from it and how ns-next compares.
 

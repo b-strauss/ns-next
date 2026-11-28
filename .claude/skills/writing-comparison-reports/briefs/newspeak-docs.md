@@ -1,4 +1,4 @@
-Read-only research in D:\Workspace\ns-next, a native Rust runtime for Newspeak (ns-next). Run every command in the foreground. Do not modify any file except your report; do not dispatch subagents. Copy no code out of `prior-art/`: describe and cite.
+Read-only research in the working directory, the repository of ns-next, a native Rust runtime for Newspeak (ns-next). Run every command in the foreground. Do not modify any file except your report; do not dispatch subagents. Copy no code out of `prior-art/`: describe and cite.
 
 Gilad Bracha (Newspeak's designer) has written design documents in `prior-art/newspeak/` (the canonical Newspeak repository, at {REPOSITORY_COMMIT}; top-level `*.md` files such as `VM_KERNEL_CONTRACT_DESIGN_*.md`, `BYTECODES_V5_SPEC_*.md`, `EASTASIA_DESIGN_*.md`, and any other design/spec documents there -- list them all with `ls prior-art/newspeak/*.md` and any docs/ directory; `prior-art/eurasia/docs/` and `prior-art/newspeak/formal-semantics/` belong with them). Compare them with ns-next's design, and say what ns-next can learn and how it compares.
 

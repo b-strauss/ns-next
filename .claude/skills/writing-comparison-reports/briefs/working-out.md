@@ -1,4 +1,4 @@
-Research and writing in D:\Workspace\ns-next, a native Rust runtime for Newspeak (ns-next), on the branch {BRANCH}. Run every command in the foreground. Write only the files named below; commit nothing; do not dispatch subagents. Copy no code out of `prior-art/`: describe a mechanism in prose and cite it.
+Research and writing in the working directory, the repository of ns-next, a native Rust runtime for Newspeak (ns-next), on the branch {BRANCH}. Run every command in the foreground. Write only the files named below; commit nothing; do not dispatch subagents. Copy no code out of `prior-art/`: describe a mechanism in prose and cite it.
 
 Three private reports compare ns-next with Gilad Bracha's work:
 - {NEWSPEAK_DOCS_REPORT} -- the design documents in `prior-art/newspeak/` at {NEWSPEAK_COMMIT};
