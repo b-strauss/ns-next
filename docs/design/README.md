@@ -682,6 +682,12 @@ gap is deleting the `skipped` line; no golden is skipped today.
   everything still to be done: planned features,
   the specification's gaps, open design questions, unexplained measurements
   and known gaps, each with where it is explained.
+- **`docs/RUNTIME-COMPARISON.md`** — improvements to ns-next drawn from
+  comparing it with other Newspeak runtimes and their designs, ranked,
+  each worked out in a document under `docs/runtime-comparison/`. They
+  are open topics of interest, not decided work and no order to work
+  through; they are named when the question is what ns-next could do
+  next, beside `docs/OPEN-WORK.md`'s "Next".
 - **`docs/superpowers/plans/`** — implementation plans, dated. A plan is an
   execution record of finished work and is legitimately historical, so it is not
   a living document and is left as written.
