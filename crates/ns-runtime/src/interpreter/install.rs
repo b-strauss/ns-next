@@ -5186,6 +5186,100 @@ mod tests {
         }
     }
 
+    /// A module whose installs each answer whether they installed: a
+    /// value check's refusal without a clause (`slotRefused:`), one after
+    /// the clauses ran (`clauseRefused:`), a refusal of another kind after
+    /// them (`clauseAnsweringNoClass:`) and an install that passes
+    /// (`methodAdded:`). Each keeps alive what decides its refusal.
+    const RETRIES: &str = indoc! {"
+        class Outer = Object <: Value () (
+          public class Box = Value new (| public item = 1. |) ()
+          public class Base = Value new () ()
+          public class Enclosing = Base new () (
+            public class Nested = Value new () ()
+          )
+          three = (
+            ^3
+          )
+          builderOf: class platform: platform header: header = (
+            | builder = (platform mirrors ClassMirror reflecting: class) mixin declaration asBuilder. |
+            builder header source: header.
+            ^builder
+          )
+          installed: builder = (
+            ^[builder install. true] on: Error do: [:error | false]
+          )
+          public slotRefused: platform = (
+            | box = Box new. builder = builderOf: Box platform: platform header: 'public class Box = Value new (| public item ::= 1. |)'. |
+            ^{installed: builder. box}
+          )
+          public clauseRefused: platform = (
+            | enclosing = Enclosing new. nested = enclosing Nested new. builder = builderOf: Base platform: platform header: 'public class Base = Object new ()'. |
+            ^{installed: builder. nested}
+          )
+          public clauseAnsweringNoClass: platform = (
+            | builder = builderOf: Base platform: platform header: 'public class Base = three new ()'. |
+            ^{installed: builder. Base}
+          )
+          public methodAdded: platform = (
+            | builder = (platform mirrors ClassMirror reflecting: Box) mixin declaration asBuilder. |
+            builder instanceSide methods addFromSource: 'public added = ( ^3 )'.
+            ^{installed: builder. Box new}
+          )
+        ) : ()
+    "};
+
+    /// The full collections `selector`, sent to `outer` with the
+    /// platform, serves, and whether its install installed.
+    fn collections_of_install(
+        interpreter: &mut Interpreter,
+        outer: &Root,
+        selector: &str,
+    ) -> (usize, bool) {
+        let platform = interpreter.platform();
+        let before = interpreter.collector_statistics().collections;
+        let answer = send_with(interpreter, outer, selector, &[platform]);
+        let collections = interpreter.collector_statistics().collections - before;
+        let installed = interpreter.enter(|mutator| {
+            let answer = mutator.fetch(&answer).as_object().expect("an Array");
+            mutator
+                .heap()
+                .array_element(answer, 0)
+                .and_then(|installed| installed.as_boolean())
+                .expect("a Boolean")
+        });
+        (collections, installed)
+    }
+
+    /// The Installer serves one more full collection and commits once
+    /// more only for a refusal the commit row marks as the value check's
+    /// (its third element) when no collection of its preceded the commit:
+    /// a value check's refusal without clauses takes one, one after the
+    /// clauses' two collections none more, a refusal of another kind
+    /// after them none more, and an install that passes none at all.
+    // spec: runtime.install.values
+    #[test]
+    fn the_installer_commits_again_only_after_an_uncollected_value_check_refusal() {
+        let (mut interpreter, outer_class) = load(RETRIES);
+        let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "slotRefused:"),
+            (1, false)
+        );
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "clauseRefused:"),
+            (2, false)
+        );
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "clauseAnsweringNoClass:"),
+            (2, false)
+        );
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "methodAdded:"),
+            (0, true)
+        );
+    }
+
     /// A class re-parented off `Value` whose instance a value's slot holds
     /// would leave that value, whose own class the install does not touch,
     /// holding a mutable object: refused, naming the holder and its slot.
