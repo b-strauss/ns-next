@@ -2930,8 +2930,21 @@ heap is the reservation above and never does. Both binaries, `ns-next` and
 `ns-next-analyzer`, set it to mimalloc (`#[global_allocator]` in each
 `main.rs`; the dependency in the workspace manifest). A library crate sets
 none: a global allocator is the whole program's, so one set in
-`ns-syntax` or `ns-runtime` would be imposed on every program linking it,
-the test binaries included, which run on the platform's allocator.
+`ns-syntax` or `ns-runtime` would be imposed on every program linking it.
+`ns-runtime`'s own test binaries set it too, on x86_64 (`tests/support/mod.rs`,
+declared by every integration test, and a `#[cfg(test)]` one in `lib.rs`):
+the process heap was a third of the debugger's stop reader's time under the
+PAUSE and STEP stress modes, and the tests then run on the allocator the
+binaries ship with. Only on x86_64, since the release checks lint the crate
+for two AArch64 targets from a machine without their C compilers.
+
+The crate is mimalloc's own Rust bindings, taken from its repository at a
+release tag (`v3.7.1`), not crates.io's `mimalloc`: that crate's 0.1.52
+builds mimalloc 3.3.2, whose realloc on Windows reads a null heap when a
+thread's first allocation shrinks, in place, a block another thread
+allocated -- an access violation the debugger's tests met, where a client
+thread collects the frames a remote's thread built -- fixed upstream from
+3.4.0, while the official bindings are not published on crates.io yet.
 
 Rust's default on Windows is the process heap (`HeapAlloc`), which the
 front end, allocating and freeing a node at a time, pays for heavily.
