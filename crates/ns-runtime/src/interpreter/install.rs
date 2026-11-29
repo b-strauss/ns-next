@@ -4679,13 +4679,15 @@ mod tests {
     // The install's value check
 
     /// A value module whose classes the value check's tests edit: a value
-    /// class `Point`, a `Holder` whose slot holds an `Array`, a `Pair`
+    /// class `Point`, a value class `Counter` with a mutable slot and no
+    /// instance, a `Holder` whose slot holds an `Array`, a `Pair`
     /// whose slots hold what its factory is given, and a `Plain` nested in
     /// a mutable `Box`, with `REPARENTED`'s helpers that install through
     /// the mirror's rows.
     const VALUES: &str = indoc! {"
         class Outer = Value () (
           public class Point = Value new (| public x = 1. |) ()
+          public class Counter = Value new (| public count ::= 0. |) ()
           public class Holder = Object new (| public items = Array new: 2. |) ()
           public class Pair first: aFirst second: aSecond = Object new (|
             public first = aFirst.
@@ -4765,6 +4767,39 @@ mod tests {
         assert!(send_error(&mut interpreter, &point, "count").contains("#count"));
     }
 
+    /// A value class with an instance re-parented onto a value superclass
+    /// that declares a mutable slot would leave the instance passing as a
+    /// value with a slot that can change, the superclass's: refused, and
+    /// the instance keeps its old chain.
+    // spec: runtime.install.values
+    #[test]
+    fn a_value_class_reparented_over_a_mutable_slot_is_refused() {
+        let (mut interpreter, outer_class, outer, point_class, point) =
+            values_instance("Point", "new", &[]);
+        let point_id = nested_id_of(&mut interpreter, &outer_class, "Point");
+        let before = snapshot(&mut interpreter, &[point_id], &[&point_class, &point]);
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &point_class,
+            "public class Point = Counter new (| public x = 1. |)",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Point would pass as a value, but a value object is \
+             deeply immutable, and Counter declares the mutable slot count; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[point_id],
+            &[&point_class, &point],
+        );
+        let slot = send(&mut interpreter, &point, "x");
+        assert_eq!(integer(&mut interpreter, &slot), Some(1));
+        assert!(send_error(&mut interpreter, &point, "count").contains("#count"));
+    }
+
     /// An `==` added to a value class that has an instance would leave the
     /// instance passing as a value whose identity is its own: refused.
     // spec: runtime.install.values
@@ -4827,6 +4862,19 @@ mod tests {
             crate::interpreter::instantiate::is_a_value(mutator, object)
         });
         assert!(!is_value, "the Holder is still an ordinary object");
+        let items = send(&mut interpreter, &holder, "items");
+        let size = send(&mut interpreter, &items, "size");
+        assert_eq!(
+            integer(&mut interpreter, &size),
+            Some(2),
+            "items is its Array"
+        );
+        let other = send(&mut interpreter, &holder_class, "new");
+        let equal = send_with(&mut interpreter, &holder, "=", &[other]);
+        assert!(
+            interpreter.enter(|mutator| mutator.fetch(&equal).as_boolean() == Some(false)),
+            "two Holders of alike state are still compared by identity"
+        );
     }
 
     /// A class re-parented onto `Value` whose instance's enclosing object
@@ -4867,6 +4915,12 @@ mod tests {
             &before,
             &[plain_id],
             &[&plain_class, &plain],
+        );
+        let other = send(&mut interpreter, &plain_class, "new");
+        let equal = send_with(&mut interpreter, &plain, "=", &[other]);
+        assert!(
+            interpreter.enter(|mutator| mutator.fetch(&equal).as_boolean() == Some(false)),
+            "two Plains are still compared by identity"
         );
     }
 

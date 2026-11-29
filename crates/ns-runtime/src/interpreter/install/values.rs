@@ -9,8 +9,9 @@
 //! replaced (`docs/design/object-model.md`, "A value object's four
 //! conditions").
 
-use super::prediction::{PredictedClass, Prediction};
+use super::prediction::{PredictedClass, PredictedView, Prediction};
 use super::{FieldName, LevelKey, level_names};
+use crate::Symbol;
 use crate::hash::IdentityMap;
 use crate::heap::{ClassReference, MixinId, ObjectReference};
 use crate::interpreter::Mutator;
@@ -28,7 +29,7 @@ enum ClassVerdict {
     /// Its instances will be values if each of these fields -- the index
     /// in the current layout and the slot's name -- holds one: the
     /// declared slots the migration keeps.
-    Slots(Vec<(usize, crate::Symbol)>),
+    Slots(Vec<(usize, Symbol)>),
 }
 
 impl<'gc> Mutator<'gc> {
@@ -113,7 +114,7 @@ impl<'gc> Mutator<'gc> {
         predicted: &PredictedClass<'gc>,
         old_names: &[FieldName],
         clauses_changed: &[MixinId],
-        view: &super::prediction::PredictedView<'_, 'gc>,
+        view: &PredictedView<'_, 'gc>,
     ) -> ClassVerdict {
         let facts = &predicted.facts;
         if !facts.inherits_value {
