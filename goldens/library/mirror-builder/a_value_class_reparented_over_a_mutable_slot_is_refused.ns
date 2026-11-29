@@ -1,0 +1,42 @@
+/// A value class with an instance re-parented onto a value superclass
+/// that declares a mutable slot is refused: the instance would pass as a
+/// value with a slot that can change, the one its new chain brings in.
+/// The install changes nothing, so the instance keeps its old chain and
+/// the superclass's slot is not understood.
+class AValueClassReparentedOverAMutableSlotIsRefused = Value () (
+  public class Counter = Value new (
+    |
+      public count ::= 0.
+    |
+  ) ()
+
+  public class Point = Value new (
+    |
+      public x = 1.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      point = Point new.
+      builder = (ClassMirror reflecting: Point) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Point = Counter new (| public x = 1. |)'.
+    transcript
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        show: (outcome: [point x]);
+        newLine;
+        show: (outcome: [point count]);
+        newLine.
+  )
+)

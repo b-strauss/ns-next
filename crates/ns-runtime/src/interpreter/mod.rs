@@ -3845,31 +3845,24 @@ impl<'gc> Mutator<'gc> {
         // and the two predicates must agree: while this one said `false`,
         // `Value new = Value new` answered `true` and `Box v: Value new` was
         // refused as if the instance were no value.
-        let is_value_mixin = self
-            .value_mixin
-            .as_ref()
-            .is_some_and(|value_mixin| Rc::ptr_eq(value_mixin, mixin));
-        let inherits_value =
-            is_value_mixin || superclass.is_some_and(|application| application.inherits_value);
-        // The first mutable slot anywhere in the chain, superclass levels
-        // first, recorded whether or not the chain inherits `Value`: a `<:`
-        // clause can put `Value`'s level below an arbitrary class (§6.2), so
-        // a class above that level can bring a mutable slot into a value's
-        // instances even though it is declared nowhere below `Value`. Only
-        // `instantiation_refusal`, below, asks whether the chain inherits
-        // `Value` -- a mixin applied over a superclass that is no value
-        // keeps its mutable slots legally, and this field alone cannot tell
-        // the two cases apart.
-        let first_mutable_slot = superclass
-            .and_then(|application| application.first_mutable_slot)
-            .or_else(|| {
-                mixin.slots.iter().find(|slot| slot.mutable).map(|slot| {
-                    crate::mixin::MutableValueSlot {
-                        class: mixin.name,
-                        slot: slot.name,
-                    }
-                })
-            });
+        let is_value_mixin = self.is_value_mixin(mixin);
+        // The first mutable slot anywhere in the chain is recorded whether or
+        // not the chain inherits `Value`: a `<:` clause can put `Value`'s
+        // level below an arbitrary class (§6.2), so a class above that level
+        // can bring a mutable slot into a value's instances even though it
+        // is declared nowhere below `Value`. Only `instantiation_refusal`,
+        // below, asks whether the chain inherits `Value` -- a mixin applied
+        // over a superclass that is no value keeps its mutable slots
+        // legally, and the slot alone cannot tell the two cases apart. The
+        // install's prediction derives the same facts through the same
+        // `ValueFacts::over`, so what it predicts is what this builds.
+        let superclass_facts =
+            superclass.map(|application| crate::mixin::ValueFacts::of_application(application));
+        let crate::mixin::ValueFacts {
+            inherits_value,
+            first_mutable_slot,
+            identity_method,
+        } = crate::mixin::ValueFacts::over(superclass_facts.as_ref(), mixin, is_value_mixin);
         // A root clause defect refuses every instance of the root and of
         // anything built on it, so it comes first: a root whose chain is
         // wrong has no layout worth checking. The mutable slot comes next,
@@ -3912,11 +3905,12 @@ impl<'gc> Mutator<'gc> {
                     .map(crate::mixin::InstantiationRefusal::MutableValueSlot)
             })
             .or_else(|| {
-                (inherits_value
-                    && !is_value_mixin
-                    && mixin.compiled_method(Symbol::IDENTICAL).is_some())
-                .then_some(mixin.name)
-                .map(|declaring| crate::mixin::InstantiationRefusal::IdentityMethod { declaring })
+                crate::mixin::ValueFacts::own_identity_method(mixin, inherits_value, is_value_mixin)
+                    .map(
+                        |declaring| crate::mixin::InstantiationRefusal::IdentityMethod {
+                            declaring,
+                        },
+                    )
             });
         // The declared slots, in field order, computed here for the same
         // reason `nested_slot` is: nothing about an application changes
@@ -3935,6 +3929,7 @@ impl<'gc> Mutator<'gc> {
                 superclass: superclass.cloned(),
                 inherits_value,
                 first_mutable_slot,
+                identity_method,
                 instantiation_refusal,
                 slot_count: next,
                 nested_slot,
@@ -3946,6 +3941,14 @@ impl<'gc> Mutator<'gc> {
             });
         self.applications.insert(key, application.clone());
         application
+    }
+
+    /// Whether `mixin` is `Value`'s own, as `ValueFacts::over` asks it:
+    /// by reference, since no other mixin is.
+    pub(crate) fn is_value_mixin(&self, mixin: &Rc<crate::mixin::Mixin>) -> bool {
+        self.value_mixin
+            .as_ref()
+            .is_some_and(|value_mixin| Rc::ptr_eq(value_mixin, mixin))
     }
 
     /// Installs `replacement` as the current version of the mixin `id`
@@ -4313,6 +4316,141 @@ mod tests {
             selector,
         );
         interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer())
+    }
+
+    /// The value facts of the class `selector` answers on the instance
+    /// `outer`, derived twice: folded with `ValueFacts::over` from
+    /// `Object`'s level down to the class's, and read back off the built
+    /// application with `ValueFacts::of_application`.
+    fn value_facts_of_class(
+        interpreter: &mut Interpreter,
+        outer: &Root,
+        selector: &str,
+    ) -> (crate::mixin::ValueFacts, crate::mixin::ValueFacts) {
+        let class = expect_ok(
+            interpreter.send(outer, Symbol::intern(selector), &[]),
+            selector,
+        );
+        interpreter.enter(|mutator| {
+            let class = mutator
+                .fetch(&class)
+                .as_object()
+                .expect("a nested class accessor answers a class object");
+            let application = mutator
+                .heap()
+                .class_application(class)
+                .expect("a class object has an application");
+            let mut chain = Vec::new();
+            let mut level = Some(application.clone());
+            while let Some(current) = level {
+                level = current.superclass.clone();
+                chain.push(current);
+            }
+            let mut folded: Option<crate::mixin::ValueFacts> = None;
+            for level in chain.iter().rev() {
+                let is_value_mixin = mutator
+                    .value_mixin
+                    .as_ref()
+                    .is_some_and(|value_mixin| Rc::ptr_eq(value_mixin, &level.mixin));
+                folded = Some(crate::mixin::ValueFacts::over(
+                    folded.as_ref(),
+                    &level.mixin,
+                    is_value_mixin,
+                ));
+            }
+            (
+                folded.expect("a chain has a level"),
+                crate::mixin::ValueFacts::of_application(&application),
+            )
+        })
+    }
+
+    /// §3.1.1's identity-method condition names the first level below
+    /// `Value` that declares `==`, the one nearest `Value`: `B`'s chain
+    /// `Object`, `Value`, `A`, `B` names `A` though `B` declares one too.
+    /// A level above `Value` never counts, since `Value`'s `==` overrides
+    /// it: `Foo`'s `==` makes `Object`, `Foo`, `Value` name none. Both
+    /// derivations, the fold and the built application's, agree.
+    // spec: semantics.value.conditions
+    #[test]
+    fn value_facts_find_the_first_identity_method_below_value() {
+        let (mut interpreter, module) = load(indoc! {"
+            class Values = Object new () (
+              public class A = Value new () (
+                public == other = ( ^true )
+              )
+              public class B = A new () (
+                public == other = ( ^false )
+              )
+              public class Foo = Object new () (
+                public == other = ( ^true )
+              )
+              public class OverFoo = Foo new <: Value () ()
+            )
+        "});
+        let outer = expect_ok(
+            interpreter.send(&module, Symbol::intern("new"), &[]),
+            "Values new",
+        );
+        let (folded, built) = value_facts_of_class(&mut interpreter, &outer, "B");
+        for facts in [folded, built] {
+            assert!(facts.inherits_value);
+            assert_eq!(facts.identity_method, Some(Symbol::intern("A")));
+        }
+        let (folded, built) = value_facts_of_class(&mut interpreter, &outer, "OverFoo");
+        for facts in [folded, built] {
+            assert!(facts.inherits_value);
+            assert_eq!(facts.identity_method, None);
+        }
+    }
+
+    /// A level below `Value` that declares both a mutable slot and `==` is
+    /// refused for the slot, which ranks first, while its facts still name
+    /// it as the identity method: the refusal masks the fact, so the fact
+    /// has to be kept on the application rather than read back off the
+    /// refusal.
+    // spec: semantics.value.conditions
+    #[test]
+    fn a_refusal_of_higher_rank_does_not_mask_the_identity_method() {
+        let (mut interpreter, module) = load(indoc! {"
+            class Values = Object new () (
+              public class Both = Value new (
+                | public count ::= 0. |
+              ) (
+                public == other = ( ^true )
+              )
+            )
+        "});
+        let outer = expect_ok(
+            interpreter.send(&module, Symbol::intern("new"), &[]),
+            "Values new",
+        );
+        let (folded, built) = value_facts_of_class(&mut interpreter, &outer, "Both");
+        for facts in [folded, built] {
+            assert!(facts.inherits_value);
+            assert_eq!(facts.identity_method, Some(Symbol::intern("Both")));
+            assert!(facts.first_mutable_slot.is_some());
+        }
+        let class = expect_ok(
+            interpreter.send(&outer, Symbol::intern("Both"), &[]),
+            "Both",
+        );
+        interpreter.enter(|mutator| {
+            let class = mutator
+                .fetch(&class)
+                .as_object()
+                .expect("a nested class accessor answers a class object");
+            let application = mutator
+                .heap()
+                .class_application(class)
+                .expect("a class object has an application");
+            assert!(matches!(
+                application.instantiation_refusal,
+                Some(crate::mixin::InstantiationRefusal::MutableValueSlot(slot))
+                    if slot.class == Symbol::intern("Both")
+                        && slot.slot == Symbol::intern("count")
+            ));
+        });
     }
 
     /// Installing a fresh mixin under an id keeps the id for both versions

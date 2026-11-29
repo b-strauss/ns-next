@@ -1,0 +1,6 @@
+rules = ["runtime.install.values"]
+stdout = '''
+cannot install: an instance of Point would pass as a value, but a value object is deeply immutable, and Point declares the mutable slot count; nothing was installed
+1
+an object does not understand #count
+'''

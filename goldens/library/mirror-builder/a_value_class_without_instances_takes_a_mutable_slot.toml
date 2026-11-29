@@ -1,0 +1,5 @@
+rules = ["runtime.install.values"]
+stdout = '''
+#installed
+cannot instantiate Point: a value object is deeply immutable, and it declares the mutable slot count
+'''

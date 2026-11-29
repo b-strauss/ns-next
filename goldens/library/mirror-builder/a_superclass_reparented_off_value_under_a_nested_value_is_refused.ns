@@ -1,0 +1,35 @@
+/// A superclass re-parented off `Value` under a class whose nested value
+/// class has an instance is refused: the nested class is not re-applied,
+/// but its instance would pass as a value whose enclosing object is
+/// mutable. The install changes nothing, so the instance is still a value,
+/// equal to one made afterwards in the same enclosing object.
+class ASuperclassReparentedOffValueUnderANestedValueIsRefused = Value () (
+  public class Base = Value new () ()
+
+  public class Enclosing = Base new () (
+    public class Nested = Value new () ()
+  )
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      enclosing = Enclosing new.
+      nested = enclosing Nested new.
+      builder = (ClassMirror reflecting: Base) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Base = Object new ()'.
+    transcript
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        print: nested = enclosing Nested new;
+        newLine.
+  )
+)

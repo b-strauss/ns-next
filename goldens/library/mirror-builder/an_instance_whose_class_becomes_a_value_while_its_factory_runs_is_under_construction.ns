@@ -1,0 +1,67 @@
+/// A class re-parented onto `Value` while its factory runs for an instance
+/// is installed, and that instance is under construction from then on: a
+/// value is one only once its factory has returned, so its `hash` and its
+/// `=` signal while the initializer goes on, and it compares by its state
+/// once the factory has returned. A slot its initializer fills after the
+/// install is held to a value object's slots: storing an `Array` in it
+/// signals, and the factory never returns.
+class AnInstanceWhoseClassBecomesAValueWhileItsFactoryRunsIsUnderConstruction = Value () (
+  public class Pair with: action = Object new (
+    |
+      public first = 1.
+      public probe = action value: self.
+      public second = 2.
+    |
+  ) ()
+
+  public class Box with: action = Object new (
+    |
+      public probe = action value: self.
+      public item = Array new: 1.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      pairBuilder = (ClassMirror reflecting: Pair) mixin declaration asBuilder.
+      boxBuilder = (ClassMirror reflecting: Box) mixin declaration asBuilder.
+      pair
+    |
+    pairBuilder
+        header source: 'public class Pair with: action = Value new (| public first = 1. public probe = action value: self. public second = 2. |)'.
+    boxBuilder
+        header source: 'public class Box with: action = Value new (| public probe = action value: self. public item = Array new: 1. |)'.
+    pair:: Pair with: [:each |
+      transcript
+          show: (outcome: [
+            pairBuilder install.
+            #installed.
+          ]);
+          newLine;
+          show: (outcome: [each hash]);
+          newLine;
+          show: (outcome: [each = each]);
+          newLine.
+      7.
+    ].
+    transcript
+        print: pair = (Pair with: [:each | 7]);
+        newLine;
+        print: pair hash = (Pair with: [:each | 7]) hash;
+        newLine;
+        show: (outcome: [
+          Box with: [:each |
+            boxBuilder install.
+            7.
+          ].
+          #made.
+        ]);
+        newLine.
+  )
+)

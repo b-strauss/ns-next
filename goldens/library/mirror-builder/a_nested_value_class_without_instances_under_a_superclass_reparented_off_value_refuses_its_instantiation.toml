@@ -1,0 +1,6 @@
+rules = ["runtime.install.values"]
+stdout = '''
+true
+#installed
+cannot instantiate Nested: a value class's enclosing objects must be values, and its enclosing object, an instance of Enclosing, is not one
+'''

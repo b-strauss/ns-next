@@ -270,10 +270,13 @@ fn evaluate_clause<'gc>(
 /// preparation answered and an `Array` of `{classObject. answer}` pairs,
 /// each class object the preparation answered with what its new clause
 /// answered (`Mutator::commit_install`). Answers `{true. results}`, per
-/// entry `{declarationText. headerText}`, or `{false. diagnostic}` with
-/// nothing changed. Declined for entries it cannot read, an epoch that is
-/// no non-negative `SmallInteger`, and pairs that are not each a distinct
-/// class object the preparation answers with its answer.
+/// entry `{declarationText. headerText}`, or `{false. diagnostic.
+/// byTheValueCheck}` with nothing changed, `byTheValueCheck` whether the
+/// value check refused it, which a full collection may make pass
+/// (`CommitRefusal::by_the_value_check`). Declined for entries it cannot
+/// read, an epoch that is no non-negative `SmallInteger`, and pairs that
+/// are not each a distinct class object the preparation answers with its
+/// answer.
 fn commit_install<'gc>(
     mutator: &mut Mutator<'gc>,
     subject: Value<'gc>,
@@ -308,7 +311,11 @@ fn commit_install<'gc>(
             let results = Value::object(mutator.new_array(results));
             vec![Value::boolean(true), results]
         }
-        Err(diagnostic) => refusal(mutator, diagnostic),
+        Err(refused) => {
+            let mut answer = refusal(mutator, refused.diagnostic);
+            answer.push(Value::boolean(refused.by_the_value_check));
+            answer
+        }
     };
     Some(Value::object(mutator.new_array(answer)))
 }

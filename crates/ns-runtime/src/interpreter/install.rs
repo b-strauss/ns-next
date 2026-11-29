@@ -3,8 +3,10 @@
 //! "A MirrorBuilder and an atomic install", "The commit runs nothing and
 //! has no safepoint"; "The complete install", "The three rows").
 
+pub(super) mod prediction;
 pub(super) mod prepared;
 pub(super) mod superclasses;
+mod values;
 
 use std::rc::Rc;
 
@@ -24,6 +26,27 @@ use superclasses::Reparenting;
 pub(crate) struct Installed {
     pub(crate) texts: EditedTexts,
     pub(crate) module: Option<Rc<Mixin>>,
+}
+
+/// Why a commit refused an install, with nothing changed.
+pub(crate) struct CommitRefusal {
+    /// The diagnostic the install signals.
+    pub(crate) diagnostic: String,
+    /// Whether the value check refused it (`r[runtime.install.values]`),
+    /// which judges every object the space holds: one nothing reaches any
+    /// more may have decided it, so it holds only once a full collection
+    /// has been served since program code last ran, and the Installer
+    /// commits again after one when it has not served one.
+    pub(crate) by_the_value_check: bool,
+}
+
+impl From<String> for CommitRefusal {
+    fn from(diagnostic: String) -> CommitRefusal {
+        CommitRefusal {
+            diagnostic,
+            by_the_value_check: false,
+        }
+    }
 }
 
 /// What the migration answers: the instances it replaced, their copies in
@@ -70,7 +93,7 @@ impl<'gc> Mutator<'gc> {
         entries: &[InstallEntry],
         epoch: u64,
         superclasses: &[(ClassReference<'gc>, Value<'gc>)],
-    ) -> Result<Vec<Installed>, String> {
+    ) -> Result<Vec<Installed>, CommitRefusal> {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
@@ -105,6 +128,44 @@ impl<'gc> Mutator<'gc> {
             &fresh_by_id,
             &reparented,
         )?;
+        // Before anything is replaced: the chains the commit builds, on
+        // which every refusal that depends on them -- the value check -- is
+        // decided.
+        let prediction = prediction::predict(
+            self,
+            &classes,
+            &class_positions,
+            &reparentings,
+            &reparented,
+            &fresh_by_id,
+        );
+        // Before anything is replaced or re-parented, while each class
+        // object's chain is still the one its instances were laid out by.
+        let old_names: Vec<Vec<FieldName>> = classes
+            .iter()
+            .map(|class| self.field_names_of_class(*class, &prepared.clauses_changed))
+            .collect();
+        self.refuse_a_false_value(
+            &prediction,
+            &classes,
+            &class_positions,
+            &instances,
+            &old_names,
+            &prepared.clauses_changed,
+        )
+        .map_err(|diagnostic| CommitRefusal {
+            diagnostic,
+            by_the_value_check: true,
+        })?;
+        let value_status_change = self.value_status_change(&prediction, &classes);
+        // Before any class changes: an instance whose factory is still
+        // running and whose class becomes a value is a value only once
+        // that factory returns (`r[semantics.value.under-construction]`).
+        let constructions = if value_status_change.gained {
+            self.constructions_becoming_values()
+        } else {
+            IdentityMap::default()
+        };
 
         // The commit: nothing below fails.
         let old_applications: Vec<Rc<MixinApplication>> = classes
@@ -114,12 +175,6 @@ impl<'gc> Mutator<'gc> {
                     .class_application(*class)
                     .expect("internal: the walk collects class objects")
             })
-            .collect();
-        // Before anything is replaced or re-parented, while each class
-        // object's chain is still the one its instances were laid out by.
-        let old_names: Vec<Vec<FieldName>> = classes
-            .iter()
-            .map(|class| self.field_names_of_class(*class, &prepared.clauses_changed))
             .collect();
         let stale = self.stale_after(&prepared, &old_applications);
         self.replace_versions(&prepared);
@@ -137,12 +192,21 @@ impl<'gc> Mutator<'gc> {
             &reparentings,
             &reparented,
         );
+        // Every chain is built: a class object the commit does not
+        // re-apply may still sit under an enclosing object that became a
+        // value or stopped being one.
+        if value_status_change.lost || value_status_change.gained {
+            self.redecide_every_value_class();
+        }
+        #[cfg(debug_assertions)]
+        prediction.verify_against_commit(self, &classes);
         let migration = self.migrate(
             &classes,
             &class_positions,
             &old_names,
             &prepared.clauses_changed,
             &instances,
+            &constructions,
         );
         // An unmoved instance, a class object whose metaclass was re-applied
         // among them, carries its class's old guard until restamped.
@@ -248,7 +312,9 @@ impl<'gc> Mutator<'gc> {
         } else {
             self.prepare_install(entries)?.epoch
         };
-        let installed = self.commit_install(entries, epoch, &[])?;
+        let installed = self
+            .commit_install(entries, epoch, &[])
+            .map_err(|refusal| refusal.diagnostic)?;
         Ok(installed
             .into_iter()
             .map(|installed| installed.texts)
@@ -695,13 +761,23 @@ impl<'gc> Mutator<'gc> {
         let dependencies = |position: usize| -> Vec<usize> {
             let class = classes[position];
             let mut found: Vec<usize> = Vec::new();
-            found.extend(self.heap.class_superclass(class).and_then(position_of));
+            // A re-parented class object's new superclass, whether or not
+            // the commit has written it yet, so that the prediction, made
+            // before, takes the classes in the commit's order.
+            let reparenting = reparented
+                .get(&self.heap.object_identity_key(class))
+                .map(|index| &reparentings[*index]);
+            let superclass = match reparenting {
+                Some(reparenting) => Some(reparenting.superclass),
+                None => self.heap.class_superclass(class),
+            };
+            found.extend(superclass.and_then(position_of));
             if self.heap.class_applied_declaration(class).is_some() {
                 found.extend(self.heap.class_named(class).and_then(position_of));
             }
-            if let Some(index) = reparented.get(&self.heap.object_identity_key(class)) {
+            if let Some(reparenting) = reparenting {
                 found.extend(
-                    reparentings[*index]
+                    reparenting
                         .applied
                         .iter()
                         .filter_map(|(_, applied)| applied.as_object())
@@ -760,105 +836,24 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// Every field of an instance of `class`, by index, named by its level
-    /// as `LevelName` says: the levels read off `class`'s chain of class
-    /// objects, each owned by the declaration its applied clause names or,
-    /// for a level no clause added, by its own mixin's declaration. A
-    /// declaration's levels are its clauses' in text order and then its
-    /// own, so a level of the owner of the level below begins another
-    /// group of it where its clause does not follow that level's -- a
-    /// second class object of the declaration, which another applies.
-    /// `clauses_changed`, the declarations whose own clauses the install
-    /// changes, decides how a level is placed in its group (`LevelPlace`).
+    /// as `level_names` names the levels of `class`'s chain of class objects;
+    /// `clauses_changed` is passed on to it.
     fn field_names_of_class(
         &self,
         class: ClassReference<'gc>,
         clauses_changed: &[MixinId],
     ) -> Vec<FieldName> {
-        let mut chain = Vec::new();
-        let mut level = Some(class);
-        while let Some(current) = level {
-            chain.push(current);
-            level = self.heap.class_superclass(current);
-        }
-        let mut groups: IdentityMap<MixinId, u32> = IdentityMap::default();
-        // The open group: its owner, its number among the owner's groups,
-        // the last clause it took and the counts of the classes its
-        // clauses name.
-        let mut open: Option<(MixinId, u32, usize, IdentityMap<MixinId, u32>)> = None;
-        let mut levels: Vec<(Rc<MixinApplication>, LevelName)> = Vec::with_capacity(chain.len());
-        for current in chain.into_iter().rev() {
-            let application = self
-                .heap
-                .class_application(current)
-                .expect("internal: a chain's levels are class objects with an application");
-            let mixin = self
-                .heap
-                .known_mixin_id(&application.mixin)
-                .expect("internal: an applied mixin is registered");
-            let clause = self.heap.class_applied_declaration(current);
-            let owner = clause.map_or(mixin, |(declaration, _)| declaration);
-            let continues = open.as_ref().is_some_and(|(open_owner, _, last, _)| {
-                *open_owner == owner && clause.is_none_or(|(_, index)| index > *last)
-            });
-            if !continues {
-                let count = groups.entry(owner).or_insert(0);
-                open = Some((owner, *count, 0, IdentityMap::default()));
-                *count += 1;
-            }
-            let Some((_, group, last, mixins)) = open.as_mut() else {
-                unreachable!("internal: a group is open");
-            };
-            // The class the level's clause names, by its declaration; the
-            // owner's own level names its own.
-            // A level a clause added names a class object, whose declaration
-            // is registered: its class object applies it, or, body-less, is
-            // a level of a registered declaration's clause.
-            let named = match clause {
-                None => mixin,
-                Some(_) => self
-                    .heap
-                    .class_named(current)
-                    .and_then(|named| self.heap.class_declaration(named))
-                    .and_then(|declaration| self.heap.known_mixin_id(&declaration))
-                    .expect("internal: a level's named class has a registered declaration"),
-            };
-            let count = mixins.entry(named).or_insert(0);
-            let occurrence = *count;
-            *count += 1;
-            let place = if clauses_changed.contains(&owner) {
-                LevelPlace::Occurrence { named, occurrence }
-            } else {
-                clause.map_or(LevelPlace::Own, |(_, index)| LevelPlace::Clause(index))
-            };
-            levels.push((
-                application,
-                LevelName {
-                    owner,
-                    owner_occurrence: *group,
-                    mixin,
-                    place,
-                },
-            ));
-            match clause {
-                Some((_, index)) => *last = index,
-                // A declaration's own level is its group's last.
-                None => open = None,
-            }
-        }
-        // Counted from the top, so that a superclass change, which
-        // rebuilds only the levels below the class it changes, shifts no
-        // level's name above them.
-        for (_, name) in &mut levels {
-            let total = groups[&name.owner];
-            name.owner_occurrence = total - 1 - name.owner_occurrence;
-        }
+        let levels = self.chain_level_keys(class);
+        let keys: Vec<LevelKey> = levels.iter().map(|(_, key)| *key).collect();
+        let names = level_names(&keys, clauses_changed);
         let slot_count = levels
             .last()
             .map_or(0, |(application, _)| application.slot_count);
         crate::mixin::lay_out_fields(
             levels
                 .iter()
-                .map(|(application, name)| (application.as_ref(), *name)),
+                .zip(names)
+                .map(|((application, _), name)| (application.as_ref(), name)),
             slot_count,
         )
         .into_iter()
@@ -866,12 +861,103 @@ impl<'gc> Mutator<'gc> {
         .collect()
     }
 
+    /// The levels of `class`'s chain of class objects, root first, each with
+    /// its application and the key `level_names` names it by.
+    fn chain_level_keys(
+        &self,
+        class: ClassReference<'gc>,
+    ) -> Vec<(Rc<MixinApplication>, LevelKey)> {
+        self.chain_levels(class)
+            .into_iter()
+            .map(|(_, application, key)| (application, key))
+            .collect()
+    }
+
+    /// `chain_level_keys` with each level's class object beside its
+    /// application and key, for a reader that also asks the level itself.
+    fn chain_levels(
+        &self,
+        class: ClassReference<'gc>,
+    ) -> Vec<(ClassReference<'gc>, Rc<MixinApplication>, LevelKey)> {
+        let mut chain = Vec::new();
+        let mut level = Some(class);
+        while let Some(current) = level {
+            chain.push(current);
+            level = self.heap.class_superclass(current);
+        }
+        chain
+            .into_iter()
+            .rev()
+            .map(|current| {
+                let (application, key) = self.level_key(current);
+                (current, application, key)
+            })
+            .collect()
+    }
+
+    /// The application of `level`, a class object, and the key
+    /// `level_names` names it by, as the heap holds them now.
+    fn level_key(&self, level: ClassReference<'gc>) -> (Rc<MixinApplication>, LevelKey) {
+        let application = self
+            .heap
+            .class_application(level)
+            .expect("internal: a chain's levels are class objects with an application");
+        let mixin = self
+            .heap
+            .known_mixin_id(&application.mixin)
+            .expect("internal: an applied mixin is registered");
+        let clause = self.heap.class_applied_declaration(level);
+        // The class the level's clause names, by its declaration; the
+        // owner's own level names its own.
+        // A level a clause added names a class object, whose
+        // declaration is registered: its class object applies it, or,
+        // body-less, is a level of a registered declaration's clause.
+        let named = match clause {
+            None => mixin,
+            Some(_) => self
+                .heap
+                .class_named(level)
+                .and_then(|named| self.heap.class_declaration(named))
+                .and_then(|declaration| self.heap.known_mixin_id(&declaration))
+                .expect("internal: a level's named class has a registered declaration"),
+        };
+        (
+            application,
+            LevelKey {
+                mixin,
+                clause,
+                named,
+            },
+        )
+    }
+
+    /// The instances, by identity key, whose construction is still running
+    /// -- an initializer activation on the stack runs on them
+    /// (`debugger::stack::constructions_running`) -- and whose class does
+    /// not inherit `Value` before the commit: those the migration marks
+    /// under construction where the commit makes their class a value
+    /// (decided with the user on 2026-11-29). An instance whose class is
+    /// a value already carries the mark its factory's allocation set.
+    fn constructions_becoming_values(&self) -> IdentityMap<usize, ()> {
+        crate::debugger::stack::constructions_running(self)
+            .into_iter()
+            .filter(|instance| {
+                !self
+                    .heap
+                    .class_inherits_value(self.heap.object_class(*instance))
+            })
+            .map(|instance| (self.heap.object_identity_key(instance), ()))
+            .collect()
+    }
+
     /// Allocates each instance whose class's fields changed in the new
     /// layout and copies its fields into it by their `FieldName` -- a slot
     /// by its declaring level and its name, the levels named as
     /// `old_names` named them before the commit changed any chain --
     /// leaving nil a field the edit added, or moved to another level; runs
-    /// no initializer and sends nothing.
+    /// no initializer and sends nothing. An instance of `constructions`
+    /// (`constructions_becoming_values`, by identity key) whose class
+    /// inherits `Value` now is marked under construction, kept or copied.
     fn migrate(
         &mut self,
         classes: &[ClassReference<'gc>],
@@ -879,6 +965,7 @@ impl<'gc> Mutator<'gc> {
         old_names: &[Vec<FieldName>],
         clauses_changed: &[MixinId],
         instances: &[ObjectReference<'gc>],
+        constructions: &IdentityMap<usize, ()>,
     ) -> Migration<'gc> {
         // Per class, for each new field, the old field it takes; `None`
         // where the layout stayed.
@@ -909,11 +996,18 @@ impl<'gc> Mutator<'gc> {
             // A construction cut short stays cut short across the edit, but
             // only while the class still inherits `Value`: the mark is a
             // value's alone, and an instance of a class re-parented off
-            // `Value` is an ordinary object, whose identity is its own.
-            let marked = self.heap.object_under_construction(*instance)
+            // `Value` is an ordinary object, whose identity is its own. One
+            // whose factory still runs as its class becomes a value is
+            // marked, so that it is a value once that factory returns, as
+            // an instance made after the install is.
+            let constructing =
+                constructions.contains_key(&self.heap.object_identity_key(*instance));
+            let marked = (self.heap.object_under_construction(*instance) || constructing)
                 && self.heap.class_inherits_value(classes[position]);
             let Some(copy) = &copies[position] else {
-                if !marked {
+                if marked {
+                    self.heap.mark_under_construction(*instance);
+                } else {
                     self.heap.complete_instance(*instance);
                 }
                 migration.kept.push(*instance);
@@ -940,6 +1034,85 @@ impl<'gc> Mutator<'gc> {
         }
         migration
     }
+}
+
+/// One level of a chain, root first, as `level_names` reads it: the mixin
+/// it applies, the declaration and clause index that added it (`None` for a
+/// declaration's own level) and the declaration of the class its clause
+/// names, the owner's own mixin for a level no clause added.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct LevelKey {
+    pub(super) mixin: MixinId,
+    pub(super) clause: Option<(MixinId, usize)>,
+    pub(super) named: MixinId,
+}
+
+/// The `LevelName` of each of `keys`, root first, each level owned by the
+/// declaration its clause names or, for a level no clause added, by its own
+/// mixin. A declaration's levels are its clauses' in text order and then its
+/// own, so a level of the owner of the level below begins another group of
+/// it where its clause does not follow that level's -- a second class object
+/// of the declaration, which another applies. `clauses_changed`, the
+/// declarations whose own clauses the install changes, decides how a level
+/// is placed in its group (`LevelPlace`). It reads nothing but its
+/// arguments, so the commit's chains and the predicted ones are named by
+/// the same code.
+pub(super) fn level_names(keys: &[LevelKey], clauses_changed: &[MixinId]) -> Vec<LevelName> {
+    let mut groups: IdentityMap<MixinId, u32> = IdentityMap::default();
+    // The open group: its owner, its number among the owner's groups, the
+    // last clause it took and the counts of the classes its clauses name.
+    let mut open: Option<(MixinId, u32, usize, IdentityMap<MixinId, u32>)> = None;
+    let mut names: Vec<LevelName> = Vec::with_capacity(keys.len());
+    for key in keys {
+        let LevelKey {
+            mixin,
+            clause,
+            named,
+        } = *key;
+        debug_assert!(
+            clause.is_some() || named == mixin,
+            "internal: a level no clause added names its own mixin"
+        );
+        let owner = clause.map_or(mixin, |(declaration, _)| declaration);
+        let continues = open.as_ref().is_some_and(|(open_owner, _, last, _)| {
+            *open_owner == owner && clause.is_none_or(|(_, index)| index > *last)
+        });
+        if !continues {
+            let count = groups.entry(owner).or_insert(0);
+            open = Some((owner, *count, 0, IdentityMap::default()));
+            *count += 1;
+        }
+        let Some((_, group, last, mixins)) = open.as_mut() else {
+            unreachable!("internal: a group is open");
+        };
+        let count = mixins.entry(named).or_insert(0);
+        let occurrence = *count;
+        *count += 1;
+        let place = if clauses_changed.contains(&owner) {
+            LevelPlace::Occurrence { named, occurrence }
+        } else {
+            clause.map_or(LevelPlace::Own, |(_, index)| LevelPlace::Clause(index))
+        };
+        names.push(LevelName {
+            owner,
+            owner_occurrence: *group,
+            mixin,
+            place,
+        });
+        match clause {
+            Some((_, index)) => *last = index,
+            // A declaration's own level is its group's last.
+            None => open = None,
+        }
+    }
+    // Counted from the top, so that a superclass change, which rebuilds only
+    // the levels below the class it changes, shifts no level's name above
+    // them.
+    for name in &mut names {
+        let total = groups[&name.owner];
+        name.owner_occurrence = total - 1 - name.owner_occurrence;
+    }
+    names
 }
 
 #[cfg(test)]
@@ -2491,10 +2664,13 @@ mod tests {
         let refused = interpreter.enter(|mutator| mutator.commit_install(&entries, epoch, &[]));
         match refused {
             Ok(_) => panic!("a stale commit installed"),
-            Err(diagnostic) => assert_eq!(
-                diagnostic,
-                "an install ran between the preparation and the commit of Inner's install; \
-                 nothing was installed"
+            Err(refusal) => assert_eq!(
+                (refusal.by_the_value_check, refusal.diagnostic.as_str()),
+                (
+                    false,
+                    "an install ran between the preparation and the commit of Inner's install; \
+                     nothing was installed"
+                )
             ),
         }
         assert_unchanged(&mut interpreter, &before, &ids, &objects);
@@ -4233,7 +4409,9 @@ mod tests {
     fn installed(interpreter: &mut Interpreter, entries: &[InstallEntry]) -> Vec<Installed> {
         match interpreter.enter(|mutator| {
             let epoch = mutator.prepare_install(entries)?.epoch;
-            mutator.commit_install(entries, epoch, &[])
+            mutator
+                .commit_install(entries, epoch, &[])
+                .map_err(|refusal| refusal.diagnostic)
         }) {
             Ok(installed) => installed,
             Err(diagnostic) => panic!("the install was refused: {diagnostic}"),
@@ -4573,5 +4751,793 @@ mod tests {
                 .map(|identity| identity.display_name()),
             Some("com.acme.Fresh@1.0.0".to_string())
         );
+    }
+
+    // The install's value check
+
+    /// A value module whose classes the value check's tests edit: a value
+    /// class `Point`, a value class `Counter` with a mutable slot and no
+    /// instance, a `Holder` whose slot holds an `Array`, a `Pair`
+    /// whose slots hold what its factory is given, a `Plain` nested in
+    /// a mutable `Box`, a value class `Wrapper` whose slot holds a `Point`
+    /// and a value class `Nested` within an `Enclosing` over a value class
+    /// `Base`, with `REPARENTED`'s helpers that install through the
+    /// mirror's rows.
+    const VALUES: &str = indoc! {"
+        class Outer = Value () (
+          public class Point = Value new (| public x = 1. |) ()
+          public class Counter = Value new (| public count ::= 0. |) ()
+          public class Holder = Object new (| public items = Array new: 2. |) ()
+          public class Pair first: aFirst second: aSecond = Object new (|
+            public first = aFirst.
+            public second = aSecond.
+          |) ()
+          public class Box = Object new (| public count ::= 0. |) (
+            public class Plain = Object new () ()
+          )
+          public class Wrapper = Value new (| public item = Point new. |) ()
+          public class Base = Value new () ()
+          public class Enclosing = Base new () (
+            public class Nested = Value new () ()
+          )
+          public install: header of: class using: mirror = (
+            ^installEdit: {header. {}. {}. nil} of: class using: mirror
+          )
+          public installEdit: edit of: class using: mirror = (
+            | entries prepared answers committed |
+            entries:: {{mirror reflectionMixinOf: class ifFail: [nil]. edit}}.
+            prepared:: mirror reflectionPrepareInstall: entries ifFail: [^#declined].
+            (prepared at: 1) ifFalse: [^prepared at: 2].
+            answers:: (prepared at: 3) collect: [:clause |
+              {clause at: 1. mirror reflectionInstall: entries evaluateClause: (clause at: 1) epoch: (prepared at: 2) ifFail: [nil]}].
+            committed:: mirror reflectionInstall: entries commitEpoch: (prepared at: 2) superclasses: answers ifFail: [^#declined].
+            (committed at: 1) ifFalse: [^committed at: 2].
+            ^#installed
+          )
+        )
+    "};
+
+    /// `VALUES` loaded, its class, an `Outer`, the class object `name` it
+    /// answers and an instance of it made by `factory` with `arguments`.
+    fn values_instance(
+        name: &str,
+        factory: &str,
+        arguments: &[i64],
+    ) -> (Interpreter, Root, Root, Root, Root) {
+        let (mut interpreter, outer_class) = load(VALUES);
+        let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
+        let class = send(&mut interpreter, &outer, name);
+        let arguments: Vec<Root> = arguments
+            .iter()
+            .map(|argument| integer_root(&mut interpreter, *argument))
+            .collect();
+        let instance = send_with(&mut interpreter, &class, factory, &arguments);
+        (interpreter, outer_class, outer, class, instance)
+    }
+
+    /// The refusal of an install of `edit` of the declaration `id`.
+    fn edit_refusal(interpreter: &mut Interpreter, id: MixinId, edit: &Edit) -> String {
+        install_refusal(interpreter, &[InstallEntry::Edit(id, edit.clone())])
+    }
+
+    /// A mutable slot added to a value class that has an instance would
+    /// leave the instance passing as a value with a slot that can change:
+    /// the install is refused and changes nothing.
+    // spec: runtime.install.values
+    #[test]
+    fn a_mutable_slot_added_to_a_value_class_with_instances_is_refused() {
+        let (mut interpreter, outer_class, _, point_class, point) =
+            values_instance("Point", "new", &[]);
+        let point_id = nested_id_of(&mut interpreter, &outer_class, "Point");
+        let before = snapshot(&mut interpreter, &[point_id], &[&point_class, &point]);
+        let refusal = edit_refusal(
+            &mut interpreter,
+            point_id,
+            &header_edit("public class Point = Value new (| public x = 1. public count ::= 0. |)"),
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Point would pass as a value, but a value object is \
+             deeply immutable, and Point declares the mutable slot count; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[point_id],
+            &[&point_class, &point],
+        );
+        let slot = send(&mut interpreter, &point, "x");
+        assert_eq!(integer(&mut interpreter, &slot), Some(1));
+        assert!(send_error(&mut interpreter, &point, "count").contains("#count"));
+    }
+
+    /// A value class with an instance re-parented onto a value superclass
+    /// that declares a mutable slot would leave the instance passing as a
+    /// value with a slot that can change, the superclass's: refused, and
+    /// the instance keeps its old chain.
+    // spec: runtime.install.values
+    #[test]
+    fn a_value_class_reparented_over_a_mutable_slot_is_refused() {
+        let (mut interpreter, outer_class, outer, point_class, point) =
+            values_instance("Point", "new", &[]);
+        let point_id = nested_id_of(&mut interpreter, &outer_class, "Point");
+        let before = snapshot(&mut interpreter, &[point_id], &[&point_class, &point]);
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &point_class,
+            "public class Point = Counter new (| public x = 1. |)",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Point would pass as a value, but a value object is \
+             deeply immutable, and Counter declares the mutable slot count; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[point_id],
+            &[&point_class, &point],
+        );
+        let slot = send(&mut interpreter, &point, "x");
+        assert_eq!(integer(&mut interpreter, &slot), Some(1));
+        assert!(send_error(&mut interpreter, &point, "count").contains("#count"));
+    }
+
+    /// An `==` added to a value class that has an instance would leave the
+    /// instance passing as a value whose identity is its own: refused.
+    // spec: runtime.install.values
+    #[test]
+    fn an_identity_method_added_to_a_value_class_with_instances_is_refused() {
+        let (mut interpreter, outer_class, _, point_class, point) =
+            values_instance("Point", "new", &[]);
+        let point_id = nested_id_of(&mut interpreter, &outer_class, "Point");
+        let before = snapshot(&mut interpreter, &[point_id], &[&point_class, &point]);
+        let refusal = edit_refusal(
+            &mut interpreter,
+            point_id,
+            &add_method("public == other = ( ^true )"),
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Point would pass as a value, but a value class may \
+             not define ==, and Point defines it; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[point_id],
+            &[&point_class, &point],
+        );
+        let slot = send(&mut interpreter, &point, "x");
+        assert_eq!(integer(&mut interpreter, &slot), Some(1));
+    }
+
+    /// A class re-parented onto `Value` whose instance's slot holds an
+    /// `Array` would leave the instance passing as a value that holds a
+    /// mutable object: refused, the instance still an ordinary object.
+    // spec: runtime.install.values
+    #[test]
+    fn a_reparenting_onto_value_over_a_non_value_slot_is_refused() {
+        let (mut interpreter, outer_class, outer, holder_class, holder) =
+            values_instance("Holder", "new", &[]);
+        let holder_id = nested_id_of(&mut interpreter, &outer_class, "Holder");
+        let before = snapshot(&mut interpreter, &[holder_id], &[&holder_class, &holder]);
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &holder_class,
+            "public class Holder = Value new (| public items = Array new: 2. |)",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Holder would pass as a value, but a value object is \
+             deeply immutable, and its slot items holds an Array of 2, which is no value; \
+             nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[holder_id],
+            &[&holder_class, &holder],
+        );
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&holder).as_object().expect("a Holder");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(!is_value, "the Holder is still an ordinary object");
+        let items = send(&mut interpreter, &holder, "items");
+        let size = send(&mut interpreter, &items, "size");
+        assert_eq!(
+            integer(&mut interpreter, &size),
+            Some(2),
+            "items is its Array"
+        );
+        let other = send(&mut interpreter, &holder_class, "new");
+        let equal = send_with(&mut interpreter, &holder, "=", &[other]);
+        assert!(
+            interpreter.enter(|mutator| mutator.fetch(&equal).as_boolean() == Some(false)),
+            "two Holders of alike state are still compared by identity"
+        );
+    }
+
+    /// A class re-parented onto `Value` whose instance's enclosing object
+    /// is mutable would leave the instance passing as a value that reaches
+    /// a mutable object through `outer`: refused.
+    // spec: runtime.install.values
+    #[test]
+    fn a_reparenting_onto_value_under_a_mutable_enclosing_object_is_refused() {
+        let (mut interpreter, outer_class, outer, _, boxed) = values_instance("Box", "new", &[]);
+        let plain_class = send(&mut interpreter, &boxed, "Plain");
+        let plain = send(&mut interpreter, &plain_class, "new");
+        let box_id = nested_id_of(&mut interpreter, &outer_class, "Box");
+        let plain_id = interpreter.enter(|mutator| {
+            let box_mixin = mutator.heap.mixin(box_id).expect("a row");
+            let nested = mutator
+                .heap
+                .nested_mixins(&box_mixin)
+                .into_iter()
+                .find(|nested| nested.name.as_str() == "Plain")
+                .expect("Plain is nested in Box");
+            mutator.heap.mixin_id(&nested)
+        });
+        let before = snapshot(&mut interpreter, &[plain_id], &[&plain_class, &plain]);
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &plain_class,
+            "public class Plain = Value new ()",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Plain would pass as a value, but a value class's \
+             enclosing objects must be values, and Plain's enclosing object, an instance of \
+             Box, is not one; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[plain_id],
+            &[&plain_class, &plain],
+        );
+        let other = send(&mut interpreter, &plain_class, "new");
+        let equal = send_with(&mut interpreter, &plain, "=", &[other]);
+        assert!(
+            interpreter.enter(|mutator| mutator.fetch(&equal).as_boolean() == Some(false)),
+            "two Plains are still compared by identity"
+        );
+    }
+
+    /// A class re-parented onto `Value` whose instances' slots hold values
+    /// is installed, and its instances become values: two of equal state
+    /// are equal, and one of other state is not.
+    // spec: runtime.install.values
+    #[test]
+    fn a_reparenting_onto_value_whose_slots_hold_values_makes_values() {
+        let (mut interpreter, _, outer, pair_class, first) =
+            values_instance("Pair", "first:second:", &[3, 4]);
+        let three = integer_root(&mut interpreter, 3);
+        let text = interpreter.enter(|mutator| {
+            let text = mutator.new_string("text".to_string());
+            mutator.stash(Value::object(text))
+        });
+        let second = send_with(
+            &mut interpreter,
+            &pair_class,
+            "first:second:",
+            &[three.clone(), text.clone()],
+        );
+        let third = send_with(
+            &mut interpreter,
+            &pair_class,
+            "first:second:",
+            &[three, text],
+        );
+        let answer = install_header(
+            &mut interpreter,
+            &outer,
+            &pair_class,
+            "public class Pair first: aFirst second: aSecond = Value new (| public first = aFirst. public second = aSecond. |)",
+        );
+        assert_eq!(answer, "installed");
+        let equal = send_with(&mut interpreter, &second, "=", &[third]);
+        assert!(interpreter.enter(|mutator| mutator.fetch(&equal).as_boolean() == Some(true)));
+        let unequal = send_with(&mut interpreter, &second, "=", &[first]);
+        assert!(interpreter.enter(|mutator| mutator.fetch(&unequal).as_boolean() == Some(false)));
+    }
+
+    /// An instance whose construction was cut short, a slot still nil,
+    /// passes the value check: an unfilled slot holds `nil`, a value.
+    // spec: runtime.install.values
+    #[test]
+    fn an_instance_under_construction_passes_the_value_check() {
+        let (mut interpreter, escaped, _, point_id) = escaped_and_complete();
+        let check = send(&mut interpreter, &escaped, "check");
+        assert!(is_nil(&mut interpreter, &check), "the slot is still nil");
+        install(
+            &mut interpreter,
+            point_id,
+            &add_method("public added = ( ^3 )"),
+        );
+        assert!(under_construction(&mut interpreter, &escaped));
+        let added = send(&mut interpreter, &escaped, "added");
+        assert_eq!(integer(&mut interpreter, &added), Some(3));
+    }
+
+    /// A module whose `Pair`'s slot initializer runs `action` on the
+    /// instance under construction; `made:` and `cutShort:` install
+    /// `header`, which makes `Pair` a value, from there -- the first
+    /// keeping in `probe` whether the instance's `hash` signalled right
+    /// after the install, while its initializer still ran; the second also
+    /// adding a slot, so that the instance migrates, and then signalling,
+    /// so that its factory never returns.
+    const MID_CONSTRUCTION: &str = indoc! {"
+        class Outer = Object <: Value () (
+          public class Pair with: action = Object new (
+            | public first = 1. public probe = action value: self. public second = 2. |
+          ) ()
+          builderOf: platform header: header = (
+            | builder = (platform mirrors ClassMirror reflecting: Pair) mixin declaration asBuilder. |
+            builder header source: header.
+            ^builder
+          )
+          public made: platform header: header = (
+            | builder = builderOf: platform header: header. |
+            ^Pair with: [:each |
+              builder install.
+              [each hash. false] on: Error do: [:error | true]
+            ]
+          )
+          public cutShort: platform header: header = (
+            | builder = builderOf: platform header: header. box = Array new: 1. |
+            [Pair with: [:each | builder install. box at: 1 put: each. Error signal: 'stop']]
+              on: Error do: [:error | nil].
+            ^box at: 1
+          )
+        ) : ()
+    "};
+
+    /// A root of a `String` of `text`.
+    fn string_root(interpreter: &mut Interpreter, text: &str) -> Root {
+        interpreter.enter(|mutator| {
+            let string = mutator.new_string(text.to_string());
+            mutator.stash(Value::object(string))
+        })
+    }
+
+    /// `Pair` made a value, its slots as they are.
+    const PAIR_MADE_A_VALUE: &str = "public class Pair with: action = Value new (| public first = 1. public probe = action value: self. public second = 2. |)";
+
+    /// The text `hash`'s refusal of a `Pair` under construction carries.
+    const PAIR_NOT_HASHED: &str = concat!(
+        "cannot hash an instance of Pair: it is still under construction, ",
+        "and an instance of a value class is a value only once its factory has returned"
+    );
+
+    /// An instance whose factory runs while an install makes its class a
+    /// value is marked under construction, kept in place -- its `hash`
+    /// signals while its initializer runs on -- and is a value once the
+    /// factory has returned: its mark cleared, its hash its state's, equal
+    /// to a fresh one's.
+    // spec: runtime.install
+    // spec: semantics.value.under-construction
+    #[test]
+    fn an_instance_whose_class_becomes_a_value_while_its_factory_runs_completes_as_a_value() {
+        let (mut interpreter, outer) = load(MID_CONSTRUCTION);
+        let instance = expect_ok(interpreter.instantiate(&outer, &[]), "an Outer");
+        let platform = interpreter.platform();
+        let header = string_root(&mut interpreter, PAIR_MADE_A_VALUE);
+        let made = expect_ok(
+            interpreter.send(
+                &instance,
+                Symbol::intern("made:header:"),
+                &[platform.clone(), header.clone()],
+            ),
+            "a Pair",
+        );
+        let probe = send(&mut interpreter, &made, "probe");
+        assert!(
+            interpreter.enter(|mutator| mutator.fetch(&probe).as_boolean() == Some(true)),
+            "the instance was under construction while its initializer ran"
+        );
+        assert!(!under_construction(&mut interpreter, &made));
+        let hash = send(&mut interpreter, &made, "hash");
+        let again = expect_ok(
+            interpreter.send(
+                &instance,
+                Symbol::intern("made:header:"),
+                &[platform, header],
+            ),
+            "another Pair",
+        );
+        let other_hash = send(&mut interpreter, &again, "hash");
+        assert!(integer(&mut interpreter, &hash).is_some());
+        assert_eq!(
+            integer(&mut interpreter, &hash),
+            integer(&mut interpreter, &other_hash)
+        );
+    }
+
+    /// An instance whose factory runs while an install makes its class a
+    /// value and changes its layout is migrated into a copy marked under
+    /// construction, and stays so once its factory is cut short: `hash`
+    /// signals.
+    // spec: runtime.install
+    // spec: semantics.value.under-construction
+    #[test]
+    fn an_instance_whose_class_becomes_a_value_while_its_factory_runs_and_is_cut_short_stays_under_construction()
+     {
+        let (mut interpreter, outer) = load(MID_CONSTRUCTION);
+        let instance = expect_ok(interpreter.instantiate(&outer, &[]), "an Outer");
+        let platform = interpreter.platform();
+        let header = string_root(
+            &mut interpreter,
+            "public class Pair with: action = Value new (| public first = 1. public probe = action value: self. public second = 2. public added = 3. |)",
+        );
+        let cut_short = expect_ok(
+            interpreter.send(
+                &instance,
+                Symbol::intern("cutShort:header:"),
+                &[platform, header],
+            ),
+            "the Pair cut short",
+        );
+        let fields = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&cut_short).as_object().expect("a Pair");
+            mutator.heap().instance_field_count(object)
+        });
+        assert_eq!(fields, Some(4), "the instance migrated to the new layout");
+        assert!(under_construction(&mut interpreter, &cut_short));
+        match interpreter.send(&cut_short, Symbol::intern("hash"), &[]) {
+            Err(HostSignal::Error(error)) => {
+                assert_eq!(error.message.to_string(), PAIR_NOT_HASHED);
+            }
+            Err(HostSignal::Return) => panic!("a non-local return escaped"),
+            Ok(_) => panic!("the instance cut short answered hash"),
+        }
+    }
+
+    /// A module whose `Sub` is built over `Nested`, both nested value
+    /// classes under the module's instance, which is no value until the
+    /// root is re-parented onto `Value`.
+    const NESTED_OVER_NESTED: &str = indoc! {"
+        class Outer = Object () (
+          public class Nested = Value new () ()
+          public class Sub = Nested new () ()
+        ) : ()
+    "};
+
+    /// A commit that makes an enclosing object a value decides the
+    /// verdicts of the class objects under it superclasses first: `Sub`'s
+    /// walk trusts the record of `Nested`, its value superclass, so
+    /// deciding `Sub` while `Nested` still carried its refusal would leave
+    /// `Sub` refused. `Nested` is tenured before `Sub` is made, and a root's
+    /// re-parenting evaluates no clause and so collects nothing first, so
+    /// that the space's order, young before old, meets `Sub` first.
+    // spec: runtime.install.values
+    #[test]
+    fn a_commit_decides_a_superclass_s_value_verdict_before_its_subclass_s() {
+        let (mut interpreter, outer_class) = load(NESTED_OVER_NESTED);
+        interpreter.set_stress_moves(false);
+        interpreter.set_stress_collect(false);
+        interpreter.set_stress_scavenge(false);
+        let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
+        let nested = send(&mut interpreter, &outer, "Nested");
+        interpreter.collect_now();
+        let sub = send(&mut interpreter, &outer, "Sub");
+        assert!(
+            interpreter.send(&sub, Symbol::intern("new"), &[]).is_err(),
+            "Sub's enclosing object is no value before the install"
+        );
+        let root_id = root_id_of(&mut interpreter, &outer_class);
+        install(
+            &mut interpreter,
+            root_id,
+            &header_edit("class Outer = Value ()"),
+        );
+        drop(send(&mut interpreter, &nested, "new"));
+        drop(send(&mut interpreter, &sub, "new"));
+    }
+
+    /// A module whose installs each answer whether they installed: a
+    /// value check's refusal without a clause (`slotRefused:`), one after
+    /// the clauses ran (`clauseRefused:`), a refusal of another kind after
+    /// them (`clauseAnsweringNoClass:`) and an install that passes
+    /// (`methodAdded:`). Each keeps alive what decides its refusal.
+    const RETRIES: &str = indoc! {"
+        class Outer = Object <: Value () (
+          public class Box = Value new (| public item = 1. |) ()
+          public class Base = Value new () ()
+          public class Enclosing = Base new () (
+            public class Nested = Value new () ()
+          )
+          three = (
+            ^3
+          )
+          builderOf: class platform: platform header: header = (
+            | builder = (platform mirrors ClassMirror reflecting: class) mixin declaration asBuilder. |
+            builder header source: header.
+            ^builder
+          )
+          installed: builder = (
+            ^[builder install. true] on: Error do: [:error | false]
+          )
+          public slotRefused: platform = (
+            | box = Box new. builder = builderOf: Box platform: platform header: 'public class Box = Value new (| public item ::= 1. |)'. |
+            ^{installed: builder. box}
+          )
+          public clauseRefused: platform = (
+            | enclosing = Enclosing new. nested = enclosing Nested new. builder = builderOf: Base platform: platform header: 'public class Base = Object new ()'. |
+            ^{installed: builder. nested}
+          )
+          public clauseAnsweringNoClass: platform = (
+            | builder = builderOf: Base platform: platform header: 'public class Base = three new ()'. |
+            ^{installed: builder. Base}
+          )
+          public methodAdded: platform = (
+            | builder = (platform mirrors ClassMirror reflecting: Box) mixin declaration asBuilder. |
+            builder instanceSide methods addFromSource: 'public added = ( ^3 )'.
+            ^{installed: builder. Box new}
+          )
+        ) : ()
+    "};
+
+    /// The full collections `selector`, sent to `outer` with the
+    /// platform, serves, and whether its install installed.
+    fn collections_of_install(
+        interpreter: &mut Interpreter,
+        outer: &Root,
+        selector: &str,
+    ) -> (usize, bool) {
+        let platform = interpreter.platform();
+        let before = interpreter.collector_statistics().collections;
+        let answer = send_with(interpreter, outer, selector, &[platform]);
+        let collections = interpreter.collector_statistics().collections - before;
+        let installed = interpreter.enter(|mutator| {
+            let answer = mutator.fetch(&answer).as_object().expect("an Array");
+            mutator
+                .heap()
+                .array_element(answer, 0)
+                .and_then(|installed| installed.as_boolean())
+                .expect("a Boolean")
+        });
+        (collections, installed)
+    }
+
+    /// The Installer serves one more full collection and commits once
+    /// more only for a refusal the commit row marks as the value check's
+    /// (its third element) when no collection of its preceded the commit:
+    /// a value check's refusal without clauses takes one, one after the
+    /// clauses' two collections none more, a refusal of another kind
+    /// after them none more, and an install that passes none at all.
+    // spec: runtime.install.values
+    #[test]
+    fn the_installer_commits_again_only_after_an_uncollected_value_check_refusal() {
+        let (mut interpreter, outer_class) = load(RETRIES);
+        // The counts are the Installer's alone: a stress mode's schedule
+        // would serve collections of its own at the install's safepoints.
+        interpreter.set_stress_moves(false);
+        interpreter.set_stress_collect(false);
+        interpreter.set_stress_scavenge(false);
+        interpreter.set_stress_suspend(false);
+        interpreter.set_stress_zone(false);
+        interpreter.set_stress_pause(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "slotRefused:"),
+            (1, false)
+        );
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "clauseRefused:"),
+            (2, false)
+        );
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "clauseAnsweringNoClass:"),
+            (2, false)
+        );
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "methodAdded:"),
+            (0, true)
+        );
+    }
+
+    /// A class re-parented off `Value` whose instance a value's slot holds
+    /// would leave that value, whose own class the install does not touch,
+    /// holding a mutable object: refused, naming the holder and its slot.
+    // spec: runtime.install.values
+    #[test]
+    fn a_class_reparented_off_value_under_a_value_s_slot_is_refused() {
+        let (mut interpreter, outer_class, outer, point_class, point) =
+            values_instance("Point", "new", &[]);
+        let wrapper_class = send(&mut interpreter, &outer, "Wrapper");
+        let wrapper = send(&mut interpreter, &wrapper_class, "new");
+        let point_id = nested_id_of(&mut interpreter, &outer_class, "Point");
+        let before = snapshot(&mut interpreter, &[point_id], &[&point_class, &point]);
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &point_class,
+            "public class Point = Object new (| public x = 1. |)",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Wrapper would pass as a value, but a value object is \
+             deeply immutable, and its slot item holds an instance of Point, which is no value; \
+             nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[point_id],
+            &[&point_class, &point],
+        );
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&point).as_object().expect("a Point");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(is_value, "the Point is still a value");
+        let item = send(&mut interpreter, &wrapper, "item");
+        let slot = send(&mut interpreter, &item, "x");
+        assert_eq!(integer(&mut interpreter, &slot), Some(1));
+    }
+
+    /// A class re-parented off `Value` that no value holds is installed:
+    /// its instances stop being values, and two of alike state are
+    /// compared by identity.
+    // spec: runtime.install.values
+    #[test]
+    fn a_class_reparented_off_value_that_no_value_holds_is_installed() {
+        let (mut interpreter, _, outer, point_class, _) = values_instance("Point", "new", &[]);
+        let answer = install_header(
+            &mut interpreter,
+            &outer,
+            &point_class,
+            "public class Point = Object new (| public x = 1. |)",
+        );
+        assert_eq!(answer, "installed");
+        let first = send(&mut interpreter, &point_class, "new");
+        let second = send(&mut interpreter, &point_class, "new");
+        let equal = send_with(&mut interpreter, &first, "=", &[second]);
+        assert!(interpreter.enter(|mutator| mutator.fetch(&equal).as_boolean() == Some(false)));
+    }
+
+    /// A module root changed from `= Value` to `= Object` under an
+    /// instance of its nested value class would leave that instance
+    /// passing as a value whose enclosing object is mutable: refused,
+    /// naming the nested class and the module instance.
+    // spec: runtime.install.values
+    #[test]
+    fn a_root_reparented_off_value_under_its_values_is_refused() {
+        let source = indoc! {"
+            class Module = Value () (
+              public class Inner = Value new () ()
+            )
+        "};
+        let (mut interpreter, module_class) = load(source);
+        let module = expect_ok(interpreter.instantiate(&module_class, &[]), "a Module");
+        let inner_class = send(&mut interpreter, &module, "Inner");
+        let inner = send(&mut interpreter, &inner_class, "new");
+        let root_id = root_id_of(&mut interpreter, &module_class);
+        let before = snapshot(&mut interpreter, &[root_id], &[&module_class, &module]);
+        let refusal = edit_refusal(
+            &mut interpreter,
+            root_id,
+            &header_edit("class Module = Object new ()"),
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Inner would pass as a value, but a value class's \
+             enclosing objects must be values, and Inner's enclosing object, an instance of \
+             Module, is not one; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[root_id],
+            &[&module_class, &module],
+        );
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&inner).as_object().expect("an Inner");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(is_value, "the Inner is still a value");
+    }
+
+    /// A superclass re-parented off `Value` under a class whose nested
+    /// value class has an instance would leave that instance, whose class
+    /// the install does not re-apply, passing as a value whose enclosing
+    /// object is mutable: refused, naming the nested class and the
+    /// enclosing object.
+    // spec: runtime.install.values
+    #[test]
+    fn a_superclass_reparented_off_value_under_a_nested_value_is_refused() {
+        let (mut interpreter, outer_class, outer, base_class, _) =
+            values_instance("Base", "new", &[]);
+        let enclosing_class = send(&mut interpreter, &outer, "Enclosing");
+        let enclosing = send(&mut interpreter, &enclosing_class, "new");
+        let nested_class = send(&mut interpreter, &enclosing, "Nested");
+        let nested = send(&mut interpreter, &nested_class, "new");
+        let base_id = nested_id_of(&mut interpreter, &outer_class, "Base");
+        let before = snapshot(
+            &mut interpreter,
+            &[base_id],
+            &[&base_class, &enclosing_class, &enclosing],
+        );
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &base_class,
+            "public class Base = Object new ()",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Nested would pass as a value, but a value class's \
+             enclosing objects must be values, and Nested's enclosing object, an instance of \
+             Enclosing, is not one; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[base_id],
+            &[&base_class, &enclosing_class, &enclosing],
+        );
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&nested).as_object().expect("a Nested");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(is_value, "the Nested is still a value");
+    }
+
+    /// A module root changed from `= Value` to `= Object` makes its nested
+    /// class objects no values, and a value of another module holding one
+    /// in its slot would hold a mutable object: refused, naming the holder
+    /// and its slot.
+    // spec: runtime.install.values
+    #[test]
+    fn a_class_object_that_stops_being_a_value_under_a_value_s_slot_is_refused() {
+        let lender_source = indoc! {"
+            class Lender = Value () (
+              public class Lent = Value new () ()
+            )
+        "};
+        let keeper_source = indoc! {"
+            class Keeper = Value () (
+              public class Kept holding: aClass = Value new (| public held = aClass. |) ()
+            )
+        "};
+        let (mut interpreter, lender_class) = load(lender_source);
+        let keeper_class = load_into(&mut interpreter, keeper_source);
+        let lender = expect_ok(interpreter.instantiate(&lender_class, &[]), "a Lender");
+        let keeper = expect_ok(interpreter.instantiate(&keeper_class, &[]), "a Keeper");
+        let lent_class = send(&mut interpreter, &lender, "Lent");
+        let kept_class = send(&mut interpreter, &keeper, "Kept");
+        let kept = send_with(&mut interpreter, &kept_class, "holding:", &[lent_class]);
+        let root_id = root_id_of(&mut interpreter, &lender_class);
+        let before = snapshot(&mut interpreter, &[root_id], &[&lender_class, &lender]);
+        let refusal = edit_refusal(
+            &mut interpreter,
+            root_id,
+            &header_edit("class Lender = Object new ()"),
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Kept would pass as a value, but a value object is \
+             deeply immutable, and its slot held holds the class Lent, which is no value; \
+             nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[root_id],
+            &[&lender_class, &lender],
+        );
+        let held = send(&mut interpreter, &kept, "held");
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&held).as_object().expect("a class object");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(is_value, "the class object is still a value");
     }
 }

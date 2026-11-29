@@ -1596,6 +1596,20 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// made while its superclass clauses were evaluated; nothing was
     /// installed' when a clause brought a class object of the class into
     /// being that the program still reaches at the commit.
+    /// @signals Error with the VM's diagnostic, changing nothing, when the
+    /// install would leave an object the program reaches passing as a
+    /// value without being one, <class name> its class: 'cannot install:
+    /// an instance of <class name> would pass as a value, but a value
+    /// object is deeply immutable, and <level> declares the mutable slot
+    /// <slot>; nothing was installed', 'cannot install: an instance of
+    /// <class name> would pass as a value, but a value class may not
+    /// define ==, and <level> defines it; nothing was installed', 'cannot
+    /// install: an instance of <class name> would pass as a value, but a
+    /// value class's enclosing objects must be values, and <level>'s
+    /// enclosing object, <described>, is not one; nothing was installed'
+    /// and 'cannot install: an instance of <class name> would pass as a
+    /// value, but a value object is deeply immutable, and its slot <slot>
+    /// holds <described>, which is no value; nothing was installed'.
     /// @signals Error with the loader's message, for a builder from source
     /// whose module's id and version another module of the world has
     /// declared since `fromSource:` -- 'two modules are `<id>@<version>`:
@@ -1861,9 +1875,13 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// re-parents each class object over what its clauses answered,
     /// keeping its identity, and migrates its instances by slot name,
     /// running no initializer. A clause that signals propagates what it
-    /// signals, and nothing is installed. An install of no builders
-    /// installs nothing. A builder from source declares its module, and
-    /// is handed the module's declaration besides its texts.
+    /// signals, and nothing is installed. An install that would leave an
+    /// object the program reaches passing as a value without being one
+    /// is refused; an object nothing reaches refuses nothing, since a
+    /// refusal of the value check that no collection preceded is decided
+    /// again after one, with the same epoch and answers. An install of no
+    /// builders installs nothing. A builder from source declares its
+    /// module, and is handed the module's declaration besides its texts.
     ///
     /// @answers the receiver.
     /// @signals ArgumentError carrying the builder, 'an install requires
@@ -1885,8 +1903,12 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// at the commit, 'the superclass clause of
     /// <class name> answered <what it answered>, which is no class', 'the
     /// superclass clause of <class name> answers a class that inherits
-    /// from <class name>', and every diagnostic
-    /// `ClassDeclarationBuilder>>install` lists; and the one
+    /// from <class name>', the four 'cannot install: an instance of <class
+    /// name> would pass as a value, but …; nothing was installed' texts of
+    /// the value check -- a mutable slot, an == below Value, an enclosing
+    /// object that is no value, a slot holding no value -- once a
+    /// collection has been served since program code last ran, and every
+    /// diagnostic `ClassDeclarationBuilder>>install` lists; and the one
     /// `refuseEntries` signals when the VM cannot read an entry.
     public install = (
       |
@@ -1895,6 +1917,7 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
         epoch
         superclasses
         committed
+        collected ::= false.
       |
       /// Nothing to prepare or commit, so that an empty install moves no
       /// epoch and fails no install whose clause it runs in.
@@ -1911,7 +1934,10 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
       /// The clauses run for the class objects the program reaches, never
       /// for one the space still holds though nothing reaches it, so dead
       /// ones are collected first.
-      (self changesClauses: entries) ifTrue: [self collectGarbage].
+      (self changesClauses: entries) ifTrue: [
+        self collectGarbage.
+        collected:: true.
+      ].
       prepared:: vmMirror reflectionPrepareInstall: entries ifFail: [^self refuseEntries].
       (prepared at: 1) ifFalse: [^Error signal: (prepared at: 2)].
       epoch:: prepared at: 2.
@@ -1928,11 +1954,21 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
       ].
       /// A class object a clause made and dropped is no class object the
       /// commit refuses: only one the program still reaches is.
-      superclasses isEmpty ifFalse: [self collectGarbage].
-      committed:: vmMirror reflectionInstall: entries
-          commitEpoch: epoch
-          superclasses: superclasses
-          ifFail: [^self refuseEntries].
+      superclasses isEmpty ifFalse: [
+        self collectGarbage.
+        collected:: true.
+      ].
+      committed:: self commit: entries epoch: epoch superclasses: superclasses.
+      /// The value check judges every object the space holds, so a refusal
+      /// of its may come from one nothing reaches; it is final only once a
+      /// collection was served since program code last ran. Nothing but
+      /// that collection runs before the second commit, which therefore
+      /// sees the same epoch, and an install that passes collects nothing
+      /// more.
+      ((committed at: 1) not and: [collected not and: [committed at: 3]]) ifTrue: [
+        self collectGarbage.
+        committed:: self commit: entries epoch: epoch superclasses: superclasses.
+      ].
       (committed at: 1) ifFalse: [^Error signal: (committed at: 2)].
       (committed at: 2) keysAndValuesDo: [:index :texts |
         (builders at: index) installed: texts by: self.
@@ -1953,6 +1989,30 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
       |
       (prepared at: 1) ifFalse: [^false].
       ^(prepared at: 3) isEmpty not.
+    )
+
+    /// Commits the install of `entries` prepared at `epoch`, through the
+    /// VM's commit row: everything the install changes is changed at once,
+    /// or nothing is.
+    ///
+    /// @param entries the install's entries, an Array as `install` builds
+    /// it.
+    /// @param epoch the install epoch the preparation of `entries`
+    /// answered, a SmallInteger.
+    /// @param superclasses an Array of `{classObject. answer}` pairs, each
+    /// class object the preparation named with what its new superclass
+    /// clause answered.
+    /// @answers `{true. results}`, per entry the texts its builder reads,
+    /// or `{false. diagnostic. byTheValueCheck}` with nothing changed,
+    /// `byTheValueCheck` true when the value check refused the install,
+    /// which an object nothing reaches may have decided.
+    /// @signals Error 'a MirrorBuilder takes a member or a header as a
+    /// String and a name as a Symbol' when the VM cannot read an entry,
+    /// through `refuseEntries`.
+    private commit: entries epoch: epoch superclasses: superclasses = (
+      ^vmMirror reflectionInstall: entries commitEpoch: epoch superclasses: superclasses ifFail: [
+        ^self refuseEntries.
+      ].
     )
 
     /// Asks for a full collection, which the return from this method, a

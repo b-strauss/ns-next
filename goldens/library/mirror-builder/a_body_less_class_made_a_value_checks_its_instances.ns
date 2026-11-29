@@ -1,0 +1,61 @@
+/// A body-less class re-parented onto `Value` has each instance checked
+/// as one of any class: `Mixed`, whose instance holds an `Array` in the
+/// slot its applied mixin declares, is refused, named as the class, and
+/// `Labelled`, whose instance holds a string there, is installed and its
+/// instance becomes a value equal to one made afterwards.
+class ABodyLessClassMadeAValueChecksItsInstances = Value () (
+  public class Holder = Value new () (
+    public class Trait = Object new (
+      |
+        public items = Array new: 1.
+      |
+    ) ()
+
+    public class Plain = Object new (
+      |
+        public label = 'plain'.
+      |
+    ) ()
+
+    public class Mixed = Object new <: Trait.
+
+    public class Labelled = Object new <: Plain.
+  )
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      holder = Holder new.
+      mixed = holder Mixed new.
+      labelled = holder Labelled new.
+      mixedBuilder = (ClassMirror reflecting: Holder) mixin declaration asBuilder.
+      labelledBuilder = (ClassMirror reflecting: Holder) mixin declaration asBuilder.
+    |
+    mixedBuilder
+        instanceSide
+        nestedClasses addFromSource: 'public class Mixed = Value new <: Trait.'.
+    labelledBuilder
+        instanceSide
+        nestedClasses addFromSource: 'public class Labelled = Value new <: Plain.'.
+    transcript
+        show: (outcome: [
+          mixedBuilder install.
+          #installed.
+        ]);
+        newLine;
+        show: (outcome: [
+          labelledBuilder install.
+          #installed.
+        ]);
+        newLine;
+        print: labelled = holder Labelled new;
+        show: ' ';
+        print: mixed = holder Mixed new;
+        newLine.
+  )
+)

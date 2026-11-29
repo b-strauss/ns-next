@@ -1025,6 +1025,23 @@ exist is an instance that passes for a value and is not one.
   other decoded class; a ready-made *instance* decoded from an image is not
   re-checked ("What is still unchecked" in [core-library.md](core-library.md)).
 
+**The conditions are decided where an instance is made, and again for every
+existing value by an install that could break them**
+(`r[runtime.install.values]`; decided with the user on 2026-11-28 and
+2026-11-29). An install can leave an object passing as a value that
+meets a condition no longer -- a mutable slot added to a value class, a
+class re-parented onto `Value`, an `==` defined below it, an enclosing
+object or a held object that stops being a value -- and nothing would
+ever decide it again, since the conditions are checked as an instance is
+made. The install therefore decides them again, before it commits, for
+every object the program reaches that would pass as a value once
+installed, and refuses, atomically, when one would not be one; a class
+with no instance is held to nothing, its verdict decided again for later
+instantiations ("Both of the class-level conditions" above). The
+mechanism, its five routes and its texts are in
+[liveness-and-reflection.md](liveness-and-reflection.md), "A
+MirrorBuilder and an atomic install" and "The complete install".
+
 **"Have been initialized": a value is under construction until its factory
 returns** (`r[semantics.value.under-construction]`; decided with the user on
 2026-11-28). The fourth condition is checked slot by slot as each is
@@ -1047,6 +1064,11 @@ the construction short: the initializer goes on and the factory returns
 Each factory unmarks only its own instance, so a value whose initializer
 builds another of its class completes the inner one first
 (`goldens/library/value/a_value_built_inside_another_ones_initializer_completes_on_its_own.ns`).
+An install that makes an instance's class inherit `Value` while that
+instance's initializer still runs marks it, so that it too is a value
+only once its factory returns (decided with the user on 2026-11-29;
+[liveness-and-reflection.md](liveness-and-reflection.md), "A
+MirrorBuilder and an atomic install", the *Migrate* step).
 
 While an instance is marked, it answers no question whose answer depends
 on its state, and a question whose answer is fixed whatever its state is

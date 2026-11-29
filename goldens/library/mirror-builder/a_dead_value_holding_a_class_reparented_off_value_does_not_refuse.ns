@@ -1,0 +1,45 @@
+/// A value nothing reaches any more does not refuse an install: a `Box`
+/// that held a `Plain` was dropped before `Plain` is re-parented off
+/// `Value`, and the install, which judges only what the program reaches,
+/// is installed. Two `Plain`s are then compared by identity.
+class ADeadValueHoldingAClassReparentedOffValueDoesNotRefuse = Value () (
+  public class Plain = Value new () ()
+
+  public class Box holding: aPlain = Value new (
+    |
+      public item = aPlain.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  /// A `Box` holding `plain`, made and dropped before this method returns.
+  ///
+  /// @param plain the `Plain` the dropped `Box` holds.
+  /// @answers nil.
+  dropABoxHolding: plain = (
+    Box holding: plain.
+    ^nil.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      plain = Plain new.
+      builder = (ClassMirror reflecting: Plain) mixin declaration asBuilder.
+    |
+    dropABoxHolding: plain.
+    builder header source: 'public class Plain = Object new ()'.
+    transcript
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        print: plain = Plain new;
+        newLine.
+  )
+)

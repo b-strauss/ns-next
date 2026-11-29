@@ -1,0 +1,44 @@
+/// Two classes re-parented onto `Value` by one install, an instance of
+/// each holding the other's, are installed: a slot's value is judged by
+/// its class as the install leaves it, and both classes inherit `Value`
+/// afterwards. The two instances still hold each other.
+class TwoClassesMadeValuesTogetherMayHoldEachOther = Value () (
+  public class Left = Object new (
+    |
+      public right = Right left: self.
+    |
+  ) ()
+
+  public class Right left: aLeft = Object new (
+    |
+      public left = aLeft.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      mirrors = platform mirrors.
+      ClassMirror = mirrors ClassMirror.
+      left = Left new.
+      leftBuilder = (ClassMirror reflecting: Left) mixin declaration asBuilder.
+      rightBuilder = (ClassMirror reflecting: Right) mixin declaration asBuilder.
+    |
+    leftBuilder
+        header source: 'public class Left = Value new (| public right = Right left: self. |)'.
+    rightBuilder
+        header source: 'public class Right left: aLeft = Value new (| public left = aLeft. |)'.
+    transcript
+        show: (outcome: [
+          mirrors installAtomically: {leftBuilder. rightBuilder}.
+          #installed.
+        ]);
+        newLine;
+        print: left right left == left;
+        newLine.
+  )
+)

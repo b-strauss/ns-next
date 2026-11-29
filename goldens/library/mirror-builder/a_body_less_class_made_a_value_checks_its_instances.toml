@@ -1,0 +1,6 @@
+rules = ["runtime.install.values"]
+stdout = '''
+cannot install: an instance of Mixed would pass as a value, but a value object is deeply immutable, and its slot items holds an Array of 1, which is no value; nothing was installed
+#installed
+true false
+'''
