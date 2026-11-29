@@ -28,6 +28,27 @@ pub(crate) struct Installed {
     pub(crate) module: Option<Rc<Mixin>>,
 }
 
+/// Why a commit refused an install, with nothing changed.
+pub(crate) struct CommitRefusal {
+    /// The diagnostic the install signals.
+    pub(crate) diagnostic: String,
+    /// Whether the value check refused it (`r[runtime.install.values]`),
+    /// which judges every object the space holds: one nothing reaches any
+    /// more may have decided it, so it holds only once a full collection
+    /// has been served since program code last ran, and the Installer
+    /// commits again after one when it has not served one.
+    pub(crate) by_the_value_check: bool,
+}
+
+impl From<String> for CommitRefusal {
+    fn from(diagnostic: String) -> CommitRefusal {
+        CommitRefusal {
+            diagnostic,
+            by_the_value_check: false,
+        }
+    }
+}
+
 /// What the migration answers: the instances it replaced, their copies in
 /// the new layout at the same positions, and the instances it kept.
 struct Migration<'gc> {
@@ -72,7 +93,7 @@ impl<'gc> Mutator<'gc> {
         entries: &[InstallEntry],
         epoch: u64,
         superclasses: &[(ClassReference<'gc>, Value<'gc>)],
-    ) -> Result<Vec<Installed>, String> {
+    ) -> Result<Vec<Installed>, CommitRefusal> {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
@@ -131,7 +152,11 @@ impl<'gc> Mutator<'gc> {
             &instances,
             &old_names,
             &prepared.clauses_changed,
-        )?;
+        )
+        .map_err(|diagnostic| CommitRefusal {
+            diagnostic,
+            by_the_value_check: true,
+        })?;
 
         // The commit: nothing below fails.
         let old_applications: Vec<Rc<MixinApplication>> = classes
@@ -271,7 +296,9 @@ impl<'gc> Mutator<'gc> {
         } else {
             self.prepare_install(entries)?.epoch
         };
-        let installed = self.commit_install(entries, epoch, &[])?;
+        let installed = self
+            .commit_install(entries, epoch, &[])
+            .map_err(|refusal| refusal.diagnostic)?;
         Ok(installed
             .into_iter()
             .map(|installed| installed.texts)
@@ -2592,10 +2619,13 @@ mod tests {
         let refused = interpreter.enter(|mutator| mutator.commit_install(&entries, epoch, &[]));
         match refused {
             Ok(_) => panic!("a stale commit installed"),
-            Err(diagnostic) => assert_eq!(
-                diagnostic,
-                "an install ran between the preparation and the commit of Inner's install; \
-                 nothing was installed"
+            Err(refusal) => assert_eq!(
+                (refusal.by_the_value_check, refusal.diagnostic.as_str()),
+                (
+                    false,
+                    "an install ran between the preparation and the commit of Inner's install; \
+                     nothing was installed"
+                )
             ),
         }
         assert_unchanged(&mut interpreter, &before, &ids, &objects);
@@ -4334,7 +4364,9 @@ mod tests {
     fn installed(interpreter: &mut Interpreter, entries: &[InstallEntry]) -> Vec<Installed> {
         match interpreter.enter(|mutator| {
             let epoch = mutator.prepare_install(entries)?.epoch;
-            mutator.commit_install(entries, epoch, &[])
+            mutator
+                .commit_install(entries, epoch, &[])
+                .map_err(|refusal| refusal.diagnostic)
         }) {
             Ok(installed) => installed,
             Err(diagnostic) => panic!("the install was refused: {diagnostic}"),

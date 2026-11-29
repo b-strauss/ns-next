@@ -1,0 +1,5 @@
+rules = ["runtime.install.values"]
+stdout = '''
+#installed
+cannot instantiate Inner: a value class's enclosing objects must be values, and its enclosing object, an instance of ADeadValueDoesNotRefuseARootReparentedOffValue, is not one
+'''

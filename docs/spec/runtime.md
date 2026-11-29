@@ -506,9 +506,10 @@ its representation. A module's root evaluates nothing: it takes the superclass i
 
 r[runtime.install.values]
 Before step 5 of [`runtime.install`](#r-runtime.install), the install
-decides, for every object that would pass as a value after it -- every
-instance, a class object excluded, whose class inherits from `Value`
-once installed, whether the install re-applies that class or not --
+decides, for every object the program reaches that would pass as a
+value after it -- every instance, a class object excluded, whose class
+inherits from `Value` once installed, whether the install re-applies
+that class or not --
 §3.1.1's conditions
 ([`semantics.value.conditions`](language/semantics.md#r-semantics.value.conditions))
 on the instance as step 5 would leave it: its class as installed, and
@@ -516,13 +517,17 @@ its slots as the migration keeps them, a slot the install removes not
 read and one it adds `nil`. A value whose class the install does not
 re-apply keeps its class's slots and methods, but an enclosing object of
 its class, or what one of its slots holds -- an instance or a class
-object -- may stop being a value: a module root changed from `= Value`
-to `= Object` under its nested values, or a class re-parented off
-`Value` whose instance a value holds. Each enclosing object and each
+object -- may stop being a value: a superclass re-parented off `Value`
+under a class whose nested value class is not re-applied, a class
+re-parented off `Value` whose instance a value holds, or a module root
+changed from `= Value` to `= Object` whose nested class object a value
+of another module holds. Each enclosing object and each
 slot's value is judged by its class as installed, so two classes the
 install makes values may hold each other's instances, and `nil`, which
 an unfilled slot of an instance under construction holds, is a value.
 The instances of the classes the install re-applies are checked first.
+An object nothing reaches refuses nothing: a refusal holds only for what
+the program reaches when the install commits.
 For the first instance the install meets that fails a
 condition, its conditions checked in the order below, signal the first
 failed one's text and change nothing, `<Class>` the instance's class:

@@ -1376,7 +1376,9 @@ a module declared from source, `nil` and the module's text, a `String`
   (`Mutator::commit_install`), answering `{true. results}`, per entry
   `{declarationText. headerText}`, or for a module declared from source
   `{reifiedMixin. declarationText. headerText}`, or `{false.
-  diagnostic}` with nothing changed.
+  diagnostic. byTheValueCheck}` with nothing changed, `byTheValueCheck`
+  whether the value check refused it (`CommitRefusal`), which judges
+  every object the space holds, garbage included.
 
 Each declines, and the Installer signals `a MirrorBuilder takes a member
 or a header as a String and a name as a Symbol`, for entries it cannot
@@ -1405,7 +1407,14 @@ collection served at a safepoint (`vmMirror garbageCollect:`); it then
 prepares, evaluates each clause, has another full collection served when
 there were any, so that a class object a clause made and dropped is no
 class object the commit refuses, commits, and hands each builder its
-texts. An install of no builders answers at once, preparing and
+texts. A refusal by the value check that came before any collection of
+the install's -- an install that changes no clause collects none -- may
+have been decided by an object nothing reaches, so the Installer has a
+full collection served and commits once more with the same epoch and
+answers, and that answer is final: nothing but the collection runs
+between the two commits, which moves no epoch, and a collection that
+frees a mixin id only makes the second commit prepare the same entries
+again. An install that passes pays nothing for it. An install of no builders answers at once, preparing and
 committing nothing and leaving the epoch, so that it fails no install it
 runs within.
 

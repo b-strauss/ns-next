@@ -95,10 +95,13 @@ impl<'gc> Mutator<'gc> {
     /// its instances. A class object is judged only as what a slot holds,
     /// its own verdict being its enclosing objects'.
     ///
-    /// The walk meets objects nothing reaches as well; the Installer
-    /// serves a full collection before the commit, so what it meets is
-    /// what the program reaches (`docs/design/liveness-and-reflection.md`,
-    /// "The three rows").
+    /// The walk meets objects nothing reaches as well, as the instances
+    /// `refuse_a_false_value` is given do, so every refusal of the check is
+    /// marked as its own (`CommitRefusal::by_the_value_check`): the
+    /// Installer, when no full collection of its preceded the commit, has
+    /// one served and commits again, and only that answer is final, so
+    /// that what refuses is what the program reaches
+    /// (`docs/design/liveness-and-reflection.md`, "The three rows").
     fn refuse_a_value_left_holding_a_non_value(
         &self,
         prediction: &Prediction<'gc>,
