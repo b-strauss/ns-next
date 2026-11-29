@@ -9073,7 +9073,14 @@ an `==` below `Value`, an enclosing object that is no value, and a value
 whose slot holds an object that stops being one -- with four texts, each
 naming the class and the reason. A class with instances re-parented onto
 `Value` whose instances' slots all hold values makes them values; a class
-without instances is refused nothing and has its verdict decided again.
+without instances is refused nothing and has its verdict decided again,
+and so has every class object the commit does not re-apply whose
+enclosing objects' value status the install changes, superclasses first
+(`redecide_every_value_class`). An instance whose construction is still
+running when an install makes its class a value is marked under
+construction (decided with the user on 2026-11-29): `=` and `hash` signal
+until its factory returns, whose `CompleteInstance` clears the mark, the
+running constructions found by the debugger's walk of the stack.
 
 The walk meets dead objects, so a refusal could depend on the collector.
 The commit row's failure answer says whether the value check refused, and
