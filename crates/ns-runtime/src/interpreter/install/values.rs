@@ -133,8 +133,8 @@ impl<'gc> Mutator<'gc> {
     ///
     /// The walk meets objects nothing reaches as well, as the instances
     /// `refuse_a_false_value` is given do, so every refusal of the check is
-    /// marked as its own (`CommitRefusal::by_the_value_check`): the
-    /// Installer, when no full collection of its preceded the commit, has
+    /// marked as one the space decided
+    /// (`CommitRefusal::by_what_the_space_holds`): the Installer, when no full collection of its preceded the commit, has
     /// one served and commits again, and only that answer is final, so
     /// that what refuses is what the program reaches
     /// (`docs/design/liveness-and-reflection.md`, "The three rows").

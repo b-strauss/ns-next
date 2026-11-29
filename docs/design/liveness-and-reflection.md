@@ -862,7 +862,7 @@ alone.
 | a class object of a declaration whose clauses changed, made while they were evaluated and still reached at the commit | `a class object of <name> was made while its superclass clauses were evaluated; nothing was installed` |
 | a new clause that answers no class | `the superclass clause of <name> answered <description>, which is no class` (`Heap::describe`) |
 | a new clause that makes a class inherit from itself | `the superclass clause of <name> answers a class that inherits from <name>` |
-| an instance whose layout would change that the forward refuses | `cannot migrate an instance of <name>, which is not an ordinary object` |
+| an instance the program reaches whose layout would change that the forward refuses | `cannot migrate an instance of <name>, which is not an ordinary object` |
 | an object the program reaches that would pass as a value without being one, route 1: a mutable slot a level declares in the chain of a value class | `cannot install: an instance of <Class> would pass as a value, but a value object is deeply immutable, and <Level> declares the mutable slot <slot>; nothing was installed` |
 | route 3: an `==` a level below `Value` defines in a value class | `cannot install: an instance of <Class> would pass as a value, but a value class may not define ==, and <Level> defines it; nothing was installed` |
 | route 4: an enclosing object of a value class's level that is no value once installed, `<described>` by `Heap::describe` | `cannot install: an instance of <Class> would pass as a value, but a value class's enclosing objects must be values, and <Level>'s enclosing object, <described>, is not one; nothing was installed` |
@@ -935,10 +935,11 @@ as what a slot holds, and an instance still under construction
 passes, its unfilled slots being `nil`.
 
 A refusal holds only for what the program reaches. The walk meets dead
-objects, so the commit row answers whether the value check refused, and
-an Installer that collected nothing during the install serves a full
-collection and commits once more ("The three rows" below); that answer
-is final.
+objects, so the commit row answers whether an object the space holds
+decided the refusal -- the value check's, or the migration's of an
+instance the bulk forward refuses -- and an Installer that collected
+nothing during the install serves a full collection and commits once
+more ("The three rows" below); that answer is final.
 
 **The commit runs nothing and has no safepoint**
 (`r[vm.heap.install-commit-runs-nothing]`).
@@ -1465,9 +1466,10 @@ a module declared from source, `nil` and the module's text, a `String`
   (`Mutator::commit_install`), answering `{true. results}`, per entry
   `{declarationText. headerText}`, or for a module declared from source
   `{reifiedMixin. declarationText. headerText}`, or `{false.
-  diagnostic. byTheValueCheck}` with nothing changed, `byTheValueCheck`
-  whether the value check refused it (`CommitRefusal`), which judges
-  every object the space holds, garbage included.
+  diagnostic. byWhatTheSpaceHolds}` with nothing changed,
+  `byWhatTheSpaceHolds` whether an object the space holds, garbage
+  included, decided it -- the value check or an unmigratable instance
+  (`CommitRefusal`).
 
 Each declines, and the Installer signals `a MirrorBuilder takes a member
 or a header as a String and a name as a Symbol`, for entries it cannot
@@ -1496,9 +1498,11 @@ collection served at a safepoint (`vmMirror garbageCollect:`); it then
 prepares, evaluates each clause, has another full collection served when
 there were any, so that a class object a clause made and dropped is no
 class object the commit refuses, commits, and hands each builder its
-texts. A refusal by the value check that came before any collection of
-the install's -- an install that changes no clause collects none -- may
-have been decided by an object nothing reaches, so the Installer has a
+texts. A refusal an object the space holds decided -- the value check's,
+or the migration's of an instance the bulk forward refuses -- that came
+before any collection of the install's -- an install that changes no
+clause collects none -- may have been decided by an object nothing
+reaches, so the Installer has a
 full collection served and commits once more with the same epoch and
 answers, and that answer is final: nothing but the collection runs
 between the two commits, which moves no epoch, and a collection that

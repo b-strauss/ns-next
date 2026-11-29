@@ -32,19 +32,20 @@ pub(crate) struct Installed {
 pub(crate) struct CommitRefusal {
     /// The diagnostic the install signals.
     pub(crate) diagnostic: String,
-    /// Whether the value check refused it (`r[runtime.install.values]`),
-    /// which judges every object the space holds: one nothing reaches any
-    /// more may have decided it, so it holds only once a full collection
-    /// has been served since program code last ran, and the Installer
-    /// commits again after one when it has not served one.
-    pub(crate) by_the_value_check: bool,
+    /// Whether an object the space holds decided it -- an instance the
+    /// migration could not forward, or one the value check judged
+    /// (`r[runtime.install.values]`) -- which may be one nothing reaches
+    /// any more: such a refusal holds only once a full collection has been
+    /// served since program code last ran, and the Installer commits again
+    /// after one when it has not served one.
+    pub(crate) by_what_the_space_holds: bool,
 }
 
 impl From<String> for CommitRefusal {
     fn from(diagnostic: String) -> CommitRefusal {
         CommitRefusal {
             diagnostic,
-            by_the_value_check: false,
+            by_what_the_space_holds: false,
         }
     }
 }
@@ -121,13 +122,18 @@ impl<'gc> Mutator<'gc> {
             |class| self.follows_a_reparenting(class, &reparented),
         );
         let class_positions = self.class_positions(&classes);
+        // The walk meets instances nothing reaches as well.
         self.refuse_an_unmigratable_instance(
             &classes,
             &class_positions,
             &instances,
             &fresh_by_id,
             &reparented,
-        )?;
+        )
+        .map_err(|diagnostic| CommitRefusal {
+            diagnostic,
+            by_what_the_space_holds: true,
+        })?;
         // Before anything is replaced: the chains the commit builds, on
         // which every refusal that depends on them -- the value check -- is
         // decided.
@@ -155,7 +161,7 @@ impl<'gc> Mutator<'gc> {
         )
         .map_err(|diagnostic| CommitRefusal {
             diagnostic,
-            by_the_value_check: true,
+            by_what_the_space_holds: true,
         })?;
         let value_status_change = self.value_status_change(&prediction, &classes);
         // Before any class changes: an instance whose factory is still
@@ -2665,7 +2671,7 @@ mod tests {
         match refused {
             Ok(_) => panic!("a stale commit installed"),
             Err(refusal) => assert_eq!(
-                (refusal.by_the_value_check, refusal.diagnostic.as_str()),
+                (refusal.by_what_the_space_holds, refusal.diagnostic.as_str()),
                 (
                     false,
                     "an install ran between the preparation and the commit of Inner's install; \
@@ -5200,6 +5206,7 @@ mod tests {
     /// A module whose `Sub` is built over `Nested`, both nested value
     /// classes under the module's instance, which is no value until the
     /// root is re-parented onto `Value`.
+    #[cfg(debug_assertions)]
     const NESTED_OVER_NESTED: &str = indoc! {"
         class Outer = Object () (
           public class Nested = Value new () ()
@@ -5214,6 +5221,7 @@ mod tests {
     /// `Sub` refused. `Nested` is tenured before `Sub` is made, and a root's
     /// re-parenting evaluates no clause and so collects nothing first, so
     /// that the space's order, young before old, meets `Sub` first.
+    #[cfg(debug_assertions)]
     // spec: runtime.install.values
     #[test]
     fn a_commit_decides_a_superclass_s_value_verdict_before_its_subclass_s() {
@@ -5242,12 +5250,16 @@ mod tests {
     /// A module whose installs each answer whether they installed: a
     /// value check's refusal without a clause (`slotRefused:`), one after
     /// the clauses ran (`clauseRefused:`), a refusal of another kind after
-    /// them (`clauseAnsweringNoClass:`) and an install that passes
-    /// (`methodAdded:`). Each keeps alive what decides its refusal.
+    /// them (`clauseAnsweringNoClass:`), a slot added to `Plain`, which an
+    /// unmigratable instance the test makes refuses (`plainSlotAdded:`),
+    /// and an install that passes (`methodAdded:`). Each but
+    /// `plainSlotAdded:` keeps alive what decides its refusal.
+    #[cfg(debug_assertions)]
     const RETRIES: &str = indoc! {"
         class Outer = Object <: Value () (
           public class Box = Value new (| public item = 1. |) ()
           public class Base = Value new () ()
+          public class Plain = Object new (| public x = 1. |) ()
           public class Enclosing = Base new () (
             public class Nested = Value new () ()
           )
@@ -5274,6 +5286,10 @@ mod tests {
             | builder = builderOf: Base platform: platform header: 'public class Base = three new ()'. |
             ^{installed: builder. Base}
           )
+          public plainSlotAdded: platform = (
+            | builder = builderOf: Plain platform: platform header: 'public class Plain = Object new (| public x = 1. public y = 2. |)'. |
+            ^{installed: builder. Plain}
+          )
           public methodAdded: platform = (
             | builder = (platform mirrors ClassMirror reflecting: Box) mixin declaration asBuilder. |
             builder instanceSide methods addFromSource: 'public added = ( ^3 )'.
@@ -5284,6 +5300,7 @@ mod tests {
 
     /// The full collections `selector`, sent to `outer` with the
     /// platform, serves, and whether its install installed.
+    #[cfg(debug_assertions)]
     fn collections_of_install(
         interpreter: &mut Interpreter,
         outer: &Root,
@@ -5304,18 +5321,11 @@ mod tests {
         (collections, installed)
     }
 
-    /// The Installer serves one more full collection and commits once
-    /// more only for a refusal the commit row marks as the value check's
-    /// (its third element) when no collection of its preceded the commit:
-    /// a value check's refusal without clauses takes one, one after the
-    /// clauses' two collections none more, a refusal of another kind
-    /// after them none more, and an install that passes none at all.
-    // spec: runtime.install.values
-    #[test]
-    fn the_installer_commits_again_only_after_an_uncollected_value_check_refusal() {
-        let (mut interpreter, outer_class) = load(RETRIES);
-        // The counts are the Installer's alone: a stress mode's schedule
-        // would serve collections of its own at the install's safepoints.
+    /// Switches off every stress schedule that serves collections or
+    /// rebuilds the stack, so that the collections an install serves are
+    /// the Installer's alone.
+    #[cfg(debug_assertions)]
+    fn without_collecting_stress(interpreter: &mut Interpreter) {
         interpreter.set_stress_moves(false);
         interpreter.set_stress_collect(false);
         interpreter.set_stress_scavenge(false);
@@ -5324,6 +5334,20 @@ mod tests {
         interpreter.set_stress_pause(false);
         interpreter.set_stress_breakpoints(false);
         interpreter.set_stress_step(false);
+    }
+
+    /// The Installer serves one more full collection and commits once
+    /// more only for a refusal the commit row marks as decided by what the
+    /// space holds (its third element) when no collection of its preceded
+    /// the commit: a value check's refusal without clauses takes one, one
+    /// after the clauses' two collections none more, a refusal of another
+    /// kind after them none more, and an install that passes none at all.
+    #[cfg(debug_assertions)]
+    // spec: runtime.install.values
+    #[test]
+    fn the_installer_commits_again_only_after_an_uncollected_refusal_the_space_decided() {
+        let (mut interpreter, outer_class) = load(RETRIES);
+        without_collecting_stress(&mut interpreter);
         let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
         assert_eq!(
             collections_of_install(&mut interpreter, &outer, "slotRefused:"),
@@ -5340,6 +5364,43 @@ mod tests {
         assert_eq!(
             collections_of_install(&mut interpreter, &outer, "methodAdded:"),
             (0, true)
+        );
+    }
+
+    /// An instance the bulk forward refuses refuses an install that would
+    /// migrate it only while the program reaches it: one nothing reaches
+    /// any more is collected before the Installer commits again. No
+    /// program instance has such a format, so the test makes one, a byte
+    /// object of a program class, kept in the old space by a collection
+    /// so that only a full one frees it. Either way the refusal, decided
+    /// before any collection of the Installer's, takes one more.
+    #[cfg(debug_assertions)]
+    // spec: runtime.install
+    #[test]
+    fn an_unmigratable_instance_nothing_reaches_refuses_nothing() {
+        let (mut interpreter, outer_class) = load(RETRIES);
+        without_collecting_stress(&mut interpreter);
+        let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
+        let plain_class = send(&mut interpreter, &outer, "Plain");
+        let unmigratable = interpreter.enter(|mutator| {
+            let class = mutator
+                .fetch(&plain_class)
+                .as_object()
+                .expect("a class object");
+            let object = mutator.heap.allocate_zeroed_byte_array(class, 1);
+            mutator.stash(Value::object(object))
+        });
+        interpreter.collect_now();
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "plainSlotAdded:"),
+            (1, false),
+            "an unmigratable instance the program reaches refuses the install"
+        );
+        drop(unmigratable);
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "plainSlotAdded:"),
+            (1, true),
+            "an unmigratable instance nothing reaches refuses nothing"
         );
     }
 

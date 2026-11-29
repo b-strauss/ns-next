@@ -462,7 +462,11 @@ A builder `fromSource:` in the list declares a module
    not, until its factory returns. Then move the install epoch. Before this step, an install that
    would leave an object passing as a value without being one signals and
    changes nothing
-   ([`runtime.install.values`](#r-runtime.install.values)).
+   ([`runtime.install.values`](#r-runtime.install.values)), and so does
+   one whose layout change would reach an instance ForwardIdentity
+   refuses: signal `cannot migrate an instance of Inner, which is not an
+   ordinary object`. Either refusal holds only for an object the program
+   reaches when the install commits: one nothing reaches refuses nothing.
 6. A running activation finishes with the code it began with; every send
    after step 5 finds the new methods.
 

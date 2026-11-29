@@ -863,6 +863,12 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
         val action = NewspeakForceReturnAction()
         fun enabledOn(frame: XStackFrame): Boolean {
             onEdt { session.setCurrentStackFrame(checkNotNull(session.suspendContext).activeExecutionStack!!, frame) }
+            // The session takes the selected frame asynchronously; the action reads the one it has taken.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS)
+            while (session.currentStackFrame !== frame) {
+                if (System.nanoTime() > deadline) throw AssertionError("the frame was not selected within $WAIT_SECONDS s")
+                Thread.sleep(POLL_MILLISECONDS)
+            }
             val context = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(XDebugSession.DATA_KEY, session).build()
             val event = TestActionEvent.createTestEvent(action, context)
             action.update(event)
