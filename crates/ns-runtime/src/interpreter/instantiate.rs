@@ -1904,12 +1904,65 @@ pub(crate) fn check_value_slot<'gc>(
 /// about everything this one accepts and that one unfolds, and they
 /// disagreed about `Value new` until 2026-09-23.
 pub(crate) fn is_a_value<'gc>(mutator: &Mutator<'gc>, object: ObjectReference<'gc>) -> bool {
-    if mutator.heap().is_class(object) {
-        return class_object_is_a_value(mutator, object);
+    is_a_value_in(mutator, object, &CurrentView(mutator.heap()))
+}
+
+/// What the value predicate asks of a class object beyond what the heap
+/// alone says of it: whether its application inherits `Value`, and its
+/// enclosing objects. One predicate, `is_a_value_in`, answers over any
+/// view, so that the install's prediction, which answers these questions
+/// of the classes as its commit will leave them, decides "is a value" as
+/// the running program will once the commit is made.
+pub(crate) trait ValueView<'gc> {
+    /// Whether `class`'s application inherits `Value`
+    /// (`MixinApplication::inherits_value`); `false` for no class object.
+    fn inherits_value(&self, class: ClassReference<'gc>) -> bool;
+    /// `class`'s level's enclosing object (`Heap::class_enclosing`).
+    fn enclosing(&self, class: ClassReference<'gc>) -> Option<ObjectReference<'gc>>;
+    /// The enclosing object of `class`'s declaration scope
+    /// (`Heap::class_declaration_scope`): `None` for a class object with
+    /// no declaration scope, `Some(None)` for a scope with no enclosing
+    /// object.
+    fn declaration_enclosing(
+        &self,
+        class: ClassReference<'gc>,
+    ) -> Option<Option<ObjectReference<'gc>>>;
+}
+
+/// The view of the classes as they are now, answered from the heap.
+pub(crate) struct CurrentView<'a, 'gc>(pub(crate) &'a Heap<'gc>);
+
+impl<'gc> ValueView<'gc> for CurrentView<'_, 'gc> {
+    fn inherits_value(&self, class: ClassReference<'gc>) -> bool {
+        self.0.class_inherits_value(class)
     }
-    mutator
-        .heap()
-        .class_inherits_value(mutator.heap().object_class(object))
+
+    fn enclosing(&self, class: ClassReference<'gc>) -> Option<ObjectReference<'gc>> {
+        self.0.class_enclosing(class)
+    }
+
+    fn declaration_enclosing(
+        &self,
+        class: ClassReference<'gc>,
+    ) -> Option<Option<ObjectReference<'gc>>> {
+        self.0
+            .class_declaration_scope(class)
+            .map(|scope| scope.enclosing)
+    }
+}
+
+/// `is_a_value` over `view`: whether `object` is a value object when its
+/// classes are as `view` answers them.
+pub(crate) fn is_a_value_in<'gc>(
+    mutator: &Mutator<'gc>,
+    object: ObjectReference<'gc>,
+    view: &impl ValueView<'gc>,
+) -> bool {
+    let heap = mutator.heap();
+    if heap.is_class(object) {
+        return class_object_is_a_value_in(mutator, object, view);
+    }
+    view.inherits_value(heap.object_class(object))
 }
 
 /// Whether the class object `class` is a value: exactly when its enclosing
@@ -1930,34 +1983,35 @@ pub(crate) fn class_object_is_a_value<'gc>(
     mutator: &Mutator<'gc>,
     class: ClassReference<'gc>,
 ) -> bool {
+    class_object_is_a_value_in(mutator, class, &CurrentView(mutator.heap()))
+}
+
+/// `class_object_is_a_value` over `view`.
+fn class_object_is_a_value_in<'gc>(
+    mutator: &Mutator<'gc>,
+    class: ClassReference<'gc>,
+    view: &impl ValueView<'gc>,
+) -> bool {
+    let heap = mutator.heap();
     // An enclosing object is always an instance, never a class object, so
     // this does not recurse -- and an image that claims otherwise gets
     // `false`, the answer that refuses rather than accepts.
     let is_a_value = |enclosing: Option<ObjectReference<'gc>>| match enclosing {
         None => true,
         Some(enclosing) => {
-            !mutator.heap().is_class(enclosing)
-                && mutator
-                    .heap()
-                    .class_inherits_value(mutator.heap().object_class(enclosing))
+            !heap.is_class(enclosing) && view.inherits_value(heap.object_class(enclosing))
         }
     };
     // A body-less declaration's class object has two enclosing objects,
     // its declaration's and its level's (§3.3, §6), and is a value only
     // when both are; its metaclass shares its verdict. The level's own is
     // asked first, and the scope only of a class object that has one.
-    let heap = mutator.heap();
-    if !is_a_value(heap.class_enclosing(class)) {
+    if !is_a_value(view.enclosing(class)) {
         return false;
     }
     let instance_side = heap.class_this_class(class).unwrap_or(class);
-    if !heap.class_has_declaration_scope(instance_side) {
-        return true;
-    }
-    is_a_value(
-        heap.class_declaration_scope(instance_side)
-            .and_then(|scope| scope.enclosing),
-    )
+    view.declaration_enclosing(instance_side)
+        .is_none_or(is_a_value)
 }
 
 /// The refusal itself, off the checking path so that the check stays a

@@ -1289,6 +1289,80 @@ pub struct MutableValueSlot {
     pub slot: Symbol,
 }
 
+/// §3.1.1's facts about one application's chain: whether it reaches
+/// `Value`, its first mutable slot and the first level below `Value` that
+/// declares an identity method. One derivation, `over`, which both
+/// `Mutator::apply_mixin` and the install's prediction of a chain it has
+/// not built yet call, so that what the install predicts is what the
+/// commit builds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ValueFacts {
+    /// `MixinApplication::inherits_value`.
+    pub(crate) inherits_value: bool,
+    /// `MixinApplication::first_mutable_slot`.
+    pub(crate) first_mutable_slot: Option<MutableValueSlot>,
+    /// `MixinApplication::identity_method`.
+    pub(crate) identity_method: Option<Symbol>,
+}
+
+impl ValueFacts {
+    /// The facts of `mixin` applied over a superclass whose facts are
+    /// `superclass` (`None` for no superclass); `is_value_mixin` says
+    /// whether `mixin` is `Value`'s own.
+    ///
+    /// `Value`'s own level inherits `Value`, since §3.2's "subclass of" is
+    /// inclusive. The first mutable slot is recorded whether or not the
+    /// chain inherits `Value`, superclass levels first: a `<:` clause can
+    /// put `Value`'s level below a class that declares one (§6.2). The
+    /// identity method is the superclass's, or else this level's when the
+    /// chain inherits `Value` and this level is not `Value`'s own, whose
+    /// `==` §3.1.1's next sentence allows; a level above `Value` never
+    /// counts, since `Value`'s `==` overrides whatever it declares.
+    pub(crate) fn over(
+        superclass: Option<&ValueFacts>,
+        mixin: &Mixin,
+        is_value_mixin: bool,
+    ) -> ValueFacts {
+        let inherits_value =
+            is_value_mixin || superclass.is_some_and(|superclass| superclass.inherits_value);
+        let first_mutable_slot = superclass
+            .and_then(|superclass| superclass.first_mutable_slot)
+            .or_else(|| {
+                mixin
+                    .slots
+                    .iter()
+                    .find(|slot| slot.mutable)
+                    .map(|slot| MutableValueSlot {
+                        class: mixin.name,
+                        slot: slot.name,
+                    })
+            });
+        let identity_method = superclass
+            .and_then(|superclass| superclass.identity_method)
+            .or_else(|| {
+                (inherits_value
+                    && !is_value_mixin
+                    && mixin.compiled_method(Symbol::IDENTICAL).is_some())
+                .then_some(mixin.name)
+            });
+        ValueFacts {
+            inherits_value,
+            first_mutable_slot,
+            identity_method,
+        }
+    }
+
+    /// The facts of an application already built, as `over` decided them
+    /// when it was.
+    pub(crate) fn of_application(application: &MixinApplication) -> ValueFacts {
+        ValueFacts {
+            inherits_value: application.inherits_value,
+            first_mutable_slot: application.first_mutable_slot,
+            identity_method: application.identity_method,
+        }
+    }
+}
+
 /// Why a module's root class breaks the root rule (§6.1, §3.8): its
 /// clauses name something other than `Object`, `Value` or `Object <: Value`,
 /// or send them anything but the superclass clause's `new`. The resolver
@@ -1407,6 +1481,14 @@ pub struct MixinApplication {
     /// turns it into a refusal only where the chain inherits `Value`, so a
     /// class with no value in its chain keeps its mutable slots legally.
     pub first_mutable_slot: Option<MutableValueSlot>,
+    /// The first level below `Value` in this application's chain whose
+    /// mixin declares an instance-side `==` (`ValueFacts::over` says which
+    /// levels count), whether or not a refusal of higher rank masks it in
+    /// `instantiation_refusal`. Kept so that `ValueFacts::of_application`
+    /// answers it exactly in one read, where rebuilding it would have to
+    /// walk a chain an image chooses the length of and tell `Value`'s own
+    /// level from the others without the interpreter at hand.
+    pub identity_method: Option<Symbol>,
     /// What `interpreter::instantiate` refuses before allocating an
     /// instance, computed once per application by `Mutator::apply_mixin`:
     /// a root clause defect (on this level or inherited), `first_mutable_slot`
@@ -2109,6 +2191,7 @@ mod application_chain_tests {
                         superclass: chain.take(),
                         inherits_value: false,
                         first_mutable_slot: None,
+                        identity_method: None,
                         instantiation_refusal: None,
                         nested_slot: IdentityMap::default(),
                         declared_slots: Vec::new(),
