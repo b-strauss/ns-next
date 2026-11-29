@@ -157,6 +157,7 @@ impl<'gc> Mutator<'gc> {
             diagnostic,
             by_the_value_check: true,
         })?;
+        let value_status_change = self.value_status_change(&prediction, &classes);
 
         // The commit: nothing below fails.
         let old_applications: Vec<Rc<MixinApplication>> = classes
@@ -183,6 +184,12 @@ impl<'gc> Mutator<'gc> {
             &reparentings,
             &reparented,
         );
+        // Every chain is built: a class object the commit does not
+        // re-apply may still sit under an enclosing object that became a
+        // value or stopped being one.
+        if value_status_change.lost || value_status_change.gained {
+            self.redecide_every_value_class();
+        }
         #[cfg(debug_assertions)]
         prediction.verify_against_commit(self, &classes);
         let migration = self.migrate(

@@ -461,9 +461,10 @@ impl<'gc> Mutator<'gc> {
     }
     /// Records, or clears, §3.1.1's enclosing-object verdict on `class`, a
     /// nested class object re-applied over a chain an install may have
-    /// changed, as `nested::after_clause` records it when the class object
-    /// is made: decided, not signalled, so that only an instantiation
-    /// refuses.
+    /// changed, or one under an enclosing object whose value status the
+    /// install changed (`redecide_every_value_class`), as
+    /// `nested::after_clause` records it when the class object is made:
+    /// decided, not signalled, so that only an instantiation refuses.
     ///
     /// A body-less declaration's class object is held to its declaration's
     /// enclosing object and to its level's, as `nested::body_less_class`
@@ -509,6 +510,44 @@ impl<'gc> Mutator<'gc> {
         };
         if !written {
             unreachable!("internal: a re-applied class is a class object");
+        }
+    }
+
+    /// Decides §3.1.1's enclosing-object verdict again
+    /// (`redecide_value_class`) on every class object of the space that is
+    /// no metaclass and inherits `Value` or carries a refusal, in the
+    /// order of their chains' lengths, so that each superclass is decided
+    /// before what is built over it: `check_value_class`'s walk trusts a
+    /// value class's record above it. Asked by a commit that made some
+    /// class start or stop inheriting `Value`, or some class object start
+    /// or stop being a value: a nested class the commit does not re-apply
+    /// keeps its chain, but an enclosing object of it may have become a
+    /// value or stopped being one, and its record, decided when the class
+    /// object was made, would let its instantiation make a false value or
+    /// refuse a true one. Recording runs nothing and cannot fail.
+    pub(super) fn redecide_every_value_class(&mut self) {
+        let heap = &self.heap;
+        let mut candidates: Vec<(usize, ClassReference<'gc>)> = Vec::new();
+        heap.each_object(|object| {
+            if !heap.is_class(object)
+                || heap.class_this_class(object).is_some()
+                || !(heap.class_inherits_value(object)
+                    || heap.class_value_refusal(object).is_some())
+            {
+                return;
+            }
+            let mut depth = 0;
+            let mut level = heap.class_superclass(object);
+            while let Some(superclass) = level {
+                depth += 1;
+                level = heap.class_superclass(superclass);
+            }
+            candidates.push((depth, object));
+        });
+        candidates.sort_by_key(|(depth, _)| *depth);
+        for (_, class) in candidates {
+            let inherits_value = self.heap.class_inherits_value(class);
+            self.redecide_value_class(class, inherits_value);
         }
     }
 }

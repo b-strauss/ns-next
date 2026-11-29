@@ -876,7 +876,16 @@ A class *without* instances breaks nothing an object holds: when its
 re-parented chain breaks §3.1.1's conditions, the commit only decides the
 class object's value-class verdict again, as its creation does
 (`redecide_value_class`), and only an instantiation of it signals, with
-the text an instantiation of such a class always signals. A class *with*
+the text an instantiation of such a class always signals. The same holds
+for a nested class object the commit does not re-apply whose enclosing
+object starts or stops being a value -- its enclosing object an instance
+of a class re-parented onto or off `Value`: once some class or class
+object of the install changes value status, either way, the commit
+decides the verdict of every class object of the space again,
+superclasses first, since the walk of `check_value_class` trusts the
+record of a value class above it (`redecide_every_value_class`), so that
+a recorded refusal goes where the enclosing object became a value and
+one is recorded where it stopped being one. A class *with*
 instances is held by the install's value check
 (`r[runtime.install.values]`; `interpreter/install/values.rs`), because
 §3.1.1 defines when an *object* is a value and an instance that passes
@@ -980,7 +989,10 @@ below):
   (`Heap::class_set_superclass`, its `<:` levels built anew), and decides
   its value-class verdict again. The application cache misses for each,
   since `replace_mixin` forgets the id's keys and a subclass's superclass
-  application is new.
+  application is new. Once every chain is built, a commit that changed
+  some class's or class object's value status decides every class
+  object's verdict again, superclasses first
+  (`redecide_every_value_class`).
 - *Record successors*: an old application whose level keeps its slot
   base and its own slots, by name and in order, records the new one as
   its successor (`Heap::record_successor`), and every earlier predecessor

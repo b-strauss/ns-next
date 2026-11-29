@@ -1,0 +1,40 @@
+/// A superclass re-parented onto `Value` under a class whose nested value
+/// class has a class object whose instantiation was refused clears that
+/// refusal: the nested class, which the install does not re-apply, has its
+/// verdict decided again, and its enclosing object is a value now.
+class ANestedValueClassUnderASuperclassReparentedOntoValueIsInstantiated = Value () (
+  public class Base = Object new () ()
+
+  public class Enclosing = Base new () (
+    public class Nested = Value new (
+      |
+        public tag = 1.
+      |
+    ) ()
+  )
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      enclosing = Enclosing new.
+      nestedClass = enclosing Nested.
+      builder = (ClassMirror reflecting: Base) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Base = Value new ()'.
+    transcript
+        show: (outcome: [nestedClass new = nestedClass new]);
+        newLine;
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        show: (outcome: [nestedClass new = nestedClass new]);
+        newLine.
+  )
+)

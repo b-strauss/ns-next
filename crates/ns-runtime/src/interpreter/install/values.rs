@@ -33,7 +33,43 @@ enum ClassVerdict {
     Slots(Vec<(usize, Symbol)>),
 }
 
+/// Which ways the commit changes value status among the classes it
+/// re-applies: whether one of them stops inheriting `Value` or, as a class
+/// object, stops being a value (`lost`), and whether one starts to
+/// (`gained`).
+pub(super) struct ValueStatusChange {
+    pub(super) lost: bool,
+    pub(super) gained: bool,
+}
+
 impl<'gc> Mutator<'gc> {
+    /// How the commit `prediction` predicts changes value status among
+    /// `classes`, each class asked as it is now and as the commit will
+    /// leave it: what decides both whether the value check must walk every
+    /// other value and whether the commit must decide every nested class
+    /// object's verdict again (`Mutator::redecide_every_value_class`).
+    pub(super) fn value_status_change(
+        &self,
+        prediction: &Prediction<'gc>,
+        classes: &[ClassReference<'gc>],
+    ) -> ValueStatusChange {
+        let heap = self.heap();
+        let view = prediction.view(heap);
+        let mut change = ValueStatusChange {
+            lost: false,
+            gained: false,
+        };
+        for (position, class) in classes.iter().enumerate() {
+            let inherits_now = heap.class_inherits_value(*class);
+            let inherits_after = prediction.class(position).facts.inherits_value;
+            let value_now = is_a_value(self, *class);
+            let value_after = is_a_value_in(self, *class, &view);
+            change.lost |= (inherits_now && !inherits_after) || (value_now && !value_after);
+            change.gained |= (!inherits_now && inherits_after) || (!value_now && value_after);
+        }
+        change
+    }
+
     /// Refuses the install when an instance of a class it re-applies would
     /// pass as a value afterwards without being one: §3.1.1's conditions
     /// checked, for each instance in `instances`' order, on its class as
@@ -109,11 +145,7 @@ impl<'gc> Mutator<'gc> {
     ) -> Result<(), String> {
         let heap = self.heap();
         let view = prediction.view(heap);
-        let loses = classes.iter().enumerate().any(|(position, class)| {
-            (heap.class_inherits_value(*class) && !prediction.class(position).facts.inherits_value)
-                || (is_a_value(self, *class) && !is_a_value_in(self, *class, &view))
-        });
-        if !loses {
+        if !self.value_status_change(prediction, classes).lost {
             return Ok(());
         }
         let mut verdicts: IdentityMap<usize, ClassVerdict> = IdentityMap::default();

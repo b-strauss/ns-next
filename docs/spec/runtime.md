@@ -550,7 +550,12 @@ failed one's text and change nothing, `<Class>` the instance's class:
 
 A class without instances is held to nothing here: an install may leave
 it unfit for instantiation, which refuses where an instance would be
-made, as for every value class.
+made, as for every value class. That holds for a class the install does
+not re-apply as well: once an enclosing object of its class object
+stops being a value -- an instance of a class the install re-parents off
+`Value` -- its instantiation signals §3.1.1's enclosing-object text, and
+once each of them is a value again -- an instance of a class the install
+re-parents onto `Value` -- its instantiation no longer signals it.
 
 r[runtime.install.epoch]
 Anything installed, or any module loaded, between an install's

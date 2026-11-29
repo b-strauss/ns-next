@@ -1,0 +1,43 @@
+/// A superclass re-parented off `Value` under a class whose nested value
+/// class has a class object but no instance is installed, and the nested
+/// class, which the install does not re-apply, has its verdict decided
+/// again: its enclosing object is no value any more, so its instantiation
+/// is refused, as it would be had the class object been made after the
+/// install.
+class ANestedValueClassWithoutInstancesUnderASuperclassReparentedOffValueRefusesItsInstantiation
+    = Value () (
+  public class Base = Value new () ()
+
+  public class Enclosing = Base new () (
+    public class Nested = Value new (
+      |
+        public tag = 1.
+      |
+    ) ()
+  )
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      enclosing = Enclosing new.
+      nestedClass = enclosing Nested.
+      builder = (ClassMirror reflecting: Base) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Base = Object new ()'.
+    transcript
+        show: (outcome: [nestedClass new = nestedClass new]);
+        newLine;
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        show: (outcome: [nestedClass new = nestedClass new]);
+        newLine.
+  )
+)
