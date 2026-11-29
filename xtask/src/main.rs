@@ -240,19 +240,21 @@ const WORKING_COPY: &str = "/work";
 /// where it sees them: the working copy, so that it and the build directory
 /// outlive the container and a second run builds incrementally, and the
 /// build never writes into the checkout; its build directory, a volume of
-/// its own, which the copy leaves alone; and cargo's registry, so that a
-/// run downloads no crate an earlier one did. Each checkout has volumes of
+/// its own, which the copy leaves alone; and cargo's registry and git
+/// checkouts, so that a run downloads no crate and clones no git dependency
+/// (mimalloc) an earlier one did. Each checkout has volumes of
 /// its own (`volume_name`).
-const VOLUMES: [(&str, &str); 3] = [
+const VOLUMES: [(&str, &str); 4] = [
     ("work", WORKING_COPY),
     ("target", "/work/target"),
     ("registry", "/usr/local/cargo/registry"),
+    ("git", "/usr/local/cargo/git"),
 ];
 
 /// The name of a checkout's volume `suffix`, `ns-next-gates-<id>-<suffix>`,
 /// the id a hash of the checkout's path, so that two checkouts' gates, even
 /// run at once, never share a working copy, a build directory or the
-/// registry, which cargo locks only within one container. FNV-1a, written
+/// registry and git checkouts, which cargo locks only within one container. FNV-1a, written
 /// out, so that a checkout keeps its volumes across toolchains.
 fn volume_name(root: &Path, suffix: &str) -> String {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
@@ -1599,6 +1601,10 @@ mod tests {
                     format!(
                         "type=volume,source={},target=/usr/local/cargo/registry",
                         volume_name(&root, "registry")
+                    ),
+                    format!(
+                        "type=volume,source={},target=/usr/local/cargo/git",
+                        volume_name(&root, "git")
                     ),
                 ];
                 for mount in &mounts {
