@@ -1,0 +1,32 @@
+/// An `==` added to a value class that has an instance is refused: the
+/// instance would pass as a value whose identity is its own. The install
+/// changes nothing, so two points of equal state stay identical.
+class AnIdentityMethodAddedToAValueClassWithInstancesIsRefused = Value () (
+  public class Point = Value new (
+    |
+      public x = 1.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      point = Point new.
+      builder = (ClassMirror reflecting: Point) mixin declaration asBuilder.
+    |
+    builder instanceSide methods addFromSource: 'public == other = ( ^false )'.
+    transcript
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        show: (outcome: [point == Point new]);
+        newLine.
+  )
+)

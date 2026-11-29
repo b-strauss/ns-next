@@ -1,0 +1,7 @@
+rules = ["runtime.install.values"]
+stdout = '''
+false false
+cannot install: an instance of Holder would pass as a value, but a value object is deeply immutable, and its slot items holds an Array of 2, which is no value; nothing was installed
+#installed
+false true
+'''

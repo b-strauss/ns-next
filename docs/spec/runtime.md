@@ -455,7 +455,10 @@ A builder `fromSource:` in the list declares a module
    [ForwardIdentity](#r-runtime.forward-identity) the old instances to
    them; an instance under construction whose class no longer inherits
    from `Value` is under construction no more, whether its layout changed
-   or not. Then move the install epoch.
+   or not. Then move the install epoch. Before this step, an install that
+   would leave an object passing as a value without being one signals and
+   changes nothing
+   ([`runtime.install.values`](#r-runtime.install.values)).
 6. A running activation finishes with the code it began with; every send
    after step 5 finds the new methods.
 
@@ -500,6 +503,41 @@ re-parented onto or off a builtin keeps its instances ordinary objects,
 as its fresh instances are, since a subclass of a builtin takes none of
 its representation. A module's root evaluates nothing: it takes the superclass its new header names,
 `Object`, `Value` or `Value` applied over `Object`.
+
+r[runtime.install.values]
+Before step 5 of [`runtime.install`](#r-runtime.install), the install
+decides, for every object that would pass as a value after it -- an
+instance of a class the install re-applies, its class object excluded,
+whose class inherits from `Value` once installed -- §3.1.1's conditions
+([`semantics.value.conditions`](language/semantics.md#r-semantics.value.conditions))
+on the instance as step 5 would leave it: its class as installed, and
+its slots as the migration keeps them, a slot the install removes not
+read and one it adds `nil`. Each slot's value is judged by its class as
+installed, so two classes the install makes values may hold each other's
+instances, and `nil`, which an unfilled slot of an instance under
+construction holds, is a value. For the first instance the install meets that fails a
+condition, its conditions checked in the order below, signal the first
+failed one's text and change nothing, `<Class>` the instance's class:
+
+1. its class declares a mutable slot: `cannot install: an instance of
+   <Class> would pass as a value, but a value object is deeply immutable,
+   and <Level> declares the mutable slot <slot>; nothing was installed`;
+2. its class defines `==` below `Value`: `cannot install: an instance of
+   <Class> would pass as a value, but a value class may not define ==, and
+   <Level> defines it; nothing was installed`;
+3. an enclosing object of its class -- a body-less declaration's, then
+   each level's from the class's own -- is no value: `cannot install: an
+   instance of <Class> would pass as a value, but a value class's
+   enclosing objects must be values, and <Level>'s enclosing object,
+   <described>, is not one; nothing was installed`;
+4. a slot, in field order, holds no value: `cannot install: an instance
+   of <Class> would pass as a value, but a value object is deeply
+   immutable, and its slot <slot> holds <described>, which is no value;
+   nothing was installed`.
+
+A class without instances is held to nothing here: an install may leave
+it unfit for instantiation, which refuses where an instance would be
+made, as for every value class.
 
 r[runtime.install.epoch]
 Anything installed, or any module loaded, between an install's

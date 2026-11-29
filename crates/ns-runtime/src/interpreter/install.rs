@@ -6,6 +6,7 @@
 pub(super) mod prediction;
 pub(super) mod prepared;
 pub(super) mod superclasses;
+mod values;
 
 use std::rc::Rc;
 
@@ -106,12 +107,9 @@ impl<'gc> Mutator<'gc> {
             &fresh_by_id,
             &reparented,
         )?;
-        // Before anything is replaced: what the commit builds, which every
-        // refusal it relies on is decided on.
-        #[cfg_attr(
-            not(debug_assertions),
-            expect(unused_variables, reason = "the refusals decided on it come next")
-        )]
+        // Before anything is replaced: the chains the commit builds, on
+        // which every refusal that depends on them -- the value check -- is
+        // decided.
         let prediction = prediction::predict(
             self,
             &classes,
@@ -120,6 +118,20 @@ impl<'gc> Mutator<'gc> {
             &reparented,
             &fresh_by_id,
         );
+        // Before anything is replaced or re-parented, while each class
+        // object's chain is still the one its instances were laid out by.
+        let old_names: Vec<Vec<FieldName>> = classes
+            .iter()
+            .map(|class| self.field_names_of_class(*class, &prepared.clauses_changed))
+            .collect();
+        self.refuse_a_false_value(
+            &prediction,
+            &classes,
+            &class_positions,
+            &instances,
+            &old_names,
+            &prepared.clauses_changed,
+        )?;
 
         // The commit: nothing below fails.
         let old_applications: Vec<Rc<MixinApplication>> = classes
@@ -129,12 +141,6 @@ impl<'gc> Mutator<'gc> {
                     .class_application(*class)
                     .expect("internal: the walk collects class objects")
             })
-            .collect();
-        // Before anything is replaced or re-parented, while each class
-        // object's chain is still the one its instances were laid out by.
-        let old_names: Vec<Vec<FieldName>> = classes
-            .iter()
-            .map(|class| self.field_names_of_class(*class, &prepared.clauses_changed))
             .collect();
         let stale = self.stale_after(&prepared, &old_applications);
         self.replace_versions(&prepared);
@@ -4668,5 +4674,255 @@ mod tests {
                 .map(|identity| identity.display_name()),
             Some("com.acme.Fresh@1.0.0".to_string())
         );
+    }
+
+    // The install's value check
+
+    /// A value module whose classes the value check's tests edit: a value
+    /// class `Point`, a `Holder` whose slot holds an `Array`, a `Pair`
+    /// whose slots hold what its factory is given, and a `Plain` nested in
+    /// a mutable `Box`, with `REPARENTED`'s helpers that install through
+    /// the mirror's rows.
+    const VALUES: &str = indoc! {"
+        class Outer = Value () (
+          public class Point = Value new (| public x = 1. |) ()
+          public class Holder = Object new (| public items = Array new: 2. |) ()
+          public class Pair first: aFirst second: aSecond = Object new (|
+            public first = aFirst.
+            public second = aSecond.
+          |) ()
+          public class Box = Object new (| public count ::= 0. |) (
+            public class Plain = Object new () ()
+          )
+          public install: header of: class using: mirror = (
+            ^installEdit: {header. {}. {}. nil} of: class using: mirror
+          )
+          public installEdit: edit of: class using: mirror = (
+            | entries prepared answers committed |
+            entries:: {{mirror reflectionMixinOf: class ifFail: [nil]. edit}}.
+            prepared:: mirror reflectionPrepareInstall: entries ifFail: [^#declined].
+            (prepared at: 1) ifFalse: [^prepared at: 2].
+            answers:: (prepared at: 3) collect: [:clause |
+              {clause at: 1. mirror reflectionInstall: entries evaluateClause: (clause at: 1) epoch: (prepared at: 2) ifFail: [nil]}].
+            committed:: mirror reflectionInstall: entries commitEpoch: (prepared at: 2) superclasses: answers ifFail: [^#declined].
+            (committed at: 1) ifFalse: [^committed at: 2].
+            ^#installed
+          )
+        )
+    "};
+
+    /// `VALUES` loaded, its class, an `Outer`, the class object `name` it
+    /// answers and an instance of it made by `factory` with `arguments`.
+    fn values_instance(
+        name: &str,
+        factory: &str,
+        arguments: &[i64],
+    ) -> (Interpreter, Root, Root, Root, Root) {
+        let (mut interpreter, outer_class) = load(VALUES);
+        let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
+        let class = send(&mut interpreter, &outer, name);
+        let arguments: Vec<Root> = arguments
+            .iter()
+            .map(|argument| integer_root(&mut interpreter, *argument))
+            .collect();
+        let instance = send_with(&mut interpreter, &class, factory, &arguments);
+        (interpreter, outer_class, outer, class, instance)
+    }
+
+    /// The refusal of an install of `edit` of the declaration `id`.
+    fn edit_refusal(interpreter: &mut Interpreter, id: MixinId, edit: &Edit) -> String {
+        install_refusal(interpreter, &[InstallEntry::Edit(id, edit.clone())])
+    }
+
+    /// A mutable slot added to a value class that has an instance would
+    /// leave the instance passing as a value with a slot that can change:
+    /// the install is refused and changes nothing.
+    // spec: runtime.install.values
+    #[test]
+    fn a_mutable_slot_added_to_a_value_class_with_instances_is_refused() {
+        let (mut interpreter, outer_class, _, point_class, point) =
+            values_instance("Point", "new", &[]);
+        let point_id = nested_id_of(&mut interpreter, &outer_class, "Point");
+        let before = snapshot(&mut interpreter, &[point_id], &[&point_class, &point]);
+        let refusal = edit_refusal(
+            &mut interpreter,
+            point_id,
+            &header_edit("public class Point = Value new (| public x = 1. public count ::= 0. |)"),
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Point would pass as a value, but a value object is \
+             deeply immutable, and Point declares the mutable slot count; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[point_id],
+            &[&point_class, &point],
+        );
+        let slot = send(&mut interpreter, &point, "x");
+        assert_eq!(integer(&mut interpreter, &slot), Some(1));
+        assert!(send_error(&mut interpreter, &point, "count").contains("#count"));
+    }
+
+    /// An `==` added to a value class that has an instance would leave the
+    /// instance passing as a value whose identity is its own: refused.
+    // spec: runtime.install.values
+    #[test]
+    fn an_identity_method_added_to_a_value_class_with_instances_is_refused() {
+        let (mut interpreter, outer_class, _, point_class, point) =
+            values_instance("Point", "new", &[]);
+        let point_id = nested_id_of(&mut interpreter, &outer_class, "Point");
+        let before = snapshot(&mut interpreter, &[point_id], &[&point_class, &point]);
+        let refusal = edit_refusal(
+            &mut interpreter,
+            point_id,
+            &add_method("public == other = ( ^true )"),
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Point would pass as a value, but a value class may \
+             not define ==, and Point defines it; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[point_id],
+            &[&point_class, &point],
+        );
+        let slot = send(&mut interpreter, &point, "x");
+        assert_eq!(integer(&mut interpreter, &slot), Some(1));
+    }
+
+    /// A class re-parented onto `Value` whose instance's slot holds an
+    /// `Array` would leave the instance passing as a value that holds a
+    /// mutable object: refused, the instance still an ordinary object.
+    // spec: runtime.install.values
+    #[test]
+    fn a_reparenting_onto_value_over_a_non_value_slot_is_refused() {
+        let (mut interpreter, outer_class, outer, holder_class, holder) =
+            values_instance("Holder", "new", &[]);
+        let holder_id = nested_id_of(&mut interpreter, &outer_class, "Holder");
+        let before = snapshot(&mut interpreter, &[holder_id], &[&holder_class, &holder]);
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &holder_class,
+            "public class Holder = Value new (| public items = Array new: 2. |)",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Holder would pass as a value, but a value object is \
+             deeply immutable, and its slot items holds an Array of 2, which is no value; \
+             nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[holder_id],
+            &[&holder_class, &holder],
+        );
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&holder).as_object().expect("a Holder");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(!is_value, "the Holder is still an ordinary object");
+    }
+
+    /// A class re-parented onto `Value` whose instance's enclosing object
+    /// is mutable would leave the instance passing as a value that reaches
+    /// a mutable object through `outer`: refused.
+    // spec: runtime.install.values
+    #[test]
+    fn a_reparenting_onto_value_under_a_mutable_enclosing_object_is_refused() {
+        let (mut interpreter, outer_class, outer, _, boxed) = values_instance("Box", "new", &[]);
+        let plain_class = send(&mut interpreter, &boxed, "Plain");
+        let plain = send(&mut interpreter, &plain_class, "new");
+        let box_id = nested_id_of(&mut interpreter, &outer_class, "Box");
+        let plain_id = interpreter.enter(|mutator| {
+            let box_mixin = mutator.heap.mixin(box_id).expect("a row");
+            let nested = mutator
+                .heap
+                .nested_mixins(&box_mixin)
+                .into_iter()
+                .find(|nested| nested.name.as_str() == "Plain")
+                .expect("Plain is nested in Box");
+            mutator.heap.mixin_id(&nested)
+        });
+        let before = snapshot(&mut interpreter, &[plain_id], &[&plain_class, &plain]);
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &plain_class,
+            "public class Plain = Value new ()",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Plain would pass as a value, but a value class's \
+             enclosing objects must be values, and Plain's enclosing object, an instance of \
+             Box, is not one; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[plain_id],
+            &[&plain_class, &plain],
+        );
+    }
+
+    /// A class re-parented onto `Value` whose instances' slots hold values
+    /// is installed, and its instances become values: two of equal state
+    /// are equal, and one of other state is not.
+    // spec: runtime.install.values
+    #[test]
+    fn a_reparenting_onto_value_whose_slots_hold_values_makes_values() {
+        let (mut interpreter, _, outer, pair_class, first) =
+            values_instance("Pair", "first:second:", &[3, 4]);
+        let three = integer_root(&mut interpreter, 3);
+        let text = interpreter.enter(|mutator| {
+            let text = mutator.new_string("text".to_string());
+            mutator.stash(Value::object(text))
+        });
+        let second = send_with(
+            &mut interpreter,
+            &pair_class,
+            "first:second:",
+            &[three.clone(), text.clone()],
+        );
+        let third = send_with(
+            &mut interpreter,
+            &pair_class,
+            "first:second:",
+            &[three, text],
+        );
+        let answer = install_header(
+            &mut interpreter,
+            &outer,
+            &pair_class,
+            "public class Pair first: aFirst second: aSecond = Value new (| public first = aFirst. public second = aSecond. |)",
+        );
+        assert_eq!(answer, "installed");
+        let equal = send_with(&mut interpreter, &second, "=", &[third]);
+        assert!(interpreter.enter(|mutator| mutator.fetch(&equal).as_boolean() == Some(true)));
+        let unequal = send_with(&mut interpreter, &second, "=", &[first]);
+        assert!(interpreter.enter(|mutator| mutator.fetch(&unequal).as_boolean() == Some(false)));
+    }
+
+    /// An instance whose construction was cut short, a slot still nil,
+    /// passes the value check: an unfilled slot holds `nil`, a value.
+    // spec: runtime.install.values
+    #[test]
+    fn an_instance_under_construction_passes_the_value_check() {
+        let (mut interpreter, escaped, _, point_id) = escaped_and_complete();
+        let check = send(&mut interpreter, &escaped, "check");
+        assert!(is_nil(&mut interpreter, &check), "the slot is still nil");
+        install(
+            &mut interpreter,
+            point_id,
+            &add_method("public added = ( ^3 )"),
+        );
+        assert!(under_construction(&mut interpreter, &escaped));
+        let added = send(&mut interpreter, &escaped, "added");
+        assert_eq!(integer(&mut interpreter, &added), Some(3));
     }
 }

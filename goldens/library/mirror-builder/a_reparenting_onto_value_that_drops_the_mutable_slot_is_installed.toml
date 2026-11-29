@@ -1,0 +1,7 @@
+rules = ["runtime.install.values"]
+stdout = '''
+false
+#installed
+counter true
+an object does not understand #items
+'''

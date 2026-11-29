@@ -383,6 +383,11 @@ impl<'gc> Predictor<'_, 'gc> {
 }
 
 impl<'gc> Prediction<'gc> {
+    /// The prediction of `classes[position]`, the commit's `classes`.
+    pub(super) fn class(&self, position: usize) -> &PredictedClass<'gc> {
+        &self.classes[position]
+    }
+
     /// The prediction of `class`, when the commit re-applies it.
     fn predicted_class(
         &self,
@@ -397,10 +402,6 @@ impl<'gc> Prediction<'gc> {
     /// (`instantiate::is_a_value_in`): a class the commit re-applies
     /// answered from the prediction, every other one from `heap`, which
     /// the commit does not change for it.
-    #[cfg_attr(
-        not(debug_assertions),
-        allow(dead_code, reason = "the refusals decided on it come next")
-    )]
     pub(super) fn view<'a>(&'a self, heap: &'a Heap<'gc>) -> PredictedView<'a, 'gc> {
         PredictedView {
             prediction: self,
@@ -497,10 +498,6 @@ impl<'gc> Prediction<'gc> {
 }
 
 /// The value predicate's view of the classes once the commit is made.
-#[cfg_attr(
-    not(debug_assertions),
-    allow(dead_code, reason = "the refusals decided on it come next")
-)]
 pub(super) struct PredictedView<'a, 'gc> {
     prediction: &'a Prediction<'gc>,
     heap: &'a Heap<'gc>,

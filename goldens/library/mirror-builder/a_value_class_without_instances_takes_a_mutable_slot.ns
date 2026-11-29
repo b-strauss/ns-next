@@ -1,0 +1,32 @@
+/// A mutable slot added to a value class that has no instance is
+/// installed: no object would pass as a value without being one. The class
+/// is refused where an instance would be made, as any value class with a
+/// mutable slot is.
+class AValueClassWithoutInstancesTakesAMutableSlot = Value () (
+  public class Point = Value new (
+    |
+      public x = 1.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      builder = (ClassMirror reflecting: Point) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Point = Value new (| public x = 1. public count ::= 0. |)'.
+    transcript
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        show: (outcome: [Point new]);
+        newLine.
+  )
+)

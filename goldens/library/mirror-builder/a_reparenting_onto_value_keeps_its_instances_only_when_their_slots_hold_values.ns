@@ -1,0 +1,59 @@
+/// A class with instances re-parented onto `Value` has each instance
+/// checked: `Holder`, whose instances hold an `Array`, is refused and its
+/// instances stay ordinary objects, unequal though their state is alike;
+/// `Pair`, whose instances hold a number and a string, is installed, and
+/// two of its instances of equal state become equal values.
+class AReparentingOntoValueKeepsItsInstancesOnlyWhenTheirSlotsHoldValues = Value () (
+  public class Holder = Object new (
+    |
+      public items = Array new: 2.
+    |
+  ) ()
+
+  public class Pair first: aFirst second: aSecond = Object new (
+    |
+      public first = aFirst.
+      public second = aSecond.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      firstHolder = Holder new.
+      secondHolder = Holder new.
+      firstPair = Pair first: 3 second: 'text'.
+      secondPair = Pair first: 3 second: 'text'.
+      holderBuilder = (ClassMirror reflecting: Holder) mixin declaration asBuilder.
+      pairBuilder = (ClassMirror reflecting: Pair) mixin declaration asBuilder.
+    |
+    holderBuilder
+        header source: 'public class Holder = Value new (| public items = Array new: 2. |)'.
+    pairBuilder
+        header source: 'public class Pair first: aFirst second: aSecond = Value new (| public first = aFirst. public second = aSecond. |)'.
+    transcript
+        print: firstHolder = secondHolder;
+        show: ' ';
+        print: firstPair = secondPair;
+        newLine;
+        show: (outcome: [
+          holderBuilder install.
+          #installed.
+        ]);
+        newLine;
+        show: (outcome: [
+          pairBuilder install.
+          #installed.
+        ]);
+        newLine;
+        print: firstHolder = secondHolder;
+        show: ' ';
+        print: firstPair = secondPair;
+        newLine.
+  )
+)

@@ -1,0 +1,5 @@
+rules = ["runtime.install.values"]
+stdout = '''
+#installed
+true
+'''

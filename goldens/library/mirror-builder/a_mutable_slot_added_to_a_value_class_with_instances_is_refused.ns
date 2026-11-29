@@ -1,0 +1,35 @@
+/// A mutable slot added to a value class that has an instance is refused:
+/// the instance would pass as a value with a slot that can change. The
+/// install changes nothing, so the instance keeps its one slot and the
+/// added one is not understood.
+class AMutableSlotAddedToAValueClassWithInstancesIsRefused = Value () (
+  public class Point = Value new (
+    |
+      public x = 1.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      point = Point new.
+      builder = (ClassMirror reflecting: Point) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Point = Value new (| public x = 1. public count ::= 0. |)'.
+    transcript
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        show: (outcome: [point x]);
+        newLine;
+        show: (outcome: [point count]);
+        newLine.
+  )
+)

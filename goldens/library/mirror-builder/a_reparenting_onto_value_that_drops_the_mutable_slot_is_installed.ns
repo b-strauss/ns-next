@@ -1,0 +1,41 @@
+/// A class re-parented onto `Value` by a header that also removes its
+/// mutable slot, which holds an `Array`, is installed: the check reads the
+/// slots the migration keeps, not the old layout's. Its instances keep
+/// their other slot and become equal values.
+class AReparentingOntoValueThatDropsTheMutableSlotIsInstalled = Value () (
+  public class Counter = Object new (
+    |
+      public items ::= Array new: 1.
+      public label = 'counter'.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      first = Counter new.
+      second = Counter new.
+      builder = (ClassMirror reflecting: Counter) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Counter = Value new (| public label = ''counter''. |)'.
+    transcript
+        print: first = second;
+        newLine;
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        show: first label;
+        show: ' ';
+        print: first = second;
+        newLine;
+        show: (outcome: [first items]);
+        newLine.
+  )
+)

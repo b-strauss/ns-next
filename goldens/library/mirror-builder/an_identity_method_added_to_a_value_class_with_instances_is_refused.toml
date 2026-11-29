@@ -1,0 +1,5 @@
+rules = ["runtime.install.values"]
+stdout = '''
+cannot install: an instance of Point would pass as a value, but a value class may not define ==, and Point defines it; nothing was installed
+true
+'''
