@@ -5066,7 +5066,9 @@ mod tests {
 
     /// A module whose `Pair`'s slot initializer runs `action` on the
     /// instance under construction; `made:` and `cutShort:` install
-    /// `header`, which makes `Pair` a value, from there -- the second also
+    /// `header`, which makes `Pair` a value, from there -- the first
+    /// keeping in `probe` whether the instance's `hash` signalled right
+    /// after the install, while its initializer still ran; the second also
     /// adding a slot, so that the instance migrates, and then signalling,
     /// so that its factory never returns.
     const MID_CONSTRUCTION: &str = indoc! {"
@@ -5081,7 +5083,10 @@ mod tests {
           )
           public made: platform header: header = (
             | builder = builderOf: platform header: header. |
-            ^Pair with: [:each | builder install. 7]
+            ^Pair with: [:each |
+              builder install.
+              [each hash. false] on: Error do: [:error | true]
+            ]
           )
           public cutShort: platform header: header = (
             | builder = builderOf: platform header: header. box = Array new: 1. |
@@ -5110,9 +5115,10 @@ mod tests {
     );
 
     /// An instance whose factory runs while an install makes its class a
-    /// value is marked under construction, kept in place, and is a value
-    /// once the factory has returned: its mark cleared, its hash its
-    /// state's, equal to a fresh one's.
+    /// value is marked under construction, kept in place -- its `hash`
+    /// signals while its initializer runs on -- and is a value once the
+    /// factory has returned: its mark cleared, its hash its state's, equal
+    /// to a fresh one's.
     // spec: runtime.install
     // spec: semantics.value.under-construction
     #[test]
@@ -5128,6 +5134,11 @@ mod tests {
                 &[platform.clone(), header.clone()],
             ),
             "a Pair",
+        );
+        let probe = send(&mut interpreter, &made, "probe");
+        assert!(
+            interpreter.enter(|mutator| mutator.fetch(&probe).as_boolean() == Some(true)),
+            "the instance was under construction while its initializer ran"
         );
         assert!(!under_construction(&mut interpreter, &made));
         let hash = send(&mut interpreter, &made, "hash");
@@ -5184,6 +5195,48 @@ mod tests {
             Err(HostSignal::Return) => panic!("a non-local return escaped"),
             Ok(_) => panic!("the instance cut short answered hash"),
         }
+    }
+
+    /// A module whose `Sub` is built over `Nested`, both nested value
+    /// classes under the module's instance, which is no value until the
+    /// root is re-parented onto `Value`.
+    const NESTED_OVER_NESTED: &str = indoc! {"
+        class Outer = Object () (
+          public class Nested = Value new () ()
+          public class Sub = Nested new () ()
+        ) : ()
+    "};
+
+    /// A commit that makes an enclosing object a value decides the
+    /// verdicts of the class objects under it superclasses first: `Sub`'s
+    /// walk trusts the record of `Nested`, its value superclass, so
+    /// deciding `Sub` while `Nested` still carried its refusal would leave
+    /// `Sub` refused. `Nested` is tenured before `Sub` is made, and a root's
+    /// re-parenting evaluates no clause and so collects nothing first, so
+    /// that the space's order, young before old, meets `Sub` first.
+    // spec: runtime.install.values
+    #[test]
+    fn a_commit_decides_a_superclass_s_value_verdict_before_its_subclass_s() {
+        let (mut interpreter, outer_class) = load(NESTED_OVER_NESTED);
+        interpreter.set_stress_moves(false);
+        interpreter.set_stress_collect(false);
+        interpreter.set_stress_scavenge(false);
+        let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
+        let nested = send(&mut interpreter, &outer, "Nested");
+        interpreter.collect_now();
+        let sub = send(&mut interpreter, &outer, "Sub");
+        assert!(
+            interpreter.send(&sub, Symbol::intern("new"), &[]).is_err(),
+            "Sub's enclosing object is no value before the install"
+        );
+        let root_id = root_id_of(&mut interpreter, &outer_class);
+        install(
+            &mut interpreter,
+            root_id,
+            &header_edit("class Outer = Value ()"),
+        );
+        drop(send(&mut interpreter, &nested, "new"));
+        drop(send(&mut interpreter, &sub, "new"));
     }
 
     /// A module whose installs each answer whether they installed: a
@@ -5261,6 +5314,16 @@ mod tests {
     #[test]
     fn the_installer_commits_again_only_after_an_uncollected_value_check_refusal() {
         let (mut interpreter, outer_class) = load(RETRIES);
+        // The counts are the Installer's alone: a stress mode's schedule
+        // would serve collections of its own at the install's safepoints.
+        interpreter.set_stress_moves(false);
+        interpreter.set_stress_collect(false);
+        interpreter.set_stress_scavenge(false);
+        interpreter.set_stress_suspend(false);
+        interpreter.set_stress_zone(false);
+        interpreter.set_stress_pause(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
         let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
         assert_eq!(
             collections_of_install(&mut interpreter, &outer, "slotRefused:"),
