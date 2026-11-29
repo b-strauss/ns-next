@@ -5206,6 +5206,7 @@ mod tests {
     /// A module whose `Sub` is built over `Nested`, both nested value
     /// classes under the module's instance, which is no value until the
     /// root is re-parented onto `Value`.
+    #[cfg(debug_assertions)]
     const NESTED_OVER_NESTED: &str = indoc! {"
         class Outer = Object () (
           public class Nested = Value new () ()
@@ -5220,6 +5221,7 @@ mod tests {
     /// `Sub` refused. `Nested` is tenured before `Sub` is made, and a root's
     /// re-parenting evaluates no clause and so collects nothing first, so
     /// that the space's order, young before old, meets `Sub` first.
+    #[cfg(debug_assertions)]
     // spec: runtime.install.values
     #[test]
     fn a_commit_decides_a_superclass_s_value_verdict_before_its_subclass_s() {
@@ -5248,8 +5250,11 @@ mod tests {
     /// A module whose installs each answer whether they installed: a
     /// value check's refusal without a clause (`slotRefused:`), one after
     /// the clauses ran (`clauseRefused:`), a refusal of another kind after
-    /// them (`clauseAnsweringNoClass:`) and an install that passes
-    /// (`methodAdded:`). Each keeps alive what decides its refusal.
+    /// them (`clauseAnsweringNoClass:`), a slot added to `Plain`, which an
+    /// unmigratable instance the test makes refuses (`plainSlotAdded:`),
+    /// and an install that passes (`methodAdded:`). Each but
+    /// `plainSlotAdded:` keeps alive what decides its refusal.
+    #[cfg(debug_assertions)]
     const RETRIES: &str = indoc! {"
         class Outer = Object <: Value () (
           public class Box = Value new (| public item = 1. |) ()
@@ -5295,6 +5300,7 @@ mod tests {
 
     /// The full collections `selector`, sent to `outer` with the
     /// platform, serves, and whether its install installed.
+    #[cfg(debug_assertions)]
     fn collections_of_install(
         interpreter: &mut Interpreter,
         outer: &Root,
@@ -5315,18 +5321,11 @@ mod tests {
         (collections, installed)
     }
 
-    /// The Installer serves one more full collection and commits once
-    /// more only for a refusal the commit row marks as the value check's
-    /// (its third element) when no collection of its preceded the commit:
-    /// a value check's refusal without clauses takes one, one after the
-    /// clauses' two collections none more, a refusal of another kind
-    /// after them none more, and an install that passes none at all.
-    // spec: runtime.install.values
-    #[test]
-    fn the_installer_commits_again_only_after_an_uncollected_value_check_refusal() {
-        let (mut interpreter, outer_class) = load(RETRIES);
-        // The counts are the Installer's alone: a stress mode's schedule
-        // would serve collections of its own at the install's safepoints.
+    /// Switches off every stress schedule that serves collections or
+    /// rebuilds the stack, so that the collections an install serves are
+    /// the Installer's alone.
+    #[cfg(debug_assertions)]
+    fn without_collecting_stress(interpreter: &mut Interpreter) {
         interpreter.set_stress_moves(false);
         interpreter.set_stress_collect(false);
         interpreter.set_stress_scavenge(false);
@@ -5335,6 +5334,20 @@ mod tests {
         interpreter.set_stress_pause(false);
         interpreter.set_stress_breakpoints(false);
         interpreter.set_stress_step(false);
+    }
+
+    /// The Installer serves one more full collection and commits once
+    /// more only for a refusal the commit row marks as decided by what the
+    /// space holds (its third element) when no collection of its preceded
+    /// the commit: a value check's refusal without clauses takes one, one
+    /// after the clauses' two collections none more, a refusal of another
+    /// kind after them none more, and an install that passes none at all.
+    #[cfg(debug_assertions)]
+    // spec: runtime.install.values
+    #[test]
+    fn the_installer_commits_again_only_after_an_uncollected_refusal_the_space_decided() {
+        let (mut interpreter, outer_class) = load(RETRIES);
+        without_collecting_stress(&mut interpreter);
         let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
         assert_eq!(
             collections_of_install(&mut interpreter, &outer, "slotRefused:"),
@@ -5359,11 +5372,14 @@ mod tests {
     /// any more is collected before the Installer commits again. No
     /// program instance has such a format, so the test makes one, a byte
     /// object of a program class, kept in the old space by a collection
-    /// so that only a full one frees it.
+    /// so that only a full one frees it. Either way the refusal, decided
+    /// before any collection of the Installer's, takes one more.
+    #[cfg(debug_assertions)]
     // spec: runtime.install
     #[test]
     fn an_unmigratable_instance_nothing_reaches_refuses_nothing() {
         let (mut interpreter, outer_class) = load(RETRIES);
+        without_collecting_stress(&mut interpreter);
         let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
         let plain_class = send(&mut interpreter, &outer, "Plain");
         let unmigratable = interpreter.enter(|mutator| {
@@ -5375,30 +5391,15 @@ mod tests {
             mutator.stash(Value::object(object))
         });
         interpreter.collect_now();
-        let platform = interpreter.platform();
-        let installed = |interpreter: &mut Interpreter| {
-            let answer = send_with(
-                interpreter,
-                &outer,
-                "plainSlotAdded:",
-                std::slice::from_ref(&platform),
-            );
-            interpreter.enter(|mutator| {
-                let answer = mutator.fetch(&answer).as_object().expect("an Array");
-                mutator
-                    .heap()
-                    .array_element(answer, 0)
-                    .and_then(|installed| installed.as_boolean())
-                    .expect("a Boolean")
-            })
-        };
-        assert!(
-            !installed(&mut interpreter),
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "plainSlotAdded:"),
+            (1, false),
             "an unmigratable instance the program reaches refuses the install"
         );
         drop(unmigratable);
-        assert!(
-            installed(&mut interpreter),
+        assert_eq!(
+            collections_of_install(&mut interpreter, &outer, "plainSlotAdded:"),
+            (1, true),
             "an unmigratable instance nothing reaches refuses nothing"
         );
     }

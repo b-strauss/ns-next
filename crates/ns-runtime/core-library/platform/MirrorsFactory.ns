@@ -1585,8 +1585,9 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// a staged method; '<class name> was removed by an install, and an
     /// obsolete class is not edited' once an install removed the
     /// declaration, or one it is nested in; 'cannot migrate an instance of
-    /// <class name>, which is not an ordinary object' when an instance
-    /// whose layout would change cannot be copied into the new one; and,
+    /// <class name>, which is not an ordinary object' when an instance the
+    /// program reaches whose layout would change cannot be copied into the
+    /// new one; and,
     /// for a staged superclass clause or `<:` clauses, 'the superclass
     /// clause of <class name> answered <what it answered>, which is no
     /// class', 'the superclass clause of <class name> answers a class that
@@ -1881,9 +1882,9 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// refusal an object of the space decided -- the value check's, or
     /// the migration's of an instance it cannot forward -- that no
     /// collection preceded is decided again after one, with the same
-    /// epoch and answers. An install of no
-    /// builders installs nothing. A builder from source declares its
-    /// module, and is handed the module's declaration besides its texts.
+    /// epoch and answers. An install of no builders installs nothing. A
+    /// builder from source declares its module, and is handed the
+    /// module's declaration besides its texts.
     ///
     /// @answers the receiver.
     /// @signals ArgumentError carrying the builder, 'an install requires
@@ -1908,9 +1909,11 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// from <class name>', the four 'cannot install: an instance of <class
     /// name> would pass as a value, but …; nothing was installed' texts of
     /// the value check -- a mutable slot, an == below Value, an enclosing
-    /// object that is no value, a slot holding no value -- once a
-    /// collection has been served since program code last ran, and every
-    /// diagnostic `ClassDeclarationBuilder>>install` lists; and the one
+    /// object that is no value, a slot holding no value -- and 'cannot
+    /// migrate an instance of <class name>, which is not an ordinary
+    /// object', each once a collection has been served since program code
+    /// last ran, and every diagnostic `ClassDeclarationBuilder>>install`
+    /// lists; and the one
     /// `refuseEntries` signals when the VM cannot read an entry.
     public install = (
       |
@@ -1963,11 +1966,10 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
       committed:: self commit: entries epoch: epoch superclasses: superclasses.
       /// The value check and the migration judge every object the space
       /// holds, so a refusal of theirs may come from one nothing reaches;
-      /// it is final only once a
-      /// collection was served since program code last ran. Nothing but
-      /// that collection runs before the second commit, which therefore
-      /// sees the same epoch, and an install that passes collects nothing
-      /// more.
+      /// it is final only once a collection was served since program code
+      /// last ran. Nothing but that collection runs before the second
+      /// commit, which therefore sees the same epoch, and an install that
+      /// passes collects nothing more.
       ((committed at: 1) not and: [collected not and: [committed at: 3]]) ifTrue: [
         self collectGarbage.
         committed:: self commit: entries epoch: epoch superclasses: superclasses.

@@ -9083,7 +9083,8 @@ until its factory returns, whose `CompleteInstance` clears the mark, the
 running constructions found by the debugger's walk of the stack.
 
 The walk meets dead objects, so a refusal could depend on the collector.
-The commit row's failure answer says whether the value check refused, and
+The commit row's failure answer says whether an object the space holds
+decided the refusal, and
 an Installer that collected nothing during the install serves a full
 collection and commits once more with the same epoch, that answer final;
 an install that passes pays nothing. The migration's refusal of an

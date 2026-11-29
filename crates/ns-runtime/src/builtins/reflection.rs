@@ -274,10 +274,10 @@ fn evaluate_clause<'gc>(
 /// byWhatTheSpaceHolds}` with nothing changed, `byWhatTheSpaceHolds` whether
 /// an object of the space decided the refusal -- the value check, or an
 /// instance the migration cannot forward --, which a full collection may
-/// make pass (`CommitRefusal::by_what_the_space_holds`). Declined for entries it cannot
-/// read, an epoch that is no non-negative `SmallInteger`, and pairs that
-/// are not each a distinct class object the preparation answers with its
-/// answer.
+/// make pass (`CommitRefusal::by_what_the_space_holds`). Declined for
+/// entries it cannot read, an epoch that is no non-negative
+/// `SmallInteger`, and pairs that are not each a distinct class object the
+/// preparation answers with its answer.
 fn commit_install<'gc>(
     mutator: &mut Mutator<'gc>,
     subject: Value<'gc>,
