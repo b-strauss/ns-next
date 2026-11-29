@@ -1,0 +1,30 @@
+/// A module root changed from `= Value` to `= Object` under an instance of
+/// its nested value class is refused: the instance would pass as a value
+/// whose enclosing object, the module instance, is mutable. The install
+/// changes nothing, so the instance is still a value, equal to one made
+/// afterwards.
+class AModuleReparentedOffValueUnderItsValuesIsRefused = Value () (
+  public class Inner = Value new () ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      inner = Inner new.
+      builder = (ClassMirror reflecting: self class) mixin declaration asBuilder.
+    |
+    builder header source: 'class AModuleReparentedOffValueUnderItsValuesIsRefused = Object new ()'.
+    transcript
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        print: inner = Inner new;
+        newLine.
+  )
+)

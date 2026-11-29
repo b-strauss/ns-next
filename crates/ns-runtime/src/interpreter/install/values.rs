@@ -5,9 +5,11 @@
 //! with a mutable slot, an identity of its own, a mutable enclosing object
 //! or a slot that holds a mutable object. The check decides the conditions
 //! on every instance of a class the commit re-applies, as the commit will
-//! leave it (`prediction`), and refuses the install before anything is
-//! replaced (`docs/design/object-model.md`, "A value object's four
-//! conditions").
+//! leave it (`prediction`), and, when the commit makes a class or a class
+//! object stop being a value, on every other value of the heap, whose
+//! enclosing objects and slots may name what stops being one; it refuses
+//! the install before anything is replaced (`docs/design/object-model.md`,
+//! "A value object's four conditions").
 
 use super::prediction::{PredictedClass, PredictedView, Prediction};
 use super::{FieldName, LevelKey, level_names};
@@ -15,11 +17,10 @@ use crate::Symbol;
 use crate::hash::IdentityMap;
 use crate::heap::{ClassReference, MixinId, ObjectReference};
 use crate::interpreter::Mutator;
-use crate::interpreter::instantiate::is_a_value_in;
+use crate::interpreter::instantiate::{is_a_value, is_a_value_in};
 use crate::types::Value;
 
-/// What the check decided for one class the commit re-applies, once for
-/// all its instances.
+/// What the check decided for one class, once for all its instances.
 enum ClassVerdict {
     /// Its instances will not pass as values: nothing to check.
     NoValue,
@@ -42,7 +43,8 @@ impl<'gc> Mutator<'gc> {
     /// the commit, against the predicted chain's), each of which must hold
     /// a value once the commit is made. An instance of a class that will
     /// not inherit `Value` is held to nothing, nor is a class without
-    /// instances, which is refused where an instance would be made.
+    /// instances, which is refused where an instance would be made. Then
+    /// every other value, by `refuse_a_value_left_holding_a_non_value`.
     pub(super) fn refuse_a_false_value(
         &self,
         prediction: &Prediction<'gc>,
@@ -75,32 +77,96 @@ impl<'gc> Mutator<'gc> {
                     &view,
                 )
             });
-            let reason = match verdict {
-                ClassVerdict::NoValue => continue,
-                ClassVerdict::Refused(reason) => Some(reason.clone()),
-                ClassVerdict::Slots(slots) => slots.iter().find_map(|(index, slot)| {
-                    let held = heap
-                        .instance_field(*instance, *index)
-                        .expect("internal: an instance has its class's fields");
-                    let object = held.as_object()?;
-                    (!is_a_value_in(self, object, &view)).then(|| {
-                        format!(
-                            "a value object is deeply immutable, and its slot {slot} holds {}, \
-                             which is no value",
-                            heap.describe(Value::object(object))
-                        )
-                    })
-                }),
-            };
-            if let Some(reason) = reason {
-                return Err(format!(
-                    "cannot install: an instance of {} would pass as a value, but {reason}; \
-                     nothing was installed",
-                    heap.class_display_name(class)
-                ));
-            }
+            self.judge(*instance, class, verdict, &view)?;
         }
-        Ok(())
+        self.refuse_a_value_left_holding_a_non_value(prediction, classes)
+    }
+
+    /// Refuses the install when a value whose class the commit does not
+    /// re-apply would be left passing as one without being one: its class
+    /// is unchanged, but an enclosing object of its chain, or what one of
+    /// its declared slots holds, may stop being a value -- an instance of
+    /// a class re-parented off `Value`, or a class object whose enclosing
+    /// object does. Asked only when the commit makes some class of
+    /// `classes` stop inheriting `Value`, or some class object of them
+    /// stop being a value, since nothing else changes what a value
+    /// elsewhere reaches; the walk then meets every object of the space,
+    /// in its order, each class's enclosing objects judged once for all
+    /// its instances. A class object is judged only as what a slot holds,
+    /// its own verdict being its enclosing objects'.
+    ///
+    /// The walk meets objects nothing reaches as well; the Installer
+    /// serves a full collection before the commit, so what it meets is
+    /// what the program reaches (`docs/design/liveness-and-reflection.md`,
+    /// "The three rows").
+    fn refuse_a_value_left_holding_a_non_value(
+        &self,
+        prediction: &Prediction<'gc>,
+        classes: &[ClassReference<'gc>],
+    ) -> Result<(), String> {
+        let heap = self.heap();
+        let view = prediction.view(heap);
+        let loses = classes.iter().enumerate().any(|(position, class)| {
+            (heap.class_inherits_value(*class) && !prediction.class(position).facts.inherits_value)
+                || (is_a_value(self, *class) && !is_a_value_in(self, *class, &view))
+        });
+        if !loses {
+            return Ok(());
+        }
+        let mut verdicts: IdentityMap<usize, ClassVerdict> = IdentityMap::default();
+        let mut refusal = Ok(());
+        heap.each_object(|object| {
+            if refusal.is_err() || heap.is_class(object) {
+                return;
+            }
+            let class = heap.object_class(object);
+            if prediction.reapplies(heap, class) || !heap.class_inherits_value(class) {
+                return;
+            }
+            let verdict = verdicts
+                .entry(heap.object_identity_key(class))
+                .or_insert_with(|| self.unchanged_class_verdict(class, &view));
+            refusal = self.judge(object, class, verdict, &view);
+        });
+        refusal
+    }
+
+    /// Holds `instance`, of `class`, to `verdict`: refused with the
+    /// verdict's reason, or with the first of its slots, in field order,
+    /// that will hold no value.
+    fn judge(
+        &self,
+        instance: ObjectReference<'gc>,
+        class: ClassReference<'gc>,
+        verdict: &ClassVerdict,
+        view: &PredictedView<'_, 'gc>,
+    ) -> Result<(), String> {
+        let heap = self.heap();
+        let reason = match verdict {
+            ClassVerdict::NoValue => None,
+            ClassVerdict::Refused(reason) => Some(reason.clone()),
+            ClassVerdict::Slots(slots) => slots.iter().find_map(|(index, slot)| {
+                let held = heap
+                    .instance_field(instance, *index)
+                    .expect("internal: an instance has its class's fields");
+                let object = held.as_object()?;
+                (!is_a_value_in(self, object, view)).then(|| {
+                    format!(
+                        "a value object is deeply immutable, and its slot {slot} holds {}, \
+                         which is no value",
+                        heap.describe(Value::object(object))
+                    )
+                })
+            }),
+        };
+        match reason {
+            Some(reason) => Err(format!(
+                "cannot install: an instance of {} would pass as a value, but {reason}; \
+                 nothing was installed",
+                heap.class_display_name(class)
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The verdict on `class`, whose chain the commit builds as `predicted`:
@@ -131,25 +197,18 @@ impl<'gc> Mutator<'gc> {
                 "a value class may not define ==, and {level} defines it"
             ));
         }
-        // A body-less declaration's scope is the class's own, named by
-        // the class; every level by the mixin it applies.
-        let declaration = predicted
-            .declaration_enclosing
-            .flatten()
-            .map(|enclosing| (self.heap().class_display_name(class), enclosing));
-        let levels = predicted.levels.iter().rev().filter_map(|level| {
-            level
-                .enclosing
-                .map(|enclosing| (level.mixin.name.to_string(), enclosing))
-        });
-        for (name, enclosing) in declaration.into_iter().chain(levels) {
-            if !is_a_value_in(self, enclosing, view) {
-                return ClassVerdict::Refused(format!(
-                    "a value class's enclosing objects must be values, and {name}'s enclosing \
-                     object, {}, is not one",
-                    self.heap().describe(Value::object(enclosing))
-                ));
-            }
+        let levels = predicted
+            .levels
+            .iter()
+            .rev()
+            .map(|level| (level.mixin.name.to_string(), level.enclosing));
+        if let Some(reason) = self.enclosing_refusal(
+            class,
+            predicted.declaration_enclosing.flatten(),
+            levels,
+            view,
+        ) {
+            return ClassVerdict::Refused(reason);
         }
         let keys: Vec<LevelKey> = predicted.levels.iter().map(|level| level.key).collect();
         let kept: Vec<FieldName> = predicted
@@ -173,5 +232,78 @@ impl<'gc> Mutator<'gc> {
                 })
                 .collect(),
         )
+    }
+
+    /// The verdict on `class`, which inherits `Value` and which the commit
+    /// does not re-apply: its slots and methods are as they were when its
+    /// instances were made, so only its enclosing objects -- read from the
+    /// heap, in `class_verdict`'s order -- and what its declared slots
+    /// hold can stop being values.
+    fn unchanged_class_verdict(
+        &self,
+        class: ClassReference<'gc>,
+        view: &PredictedView<'_, 'gc>,
+    ) -> ClassVerdict {
+        let heap = self.heap();
+        let levels = self
+            .chain_levels(class)
+            .into_iter()
+            .rev()
+            .map(|(level, application, _)| {
+                (
+                    application.mixin.name.to_string(),
+                    heap.class_enclosing(level),
+                )
+            });
+        let declaration = heap
+            .class_declaration_scope(class)
+            .and_then(|scope| scope.enclosing);
+        if let Some(reason) = self.enclosing_refusal(class, declaration, levels, view) {
+            return ClassVerdict::Refused(reason);
+        }
+        let declared = heap
+            .with_class_declared_slots(class, <[usize]>::to_vec)
+            .unwrap_or_default();
+        if declared.is_empty() {
+            return ClassVerdict::Slots(Vec::new());
+        }
+        let names = self.field_names_of_class(class, &[]);
+        ClassVerdict::Slots(
+            declared
+                .into_iter()
+                .filter_map(|index| match names.get(index) {
+                    Some(FieldName::Slot { name, .. }) => Some((index, *name)),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    /// The reason `class`'s instances would pass as values under an
+    /// enclosing object that is none: `declaration`, the enclosing object
+    /// of a body-less declaration's scope, which is the class's own and so
+    /// named by the class, then `levels`, each level's mixin's name and
+    /// enclosing object, from the class's own level to the root.
+    fn enclosing_refusal(
+        &self,
+        class: ClassReference<'gc>,
+        declaration: Option<ObjectReference<'gc>>,
+        levels: impl Iterator<Item = (String, Option<ObjectReference<'gc>>)>,
+        view: &PredictedView<'_, 'gc>,
+    ) -> Option<String> {
+        let heap = self.heap();
+        let declaration = declaration.map(|enclosing| (heap.class_display_name(class), enclosing));
+        let levels = levels.filter_map(|(name, enclosing)| Some((name, enclosing?)));
+        declaration
+            .into_iter()
+            .chain(levels)
+            .find(|(_, enclosing)| !is_a_value_in(self, *enclosing, view))
+            .map(|(name, enclosing)| {
+                format!(
+                    "a value class's enclosing objects must be values, and {name}'s enclosing \
+                     object, {}, is not one",
+                    heap.describe(Value::object(enclosing))
+                )
+            })
     }
 }

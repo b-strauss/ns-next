@@ -4681,9 +4681,11 @@ mod tests {
     /// A value module whose classes the value check's tests edit: a value
     /// class `Point`, a value class `Counter` with a mutable slot and no
     /// instance, a `Holder` whose slot holds an `Array`, a `Pair`
-    /// whose slots hold what its factory is given, and a `Plain` nested in
-    /// a mutable `Box`, with `REPARENTED`'s helpers that install through
-    /// the mirror's rows.
+    /// whose slots hold what its factory is given, a `Plain` nested in
+    /// a mutable `Box`, a value class `Wrapper` whose slot holds a `Point`
+    /// and a value class `Nested` within an `Enclosing` over a value class
+    /// `Base`, with `REPARENTED`'s helpers that install through the
+    /// mirror's rows.
     const VALUES: &str = indoc! {"
         class Outer = Value () (
           public class Point = Value new (| public x = 1. |) ()
@@ -4695,6 +4697,11 @@ mod tests {
           |) ()
           public class Box = Object new (| public count ::= 0. |) (
             public class Plain = Object new () ()
+          )
+          public class Wrapper = Value new (| public item = Point new. |) ()
+          public class Base = Value new () ()
+          public class Enclosing = Base new () (
+            public class Nested = Value new () ()
           )
           public install: header of: class using: mirror = (
             ^installEdit: {header. {}. {}. nil} of: class using: mirror
@@ -4978,5 +4985,203 @@ mod tests {
         assert!(under_construction(&mut interpreter, &escaped));
         let added = send(&mut interpreter, &escaped, "added");
         assert_eq!(integer(&mut interpreter, &added), Some(3));
+    }
+
+    /// A class re-parented off `Value` whose instance a value's slot holds
+    /// would leave that value, whose own class the install does not touch,
+    /// holding a mutable object: refused, naming the holder and its slot.
+    // spec: runtime.install.values
+    #[test]
+    fn a_class_reparented_off_value_under_a_value_s_slot_is_refused() {
+        let (mut interpreter, outer_class, outer, point_class, point) =
+            values_instance("Point", "new", &[]);
+        let wrapper_class = send(&mut interpreter, &outer, "Wrapper");
+        let wrapper = send(&mut interpreter, &wrapper_class, "new");
+        let point_id = nested_id_of(&mut interpreter, &outer_class, "Point");
+        let before = snapshot(&mut interpreter, &[point_id], &[&point_class, &point]);
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &point_class,
+            "public class Point = Object new (| public x = 1. |)",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Wrapper would pass as a value, but a value object is \
+             deeply immutable, and its slot item holds an instance of Point, which is no value; \
+             nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[point_id],
+            &[&point_class, &point],
+        );
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&point).as_object().expect("a Point");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(is_value, "the Point is still a value");
+        let item = send(&mut interpreter, &wrapper, "item");
+        let slot = send(&mut interpreter, &item, "x");
+        assert_eq!(integer(&mut interpreter, &slot), Some(1));
+    }
+
+    /// A class re-parented off `Value` that no value holds is installed:
+    /// its instances stop being values, and two of alike state are
+    /// compared by identity.
+    // spec: runtime.install.values
+    #[test]
+    fn a_class_reparented_off_value_that_no_value_holds_is_installed() {
+        let (mut interpreter, _, outer, point_class, _) = values_instance("Point", "new", &[]);
+        let answer = install_header(
+            &mut interpreter,
+            &outer,
+            &point_class,
+            "public class Point = Object new (| public x = 1. |)",
+        );
+        assert_eq!(answer, "installed");
+        let first = send(&mut interpreter, &point_class, "new");
+        let second = send(&mut interpreter, &point_class, "new");
+        let equal = send_with(&mut interpreter, &first, "=", &[second]);
+        assert!(interpreter.enter(|mutator| mutator.fetch(&equal).as_boolean() == Some(false)));
+    }
+
+    /// A module root changed from `= Value` to `= Object` under an
+    /// instance of its nested value class would leave that instance
+    /// passing as a value whose enclosing object is mutable: refused,
+    /// naming the nested class and the module instance.
+    // spec: runtime.install.values
+    #[test]
+    fn a_root_reparented_off_value_under_its_values_is_refused() {
+        let source = indoc! {"
+            class Module = Value () (
+              public class Inner = Value new () ()
+            )
+        "};
+        let (mut interpreter, module_class) = load(source);
+        let module = expect_ok(interpreter.instantiate(&module_class, &[]), "a Module");
+        let inner_class = send(&mut interpreter, &module, "Inner");
+        let inner = send(&mut interpreter, &inner_class, "new");
+        let root_id = root_id_of(&mut interpreter, &module_class);
+        let before = snapshot(&mut interpreter, &[root_id], &[&module_class, &module]);
+        let refusal = edit_refusal(
+            &mut interpreter,
+            root_id,
+            &header_edit("class Module = Object new ()"),
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Inner would pass as a value, but a value class's \
+             enclosing objects must be values, and Inner's enclosing object, an instance of \
+             Module, is not one; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[root_id],
+            &[&module_class, &module],
+        );
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&inner).as_object().expect("an Inner");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(is_value, "the Inner is still a value");
+    }
+
+    /// A superclass re-parented off `Value` under a class whose nested
+    /// value class has an instance would leave that instance, whose class
+    /// the install does not re-apply, passing as a value whose enclosing
+    /// object is mutable: refused, naming the nested class and the
+    /// enclosing object.
+    // spec: runtime.install.values
+    #[test]
+    fn a_superclass_reparented_off_value_under_a_nested_value_is_refused() {
+        let (mut interpreter, outer_class, outer, base_class, _) =
+            values_instance("Base", "new", &[]);
+        let enclosing_class = send(&mut interpreter, &outer, "Enclosing");
+        let enclosing = send(&mut interpreter, &enclosing_class, "new");
+        let nested_class = send(&mut interpreter, &enclosing, "Nested");
+        let nested = send(&mut interpreter, &nested_class, "new");
+        let base_id = nested_id_of(&mut interpreter, &outer_class, "Base");
+        let before = snapshot(
+            &mut interpreter,
+            &[base_id],
+            &[&base_class, &enclosing_class, &enclosing],
+        );
+        let refusal = install_header(
+            &mut interpreter,
+            &outer,
+            &base_class,
+            "public class Base = Object new ()",
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Nested would pass as a value, but a value class's \
+             enclosing objects must be values, and Nested's enclosing object, an instance of \
+             Enclosing, is not one; nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[base_id],
+            &[&base_class, &enclosing_class, &enclosing],
+        );
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&nested).as_object().expect("a Nested");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(is_value, "the Nested is still a value");
+    }
+
+    /// A module root changed from `= Value` to `= Object` makes its nested
+    /// class objects no values, and a value of another module holding one
+    /// in its slot would hold a mutable object: refused, naming the holder
+    /// and its slot.
+    // spec: runtime.install.values
+    #[test]
+    fn a_class_object_that_stops_being_a_value_under_a_value_s_slot_is_refused() {
+        let lender_source = indoc! {"
+            class Lender = Value () (
+              public class Lent = Value new () ()
+            )
+        "};
+        let keeper_source = indoc! {"
+            class Keeper = Value () (
+              public class Kept holding: aClass = Value new (| public held = aClass. |) ()
+            )
+        "};
+        let (mut interpreter, lender_class) = load(lender_source);
+        let keeper_class = load_into(&mut interpreter, keeper_source);
+        let lender = expect_ok(interpreter.instantiate(&lender_class, &[]), "a Lender");
+        let keeper = expect_ok(interpreter.instantiate(&keeper_class, &[]), "a Keeper");
+        let lent_class = send(&mut interpreter, &lender, "Lent");
+        let kept_class = send(&mut interpreter, &keeper, "Kept");
+        let kept = send_with(&mut interpreter, &kept_class, "holding:", &[lent_class]);
+        let root_id = root_id_of(&mut interpreter, &lender_class);
+        let before = snapshot(&mut interpreter, &[root_id], &[&lender_class, &lender]);
+        let refusal = edit_refusal(
+            &mut interpreter,
+            root_id,
+            &header_edit("class Lender = Object new ()"),
+        );
+        assert_eq!(
+            refusal,
+            "cannot install: an instance of Kept would pass as a value, but a value object is \
+             deeply immutable, and its slot held holds the class Lent, which is no value; \
+             nothing was installed"
+        );
+        assert_unchanged(
+            &mut interpreter,
+            &before,
+            &[root_id],
+            &[&lender_class, &lender],
+        );
+        let held = send(&mut interpreter, &kept, "held");
+        let is_value = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&held).as_object().expect("a class object");
+            crate::interpreter::instantiate::is_a_value(mutator, object)
+        });
+        assert!(is_value, "the class object is still a value");
     }
 }

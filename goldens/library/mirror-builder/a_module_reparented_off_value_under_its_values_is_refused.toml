@@ -1,0 +1,5 @@
+rules = ["runtime.install.values"]
+stdout = '''
+cannot install: an instance of Inner would pass as a value, but a value class's enclosing objects must be values, and Inner's enclosing object, an instance of AModuleReparentedOffValueUnderItsValuesIsRefused, is not one; nothing was installed
+true
+'''

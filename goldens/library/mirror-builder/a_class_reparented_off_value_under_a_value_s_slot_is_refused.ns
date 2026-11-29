@@ -1,0 +1,36 @@
+/// A class re-parented off `Value` whose instance a value holds in its slot
+/// is refused: the holder, whose own class the install does not touch,
+/// would pass as a value holding a mutable object. The install changes
+/// nothing, so the held `Plain` is still a value, equal to one made
+/// afterwards.
+class AClassReparentedOffValueUnderAValueSSlotIsRefused = Value () (
+  public class Plain = Value new () ()
+
+  public class Box = Value new (
+    |
+      public item = Plain new.
+    |
+  ) ()
+
+  outcome: action = (
+    ^[action value printString] on: Error do: [:error | error messageText].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      ClassMirror = platform mirrors ClassMirror.
+      box = Box new.
+      builder = (ClassMirror reflecting: Plain) mixin declaration asBuilder.
+    |
+    builder header source: 'public class Plain = Object new ()'.
+    transcript
+        show: (outcome: [
+          builder install.
+          #installed.
+        ]);
+        newLine;
+        print: box item = Plain new;
+        newLine.
+  )
+)

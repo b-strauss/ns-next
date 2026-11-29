@@ -1,0 +1,5 @@
+rules = ["runtime.install.values"]
+stdout = '''
+cannot install: an instance of Box would pass as a value, but a value object is deeply immutable, and its slot item holds an instance of Plain, which is no value; nothing was installed
+true
+'''

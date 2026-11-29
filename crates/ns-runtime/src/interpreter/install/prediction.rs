@@ -388,6 +388,13 @@ impl<'gc> Prediction<'gc> {
         &self.classes[position]
     }
 
+    /// Whether the commit re-applies `class`, which the prediction then
+    /// answers for.
+    pub(super) fn reapplies(&self, heap: &Heap<'gc>, class: ClassReference<'gc>) -> bool {
+        self.positions
+            .contains_key(&heap.object_identity_key(class))
+    }
+
     /// The prediction of `class`, when the commit re-applies it.
     fn predicted_class(
         &self,
