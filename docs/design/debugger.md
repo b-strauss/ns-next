@@ -162,7 +162,7 @@
 > (`take_safepoint`, `unwind_at_safepoint`), `jit/mod.rs`
 > (`deoptimize_stopped_at_poll`, in every JIT build); the patchable
 > slots and their originals (`bytecode/compact.rs`,
-> `EncodedBody::patch`, `restore`, `original`; `CompiledCode::patch`,
+> `EncodedBody::patch_all`, `restore_all`, `original`; `CompiledCode::patch_all`,
 > `is_patched` in `bytecode.rs`), the run loop's `Breakpoint` arm and
 > its decision (`vm.rs`; `interpreter/breakpoint.rs`: `reached`, the hit
 > counts, the method breakpoints' exits and the reports of a frame left
@@ -2436,7 +2436,7 @@ instruction `Breakpoint`, and keeps the original beside the slots, on the
 body ("Where the original lives" below). The interpreter stops at it and,
 going on, executes the original. The slots are interior-mutable
 (`Cell<CompactInstruction>`), written only through one narrow API
-(`CompiledCode::patch`, `restore`); the run loop's fetch copies a slot
+(`CompiledCode::patch_all`, `restore_all`); the run loop's fetch copies a slot
 out as it did before. Setting or removing a breakpoint frees the body's
 machine code and every optimized copy that inlined it
 (`jit::free_for_patch`); the baseline lowers a patched index as an
@@ -3510,7 +3510,7 @@ nothing is planned whole.
 
 ### Where the original lives
 
-**Built** (`bytecode/compact.rs`, `EncodedBody::patch`, `restore`,
+**Built** (`bytecode/compact.rs`, `EncodedBody::patch_all`, `restore_all`,
 `original`).
 
 The run loop is not the only reader of a slot: `send_destination`
@@ -3979,7 +3979,11 @@ beside the line kind (`breakpoints::OneShot`), so that a slot holding
 both is restored only when the last goes, and every step's patches
 change through the table's `settle`: their bodies lose their machine
 code for the step and are compiled again once it ends, with every
-optimized copy that inlined them. The top frame fetches the slot it
+optimized copy that inlined them. The flood patches each body's slots
+at once and the table's sweep restores them a body at once
+(`Breakpoints::add_one_shots`, `EncodedBody::patch_all`, `restore_all`),
+so that a body's originals are rebuilt once, not once a statement start:
+a body of many statements made a flood quadratic in their count. The top frame fetches the slot it
 stands at again as it goes on, which the flood may just have patched --
 a pause at a push leaves a callee at its first statement start, one at a
 backward jump at its loop's head -- so `begin` sets the past-once token

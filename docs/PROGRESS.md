@@ -7566,8 +7566,8 @@ into (decision 16); and a step out of a frame that does not return to
 its caller's return point stops at the next place the program reaches
 (decision 17).
 
-A body's slots are `Cell`s, written only by `CompiledCode::patch` and
-`restore`, the original kept beside them, which the decoded view answers
+A body's slots are `Cell`s, written only by `CompiledCode::patch_all`
+and `restore_all`, the original kept beside them, which the decoded view answers
 to every reader but the run loop's fetch. The run loop's `Breakpoint`
 arm shares the out-of-line arm of the simultaneous slot clauses, asks
 `interpreter::breakpoint::reached` whether to stop, and either leaves

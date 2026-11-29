@@ -1039,6 +1039,21 @@ impl Breakpoints {
         self.add(code, index, PatchKind::OneShot(one_shot), None);
     }
 
+    /// Patches each slot of `code` `one_shots` names with its one-shot,
+    /// in their order, as `add_one_shot` one by one would, the body's
+    /// slots patched at once (`add_all`).
+    pub(crate) fn add_one_shots(
+        &mut self,
+        code: &Rc<CompiledCode>,
+        one_shots: &[(usize, OneShot)],
+    ) {
+        let slots: Vec<(usize, PatchKind)> = one_shots
+            .iter()
+            .map(|(index, one_shot)| (*index, PatchKind::OneShot(*one_shot)))
+            .collect();
+        self.add_all(code, &slots, None);
+    }
+
     /// The one-shots for `from` are for `onto` from here on: the frame
     /// was suspended into its frame object, or resumed from it
     /// (`stepping::suspending`, `stepping::resumed`).
@@ -1111,6 +1126,41 @@ impl Breakpoints {
         kind: PatchKind,
         method: Option<&Rc<MixinMethod>>,
     ) {
+        self.add_all(code, &[(index, kind)], method);
+    }
+
+    /// Adds each `(index, kind)` of `slots` to the table, in their order,
+    /// as `add` one by one would, and patches every slot of them not yet
+    /// patched at once, so that a step's flood rebuilds the body's
+    /// originals once, not once per statement start.
+    fn add_all(
+        &mut self,
+        code: &Rc<CompiledCode>,
+        slots: &[(usize, PatchKind)],
+        method: Option<&Rc<MixinMethod>>,
+    ) {
+        let unpatched: Vec<usize> = slots
+            .iter()
+            .filter(|(index, kind)| self.hold(code, *index, *kind, method))
+            .map(|(index, _)| *index)
+            .collect();
+        if unpatched.is_empty() {
+            return;
+        }
+        code.patch_all(&unpatched);
+        self.changed.push(Rc::clone(code));
+    }
+
+    /// Records `kind` at slot `index` of `code` and switches `method`'s
+    /// fast path off, as `add` does, and answers whether the slot still
+    /// needs its patch.
+    fn hold(
+        &mut self,
+        code: &Rc<CompiledCode>,
+        index: usize,
+        kind: PatchKind,
+        method: Option<&Rc<MixinMethod>>,
+    ) -> bool {
         let patch = self
             .patches
             .entry((address(code), index))
@@ -1130,17 +1180,19 @@ impl Breakpoints {
             self.fast_paths_switched = true;
             self.switched_off.insert(address(code), Rc::clone(method));
         }
-        if code.is_patched(index) {
-            return;
-        }
-        code.patch(index);
-        self.changed.push(Rc::clone(code));
+        !code.is_patched(index)
     }
 
-    /// Gives `patch`'s slot its original back.
-    fn restore(&mut self, patch: &Patch) {
-        patch.code.restore(patch.index);
-        self.changed.push(Rc::clone(&patch.code));
+    /// Gives each slot of `patches` its original back, every slot of one
+    /// body at once, so that a step's end rebuilds each body's originals
+    /// once, not once per slot.
+    fn restore_all(&mut self, mut patches: Vec<Patch>) {
+        patches.sort_by_key(|patch| (address(&patch.code), patch.index));
+        for body in patches.chunk_by(|first, second| Rc::ptr_eq(&first.code, &second.code)) {
+            let indices: Vec<usize> = body.iter().map(|patch| patch.index).collect();
+            body[0].code.restore_all(&indices);
+            self.changed.push(Rc::clone(&body[0].code));
+        }
     }
 
     /// Switches the fast path of each method a patch switched off back on
@@ -1205,9 +1257,10 @@ impl Breakpoints {
             .filter(|(_, patch)| patch.kinds.is_empty())
             .map(|(key, _)| *key)
             .collect();
+        let mut restored = Vec::with_capacity(emptied.len());
         for key in emptied {
             if let Some(patch) = self.patches.remove(&key) {
-                self.restore(&patch);
+                restored.push(patch);
                 if self
                     .past_once
                     .is_some_and(|past| (past.body, past.index) == key)
@@ -1223,6 +1276,7 @@ impl Breakpoints {
                 }
             }
         }
+        self.restore_all(restored);
         self.switch_fast_paths_back();
     }
 
@@ -1936,11 +1990,11 @@ pub(crate) fn patch_running_for_stress(mutator: &mut Mutator<'_>) {
                     .then_some(index)
             })
             .collect();
-        for index in &starts {
-            mutator
-                .breakpoints
-                .add(&code, *index, PatchKind::Stress, None);
-        }
+        let slots: Vec<(usize, PatchKind)> = starts
+            .iter()
+            .map(|index| (*index, PatchKind::Stress))
+            .collect();
+        mutator.breakpoints.add_all(&code, &slots, None);
         if !starts.is_empty() {
             mutator.heap.code_id(&code);
         }
@@ -2001,5 +2055,202 @@ impl Breakpoints {
     /// How many times a step went on from a suspended frame.
     pub(crate) fn steps_from_suspended(&self) -> usize {
         self.steps_from_suspended
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::{Breakpoints, OneShot, PatchKind, address};
+    use crate::bytecode::{CompactInstruction, CompiledCode};
+    use crate::debugger::remote::BreakpointId;
+    use crate::debugger::stepping::Holder;
+
+    /// A method of several statements, compiled: a body with slots enough
+    /// for overlapping sets of patches.
+    fn method_of_several_statements() -> Rc<CompiledCode> {
+        let source = indoc::indoc! {"
+            class Patched = (
+            ) (
+              run: other = (
+                other print: 1.
+                other print: 2.
+                other print: 3.
+                other print: 4.
+                ^other
+              )
+            )
+        "};
+        let module = ns_syntax::parse(source).expect("parse");
+        let resolved = match crate::resolve(
+            module,
+            Rc::from(source),
+            crate::SourceOrigin::File(std::path::PathBuf::from("patched.ns")),
+        ) {
+            Ok(resolved) => resolved,
+            Err(_) => panic!("does not resolve"),
+        };
+        let method = resolved
+            .module
+            .root_class
+            .instance_side
+            .methods()
+            .next()
+            .expect("a method");
+        Rc::new(crate::compiler::compile_method(
+            method,
+            &resolved.bindings,
+            crate::compiler::Lowering::Optimized,
+            None,
+        ))
+    }
+
+    fn one_shot() -> OneShot {
+        OneShot {
+            holder: Holder::Left,
+            stops: true,
+            records: false,
+            leaves: false,
+        }
+    }
+
+    /// Whether the table's changes since it last settled name `code`.
+    fn takes_changed(table: &mut Breakpoints, code: &Rc<CompiledCode>) -> bool {
+        let changed = std::mem::take(&mut table.changed);
+        changed.iter().any(|held| Rc::ptr_eq(held, code))
+    }
+
+    /// A user's line breakpoint and a step's one-shots patch overlapping
+    /// sets of one body, a one-shot twice at one slot: every slot keeps
+    /// the instruction it held first, the slot the line breakpoint
+    /// shares with a one-shot stays patched once the step ends, and only
+    /// a change of a slot names the body changed, for its machine code to
+    /// be freed.
+    // spec: bytecode.compact.breakpoint
+    // spec: vm.compiler.patch-kept-with-its-body
+    #[test]
+    fn overlapping_breakpoints_and_one_shots_keep_every_original() {
+        let code = method_of_several_statements();
+        let count = code.instruction_count();
+        assert!(count >= 6, "the body has slots enough");
+        let slots: Vec<CompactInstruction> = (0..count).map(|index| code.slot(index)).collect();
+        let line = BreakpointId(1);
+        let mut table = Breakpoints::default();
+
+        for index in [1, 3] {
+            table.add(&code, index, PatchKind::Line(line), None);
+        }
+        assert!(takes_changed(&mut table, &code));
+
+        // A one-shot at a slot only the line breakpoint patched changes
+        // no slot.
+        table.add_one_shot(&code, 3, one_shot());
+        assert!(!takes_changed(&mut table, &code));
+
+        for index in [5, 3, 2, 5, 4] {
+            table.add_one_shot(&code, index, one_shot());
+        }
+        assert!(takes_changed(&mut table, &code));
+        for (index, slot) in slots.iter().enumerate() {
+            assert_eq!(
+                code.is_patched(index),
+                (1..=5).contains(&index),
+                "slot {index}"
+            );
+            assert_eq!(code.original(index), *slot, "slot {index}");
+        }
+        let kinds = |table: &Breakpoints, index: usize| {
+            table
+                .patches
+                .get(&(address(&code), index))
+                .map_or(0, |patch| patch.kinds.len())
+        };
+        assert_eq!(kinds(&table, 3), 3, "the line breakpoint and two one-shots");
+        assert_eq!(kinds(&table, 5), 2, "a one-shot each time a step sets one");
+
+        table.remove_one_shots();
+        assert!(takes_changed(&mut table, &code));
+        for (index, slot) in slots.iter().enumerate() {
+            assert_eq!(
+                code.is_patched(index),
+                [1, 3].contains(&index),
+                "slot {index}"
+            );
+            assert_eq!(code.original(index), *slot, "slot {index}");
+        }
+        assert_eq!(kinds(&table, 3), 1);
+        assert_eq!(kinds(&table, 2), 0);
+
+        // A step's end with no one-shot left changes nothing.
+        table.remove_one_shots();
+        assert!(!takes_changed(&mut table, &code));
+
+        table.remove_kinds(|kind| kind.is_breakpoint(line), |_| false);
+        assert!(takes_changed(&mut table, &code));
+        for (index, slot) in slots.iter().enumerate() {
+            assert_eq!(code.slot(index), *slot, "slot {index}");
+        }
+        assert!(!code.has_patches() && table.patches.is_empty());
+    }
+
+    /// A flood's one-shots added at once leave the table and the body as
+    /// adding them one by one does, over a line breakpoint that shares a
+    /// slot with them, and so does the end of the step.
+    // spec: bytecode.compact.breakpoint
+    // spec: vm.compiler.patch-kept-with-its-body
+    #[test]
+    fn one_shots_added_at_once_are_as_one_by_one() {
+        let batched = method_of_several_statements();
+        let single = method_of_several_statements();
+        let count = batched.instruction_count();
+        let line = BreakpointId(1);
+        let mut batched_table = Breakpoints::default();
+        let mut single_table = Breakpoints::default();
+        batched_table.add(&batched, 3, PatchKind::Line(line), None);
+        single_table.add(&single, 3, PatchKind::Line(line), None);
+        let one_shots: Vec<(usize, OneShot)> = [5, 3, 2, 5, 4]
+            .into_iter()
+            .map(|index| (index, one_shot()))
+            .collect();
+        batched_table.add_one_shots(&batched, &one_shots);
+        for (index, one_shot) in &one_shots {
+            single_table.add_one_shot(&single, *index, *one_shot);
+        }
+        let alike = |batched_table: &Breakpoints, single_table: &Breakpoints, step: &str| {
+            for index in 0..count {
+                assert_eq!(
+                    batched.slot(index),
+                    single.slot(index),
+                    "{step}: slot {index}"
+                );
+                assert_eq!(
+                    batched.original(index),
+                    single.original(index),
+                    "{step}: original {index}"
+                );
+                let kinds = |table: &Breakpoints, code: &Rc<CompiledCode>| {
+                    table
+                        .patches
+                        .get(&(address(code), index))
+                        .map(|patch| patch.kinds.len())
+                };
+                assert_eq!(
+                    kinds(batched_table, &batched),
+                    kinds(single_table, &single),
+                    "{step}: kinds {index}"
+                );
+            }
+        };
+        alike(&batched_table, &single_table, "the one-shots added");
+        assert!(takes_changed(&mut batched_table, &batched));
+        assert!(takes_changed(&mut single_table, &single));
+
+        batched_table.remove_one_shots();
+        single_table.remove_one_shots();
+        alike(&batched_table, &single_table, "the step ended");
+        assert!(takes_changed(&mut batched_table, &batched));
+        assert!(takes_changed(&mut single_table, &single));
+        assert!(batched.is_patched(3) && batched.has_patches());
     }
 }

@@ -97,7 +97,7 @@
 > where `jit::free_for_patch` frees what a breakpoint's patch makes
 > stale), the run loop's `Breakpoint` arm in `vm.rs` and its decision in
 > `interpreter/breakpoint.rs`, the patchable slots in
-> `bytecode/compact.rs` (`EncodedBody::patch`, `restore`, `original`),
+> `bytecode/compact.rs` (`EncodedBody::patch_all`, `restore_all`, `original`),
 > `heap/machine_words.rs` (the machine words, atomics behind an `Arc`,
 > the safepoint request among them, which an attached debugger's remote
 > arms from its own thread; `crates/ns-runtime/src/debugger/` serves it at

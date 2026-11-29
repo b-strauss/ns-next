@@ -2809,23 +2809,28 @@ fn flood(
             .map(|index| index + 1)
             .filter(flooded)
             .collect();
-        for index in stops {
-            let one_shot = OneShot {
-                holder: frame,
-                stops: true,
-                records: false,
-                leaves: false,
-            };
-            patch(mutator, &body, index, one_shot);
-        }
-        for index in returns {
-            let one_shot = OneShot {
-                holder: frame,
-                stops: false,
-                records: true,
-                leaves: false,
-            };
-            patch(mutator, &body, index, one_shot);
+        let stop = OneShot {
+            holder: frame,
+            stops: true,
+            records: false,
+            leaves: false,
+        };
+        let record = OneShot {
+            holder: frame,
+            stops: false,
+            records: true,
+            leaves: false,
+        };
+        let one_shots: Vec<(usize, OneShot)> = stops
+            .into_iter()
+            .map(|index| (index, stop))
+            .chain(returns.into_iter().map(|index| (index, record)))
+            .collect();
+        // Patched at once, as `patch` would patch each: a flood names
+        // every statement start of the body.
+        if !one_shots.is_empty() {
+            mutator.breakpoints.add_one_shots(&body, &one_shots);
+            mutator.heap.code_id(&body);
         }
         for block in inlined_blocks(&body, &metadata) {
             if passed.is_some_and(|passed| passed.passes_over_block(&block)) {
