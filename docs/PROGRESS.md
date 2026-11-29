@@ -9224,13 +9224,15 @@ mode's time and a few deep-recursion and long-loop tests still bound each
 mode's wall time, both left to the work that moves the gates into the
 pull request's CI (`OPEN-WORK.md`, "Next").
 
-Wall time of the stress group's modes, before (the previous batch's
-logs) and after (this branch's last run): COLLECT 914 to 900 s, MOVES 748
-to 703 s, STEP 843 to 664 s, SCAVENGE 722 to 732 s, PAUSE 818 to 633 s;
-the whole group 859 to 903.5 s. `STRESS_SUITE_SECONDS` (`xtask/src/main.rs`),
-by which the group shares the machine's threads among its suites, is left
-as measured before and is measured again by the work that moves the gates
-into the CI.
+Wall time of the stress group's modes, each suite's own, before (the
+group run that verified the unmigratable-instance fix) and after (this
+branch's last run): COLLECT 914 to 900 s, MOVES 748 to 703 s, STEP 843 to
+664 s, SCAVENGE 722 to 732 s, PAUSE 818 to 633 s. The whole group's wall
+time did not fall: 903.5 s after, against 859 s in the install value
+check's last run, since the longest suites bound it, the suites share the
+machine's threads by `STRESS_SUITE_SECONDS` (`xtask/src/main.rs`), left as
+measured before, and the runs vary with the machine's load. Those shares
+are measured again by the work that moves the gates into the CI.
 
 The allocator in the test binaries met a defect of mimalloc 3.3.2, the
 version crates.io's `mimalloc` 0.1.52 builds: on Windows its realloc reads
