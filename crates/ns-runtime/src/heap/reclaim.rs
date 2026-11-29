@@ -237,7 +237,7 @@ impl Heap<'_> {
     /// The ids every live activation names (`StackRoots`). A suspended
     /// one records no guard and keeps no feedback base: it resumes with
     /// none and with its base derived again.
-    #[cfg(test)]
+    #[cfg(all(test, debug_assertions))]
     pub(crate) fn stack_roots(&self) -> StackRoots {
         let mut roots = StackRoots::default();
         self.stack_roots_into(&mut roots);
