@@ -271,9 +271,10 @@ fn evaluate_clause<'gc>(
 /// each class object the preparation answered with what its new clause
 /// answered (`Mutator::commit_install`). Answers `{true. results}`, per
 /// entry `{declarationText. headerText}`, or `{false. diagnostic.
-/// byTheValueCheck}` with nothing changed, `byTheValueCheck` whether the
-/// value check refused it, which a full collection may make pass
-/// (`CommitRefusal::by_the_value_check`). Declined for entries it cannot
+/// byWhatTheSpaceHolds}` with nothing changed, `byWhatTheSpaceHolds` whether
+/// an object of the space decided the refusal -- the value check, or an
+/// instance the migration cannot forward --, which a full collection may
+/// make pass (`CommitRefusal::by_what_the_space_holds`). Declined for entries it cannot
 /// read, an epoch that is no non-negative `SmallInteger`, and pairs that
 /// are not each a distinct class object the preparation answers with its
 /// answer.
@@ -313,7 +314,7 @@ fn commit_install<'gc>(
         }
         Err(refused) => {
             let mut answer = refusal(mutator, refused.diagnostic);
-            answer.push(Value::boolean(refused.by_the_value_check));
+            answer.push(Value::boolean(refused.by_what_the_space_holds));
             answer
         }
     };

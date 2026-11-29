@@ -935,10 +935,11 @@ as what a slot holds, and an instance still under construction
 passes, its unfilled slots being `nil`.
 
 A refusal holds only for what the program reaches. The walk meets dead
-objects, so the commit row answers whether the value check refused, and
-an Installer that collected nothing during the install serves a full
-collection and commits once more ("The three rows" below); that answer
-is final.
+objects, so the commit row answers whether an object the space holds
+decided the refusal -- the value check's, or the migration's of an
+instance the bulk forward refuses -- and an Installer that collected
+nothing during the install serves a full collection and commits once
+more ("The three rows" below); that answer is final.
 
 **The commit runs nothing and has no safepoint**
 (`r[vm.heap.install-commit-runs-nothing]`).
@@ -1465,9 +1466,10 @@ a module declared from source, `nil` and the module's text, a `String`
   (`Mutator::commit_install`), answering `{true. results}`, per entry
   `{declarationText. headerText}`, or for a module declared from source
   `{reifiedMixin. declarationText. headerText}`, or `{false.
-  diagnostic. byTheValueCheck}` with nothing changed, `byTheValueCheck`
-  whether the value check refused it (`CommitRefusal`), which judges
-  every object the space holds, garbage included.
+  diagnostic. byWhatTheSpaceHolds}` with nothing changed,
+  `byWhatTheSpaceHolds` whether an object the space holds, garbage
+  included, decided it -- the value check or an unmigratable instance
+  (`CommitRefusal`).
 
 Each declines, and the Installer signals `a MirrorBuilder takes a member
 or a header as a String and a name as a Symbol`, for entries it cannot
@@ -1496,8 +1498,9 @@ collection served at a safepoint (`vmMirror garbageCollect:`); it then
 prepares, evaluates each clause, has another full collection served when
 there were any, so that a class object a clause made and dropped is no
 class object the commit refuses, commits, and hands each builder its
-texts. A refusal by the value check that came before any collection of
-the install's -- an install that changes no clause collects none -- may
+texts. A refusal an object the space holds decided -- the value check's,
+or the migration's of an instance the bulk forward refuses -- that came
+before any collection of the install's -- an install that changes no clause collects none -- may
 have been decided by an object nothing reaches, so the Installer has a
 full collection served and commits once more with the same epoch and
 answers, and that answer is final: nothing but the collection runs

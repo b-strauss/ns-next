@@ -9086,7 +9086,9 @@ The walk meets dead objects, so a refusal could depend on the collector.
 The commit row's failure answer says whether the value check refused, and
 an Installer that collected nothing during the install serves a full
 collection and commits once more with the same epoch, that answer final;
-an install that passes pays nothing. Goldens under
+an install that passes pays nothing. The migration's refusal of an
+instance the bulk forward cannot forward is retried the same way, since
+the walk that finds it meets dead instances too. Goldens under
 `goldens/library/mirror-builder/` and the install tests of
 `interpreter/install.rs` pin each route, the instance under
 construction, a re-parenting that drops the offending slot, two classes

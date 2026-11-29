@@ -1878,8 +1878,10 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// signals, and nothing is installed. An install that would leave an
     /// object the program reaches passing as a value without being one
     /// is refused; an object nothing reaches refuses nothing, since a
-    /// refusal of the value check that no collection preceded is decided
-    /// again after one, with the same epoch and answers. An install of no
+    /// refusal an object of the space decided -- the value check's, or
+    /// the migration's of an instance it cannot forward -- that no
+    /// collection preceded is decided again after one, with the same
+    /// epoch and answers. An install of no
     /// builders installs nothing. A builder from source declares its
     /// module, and is handed the module's declaration besides its texts.
     ///
@@ -1959,8 +1961,9 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
         collected:: true.
       ].
       committed:: self commit: entries epoch: epoch superclasses: superclasses.
-      /// The value check judges every object the space holds, so a refusal
-      /// of its may come from one nothing reaches; it is final only once a
+      /// The value check and the migration judge every object the space
+      /// holds, so a refusal of theirs may come from one nothing reaches;
+      /// it is final only once a
       /// collection was served since program code last ran. Nothing but
       /// that collection runs before the second commit, which therefore
       /// sees the same epoch, and an install that passes collects nothing
@@ -2003,9 +2006,10 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// class object the preparation named with what its new superclass
     /// clause answered.
     /// @answers `{true. results}`, per entry the texts its builder reads,
-    /// or `{false. diagnostic. byTheValueCheck}` with nothing changed,
-    /// `byTheValueCheck` true when the value check refused the install,
-    /// which an object nothing reaches may have decided.
+    /// or `{false. diagnostic. byWhatTheSpaceHolds}` with nothing changed,
+    /// `byWhatTheSpaceHolds` true when an object of the space decided the
+    /// refusal -- the value check, or an instance the migration cannot
+    /// forward --, which may be one nothing reaches.
     /// @signals Error 'a MirrorBuilder takes a member or a header as a
     /// String and a name as a Symbol' when the VM cannot read an entry,
     /// through `refuseEntries`.

@@ -32,19 +32,20 @@ pub(crate) struct Installed {
 pub(crate) struct CommitRefusal {
     /// The diagnostic the install signals.
     pub(crate) diagnostic: String,
-    /// Whether the value check refused it (`r[runtime.install.values]`),
-    /// which judges every object the space holds: one nothing reaches any
-    /// more may have decided it, so it holds only once a full collection
-    /// has been served since program code last ran, and the Installer
-    /// commits again after one when it has not served one.
-    pub(crate) by_the_value_check: bool,
+    /// Whether an object the space holds decided it -- an instance the
+    /// migration could not forward, or one the value check judged
+    /// (`r[runtime.install.values]`) -- which may be one nothing reaches
+    /// any more: such a refusal holds only once a full collection has been
+    /// served since program code last ran, and the Installer commits again
+    /// after one when it has not served one.
+    pub(crate) by_what_the_space_holds: bool,
 }
 
 impl From<String> for CommitRefusal {
     fn from(diagnostic: String) -> CommitRefusal {
         CommitRefusal {
             diagnostic,
-            by_the_value_check: false,
+            by_what_the_space_holds: false,
         }
     }
 }
@@ -121,13 +122,18 @@ impl<'gc> Mutator<'gc> {
             |class| self.follows_a_reparenting(class, &reparented),
         );
         let class_positions = self.class_positions(&classes);
+        // The walk meets instances nothing reaches as well.
         self.refuse_an_unmigratable_instance(
             &classes,
             &class_positions,
             &instances,
             &fresh_by_id,
             &reparented,
-        )?;
+        )
+        .map_err(|diagnostic| CommitRefusal {
+            diagnostic,
+            by_what_the_space_holds: true,
+        })?;
         // Before anything is replaced: the chains the commit builds, on
         // which every refusal that depends on them -- the value check -- is
         // decided.
@@ -155,7 +161,7 @@ impl<'gc> Mutator<'gc> {
         )
         .map_err(|diagnostic| CommitRefusal {
             diagnostic,
-            by_the_value_check: true,
+            by_what_the_space_holds: true,
         })?;
         let value_status_change = self.value_status_change(&prediction, &classes);
         // Before any class changes: an instance whose factory is still
@@ -2665,7 +2671,7 @@ mod tests {
         match refused {
             Ok(_) => panic!("a stale commit installed"),
             Err(refusal) => assert_eq!(
-                (refusal.by_the_value_check, refusal.diagnostic.as_str()),
+                (refusal.by_what_the_space_holds, refusal.diagnostic.as_str()),
                 (
                     false,
                     "an install ran between the preparation and the commit of Inner's install; \
@@ -5248,6 +5254,7 @@ mod tests {
         class Outer = Object <: Value () (
           public class Box = Value new (| public item = 1. |) ()
           public class Base = Value new () ()
+          public class Plain = Object new (| public x = 1. |) ()
           public class Enclosing = Base new () (
             public class Nested = Value new () ()
           )
@@ -5273,6 +5280,10 @@ mod tests {
           public clauseAnsweringNoClass: platform = (
             | builder = builderOf: Base platform: platform header: 'public class Base = three new ()'. |
             ^{installed: builder. Base}
+          )
+          public plainSlotAdded: platform = (
+            | builder = builderOf: Plain platform: platform header: 'public class Plain = Object new (| public x = 1. public y = 2. |)'. |
+            ^{installed: builder. Plain}
           )
           public methodAdded: platform = (
             | builder = (platform mirrors ClassMirror reflecting: Box) mixin declaration asBuilder. |
@@ -5340,6 +5351,55 @@ mod tests {
         assert_eq!(
             collections_of_install(&mut interpreter, &outer, "methodAdded:"),
             (0, true)
+        );
+    }
+
+    /// An instance the bulk forward refuses refuses an install that would
+    /// migrate it only while the program reaches it: one nothing reaches
+    /// any more is collected before the Installer commits again. No
+    /// program instance has such a format, so the test makes one, a byte
+    /// object of a program class, kept in the old space by a collection
+    /// so that only a full one frees it.
+    // spec: runtime.install
+    #[test]
+    fn an_unmigratable_instance_nothing_reaches_refuses_nothing() {
+        let (mut interpreter, outer_class) = load(RETRIES);
+        let outer = expect_ok(interpreter.instantiate(&outer_class, &[]), "an Outer");
+        let plain_class = send(&mut interpreter, &outer, "Plain");
+        let unmigratable = interpreter.enter(|mutator| {
+            let class = mutator
+                .fetch(&plain_class)
+                .as_object()
+                .expect("a class object");
+            let object = mutator.heap.allocate_zeroed_byte_array(class, 1);
+            mutator.stash(Value::object(object))
+        });
+        interpreter.collect_now();
+        let platform = interpreter.platform();
+        let installed = |interpreter: &mut Interpreter| {
+            let answer = send_with(
+                interpreter,
+                &outer,
+                "plainSlotAdded:",
+                std::slice::from_ref(&platform),
+            );
+            interpreter.enter(|mutator| {
+                let answer = mutator.fetch(&answer).as_object().expect("an Array");
+                mutator
+                    .heap()
+                    .array_element(answer, 0)
+                    .and_then(|installed| installed.as_boolean())
+                    .expect("a Boolean")
+            })
+        };
+        assert!(
+            !installed(&mut interpreter),
+            "an unmigratable instance the program reaches refuses the install"
+        );
+        drop(unmigratable);
+        assert!(
+            installed(&mut interpreter),
+            "an unmigratable instance nothing reaches refuses nothing"
         );
     }
 
