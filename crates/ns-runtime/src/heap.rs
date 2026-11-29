@@ -6246,6 +6246,12 @@ impl<'gc> Heap<'gc> {
         self.tables.successors.get(&level).copied()
     }
 
+    /// `application`, borrowed: for a reader that only looks, which would
+    /// otherwise count and uncount a reference per row it visits.
+    pub(crate) fn application_ref(&self, index: ApplicationIndex) -> Option<&Rc<MixinApplication>> {
+        self.tables.applications.get(index.index())?.as_ref()
+    }
+
     pub fn application(&self, index: ApplicationIndex) -> Option<Rc<MixinApplication>> {
         self.tables.applications.get(index.index())?.clone()
     }

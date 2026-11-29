@@ -7,7 +7,9 @@ use std::rc::{Rc, Weak};
 
 use super::Mutator;
 use crate::hash::{IdentityBuildHasher, IdentityMap};
-use crate::heap::reclaim::{BitSet, FreedIds, GatheredIds, InsideCounts, mixin_row_number};
+use crate::heap::reclaim::{
+    BitSet, FreedIds, GatheredIds, InsideCounts, StackRoots, mixin_row_number,
+};
 use crate::heap::{ApplicationIndex, MixinId};
 use crate::mixin::{DispatchId, Mixin};
 
@@ -33,7 +35,15 @@ impl Mutator<'_> {
         mut gathered: GatheredIds,
         carried_budgets: &mut IdentityMap<usize, i64>,
     ) {
-        let stack = self.heap.stack_roots();
+        let ReclaimBuffers {
+            mut live,
+            mut work,
+            mut stack,
+            mut recorded,
+            mut reified,
+            mut held,
+        } = std::mem::take(&mut self.reclaim_buffers);
+        self.heap.stack_roots_into(&mut stack);
         // A running activation names its body by id, beside the marked
         // closures and frames: step 3 asks which bodies run, step 4 frees
         // the rest.
@@ -52,10 +62,9 @@ impl Mutator<'_> {
         // never meet the guard reused -- and, transitively, superclass
         // links and successors.
         let rows = self.heap.application_rows();
-        // The buffers of the last collection, emptied: a collection at
-        // every safepoint, as the collect stress mode makes, would
-        // otherwise allocate both afresh each time.
-        let ReclaimBuffers { mut live, mut work } = std::mem::take(&mut self.reclaim_buffers);
+        // The buffers of the last collection, emptied when it ended: a
+        // collection at every safepoint, as the collect stress mode makes,
+        // would otherwise allocate them afresh each time.
         live.clear();
         live.resize(rows, false);
         work.clear();
@@ -71,22 +80,23 @@ impl Mutator<'_> {
                 .copied()
                 .filter(|level| *level != ApplicationIndex::UNREGISTERED),
         );
-        let recorded: HashSet<DispatchId, IdentityBuildHasher> = stack
-            .recorded_guards
-            .iter()
-            .copied()
-            .filter(|guard| *guard != DispatchId::NONE)
-            .collect();
-        if !recorded.is_empty() {
-            for row in 0..rows {
-                let index = application_index(row);
-                if self.heap.application(index).is_some_and(|application| {
-                    recorded.contains(&application.dispatch_ids.instances)
-                }) {
-                    work.push(index);
-                }
-            }
-        }
+        recorded.clear();
+        recorded.extend(
+            stack
+                .recorded_guards
+                .iter()
+                .copied()
+                .filter(|guard| *guard != DispatchId::NONE),
+        );
+        // The application a recorded guard names, through the table from
+        // dispatch id to application, which holds exactly the live ones'.
+        work.extend(
+            recorded
+                .iter()
+                .filter_map(|guard| self.heap.application_of_dispatch_id(*guard)),
+        );
+        // None unless an install replaced an application: no lookup per row.
+        let has_successors = self.heap.has_successors();
         while let Some(index) = work.pop() {
             let Some(flag) = live.get_mut(index.index()) else {
                 continue;
@@ -94,16 +104,16 @@ impl Mutator<'_> {
             if std::mem::replace(flag, true) {
                 continue;
             }
-            if let Some(application) = self.heap.application(index)
+            if let Some(application) = self.heap.application_ref(index)
                 && let Some(superclass) = &application.superclass
             {
                 work.push(superclass.index());
             }
-            if let Some(successor) = self.heap.successor(index) {
+            if has_successors && let Some(successor) = self.heap.successor(index) {
                 work.push(successor);
             }
         }
-        if self.heap.has_successors() {
+        if has_successors {
             self.heap
                 .retain_successors(|old| live.get(old.index()).copied().unwrap_or(false));
         }
@@ -115,7 +125,7 @@ impl Mutator<'_> {
         let naming = self.jit.tracer.is_on();
         for (row, is_live) in live.iter().enumerate() {
             let index = application_index(row);
-            if *is_live || self.heap.application(index).is_none() {
+            if *is_live || self.heap.application_ref(index).is_none() {
                 continue;
             }
             let application = self.heap.free_application(index);
@@ -134,7 +144,6 @@ impl Mutator<'_> {
             freed.applications.insert(index);
             dropped.push(application);
         }
-        self.reclaim_buffers = ReclaimBuffers { live, work };
         // Step 2: the caches, only when something was freed.
         if !freed.is_empty() {
             self.applications.retain(|(_, superclass), application| {
@@ -176,7 +185,12 @@ impl Mutator<'_> {
         }
         drop(dropped);
         self.heap.truncate_application_rows();
-        self.reclaim_mixins(&gathered, !freed.applications.is_empty());
+        self.reclaim_mixins(
+            &gathered,
+            !freed.applications.is_empty(),
+            &mut reified,
+            &mut held,
+        );
         // Step 4: codes. The marked closures and frames and the running
         // activations, with the live copies of optimized code, are every
         // holder of one.
@@ -188,6 +202,21 @@ impl Mutator<'_> {
         let mut live_bases = gathered.feedback_bases;
         live_bases.extend(stack.feedback_bases.iter().map(|base| base.raw()));
         self.caches.forget_families(&live_bases);
+        // Empty between collections: no id of this one outlives it.
+        live.clear();
+        work.clear();
+        stack.clear();
+        recorded.clear();
+        reified.clear();
+        held.clear();
+        self.reclaim_buffers = ReclaimBuffers {
+            live,
+            work,
+            stack,
+            recorded,
+            reified,
+            held,
+        };
     }
 
     /// Step 3: frees every module's tree of mixin ids nothing names any
@@ -212,10 +241,16 @@ impl Mutator<'_> {
     /// and the held versions named then named again -- so every tree that
     /// lived then lives by the same id now. `applications_freed` is
     /// whether step 1 freed any.
-    fn reclaim_mixins(&mut self, gathered: &GatheredIds, applications_freed: bool) {
+    fn reclaim_mixins(
+        &mut self,
+        gathered: &GatheredIds,
+        applications_freed: bool,
+        reified: &mut BitSet,
+        held: &mut BitSet,
+    ) {
         let mut memo = self.current_mixin_memo();
-        let reified = self.heap.reified_mixin_ids();
-        let held = self.heap.held_mixin_ids(&memo.counts);
+        self.heap.reified_mixin_ids(reified);
+        self.heap.held_mixin_ids(&memo.counts, held);
         let generation = self.mixin_generations();
         let witnessed = !applications_freed
             && memo.witnesses.as_ref().is_some_and(|witnesses| {
@@ -305,8 +340,8 @@ impl Mutator<'_> {
         memo.witnesses = Some(Witnesses {
             generation: self.mixin_generations(),
             applied_clauses: gathered.applied_clauses.clone(),
-            reified,
-            held,
+            reified: std::mem::take(reified),
+            held: std::mem::take(held),
         });
         // Kept whatever changed above: its generation says whether the
         // next collection may read it.
@@ -386,8 +421,8 @@ impl Mutator<'_> {
     }
 }
 
-/// The work buffers of a full collection's step 1, the applications'
-/// liveness (`Mutator::reclaim_ids`), kept for the next collection so that
+/// The work buffers of a full collection's `Mutator::reclaim_ids`: the
+/// applications' liveness, the stack's roots and the recorded guards, kept for the next collection so that
 /// one at every safepoint allocates neither afresh. They hold indices and
 /// flags, no handle, and are empty between collections in all but their
 /// capacity.
@@ -397,6 +432,16 @@ pub(crate) struct ReclaimBuffers {
     live: Vec<bool>,
     /// The rows still to be marked live.
     work: Vec<ApplicationIndex>,
+    /// What the live activations name (`Heap::stack_roots_into`).
+    stack: StackRoots,
+    /// The guards the activations recorded.
+    recorded: HashSet<DispatchId, IdentityBuildHasher>,
+    /// The mixin rows with a surviving reified object, and the rows of
+    /// which a version is held outside the tables (`Mutator::reclaim_mixins`);
+    /// a walk of the trees moves both into the witnesses, which leaves
+    /// these empty.
+    reified: BitSet,
+    held: BitSet,
 }
 
 /// What a full collection's reclamation of mixin ids derives from the
