@@ -66,8 +66,8 @@
 > `interpreter/install/` the preparation's cache and epoch, `prepared.rs`,
 > the superclass clauses, `superclasses.rs`, the prediction of the chains
 > a commit re-applies, `prediction.rs`, and the value check made on it,
-> `values.rs`), the cache check after
-> an install (`interpreter/inline_cache/verify.rs`), the image's
+> `values.rs`), the cache check after an install
+> (`interpreter/inline_cache/verify.rs`), the image's
 > `OBJECT_MIXIN` (`image/encode.rs`, `image/decode.rs`), and the
 > debugger, which reads a stopped run's activations and values and
 > patches breakpoints into the bodies it runs
@@ -830,9 +830,8 @@ sends to is no failure: the send is bound late, and fails only when it
 runs. The diagnostics, read from `interpreter/edit.rs`,
 `interpreter/install.rs`, `interpreter/install/prepared.rs`,
 `interpreter/install/superclasses.rs`, `interpreter/install/values.rs` and
-`MirrorsFactory.ns`, with
-`<name>` the edited mixin's `reflected_name` and `<n>` the 1-based line
-of the diagnostic's start in the text it was found in. **A diagnostic's
+`MirrorsFactory.ns`, with `<name>` the edited mixin's `reflected_name` and
+`<n>` the 1-based line of the diagnostic's start in the text it was found in. **A diagnostic's
 line counts in the module's composed text**: its current text with the
 install's edits of that module spliced in, in the builders' order --
 those up to the one refused, for an error found while splicing, and all
@@ -1477,9 +1476,9 @@ full collection served and commits once more with the same epoch and
 answers, and that answer is final: nothing but the collection runs
 between the two commits, which moves no epoch, and a collection that
 frees a mixin id only makes the second commit prepare the same entries
-again. An install that passes pays nothing for it. An install of no builders answers at once, preparing and
-committing nothing and leaving the epoch, so that it fails no install it
-runs within.
+again. An install that passes pays nothing for it. An install of no
+builders answers at once, preparing and committing nothing and leaving
+the epoch, so that it fails no install it runs within.
 
 **What it costs.** Nothing on a send's path: the stamp and the applied
 level's fields lie after every field machine code reads, and no
