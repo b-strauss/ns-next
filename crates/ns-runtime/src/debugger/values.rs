@@ -10,9 +10,11 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use super::remote::{ModuleName, ValueDescription, ValueId, Variable, VariableValue};
+use super::stack::{BodyKey, NamedBody};
 use super::{NO_SUCH_VALUE, WITHHELD};
 use crate::builtins::object_class::identical;
-use crate::heap::{MixinId, ObjectReference, ObjectShape};
+use crate::bytecode::CompiledCode;
+use crate::heap::{ClassReference, MixinId, ObjectReference, ObjectShape};
 use crate::interpreter::Mutator;
 use crate::mixin::{FieldName, MixinApplication};
 use crate::{Root, Symbol, Value, ValueKind};
@@ -48,8 +50,9 @@ struct Held {
 /// with its stop, releasing every `Root`. It holds the attachment's marks
 /// as they stand, which every description it makes shows, and which
 /// `mark` and `unmark` change for the debugger to keep
-/// (`Breakpoints::set_marks`), and the field labels it laid out
-/// (`layouts`).
+/// (`Breakpoints::set_marks`), and what it computed once to answer
+/// again: the field labels it laid out (`layouts`), the classes it named
+/// (`class_names`) and the bodies of the frames it named (`bodies`).
 pub(crate) struct StopValues {
     /// The id of the table's first value.
     first: u32,
@@ -62,7 +65,7 @@ pub(crate) struct StopValues {
     /// a mixin's name or a module's identity while the program stands
     /// stopped but what the stop runs -- an evaluation, a variable set,
     /// a frame restarted or forced to return -- each of which forgets
-    /// them (`forget_layouts`), so that a label is always what laying
+    /// them (`forget_cached`), so that a label is always what laying
     /// the application out afresh would answer. An application's address
     /// alone would not do: an install keeps the application of a chain
     /// that holds no declaration it replaces, though a label of it may
@@ -73,6 +76,32 @@ pub(crate) struct StopValues {
     /// nothing else holds, which counts the application's strong
     /// references (`interpreter/reclaim.rs`).
     layouts: HashMap<(usize, usize), LaidOut>,
+    /// The name each class object a description named is shown by
+    /// (`Heap::class_display_name`), by the class object's identity key:
+    /// a deep stack's values are mostly of a few classes. The key is the
+    /// object's offset, which stays its own while the entries stand: no
+    /// Newspeak code runs and nothing collects or moves an object while
+    /// the stop serves its commands (a safepoint collects after serving
+    /// its stop), so only what an evaluation runs could, and its push
+    /// forgets them. A rename an install makes keeps the class object, so
+    /// the entries are forgotten with the layouts.
+    class_names: HashMap<usize, String>,
+    /// What the stop named each body by, by what decides it
+    /// (`stack::BodyKey`): a recursion's frames run the same body with
+    /// the same class, and finding a body's declaration and naming it
+    /// walks the heap's tables. Forgotten with the layouts, since an
+    /// install renames a declaration without changing a frame's key.
+    bodies: HashMap<BodyKey, NamedEntry>,
+}
+
+/// A body a stop named, and the body, held weakly.
+struct NamedEntry {
+    /// Keeps the body's allocation, and so the address its key names,
+    /// from being freed and reused by another body while the entry
+    /// stands.
+    #[expect(dead_code, reason = "held for its address, never read")]
+    code: Weak<CompiledCode>,
+    named: Rc<NamedBody>,
 }
 
 /// The field labels a stop laid out for one application, and the
@@ -95,15 +124,56 @@ impl StopValues {
             held: Vec::new(),
             marks,
             layouts: HashMap::new(),
+            class_names: HashMap::new(),
+            bodies: HashMap::new(),
         }
     }
 
-    /// Forgets every layout the stop laid out: what the stop runs next --
-    /// an evaluation, which may install, a variable set, a restart or a
-    /// forced return -- may change the applications, the names of the
-    /// mixins they name and their modules' identities.
-    pub(crate) fn forget_layouts(&mut self) {
+    /// Forgets everything the stop computed once to answer again -- the
+    /// layouts, the class names and the bodies' names: what the stop runs
+    /// next -- an evaluation, which may install, a variable set, a restart
+    /// or a forced return -- may change the applications, the names of
+    /// the mixins they name and their modules' identities, and may move
+    /// every object.
+    pub(crate) fn forget_cached(&mut self) {
         self.layouts.clear();
+        self.class_names.clear();
+        self.bodies.clear();
+    }
+
+    /// What the stop named a body by under `key`, if it named one.
+    pub(crate) fn named_body(&self, key: &BodyKey) -> Option<Rc<NamedBody>> {
+        self.bodies.get(key).map(|entry| Rc::clone(&entry.named))
+    }
+
+    /// Keeps what the stop named `code` by under `key`.
+    pub(crate) fn remember_body(
+        &mut self,
+        key: BodyKey,
+        code: &Rc<CompiledCode>,
+        named: Rc<NamedBody>,
+    ) {
+        self.bodies.insert(
+            key,
+            NamedEntry {
+                code: Rc::downgrade(code),
+                named,
+            },
+        );
+    }
+
+    /// The name `class` is shown by, named once while the stop's names
+    /// stand.
+    fn class_display_name<'gc>(
+        &mut self,
+        mutator: &Mutator<'gc>,
+        class: ClassReference<'gc>,
+    ) -> String {
+        let heap = &mutator.heap;
+        self.class_names
+            .entry(heap.object_identity_key(class))
+            .or_insert_with(|| heap.class_display_name(class))
+            .clone()
     }
 
     /// The marks as they stand.
@@ -196,7 +266,7 @@ impl StopValues {
         ValueDescription {
             id,
             label: mutator.heap.describe(value),
-            class_name: mutator.heap.class_display_name(mutator.class_of(value)),
+            class_name: self.class_display_name(mutator, mutator.class_of(value)),
             child_count: child_count(mutator, value),
             indexed: is_indexed(mutator, value),
             withheld,

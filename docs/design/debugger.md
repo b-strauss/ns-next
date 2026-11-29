@@ -1454,7 +1454,7 @@ stays its own while the entry stands and a full collection, which counts
 an application's strong references, reclaims it all the same. While the
 program stands stopped nothing changes an application, a mixin's name or
 a module's identity but what the stop runs, so the stop forgets its
-layouts at each of them (`StopValues::forget_layouts`): when an
+layouts at each of them (`StopValues::forget_cached`): when an
 evaluation or a variable set is pushed, which may install, again when
 its answer is taken, and before a restart or a forced return starts its
 unwind; every label is what laying the application out afresh answers
@@ -1465,6 +1465,21 @@ holds no declaration it replaces, and a level of it whose declaration the
 install removed runs on obsolete there, named by a path through the
 classes the install renamed
 (`an_enclosing_class_renamed_at_a_stop_shows_its_new_path`).
+
+The names a stop gives are kept beside the layouts and forgotten with
+them: each class a description names, by the class object's identity
+key (`StopValues::class_names`), and each frame's body -- its
+declaration, its metadata, its name and whether it is shipped -- by
+the body's address, the frame's kind and its current class, what
+naming it reads off the frame (`stack::BodyKey`), so that the frames of
+a deep recursion and their values are named once a stop, not once
+each. A class object's identity key is its offset, which stays its own
+while the stop serves: no Newspeak code runs and nothing collects or
+moves an object then -- a safepoint collects after serving its stop --
+but in what the stop runs, which forgets them first. An install renames
+a class without changing a class object or a frame's key, so a name
+kept across one would be the old one
+(`a_running_class_renamed_at_a_stop_shows_its_new_name`).
 
 A field that holds no value yet is shown as not computed rather than as
 its word, `nil` (`VariableValue::NotComputed`): a lazy

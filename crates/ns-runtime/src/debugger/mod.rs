@@ -1061,7 +1061,7 @@ impl Interpreter {
     fn evaluation_answer(&mut self, stop: &mut Stop) -> Event {
         // The evaluation ran: whatever it installed shows from its answer
         // on.
-        stop.values.forget_layouts();
+        stop.values.forget_cached();
         let setting = stop.setting.take();
         self.enter(|mutator| {
             let outcome = evaluation::take_outcome(mutator)
@@ -1964,10 +1964,10 @@ impl Interpreter {
                         Ok(()) => {
                             // Kept for the evaluation, whose run may move
                             // the frames before the stop serves again, and
-                            // may install, changing the layouts.
+                            // may install, changing the layouts and names.
                             stop.evaluated = true;
                             stop.frames = None;
-                            stop.values.forget_layouts();
+                            stop.values.forget_cached();
                             stop.setting = match command {
                                 Command::SetVariable { name, .. } => Some(name),
                                 _ => None,
@@ -2118,8 +2118,8 @@ impl Interpreter {
             return Err(String::from(TERMINATING));
         }
         // Forgotten before an unwind starts, which ends the stop when it
-        // does, so that no layout outlives a change to the frames.
-        stop.values.forget_layouts();
+        // does, so that no layout or name outlives a change to the frames.
+        stop.values.forget_cached();
         self.enter(|mutator| unwinding::start(mutator, stop, command))
     }
 

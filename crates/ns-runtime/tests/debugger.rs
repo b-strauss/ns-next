@@ -17643,6 +17643,95 @@ mod marking {
         }
     }
 
+    /// A class whose `sink:` its instance is passed to, and whose `rename`
+    /// renames it to `Topic`.
+    const RENAMING_RUNNING: &str = indoc! {"
+        class RenamingRunning usingPlatform: platform = Object new (
+          | mirrors = platform mirrors. |
+        ) (
+          public class Subject = Object new () (
+            public sink: value = (
+              ^value
+            )
+            public rename = (
+              | builder = (mirrors ClassMirror reflecting: Subject) mixin declaration asBuilder. |
+              builder header name: #Topic.
+              builder install.
+              ^0
+            )
+          )
+          public run = (
+            | subject = Subject new. |
+            ^(subject sink: subject) == subject ifTrue: [1] ifFalse: [0]
+          )
+        ) : ()
+    "};
+
+    /// What a stop in `RENAMING_RUNNING`'s `sink:` shows of the running
+    /// class: the top frame's name and the class names of its receiver
+    /// and its argument.
+    fn running_names(remote: &DebugRemote) -> (String, String, String) {
+        let frame = stack_trace(remote)[0].name.clone();
+        let variables = variables(remote, Command::Variables { frame: 0 });
+        (
+            frame,
+            value_of(&variables, "self").class_name.clone(),
+            value_of(&variables, "value").class_name.clone(),
+        )
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// An install an evaluation at a stop runs that renames the class
+        /// of the stopped frame's receiver changes the frame's name and
+        /// the class names of its values, which the stop named before
+        /// under the old name: the stop forgets the names it gave before
+        /// the evaluation.
+        fn a_running_class_renamed_at_a_stop_shows_its_new_name(lowering) {
+            let offset = line_start(RENAMING_RUNNING, "^value");
+            let (mut interpreter, class) = interpreted(RENAMING_RUNNING, lowering);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                "usingPlatform:",
+            );
+            let ((before, after), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "RenamingRunning", vec![offset]),
+                move |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "RenamingRunning"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let before = running_names(remote);
+                    remote.send(Command::Evaluate {
+                        frame: 0,
+                        expression: String::from("self rename"),
+                    });
+                    let mut answer = remote.next_event(EVENT_TIMEOUT);
+                    while let Some(Event::Breakpoints { .. }) = answer {
+                        answer = remote.next_event(EVENT_TIMEOUT);
+                    }
+                    match answer {
+                        Some(Event::Evaluated(Evaluation::Value(value))) => {
+                            assert_eq!(value.label, "0");
+                        }
+                        other => panic!("the install's answer was expected, not {other:?}"),
+                    }
+                    let after = running_names(remote);
+                    set_breakpoints(remote, "RenamingRunning", Vec::new());
+                    expect_breakpoints(remote, "RenamingRunning");
+                    continue_stopped(remote);
+                    (before, after)
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 1);
+            let named = |frame: &str, class: &str| {
+                (String::from(frame), String::from(class), String::from(class))
+            };
+            assert_eq!(before, named("RenamingRunning/Subject>>sink:", "Subject"));
+            assert_eq!(after, named("RenamingRunning/Topic>>sink:", "Topic"));
+        }
+    }
+
     ns_runtime::for_each_lowering! {
         /// A `String` a program frame shows is marked like any value, and
         /// a label that is no identifier, or that ends in the suffix an
