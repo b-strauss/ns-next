@@ -1064,6 +1064,11 @@ the construction short: the initializer goes on and the factory returns
 Each factory unmarks only its own instance, so a value whose initializer
 builds another of its class completes the inner one first
 (`goldens/library/value/a_value_built_inside_another_ones_initializer_completes_on_its_own.ns`).
+An install that makes an instance's class inherit `Value` while that
+instance's initializer still runs marks it, so that it too is a value
+only once its factory returns (decided with the user on 2026-11-29;
+[liveness-and-reflection.md](liveness-and-reflection.md), "A
+MirrorBuilder and an atomic install", the *Migrate* step).
 
 While an instance is marked, it answers no question whose answer depends
 on its state, and a question whose answer is fixed whatever its state is

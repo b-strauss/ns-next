@@ -158,6 +158,14 @@ impl<'gc> Mutator<'gc> {
             by_the_value_check: true,
         })?;
         let value_status_change = self.value_status_change(&prediction, &classes);
+        // Before any class changes: an instance whose factory is still
+        // running and whose class becomes a value is a value only once
+        // that factory returns (`r[semantics.value.under-construction]`).
+        let constructions = if value_status_change.gained {
+            self.constructions_becoming_values()
+        } else {
+            IdentityMap::default()
+        };
 
         // The commit: nothing below fails.
         let old_applications: Vec<Rc<MixinApplication>> = classes
@@ -198,6 +206,7 @@ impl<'gc> Mutator<'gc> {
             &old_names,
             &prepared.clauses_changed,
             &instances,
+            &constructions,
         );
         // An unmoved instance, a class object whose metaclass was re-applied
         // among them, carries its class's old guard until restamped.
@@ -922,12 +931,33 @@ impl<'gc> Mutator<'gc> {
         )
     }
 
+    /// The instances, by identity key, whose construction is still running
+    /// -- an initializer activation on the stack runs on them
+    /// (`debugger::stack::constructions_running`) -- and whose class does
+    /// not inherit `Value` before the commit: those the migration marks
+    /// under construction where the commit makes their class a value
+    /// (decided with the user on 2026-11-29). An instance whose class is
+    /// a value already carries the mark its factory's allocation set.
+    fn constructions_becoming_values(&self) -> IdentityMap<usize, ()> {
+        crate::debugger::stack::constructions_running(self)
+            .into_iter()
+            .filter(|instance| {
+                !self
+                    .heap
+                    .class_inherits_value(self.heap.object_class(*instance))
+            })
+            .map(|instance| (self.heap.object_identity_key(instance), ()))
+            .collect()
+    }
+
     /// Allocates each instance whose class's fields changed in the new
     /// layout and copies its fields into it by their `FieldName` -- a slot
     /// by its declaring level and its name, the levels named as
     /// `old_names` named them before the commit changed any chain --
     /// leaving nil a field the edit added, or moved to another level; runs
-    /// no initializer and sends nothing.
+    /// no initializer and sends nothing. An instance of `constructions`
+    /// (`constructions_becoming_values`, by identity key) whose class
+    /// inherits `Value` now is marked under construction, kept or copied.
     fn migrate(
         &mut self,
         classes: &[ClassReference<'gc>],
@@ -935,6 +965,7 @@ impl<'gc> Mutator<'gc> {
         old_names: &[Vec<FieldName>],
         clauses_changed: &[MixinId],
         instances: &[ObjectReference<'gc>],
+        constructions: &IdentityMap<usize, ()>,
     ) -> Migration<'gc> {
         // Per class, for each new field, the old field it takes; `None`
         // where the layout stayed.
@@ -965,11 +996,18 @@ impl<'gc> Mutator<'gc> {
             // A construction cut short stays cut short across the edit, but
             // only while the class still inherits `Value`: the mark is a
             // value's alone, and an instance of a class re-parented off
-            // `Value` is an ordinary object, whose identity is its own.
-            let marked = self.heap.object_under_construction(*instance)
+            // `Value` is an ordinary object, whose identity is its own. One
+            // whose factory still runs as its class becomes a value is
+            // marked, so that it is a value once that factory returns, as
+            // an instance made after the install is.
+            let constructing =
+                constructions.contains_key(&self.heap.object_identity_key(*instance));
+            let marked = (self.heap.object_under_construction(*instance) || constructing)
                 && self.heap.class_inherits_value(classes[position]);
             let Some(copy) = &copies[position] else {
-                if !marked {
+                if marked {
+                    self.heap.mark_under_construction(*instance);
+                } else {
                     self.heap.complete_instance(*instance);
                 }
                 migration.kept.push(*instance);
@@ -5024,6 +5062,128 @@ mod tests {
         assert!(under_construction(&mut interpreter, &escaped));
         let added = send(&mut interpreter, &escaped, "added");
         assert_eq!(integer(&mut interpreter, &added), Some(3));
+    }
+
+    /// A module whose `Pair`'s slot initializer runs `action` on the
+    /// instance under construction; `made:` and `cutShort:` install
+    /// `header`, which makes `Pair` a value, from there -- the second also
+    /// adding a slot, so that the instance migrates, and then signalling,
+    /// so that its factory never returns.
+    const MID_CONSTRUCTION: &str = indoc! {"
+        class Outer = Object <: Value () (
+          public class Pair with: action = Object new (
+            | public first = 1. public probe = action value: self. public second = 2. |
+          ) ()
+          builderOf: platform header: header = (
+            | builder = (platform mirrors ClassMirror reflecting: Pair) mixin declaration asBuilder. |
+            builder header source: header.
+            ^builder
+          )
+          public made: platform header: header = (
+            | builder = builderOf: platform header: header. |
+            ^Pair with: [:each | builder install. 7]
+          )
+          public cutShort: platform header: header = (
+            | builder = builderOf: platform header: header. box = Array new: 1. |
+            [Pair with: [:each | builder install. box at: 1 put: each. Error signal: 'stop']]
+              on: Error do: [:error | nil].
+            ^box at: 1
+          )
+        ) : ()
+    "};
+
+    /// A root of a `String` of `text`.
+    fn string_root(interpreter: &mut Interpreter, text: &str) -> Root {
+        interpreter.enter(|mutator| {
+            let string = mutator.new_string(text.to_string());
+            mutator.stash(Value::object(string))
+        })
+    }
+
+    /// `Pair` made a value, its slots as they are.
+    const PAIR_MADE_A_VALUE: &str = "public class Pair with: action = Value new (| public first = 1. public probe = action value: self. public second = 2. |)";
+
+    /// The text `hash`'s refusal of a `Pair` under construction carries.
+    const PAIR_NOT_HASHED: &str = concat!(
+        "cannot hash an instance of Pair: it is still under construction, ",
+        "and an instance of a value class is a value only once its factory has returned"
+    );
+
+    /// An instance whose factory runs while an install makes its class a
+    /// value is marked under construction, kept in place, and is a value
+    /// once the factory has returned: its mark cleared, its hash its
+    /// state's, equal to a fresh one's.
+    // spec: runtime.install
+    // spec: semantics.value.under-construction
+    #[test]
+    fn an_instance_whose_class_becomes_a_value_while_its_factory_runs_completes_as_a_value() {
+        let (mut interpreter, outer) = load(MID_CONSTRUCTION);
+        let instance = expect_ok(interpreter.instantiate(&outer, &[]), "an Outer");
+        let platform = interpreter.platform();
+        let header = string_root(&mut interpreter, PAIR_MADE_A_VALUE);
+        let made = expect_ok(
+            interpreter.send(
+                &instance,
+                Symbol::intern("made:header:"),
+                &[platform.clone(), header.clone()],
+            ),
+            "a Pair",
+        );
+        assert!(!under_construction(&mut interpreter, &made));
+        let hash = send(&mut interpreter, &made, "hash");
+        let again = expect_ok(
+            interpreter.send(
+                &instance,
+                Symbol::intern("made:header:"),
+                &[platform, header],
+            ),
+            "another Pair",
+        );
+        let other_hash = send(&mut interpreter, &again, "hash");
+        assert!(integer(&mut interpreter, &hash).is_some());
+        assert_eq!(
+            integer(&mut interpreter, &hash),
+            integer(&mut interpreter, &other_hash)
+        );
+    }
+
+    /// An instance whose factory runs while an install makes its class a
+    /// value and changes its layout is migrated into a copy marked under
+    /// construction, and stays so once its factory is cut short: `hash`
+    /// signals.
+    // spec: runtime.install
+    // spec: semantics.value.under-construction
+    #[test]
+    fn an_instance_whose_class_becomes_a_value_while_its_factory_runs_and_is_cut_short_stays_under_construction()
+     {
+        let (mut interpreter, outer) = load(MID_CONSTRUCTION);
+        let instance = expect_ok(interpreter.instantiate(&outer, &[]), "an Outer");
+        let platform = interpreter.platform();
+        let header = string_root(
+            &mut interpreter,
+            "public class Pair with: action = Value new (| public first = 1. public probe = action value: self. public second = 2. public added = 3. |)",
+        );
+        let cut_short = expect_ok(
+            interpreter.send(
+                &instance,
+                Symbol::intern("cutShort:header:"),
+                &[platform, header],
+            ),
+            "the Pair cut short",
+        );
+        let fields = interpreter.enter(|mutator| {
+            let object = mutator.fetch(&cut_short).as_object().expect("a Pair");
+            mutator.heap().instance_field_count(object)
+        });
+        assert_eq!(fields, Some(4), "the instance migrated to the new layout");
+        assert!(under_construction(&mut interpreter, &cut_short));
+        match interpreter.send(&cut_short, Symbol::intern("hash"), &[]) {
+            Err(HostSignal::Error(error)) => {
+                assert_eq!(error.message.to_string(), PAIR_NOT_HASHED);
+            }
+            Err(HostSignal::Return) => panic!("a non-local return escaped"),
+            Ok(_) => panic!("the instance cut short answered hash"),
+        }
     }
 
     /// A class re-parented off `Value` whose instance a value's slot holds

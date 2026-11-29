@@ -133,33 +133,60 @@ impl<'gc> Frame<'gc> {
 /// returns below the floor. Walked once per stop, which pushes and pops
 /// nothing, so that reading every frame's variables costs the stack's
 /// depth, not its square.
+///
+/// A floor of 0 walks every run's frames: an activation whose sender is
+/// suspended was resumed above the activations below the suspending run's
+/// floor, so the walk goes on from the one below it once the suspended
+/// chain ends -- below the floor of a stop, which ends the walk there.
 pub(crate) fn frames(mutator: &Mutator<'_>, floor: usize) -> Vec<StackFrame> {
     let heap = &mutator.heap;
     let mut frames = Vec::new();
-    let mut suspended = None;
     let mut next = heap.top_activation();
     while let Some(activation) = next {
         if heap.activation_position(activation) < floor {
             break;
         }
         frames.push(StackFrame::Running(activation));
-        suspended = heap.activation_suspended_sender(activation);
-        if suspended.is_some() {
-            break;
+        let mut suspended = heap.activation_suspended_sender(activation);
+        while let Some(frame) = suspended {
+            debug_assert!(
+                heap.frame_is_suspended(frame),
+                "internal: a suspended activation's sender is suspended until it returns to it"
+            );
+            frames.push(StackFrame::Suspended(
+                heap.stash(Value::object(heap.frame_object(frame))),
+            ));
+            suspended = heap.frame_sender(frame);
         }
         next = heap.activation_sender(activation);
     }
-    while let Some(frame) = suspended {
-        debug_assert!(
-            heap.frame_is_suspended(frame),
-            "internal: a suspended activation's sender is suspended until it returns to it"
-        );
-        frames.push(StackFrame::Suspended(
-            heap.stash(Value::object(heap.frame_object(frame))),
-        ));
-        suspended = heap.frame_sender(frame);
-    }
     frames
+}
+
+/// The instance of every initializer activation of the stack, innermost
+/// first, an instance whose initializer runs at several levels once for
+/// each, read by the walk `frames` makes with a floor of 0: the
+/// instances whose construction is still running. An initializer
+/// activation stays on the stack until its factory's `CompleteInstance`
+/// is the next instruction, so no factory runs for an instance without one
+/// of them naming it. Read by an install, which marks such an instance
+/// under construction when its class becomes a value
+/// (`r[runtime.install]`); the handles are not kept past the commit that
+/// asks.
+pub(crate) fn constructions_running<'gc>(
+    mutator: &Mutator<'gc>,
+) -> Vec<crate::heap::ObjectReference<'gc>> {
+    let heap = &mutator.heap;
+    frames(mutator, 0)
+        .iter()
+        .filter_map(|frame| {
+            let frame = frame.read(heap);
+            match frame.kind(heap) {
+                ActivationKind::Initializer(..) => frame.receiver(heap).as_object(),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 /// `body_of` for a running activation: what a step floods

@@ -455,7 +455,11 @@ A builder `fromSource:` in the list declares a module
    [ForwardIdentity](#r-runtime.forward-identity) the old instances to
    them; an instance under construction whose class no longer inherits
    from `Value` is under construction no more, whether its layout changed
-   or not. Then move the install epoch. Before this step, an install that
+   or not, and an instance whose class inherits from `Value` once
+   installed and did not before, and whose construction is still running
+   -- an activation of one of its initializer bodies is on the stack --,
+   is under construction from then on, whether its layout changed or
+   not, until its factory returns. Then move the install epoch. Before this step, an install that
    would leave an object passing as a value without being one signals and
    changes nothing
    ([`runtime.install.values`](#r-runtime.install.values)).

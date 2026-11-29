@@ -1051,7 +1051,22 @@ below):
   alike, since the mark is a value's alone
   (`r[vm.heap.under-construction-only-on-value-instances]`) -- left on,
   it would refuse the questions an ordinary object answers and make the
-  world's image one the decoder refuses. The instances that keep their
+  world's image one the decoder refuses. An instance whose class the
+  install makes inherit `Value` while its construction still runs -- an
+  activation of one of its class's three initializer bodies is on the
+  stack, found by the one walk of every frame the debugger's stack
+  reading makes (`debugger::stack::constructions_running`,
+  `Mutator::constructions_becoming_values`) -- is marked, copy or kept
+  instance alike (decided with the user on 2026-11-29): it is a value
+  only once its factory has returned, as an instance made after the
+  install is, the factory's `CompleteInstance` clearing the mark, and a
+  construction cut short leaves it marked, as for any value; the value
+  check judges its slots as any other's, an unfilled one `nil` (the
+  golden
+  `an_instance_whose_class_becomes_a_value_while_its_factory_runs_is_under_construction`).
+  An initializer activation stays on the stack until its factory's
+  `CompleteInstance` is the next instruction, so no factory runs for an
+  instance that none names. The instances that keep their
   shape -- among them every class object whose metaclass was re-applied
   -- are restamped with
   their class's new guard in the same pass (`Heap::stamp_dispatch_ids`),

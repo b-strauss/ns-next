@@ -67,7 +67,9 @@ once its factory has returned, its slots all initialized (Bracha §3.1.1:
 factory that never returns -- an unwind past its initializer, or a signal
 the initializer does not handle -- leaves it under construction for good,
 while its class inherits from `Value` (an install that re-parents the
-class off `Value` clears the mark,
+class off `Value` clears the mark, and one that re-parents it onto
+`Value` while its factory runs puts the instance under construction
+until that factory returns,
 [`runtime.install`](../runtime.md#r-runtime.install)). An instance under
 construction answers no question whose answer depends on its state, and
 a question whose answer is fixed whatever its state is answered:
