@@ -760,15 +760,8 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// Every field of an instance of `class`, by index, named by its level
-    /// as `LevelName` says: the levels read off `class`'s chain of class
-    /// objects, each owned by the declaration its applied clause names or,
-    /// for a level no clause added, by its own mixin's declaration. A
-    /// declaration's levels are its clauses' in text order and then its
-    /// own, so a level of the owner of the level below begins another
-    /// group of it where its clause does not follow that level's -- a
-    /// second class object of the declaration, which another applies.
-    /// `clauses_changed`, the declarations whose own clauses the install
-    /// changes, decides how a level is placed in its group (`LevelPlace`).
+    /// as `level_names` names the levels of `class`'s chain of class objects;
+    /// `clauses_changed` is passed on to it.
     fn field_names_of_class(
         &self,
         class: ClassReference<'gc>,
@@ -952,6 +945,10 @@ pub(super) fn level_names(keys: &[LevelKey], clauses_changed: &[MixinId]) -> Vec
             clause,
             named,
         } = *key;
+        debug_assert!(
+            clause.is_some() || named == mixin,
+            "internal: a level no clause added names its own mixin"
+        );
         let owner = clause.map_or(mixin, |(declaration, _)| declaration);
         let continues = open.as_ref().is_some_and(|(open_owner, _, last, _)| {
             *open_owner == owner && clause.is_none_or(|(_, index)| index > *last)
