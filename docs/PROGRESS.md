@@ -83,6 +83,7 @@ first.
 | The specification's VM invariants -- 227 `vm.*` rules in eight sections after the terms they are stated in, written into `docs/spec/vm-invariants.md`, each with a `Protects:` line reaching a rule of the first four parts and named by tests, by a detector of the chapter's table or by an `Undetected:` line; `cargo xtask spec` checks them, the table of detectors against the stress gate's modes and the pointers of `CLAUDE.md`, of the documents of `docs/` and of the design documents, which point at a rule by its rule line in a code span | Complete | 2026-11-27 | [specification-vm-invariants](superpowers/plans/2026-11-27-0004-specification-vm-invariants.md) |
 | The complete install, batch A of hot swap -- several builders installed as one (`installAtomically:`) through three VM-mirror leaves, prepare, evaluate a clause and commit, an install epoch and a prepared install cached without a handle; a superclass change evaluating its new clauses for every class object the program reaches, in the order of their creation stamps, and re-parenting each in place; every class object of one layout of twelve fields, so that a declaration gains or loses its body in place; nested classes added, replaced and removed, a removed one living on obsolete, freed on its own and carried by an image as an obsolete tree; renames, access changes and a module's identity changed in place; `ClassDeclarationBuilder fromSource:` declaring a module without a path (`ORIGIN_NONE`); the invalidation scoped to the entries and optimized copies naming a re-applied application, checked by the sixteenth stress mode, `INSTALL` | Complete | 2026-11-27 | [complete-install](superpowers/plans/2026-11-27-1554-complete-install.md) |
 | Values under construction -- an instance of a value class marked under construction in its header until its factory's new `CompleteInstance` clears the mark, every question whose answer depends on its state refused, a construction cut short leaving it marked for good; the mark carried by an image as object-body tag 17 and kept or cleared by an install's migration; `nil`, `true` and `false` answering `Value>>=` by identity before the walk; the equality and hash walks of `builtins/value.rs` answering exactly as `valueEquals:`, `behaviorEquals:` and `valueHashOfSlots` would, declining every node whose `=` or `hash` they do not compute themselves, held to the methods by a differential test; a value's hash defined over the first 4096 nodes of its breadth-first unfolding, in the leaf and the method alike | Complete | 2026-11-28 | [half-built-values](superpowers/plans/2026-11-28-1043-half-built-values.md) |
+| The install's value check -- an install predicting every chain it re-applies, asserted against its commit in a debug build, and refusing, atomically, when an object the program reaches would pass as a value without being one, by five routes (a mutable slot, a re-parenting over a non-value slot, an `==` below `Value`, an enclosing object that is no value, a held object that loses value status), a refusal holding only for what the program reaches through a collection and a second commit | Complete | 2026-11-29 | [install-value-check](superpowers/plans/2026-11-29-0123-install-value-check.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9046,6 +9047,43 @@ and `vm.heap.obsolete-mixin-out-of-tree` state it.
 
 What is next is in [OPEN-WORK.md](OPEN-WORK.md), "Next": hot swap in
 the debugger, batch B, the first part of the debugger's stage 6.
+
+## The install's value check (2026-11-29)
+
+Plan: [install-value-check](superpowers/plans/2026-11-29-0123-install-value-check.md),
+its decisions taken with the user on 2026-11-28 and 2026-11-29
+([liveness-and-reflection.md](design/liveness-and-reflection.md), "A
+MirrorBuilder and an atomic install"). Branch
+`feature/install-value-check`.
+
+An install no longer leaves an object passing as a value without being
+one. Before its commit, `Mutator::commit_install` predicts every chain it
+re-applies (`interpreter/install/prediction.rs`): the levels with their
+keys and enclosing objects, and the chain's `ValueFacts`, which
+`ValueFacts::over` derives for `apply_mixin` and the prediction alike. A
+debug build asserts the prediction against what the commit built
+(`vm.heap.install-prediction-matches-commit`). The value check
+(`interpreter/install/values.rs`, `runtime.install.values`) judges every
+instance of a re-applied class, and when some class or class object loses
+value status every other value too, by the predicted state through
+`is_a_value_in`. It refuses, atomically, on five routes decided with the
+user -- a mutable slot in a value class that has instances, a class with
+instances re-parented onto `Value` over an instance holding a non-value,
+an `==` below `Value`, an enclosing object that is no value, and a value
+whose slot holds an object that stops being one -- with four texts, each
+naming the class and the reason. A class with instances re-parented onto
+`Value` whose instances' slots all hold values makes them values; a class
+without instances is refused nothing and has its verdict decided again.
+
+The walk meets dead objects, so a refusal could depend on the collector.
+The commit row's failure answer says whether the value check refused, and
+an Installer that collected nothing during the install serves a full
+collection and commits once more with the same epoch, that answer final;
+an install that passes pays nothing. Goldens under
+`goldens/library/mirror-builder/` and the install tests of
+`interpreter/install.rs` pin each route, the instance under
+construction, a re-parenting that drops the offending slot, two classes
+made values together and a dead value that refuses nothing.
 
 ## Values under construction (2026-11-28)
 

@@ -64,7 +64,9 @@
 > (`mixin.rs`'s `DeclarationText`), the edit and the install
 > (`interpreter/edit.rs`, `interpreter/install.rs`, and under
 > `interpreter/install/` the preparation's cache and epoch, `prepared.rs`,
-> and the superclass clauses, `superclasses.rs`), the cache check after
+> the superclass clauses, `superclasses.rs`, the prediction of the chains
+> a commit re-applies, `prediction.rs`, and the value check made on it,
+> `values.rs`), the cache check after
 > an install (`interpreter/inline_cache/verify.rs`), the image's
 > `OBJECT_MIXIN` (`image/encode.rs`, `image/decode.rs`), and the
 > debugger, which reads a stopped run's activations and values and
@@ -827,7 +829,8 @@ beside `asBuilder`. A header that drops a slot an added or kept method
 sends to is no failure: the send is bound late, and fails only when it
 runs. The diagnostics, read from `interpreter/edit.rs`,
 `interpreter/install.rs`, `interpreter/install/prepared.rs`,
-`interpreter/install/superclasses.rs` and `MirrorsFactory.ns`, with
+`interpreter/install/superclasses.rs`, `interpreter/install/values.rs` and
+`MirrorsFactory.ns`, with
 `<name>` the edited mixin's `reflected_name` and `<n>` the 1-based line
 of the diagnostic's start in the text it was found in. **A diagnostic's
 line counts in the module's composed text**: its current text with the
@@ -861,16 +864,73 @@ alone.
 | a new clause that answers no class | `the superclass clause of <name> answered <description>, which is no class` (`Heap::describe`) |
 | a new clause that makes a class inherit from itself | `the superclass clause of <name> answers a class that inherits from <name>` |
 | an instance whose layout would change that the forward refuses | `cannot migrate an instance of <name>, which is not an ordinary object` |
+| an object the program reaches that would pass as a value without being one, route 1: a mutable slot a level declares in the chain of a value class | `cannot install: an instance of <Class> would pass as a value, but a value object is deeply immutable, and <Level> declares the mutable slot <slot>; nothing was installed` |
+| route 3: an `==` a level below `Value` defines in a value class | `cannot install: an instance of <Class> would pass as a value, but a value class may not define ==, and <Level> defines it; nothing was installed` |
+| route 4: an enclosing object of a value class's level that is no value once installed, `<described>` by `Heap::describe` | `cannot install: an instance of <Class> would pass as a value, but a value class's enclosing objects must be values, and <Level>'s enclosing object, <described>, is not one; nothing was installed` |
+| routes 2 and 5: a declared slot the instance keeps that holds an object that is no value once installed, an instance or a class object | `cannot install: an instance of <Class> would pass as a value, but a value object is deeply immutable, and its slot <slot> holds <described>, which is no value; nothing was installed` |
 | an element of `installAtomically:`'s collection, or a builder of an Installer, that is no instance of the mirrors module's own `ClassDeclarationBuilder` | `installAtomically: requires ClassDeclarationBuilders`; `an install requires ClassDeclarationBuilders` (each an `ArgumentError` carrying the element, `MirrorsFactory.ns`) |
 | an entry or an edit the leaves cannot read | `a MirrorBuilder takes a member or a header as a String and a name as a Symbol` (`MirrorsFactory.ns`, when a leaf declines) |
 | a side, a header or a name staged on a builder from source before its install | `a ClassDeclarationBuilder from source stages nothing before its install` (`MirrorsFactory.ns`) |
 | the class side's lazy slots or nested classes | `lazySlots: a class side declares no lazy slots`; `nestedClasses: a class side declares no nested classes` (`MirrorsFactory.ns`) |
 
-A value class whose re-parented chain breaks §3.1.1's conditions is no
-refusal of the install: the commit decides the class object's
-value-class verdict again, as its creation does
+A class *without* instances breaks nothing an object holds: when its
+re-parented chain breaks §3.1.1's conditions, the commit only decides the
+class object's value-class verdict again, as its creation does
 (`redecide_value_class`), and only an instantiation of it signals, with
-the text an instantiation of such a class always signals.
+the text an instantiation of such a class always signals. A class *with*
+instances is held by the install's value check
+(`r[runtime.install.values]`; `interpreter/install/values.rs`), because
+§3.1.1 defines when an *object* is a value and an instance that passes
+as one without being one is what must never exist. Decided with the
+user on 2026-11-28 and, for every route, on 2026-11-29: the install
+checks the existing objects and refuses, atomically, when one would
+pass as a value without being one, its text naming the class and the
+reason, and the cost is the install's alone. The routes:
+
+1. a mutable slot added to a value class that has instances, or brought
+   into its chain by a re-parenting;
+2. a class with instances re-parented onto `Value`, an instance whose
+   surviving declared slots hold a non-value -- one whose slots all hold
+   values becomes a value, as value status is a structural
+   classification in Bracha's formal semantics
+   (`prior-art/newspeak/formal-semantics/newspeak-semantics.tex`, about
+   lines 2385-2391, and its commit check,
+   `prior-art/newspeak/formal-semantics/reflection-semantics.tex`, about
+   lines 1446-1458);
+3. an `==` declared below `Value` in a value class that has instances;
+4. an enclosing object of a value class's level that is no value after
+   the install -- one a re-parenting onto `Value` brings in, or one whose
+   own class loses value status (a module root changed from `= Value` to
+   `= Object`);
+5. a value whose declared slot holds an object -- an instance or a class
+   object -- that loses value status.
+
+The check judges the install as the commit will leave it, not as the
+heap is: before the commit, `Mutator::commit_install` predicts every
+chain it re-applies (`interpreter/install/prediction.rs`: the levels,
+their keys and enclosing objects, and the chain's `ValueFacts`, folded
+by the same `ValueFacts::over` that `apply_mixin` calls), and the
+predicate `is_a_value_in` answers "is a value" over that prediction's
+view of the classes. A debug build asserts the prediction against what
+the commit built (`r[vm.heap.install-prediction-matches-commit]`).
+Routes 1 to 4 are decided for the instances of the re-applied classes,
+each class once, and an instance's kept slots, read by their declared
+names so that a slot the same install drops is never judged, in field
+order, the first failure answered. Route 5, and route 4 for a class the
+install does not re-apply, take a heap walk over every object whose
+class inherits `Value`, which runs only when some class or class object
+of the install loses value status, so an install that loses nothing
+never walks the heap for it. Two classes an install makes values
+together may hold each other's instances, since a slot's value is judged
+by its class's status after the install. A class object is judged only
+as what a slot holds, and an instance still under construction
+passes, its unfilled slots being `nil`.
+
+A refusal holds only for what the program reaches. The walk meets dead
+objects, so the commit row answers whether the value check refused, and
+an Installer that collected nothing during the install serves a full
+collection and commits once more ("The three rows" below); that answer
+is final.
 
 **The commit runs nothing and has no safepoint**
 (`r[vm.heap.install-commit-runs-nothing]`).
@@ -894,8 +954,11 @@ below):
   and a cycle are refused before it, and an instance whose layout may
   change -- a replaced level of its class's chain declares another slot
   list or another nested list, or the chain gains or loses a level --
-  and which the bulk forward would refuse is refused here, the last
-  place anything fails.
+  and which the bulk forward would refuse is refused here. The
+  prediction of every chain the commit re-applies and the value check
+  made on it (`interpreter/install/prediction.rs`, `values.rs`; the
+  complete value check is described above) follow, the last place
+  anything fails.
 - *Replace*: every fresh mixin under its old id (`Mutator::replace_mixin`),
   the declared class side included, and every fresh synthesized class
   side under the old one's id through the same call, which also forgets

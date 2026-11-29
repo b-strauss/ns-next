@@ -126,7 +126,7 @@ Rust 1.100.0, edition 2024, seven crates:
   which re-parents in place, makes a removed nested class obsolete, a
   tree of ids of its own that runs on until nothing reaches it, and
   vacates only the cache entries naming what it re-applied
-  (`install/prepared.rs`, `install/superclasses.rs`;
+  (`install/prepared.rs`, `install/superclasses.rs`, and the install's prediction and value check, `install/prediction.rs` and `install/values.rs`;
   `liveness-and-reflection.md`, "The complete install")), the debugging API at the run loop's
   safepoint (`debugger/`: `Interpreter::attach_debugger` hands out a
   `DebugRemote`, whose thread pauses the run and reads its stack and
