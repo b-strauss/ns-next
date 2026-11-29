@@ -1441,6 +1441,26 @@ number rather than fail on (`MixinApplication::checked_field_layout`;
 `a_layout_naming_an_unregistered_mixin_numbers_the_fields`). Paging counts
 the named fields as it counts elements (`named_fields_are_paged`).
 
+Laying a class out walks its whole chain, however few fields it has, so
+the stop lays out only what a range names and each application once. An
+empty range -- no child asked, or a start at or past the last -- answers
+none without laying anything out
+(`an_empty_range_of_children_answers_none`): a frame's receiver whose
+class is a chain of 100,000 levels without a slot, which every frame of
+an initializer chain that deep shares, is read in no time. The labels
+are kept per stop, by the application's address and the field count
+(`StopValues::layouts`), the application held weakly, so that its address
+stays its own while the entry stands and a full collection, which counts
+an application's strong references, reclaims it all the same. While the
+program stands stopped nothing changes an application, a mixin's name or
+a module's identity but what the stop runs, so the stop forgets its
+layouts at each of them (`StopValues::forget_layouts`): when an
+evaluation or a variable set is pushed, which may install, again when
+its answer is taken, and before a restart or a forced return starts its
+unwind; every label is what laying the application out afresh answers
+(`an_install_at_a_stop_shows_the_new_layout`,
+`a_superclass_renamed_at_a_stop_shows_its_new_name`).
+
 A field that holds no value yet is shown as not computed rather than as
 its word, `nil` (`VariableValue::NotComputed`): a lazy
 slot (§6.3.3) its getter has not filled -- `nil` is what its getter reads

@@ -7,13 +7,14 @@
 //! objects").
 
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 
 use super::remote::{ModuleName, ValueDescription, ValueId, Variable, VariableValue};
 use super::{NO_SUCH_VALUE, WITHHELD};
 use crate::builtins::object_class::identical;
 use crate::heap::{MixinId, ObjectReference, ObjectShape};
 use crate::interpreter::Mutator;
-use crate::mixin::FieldName;
+use crate::mixin::{FieldName, MixinApplication};
 use crate::{Root, Symbol, Value, ValueKind};
 
 /// Why a label is refused, after the label: `"<label> is not a label"`.
@@ -47,12 +48,36 @@ struct Held {
 /// with its stop, releasing every `Root`. It holds the attachment's marks
 /// as they stand, which every description it makes shows, and which
 /// `mark` and `unmark` change for the debugger to keep
-/// (`Breakpoints::set_marks`).
+/// (`Breakpoints::set_marks`), and the field labels it laid out
+/// (`layouts`).
 pub(crate) struct StopValues {
     /// The id of the table's first value.
     first: u32,
     held: Vec<Held>,
     marks: Vec<Mark>,
+    /// The field labels of each application this stop laid out, by the
+    /// application's address and the field count asked: a deep stack's
+    /// frames often share a receiver, or receivers of one class, and a
+    /// class's layout walks its whole chain. Nothing changes a layout,
+    /// a mixin's name or a module's identity while the program stands
+    /// stopped but what the stop runs -- an evaluation, a variable set,
+    /// a frame restarted or forced to return -- each of which forgets
+    /// them (`forget_layouts`), so that a label is always what laying
+    /// the application out afresh would answer. An entry holds its
+    /// application weakly: its address stays its own while the entry
+    /// stands, and a full collection still reclaims an application
+    /// nothing else holds, which counts the application's strong
+    /// references (`interpreter/reclaim.rs`).
+    layouts: HashMap<(usize, usize), LaidOut>,
+}
+
+/// The field labels a stop laid out for one application, and the
+/// application, held weakly.
+struct LaidOut {
+    /// Keeps the application's address its own while the entry stands.
+    #[expect(dead_code, reason = "held for its address, never read")]
+    application: Weak<MixinApplication>,
+    labels: Rc<[FieldLabel]>,
 }
 
 impl StopValues {
@@ -63,7 +88,16 @@ impl StopValues {
             first,
             held: Vec::new(),
             marks,
+            layouts: HashMap::new(),
         }
+    }
+
+    /// Forgets every layout the stop laid out: what the stop runs next --
+    /// an evaluation, which may install, a variable set, a restart or a
+    /// forced return -- may change the applications, the names of the
+    /// mixins they name and their modules' identities.
+    pub(crate) fn forget_layouts(&mut self) {
+        self.layouts.clear();
     }
 
     /// The marks as they stand.
@@ -195,14 +229,19 @@ impl StopValues {
         let (value, withheld) = self.fetch(mutator, id)?;
         let total = child_count(mutator, value);
         let end = start.saturating_add(count).min(total);
+        // An empty range names no field, so no label: a class's layout
+        // walks its whole chain, however few fields it lays out.
+        if start >= end {
+            return Some(Vec::new());
+        }
         let ValueKind::Object(object) = value.kind() else {
             return Some(Vec::new());
         };
         let is_array = mutator.heap.object_shape(object) == ObjectShape::Array;
-        let mut labels = if is_array {
-            Vec::new()
+        let labels = if is_array {
+            Rc::from(Vec::new())
         } else {
-            field_labels(mutator, object, total)
+            self.field_labels(mutator, object, total)
         };
         let mut children = Vec::new();
         for index in start..end {
@@ -215,8 +254,8 @@ impl StopValues {
                 )
             } else {
                 let label = labels
-                    .get_mut(index)
-                    .map(std::mem::take)
+                    .get(index)
+                    .cloned()
                     .expect("internal: every field below the count is labelled");
                 (
                     label.name,
@@ -236,6 +275,33 @@ impl StopValues {
             children.push(Variable { name, value });
         }
         Some(children)
+    }
+
+    /// `field_labels` of `object`'s `field_count` fields, laid out once
+    /// per application and field count while the stop's layouts stand.
+    fn field_labels<'gc>(
+        &mut self,
+        mutator: &Mutator<'gc>,
+        object: ObjectReference<'gc>,
+        field_count: usize,
+    ) -> Rc<[FieldLabel]> {
+        let heap = &mutator.heap;
+        let Some(application) = heap.class_application(heap.object_class(object)) else {
+            return Rc::from(field_labels(mutator, object, field_count));
+        };
+        let key = (Rc::as_ptr(&application).addr(), field_count);
+        if let Some(laid_out) = self.layouts.get(&key) {
+            return Rc::clone(&laid_out.labels);
+        }
+        let labels: Rc<[FieldLabel]> = Rc::from(field_labels(mutator, object, field_count));
+        self.layouts.insert(
+            key,
+            LaidOut {
+                application: Rc::downgrade(&application),
+                labels: Rc::clone(&labels),
+            },
+        );
+        labels
     }
 }
 
@@ -271,7 +337,7 @@ impl Filling {
 /// What one field of an instance is called, how it is filled and whether
 /// a shipped mixin declares it -- a private field of the core library,
 /// whose value is withheld.
-#[derive(Default)]
+#[derive(Clone)]
 struct FieldLabel {
     name: String,
     filling: Filling,

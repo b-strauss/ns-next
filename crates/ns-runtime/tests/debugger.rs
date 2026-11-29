@@ -17339,6 +17339,197 @@ mod marking {
         }
     }
 
+    /// A method whose argument is an instance of a class that `relayout`
+    /// gives one slot more through a MirrorBuilder.
+    const RELAYOUT: &str = indoc! {"
+        class Relayout usingPlatform: platform = Object new (
+          | mirrors = platform mirrors. |
+        ) (
+          public class Subject = Object new (
+            | public first ::= 1. |
+          ) ()
+          public run = (
+            | subject = Subject new. |
+            ^self sink: subject
+          )
+          sink: value = (
+            ^value first
+          )
+          public relayout = (
+            | builder = (mirrors ClassMirror reflecting: Subject) mixin declaration asBuilder. |
+            builder header source: 'public class Subject = Object new (| public first ::= 1. public second ::= 2. |)'.
+            builder install.
+            ^0
+          )
+        ) : ()
+    "};
+
+    /// The names of `value`'s children, all of them.
+    fn child_names(remote: &DebugRemote, value: &ValueDescription) -> Vec<String> {
+        children(remote, value)
+            .into_iter()
+            .map(|variable| variable.name)
+            .collect()
+    }
+
+    /// `RELAYOUT` under `lowering`, stopped in `sink:`: `agent` serves the
+    /// stop, which is continued with the breakpoint gone. Answers what
+    /// `agent` answered, the run answering 1.
+    fn relayout_stopped<T: Send + 'static>(
+        lowering: Lowering,
+        agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+    ) -> T {
+        let offset = line_start(RELAYOUT, "^value first");
+        let (mut interpreter, class) = interpreted(RELAYOUT, lowering);
+        let platform = interpreter.platform();
+        let instance = expect_ok(
+            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+            "usingPlatform:",
+        );
+        let (answer, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Relayout", vec![offset]),
+            move |remote| {
+                let (id, _) = resolved(&expect_breakpoints(remote, "Relayout"));
+                assert_eq!(expect_breakpoint_stop(remote), [id]);
+                let answer = agent(remote);
+                set_breakpoints(remote, "Relayout", Vec::new());
+                expect_breakpoints(remote, "Relayout");
+                continue_stopped(remote);
+                answer
+            },
+        );
+        assert_eq!(answered(&mut interpreter, result), 1);
+        answer
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// An install an evaluation at a stop runs changes the layout the
+        /// stop shows an instance's fields by: the fields read before it
+        /// are the old layout's, those read after it the new one's, though
+        /// the stop laid out the instance's class before.
+        fn an_install_at_a_stop_shows_the_new_layout(lowering) {
+            let (before, after) = relayout_stopped(lowering, |remote| {
+                let before = child_names(remote, &sunk(remote));
+                // The install changes the module's text, which reports its
+                // breakpoint again before the evaluation answers.
+                remote.send(Command::Evaluate {
+                    frame: 0,
+                    expression: String::from("self relayout"),
+                });
+                expect_breakpoints(remote, "Relayout");
+                match remote.next_event(EVENT_TIMEOUT) {
+                    Some(Event::Evaluated(Evaluation::Value(value))) => {
+                        assert_eq!(value.label, "0");
+                    }
+                    other => panic!("the install's answer was expected, not {other:?}"),
+                }
+                (before, child_names(remote, &sunk(remote)))
+            });
+            assert_eq!(before, ["first"]);
+            assert_eq!(after, ["first", "second"]);
+        }
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// An empty range of an instance's children answers no child: none
+        /// asked, and a range starting at or past the last.
+        fn an_empty_range_of_children_answers_none(lowering) {
+            let counts = relayout_stopped(lowering, |remote| {
+                let value = sunk(remote);
+                let range = |start, count| {
+                    variables(
+                        remote,
+                        Command::Children {
+                            value: value.id,
+                            start,
+                            count,
+                        },
+                    )
+                    .len()
+                };
+                [range(0, 0), range(1, 4), range(5, 2), range(0, 4)]
+            });
+            assert_eq!(counts, [0, 0, 0, 1]);
+        }
+    }
+
+    /// A method whose argument is an instance of a class whose superclass
+    /// declares a slot of the same name, which `rename` renames.
+    const RENAMING: &str = indoc! {"
+        class Renaming usingPlatform: platform = Object new (
+          | mirrors = platform mirrors. |
+        ) (
+          public class Base = Object new (
+            | public first ::= 2. |
+          ) ()
+          public class Subject = Base new (
+            | public first ::= 1. |
+          ) ()
+          public run = (
+            | subject = Subject new. |
+            ^self sink: subject
+          )
+          sink: value = (
+            ^value first
+          )
+          public rename = (
+            | builder = (mirrors ClassMirror reflecting: Base) mixin declaration asBuilder. |
+            builder header name: #Root.
+            builder install.
+            ^0
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// An install an evaluation at a stop runs that renames a
+        /// superclass changes the labels of the fields it declares, which
+        /// the stop laid out before under the old name.
+        fn a_superclass_renamed_at_a_stop_shows_its_new_name(lowering) {
+            let offset = line_start(RENAMING, "^value first");
+            let (mut interpreter, class) = interpreted(RENAMING, lowering);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                "usingPlatform:",
+            );
+            let ((before, after), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "Renaming", vec![offset]),
+                move |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "Renaming"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let before = child_names(remote, &sunk(remote));
+                    remote.send(Command::Evaluate {
+                        frame: 0,
+                        expression: String::from("self rename"),
+                    });
+                    let mut answer = remote.next_event(EVENT_TIMEOUT);
+                    while let Some(Event::Breakpoints { .. }) = answer {
+                        answer = remote.next_event(EVENT_TIMEOUT);
+                    }
+                    match answer {
+                        Some(Event::Evaluated(Evaluation::Value(value))) => {
+                            assert_eq!(value.label, "0");
+                        }
+                        other => panic!("the install's answer was expected, not {other:?}"),
+                    }
+                    let after = child_names(remote, &sunk(remote));
+                    set_breakpoints(remote, "Renaming", Vec::new());
+                    expect_breakpoints(remote, "Renaming");
+                    continue_stopped(remote);
+                    (before, after)
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 1);
+            assert_eq!(before, ["first (Base)", "first"]);
+            assert_eq!(after, ["first (Root)", "first"]);
+        }
+    }
+
     ns_runtime::for_each_lowering! {
         /// A `String` a program frame shows is marked like any value, and
         /// a label that is no identifier, or that ends in the suffix an
