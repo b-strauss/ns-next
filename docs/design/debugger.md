@@ -3997,7 +3997,7 @@ code for the step and are compiled again once it ends, with every
 optimized copy that inlined them. The flood patches each body's slots
 at once and the table's sweep restores them a body at once
 (`Breakpoints::add_one_shots`, `EncodedBody::patch_all`, `restore_all`):
-a body's originals are rebuilt once, since a rebuild a statement start
+a body's originals are rebuilt once, since a rebuild per statement start
 would make a flood quadratic in the body's statements. The top frame
 fetches the slot it stands at again as it goes on, which the flood may
 just have patched -- a pause at a push leaves a callee at its first

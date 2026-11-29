@@ -84,6 +84,7 @@ first.
 | The complete install, batch A of hot swap -- several builders installed as one (`installAtomically:`) through three VM-mirror leaves, prepare, evaluate a clause and commit, an install epoch and a prepared install cached without a handle; a superclass change evaluating its new clauses for every class object the program reaches, in the order of their creation stamps, and re-parenting each in place; every class object of one layout of twelve fields, so that a declaration gains or loses its body in place; nested classes added, replaced and removed, a removed one living on obsolete, freed on its own and carried by an image as an obsolete tree; renames, access changes and a module's identity changed in place; `ClassDeclarationBuilder fromSource:` declaring a module without a path (`ORIGIN_NONE`); the invalidation scoped to the entries and optimized copies naming a re-applied application, checked by the sixteenth stress mode, `INSTALL` | Complete | 2026-11-27 | [complete-install](superpowers/plans/2026-11-27-1554-complete-install.md) |
 | Values under construction -- an instance of a value class marked under construction in its header until its factory's new `CompleteInstance` clears the mark, every question whose answer depends on its state refused, a construction cut short leaving it marked for good; the mark carried by an image as object-body tag 17 and kept or cleared by an install's migration; `nil`, `true` and `false` answering `Value>>=` by identity before the walk; the equality and hash walks of `builtins/value.rs` answering exactly as `valueEquals:`, `behaviorEquals:` and `valueHashOfSlots` would, declining every node whose `=` or `hash` they do not compute themselves, held to the methods by a differential test; a value's hash defined over the first 4096 nodes of its breadth-first unfolding, in the leaf and the method alike | Complete | 2026-11-28 | [half-built-values](superpowers/plans/2026-11-28-1043-half-built-values.md) |
 | The install's value check -- an install predicting every chain it re-applies, asserted against its commit in a debug build, and refusing, atomically, when an object the program reaches would pass as a value without being one, by five routes (a mutable slot, a re-parenting over a non-value slot, an `==` below `Value`, an enclosing object that is no value, a held object that loses value status), a refusal holding only for what the program reaches through a collection and a second commit | Complete | 2026-11-29 | [install-value-check](superpowers/plans/2026-11-29-0123-install-value-check.md) |
+| Faster stress runs -- the runtime's test binaries on mimalloc, a stop laying out and naming each application, class and body once and no layout for an empty range, a step patching and restoring each body once, the move stress mode realigning byte objects as it forwards, a full collection reusing its reclamation buffers and rewriting no object when it slides nothing, and mimalloc taken from its own repository at v3.7.1 | Complete | 2026-11-29 | [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9047,6 +9048,52 @@ and `vm.heap.obsolete-mixin-out-of-tree` state it.
 
 What is next is in [OPEN-WORK.md](OPEN-WORK.md), "Next": hot swap in
 the debugger, batch B, the first part of the debugger's stage 6.
+
+## Faster stress runs (2026-11-29)
+
+Plan: [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md),
+decided with the user on 2026-11-29: the stress runs made faster without
+changing what any test or stress mode checks. Branch
+`feature/faster-stress-runs`.
+
+A profile of the slowest stress tests (samply over the debug test
+binaries) found a few costs behind the outliers, each removed:
+`ns-runtime`'s test binaries allocate through mimalloc on x86_64 as the
+shipped binaries do (the process heap was a third of the debugger's stop
+reader's time); a stop answers an empty range of children without laying
+the object out, and lays out, names and describes each application,
+class and body once, every cache forgotten wherever the stop's world can
+change (`StopValues::forget_cached`); a step's flood patches each body's
+slots at once and its sweep restores them a body at once
+(`EncodedBody::patch_all`, `restore_all`); the move stress mode realigns
+byte objects in its forward walk rather than in a walk of its own; a full
+collection reuses the id reclamation's buffers, and when it slides
+nothing -- no young object, every old word live, no site slide -- skips
+the walk that would rewrite every object's words to themselves, while
+marking refuses, in a debug build, any word naming no object of the
+space, the check that walk made.
+
+Measured alone under their modes (debug builds): the PAUSE depth-limit
+test 210 to 135 s, the STEP send-site test 124 to 0.7 s, the deep-chain
+golden under PAUSE 52 to 0.7 s, the STEP depth-limit test 40 to 29 s, a
+MOVES golden 60 to 49 s, `counting_loop` under COLLECT 107 to 70 s. Over
+the whole stress group, each mode's summed test time fell 1 to 22%
+(PAUSE 2439 to 1894 s, STEP 2498 to 1971 s, CACHES 1507 to 1367 s,
+COLLECT 3647 to 3594 s): the reference lowering is 30 to 63% of each
+mode's time and a few deep-recursion and long-loop tests still bound each
+mode's wall time, both left to the work that moves the gates into the
+pull request's CI (`OPEN-WORK.md`, "Next").
+
+The allocator in the test binaries met a defect of mimalloc 3.3.2, the
+version crates.io's `mimalloc` 0.1.52 builds: on Windows its realloc reads
+a null heap when a thread's first allocation shrinks, in place, a block
+another thread allocated -- an access violation in the debugger's tests,
+whose client thread collects frames a remote's thread built, and one the
+shipped binaries' threaded DAP agent and MCP server were exposed to. The
+workspace takes mimalloc's own Rust bindings from its repository at
+`v3.7.1` instead (`docs/design/memory.md`, "The allocator of the Rust
+side"); a pinned release build measured the boot of `hello.ns` 6.8 ms on
+both and `parse-corpus` 68.1 against 66.1 ms.
 
 ## The install's value check (2026-11-29)
 

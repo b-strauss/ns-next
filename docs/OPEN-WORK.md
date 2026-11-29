@@ -15,7 +15,22 @@ when they were written.
 
 ## Next
 
-**Hot swap in the debugger, the second of hot swap's three batches**
+**The end-of-batch gates in the pull request's CI** (decided with the
+user on 2026-11-29): locally only the commit gate and the small targeted
+groups; `images`, `caches`, `release-checks`, `codegen`, `benchmarks` and
+the stress runs on the pull request, a batch finished once every check
+there passed. Proposed, not yet decided in detail: stress on Linux at
+every pull request that changes the runtime, its long modes split by
+`nextest --partition`, macOS (five concurrent runners on every plan below
+Enterprise) and probably Windows nightly as now, `timeout-minutes` on
+every job, about 30 minutes a pull request; Windows' stress durations in
+the CI measured first. Whether the reference lowering runs under the
+stress modes at all -- 30 to 63% of each mode's time before the faster
+stress runs -- is the user's decision, put with numbers. CLAUDE.md's
+gate table, the `finishing-a-batch` skill and `.github/workflows/`
+change with it.
+
+Then **hot swap in the debugger, the second of hot swap's three batches**
 (batch B, split with the user on 2026-11-22;
 [liveness-and-reflection.md](design/liveness-and-reflection.md), "The
 complete install"; [debugger.md](design/debugger.md), "Hot swap and
