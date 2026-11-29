@@ -2523,8 +2523,8 @@ its `APPLICATION` and `APPLIED_CLAUSE` fields name, for a closure its
 bit sets (`heap/reclaim.rs`'s `GatheredIds`), so the pass needs no second
 walk of the heap. A word that is no `SmallInteger` names nothing, as the
 field's readers refuse it. The activation stack holds ids as numbers no
-marking reaches, so `Heap::stack_roots` reads every activation's entered
-level, recorded guard and feedback base. A Rust holder of a mixin version
+marking reaches, so `Heap::stack_roots_into` reads every activation's
+entered level, recorded guard and feedback base. A Rust holder of a mixin version
 -- a host's `LoadedModule`, the world's `value_mixin`, a nested class's
 creation underway, a cache entry -- is never listed: the pass compares the
 version's `Rc::strong_count` with its holders inside the tables.

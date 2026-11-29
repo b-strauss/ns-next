@@ -529,12 +529,13 @@ impl Heap<'_> {
         }
     }
 
-    /// Into `held`, emptied first: the ids of which some version, current or superseded, is held
-    /// outside the tables: by a host, an activation's nested-class
-    /// creation, a cache entry -- its count above its holders inside
-    /// (`counts`, `inside_counts` of the tables as they are). Such a
-    /// holder can present the version again, and must find it under the
-    /// same id, so its tree lives. One pass over the versions, no lookup.
+    /// Into `held`, emptied first: the ids of which some version, current
+    /// or superseded, is held outside the tables: by a host, an
+    /// activation's nested-class creation, a cache entry -- its count above
+    /// its holders inside (`counts`, `inside_counts` of the tables as they
+    /// are). Such a holder can present the version again, and must find it
+    /// under the same id, so its tree lives. One pass over the versions, no
+    /// lookup.
     pub(crate) fn held_mixin_ids(&self, counts: &InsideCounts, held: &mut BitSet) {
         debug_assert!(
             counts.rows.len() == self.tables.mixins.len()

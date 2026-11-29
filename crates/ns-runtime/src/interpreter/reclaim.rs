@@ -422,10 +422,10 @@ impl Mutator<'_> {
 }
 
 /// The work buffers of a full collection's `Mutator::reclaim_ids`: the
-/// applications' liveness, the stack's roots and the recorded guards, kept for the next collection so that
-/// one at every safepoint allocates neither afresh. They hold indices and
-/// flags, no handle, and are empty between collections in all but their
-/// capacity.
+/// applications' liveness, the stack's roots and the recorded guards, kept
+/// for the next collection so that one at every safepoint allocates none
+/// afresh. They hold ids, indices and flags, no handle, and are empty
+/// between collections in all but their capacity.
 #[derive(Default)]
 pub(crate) struct ReclaimBuffers {
     /// Per application row, whether it was found live.
