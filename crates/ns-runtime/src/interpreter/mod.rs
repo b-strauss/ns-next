@@ -3845,10 +3845,7 @@ impl<'gc> Mutator<'gc> {
         // and the two predicates must agree: while this one said `false`,
         // `Value new = Value new` answered `true` and `Box v: Value new` was
         // refused as if the instance were no value.
-        let is_value_mixin = self
-            .value_mixin
-            .as_ref()
-            .is_some_and(|value_mixin| Rc::ptr_eq(value_mixin, mixin));
+        let is_value_mixin = self.is_value_mixin(mixin);
         // The first mutable slot anywhere in the chain is recorded whether or
         // not the chain inherits `Value`: a `<:` clause can put `Value`'s
         // level below an arbitrary class (§6.2), so a class above that level
@@ -3944,6 +3941,14 @@ impl<'gc> Mutator<'gc> {
             });
         self.applications.insert(key, application.clone());
         application
+    }
+
+    /// Whether `mixin` is `Value`'s own, as `ValueFacts::over` asks it:
+    /// by reference, since no other mixin is.
+    pub(crate) fn is_value_mixin(&self, mixin: &Rc<crate::mixin::Mixin>) -> bool {
+        self.value_mixin
+            .as_ref()
+            .is_some_and(|value_mixin| Rc::ptr_eq(value_mixin, mixin))
     }
 
     /// Installs `replacement` as the current version of the mixin `id`

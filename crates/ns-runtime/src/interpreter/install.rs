@@ -3,6 +3,7 @@
 //! "A MirrorBuilder and an atomic install", "The commit runs nothing and
 //! has no safepoint"; "The complete install", "The three rows").
 
+pub(super) mod prediction;
 pub(super) mod prepared;
 pub(super) mod superclasses;
 
@@ -105,6 +106,20 @@ impl<'gc> Mutator<'gc> {
             &fresh_by_id,
             &reparented,
         )?;
+        // Before anything is replaced: what the commit builds, which every
+        // refusal it relies on is decided on.
+        #[cfg_attr(
+            not(debug_assertions),
+            expect(unused_variables, reason = "the refusals decided on it come next")
+        )]
+        let prediction = prediction::predict(
+            self,
+            &classes,
+            &class_positions,
+            &reparentings,
+            &reparented,
+            &fresh_by_id,
+        );
 
         // The commit: nothing below fails.
         let old_applications: Vec<Rc<MixinApplication>> = classes
@@ -137,6 +152,8 @@ impl<'gc> Mutator<'gc> {
             &reparentings,
             &reparented,
         );
+        #[cfg(debug_assertions)]
+        prediction.verify_against_commit(self, &classes);
         let migration = self.migrate(
             &classes,
             &class_positions,
@@ -695,13 +712,23 @@ impl<'gc> Mutator<'gc> {
         let dependencies = |position: usize| -> Vec<usize> {
             let class = classes[position];
             let mut found: Vec<usize> = Vec::new();
-            found.extend(self.heap.class_superclass(class).and_then(position_of));
+            // A re-parented class object's new superclass, whether or not
+            // the commit has written it yet, so that the prediction, made
+            // before, takes the classes in the commit's order.
+            let reparenting = reparented
+                .get(&self.heap.object_identity_key(class))
+                .map(|index| &reparentings[*index]);
+            let superclass = match reparenting {
+                Some(reparenting) => Some(reparenting.superclass),
+                None => self.heap.class_superclass(class),
+            };
+            found.extend(superclass.and_then(position_of));
             if self.heap.class_applied_declaration(class).is_some() {
                 found.extend(self.heap.class_named(class).and_then(position_of));
             }
-            if let Some(index) = reparented.get(&self.heap.object_identity_key(class)) {
+            if let Some(reparenting) = reparenting {
                 found.extend(
-                    reparentings[*index]
+                    reparenting
                         .applied
                         .iter()
                         .filter_map(|(_, applied)| applied.as_object())
@@ -800,40 +827,44 @@ impl<'gc> Mutator<'gc> {
         chain
             .into_iter()
             .rev()
-            .map(|current| {
-                let application = self
-                    .heap
-                    .class_application(current)
-                    .expect("internal: a chain's levels are class objects with an application");
-                let mixin = self
-                    .heap
-                    .known_mixin_id(&application.mixin)
-                    .expect("internal: an applied mixin is registered");
-                let clause = self.heap.class_applied_declaration(current);
-                // The class the level's clause names, by its declaration; the
-                // owner's own level names its own.
-                // A level a clause added names a class object, whose
-                // declaration is registered: its class object applies it, or,
-                // body-less, is a level of a registered declaration's clause.
-                let named = match clause {
-                    None => mixin,
-                    Some(_) => self
-                        .heap
-                        .class_named(current)
-                        .and_then(|named| self.heap.class_declaration(named))
-                        .and_then(|declaration| self.heap.known_mixin_id(&declaration))
-                        .expect("internal: a level's named class has a registered declaration"),
-                };
-                (
-                    application,
-                    LevelKey {
-                        mixin,
-                        clause,
-                        named,
-                    },
-                )
-            })
+            .map(|current| self.level_key(current))
             .collect()
+    }
+
+    /// The application of `level`, a class object, and the key
+    /// `level_names` names it by, as the heap holds them now.
+    fn level_key(&self, level: ClassReference<'gc>) -> (Rc<MixinApplication>, LevelKey) {
+        let application = self
+            .heap
+            .class_application(level)
+            .expect("internal: a chain's levels are class objects with an application");
+        let mixin = self
+            .heap
+            .known_mixin_id(&application.mixin)
+            .expect("internal: an applied mixin is registered");
+        let clause = self.heap.class_applied_declaration(level);
+        // The class the level's clause names, by its declaration; the
+        // owner's own level names its own.
+        // A level a clause added names a class object, whose
+        // declaration is registered: its class object applies it, or,
+        // body-less, is a level of a registered declaration's clause.
+        let named = match clause {
+            None => mixin,
+            Some(_) => self
+                .heap
+                .class_named(level)
+                .and_then(|named| self.heap.class_declaration(named))
+                .and_then(|declaration| self.heap.known_mixin_id(&declaration))
+                .expect("internal: a level's named class has a registered declaration"),
+        };
+        (
+            application,
+            LevelKey {
+                mixin,
+                clause,
+                named,
+            },
+        )
     }
 
     /// Allocates each instance whose class's fields changed in the new
@@ -916,7 +947,7 @@ impl<'gc> Mutator<'gc> {
 /// it applies, the declaration and clause index that added it (`None` for a
 /// declaration's own level) and the declaration of the class its clause
 /// names, the owner's own mixin for a level no clause added.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct LevelKey {
     pub(super) mixin: MixinId,
     pub(super) clause: Option<(MixinId, usize)>,

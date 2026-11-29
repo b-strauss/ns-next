@@ -480,6 +480,20 @@ Protects:
 [`runtime.install`](runtime.md#r-runtime.install),
 [`runtime.forward-identity`](runtime.md#r-runtime.forward-identity)
 
+r[vm.heap.install-prediction-matches-commit]
+Before its commit begins, an install predicts every chain the commit
+re-applies -- each level's mixin, the clause that added it, the
+declaration of the class its clause names and its enclosing object, the
+class object's declaration scope and the chain's value facts -- from
+the same inputs the commit reads, and a refusal that depends on what
+the commit builds is decided on that prediction, since the commit
+cannot be undone once it starts; the commit builds exactly the
+predicted chains.
+
+Protects:
+[`runtime.install`](runtime.md#r-runtime.install),
+[`semantics.reflection.atomic-install`](language/semantics.md#r-semantics.reflection.atomic-install)
+
 r[vm.heap.obsolete-mixin-out-of-tree]
 A nested declaration an install removes is obsolete: its id leaves its
 enclosing declaration's nested list, so no new application of the
@@ -3069,6 +3083,7 @@ rules whose breach it finds.
 | new object poison check | debug | No word of a newly allocated closure, frame or boxed float may still be the nursery's poison when it is first read. | `vm.heap.allocation-initialized-before-read` |
 | precomputed guard check | debug | Each precomputed allocation header's guard is compared with the one a lookup of the object's class answers, and an instance header's under-construction mark with whether its class inherits from `Value`; setting the mark asserts the object is an ordinary instance. | `vm.heap.precomputed-header-matches`, `vm.heap.under-construction-only-on-value-instances` |
 | dispatch id recomputation | debug | Every read of an object's dispatch id recomputes it from the object's class and asserts that the header agrees. | `vm.dispatch.header-guard-stamped`, `vm.dispatch.reserved-guards`, `vm.image.code-runs-after-stamping` |
+| install prediction check | debug | After every install's commit has re-applied its class objects, each one's chain -- every level's key, mixin and enclosing object -- its declaration scope and its application's value facts are compared with the prediction made before the commit, and the value predicate's view of the prediction with the heap's. | `vm.heap.install-prediction-matches-commit` |
 | level facts check | debug | Registering an application checks its level facts and application row against its mixin. | `vm.dispatch.level-facts-agree`, `vm.machine.application-id-table` |
 | byte array alignment check | debug | Every reader of a byte array's data asserts the data begin at the block's 32-byte alignment. | `vm.heap.every-mover-realigns` |
 | immediate integer range check | debug | Making an immediate integer asserts that the integer fits the small-integer range. | `vm.heap.number-one-representation` |
