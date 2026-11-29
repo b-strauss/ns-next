@@ -1074,8 +1074,9 @@ so no object keeps its offset at any move, young stays young, and no region
 creeps upward (`compaction::Shift`); each nursery region keeps 264 bytes
 free past what it fills (`REGION_SLACK`), so a shift of up to 256 bytes
 never pushes an object out of it. A shift changes an object's address
-modulo 32, so after copying a region the move walks it and realigns every
-`ByteArray`'s data ("Every mover realigns a `ByteArray`'s data"); the
+modulo 32, so the walk that rewrites the handles realigns every
+`ByteArray`'s data as it reaches the object (`Relocation::finish_copy`;
+"Every mover realigns a `ByteArray`'s data"); the
 varied shifts put each at all four positions over a run. The remembered set holds raw offsets that
 no tracer reaches, so the move relocates each through the same shift
 before the next scavenge reads it as a header. Every `ObjectReference` and
@@ -3301,8 +3302,11 @@ which knows the old and the new header index; the compaction's slide
 (`heap.rs`), likewise, the slide copying downward so the words inside the
 new block are all in place when it realigns; and the move stress mode
 (`Heap::move_everything`), which shifts a whole region by one distance and
-then walks it, realigning each `AlignedBytes` object from its old header
-index, the new one less the shift. A mover that skips it leaves the data
+realigns each `AlignedBytes` object in the walk that rewrites the handles
+(`Shift::finish_copy`), from its old header index, the new one less the
+shift -- that walk changes only pointer words, which a `ByteArray`'s data
+never are, and `realign` stays within the object's own block, so it reads
+the words the copy left. A mover that skips it leaves the data
 at the old offset within the block, and every read answers wrong bytes at
 exit status 0 -- an invariant of `CLAUDE.md`'s. It is the first format
 that needs a per-object fix-up in the movers; slack inside the object

@@ -2455,6 +2455,15 @@ pub(crate) trait Relocation {
     fn holder_done(&self) -> bool {
         false
     }
+
+    /// Finishes the copy of the object whose header lies at word `header`,
+    /// as `forward_everything` reaches it. Only the move stress mode's
+    /// `Shift` copies without looking at each object, so only it has work
+    /// left here -- realigning a ByteArray's data -- and does it in the
+    /// walk that visits every object anyway rather than in one more walk of
+    /// the whole space. The scavenger and the slide realign as they copy.
+    #[inline(always)]
+    fn finish_copy(&self, _words: &mut [u64], _header: usize) {}
 }
 
 /// What `Heap::forward_identity` refuses, before it writes anything: what
@@ -12389,19 +12398,8 @@ impl<'gc> Heap<'gc> {
                 region.start / 8..(region.start + length) / 8,
                 destination / 8,
             );
-            // A ByteArray's data sit at its own address's alignment, which
-            // the shift changes; left at the old block's offset, every read
-            // would answer wrong bytes. Each object moved by the region's
-            // one distance, so its old header lay that far from the new.
-            let words = self.space.words_mut();
-            let mut position = destination / 8;
-            while position < (destination + length) / 8 {
-                let (header, next) = object_at(words, position);
-                if Header(words[header]).format() == Format::AlignedBytes {
-                    object::realign(words, header - destination / 8 + region.start / 8, header);
-                }
-                position = next;
-            }
+            // Each ByteArray's data are realigned to its new address by the
+            // forward walk below (`Shift::finish_copy`).
             self.space
                 .set_region_extent(name, destination, destination + length);
             regions.push(ShiftedRegion {
@@ -12685,6 +12683,7 @@ impl<'gc> Heap<'gc> {
             let mut position = range.start / 8;
             while position < range.end / 8 {
                 let (header, next) = object_at(words, position);
+                forwarder.objects.finish_copy(words, header);
                 let block = block_range(words, header);
                 if let Some(slide) = slide {
                     slide_closure_feedback_base(&mut words[block.clone()], slide);
@@ -20081,6 +20080,65 @@ mod tests {
                     "no mover met a ByteArray moving from residue {old} to residue {new}"
                 );
             }
+        }
+    }
+
+    /// The move realigns a ByteArray wherever its region puts it: the
+    /// region's first object, its last, and one of no data words between
+    /// two others, in eden and in the old space, so that a realignment
+    /// that reached past its own block or missed the region's edges would
+    /// change a neighbour's bytes or its own.
+    #[cfg(debug_assertions)]
+    // spec: vm.heap.every-mover-realigns
+    #[test]
+    fn the_move_realigns_byte_arrays_at_a_region_s_edges_and_of_no_bytes() {
+        use crate::trace::Tracer;
+        let first: Vec<u8> = (0..37).collect();
+        let last: Vec<u8> = (100..105).collect();
+        for old in [false, true] {
+            let mut heap = Heap::new();
+            // The class in the other generation, so that a ByteArray is the
+            // first object of its region.
+            heap.set_allocating_old(!old);
+            let class = heap.allocate_self_referential(0);
+            heap.set_allocating_old(old);
+            let first_object = heap.allocate_byte_array(class, &first);
+            let empty_object = heap.allocate_byte_array(class, &[]);
+            let last_object = heap.allocate_byte_array(class, &last);
+            heap.set_allocating_old(false);
+            let region = heap.space.region(if old {
+                RegionName::Old
+            } else {
+                RegionName::Eden
+            });
+            assert_eq!(
+                first_object.offset.get() as usize,
+                region.start,
+                "the first ByteArray begins its region"
+            );
+            assert_eq!(
+                block_range(heap.space.words(), header_index(last_object.offset)).end * 8,
+                region.top,
+                "the last ByteArray ends its region"
+            );
+            let mut roots = [
+                Value::object(first_object),
+                Value::object(empty_object),
+                Value::object(last_object),
+            ];
+            let mut residues = std::collections::BTreeSet::new();
+            // Every distance of the stress mode, up from the region's base
+            // and back down to it.
+            for _ in 0..62 {
+                let mut forwarder = heap.move_everything();
+                for root in &mut roots {
+                    forwarder.value(root);
+                }
+                residues.insert(assert_byte_array_intact(&heap, roots[0], &first) % 4);
+                assert_byte_array_intact(&heap, roots[1], &[]);
+                assert_byte_array_intact(&heap, roots[2], &last);
+            }
+            assert_eq!(residues.len(), 4, "the first ByteArray met every residue");
         }
     }
 

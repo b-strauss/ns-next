@@ -5,6 +5,10 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 
 use crate::heap::Relocation;
+#[cfg(debug_assertions)]
+use crate::heap::header::{Format, Header};
+#[cfg(debug_assertions)]
+use crate::heap::object;
 
 /// Where a collection slides each survivor: one bit per word of the space
 /// for every word of a surviving object, its overflow word included, and
@@ -237,6 +241,33 @@ impl Relocation for Shift {
             }
         }
         unreachable!("internal: a moved handle names an object in no occupied region")
+    }
+
+    /// A ByteArray's data sit at its own address's alignment, which the
+    /// shift changes; left at the old block's offset, every read would
+    /// answer wrong bytes. Each object moved by its region's one distance,
+    /// so its old header lay that far from the new. `realign` reads and
+    /// writes only the object's own block, which the shift copied whole and
+    /// the forward walk changes only in its pointer words, never a data
+    /// word, so realigning here reads the same words a walk right after the
+    /// copy would.
+    fn finish_copy(&self, words: &mut [u64], header: usize) {
+        if Header(words[header]).format() != Format::AlignedBytes {
+            return;
+        }
+        let offset = 8 * header as u64;
+        for region in &self.regions {
+            let length = region.source.end - region.source.start;
+            if (region.destination..region.destination + length).contains(&offset) {
+                let old_header = offset - region.destination + region.source.start;
+                let old_header = usize::try_from(old_header / 8).expect(
+                    "internal: a word index lies inside the object space's reservation, DEFAULT_RESERVATION",
+                );
+                object::realign(words, old_header, header);
+                return;
+            }
+        }
+        unreachable!("internal: a moved object lies in no occupied region")
     }
 }
 
