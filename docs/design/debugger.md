@@ -162,7 +162,7 @@
 > (`take_safepoint`, `unwind_at_safepoint`), `jit/mod.rs`
 > (`deoptimize_stopped_at_poll`, in every JIT build); the patchable
 > slots and their originals (`bytecode/compact.rs`,
-> `EncodedBody::patch`, `restore`, `original`; `CompiledCode::patch`,
+> `EncodedBody::patch_all`, `restore_all`, `original`; `CompiledCode::patch_all`,
 > `is_patched` in `bytecode.rs`), the run loop's `Breakpoint` arm and
 > its decision (`vm.rs`; `interpreter/breakpoint.rs`: `reached`, the hit
 > counts, the method breakpoints' exits and the reports of a frame left
@@ -1441,6 +1441,46 @@ number rather than fail on (`MixinApplication::checked_field_layout`;
 `a_layout_naming_an_unregistered_mixin_numbers_the_fields`). Paging counts
 the named fields as it counts elements (`named_fields_are_paged`).
 
+Laying a class out walks its whole chain, however few fields it has, so
+the stop lays out only what a range names and each application once. An
+empty range -- no child asked, or a start at or past the last -- answers
+none without laying anything out
+(`an_empty_range_of_children_answers_none`): a frame's receiver whose
+class is a chain of 100,000 levels without a slot, which every frame of
+an initializer chain that deep shares, is read in no time. The labels
+are kept per stop, by the application's address and the field count
+(`StopValues::layouts`), the application held weakly, so that its address
+stays its own while the entry stands and a full collection, which counts
+an application's strong references, reclaims it all the same. While the
+program stands stopped nothing changes an application, a mixin's name or
+a module's identity but what the stop runs, so the stop forgets its
+layouts at each of them (`StopValues::forget_cached`): when an
+evaluation or a variable set is pushed, which may install, again when
+its answer is taken, and before a restart or a forced return starts its
+unwind; every label is what laying the application out afresh answers
+(`an_install_at_a_stop_shows_the_new_layout`,
+`a_superclass_renamed_at_a_stop_shows_its_new_name`). The address alone
+would not keep them so: an install keeps the application of a chain that
+holds no declaration it replaces, and a level of it whose declaration the
+install removed runs on obsolete there, named by a path through the
+classes the install renamed
+(`an_enclosing_class_renamed_at_a_stop_shows_its_new_path`).
+
+The names a stop gives are kept beside the layouts and forgotten with
+them: each class a description names, by the class object's identity
+key (`StopValues::class_names`), and each frame's body -- its
+declaration, its metadata, its name and whether it is shipped -- by
+the body's address, the frame's kind and its current class, what
+naming it reads off the frame (`stack::BodyKey`), so that the frames of
+a deep recursion and their values are named once a stop, not once
+each. A class object's identity key is its offset, which stays its own
+while the stop serves: no Newspeak code runs and nothing collects or
+moves an object then -- a safepoint collects after serving its stop --
+but in what the stop runs, which forgets them first. An install renames
+a class without changing a class object or a frame's key, so a name
+kept across one would be the old one
+(`a_running_class_renamed_at_a_stop_shows_its_new_name`).
+
 A field that holds no value yet is shown as not computed rather than as
 its word, `nil` (`VariableValue::NotComputed`): a lazy
 slot (§6.3.3) its getter has not filled -- `nil` is what its getter reads
@@ -2411,7 +2451,7 @@ instruction `Breakpoint`, and keeps the original beside the slots, on the
 body ("Where the original lives" below). The interpreter stops at it and,
 going on, executes the original. The slots are interior-mutable
 (`Cell<CompactInstruction>`), written only through one narrow API
-(`CompiledCode::patch`, `restore`); the run loop's fetch copies a slot
+(`CompiledCode::patch_all`, `restore_all`); the run loop's fetch copies a slot
 out as it did before. Setting or removing a breakpoint frees the body's
 machine code and every optimized copy that inlined it
 (`jit::free_for_patch`); the baseline lowers a patched index as an
@@ -3485,7 +3525,7 @@ nothing is planned whole.
 
 ### Where the original lives
 
-**Built** (`bytecode/compact.rs`, `EncodedBody::patch`, `restore`,
+**Built** (`bytecode/compact.rs`, `EncodedBody::patch_all`, `restore_all`,
 `original`).
 
 The run loop is not the only reader of a slot: `send_destination`
@@ -3954,12 +3994,17 @@ beside the line kind (`breakpoints::OneShot`), so that a slot holding
 both is restored only when the last goes, and every step's patches
 change through the table's `settle`: their bodies lose their machine
 code for the step and are compiled again once it ends, with every
-optimized copy that inlined them. The top frame fetches the slot it
-stands at again as it goes on, which the flood may just have patched --
-a pause at a push leaves a callee at its first statement start, one at a
-backward jump at its loop's head -- so `begin` sets the past-once token
-for it ("Stopping at and going past a breakpoint"), and the step stops at
-the next place, not where it stands. The next stop ends the step
+optimized copy that inlined them. The flood patches each body's slots
+at once and the table's sweep restores them a body at once
+(`Breakpoints::add_one_shots`, `EncodedBody::patch_all`, `restore_all`):
+a body's originals are rebuilt once, since a rebuild per statement start
+would make a flood quadratic in the body's statements. The top frame
+fetches the slot it stands at again as it goes on, which the flood may
+just have patched -- a pause at a push leaves a callee at its first
+statement start, one at a backward jump at its loop's head -- so
+`begin` sets the past-once token for it ("Stopping at and going past a
+breakpoint"), and the step stops at the next place, not where it
+stands. The next stop ends the step
 (`stepping::end`), whatever made it -- the step's own one-shot, a
 breakpoint, a pause -- every one-shot removed; a stop at a slot only a
 one-shot stops at reports `StopReason::Step`, and one a line breakpoint

@@ -24,7 +24,7 @@ use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::{InitializerBody, initializer_name};
 use crate::mixin::{MethodEntry, Mixin};
 use crate::types::ActivationKind;
-use crate::{Root, Value};
+use crate::{Root, Symbol, Value};
 use ns_syntax::Span;
 
 /// One frame of the stopped run, as the stop keeps it between commands.
@@ -253,6 +253,89 @@ pub(crate) fn body(
     body_of(mutator, frame)
 }
 
+/// What a stop names a frame's body by: its declaration, its metadata,
+/// its name as the stack trace gives it and whether it is shipped.
+pub(crate) struct NamedBody {
+    origin: Option<BodyOrigin>,
+    metadata: Option<Rc<BodyMetadata>>,
+    name: String,
+    shipped: bool,
+}
+
+/// What decides a frame's `NamedBody` while the program stands stopped:
+/// its body's address, its kind and its current class -- what `origin_of`
+/// and `name_of` read off the frame -- each class by its identity key,
+/// which no object changes while a stop serves its commands
+/// (`StopValues::class_names`).
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct BodyKey {
+    code: usize,
+    kind: KindKey,
+    current_class: Option<usize>,
+}
+
+/// An `ActivationKind` as a `BodyKey` holds it: a block's closure names
+/// nothing its body's name depends on.
+#[derive(PartialEq, Eq, Hash)]
+enum KindKey {
+    Method(Symbol),
+    Closure,
+    TopLevel,
+    Initializer(usize, InitializerBody),
+    SuperclassClause(usize),
+    Factory(usize),
+}
+
+/// The key of `frame`, which runs `code`.
+fn body_key<'gc>(heap: &Heap<'gc>, frame: Frame<'gc>, code: &Rc<CompiledCode>) -> BodyKey {
+    let class_key = |class: ClassReference<'gc>| heap.object_identity_key(class);
+    let kind = match frame.kind(heap) {
+        ActivationKind::Method(selector) => KindKey::Method(selector),
+        ActivationKind::Closure(_) => KindKey::Closure,
+        ActivationKind::TopLevel => KindKey::TopLevel,
+        ActivationKind::Initializer(level, body) => KindKey::Initializer(class_key(level), body),
+        ActivationKind::SuperclassClause(declaring) => {
+            KindKey::SuperclassClause(class_key(declaring))
+        }
+        ActivationKind::Factory(class) => KindKey::Factory(class_key(class)),
+    };
+    BodyKey {
+        code: Rc::as_ptr(code).addr(),
+        kind,
+        current_class: frame.current_class(heap).map(class_key),
+    }
+}
+
+/// `body_of` of `stack_frame`, with its name and whether it is shipped,
+/// named once per `BodyKey` while the stop's names stand (`values`).
+fn named_body(
+    mutator: &mut Mutator<'_>,
+    stack_frame: &StackFrame,
+    values: &mut StopValues,
+) -> (Rc<CompiledCode>, Rc<NamedBody>) {
+    let (code, key) = {
+        let heap = &mutator.heap;
+        let frame = stack_frame.read(heap);
+        let code = frame.code(heap);
+        let key = body_key(heap, frame, &code);
+        (code, key)
+    };
+    if let Some(named) = values.named_body(&key) {
+        return (code, named);
+    }
+    let (code, origin, metadata) = body_of(mutator, stack_frame);
+    let name = name_of(mutator, stack_frame.read(&mutator.heap), origin.as_ref());
+    let shipped = origin_is_shipped(mutator, origin.as_ref());
+    let named = Rc::new(NamedBody {
+        origin,
+        metadata,
+        name,
+        shipped,
+    });
+    values.remember_body(key, &code, Rc::clone(&named));
+    (code, named)
+}
+
 /// The frame object of `frame`: a running activation's, reified for it,
 /// or the one a suspended activation lives in.
 pub(crate) fn reified<'gc>(heap: &mut Heap<'gc>, frame: &StackFrame) -> FrameReference<'gc> {
@@ -410,15 +493,15 @@ pub(crate) fn stack_trace(
 ) -> Vec<FrameDescription> {
     let mut descriptions = Vec::with_capacity(frames.len());
     for (index, stack_frame) in frames.iter().enumerate() {
-        let (code, origin, metadata) = body_of(mutator, stack_frame);
+        let (code, named) = named_body(mutator, stack_frame, values);
         let heap = &mutator.heap;
         let frame = stack_frame.read(heap);
         let kind = frame.kind(heap);
         let program_counter = frame.program_counter(heap);
-        let name = name_of(mutator, frame, origin.as_ref());
-        let location = origin
+        let location = named
+            .origin
             .as_ref()
-            .zip(metadata.as_deref())
+            .zip(named.metadata.as_deref())
             .and_then(|(origin, metadata)| {
                 // A frame below the top waits on the send at its program
                 // counter; the top one stands wherever the stretch left it.
@@ -433,11 +516,11 @@ pub(crate) fn stack_trace(
                 };
                 location(mutator, origin, metadata, &code, standing)
             });
-        let shipped = origin_is_shipped(mutator, origin.as_ref());
+        let shipped = named.shipped;
         let receiver = values.describe(mutator, frame.receiver(&mutator.heap), shipped);
         descriptions.push(FrameDescription {
             kind: frame_kind(kind),
-            name,
+            name: named.name.clone(),
             program_counter,
             source: code.source,
             location,
@@ -937,7 +1020,10 @@ pub(crate) fn variables(
     frame: usize,
     values: &mut StopValues,
 ) -> Option<Vec<Variable>> {
-    let (shipped, read) = frame_values(mutator, frames, frame)?;
+    let stack_frame = frames.get(frame)?;
+    let (code, named) = named_body(mutator, stack_frame, values);
+    let shipped = named.shipped;
+    let read = read_values(&mutator.heap, stack_frame, &code, named.metadata.as_deref());
     Some(
         read.into_iter()
             .map(|(name, value)| Variable {
@@ -968,18 +1054,29 @@ pub(crate) fn frame_values<'gc>(
     let stack_frame = frames.get(frame)?;
     let (code, origin, metadata) = body_of(mutator, stack_frame);
     let shipped = origin_is_shipped(mutator, origin.as_ref());
-    let read = with_reader(&mutator.heap, stack_frame, &code, |reader| {
+    let read = read_values(&mutator.heap, stack_frame, &code, metadata.as_deref());
+    Some((shipped, read))
+}
+
+/// The variables of `stack_frame`, which runs `code`, named by `metadata`
+/// where it has some, as `frame_values` reads them.
+fn read_values<'gc>(
+    heap: &Heap<'gc>,
+    stack_frame: &StackFrame,
+    code: &CompiledCode,
+    metadata: Option<&BodyMetadata>,
+) -> Vec<NamedValue<'gc>> {
+    with_reader(heap, stack_frame, code, |reader| {
         let mut read = vec![(
             String::from("self"),
             Some(reader.frame.receiver(reader.heap)),
         )];
         match metadata {
-            Some(metadata) => named_variables(reader, &metadata, &mut read),
+            Some(metadata) => named_variables(reader, metadata, &mut read),
             None => numbered_variables(reader, &mut read),
         }
         read
-    });
-    Some((shipped, read))
+    })
 }
 
 /// Whether the variable at `place` of `stack_frame` is a vector variable

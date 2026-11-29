@@ -185,3 +185,5 @@ fn class_objects_of_one_declaration_share_a_dispatch_id() {
         );
     });
 }
+
+mod support;

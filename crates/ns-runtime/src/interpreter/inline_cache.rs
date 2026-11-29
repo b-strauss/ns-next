@@ -1483,6 +1483,16 @@ pub(crate) struct SiteSlide {
 }
 
 impl SiteSlide {
+    /// The slide that moves the one live range of `size` sites starting at
+    /// `old` to `new`, for a test of a holder the collection rewrites.
+    #[cfg(test)]
+    pub(crate) fn moving_one_range(old: u32, size: u32, new: u32) -> SiteSlide {
+        SiteSlide {
+            ranges: vec![MovedRange { old, size, new }],
+            end: new + size,
+        }
+    }
+
     /// The live range `base` lies in, if any: a binary search.
     fn range_of(&self, base: u32) -> Option<&MovedRange> {
         let following = self.ranges.partition_point(|range| range.old <= base);

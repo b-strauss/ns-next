@@ -7,13 +7,16 @@
 //! objects").
 
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 
 use super::remote::{ModuleName, ValueDescription, ValueId, Variable, VariableValue};
+use super::stack::{BodyKey, NamedBody};
 use super::{NO_SUCH_VALUE, WITHHELD};
 use crate::builtins::object_class::identical;
-use crate::heap::{MixinId, ObjectReference, ObjectShape};
+use crate::bytecode::CompiledCode;
+use crate::heap::{ClassReference, MixinId, ObjectReference, ObjectShape};
 use crate::interpreter::Mutator;
-use crate::mixin::FieldName;
+use crate::mixin::{FieldName, MixinApplication};
 use crate::{Root, Symbol, Value, ValueKind};
 
 /// Why a label is refused, after the label: `"<label> is not a label"`.
@@ -47,12 +50,72 @@ struct Held {
 /// with its stop, releasing every `Root`. It holds the attachment's marks
 /// as they stand, which every description it makes shows, and which
 /// `mark` and `unmark` change for the debugger to keep
-/// (`Breakpoints::set_marks`).
+/// (`Breakpoints::set_marks`), and what it computed once to answer
+/// again: the field labels it laid out (`layouts`), the classes it named
+/// (`class_names`) and the bodies of the frames it named (`bodies`).
 pub(crate) struct StopValues {
     /// The id of the table's first value.
     first: u32,
     held: Vec<Held>,
     marks: Vec<Mark>,
+    /// The field labels of each application this stop laid out, by the
+    /// application's address and the field count asked: a deep stack's
+    /// frames often share a receiver, or receivers of one class, and a
+    /// class's layout walks its whole chain. Nothing changes a layout,
+    /// a mixin's name or a module's identity while the program stands
+    /// stopped but what the stop runs -- an evaluation, a variable set,
+    /// a frame restarted or forced to return -- each of which forgets
+    /// them (`forget_cached`), so that a label is always what laying
+    /// the application out afresh would answer. An application's address
+    /// alone would not do: an install keeps the application of a chain
+    /// that holds no declaration it replaces, though a label of it may
+    /// change -- a level whose declaration it removed runs on obsolete
+    /// there, named by a path through classes it renamed. An entry holds its
+    /// application weakly: its address stays its own while the entry
+    /// stands, and a full collection still reclaims an application
+    /// nothing else holds, which counts the application's strong
+    /// references (`interpreter/reclaim.rs`).
+    layouts: HashMap<(usize, usize), LaidOut>,
+    /// The name each class object a description named is shown by
+    /// (`Heap::class_display_name`), by the class object's identity key:
+    /// a deep stack's values are mostly of a few classes. The key is the
+    /// object's offset, which stays its own while the entries stand: no
+    /// Newspeak code runs and nothing collects or moves an object while
+    /// the stop serves its commands (a safepoint collects after serving
+    /// its stop), so only what an evaluation runs could, and its push
+    /// forgets them. A rename an install makes keeps the class object, so
+    /// the entries are forgotten with the layouts.
+    class_names: HashMap<usize, String>,
+    /// What the stop named each body by, by what decides it
+    /// (`stack::BodyKey`): a recursion's frames run the same body with
+    /// the same class, and finding a body's declaration and naming it
+    /// walks the heap's tables. Forgotten with the layouts, since an
+    /// install renames a declaration without changing a frame's key.
+    bodies: HashMap<BodyKey, NamedEntry>,
+}
+
+/// A body a stop named, and the body, held weakly.
+struct NamedEntry {
+    /// Keeps the body's allocation, and so the address its key names,
+    /// from being freed and reused by another body while the entry
+    /// stands, as `LaidOut::application` keeps an application's: held for
+    /// that alone, whatever `named` holds -- its origin's mixin, or the
+    /// frame, may keep the body alive too, but the key does not rely on
+    /// either.
+    #[expect(dead_code, reason = "held for its address, never read")]
+    code: Weak<CompiledCode>,
+    named: Rc<NamedBody>,
+}
+
+/// The field labels a stop laid out for one application, and the
+/// application, held weakly.
+struct LaidOut {
+    /// Keeps the application's allocation, and so the address the entry
+    /// is keyed by, from being freed and reused by another application
+    /// while the entry stands.
+    #[expect(dead_code, reason = "held for its address, never read")]
+    application: Weak<MixinApplication>,
+    labels: Rc<[FieldLabel]>,
 }
 
 impl StopValues {
@@ -63,7 +126,57 @@ impl StopValues {
             first,
             held: Vec::new(),
             marks,
+            layouts: HashMap::new(),
+            class_names: HashMap::new(),
+            bodies: HashMap::new(),
         }
+    }
+
+    /// Forgets everything the stop computed once to answer again -- the
+    /// layouts, the class names and the bodies' names: what the stop runs
+    /// next -- an evaluation, which may install, a variable set, a restart
+    /// or a forced return -- may change the applications, the names of
+    /// the mixins they name and their modules' identities, and may move
+    /// every object.
+    pub(crate) fn forget_cached(&mut self) {
+        self.layouts.clear();
+        self.class_names.clear();
+        self.bodies.clear();
+    }
+
+    /// What the stop named a body by under `key`, if it named one.
+    pub(crate) fn named_body(&self, key: &BodyKey) -> Option<Rc<NamedBody>> {
+        self.bodies.get(key).map(|entry| Rc::clone(&entry.named))
+    }
+
+    /// Keeps what the stop named `code` by under `key`.
+    pub(crate) fn remember_body(
+        &mut self,
+        key: BodyKey,
+        code: &Rc<CompiledCode>,
+        named: Rc<NamedBody>,
+    ) {
+        self.bodies.insert(
+            key,
+            NamedEntry {
+                code: Rc::downgrade(code),
+                named,
+            },
+        );
+    }
+
+    /// The name `class` is shown by, named once while the stop's names
+    /// stand.
+    fn class_display_name<'gc>(
+        &mut self,
+        mutator: &Mutator<'gc>,
+        class: ClassReference<'gc>,
+    ) -> String {
+        let heap = &mutator.heap;
+        self.class_names
+            .entry(heap.object_identity_key(class))
+            .or_insert_with(|| heap.class_display_name(class))
+            .clone()
     }
 
     /// The marks as they stand.
@@ -156,7 +269,7 @@ impl StopValues {
         ValueDescription {
             id,
             label: mutator.heap.describe(value),
-            class_name: mutator.heap.class_display_name(mutator.class_of(value)),
+            class_name: self.class_display_name(mutator, mutator.class_of(value)),
             child_count: child_count(mutator, value),
             indexed: is_indexed(mutator, value),
             withheld,
@@ -195,14 +308,19 @@ impl StopValues {
         let (value, withheld) = self.fetch(mutator, id)?;
         let total = child_count(mutator, value);
         let end = start.saturating_add(count).min(total);
+        // An empty range names no field, so no label: a class's layout
+        // walks its whole chain, however few fields it lays out.
+        if start >= end {
+            return Some(Vec::new());
+        }
         let ValueKind::Object(object) = value.kind() else {
             return Some(Vec::new());
         };
         let is_array = mutator.heap.object_shape(object) == ObjectShape::Array;
-        let mut labels = if is_array {
-            Vec::new()
+        let labels = if is_array {
+            Rc::from(Vec::new())
         } else {
-            field_labels(mutator, object, total)
+            self.field_labels(mutator, object, total)
         };
         let mut children = Vec::new();
         for index in start..end {
@@ -215,8 +333,8 @@ impl StopValues {
                 )
             } else {
                 let label = labels
-                    .get_mut(index)
-                    .map(std::mem::take)
+                    .get(index)
+                    .cloned()
                     .expect("internal: every field below the count is labelled");
                 (
                     label.name,
@@ -236,6 +354,33 @@ impl StopValues {
             children.push(Variable { name, value });
         }
         Some(children)
+    }
+
+    /// `field_labels` of `object`'s `field_count` fields, laid out once
+    /// per application and field count while the stop's layouts stand.
+    fn field_labels<'gc>(
+        &mut self,
+        mutator: &Mutator<'gc>,
+        object: ObjectReference<'gc>,
+        field_count: usize,
+    ) -> Rc<[FieldLabel]> {
+        let heap = &mutator.heap;
+        let Some(application) = heap.class_application(heap.object_class(object)) else {
+            return Rc::from(field_labels(mutator, object, field_count));
+        };
+        let key = (Rc::as_ptr(&application).addr(), field_count);
+        if let Some(laid_out) = self.layouts.get(&key) {
+            return Rc::clone(&laid_out.labels);
+        }
+        let labels: Rc<[FieldLabel]> = Rc::from(field_labels(mutator, object, field_count));
+        self.layouts.insert(
+            key,
+            LaidOut {
+                application: Rc::downgrade(&application),
+                labels: Rc::clone(&labels),
+            },
+        );
+        labels
     }
 }
 
@@ -271,7 +416,7 @@ impl Filling {
 /// What one field of an instance is called, how it is filled and whether
 /// a shipped mixin declares it -- a private field of the core library,
 /// whose value is withheld.
-#[derive(Default)]
+#[derive(Clone)]
 struct FieldLabel {
     name: String,
     filling: Filling,

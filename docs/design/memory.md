@@ -915,7 +915,7 @@ check").
   belongs to a run that has not finished, whether or not anything else
   still reaches it: a suspended chain nothing else names would otherwise
   be collected while its rows remained. The full collection's reclaim
-  takes each row's entered level beside the stack's (`Heap::stack_roots`),
+  takes each row's entered level beside the stack's (`Heap::stack_roots_into`),
   so an application stays alive while an activation entered at it is
   suspended, as it does while one runs.
 - Every object in the space, by its format: its class word; an instance's or
@@ -1074,8 +1074,9 @@ so no object keeps its offset at any move, young stays young, and no region
 creeps upward (`compaction::Shift`); each nursery region keeps 264 bytes
 free past what it fills (`REGION_SLACK`), so a shift of up to 256 bytes
 never pushes an object out of it. A shift changes an object's address
-modulo 32, so after copying a region the move walks it and realigns every
-`ByteArray`'s data ("Every mover realigns a `ByteArray`'s data"); the
+modulo 32, so the walk that rewrites the handles realigns every
+`ByteArray`'s data as it reaches the object (`Relocation::finish_copy`;
+"Every mover realigns a `ByteArray`'s data"); the
 varied shifts put each at all four positions over a run. The remembered set holds raw offsets that
 no tracer reaches, so the move relocates each through the same shift
 before the next scavenge reads it as a header. Every `ObjectReference` and
@@ -1702,10 +1703,33 @@ plus the live words, the nursery is empty, and a pending scavenge request
 is served by the collection with it. The third walk is the existing
 `Forwarder` over everything that holds a handle -- the roots and every
 object by its format (`forward_everything`) -- each offset looked up in the
-table. The table takes two `u64`s per 64 words of the space below the old
-space's top, about 3% (decided with the user on 2026-10-03; "Decisions"
-below). Why the full collection compacts both generations into the old
-space, and what was rejected, is decision 2 under "Generations".
+table. The third walk leaves the objects out when the slide moves
+nothing: when the nursery holds no object, the old space begins at
+`NURSERY_END` and every one of its words is live, the table maps each
+live word to itself, and every pointer word of a live object names a live
+word -- marking reached what its strong words name, `finish_marking`
+cleared every weak word naming anything else -- so the walk would write
+each word back as it is; a stored word carries no epoch. The roots, the
+stack, the side tables and the host roots are forwarded all the same, so
+every Rust-side handle enters the next epoch and the debug build's check
+that each forwarded handle names a survivor still runs on them. The
+condition asks for every object live and the nursery empty, its garbage
+included, rather than for no gap below the last survivor, so that no dead
+object lies where a skipped word could name it. What the walk's check
+would then still have found is a word naming no object of the space at
+all -- the nursery a scavenge vacated, which a word that missed the
+barrier still names -- so a debug build's marking refuses every word it
+follows, and every weak word it keeps, that names an offset outside the
+occupied ranges (`assert_names_occupied`): at the collection, before eden
+can allocate there and the word name a fresh object. A collection that
+slides site ranges walks, since the walk rewrites closures' feedback
+bases. It is the collection the collect stress mode runs at the
+safepoints of a program that allocates nothing between them, a third of
+whose time the walk took. The table takes two `u64`s per 64 words of the
+space below the old space's top, about 3% (decided with the user on
+2026-10-03; "Decisions" below). Why the full collection compacts both
+generations into the old space, and what was rejected, is decision 2
+under "Generations".
 
 The table covers what is occupied, not what is reserved. It is indexed
 from word 0, so a lookup is one index and needs no range check per
@@ -1751,8 +1775,12 @@ word; one below the new top names whatever survivor slid there, and carries
 an old epoch. The collection poisons nothing, unlike a scavenge
 ("Generations"): it rewrites every word of every object by format, so no
 stored word can keep naming the nursery it emptied, and a Rust-side handle
-that does carries an old epoch. Protecting the vacated pages waits until
-generated code dereferences addresses ("The object space").
+that does carries an old epoch. One that slides nothing empties no
+nursery, since it found it empty, and rewrites no object's word: a stored
+word naming the nursery then names memory the last scavenge vacated,
+which a correct heap holds none of and a debug build's marking refuses.
+Protecting the vacated pages waits until generated code dereferences
+addresses ("The object space").
 
 The move stress mode stays beside the collector rather than being folded into
 it. It moves everything without liveness, so it isolates the completeness of
@@ -2902,13 +2930,27 @@ heap is the reservation above and never does. Both binaries, `ns-next` and
 `ns-next-analyzer`, set it to mimalloc (`#[global_allocator]` in each
 `main.rs`; the dependency in the workspace manifest). A library crate sets
 none: a global allocator is the whole program's, so one set in
-`ns-syntax` or `ns-runtime` would be imposed on every program linking it,
-the test binaries included, which run on the platform's allocator.
+`ns-syntax` or `ns-runtime` would be imposed on every program linking it.
+`ns-runtime`'s own test binaries set it too, on x86_64 (`tests/support/mod.rs`,
+declared by every integration test, and a `#[cfg(test)]` one in `lib.rs`):
+the process heap was a third of the debugger's stop reader's time under the
+PAUSE and STEP stress modes, and the tests then run on the allocator the
+binaries ship with. Only on x86_64, since the release checks lint the crate
+for two AArch64 targets from a machine without their C compilers.
+
+The crate is mimalloc's own Rust bindings, taken from its repository at a
+release tag (`v3.7.1`), not crates.io's `mimalloc`: that crate's 0.1.52
+builds mimalloc 3.3.2, whose realloc on Windows reads a null heap when a
+thread's first allocation shrinks, in place, a block another thread
+allocated -- an access violation the debugger's tests met, where a client
+thread collects the frames a remote's thread built -- fixed upstream from
+3.4.0, while the official bindings are not published on crates.io yet.
 
 Rust's default on Windows is the process heap (`HeapAlloc`), which the
 front end, allocating and freeing a node at a time, pays for heavily.
-Measured on 2026-10-17 on the measuring workstation (Windows 11, release
-builds with the alignment pin, three builds a side): `parse` over the 211
+Measured on 2026-10-17, under mimalloc 3.3.2, on the measuring workstation
+(Windows 11, release builds with the alignment pin, three builds a side;
+every figure of this and the next paragraph is of that version): `parse` over the 211
 corpus modules (`cargo bench -p ns-syntax --bench corpus`) takes 92-96 ms
 on the process heap, 54 ms under mimalloc, 56 ms under snmalloc, 53 ms
 under rpmalloc and 168 ms under the segment heap a manifest can select;
@@ -2940,6 +2982,12 @@ most used of the three. It is C (compiled as C++ under MSVC) built by
 here already has beside its linker, and it links `advapi32` and a few
 other system libraries on Windows. The corpus benchmark runs on the
 platform's allocator, so that it still shows what the front end allocates.
+
+Measured again on 2026-11-29 under mimalloc 3.7.1 (pinned release builds,
+15 alternating rounds, performance-core affinity): the boot of
+`goldens/library/platform/hello.ns` 6.8 ms under both versions,
+`ns-next-analyzer parse-corpus corpus/modules` 68.1 ms under 3.3.2 against
+66.1 ms under 3.7.1.
 
 ## The object space
 
@@ -3301,8 +3349,11 @@ which knows the old and the new header index; the compaction's slide
 (`heap.rs`), likewise, the slide copying downward so the words inside the
 new block are all in place when it realigns; and the move stress mode
 (`Heap::move_everything`), which shifts a whole region by one distance and
-then walks it, realigning each `AlignedBytes` object from its old header
-index, the new one less the shift. A mover that skips it leaves the data
+realigns each `AlignedBytes` object in the walk that rewrites the handles
+(`Shift::finish_copy`), from its old header index, the new one less the
+shift -- that walk changes only pointer words, which a `ByteArray`'s data
+never are, and `realign` stays within the object's own block, so it reads
+the words the copy left. A mover that skips it leaves the data
 at the old offset within the block, and every read answers wrong bytes at
 exit status 0 -- an invariant of `CLAUDE.md`'s. It is the first format
 that needs a per-object fix-up in the movers; slack inside the object

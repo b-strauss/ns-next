@@ -1059,6 +1059,9 @@ impl Interpreter {
     /// What `stop`, kept for an evaluation that ended, answers its agent:
     /// the evaluation's answer, or the variable it set as it now stands.
     fn evaluation_answer(&mut self, stop: &mut Stop) -> Event {
+        // The evaluation ran: whatever it installed shows from its answer
+        // on.
+        stop.values.forget_cached();
         let setting = stop.setting.take();
         self.enter(|mutator| {
             let outcome = evaluation::take_outcome(mutator)
@@ -1960,9 +1963,11 @@ impl Interpreter {
                     match self.begin_evaluation(&mut stop, &command) {
                         Ok(()) => {
                             // Kept for the evaluation, whose run may move
-                            // the frames before the stop serves again.
+                            // the frames before the stop serves again, and
+                            // may install, changing the layouts and names.
                             stop.evaluated = true;
                             stop.frames = None;
+                            stop.values.forget_cached();
                             stop.setting = match command {
                                 Command::SetVariable { name, .. } => Some(name),
                                 _ => None,
@@ -2112,6 +2117,9 @@ impl Interpreter {
         if self.enter(|mutator| mutator.breakpoints.terminating()) {
             return Err(String::from(TERMINATING));
         }
+        // Forgotten before an unwind starts, which ends the stop when it
+        // does, so that no layout or name outlives a change to the frames.
+        stop.values.forget_cached();
         self.enter(|mutator| unwinding::start(mutator, stop, command))
     }
 

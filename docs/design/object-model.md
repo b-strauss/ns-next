@@ -2523,8 +2523,8 @@ its `APPLICATION` and `APPLIED_CLAUSE` fields name, for a closure its
 bit sets (`heap/reclaim.rs`'s `GatheredIds`), so the pass needs no second
 walk of the heap. A word that is no `SmallInteger` names nothing, as the
 field's readers refuse it. The activation stack holds ids as numbers no
-marking reaches, so `Heap::stack_roots` reads every activation's entered
-level, recorded guard and feedback base. A Rust holder of a mixin version
+marking reaches, so `Heap::stack_roots_into` reads every activation's
+entered level, recorded guard and feedback base. A Rust holder of a mixin version
 -- a host's `LoadedModule`, the world's `value_mixin`, a nested class's
 creation underway, a cache entry -- is never listed: the pass compares the
 version's `Rc::strong_count` with its holders inside the tables.
@@ -2598,7 +2598,7 @@ one nothing reaches is dropped, since nothing can compare it any more.
    code-table epoch is renewed, so no body's cached id names a freed row
    ([memory.md](memory.md), "A closure's code id without the map"). A
    running activation names its body by id in its stack frame's code word,
-   a number no marking follows, so `Heap::stack_roots` lists them (`StackRoots::codes`);
+   a number no marking follows, so `Heap::stack_roots_into` lists them (`StackRoots::codes`);
    a suspended one's frame names it, and the side table of suspensions is
    a root. The body lives on with whoever else holds it, and a later push,
    closure or frame registers it again.

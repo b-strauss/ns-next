@@ -1473,7 +1473,7 @@ enum ClauseKind {
 /// runs (`docs/design/compiler.md`, "The three initializer bodies"), and so
 /// which field of its level's mixin a frame of it names
 /// (`FrameKind::Initializer`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InitializerBody {
     /// The declaration's own initializer, steps 1-5: its `<:` clauses
     /// checked, its superclass initialized, each applied level's own part,

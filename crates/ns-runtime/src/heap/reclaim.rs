@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::value::{Value, Word};
-use super::{ActivationReference, ApplicationIndex, CodeId, Heap, MixinId, Tables};
+use super::{ApplicationIndex, CodeId, Heap, MixinId, Tables};
 use crate::hash::IdentityBuildHasher;
 use crate::interpreter::FeedbackBase;
 use crate::mixin::{AppliedClause, DispatchId, Mixin, MixinApplication, mixin_key};
@@ -136,6 +136,11 @@ impl BitSet {
             .is_some_and(|word| word & (1 << (index % 64)) != 0)
     }
 
+    /// Empties the set, keeping its capacity.
+    pub(crate) fn clear(&mut self) {
+        self.words.clear();
+    }
+
     /// Whether every row `other` holds is in this set too.
     pub(crate) fn contains_all(&self, other: &BitSet) -> bool {
         other.words.iter().enumerate().all(|(index, word)| {
@@ -186,6 +191,7 @@ impl StaleIds {
 /// What the live activations name outside the heap's objects: no
 /// marking reaches these, since a stack frame holds them as numbers, and
 /// a suspended activation's row of the side table as well.
+#[derive(Default)]
 pub(crate) struct StackRoots {
     /// Every activation's `entered_level`, a suspended one's included,
     /// `UNREGISTERED` included.
@@ -198,6 +204,16 @@ pub(crate) struct StackRoots {
     /// frame's `CODE_ID`, which marking gathers: the side table of
     /// suspensions is a root, so the frame is always marked.
     pub(crate) codes: Vec<CodeId>,
+}
+
+impl StackRoots {
+    /// Empties every vector, keeping its capacity.
+    pub(crate) fn clear(&mut self) {
+        self.entered_levels.clear();
+        self.recorded_guards.clear();
+        self.feedback_bases.clear();
+        self.codes.clear();
+    }
 }
 
 impl Heap<'_> {
@@ -221,32 +237,38 @@ impl Heap<'_> {
     /// The ids every live activation names (`StackRoots`). A suspended
     /// one records no guard and keeps no feedback base: it resumes with
     /// none and with its base derived again.
+    #[cfg(all(test, debug_assertions))]
     pub(crate) fn stack_roots(&self) -> StackRoots {
-        let running: Vec<ActivationReference> = self
-            .stack
-            .offsets()
-            .map(|offset| self.activation_handle(offset))
-            .collect();
-        let suspended = self.suspensions.rows.iter().flatten();
-        StackRoots {
-            entered_levels: running
-                .iter()
-                .map(|activation| self.activation_entered_level(*activation))
-                .chain(suspended.map(|suspension| suspension.entered_level))
-                .collect(),
-            recorded_guards: running
-                .iter()
-                .map(|activation| self.activation_receiver_and_recorded_guard(*activation).1)
-                .collect(),
-            feedback_bases: running
-                .iter()
-                .map(|activation| self.activation_feedback_base(*activation))
-                .collect(),
-            codes: running
-                .iter()
-                .map(|activation| self.activation_code_id(*activation))
-                .collect(),
+        let mut roots = StackRoots::default();
+        self.stack_roots_into(&mut roots);
+        roots
+    }
+
+    /// `stack_roots` into `roots`, emptied first with its capacity kept, so
+    /// that a collection at every safepoint allocates none of the four
+    /// vectors afresh. Holds numbers only, no handle.
+    pub(crate) fn stack_roots_into(&self, roots: &mut StackRoots) {
+        roots.clear();
+        for offset in self.stack.offsets() {
+            let activation = self.activation_handle(offset);
+            roots
+                .entered_levels
+                .push(self.activation_entered_level(activation));
+            roots
+                .recorded_guards
+                .push(self.activation_receiver_and_recorded_guard(activation).1);
+            roots
+                .feedback_bases
+                .push(self.activation_feedback_base(activation));
+            roots.codes.push(self.activation_code_id(activation));
         }
+        roots.entered_levels.extend(
+            self.suspensions
+                .rows
+                .iter()
+                .flatten()
+                .map(|suspension| suspension.entered_level),
+        );
     }
 
     /// How many rows the application table has, free ones included.
@@ -347,16 +369,16 @@ impl Heap<'_> {
         named
     }
 
-    /// The id of every mixin whose reified object survived the prune
-    /// (`prune_mixin_objects`): a program can still compare it.
-    pub(crate) fn reified_mixin_ids(&self) -> BitSet {
-        let mut named = BitSet::default();
+    /// Into `named`, emptied first: the id of every mixin whose reified
+    /// object survived the prune (`prune_mixin_objects`), which a program
+    /// can still compare.
+    pub(crate) fn reified_mixin_ids(&self, named: &mut BitSet) {
+        named.clear();
         for (index, object) in self.mixin_objects.iter().enumerate() {
             if object.is_some() {
                 named.insert(u32::try_from(index).expect("a mixin row fits a u32"));
             }
         }
-        named
     }
 
     /// Every registered module's tree of mixin ids, and every obsolete
@@ -507,19 +529,20 @@ impl Heap<'_> {
         }
     }
 
-    /// The ids of which some version, current or superseded, is held
-    /// outside the tables: by a host, an activation's nested-class
-    /// creation, a cache entry -- its count above its holders inside
-    /// (`counts`, `inside_counts` of the tables as they are). Such a
-    /// holder can present the version again, and must find it under the
-    /// same id, so its tree lives. One pass over the versions, no lookup.
-    pub(crate) fn held_mixin_ids(&self, counts: &InsideCounts) -> BitSet {
+    /// Into `held`, emptied first: the ids of which some version, current
+    /// or superseded, is held outside the tables: by a host, an
+    /// activation's nested-class creation, a cache entry -- its count above
+    /// its holders inside (`counts`, `inside_counts` of the tables as they
+    /// are). Such a holder can present the version again, and must find it
+    /// under the same id, so its tree lives. One pass over the versions, no
+    /// lookup.
+    pub(crate) fn held_mixin_ids(&self, counts: &InsideCounts, held: &mut BitSet) {
         debug_assert!(
             counts.rows.len() == self.tables.mixins.len()
                 && counts.superseded.len() == self.tables.superseded.len(),
             "internal: the inside counts are the tables' as they are"
         );
-        let mut held = BitSet::default();
+        held.clear();
         for (row, entry) in self.tables.mixins.iter().enumerate() {
             let Some(entry) = entry else {
                 continue;
@@ -535,7 +558,6 @@ impl Heap<'_> {
                 held.insert(mixin_row_number(*id));
             }
         }
-        held
     }
 
     /// The generation of the mixin rows, their ids and the superseded

@@ -26,3 +26,10 @@ harness = false
 
 [lints]
 workspace = true
+
+# The test binaries allocate through mimalloc (`tests/support/mod.rs` says
+# why), on x86_64 only: the release checks lint the crate for
+# `aarch64-pc-windows-msvc` and `aarch64-apple-darwin` from a machine without
+# those targets' C compilers, which mimalloc's build needs.
+[target.'cfg(target_arch = "x86_64")'.dev-dependencies]
+mimalloc.workspace = true

@@ -97,7 +97,7 @@
 > where `jit::free_for_patch` frees what a breakpoint's patch makes
 > stale), the run loop's `Breakpoint` arm in `vm.rs` and its decision in
 > `interpreter/breakpoint.rs`, the patchable slots in
-> `bytecode/compact.rs` (`EncodedBody::patch`, `restore`, `original`),
+> `bytecode/compact.rs` (`EncodedBody::patch_all`, `restore_all`, `original`),
 > `heap/machine_words.rs` (the machine words, atomics behind an `Arc`,
 > the safepoint request among them, which an attached debugger's remote
 > arms from its own thread; `crates/ns-runtime/src/debugger/` serves it at
@@ -16074,8 +16074,9 @@ lookup's remembered answers ("The code zone").
   included, since `source_formatting` lists the tracked sources with
   `git ls-files`, and what a `.gitignore` names left out, into a volume
   of the checkout's own, `ns-next-gates-<id>-work`, the id a hash of the
-  checkout's path, with `target` and cargo's registry volumes of their
-  own, so a second run builds incrementally and the gates of two
+  checkout's path, with `target`, cargo's registry and cargo's git
+  checkouts in volumes of their own, so a second run builds
+  incrementally, fetches nothing an earlier one did, and the gates of two
   checkouts, even run at once, never share one. A linked worktree's
   `.git` is a file naming a directory on the host, which a container
   cannot follow, so its repository's git directory is mounted read-only

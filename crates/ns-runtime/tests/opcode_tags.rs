@@ -561,3 +561,5 @@ fn header_flags_are_fixed() {
     assert_eq!(encode::RETIRED_HEADER_FLAGS, 2 | 1);
     assert_eq!(encode::KNOWN_FLAGS & encode::RETIRED_HEADER_FLAGS, 0);
 }
+
+mod support;

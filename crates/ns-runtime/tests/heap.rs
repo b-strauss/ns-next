@@ -609,3 +609,5 @@ fn a_value_class_refusal_keeps_its_offender_and_its_level() {
         assert!(kept.same(offender));
     });
 }
+
+mod support;

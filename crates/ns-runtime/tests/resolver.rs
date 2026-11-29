@@ -957,3 +957,5 @@ fn the_editor_keeps_a_local_write_a_send_and_binds_its_target() {
         Some(&Binding::OuterLocal { depth: 1, index: 0 })
     );
 }
+
+mod support;

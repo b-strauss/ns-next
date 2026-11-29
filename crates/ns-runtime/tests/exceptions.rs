@@ -662,3 +662,5 @@ ns_runtime::for_each_lowering! {
         assert_eq!(Symbol::lookup("frobnicated"), None, "{lowering:?}");
     }
 }
+
+mod support;

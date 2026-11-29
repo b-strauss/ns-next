@@ -2455,6 +2455,25 @@ pub(crate) trait Relocation {
     fn holder_done(&self) -> bool {
         false
     }
+
+    /// Finishes the copy of the object whose header lies at word `header`,
+    /// as `forward_everything` reaches it. Only the move stress mode's
+    /// `Shift` copies without looking at each object, so only it has work
+    /// left here -- realigning a ByteArray's data -- and does it in the
+    /// walk that visits every object anyway rather than in one more walk of
+    /// the whole space. The scavenger and the slide realign as they copy.
+    #[inline(always)]
+    fn finish_copy(&self, _words: &mut [u64], _header: usize) {}
+}
+
+/// Whether `Heap::forward_everything` walks the objects' words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjectWords {
+    /// Every pointer word of every object is forwarded.
+    Forwarded,
+    /// No object's word is walked, since the relocation maps every word an
+    /// object can name to itself (`Heap::compact_with`).
+    Unchanged,
 }
 
 /// What `Heap::forward_identity` refuses, before it writes anything: what
@@ -2535,6 +2554,25 @@ fn collection_limit(floor: usize, live: usize) -> usize {
 /// follows the rows in use.
 fn rows_in_use(rows: usize, free: &FreeIndices) -> usize {
     rows.saturating_sub(free.len())
+}
+
+/// Refuses, in a debug build, an object word marking reaches that names no
+/// object: an offset outside the ranges the space occupies, such as the
+/// nursery a scavenge vacated, which a word that missed the write barrier
+/// still names. The check marking makes for every word it follows, so that
+/// a collection whose slide moves nothing, and so rewrites no object's word
+/// (`Heap::compact_with`), still catches such a word as the forward walk's
+/// check that each word names a survivor does; checked at the collection,
+/// since once eden allocates there the word names a fresh object.
+#[cfg(debug_assertions)]
+fn assert_names_occupied(occupied: &[Range<usize>; 3], offset: NonZeroU64) {
+    let Ok(byte) = usize::try_from(offset.get()) else {
+        unreachable!("internal: an offset lies inside the address space")
+    };
+    assert!(
+        occupied.iter().any(|range| range.contains(&byte)),
+        "a word marking follows names no object of the space: a store missed the write barrier, or a handle outlived its collection"
+    );
 }
 
 /// The tracer a move or a collection forwards every handle with. In a debug
@@ -6235,6 +6273,12 @@ impl<'gc> Heap<'gc> {
     /// replaced it.
     pub(crate) fn successor(&self, level: ApplicationIndex) -> Option<ApplicationIndex> {
         self.tables.successors.get(&level).copied()
+    }
+
+    /// `application`, borrowed: for a reader that only looks, which would
+    /// otherwise count and uncount a reference per row it visits.
+    pub(crate) fn application_ref(&self, index: ApplicationIndex) -> Option<&Rc<MixinApplication>> {
+        self.tables.applications.get(index.index())?.as_ref()
     }
 
     pub fn application(&self, index: ApplicationIndex) -> Option<Rc<MixinApplication>> {
@@ -12389,19 +12433,8 @@ impl<'gc> Heap<'gc> {
                 region.start / 8..(region.start + length) / 8,
                 destination / 8,
             );
-            // A ByteArray's data sit at its own address's alignment, which
-            // the shift changes; left at the old block's offset, every read
-            // would answer wrong bytes. Each object moved by the region's
-            // one distance, so its old header lay that far from the new.
-            let words = self.space.words_mut();
-            let mut position = destination / 8;
-            while position < (destination + length) / 8 {
-                let (header, next) = object_at(words, position);
-                if Header(words[header]).format() == Format::AlignedBytes {
-                    object::realign(words, header - destination / 8 + region.start / 8, header);
-                }
-                position = next;
-            }
+            // Each ByteArray's data are realigned to its new address by the
+            // forward walk below (`Shift::finish_copy`).
             self.space
                 .set_region_extent(name, destination, destination + length);
             regions.push(ShiftedRegion {
@@ -12425,7 +12458,7 @@ impl<'gc> Heap<'gc> {
         for holder in &mut self.remembered {
             *holder = forwarder.objects.apply(*holder);
         }
-        self.forward_everything(&mut forwarder, None);
+        self.forward_everything(&mut forwarder, None, ObjectWords::Forwarded);
         forwarder
     }
 
@@ -12483,6 +12516,27 @@ impl<'gc> Heap<'gc> {
             }
         }
         let live_words = table.summarize();
+        // The slide moves nothing when the nursery holds no object and every
+        // word of the old space, which begins where the first survivor goes,
+        // is live: the table then maps each live word to itself, and every
+        // pointer word of a live object names a live word, since marking
+        // reached what its strong words name and `finish_marking` cleared
+        // every weak word naming anything else. Rewriting the objects' words
+        // would write each back as it is -- a stored word carries no epoch --
+        // so that walk is left out; every handle the Rust side holds is still
+        // forwarded into the next epoch. Asked of every object rather than of
+        // the survivors below the last one, and of the nursery's garbage too,
+        // so that no dead object lies anywhere a word could still name: the
+        // check of each forwarded word could then fire only for a word naming
+        // no object of the space -- the vacated nursery, or past the old top
+        // -- which a debug build's marking refuses as it follows the word
+        // (`assert_names_occupied`). A site range slide rewrites closures'
+        // words, so it walks.
+        let slides_nothing = past.is_empty()
+            && eden.is_empty()
+            && old_range.start == NURSERY_END
+            && live_words == (old_range.end - old_range.start) / 8
+            && slide.is_none();
         // The remembered bits go first, at the offsets the set holds now:
         // once everything is old, nothing needs remembering.
         for holder in std::mem::take(&mut self.remembered) {
@@ -12552,7 +12606,14 @@ impl<'gc> Heap<'gc> {
             to_epoch,
             objects: table,
         };
-        self.forward_everything(&mut forwarder, slide);
+        let object_words = if slides_nothing {
+            #[cfg(test)]
+            compaction::unwalked::count();
+            ObjectWords::Unchanged
+        } else {
+            ObjectWords::Forwarded
+        };
+        self.forward_everything(&mut forwarder, slide, object_words);
         forwarder
     }
 
@@ -12648,7 +12709,7 @@ impl<'gc> Heap<'gc> {
                 names_young: std::cell::Cell::new(false),
             },
         };
-        self.forward_everything(&mut forwarder, None);
+        self.forward_everything(&mut forwarder, None, ObjectWords::Forwarded);
         Ok(forwarder)
     }
 
@@ -12668,38 +12729,19 @@ impl<'gc> Heap<'gc> {
     /// (`compact_with`). A suspended activation keeps no base -- it derives
     /// it again when it resumes (`Mutator::resume_frame`) -- and a
     /// continuation holds none, so neither side table is written.
+    ///
+    /// With `ObjectWords::Unchanged`, the objects' words are not walked:
+    /// only a collection whose slide moved nothing passes it, for which the
+    /// walk would write every word back as it is (`compact_with`).
     fn forward_everything<M: Relocation>(
         &mut self,
         forwarder: &mut Forwarder<M>,
         slide: Option<&SiteSlide>,
+        object_words: ObjectWords,
     ) {
         use crate::trace::{Trace, Tracer};
-        // A married frame's registers are its stack frame's, traced below
-        // with the stack; its married field is a stack offset, and no stack
-        // frame moves. Walks the objects where they lie now, after the move.
-        let ranges = self.space.occupied();
-        let words = self.space.words_mut();
-        let mut holders = Vec::new();
-        forwarder.objects.holder_done();
-        for range in ranges {
-            let mut position = range.start / 8;
-            while position < range.end / 8 {
-                let (header, next) = object_at(words, position);
-                let block = block_range(words, header);
-                if let Some(slide) = slide {
-                    slide_closure_feedback_base(&mut words[block.clone()], slide);
-                }
-                trace_block(&mut words[block], forwarder);
-                let offset = offset_of_header(header);
-                if forwarder.objects.holder_done() && !space::is_young(offset) {
-                    holders.push(offset);
-                }
-                position = next;
-            }
-        }
-        // After the walk, which has the words borrowed.
-        for holder in holders {
-            self.remember(holder);
+        if object_words == ObjectWords::Forwarded {
+            self.forward_object_words(forwarder, slide);
         }
         if let Some(class) = &mut self.activation_class {
             forwarder.object(class);
@@ -12754,6 +12796,45 @@ impl<'gc> Heap<'gc> {
             let mut value = slot.get();
             forwarder.value(&mut value);
             slot.set(value);
+        }
+    }
+
+    /// Forwards every pointer word of every object through `forwarder`,
+    /// rewriting each closure's feedback base through `slide` with it, and
+    /// remembers every old holder the relocation reports naming a young
+    /// object afterwards: `forward_everything`'s walk of the objects.
+    fn forward_object_words<M: Relocation>(
+        &mut self,
+        forwarder: &mut Forwarder<M>,
+        slide: Option<&SiteSlide>,
+    ) {
+        // A married frame's registers are its stack frame's, traced
+        // with the stack; its married field is a stack offset, and no stack
+        // frame moves. Walks the objects where they lie now, after the move.
+        let ranges = self.space.occupied();
+        let words = self.space.words_mut();
+        let mut holders = Vec::new();
+        forwarder.objects.holder_done();
+        for range in ranges {
+            let mut position = range.start / 8;
+            while position < range.end / 8 {
+                let (header, next) = object_at(words, position);
+                forwarder.objects.finish_copy(words, header);
+                let block = block_range(words, header);
+                if let Some(slide) = slide {
+                    slide_closure_feedback_base(&mut words[block.clone()], slide);
+                }
+                trace_block(&mut words[block], forwarder);
+                let offset = offset_of_header(header);
+                if forwarder.objects.holder_done() && !space::is_young(offset) {
+                    holders.push(offset);
+                }
+                position = next;
+            }
+        }
+        // After the walk, which has the words borrowed.
+        for holder in holders {
+            self.remember(holder);
         }
     }
 
@@ -13086,8 +13167,12 @@ impl<'gc> Heap<'gc> {
     /// look up among the pending ephemerons' keys. A parameter of the type
     /// rather than a flag, so the main marking does not even test it.
     fn drain_marking_recording<const RECORD: bool>(&mut self, marker: &mut mark::Marker) {
+        #[cfg(debug_assertions)]
+        let occupied = self.space.occupied();
         let words = self.space.words_mut();
         while let Some(offset) = marker.next() {
+            #[cfg(debug_assertions)]
+            assert_names_occupied(&occupied, offset);
             let index = header_index(offset);
             let header = Header(words[index]);
             if header.marked() {
@@ -13324,12 +13409,17 @@ impl<'gc> Heap<'gc> {
     /// is about to reclaim.
     fn clear_unmarked_words(&mut self, offset: NonZeroU64) {
         let fields = self.field_range(offset);
+        #[cfg(debug_assertions)]
+        let occupied = self.space.occupied();
         let words = self.space.words_mut();
         for position in fields {
-            if let Some(target) = Word::from_bits(words[position]).object_offset()
-                && !Header(words[header_index(target)]).marked()
-            {
-                words[position] = Word::NIL.bits();
+            if let Some(target) = Word::from_bits(words[position]).object_offset() {
+                if !Header(words[header_index(target)]).marked() {
+                    words[position] = Word::NIL.bits();
+                } else {
+                    #[cfg(debug_assertions)]
+                    assert_names_occupied(&occupied, target);
+                }
             }
         }
     }
@@ -13357,6 +13447,17 @@ impl<'gc> Heap<'gc> {
     /// `World`.
     #[cfg(test)]
     fn collect_for_test(&mut self, roots: &mut [&mut Value<'gc>]) {
+        self.collect_for_test_sliding(roots, None);
+    }
+
+    /// `collect_for_test`, its compaction sliding the site ranges by
+    /// `slide`.
+    #[cfg(test)]
+    fn collect_for_test_sliding(
+        &mut self,
+        roots: &mut [&mut Value<'gc>],
+        slide: Option<&SiteSlide>,
+    ) {
         use crate::trace::Tracer;
         let mut marker = self.begin_marking();
         for root in roots.iter_mut() {
@@ -13366,7 +13467,7 @@ impl<'gc> Heap<'gc> {
         self.finish_marking(&mut marker);
         self.prune_canonical_symbols();
         self.prune_mixin_objects();
-        let mut forwarder = self.compact();
+        let mut forwarder = self.compact_with(slide);
         for root in roots.iter_mut() {
             forwarder.value(root);
         }
@@ -13880,6 +13981,298 @@ mod tests {
             .join()
             .unwrap_or_else(|_| panic!("the collecting thread panicked"));
         assert_eq!(length, DEPTH, "the collection kept every link");
+    }
+
+    /// The graph the tests of a slide that moves nothing collect: a root
+    /// array naming an array that holds 1, two arrays that name each other,
+    /// the first holding 7, and a free slot, collected once so that every
+    /// object lies old, packed from the old space's bottom. The array
+    /// holding 1 is allocated first, so that it lies below every other
+    /// survivor.
+    fn packed_old_graph<'gc>(heap: &mut Heap<'gc>) -> Value<'gc> {
+        let array_class = named_class(heap, "Array");
+        let lowest = heap.allocate_array(array_class, &[Value::small_integer(1)]);
+        let first = heap.allocate_array(array_class, &[Value::nil(), Value::small_integer(7)]);
+        let second = heap.allocate_array(array_class, &[Value::object(first)]);
+        assert!(heap.array_set_element(first, 0, Value::object(second)));
+        let mut root = Value::object(heap.allocate_array(
+            array_class,
+            &[
+                Value::object(first),
+                Value::object(second),
+                Value::object(lowest),
+                Value::nil(),
+            ],
+        ));
+        heap.collect_for_test(&mut [&mut root]);
+        let [past, eden, old] = heap.space.occupied();
+        assert!(past.is_empty() && eden.is_empty(), "the nursery is empty");
+        assert_eq!(old.start, NURSERY_END, "the old space holds every object");
+        root
+    }
+
+    /// The element at `index` of the array `array` names, as an object.
+    fn element_object<'gc>(
+        heap: &Heap<'gc>,
+        array: Value<'gc>,
+        index: usize,
+    ) -> ObjectReference<'gc> {
+        rooted(
+            heap.array_element(rooted(array), index)
+                .expect("the root is an array with the element"),
+        )
+    }
+
+    /// Reads `packed_old_graph`'s two arrays through the root: each names
+    /// the other, and the first still holds 7.
+    fn assert_the_pair_is_intact<'gc>(heap: &Heap<'gc>, root: Value<'gc>) {
+        let first = element_object(heap, root, 0);
+        let second = element_object(heap, root, 1);
+        assert_eq!(
+            heap.array_element(first, 0)
+                .and_then(Value::as_object)
+                .map(|object| object.offset),
+            Some(second.offset),
+            "the first array names the second"
+        );
+        assert_eq!(
+            heap.array_element(second, 0)
+                .and_then(Value::as_object)
+                .map(|object| object.offset),
+            Some(first.offset),
+            "the second array names the first"
+        );
+        assert_eq!(
+            heap.array_element(first, 1)
+                .and_then(Value::as_small_integer),
+            Some(7)
+        );
+    }
+
+    /// A full collection whose nursery holds no object and whose old
+    /// objects all survive slides nothing, so it leaves the objects' words
+    /// unwalked: every object keeps its offset and its words, and the
+    /// handles the Rust side holds are still forwarded into the next epoch.
+    // spec: vm.heap.forwarding-table-exact
+    #[test]
+    fn a_collection_that_slides_nothing_leaves_the_objects_unwalked() {
+        let mut heap = Heap::new();
+        let mut root = packed_old_graph(&mut heap);
+        let offsets = [0, 1, 2].map(|index| element_object(&heap, root, index).offset);
+        #[cfg(debug_assertions)]
+        let epoch = heap.epoch;
+        compaction::unwalked::take();
+        heap.collect_for_test(&mut [&mut root]);
+        assert_eq!(compaction::unwalked::take(), 1, "the walk was left out");
+        assert_eq!(
+            [0, 1, 2].map(|index| element_object(&heap, root, index).offset),
+            offsets,
+            "nothing moved"
+        );
+        #[cfg(debug_assertions)]
+        assert_ne!(heap.epoch, epoch, "the epoch advanced all the same");
+        assert_the_pair_is_intact(&heap, root);
+    }
+
+    /// A collection whose old space would slide nothing but whose nursery
+    /// holds a survivor, or only garbage, walks the objects' words: the
+    /// young survivor moves into the old space and the old word naming it
+    /// follows it.
+    // spec: vm.heap.forwarding-table-exact
+    #[test]
+    fn a_collection_whose_nursery_holds_an_object_walks_the_objects() {
+        let mut heap = Heap::new();
+        let mut root = packed_old_graph(&mut heap);
+        let array_class = heap.object_class(rooted(root));
+        let young = heap.allocate_array(array_class, &[Value::small_integer(11)]);
+        assert!(space::is_young(young.offset));
+        assert!(heap.array_set_element(rooted(root), 3, Value::object(young)));
+        compaction::unwalked::take();
+        heap.collect_for_test(&mut [&mut root]);
+        assert_eq!(compaction::unwalked::take(), 0, "a young survivor moves");
+        let tenured = element_object(&heap, root, 3);
+        assert!(!space::is_young(tenured.offset));
+        assert_eq!(
+            heap.array_element(tenured, 0)
+                .and_then(Value::as_small_integer),
+            Some(11)
+        );
+        assert_the_pair_is_intact(&heap, root);
+
+        let array_class = heap.object_class(rooted(root));
+        let _garbage = heap.allocate_array(array_class, &[Value::small_integer(13)]);
+        heap.collect_for_test(&mut [&mut root]);
+        assert_eq!(
+            compaction::unwalked::take(),
+            0,
+            "a nursery of garbage is no empty nursery"
+        );
+        assert_eq!(
+            heap.array_element(element_object(&heap, root, 3), 0)
+                .and_then(Value::as_small_integer),
+            Some(11)
+        );
+        assert_the_pair_is_intact(&heap, root);
+    }
+
+    /// After a scavenge that tenured every survivor the nursery is empty
+    /// and the tenured objects lie packed above the old ones, so a
+    /// collection slides nothing and leaves the words unwalked, the old
+    /// word naming the tenured object still naming it; after a scavenge
+    /// that kept its survivor young, it walks them.
+    // spec: vm.heap.forwarding-table-exact
+    #[test]
+    fn a_collection_after_a_scavenge_walks_the_objects_only_if_a_survivor_stayed_young() {
+        for tenure_all in [true, false] {
+            let mut heap = Heap::new();
+            let mut root = packed_old_graph(&mut heap);
+            let array_class = heap.object_class(rooted(root));
+            let young = heap.allocate_array(array_class, &[Value::small_integer(11)]);
+            assert!(heap.array_set_element(rooted(root), 3, Value::object(young)));
+            scavenge_bare(&mut heap, tenure_all, &mut [&mut root]);
+            let survivor = element_object(&heap, root, 3).offset;
+            assert_eq!(space::is_young(survivor), !tenure_all);
+            compaction::unwalked::take();
+            heap.collect_for_test(&mut [&mut root]);
+            assert_eq!(
+                compaction::unwalked::take(),
+                usize::from(tenure_all),
+                "only the empty nursery leaves the walk out (tenure_all: {tenure_all})"
+            );
+            let held = element_object(&heap, root, 3);
+            if tenure_all {
+                assert_eq!(held.offset, survivor, "the tenured object kept its offset");
+            }
+            assert_eq!(
+                heap.array_element(held, 0)
+                    .and_then(Value::as_small_integer),
+                Some(11)
+            );
+            assert_the_pair_is_intact(&heap, root);
+        }
+    }
+
+    /// An old object that dies below the survivors leaves a gap they slide
+    /// into, so the collection walks the objects' words, each one naming
+    /// the survivor at its new offset.
+    // spec: vm.heap.forwarding-table-exact
+    #[test]
+    fn a_collection_with_a_dead_object_below_a_survivor_walks_the_objects() {
+        let mut heap = Heap::new();
+        let mut root = packed_old_graph(&mut heap);
+        let first = element_object(&heap, root, 0).offset;
+        assert!(heap.array_set_element(rooted(root), 2, Value::nil()));
+        compaction::unwalked::take();
+        heap.collect_for_test(&mut [&mut root]);
+        assert_eq!(compaction::unwalked::take(), 0, "the survivors slide");
+        assert!(
+            element_object(&heap, root, 0).offset < first,
+            "the first array slid into the gap"
+        );
+        assert_the_pair_is_intact(&heap, root);
+    }
+
+    /// An old object that dies above every survivor leaves no gap below
+    /// one, but the collection still walks the objects' words: the slide
+    /// is left out only when every object lives, so that no word the walk
+    /// would have checked can name a dead one.
+    // spec: vm.heap.forwarding-table-exact
+    #[test]
+    fn a_collection_with_a_dead_object_above_every_survivor_walks_the_objects() {
+        let mut heap = Heap::new();
+        let mut root = packed_old_graph(&mut heap);
+        let array_class = heap.object_class(rooted(root));
+        heap.set_allocating_old(true);
+        let dead = heap.allocate_array(array_class, &[Value::small_integer(13)]);
+        heap.set_allocating_old(false);
+        assert!(!space::is_young(dead.offset));
+        let [past, eden, old] = heap.space.occupied();
+        assert!(
+            past.is_empty() && eden.is_empty(),
+            "the nursery stays empty"
+        );
+        assert_eq!(
+            old.end,
+            block_range(heap.space.words(), header_index(dead.offset)).end * 8,
+            "the dead object lies at the old top"
+        );
+        compaction::unwalked::take();
+        heap.collect_for_test(&mut [&mut root]);
+        assert_eq!(compaction::unwalked::take(), 0, "a dead object walks");
+        assert_the_pair_is_intact(&heap, root);
+    }
+
+    /// A collection that slides site ranges walks the objects' words even
+    /// when every object keeps its offset, since the walk is what rewrites
+    /// each closure's feedback base: left out, the closure would name its
+    /// family's old range, another family's sites once they are packed.
+    // spec: vm.dispatch.slide-rewrites-every-base
+    #[test]
+    fn a_collection_that_slides_site_ranges_walks_the_objects() {
+        let mut heap = frame_heap();
+        let mut root = packed_old_graph(&mut heap);
+        let class = heap.object_class(rooted(root));
+        let activation = heap
+            .push_activation(header(), Arguments::NONE, 0)
+            .expect("the stack holds the frame");
+        let home = heap.reify(activation);
+        let closure = heap.allocate_closure(
+            class,
+            NewClosure {
+                code: trivial_code_taking(0),
+                captured_frame: home,
+                copied: vec![],
+                feedback_base: FeedbackBase::from_raw(10),
+            },
+        );
+        assert!(heap.array_set_element(rooted(root), 3, Value::object(closure)));
+        heap.collect_for_test(&mut [&mut root]);
+        fn base_of<'gc>(heap: &Heap<'gc>, root: Value<'gc>) -> FeedbackBase {
+            heap.closure_activation(element_object(heap, root, 3))
+                .map(|(_, _, base)| base)
+                .expect("the root holds the closure")
+        }
+        assert_eq!(base_of(&heap, root), FeedbackBase::from_raw(10));
+        let slide = SiteSlide::moving_one_range(10, 4, 0);
+        compaction::unwalked::take();
+        heap.collect_for_test_sliding(&mut [&mut root], Some(&slide));
+        assert_eq!(compaction::unwalked::take(), 0, "a slide walks");
+        assert_eq!(
+            base_of(&heap, root),
+            FeedbackBase::from_raw(0),
+            "the closure's base moved with its range"
+        );
+        assert_the_pair_is_intact(&heap, root);
+    }
+
+    /// A word that missed the write barrier and names a young object a
+    /// tenuring scavenge then reclaimed names the nursery it vacated. The
+    /// next collection finds the nursery empty and its old objects all
+    /// live, so it rewrites no object's word; its marking refuses the word
+    /// instead, before eden can allocate there and the word name a fresh
+    /// object.
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "names no object of the space")]
+    // spec: vm.heap.barrier
+    #[test]
+    fn a_collection_that_slides_nothing_refuses_a_word_naming_the_vacated_nursery() {
+        let mut heap = Heap::new();
+        let mut root = packed_old_graph(&mut heap);
+        let array_class = heap.object_class(rooted(root));
+        let young = heap.allocate_array(array_class, &[Value::small_integer(11)]);
+        // The barrier is bypassed by writing the word as a missed store
+        // would: the root array is old, so nothing remembers it.
+        let word = heap.store(Value::object(young));
+        let holder = rooted(root);
+        heap.fields_mut(holder)[3] = word.bits();
+        assert!(heap.remembered.is_empty(), "nothing remembers the holder");
+        scavenge_bare(&mut heap, true, &mut [&mut root]);
+        let [past, eden, _] = heap.space.occupied();
+        assert!(
+            past.is_empty() && eden.is_empty(),
+            "the scavenge vacated the nursery"
+        );
+        heap.collect_for_test(&mut [&mut root]);
     }
 
     /// A full collection whose eden is shorter than the last one's, over
@@ -20081,6 +20474,65 @@ mod tests {
                     "no mover met a ByteArray moving from residue {old} to residue {new}"
                 );
             }
+        }
+    }
+
+    /// The move realigns a ByteArray wherever its region puts it: the
+    /// region's first object, its last, and one of no data words between
+    /// two others, in eden and in the old space, so that a realignment
+    /// that reached past its own block or missed the region's edges would
+    /// change a neighbour's bytes or its own.
+    #[cfg(debug_assertions)]
+    // spec: vm.heap.every-mover-realigns
+    #[test]
+    fn the_move_realigns_byte_arrays_at_a_region_s_edges_and_of_no_bytes() {
+        use crate::trace::Tracer;
+        let first: Vec<u8> = (0..37).collect();
+        let last: Vec<u8> = (100..105).collect();
+        for old in [false, true] {
+            let mut heap = Heap::new();
+            // The class in the other generation, so that a ByteArray is the
+            // first object of its region.
+            heap.set_allocating_old(!old);
+            let class = heap.allocate_self_referential(0);
+            heap.set_allocating_old(old);
+            let first_object = heap.allocate_byte_array(class, &first);
+            let empty_object = heap.allocate_byte_array(class, &[]);
+            let last_object = heap.allocate_byte_array(class, &last);
+            heap.set_allocating_old(false);
+            let region = heap.space.region(if old {
+                RegionName::Old
+            } else {
+                RegionName::Eden
+            });
+            assert_eq!(
+                first_object.offset.get() as usize,
+                region.start,
+                "the first ByteArray begins its region"
+            );
+            assert_eq!(
+                block_range(heap.space.words(), header_index(last_object.offset)).end * 8,
+                region.top,
+                "the last ByteArray ends its region"
+            );
+            let mut roots = [
+                Value::object(first_object),
+                Value::object(empty_object),
+                Value::object(last_object),
+            ];
+            let mut residues = std::collections::BTreeSet::new();
+            // Every distance of the stress mode, up from the region's base
+            // and back down to it.
+            for _ in 0..62 {
+                let mut forwarder = heap.move_everything();
+                for root in &mut roots {
+                    forwarder.value(root);
+                }
+                residues.insert(assert_byte_array_intact(&heap, roots[0], &first) % 4);
+                assert_byte_array_intact(&heap, roots[1], &[]);
+                assert_byte_array_intact(&heap, roots[2], &last);
+            }
+            assert_eq!(residues.len(), 4, "the first ByteArray met every residue");
         }
     }
 

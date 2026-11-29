@@ -586,3 +586,5 @@ fn the_depth_limit_is_caught_as_an_instance_of_error_itself() {
         );
     });
 }
+
+mod support;

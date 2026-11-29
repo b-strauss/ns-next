@@ -225,3 +225,5 @@ use ns_assembler::aarch64::SP;
         .collect();
     assert_eq!(kept, vec![6]);
 }
+
+mod support;

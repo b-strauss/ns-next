@@ -284,3 +284,5 @@ fn a_write_of_the_wrong_shape_writes_nothing() {
         assert_eq!(mutator.heap().byte_array_bytes(object), Some(vec![7; 8]));
     });
 }
+
+mod support;

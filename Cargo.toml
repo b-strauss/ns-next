@@ -30,8 +30,13 @@ libtest-mimic = "0.8"
 # rpmalloc measured the same as mimalloc, the most used of the three. It
 # keeps about 1.2 MB more resident per process. C (C++ under MSVC), built
 # by `cc`, so the build needs the C compiler a Rust toolchain on these
-# targets already relies on.
-mimalloc = { version = "0.1", default-features = false }
+# targets already relies on. The crate is mimalloc's own Rust bindings, from
+# its repository at a release tag: crates.io's `mimalloc` 0.1.52 builds
+# mimalloc 3.3.2, whose realloc reads a null heap on Windows when a thread's
+# first allocation shrinks a block another thread allocated -- an access
+# violation the debugger's tests met -- fixed upstream from 3.4.0, and the
+# official bindings are not on crates.io yet.
+mimalloc = { git = "https://github.com/microsoft/mimalloc", tag = "v3.7.1" }
 # The decoders of machine code: ns-assembler's encodings and the JIT's
 # listings are checked against them in tests, and `ns-next run --print-code`
 # decodes with the one of the target it runs on

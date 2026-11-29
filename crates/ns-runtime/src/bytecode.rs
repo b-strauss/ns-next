@@ -924,17 +924,34 @@ impl CompiledCode {
         self.body.original(index)
     }
 
-    /// Sets a breakpoint at instruction `index`: the run loop's fetch
-    /// answers `Breakpoint` there, and every other reader the instruction
-    /// it replaced (`docs/design/debugger.md`, "Where the original
-    /// lives"). Patching a patched index changes nothing.
+    /// Sets a breakpoint at instruction `index`, as `patch_all` does.
+    #[cfg(test)]
     pub(crate) fn patch(&self, index: usize) {
         self.body.patch(index);
     }
 
-    /// Removes the breakpoint at instruction `index`, if one is set.
+    /// Sets a breakpoint at each instruction of `indices`: the run loop's
+    /// fetch answers `Breakpoint` there, and every other reader the
+    /// instruction it replaced (`docs/design/debugger.md`, "Where the
+    /// original lives"). Patching a patched index changes nothing; the
+    /// originals are rebuilt once for the whole set
+    /// (`compact::EncodedBody::patch_all`).
+    pub(crate) fn patch_all(&self, indices: &[usize]) {
+        self.body.patch_all(indices);
+    }
+
+    /// Removes the breakpoint at instruction `index`, as `restore_all`
+    /// does.
+    #[cfg(test)]
     pub(crate) fn restore(&self, index: usize) {
         self.body.restore(index);
+    }
+
+    /// Removes the breakpoint at each instruction of `indices` that holds
+    /// one, the originals rebuilt once for the whole set
+    /// (`compact::EncodedBody::restore_all`).
+    pub(crate) fn restore_all(&self, indices: &[usize]) {
+        self.body.restore_all(indices);
     }
 
     /// Whether a breakpoint is set at instruction `index`.
@@ -3051,5 +3068,78 @@ method foo: (args 1, registers 4)
         assert_eq!(copy.slot(send), slot);
         assert!(!copy.has_patches());
         assert!(code.is_patched(send));
+    }
+
+    /// Overlapping sets patched and restored at once, each slot named
+    /// more than once and some already patched, leave the body exactly
+    /// as patching and restoring them one by one does, and as the sets
+    /// say: a slot patched while some set holds it, every slot's
+    /// original the instruction it held before any patch.
+    // spec: bytecode.compact.breakpoint
+    #[test]
+    fn slots_patched_and_restored_at_once_are_as_one_by_one() {
+        let (batched, _) = method_with_a_send();
+        let (single, _) = method_with_a_send();
+        let count = batched.instruction_count();
+        assert!(count >= 3, "the body has slots enough");
+        let last = count - 1;
+        let first_set = [last, 0, 1, 0];
+        let second_set = [1, 2, last, 2, 0];
+        let first_restored = [2, 0, 2, last];
+        let second_restored = [last, 1, 0, 1];
+        let emitted: Vec<CompactInstruction> = Vec::from_fn(count, |index| batched.slot(index));
+        let mut patched = std::collections::BTreeSet::new();
+        let alike = |patched: &std::collections::BTreeSet<usize>, step: &str| {
+            for (index, original) in emitted.iter().enumerate() {
+                let expected = if patched.contains(&index) {
+                    CompactInstruction::Breakpoint
+                } else {
+                    *original
+                };
+                assert_eq!(batched.slot(index), expected, "{step}: slot {index}");
+                assert_eq!(
+                    batched.original(index),
+                    *original,
+                    "{step}: original {index}"
+                );
+                assert_eq!(
+                    batched.slot(index),
+                    single.slot(index),
+                    "{step}: slot {index}"
+                );
+                assert_eq!(
+                    batched.original(index),
+                    single.original(index),
+                    "{step}: original {index}"
+                );
+            }
+            assert_eq!(batched.has_patches(), !patched.is_empty(), "{step}");
+            assert_eq!(batched.has_patches(), single.has_patches(), "{step}");
+        };
+        batched.patch_all(&first_set);
+        first_set.iter().for_each(|index| single.patch(*index));
+        patched.extend(first_set);
+        alike(&patched, "the first set patched");
+        batched.patch_all(&second_set);
+        second_set.iter().for_each(|index| single.patch(*index));
+        patched.extend(second_set);
+        alike(&patched, "the second set patched");
+        batched.restore_all(&first_restored);
+        first_restored
+            .iter()
+            .for_each(|index| single.restore(*index));
+        first_restored.iter().for_each(|index| {
+            patched.remove(index);
+        });
+        alike(&patched, "the first set restored");
+        batched.restore_all(&second_restored);
+        second_restored
+            .iter()
+            .for_each(|index| single.restore(*index));
+        second_restored.iter().for_each(|index| {
+            patched.remove(index);
+        });
+        alike(&patched, "the second set restored");
+        assert!(!batched.has_patches());
     }
 }

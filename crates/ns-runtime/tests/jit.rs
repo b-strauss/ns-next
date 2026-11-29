@@ -12628,3 +12628,5 @@ ns_runtime::for_each_lowering! {
         assert_eq!(done.polls_without_an_entry, 0, "{done:?}");
     }
 }
+
+mod support;

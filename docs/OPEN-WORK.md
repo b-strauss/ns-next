@@ -15,7 +15,22 @@ when they were written.
 
 ## Next
 
-**Hot swap in the debugger, the second of hot swap's three batches**
+**The end-of-batch gates in the pull request's CI** (decided with the
+user on 2026-11-29): locally only the commit gate and the small targeted
+groups; `images`, `caches`, `release-checks`, `codegen`, `benchmarks` and
+the stress runs on the pull request, a batch finished once every check
+there passed. Proposed, not yet decided in detail: stress on Linux at
+every pull request that changes the runtime, its long modes split by
+`nextest --partition`, macOS (five concurrent runners on every plan below
+Enterprise) and probably Windows nightly as now, `timeout-minutes` on
+every job, about 30 minutes a pull request; Windows' stress durations in
+the CI measured first. Whether the reference lowering runs under the
+stress modes at all -- 30 to 63% of each mode's time before the faster
+stress runs -- is the user's decision, put with numbers. CLAUDE.md's
+gate table, the `finishing-a-batch` skill and `.github/workflows/`
+change with it.
+
+Then **hot swap in the debugger, the second of hot swap's three batches**
 (batch B, split with the user on 2026-11-22;
 [liveness-and-reflection.md](design/liveness-and-reflection.md), "The
 complete install"; [debugger.md](design/debugger.md), "Hot swap and
@@ -4032,6 +4047,13 @@ program's subclass of `String` as an argument, the error of a
 ## Code quality follow-ups
 
 Small, deliberately left, none affecting an outcome.
+
+- The workspace takes mimalloc from its repository at tag `v3.7.1`, not
+  from crates.io (noted 2026-11-29): crates.io's `mimalloc` 0.1.52 builds
+  the defective 3.3.2 and the official bindings are not on crates.io yet.
+  Return to a crates.io release once mimalloc's own bindings
+  (microsoft/mimalloc#1405) or `mimalloc` with mimalloc 3.4 or later are
+  published (`docs/design/memory.md`, "The allocator of the Rust side").
 
 - The inlining corpus's tests hang on the order symbols are interned in
   (noted 2026-11-25). `jit::optimizing::inlining_corpus` pairs the sites

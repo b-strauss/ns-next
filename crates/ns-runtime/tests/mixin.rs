@@ -737,3 +737,5 @@ fn a_program_made_symbol_finds_a_method_installed_after_it() {
         "the canonical table adopted the held symbol"
     );
 }
+
+mod support;

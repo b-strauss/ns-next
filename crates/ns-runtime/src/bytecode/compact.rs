@@ -317,7 +317,7 @@ pub enum CompactInstruction {
     Wide {
         index: u32,
     },
-    /// A breakpoint set at this slot (`EncodedBody::patch`), the
+    /// A breakpoint set at this slot (`EncodedBody::patch_all`), the
     /// instruction it replaced kept beside the slots. Only the run loop's
     /// fetch reads it: it is never emitted, never decoded and has no wire
     /// tag, and every other reader asks for the original
@@ -525,14 +525,15 @@ impl SuperclassSite {
 pub struct EncodedBody {
     /// The instructions the run loop fetches. A `Cell` each, so that a
     /// breakpoint can replace one in a body every frame, mixin and closure
-    /// shares (`patch`); written nowhere else once the body is finished.
+    /// shares (`patch_all`); written nowhere else once the body is finished.
     slots: Box<[Cell<CompactInstruction>]>,
     /// The instruction each patched slot held, sorted by slot index, so
     /// that a lookup is a binary search however many slots a step's flood
     /// or the breakpoint stress mode patched. A boxed slice, not a `Vec`
     /// or a map: a body never patched -- nearly every one -- pays three
     /// words and no allocation for it; a patch or a restore rebuilds the
-    /// slice, which only a debugger does.
+    /// slice, which only a debugger does, once for every slot of the body
+    /// it patches or restores together (`patch_all`, `restore_all`).
     originals: RefCell<Box<[(usize, CompactInstruction)]>>,
     constants: Box<[Immediate]>,
     literals: Box<[Literal]>,
@@ -1608,32 +1609,85 @@ impl EncodedBody {
 
     /// Replaces slot `index` by `Breakpoint`, keeping the instruction it
     /// held; a slot already patched keeps its first original.
+    #[cfg(test)]
     pub(crate) fn patch(&self, index: usize) {
-        let slot = &self.slots[index];
-        let original = slot.get();
-        if matches!(original, CompactInstruction::Breakpoint) {
+        self.patch_all(&[index]);
+    }
+
+    /// Replaces each slot of `indices` -- in any order, a slot named
+    /// more than once patched once -- by `Breakpoint`, keeping the
+    /// instruction it held; a slot already patched keeps its first
+    /// original. The originals are rebuilt once for the whole set: a
+    /// step's flood patches every statement start of a body, which a
+    /// rebuild per slot makes quadratic in the body's length.
+    pub(crate) fn patch_all(&self, indices: &[usize]) {
+        // Every slot is read before any is written, so that an index
+        // outside the body panics with the body as it was.
+        let mut added: Vec<(usize, CompactInstruction)> = indices
+            .iter()
+            .map(|index| (*index, self.slots[*index].get()))
+            .filter(|(_, original)| !matches!(original, CompactInstruction::Breakpoint))
+            .collect();
+        if added.is_empty() {
             return;
         }
+        added.sort_unstable_by_key(|(index, _)| *index);
+        added.dedup_by_key(|(index, _)| *index);
+        for (index, _) in &added {
+            self.slots[*index].set(CompactInstruction::Breakpoint);
+        }
         let mut originals = self.originals.borrow_mut();
-        let mut patched = std::mem::take(&mut *originals).into_vec();
-        let position = patched.partition_point(|(patched, _)| *patched < index);
-        patched.insert(position, (index, original));
-        *originals = patched.into_boxed_slice();
-        slot.set(CompactInstruction::Breakpoint);
+        let held = std::mem::take(&mut *originals);
+        let mut merged = Vec::with_capacity(held.len() + added.len());
+        let mut added = added.into_iter().peekable();
+        for entry in held {
+            while let Some(next) = added.next_if(|(index, _)| *index < entry.0) {
+                merged.push(next);
+            }
+            merged.push(entry);
+        }
+        merged.extend(added);
+        *originals = merged.into_boxed_slice();
     }
 
     /// Gives slot `index` back its original; an unpatched slot stays as it
     /// is.
+    #[cfg(test)]
     pub(crate) fn restore(&self, index: usize) {
-        if !self.is_patched(index) {
+        self.restore_all(&[index]);
+    }
+
+    /// Gives each slot of `indices` -- in any order, a slot named more
+    /// than once restored once -- its original back; an unpatched slot
+    /// stays as it is. The originals are rebuilt once for the whole set,
+    /// as `patch_all` rebuilds them.
+    pub(crate) fn restore_all(&self, indices: &[usize]) {
+        let mut restored: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|index| self.is_patched(*index))
+            .collect();
+        if restored.is_empty() {
             return;
         }
-        let original = self.patched_original(index);
+        restored.sort_unstable();
+        restored.dedup();
         let mut originals = self.originals.borrow_mut();
-        let mut patched = std::mem::take(&mut *originals).into_vec();
-        patched.retain(|(patched, _)| *patched != index);
-        *originals = patched.into_boxed_slice();
-        self.slots[index].set(original);
+        let held = std::mem::take(&mut *originals);
+        let mut kept = Vec::with_capacity(held.len() - restored.len());
+        let mut restored = restored.into_iter().peekable();
+        for (index, original) in held {
+            if restored.next_if_eq(&index).is_some() {
+                self.slots[index].set(original);
+            } else {
+                kept.push((index, original));
+            }
+        }
+        assert!(
+            restored.next().is_none(),
+            "internal: a patched slot keeps its original"
+        );
+        *originals = kept.into_boxed_slice();
     }
 
     /// Whether a breakpoint replaces slot `index`.
