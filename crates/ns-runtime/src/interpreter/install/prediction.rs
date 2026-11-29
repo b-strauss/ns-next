@@ -180,8 +180,8 @@ impl<'gc> Predictor<'_, 'gc> {
     }
 
     /// `class`'s chain after the commit, root first, with its value facts:
-    /// the levels the commit leaves read from the heap, down to the first
-    /// class it re-applies, whose prediction holds the rest.
+    /// its prediction when the commit re-applies it, and otherwise its
+    /// chain as the heap holds it, which the commit leaves as it is.
     fn chain_of(&self, class: ClassReference<'gc>) -> (Vec<PredictedLevel<'gc>>, ValueFacts) {
         if let Some(predicted) = self.predicted_of(class) {
             return (predicted.levels.clone(), predicted.facts);
@@ -192,23 +192,27 @@ impl<'gc> Predictor<'_, 'gc> {
                 .class_application(class)
                 .expect("internal: a chain's levels are class objects with an application"),
         );
-        let mut left = Vec::new();
-        let mut level = Some(class);
         let mut levels = Vec::new();
+        let mut level = Some(class);
         while let Some(current) = level {
-            if let Some(predicted) = self.predicted_of(current) {
-                levels = predicted.levels.clone();
-                break;
+            // The install's walk collects every class object whose chain
+            // holds a level it re-applies (`Heap::classes_and_instances_over`),
+            // so an unchanged class has no re-applied level below it: the
+            // heap's facts of its application would misstate one.
+            if self.predicted_of(current).is_some() {
+                unreachable!(
+                    "internal: a class over a level the commit re-applies is re-applied itself"
+                );
             }
             let (application, key) = self.mutator.level_key(current);
-            left.push(PredictedLevel {
+            levels.push(PredictedLevel {
                 mixin: Rc::clone(&application.mixin),
                 key,
                 enclosing: heap.class_enclosing(current),
             });
             level = heap.class_superclass(current);
         }
-        levels.extend(left.into_iter().rev());
+        levels.reverse();
         (levels, facts)
     }
 

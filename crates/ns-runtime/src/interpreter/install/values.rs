@@ -250,12 +250,7 @@ impl<'gc> Mutator<'gc> {
             .levels
             .iter()
             .zip(level_names(&keys, clauses_changed))
-            .flat_map(|(level, name)| {
-                level.mixin.slots.iter().map(move |slot| FieldName::Slot {
-                    level: name,
-                    name: slot.name,
-                })
-            })
+            .flat_map(|(level, name)| crate::mixin::declared_slot_names(&level.mixin, name))
             .collect();
         ClassVerdict::Slots(
             old_names

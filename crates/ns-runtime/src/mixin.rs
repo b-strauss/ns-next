@@ -1788,6 +1788,20 @@ impl MixinApplication {
     }
 }
 
+/// The name of each slot `mixin` declares, in order, at the level named
+/// `level`: what `lay_out_fields` names those fields, and what the
+/// install's value check reads the slots a migration keeps by, so that the
+/// two never name a slot apart.
+pub(crate) fn declared_slot_names(
+    mixin: &Mixin,
+    level: LevelName,
+) -> impl Iterator<Item = FieldName> + '_ {
+    mixin.slots.iter().map(move |slot| FieldName::Slot {
+        level,
+        name: slot.name,
+    })
+}
+
 /// Every field of an instance whose chain is `levels`, root first, each
 /// with its name, by index: each level's own slots from its
 /// `own_slot_base`, then its hidden nested-class slots, read off
@@ -1799,14 +1813,18 @@ pub(crate) fn lay_out_fields<'a>(
 ) -> Vec<LaidOutField> {
     let mut fields = Vec::with_capacity(slot_count);
     for (level, (application, level_name)) in levels.into_iter().enumerate() {
-        fields.extend(application.mixin.slots.iter().map(|slot| LaidOutField {
-            name: FieldName::Slot {
-                level: level_name,
-                name: slot.name,
-            },
-            level,
-            lazy: slot.lazy,
-        }));
+        fields.extend(
+            application
+                .mixin
+                .slots
+                .iter()
+                .zip(declared_slot_names(&application.mixin, level_name))
+                .map(|(slot, name)| LaidOutField {
+                    name,
+                    level,
+                    lazy: slot.lazy,
+                }),
+        );
         // This level's cache slots follow its own slots; every entry
         // below `nested_start` is an inherited level's.
         let nested_start = application.own_slot_base + application.mixin.slots.len();
