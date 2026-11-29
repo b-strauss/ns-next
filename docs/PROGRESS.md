@@ -8845,11 +8845,6 @@ leave [README.md](design/README.md)'s table of deviations.
   lines, unclosed fences, chapter links and the tests a `// spec:` line
   belongs to; the gaps have tests.
 
-What is next is in [OPEN-WORK.md](OPEN-WORK.md), "Next": the
-specification's second batch, the language's semantics and the run-time
-semantics. The developer tool's stage 4, the shell, is set back, when to
-take it up not decided.
-
 ## The specification's semantics (2026-11-24)
 
 [specification.md](design/specification.md), "The second batch's
@@ -8917,9 +8912,6 @@ body, which it read unchecked.
 - `6da7cbfe` -- the eight-byte form.
 - `e8ae93e1` -- the decoder's rules, and its refusal of a statement map
   leaving its body.
-
-What is next is in [OPEN-WORK.md](OPEN-WORK.md), "Next": the
-specification's fourth batch, the image format.
 
 ## The specification's image format (2026-11-26)
 
@@ -9046,110 +9038,6 @@ and `vm.heap.obsolete-mixin-out-of-tree` state it.
 - `2de5442f`, `7cbad965` -- the creation stamp and one layout.
 - `a1b4a7fd`, `2c486602` -- a module declared from source.
 
-What is next is in [OPEN-WORK.md](OPEN-WORK.md), "Next": hot swap in
-the debugger, batch B, the first part of the debugger's stage 6.
-
-## Faster stress runs (2026-11-29)
-
-Plan: [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md),
-decided with the user on 2026-11-29: the stress runs made faster without
-changing what any test or stress mode checks. Branch
-`feature/faster-stress-runs`.
-
-A profile of the slowest stress tests (samply over the debug test
-binaries) found a few costs behind the outliers, each removed:
-`ns-runtime`'s test binaries allocate through mimalloc on x86_64 as the
-shipped binaries do (the process heap was a third of the debugger's stop
-reader's time); a stop answers an empty range of children without laying
-the object out, and lays out, names and describes each application,
-class and body once, every cache forgotten wherever the stop's world can
-change (`StopValues::forget_cached`); a step's flood patches each body's
-slots at once and its sweep restores them a body at once
-(`EncodedBody::patch_all`, `restore_all`); the move stress mode realigns
-byte objects in its forward walk rather than in a walk of its own; a full
-collection reuses the id reclamation's buffers, and when it slides
-nothing -- no young object, every old word live, no site slide -- skips
-the walk that would rewrite every object's words to themselves, while
-marking refuses, in a debug build, any word naming no object of the
-space, the check that walk made.
-
-Measured alone under their modes (debug builds): the PAUSE depth-limit
-test 210 to 135 s, the STEP send-site test 124 to 0.7 s, the deep-chain
-golden under PAUSE 52 to 0.7 s, the STEP depth-limit test 40 to 29 s, a
-MOVES golden 60 to 49 s, `counting_loop` under COLLECT 107 to 70 s. Over
-the whole stress group, each mode's summed test time fell 1 to 22%
-(PAUSE 2439 to 1894 s, STEP 2498 to 1971 s, CACHES 1507 to 1367 s,
-COLLECT 3647 to 3594 s): the reference lowering is 30 to 63% of each
-mode's time and a few deep-recursion and long-loop tests still bound each
-mode's wall time, both left to the work that moves the gates into the
-pull request's CI (`OPEN-WORK.md`, "Next").
-
-Wall time of the stress group's modes, before (the previous batch's
-logs) and after (this branch's last run): COLLECT 914 to 900 s, MOVES 748
-to 703 s, STEP 843 to 664 s, SCAVENGE 722 to 732 s, PAUSE 818 to 633 s;
-the whole group 859 to 903.5 s. `STRESS_SUITE_SECONDS` (`xtask/src/main.rs`),
-by which the group shares the machine's threads among its suites, is left
-as measured before and is measured again by the work that moves the gates
-into the CI.
-
-The allocator in the test binaries met a defect of mimalloc 3.3.2, the
-version crates.io's `mimalloc` 0.1.52 builds: on Windows its realloc reads
-a null heap when a thread's first allocation shrinks, in place, a block
-another thread allocated -- an access violation in the debugger's tests,
-whose client thread collects frames a remote's thread built, and one the
-shipped binaries' threaded DAP agent and MCP server were exposed to. The
-workspace takes mimalloc's own Rust bindings from its repository at
-`v3.7.1` instead (`docs/design/memory.md`, "The allocator of the Rust
-side"); a pinned release build measured the boot of `hello.ns` 6.8 ms on
-both and `parse-corpus` 68.1 against 66.1 ms.
-
-## The install's value check (2026-11-29)
-
-Plan: [install-value-check](superpowers/plans/2026-11-29-0123-install-value-check.md),
-its decisions taken with the user on 2026-11-28 and 2026-11-29
-([liveness-and-reflection.md](design/liveness-and-reflection.md), "A
-MirrorBuilder and an atomic install"). Branch
-`feature/install-value-check`.
-
-An install no longer leaves an object passing as a value without being
-one. Before its commit, `Mutator::commit_install` predicts every chain it
-re-applies (`interpreter/install/prediction.rs`): the levels with their
-keys and enclosing objects, and the chain's `ValueFacts`, which
-`ValueFacts::over` derives for `apply_mixin` and the prediction alike. A
-debug build asserts the prediction against what the commit built
-(`vm.heap.install-prediction-matches-commit`). The value check
-(`interpreter/install/values.rs`, `runtime.install.values`) judges every
-instance of a re-applied class, and when some class or class object loses
-value status every other value too, by the predicted state through
-`is_a_value_in`. It refuses, atomically, on five routes decided with the
-user -- a mutable slot in a value class that has instances, a class with
-instances re-parented onto `Value` over an instance holding a non-value,
-an `==` below `Value`, an enclosing object that is no value, and a value
-whose slot holds an object that stops being one -- with four texts, each
-naming the class and the reason. A class with instances re-parented onto
-`Value` whose instances' slots all hold values makes them values; a class
-without instances is refused nothing and has its verdict decided again,
-and so has every class object the commit does not re-apply whose
-enclosing objects' value status the install changes, superclasses first
-(`redecide_every_value_class`). An instance whose construction is still
-running when an install makes its class a value is marked under
-construction (decided with the user on 2026-11-29): `=` and `hash` signal
-until its factory returns, whose `CompleteInstance` clears the mark, the
-running constructions found by the debugger's walk of the stack.
-
-The walk meets dead objects, so a refusal could depend on the collector.
-The commit row's failure answer says whether an object the space holds
-decided the refusal, and
-an Installer that collected nothing during the install serves a full
-collection and commits once more with the same epoch, that answer final;
-an install that passes pays nothing. The migration's refusal of an
-instance the bulk forward cannot forward is retried the same way, since
-the walk that finds it meets dead instances too. Goldens under
-`goldens/library/mirror-builder/` and the install tests of
-`interpreter/install.rs` pin each route, the instance under
-construction, a re-parenting that drops the offending slot, two classes
-made values together and a dead value that refuses nothing.
-
 ## Values under construction (2026-11-28)
 
 Plan: [half-built-values](superpowers/plans/2026-11-28-1043-half-built-values.md),
@@ -9254,7 +9142,103 @@ over every pair of every shape.
   it refuses.
 - `9e004cca` -- the final measurement.
 
-What is next is in [OPEN-WORK.md](OPEN-WORK.md), "Next": an install that
-refuses to leave instances passing as values without being values, then
-hot swap in the debugger, batch B, the first part of the debugger's
-stage 6.
+## The install's value check (2026-11-29)
+
+Plan: [install-value-check](superpowers/plans/2026-11-29-0123-install-value-check.md),
+its decisions taken with the user on 2026-11-28 and 2026-11-29
+([liveness-and-reflection.md](design/liveness-and-reflection.md), "A
+MirrorBuilder and an atomic install"). Branch
+`feature/install-value-check`.
+
+An install no longer leaves an object passing as a value without being
+one. Before its commit, `Mutator::commit_install` predicts every chain it
+re-applies (`interpreter/install/prediction.rs`): the levels with their
+keys and enclosing objects, and the chain's `ValueFacts`, which
+`ValueFacts::over` derives for `apply_mixin` and the prediction alike. A
+debug build asserts the prediction against what the commit built
+(`vm.heap.install-prediction-matches-commit`). The value check
+(`interpreter/install/values.rs`, `runtime.install.values`) judges every
+instance of a re-applied class, and when some class or class object loses
+value status every other value too, by the predicted state through
+`is_a_value_in`. It refuses, atomically, on five routes decided with the
+user -- a mutable slot in a value class that has instances, a class with
+instances re-parented onto `Value` over an instance holding a non-value,
+an `==` below `Value`, an enclosing object that is no value, and a value
+whose slot holds an object that stops being one -- with four texts, each
+naming the class and the reason. A class with instances re-parented onto
+`Value` whose instances' slots all hold values makes them values; a class
+without instances is refused nothing and has its verdict decided again,
+and so has every class object the commit does not re-apply whose
+enclosing objects' value status the install changes, superclasses first
+(`redecide_every_value_class`). An instance whose construction is still
+running when an install makes its class a value is marked under
+construction (decided with the user on 2026-11-29): `=` and `hash` signal
+until its factory returns, whose `CompleteInstance` clears the mark, the
+running constructions found by the debugger's walk of the stack.
+
+The walk meets dead objects, so a refusal could depend on the collector.
+The commit row's failure answer says whether an object the space holds
+decided the refusal, and
+an Installer that collected nothing during the install serves a full
+collection and commits once more with the same epoch, that answer final;
+an install that passes pays nothing. The migration's refusal of an
+instance the bulk forward cannot forward is retried the same way, since
+the walk that finds it meets dead instances too. Goldens under
+`goldens/library/mirror-builder/` and the install tests of
+`interpreter/install.rs` pin each route, the instance under
+construction, a re-parenting that drops the offending slot, two classes
+made values together and a dead value that refuses nothing.
+
+## Faster stress runs (2026-11-29)
+
+Plan: [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md),
+decided with the user on 2026-11-29: the stress runs made faster without
+changing what any test or stress mode checks. Branch
+`feature/faster-stress-runs`.
+
+A profile of the slowest stress tests (samply over the debug test
+binaries) found a few costs behind the outliers, each removed:
+`ns-runtime`'s test binaries allocate through mimalloc on x86_64 as the
+shipped binaries do (the process heap was a third of the debugger's stop
+reader's time); a stop answers an empty range of children without laying
+the object out, and lays out, names and describes each application,
+class and body once, every cache forgotten wherever the stop's world can
+change (`StopValues::forget_cached`); a step's flood patches each body's
+slots at once and its sweep restores them a body at once
+(`EncodedBody::patch_all`, `restore_all`); the move stress mode realigns
+byte objects in its forward walk rather than in a walk of its own; a full
+collection reuses the id reclamation's buffers, and when it slides
+nothing -- no young object, every old word live, no site slide -- skips
+the walk that would rewrite every object's words to themselves, while
+marking refuses, in a debug build, any word naming no object of the
+space, the check that walk made.
+
+Measured alone under their modes (debug builds): the PAUSE depth-limit
+test 210 to 135 s, the STEP send-site test 124 to 0.7 s, the deep-chain
+golden under PAUSE 52 to 0.7 s, the STEP depth-limit test 40 to 29 s, a
+MOVES golden 60 to 49 s, `counting_loop` under COLLECT 107 to 70 s. Over
+the whole stress group, each mode's summed test time fell 1 to 22%
+(PAUSE 2439 to 1894 s, STEP 2498 to 1971 s, CACHES 1507 to 1367 s,
+COLLECT 3647 to 3594 s): the reference lowering is 30 to 63% of each
+mode's time and a few deep-recursion and long-loop tests still bound each
+mode's wall time, both left to the work that moves the gates into the
+pull request's CI (`OPEN-WORK.md`, "Next").
+
+Wall time of the stress group's modes, before (the previous batch's
+logs) and after (this branch's last run): COLLECT 914 to 900 s, MOVES 748
+to 703 s, STEP 843 to 664 s, SCAVENGE 722 to 732 s, PAUSE 818 to 633 s;
+the whole group 859 to 903.5 s. `STRESS_SUITE_SECONDS` (`xtask/src/main.rs`),
+by which the group shares the machine's threads among its suites, is left
+as measured before and is measured again by the work that moves the gates
+into the CI.
+
+The allocator in the test binaries met a defect of mimalloc 3.3.2, the
+version crates.io's `mimalloc` 0.1.52 builds: on Windows its realloc reads
+a null heap when a thread's first allocation shrinks, in place, a block
+another thread allocated -- an access violation in the debugger's tests,
+whose client thread collects frames a remote's thread built, and one the
+shipped binaries' threaded DAP agent and MCP server were exposed to. The
+workspace takes mimalloc's own Rust bindings from its repository at
+`v3.7.1` instead (`docs/design/memory.md`, "The allocator of the Rust
+side"); a pinned release build measured the boot of `hello.ns` 6.8 ms on
+both and `parse-corpus` 68.1 against 66.1 ms.
