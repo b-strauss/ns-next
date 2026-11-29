@@ -63,7 +63,11 @@ pub(crate) struct StopValues {
     /// stopped but what the stop runs -- an evaluation, a variable set,
     /// a frame restarted or forced to return -- each of which forgets
     /// them (`forget_layouts`), so that a label is always what laying
-    /// the application out afresh would answer. An entry holds its
+    /// the application out afresh would answer. An application's address
+    /// alone would not do: an install keeps the application of a chain
+    /// that holds no declaration it replaces, though a label of it may
+    /// change -- a level whose declaration it removed runs on obsolete
+    /// there, named by a path through classes it renamed. An entry holds its
     /// application weakly: its address stays its own while the entry
     /// stands, and a full collection still reclaims an application
     /// nothing else holds, which counts the application's strong
@@ -74,7 +78,9 @@ pub(crate) struct StopValues {
 /// The field labels a stop laid out for one application, and the
 /// application, held weakly.
 struct LaidOut {
-    /// Keeps the application's address its own while the entry stands.
+    /// Keeps the application's allocation, and so the address the entry
+    /// is keyed by, from being freed and reused by another application
+    /// while the entry stands.
     #[expect(dead_code, reason = "held for its address, never read")]
     application: Weak<MixinApplication>,
     labels: Rc<[FieldLabel]>,

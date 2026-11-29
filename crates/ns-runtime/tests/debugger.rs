@@ -17530,6 +17530,119 @@ mod marking {
         }
     }
 
+    /// A module whose `Outer.Base` declares `x`, which `RENAMING_OUTER`
+    /// applies.
+    const RENAMED_LIBRARY: &str = indoc! {"
+        class Library = Object new () (
+          public class Outer = Object new () (
+            public class Base = Object new (
+              | public x = 1. |
+            ) ()
+          )
+        ) : ()
+    "};
+
+    /// A class `Both` whose chain applies the library's `Outer.Base` and
+    /// its own `Other.Base`, each declaring `x`, and declares `x` too;
+    /// `rename` renames the library's `Outer` and removes its `Base`, so
+    /// that the level runs on obsolete in `Both`'s chain, which holds no
+    /// declaration the install replaces and so keeps its application.
+    const RENAMING_OUTER: &str = indoc! {"
+        class RenamingOuter library: library platform: platform = Object new (
+          |
+            shelf = library.
+            mirrors = platform mirrors.
+          |
+        ) (
+          public class Other = Object new () (
+            public class Base = Object new (
+              | public x = 2. |
+            ) ()
+          )
+          public class Both = outerBase new <: otherBase new (
+            | public x = 3. |
+          ) ()
+          outerBase = (
+            ^shelf Outer new Base
+          )
+          otherBase = (
+            ^Other new Base
+          )
+          public run = (
+            | both = Both new. |
+            ^self sink: both
+          )
+          sink: value = (
+            ^value x
+          )
+          public rename = (
+            | builder = (mirrors ClassMirror reflecting: shelf Outer) mixin declaration asBuilder. |
+            builder header name: #Outside.
+            builder instanceSide nestedClasses removeMirrorNamed: #Base.
+            builder install.
+            ^0
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// An install an evaluation at a stop runs that renames the class
+        /// enclosing a shadowed field's declarer, and removes the declarer,
+        /// changes the path that field's label names, though the instance's
+        /// class keeps its application: the stop forgets the labels it laid
+        /// out before the evaluation.
+        fn an_enclosing_class_renamed_at_a_stop_shows_its_new_path(lowering) {
+            let offset = line_start(RENAMING_OUTER, "^value x");
+            let (mut interpreter, class) = interpreted(RENAMING_OUTER, lowering);
+            let module = ns_syntax::parse(RENAMED_LIBRARY).expect("parse");
+            let resolved_library = ns_runtime::resolve(
+                module,
+                RENAMED_LIBRARY.into(),
+                ns_runtime::SourceOrigin::File("library.ns".into()),
+            )
+            .expect("resolve");
+            let library = interpreter.load_module(&resolved_library);
+            let library = expect_ok(interpreter.instantiate(&library, &[]), "the library");
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.instantiate(&class, &[library, platform]),
+                "instantiate",
+            );
+            let ((before, after), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "RenamingOuter", vec![offset]),
+                move |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "RenamingOuter"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let before = child_names(remote, &sunk(remote));
+                    remote.send(Command::Evaluate {
+                        frame: 0,
+                        expression: String::from("self rename"),
+                    });
+                    let mut answer = remote.next_event(EVENT_TIMEOUT);
+                    while let Some(Event::Breakpoints { .. }) = answer {
+                        answer = remote.next_event(EVENT_TIMEOUT);
+                    }
+                    match answer {
+                        Some(Event::Evaluated(Evaluation::Value(value))) => {
+                            assert_eq!(value.label, "0");
+                        }
+                        other => panic!("the install's answer was expected, not {other:?}"),
+                    }
+                    let after = child_names(remote, &sunk(remote));
+                    set_breakpoints(remote, "RenamingOuter", Vec::new());
+                    expect_breakpoints(remote, "RenamingOuter");
+                    continue_stopped(remote);
+                    (before, after)
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 3);
+            assert_eq!(before, ["x (Outer.Base)", "x (Other.Base)", "x"]);
+            assert_eq!(after, ["x (Outside.Base)", "x (Other.Base)", "x"]);
+        }
+    }
+
     ns_runtime::for_each_lowering! {
         /// A `String` a program frame shows is marked like any value, and
         /// a label that is no identifier, or that ends in the suffix an

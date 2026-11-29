@@ -1459,7 +1459,12 @@ evaluation or a variable set is pushed, which may install, again when
 its answer is taken, and before a restart or a forced return starts its
 unwind; every label is what laying the application out afresh answers
 (`an_install_at_a_stop_shows_the_new_layout`,
-`a_superclass_renamed_at_a_stop_shows_its_new_name`).
+`a_superclass_renamed_at_a_stop_shows_its_new_name`). The address alone
+would not keep them so: an install keeps the application of a chain that
+holds no declaration it replaces, and a level of it whose declaration the
+install removed runs on obsolete there, named by a path through the
+classes the install renamed
+(`an_enclosing_class_renamed_at_a_stop_shows_its_new_path`).
 
 A field that holds no value yet is shown as not computed rather than as
 its word, `nil` (`VariableValue::NotComputed`): a lazy
