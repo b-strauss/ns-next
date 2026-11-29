@@ -431,22 +431,15 @@ impl<'gc> Prediction<'gc> {
         for (position, class) in classes.iter().enumerate() {
             let predicted = &self.classes[position];
             let name = heap.class_display_name(*class);
-            let mut chain = Vec::new();
-            let mut level = Some(*class);
-            while let Some(current) = level {
-                chain.push(current);
-                level = heap.class_superclass(current);
-            }
-            chain.reverse();
-            let keys = mutator.chain_level_keys(*class);
+            let levels = mutator.chain_levels(*class);
             assert!(
-                keys.len() == predicted.levels.len(),
+                levels.len() == predicted.levels.len(),
                 "internal: the install predicted {} levels of {name}, and the commit built {}",
                 predicted.levels.len(),
-                keys.len()
+                levels.len()
             );
-            for (index, ((level, (application, key)), expected)) in
-                chain.iter().zip(&keys).zip(&predicted.levels).enumerate()
+            for (index, ((level, application, key), expected)) in
+                levels.iter().zip(&predicted.levels).enumerate()
             {
                 assert!(
                     *key == expected.key,
@@ -494,13 +487,7 @@ impl<'gc> Prediction<'gc> {
                 .expect("internal: the walk collects class objects");
             let facts = ValueFacts::of_application(&application);
             assert!(
-                facts.inherits_value == predicted.facts.inherits_value
-                    && facts.first_mutable_slot.map(|slot| (slot.class, slot.slot))
-                        == predicted
-                            .facts
-                            .first_mutable_slot
-                            .map(|slot| (slot.class, slot.slot))
-                    && facts.identity_method == predicted.facts.identity_method,
+                facts == predicted.facts,
                 "internal: the install predicted other value facts for {name} ({:?}) than the \
                  commit built ({facts:?})",
                 predicted.facts

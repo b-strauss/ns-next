@@ -1283,7 +1283,7 @@ impl Mixin {
 /// legal. Both names are recorded because the class that declares the slot
 /// need not be the class being instantiated -- the refusal has to say which
 /// level is at fault.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MutableValueSlot {
     pub class: Symbol,
     pub slot: Symbol,
@@ -1295,7 +1295,7 @@ pub struct MutableValueSlot {
 /// `Mutator::apply_mixin` and the install's prediction of a chain it has
 /// not built yet call, so that what the install predicts is what the
 /// commit builds.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ValueFacts {
     /// `MixinApplication::inherits_value`.
     pub(crate) inherits_value: bool,

@@ -818,6 +818,18 @@ impl<'gc> Mutator<'gc> {
         &self,
         class: ClassReference<'gc>,
     ) -> Vec<(Rc<MixinApplication>, LevelKey)> {
+        self.chain_levels(class)
+            .into_iter()
+            .map(|(_, application, key)| (application, key))
+            .collect()
+    }
+
+    /// `chain_level_keys` with each level's class object beside its
+    /// application and key, for a reader that also asks the level itself.
+    fn chain_levels(
+        &self,
+        class: ClassReference<'gc>,
+    ) -> Vec<(ClassReference<'gc>, Rc<MixinApplication>, LevelKey)> {
         let mut chain = Vec::new();
         let mut level = Some(class);
         while let Some(current) = level {
@@ -827,7 +839,10 @@ impl<'gc> Mutator<'gc> {
         chain
             .into_iter()
             .rev()
-            .map(|current| self.level_key(current))
+            .map(|current| {
+                let (application, key) = self.level_key(current);
+                (current, application, key)
+            })
             .collect()
     }
 
