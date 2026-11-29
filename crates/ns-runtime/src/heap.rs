@@ -2556,6 +2556,25 @@ fn rows_in_use(rows: usize, free: &FreeIndices) -> usize {
     rows.saturating_sub(free.len())
 }
 
+/// Refuses, in a debug build, an object word marking reaches that names no
+/// object: an offset outside the ranges the space occupies, such as the
+/// nursery a scavenge vacated, which a word that missed the write barrier
+/// still names. The check marking makes for every word it follows, so that
+/// a collection whose slide moves nothing, and so rewrites no object's word
+/// (`Heap::compact_with`), still catches such a word as the forward walk's
+/// check that each word names a survivor does; checked at the collection,
+/// since once eden allocates there the word names a fresh object.
+#[cfg(debug_assertions)]
+fn assert_names_occupied(occupied: &[Range<usize>; 3], offset: NonZeroU64) {
+    let Ok(byte) = usize::try_from(offset.get()) else {
+        unreachable!("internal: an offset lies inside the address space")
+    };
+    assert!(
+        occupied.iter().any(|range| range.contains(&byte)),
+        "a word marking follows names no object of the space: a store missed the write barrier, or a handle outlived its collection"
+    );
+}
+
 /// The tracer a move or a collection forwards every handle with. In a debug
 /// build it also checks each handle it forwards: one from another heap, or
 /// one already stale, was stored in this heap by a mistake the rewrite would
@@ -12509,20 +12528,15 @@ impl<'gc> Heap<'gc> {
         // the survivors below the last one, and of the nursery's garbage too,
         // so that no dead object lies anywhere a word could still name: the
         // check of each forwarded word could then fire only for a word naming
-        // the vacated nursery, whose poison a debug build reads where it is
-        // next used, or past the old top, which marking's read refuses. A
-        // site range slide rewrites closures' words, so it walks.
+        // no object of the space -- the vacated nursery, or past the old top
+        // -- which a debug build's marking refuses as it follows the word
+        // (`assert_names_occupied`). A site range slide rewrites closures'
+        // words, so it walks.
         let slides_nothing = past.is_empty()
             && eden.is_empty()
             && old_range.start == NURSERY_END
             && live_words == (old_range.end - old_range.start) / 8
             && slide.is_none();
-        debug_assert!(
-            !slides_nothing
-                || live_words == 0
-                || table.destination(old_range.end / 8 - 1) == old_range.end / 8 - 1,
-            "internal: a slide that moves nothing moved the last live word"
-        );
         // The remembered bits go first, at the offsets the set holds now:
         // once everything is old, nothing needs remembering.
         for holder in std::mem::take(&mut self.remembered) {
@@ -13153,8 +13167,12 @@ impl<'gc> Heap<'gc> {
     /// look up among the pending ephemerons' keys. A parameter of the type
     /// rather than a flag, so the main marking does not even test it.
     fn drain_marking_recording<const RECORD: bool>(&mut self, marker: &mut mark::Marker) {
+        #[cfg(debug_assertions)]
+        let occupied = self.space.occupied();
         let words = self.space.words_mut();
         while let Some(offset) = marker.next() {
+            #[cfg(debug_assertions)]
+            assert_names_occupied(&occupied, offset);
             let index = header_index(offset);
             let header = Header(words[index]);
             if header.marked() {
@@ -13391,12 +13409,17 @@ impl<'gc> Heap<'gc> {
     /// is about to reclaim.
     fn clear_unmarked_words(&mut self, offset: NonZeroU64) {
         let fields = self.field_range(offset);
+        #[cfg(debug_assertions)]
+        let occupied = self.space.occupied();
         let words = self.space.words_mut();
         for position in fields {
-            if let Some(target) = Word::from_bits(words[position]).object_offset()
-                && !Header(words[header_index(target)]).marked()
-            {
-                words[position] = Word::NIL.bits();
+            if let Some(target) = Word::from_bits(words[position]).object_offset() {
+                if !Header(words[header_index(target)]).marked() {
+                    words[position] = Word::NIL.bits();
+                } else {
+                    #[cfg(debug_assertions)]
+                    assert_names_occupied(&occupied, target);
+                }
             }
         }
     }
@@ -14136,6 +14159,66 @@ mod tests {
             "the first array slid into the gap"
         );
         assert_the_pair_is_intact(&heap, root);
+    }
+
+    /// An old object that dies above every survivor leaves no gap below
+    /// one, but the collection still walks the objects' words: the slide
+    /// is left out only when every object lives, so that no word the walk
+    /// would have checked can name a dead one.
+    // spec: vm.heap.forwarding-table-exact
+    #[test]
+    fn a_collection_with_a_dead_object_above_every_survivor_walks_the_objects() {
+        let mut heap = Heap::new();
+        let mut root = packed_old_graph(&mut heap);
+        let array_class = heap.object_class(rooted(root));
+        heap.set_allocating_old(true);
+        let dead = heap.allocate_array(array_class, &[Value::small_integer(13)]);
+        heap.set_allocating_old(false);
+        assert!(!space::is_young(dead.offset));
+        let [past, eden, old] = heap.space.occupied();
+        assert!(
+            past.is_empty() && eden.is_empty(),
+            "the nursery stays empty"
+        );
+        assert_eq!(
+            old.end,
+            block_range(heap.space.words(), header_index(dead.offset)).end * 8,
+            "the dead object lies at the old top"
+        );
+        compaction::unwalked::take();
+        heap.collect_for_test(&mut [&mut root]);
+        assert_eq!(compaction::unwalked::take(), 0, "a dead object walks");
+        assert_the_pair_is_intact(&heap, root);
+    }
+
+    /// A word that missed the write barrier and names a young object a
+    /// tenuring scavenge then reclaimed names the nursery it vacated. The
+    /// next collection finds the nursery empty and its old objects all
+    /// live, so it rewrites no object's word; its marking refuses the word
+    /// instead, before eden can allocate there and the word name a fresh
+    /// object.
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "names no object of the space")]
+    // spec: vm.heap.barrier
+    #[test]
+    fn a_collection_that_slides_nothing_refuses_a_word_naming_the_vacated_nursery() {
+        let mut heap = Heap::new();
+        let mut root = packed_old_graph(&mut heap);
+        let array_class = heap.object_class(rooted(root));
+        let young = heap.allocate_array(array_class, &[Value::small_integer(11)]);
+        // The barrier is bypassed by writing the word as a missed store
+        // would: the root array is old, so nothing remembers it.
+        let word = heap.store(Value::object(young));
+        let holder = rooted(root);
+        heap.fields_mut(holder)[3] = word.bits();
+        assert!(heap.remembered.is_empty(), "nothing remembers the holder");
+        scavenge_bare(&mut heap, true, &mut [&mut root]);
+        let [past, eden, _] = heap.space.occupied();
+        assert!(
+            past.is_empty() && eden.is_empty(),
+            "the scavenge vacated the nursery"
+        );
+        heap.collect_for_test(&mut [&mut root]);
     }
 
     /// A full collection whose eden is shorter than the last one's, over

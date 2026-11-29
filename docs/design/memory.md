@@ -1715,14 +1715,21 @@ every Rust-side handle enters the next epoch and the debug build's check
 that each forwarded handle names a survivor still runs on them. The
 condition asks for every object live and the nursery empty, its garbage
 included, rather than for no gap below the last survivor, so that no dead
-object lies where a skipped word could name it; and a collection that
+object lies where a skipped word could name it. What the walk's check
+would then still have found is a word naming no object of the space at
+all -- the nursery a scavenge vacated, which a word that missed the
+barrier still names -- so a debug build's marking refuses every word it
+follows, and every weak word it keeps, that names an offset outside the
+occupied ranges (`assert_names_occupied`): at the collection, before eden
+can allocate there and the word name a fresh object. A collection that
 slides site ranges walks, since the walk rewrites closures' feedback
 bases. It is the collection the collect stress mode runs at the
 safepoints of a program that allocates nothing between them, a third of
 whose time the walk took. The table takes two `u64`s per 64 words of the
 space below the old space's top, about 3% (decided with the user on
-2026-10-03; "Decisions" below). Why the full collection compacts both generations into the old
-space, and what was rejected, is decision 2 under "Generations".
+2026-10-03; "Decisions" below). Why the full collection compacts both
+generations into the old space, and what was rejected, is decision 2
+under "Generations".
 
 The table covers what is occupied, not what is reserved. It is indexed
 from word 0, so a lookup is one index and needs no range check per
@@ -1770,9 +1777,8 @@ an old epoch. The collection poisons nothing, unlike a scavenge
 stored word can keep naming the nursery it emptied, and a Rust-side handle
 that does carries an old epoch. One that slides nothing empties no
 nursery, since it found it empty, and rewrites no object's word: a stored
-word naming the nursery then names memory the last scavenge vacated, which
-a debug build poisoned and reads as poison where the word is next used,
-and a correct heap holds none. Protecting the vacated pages waits until
+word naming the nursery then names memory the last scavenge vacated,
+which a correct heap holds none of and a debug build's marking refuses. Protecting the vacated pages waits until
 generated code dereferences addresses ("The object space").
 
 The move stress mode stays beside the collector rather than being folded into
