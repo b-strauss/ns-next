@@ -774,96 +774,73 @@ impl<'gc> Mutator<'gc> {
         class: ClassReference<'gc>,
         clauses_changed: &[MixinId],
     ) -> Vec<FieldName> {
-        let mut chain = Vec::new();
-        let mut level = Some(class);
-        while let Some(current) = level {
-            chain.push(current);
-            level = self.heap.class_superclass(current);
-        }
-        let mut groups: IdentityMap<MixinId, u32> = IdentityMap::default();
-        // The open group: its owner, its number among the owner's groups,
-        // the last clause it took and the counts of the classes its
-        // clauses name.
-        let mut open: Option<(MixinId, u32, usize, IdentityMap<MixinId, u32>)> = None;
-        let mut levels: Vec<(Rc<MixinApplication>, LevelName)> = Vec::with_capacity(chain.len());
-        for current in chain.into_iter().rev() {
-            let application = self
-                .heap
-                .class_application(current)
-                .expect("internal: a chain's levels are class objects with an application");
-            let mixin = self
-                .heap
-                .known_mixin_id(&application.mixin)
-                .expect("internal: an applied mixin is registered");
-            let clause = self.heap.class_applied_declaration(current);
-            let owner = clause.map_or(mixin, |(declaration, _)| declaration);
-            let continues = open.as_ref().is_some_and(|(open_owner, _, last, _)| {
-                *open_owner == owner && clause.is_none_or(|(_, index)| index > *last)
-            });
-            if !continues {
-                let count = groups.entry(owner).or_insert(0);
-                open = Some((owner, *count, 0, IdentityMap::default()));
-                *count += 1;
-            }
-            let Some((_, group, last, mixins)) = open.as_mut() else {
-                unreachable!("internal: a group is open");
-            };
-            // The class the level's clause names, by its declaration; the
-            // owner's own level names its own.
-            // A level a clause added names a class object, whose declaration
-            // is registered: its class object applies it, or, body-less, is
-            // a level of a registered declaration's clause.
-            let named = match clause {
-                None => mixin,
-                Some(_) => self
-                    .heap
-                    .class_named(current)
-                    .and_then(|named| self.heap.class_declaration(named))
-                    .and_then(|declaration| self.heap.known_mixin_id(&declaration))
-                    .expect("internal: a level's named class has a registered declaration"),
-            };
-            let count = mixins.entry(named).or_insert(0);
-            let occurrence = *count;
-            *count += 1;
-            let place = if clauses_changed.contains(&owner) {
-                LevelPlace::Occurrence { named, occurrence }
-            } else {
-                clause.map_or(LevelPlace::Own, |(_, index)| LevelPlace::Clause(index))
-            };
-            levels.push((
-                application,
-                LevelName {
-                    owner,
-                    owner_occurrence: *group,
-                    mixin,
-                    place,
-                },
-            ));
-            match clause {
-                Some((_, index)) => *last = index,
-                // A declaration's own level is its group's last.
-                None => open = None,
-            }
-        }
-        // Counted from the top, so that a superclass change, which
-        // rebuilds only the levels below the class it changes, shifts no
-        // level's name above them.
-        for (_, name) in &mut levels {
-            let total = groups[&name.owner];
-            name.owner_occurrence = total - 1 - name.owner_occurrence;
-        }
+        let levels = self.chain_level_keys(class);
+        let keys: Vec<LevelKey> = levels.iter().map(|(_, key)| *key).collect();
+        let names = level_names(&keys, clauses_changed);
         let slot_count = levels
             .last()
             .map_or(0, |(application, _)| application.slot_count);
         crate::mixin::lay_out_fields(
             levels
                 .iter()
-                .map(|(application, name)| (application.as_ref(), *name)),
+                .zip(names)
+                .map(|((application, _), name)| (application.as_ref(), name)),
             slot_count,
         )
         .into_iter()
         .map(|field| field.name)
         .collect()
+    }
+
+    /// The levels of `class`'s chain of class objects, root first, each with
+    /// its application and the key `level_names` names it by.
+    fn chain_level_keys(
+        &self,
+        class: ClassReference<'gc>,
+    ) -> Vec<(Rc<MixinApplication>, LevelKey)> {
+        let mut chain = Vec::new();
+        let mut level = Some(class);
+        while let Some(current) = level {
+            chain.push(current);
+            level = self.heap.class_superclass(current);
+        }
+        chain
+            .into_iter()
+            .rev()
+            .map(|current| {
+                let application = self
+                    .heap
+                    .class_application(current)
+                    .expect("internal: a chain's levels are class objects with an application");
+                let mixin = self
+                    .heap
+                    .known_mixin_id(&application.mixin)
+                    .expect("internal: an applied mixin is registered");
+                let clause = self.heap.class_applied_declaration(current);
+                // The class the level's clause names, by its declaration; the
+                // owner's own level names its own.
+                // A level a clause added names a class object, whose
+                // declaration is registered: its class object applies it, or,
+                // body-less, is a level of a registered declaration's clause.
+                let named = match clause {
+                    None => mixin,
+                    Some(_) => self
+                        .heap
+                        .class_named(current)
+                        .and_then(|named| self.heap.class_declaration(named))
+                        .and_then(|declaration| self.heap.known_mixin_id(&declaration))
+                        .expect("internal: a level's named class has a registered declaration"),
+                };
+                (
+                    application,
+                    LevelKey {
+                        mixin,
+                        clause,
+                        named,
+                    },
+                )
+            })
+            .collect()
     }
 
     /// Allocates each instance whose class's fields changed in the new
@@ -940,6 +917,81 @@ impl<'gc> Mutator<'gc> {
         }
         migration
     }
+}
+
+/// One level of a chain, root first, as `level_names` reads it: the mixin
+/// it applies, the declaration and clause index that added it (`None` for a
+/// declaration's own level) and the declaration of the class its clause
+/// names, the owner's own mixin for a level no clause added.
+#[derive(Clone, Copy)]
+pub(super) struct LevelKey {
+    pub(super) mixin: MixinId,
+    pub(super) clause: Option<(MixinId, usize)>,
+    pub(super) named: MixinId,
+}
+
+/// The `LevelName` of each of `keys`, root first, each level owned by the
+/// declaration its clause names or, for a level no clause added, by its own
+/// mixin. A declaration's levels are its clauses' in text order and then its
+/// own, so a level of the owner of the level below begins another group of
+/// it where its clause does not follow that level's -- a second class object
+/// of the declaration, which another applies. `clauses_changed`, the
+/// declarations whose own clauses the install changes, decides how a level
+/// is placed in its group (`LevelPlace`). It reads nothing but its
+/// arguments, so the commit's chains and the predicted ones are named by
+/// the same code.
+pub(super) fn level_names(keys: &[LevelKey], clauses_changed: &[MixinId]) -> Vec<LevelName> {
+    let mut groups: IdentityMap<MixinId, u32> = IdentityMap::default();
+    // The open group: its owner, its number among the owner's groups, the
+    // last clause it took and the counts of the classes its clauses name.
+    let mut open: Option<(MixinId, u32, usize, IdentityMap<MixinId, u32>)> = None;
+    let mut names: Vec<LevelName> = Vec::with_capacity(keys.len());
+    for key in keys {
+        let LevelKey {
+            mixin,
+            clause,
+            named,
+        } = *key;
+        let owner = clause.map_or(mixin, |(declaration, _)| declaration);
+        let continues = open.as_ref().is_some_and(|(open_owner, _, last, _)| {
+            *open_owner == owner && clause.is_none_or(|(_, index)| index > *last)
+        });
+        if !continues {
+            let count = groups.entry(owner).or_insert(0);
+            open = Some((owner, *count, 0, IdentityMap::default()));
+            *count += 1;
+        }
+        let Some((_, group, last, mixins)) = open.as_mut() else {
+            unreachable!("internal: a group is open");
+        };
+        let count = mixins.entry(named).or_insert(0);
+        let occurrence = *count;
+        *count += 1;
+        let place = if clauses_changed.contains(&owner) {
+            LevelPlace::Occurrence { named, occurrence }
+        } else {
+            clause.map_or(LevelPlace::Own, |(_, index)| LevelPlace::Clause(index))
+        };
+        names.push(LevelName {
+            owner,
+            owner_occurrence: *group,
+            mixin,
+            place,
+        });
+        match clause {
+            Some((_, index)) => *last = index,
+            // A declaration's own level is its group's last.
+            None => open = None,
+        }
+    }
+    // Counted from the top, so that a superclass change, which rebuilds only
+    // the levels below the class it changes, shifts no level's name above
+    // them.
+    for name in &mut names {
+        let total = groups[&name.owner];
+        name.owner_occurrence = total - 1 - name.owner_occurrence;
+    }
+    names
 }
 
 #[cfg(test)]
