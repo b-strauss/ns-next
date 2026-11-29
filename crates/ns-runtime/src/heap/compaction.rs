@@ -197,6 +197,27 @@ impl ForwardingTable {
     }
 }
 
+/// The full collections on this thread whose slide moved nothing and so
+/// left the objects' words unwalked (`Heap::compact_with`): what a test
+/// asserts the skip by, since its effect on the words is none.
+#[cfg(test)]
+pub(in crate::heap) mod unwalked {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COLLECTIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(in crate::heap) fn count() {
+        COLLECTIONS.set(COLLECTIONS.get() + 1);
+    }
+
+    /// The collections counted since the last `take`.
+    pub(in crate::heap) fn take() -> usize {
+        COLLECTIONS.replace(0)
+    }
+}
+
 impl Relocation for ForwardingTable {
     fn apply(&self, offset: NonZeroU64) -> NonZeroU64 {
         let word = usize::try_from(offset.get() / 8).expect(

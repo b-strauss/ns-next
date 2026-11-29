@@ -1703,9 +1703,25 @@ plus the live words, the nursery is empty, and a pending scavenge request
 is served by the collection with it. The third walk is the existing
 `Forwarder` over everything that holds a handle -- the roots and every
 object by its format (`forward_everything`) -- each offset looked up in the
-table. The table takes two `u64`s per 64 words of the space below the old
-space's top, about 3% (decided with the user on 2026-10-03; "Decisions"
-below). Why the full collection compacts both generations into the old
+table. The third walk leaves the objects out when the slide moves
+nothing: when the nursery holds no object, the old space begins at
+`NURSERY_END` and every one of its words is live, the table maps each
+live word to itself, and every pointer word of a live object names a live
+word -- marking reached what its strong words name, `finish_marking`
+cleared every weak word naming anything else -- so the walk would write
+each word back as it is; a stored word carries no epoch. The roots, the
+stack, the side tables and the host roots are forwarded all the same, so
+every Rust-side handle enters the next epoch and the debug build's check
+that each forwarded handle names a survivor still runs on them. The
+condition asks for every object live and the nursery empty, its garbage
+included, rather than for no gap below the last survivor, so that no dead
+object lies where a skipped word could name it; and a collection that
+slides site ranges walks, since the walk rewrites closures' feedback
+bases. It is the collection the collect stress mode runs at the
+safepoints of a program that allocates nothing between them, a third of
+whose time the walk took. The table takes two `u64`s per 64 words of the
+space below the old space's top, about 3% (decided with the user on
+2026-10-03; "Decisions" below). Why the full collection compacts both generations into the old
 space, and what was rejected, is decision 2 under "Generations".
 
 The table covers what is occupied, not what is reserved. It is indexed
@@ -1752,7 +1768,11 @@ word; one below the new top names whatever survivor slid there, and carries
 an old epoch. The collection poisons nothing, unlike a scavenge
 ("Generations"): it rewrites every word of every object by format, so no
 stored word can keep naming the nursery it emptied, and a Rust-side handle
-that does carries an old epoch. Protecting the vacated pages waits until
+that does carries an old epoch. One that slides nothing empties no
+nursery, since it found it empty, and rewrites no object's word: a stored
+word naming the nursery then names memory the last scavenge vacated, which
+a debug build poisoned and reads as poison where the word is next used,
+and a correct heap holds none. Protecting the vacated pages waits until
 generated code dereferences addresses ("The object space").
 
 The move stress mode stays beside the collector rather than being folded into
