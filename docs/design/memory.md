@@ -915,7 +915,7 @@ check").
   belongs to a run that has not finished, whether or not anything else
   still reaches it: a suspended chain nothing else names would otherwise
   be collected while its rows remained. The full collection's reclaim
-  takes each row's entered level beside the stack's (`Heap::stack_roots`),
+  takes each row's entered level beside the stack's (`Heap::stack_roots_into`),
   so an application stays alive while an activation entered at it is
   suspended, as it does while one runs.
 - Every object in the space, by its format: its class word; an instance's or
@@ -2948,8 +2948,9 @@ thread collects the frames a remote's thread built -- fixed upstream from
 
 Rust's default on Windows is the process heap (`HeapAlloc`), which the
 front end, allocating and freeing a node at a time, pays for heavily.
-Measured on 2026-10-17 on the measuring workstation (Windows 11, release
-builds with the alignment pin, three builds a side): `parse` over the 211
+Measured on 2026-10-17, under mimalloc 3.3.2, on the measuring workstation
+(Windows 11, release builds with the alignment pin, three builds a side;
+every figure of this and the next paragraph is of that version): `parse` over the 211
 corpus modules (`cargo bench -p ns-syntax --bench corpus`) takes 92-96 ms
 on the process heap, 54 ms under mimalloc, 56 ms under snmalloc, 53 ms
 under rpmalloc and 168 ms under the segment heap a manifest can select;
@@ -2981,6 +2982,12 @@ most used of the three. It is C (compiled as C++ under MSVC) built by
 here already has beside its linker, and it links `advapi32` and a few
 other system libraries on Windows. The corpus benchmark runs on the
 platform's allocator, so that it still shows what the front end allocates.
+
+Measured again on 2026-11-29 under mimalloc 3.7.1 (pinned release builds,
+15 alternating rounds, performance-core affinity): the boot of
+`goldens/library/platform/hello.ns` 6.8 ms under both versions,
+`ns-next-analyzer parse-corpus corpus/modules` 68.1 ms under 3.3.2 against
+66.1 ms under 3.7.1.
 
 ## The object space
 

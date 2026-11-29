@@ -4048,6 +4048,13 @@ program's subclass of `String` as an argument, the error of a
 
 Small, deliberately left, none affecting an outcome.
 
+- The workspace takes mimalloc from its repository at tag `v3.7.1`, not
+  from crates.io (noted 2026-11-29): crates.io's `mimalloc` 0.1.52 builds
+  the defective 3.3.2 and the official bindings are not on crates.io yet.
+  Return to a crates.io release once mimalloc's own bindings
+  (microsoft/mimalloc#1405) or `mimalloc` with mimalloc 3.4 or later are
+  published (`docs/design/memory.md`, "The allocator of the Rust side").
+
 - The inlining corpus's tests hang on the order symbols are interned in
   (noted 2026-11-25). `jit::optimizing::inlining_corpus` pairs the sites
   of the JIT goldens' bodies with callees by the order of their code

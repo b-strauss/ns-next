@@ -9084,6 +9084,14 @@ mode's time and a few deep-recursion and long-loop tests still bound each
 mode's wall time, both left to the work that moves the gates into the
 pull request's CI (`OPEN-WORK.md`, "Next").
 
+Wall time of the stress group's modes, before (the previous batch's
+logs) and after (this branch's last run): COLLECT 914 to 900 s, MOVES 748
+to 703 s, STEP 843 to 664 s, SCAVENGE 722 to 732 s, PAUSE 818 to 633 s;
+the whole group 859 to 903.5 s. `STRESS_SUITE_SECONDS` (`xtask/src/main.rs`),
+by which the group shares the machine's threads among its suites, is left
+as measured before and is measured again by the work that moves the gates
+into the CI.
+
 The allocator in the test binaries met a defect of mimalloc 3.3.2, the
 version crates.io's `mimalloc` 0.1.52 builds: on Windows its realloc reads
 a null heap when a thread's first allocation shrinks, in place, a block

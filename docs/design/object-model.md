@@ -2598,7 +2598,7 @@ one nothing reaches is dropped, since nothing can compare it any more.
    code-table epoch is renewed, so no body's cached id names a freed row
    ([memory.md](memory.md), "A closure's code id without the map"). A
    running activation names its body by id in its stack frame's code word,
-   a number no marking follows, so `Heap::stack_roots` lists them (`StackRoots::codes`);
+   a number no marking follows, so `Heap::stack_roots_into` lists them (`StackRoots::codes`);
    a suspended one's frame names it, and the side table of suspensions is
    a root. The body lives on with whoever else holds it, and a later push,
    closure or frame registers it again.
