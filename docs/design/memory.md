@@ -1778,8 +1778,9 @@ stored word can keep naming the nursery it emptied, and a Rust-side handle
 that does carries an old epoch. One that slides nothing empties no
 nursery, since it found it empty, and rewrites no object's word: a stored
 word naming the nursery then names memory the last scavenge vacated,
-which a correct heap holds none of and a debug build's marking refuses. Protecting the vacated pages waits until
-generated code dereferences addresses ("The object space").
+which a correct heap holds none of and a debug build's marking refuses.
+Protecting the vacated pages waits until generated code dereferences
+addresses ("The object space").
 
 The move stress mode stays beside the collector rather than being folded into
 it. It moves everything without liveness, so it isolates the completeness of

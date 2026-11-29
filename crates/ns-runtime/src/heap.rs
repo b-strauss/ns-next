@@ -13447,6 +13447,17 @@ impl<'gc> Heap<'gc> {
     /// `World`.
     #[cfg(test)]
     fn collect_for_test(&mut self, roots: &mut [&mut Value<'gc>]) {
+        self.collect_for_test_sliding(roots, None);
+    }
+
+    /// `collect_for_test`, its compaction sliding the site ranges by
+    /// `slide`.
+    #[cfg(test)]
+    fn collect_for_test_sliding(
+        &mut self,
+        roots: &mut [&mut Value<'gc>],
+        slide: Option<&SiteSlide>,
+    ) {
         use crate::trace::Tracer;
         let mut marker = self.begin_marking();
         for root in roots.iter_mut() {
@@ -13456,7 +13467,7 @@ impl<'gc> Heap<'gc> {
         self.finish_marking(&mut marker);
         self.prune_canonical_symbols();
         self.prune_mixin_objects();
-        let mut forwarder = self.compact();
+        let mut forwarder = self.compact_with(slide);
         for root in roots.iter_mut() {
             forwarder.value(root);
         }
@@ -14188,6 +14199,49 @@ mod tests {
         compaction::unwalked::take();
         heap.collect_for_test(&mut [&mut root]);
         assert_eq!(compaction::unwalked::take(), 0, "a dead object walks");
+        assert_the_pair_is_intact(&heap, root);
+    }
+
+    /// A collection that slides site ranges walks the objects' words even
+    /// when every object keeps its offset, since the walk is what rewrites
+    /// each closure's feedback base: left out, the closure would name its
+    /// family's old range, another family's sites once they are packed.
+    // spec: vm.dispatch.slide-rewrites-every-base
+    #[test]
+    fn a_collection_that_slides_site_ranges_walks_the_objects() {
+        let mut heap = frame_heap();
+        let mut root = packed_old_graph(&mut heap);
+        let class = heap.object_class(rooted(root));
+        let activation = heap
+            .push_activation(header(), Arguments::NONE, 0)
+            .expect("the stack holds the frame");
+        let home = heap.reify(activation);
+        let closure = heap.allocate_closure(
+            class,
+            NewClosure {
+                code: trivial_code_taking(0),
+                captured_frame: home,
+                copied: vec![],
+                feedback_base: FeedbackBase::from_raw(10),
+            },
+        );
+        assert!(heap.array_set_element(rooted(root), 3, Value::object(closure)));
+        heap.collect_for_test(&mut [&mut root]);
+        fn base_of<'gc>(heap: &Heap<'gc>, root: Value<'gc>) -> FeedbackBase {
+            heap.closure_activation(element_object(heap, root, 3))
+                .map(|(_, _, base)| base)
+                .expect("the root holds the closure")
+        }
+        assert_eq!(base_of(&heap, root), FeedbackBase::from_raw(10));
+        let slide = SiteSlide::moving_one_range(10, 4, 0);
+        compaction::unwalked::take();
+        heap.collect_for_test_sliding(&mut [&mut root], Some(&slide));
+        assert_eq!(compaction::unwalked::take(), 0, "a slide walks");
+        assert_eq!(
+            base_of(&heap, root),
+            FeedbackBase::from_raw(0),
+            "the closure's base moved with its range"
+        );
         assert_the_pair_is_intact(&heap, root);
     }
 
