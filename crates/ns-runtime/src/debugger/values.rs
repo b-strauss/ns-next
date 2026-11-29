@@ -98,7 +98,10 @@ pub(crate) struct StopValues {
 struct NamedEntry {
     /// Keeps the body's allocation, and so the address its key names,
     /// from being freed and reused by another body while the entry
-    /// stands.
+    /// stands, as `LaidOut::application` keeps an application's: held for
+    /// that alone, whatever `named` holds -- its origin's mixin, or the
+    /// frame, may keep the body alive too, but the key does not rely on
+    /// either.
     #[expect(dead_code, reason = "held for its address, never read")]
     code: Weak<CompiledCode>,
     named: Rc<NamedBody>,

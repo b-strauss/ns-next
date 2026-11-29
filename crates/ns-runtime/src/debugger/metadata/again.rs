@@ -30,10 +30,14 @@ use crate::types::{ResolvedModule, SourceOrigin};
 pub(crate) struct BodyOrigin {
     /// The version of the mixin the frame's level applies -- possibly one
     /// an edit superseded, which keeps its id (`Heap::known_mixin_id`).
-    /// Held while the metadata is looked up, and by a step's recorded
-    /// call (`stepping::RecordedCall`) until the step's stop names it:
-    /// no cache keeps a mixin, so that a superseded version is dropped as
-    /// soon as nothing runs it and no step in progress names a call of it.
+    /// Held while the metadata is looked up, by a step's recorded call
+    /// (`stepping::RecordedCall`) until the step's stop names it, and by
+    /// the names a stop keeps (`StopValues::bodies`) until the stop runs
+    /// anything or ends: no other cache keeps a mixin, so that a
+    /// superseded version is dropped as soon as nothing runs it and no
+    /// step in progress names a call of it. A stop's names delay that
+    /// for no version: the stopped frame runs the version they hold, and
+    /// no full collection runs while they stand.
     pub(crate) mixin: Rc<Mixin>,
     pub(crate) member: Member,
 }
