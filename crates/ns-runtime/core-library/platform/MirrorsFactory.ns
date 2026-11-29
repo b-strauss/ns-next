@@ -1596,6 +1596,20 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// made while its superclass clauses were evaluated; nothing was
     /// installed' when a clause brought a class object of the class into
     /// being that the program still reaches at the commit.
+    /// @signals Error with the VM's diagnostic, changing nothing, when the
+    /// install would leave an object the program reaches passing as a
+    /// value without being one, <class name> its class: 'cannot install:
+    /// an instance of <class name> would pass as a value, but a value
+    /// object is deeply immutable, and <level> declares the mutable slot
+    /// <slot>; nothing was installed', 'cannot install: an instance of
+    /// <class name> would pass as a value, but a value class may not
+    /// define ==, and <level> defines it; nothing was installed', 'cannot
+    /// install: an instance of <class name> would pass as a value, but a
+    /// value class's enclosing objects must be values, and <level>'s
+    /// enclosing object, <described>, is not one; nothing was installed'
+    /// and 'cannot install: an instance of <class name> would pass as a
+    /// value, but a value object is deeply immutable, and its slot <slot>
+    /// holds <described>, which is no value; nothing was installed'.
     /// @signals Error with the loader's message, for a builder from source
     /// whose module's id and version another module of the world has
     /// declared since `fromSource:` -- 'two modules are `<id>@<version>`:
@@ -1889,8 +1903,12 @@ class MirrorsFactory usingVmMirror: mirror kernel: kernel = Value (
     /// at the commit, 'the superclass clause of
     /// <class name> answered <what it answered>, which is no class', 'the
     /// superclass clause of <class name> answers a class that inherits
-    /// from <class name>', and every diagnostic
-    /// `ClassDeclarationBuilder>>install` lists; and the one
+    /// from <class name>', the four 'cannot install: an instance of <class
+    /// name> would pass as a value, but …; nothing was installed' texts of
+    /// the value check -- a mutable slot, an == below Value, an enclosing
+    /// object that is no value, a slot holding no value -- once a
+    /// collection has been served since program code last ran, and every
+    /// diagnostic `ClassDeclarationBuilder>>install` lists; and the one
     /// `refuseEntries` signals when the VM cannot read an entry.
     public install = (
       |
