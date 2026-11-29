@@ -283,3 +283,5 @@ fn every_number_and_string_compares_identity_by_values_equality() {
         "Value>>== is `=`, which optimized code's inlined `==` relies on"
     );
 }
+
+mod support;

@@ -427,3 +427,5 @@ fn the_scan_finds_a_read_in_a_function_but_not_in_a_test_module() {
         ]
     );
 }
+
+mod support;

@@ -1475,3 +1475,5 @@ fn a_suspended_frame_resumes_at_its_moved_range() {
         panic!("after the run: {message}");
     }
 }
+
+mod support;

@@ -649,3 +649,5 @@ fn a_block_in_a_clause_argument_captures_the_factory_parameter() {
         }
     }
 }
+
+mod support;

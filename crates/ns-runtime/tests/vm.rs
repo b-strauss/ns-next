@@ -1399,3 +1399,5 @@ fn a_loop_that_sends_nothing_still_reaches_a_safepoint() {
     // count above 1000.
     assert_eq!(safepoints, 1000);
 }
+
+mod support;

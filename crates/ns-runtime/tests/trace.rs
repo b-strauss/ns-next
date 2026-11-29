@@ -3207,3 +3207,5 @@ fn every_factory_body_is_described() {
     let twice = description_of(&received, "Demo/Applied class>>twice:");
     assert!(!twice.statements.is_empty() && !twice.sends.is_empty());
 }
+
+mod support;

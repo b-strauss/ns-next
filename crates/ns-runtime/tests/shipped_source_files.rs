@@ -93,3 +93,5 @@ fn only_a_shipped_module_s_exact_text_names_it() {
         }
     }
 }
+
+mod support;

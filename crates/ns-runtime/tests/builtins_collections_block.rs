@@ -347,3 +347,5 @@ fn block_called_with_too_many_arguments_is_a_newspeak_error_not_a_panic() {
         error.message
     );
 }
+
+mod support;

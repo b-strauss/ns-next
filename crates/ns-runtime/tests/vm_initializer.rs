@@ -417,3 +417,5 @@ fn a_three_level_chain_initializes_every_level_at_its_own_absolute_offsets() {
         }
     });
 }
+
+mod support;

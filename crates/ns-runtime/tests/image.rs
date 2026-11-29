@@ -21543,3 +21543,5 @@ fn a_started_write_refuses_a_hashed_shipped_class_of_another_module() {
         )
     );
 }
+
+mod support;

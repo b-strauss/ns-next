@@ -249,3 +249,5 @@ fn a_world_reached_from_roots_survives_moves() {
         assert_eq!(mutator.heap().describe(cell), "an instance of Cell");
     });
 }
+
+mod support;

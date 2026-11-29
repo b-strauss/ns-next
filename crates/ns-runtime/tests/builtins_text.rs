@@ -599,3 +599,5 @@ fn perform_of_an_unnamed_program_symbol_does_not_understand() {
         "a send of a program-made symbol interns nothing"
     );
 }
+
+mod support;

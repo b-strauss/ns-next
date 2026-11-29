@@ -650,3 +650,5 @@ fn a_collection_replaces_a_resolved_future_in_a_closures_copied_value() {
         assert_eq!(mutator.fetch(&answer).as_small_integer(), Some(3));
     });
 }
+
+mod support;

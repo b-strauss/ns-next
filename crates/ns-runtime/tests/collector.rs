@@ -1048,3 +1048,5 @@ fn a_recurring_peak_beyond_a_doubling_does_not_thrash() {
         "{kept} bytes kept of {committed} once the peaks stopped"
     );
 }
+
+mod support;

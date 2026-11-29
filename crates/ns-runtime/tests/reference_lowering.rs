@@ -388,3 +388,5 @@ fn every_resolvable_corpus_module_compiles_under_both_lowerings() {
          raise this floor when more resolve, never lower it"
     );
 }
+
+mod support;

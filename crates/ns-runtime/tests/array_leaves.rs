@@ -175,3 +175,5 @@ fn array_new_answers_an_array_of_nils_past_the_fast_path() {
     "};
     assert_eq!(answer_text(source, "m"), "300 true");
 }
+
+mod support;

@@ -316,3 +316,5 @@ fn class_reference<'gc>(mutator: &Mutator<'gc>, root: &Root) -> ClassReference<'
 fn byte_array_contents(size: usize) -> Vec<u8> {
     Vec::from_fn(size, |index| (index * 7 + 3) as u8)
 }
+
+mod support;

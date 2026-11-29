@@ -18402,3 +18402,5 @@ mod memory_view {
         assert_eq!(frames, [true], "{found:?}");
     }
 }
+
+mod support;

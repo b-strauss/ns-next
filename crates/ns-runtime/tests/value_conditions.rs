@@ -310,3 +310,5 @@ fn a_value_is_marked_only_until_its_factory_returns() {
         assert!(large.is_negative(), "its sign bit is set");
     });
 }
+
+mod support;

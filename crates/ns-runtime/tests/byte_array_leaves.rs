@@ -254,3 +254,5 @@ fn a_refused_replacement_leaves_the_receiver_as_it_was() {
         );
     }
 }
+
+mod support;

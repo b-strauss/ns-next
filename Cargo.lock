@@ -450,6 +450,7 @@ dependencies = [
  "iced-x86",
  "indoc",
  "libtest-mimic",
+ "mimalloc",
  "ns-assembler",
  "ns-memory",
  "ns-syntax",

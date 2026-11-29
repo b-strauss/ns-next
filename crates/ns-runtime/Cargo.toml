@@ -17,6 +17,7 @@ ns-syntax = { path = "../ns-syntax" }
 iced-x86.workspace = true
 indoc.workspace = true
 libtest-mimic.workspace = true
+mimalloc.workspace = true
 
 # One trial per image and part of its lengths (`libtest-mimic`): as one
 # test, the loads of every truncation ran alone at the end of the suite.

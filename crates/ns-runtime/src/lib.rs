@@ -128,3 +128,9 @@ pub use trace_events::{
     TraceSettings, TraceSink,
 };
 pub use types::*;
+
+/// The unit tests allocate through mimalloc, as the shipped binaries and the
+/// integration tests do (`tests/support/mod.rs` says why).
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;

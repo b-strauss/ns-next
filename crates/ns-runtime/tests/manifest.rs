@@ -431,3 +431,5 @@ fn a_malformed_range_is_no_version() {
     }
     assert!(ambiguities(&mut interpreter, &manifest).is_empty());
 }
+
+mod support;
