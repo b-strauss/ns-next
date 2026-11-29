@@ -2196,7 +2196,8 @@ mod tests {
 
     /// A flood's one-shots added at once leave the table and the body as
     /// adding them one by one does, over a line breakpoint that shares a
-    /// slot with them, and so does the end of the step.
+    /// slot with them, and so does the end of the step: the slots the
+    /// table holds patched, every original the instruction emitted there.
     // spec: bytecode.compact.breakpoint
     // spec: vm.compiler.patch-kept-with-its-body
     #[test]
@@ -2204,6 +2205,8 @@ mod tests {
         let batched = method_of_several_statements();
         let single = method_of_several_statements();
         let count = batched.instruction_count();
+        let emitted: Vec<CompactInstruction> =
+            (0..count).map(|index| batched.slot(index)).collect();
         let line = BreakpointId(1);
         let mut batched_table = Breakpoints::default();
         let mut single_table = Breakpoints::default();
@@ -2217,8 +2220,19 @@ mod tests {
         for (index, one_shot) in &one_shots {
             single_table.add_one_shot(&single, *index, *one_shot);
         }
-        let alike = |batched_table: &Breakpoints, single_table: &Breakpoints, step: &str| {
-            for index in 0..count {
+        let alike = |batched_table: &Breakpoints,
+                     single_table: &Breakpoints,
+                     patched: &[usize],
+                     step: &str| {
+            for (index, original) in emitted.iter().enumerate() {
+                for code in [&batched, &single] {
+                    assert_eq!(
+                        code.is_patched(index),
+                        patched.contains(&index),
+                        "{step}: patched {index}"
+                    );
+                    assert_eq!(code.original(index), *original, "{step}: original {index}");
+                }
                 assert_eq!(
                     batched.slot(index),
                     single.slot(index),
@@ -2242,13 +2256,18 @@ mod tests {
                 );
             }
         };
-        alike(&batched_table, &single_table, "the one-shots added");
+        alike(
+            &batched_table,
+            &single_table,
+            &[2, 3, 4, 5],
+            "the one-shots added",
+        );
         assert!(takes_changed(&mut batched_table, &batched));
         assert!(takes_changed(&mut single_table, &single));
 
         batched_table.remove_one_shots();
         single_table.remove_one_shots();
-        alike(&batched_table, &single_table, "the step ended");
+        alike(&batched_table, &single_table, &[3], "the step ended");
         assert!(takes_changed(&mut batched_table, &batched));
         assert!(takes_changed(&mut single_table, &single));
         assert!(batched.is_patched(3) && batched.has_patches());

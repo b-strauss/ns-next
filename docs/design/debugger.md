@@ -3981,14 +3981,15 @@ change through the table's `settle`: their bodies lose their machine
 code for the step and are compiled again once it ends, with every
 optimized copy that inlined them. The flood patches each body's slots
 at once and the table's sweep restores them a body at once
-(`Breakpoints::add_one_shots`, `EncodedBody::patch_all`, `restore_all`),
-so that a body's originals are rebuilt once, not once a statement start:
-a body of many statements made a flood quadratic in their count. The top frame fetches the slot it
-stands at again as it goes on, which the flood may just have patched --
-a pause at a push leaves a callee at its first statement start, one at a
-backward jump at its loop's head -- so `begin` sets the past-once token
-for it ("Stopping at and going past a breakpoint"), and the step stops at
-the next place, not where it stands. The next stop ends the step
+(`Breakpoints::add_one_shots`, `EncodedBody::patch_all`, `restore_all`):
+a body's originals are rebuilt once, since a rebuild a statement start
+would make a flood quadratic in the body's statements. The top frame
+fetches the slot it stands at again as it goes on, which the flood may
+just have patched -- a pause at a push leaves a callee at its first
+statement start, one at a backward jump at its loop's head -- so
+`begin` sets the past-once token for it ("Stopping at and going past a
+breakpoint"), and the step stops at the next place, not where it
+stands. The next stop ends the step
 (`stepping::end`), whatever made it -- the step's own one-shot, a
 breakpoint, a pause -- every one-shot removed; a stop at a slot only a
 one-shot stops at reports `StopReason::Step`, and one a line breakpoint

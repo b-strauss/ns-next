@@ -1621,20 +1621,21 @@ impl EncodedBody {
     /// step's flood patches every statement start of a body, which a
     /// rebuild per slot makes quadratic in the body's length.
     pub(crate) fn patch_all(&self, indices: &[usize]) {
-        let mut added: Vec<(usize, CompactInstruction)> = Vec::new();
-        for &index in indices {
-            let slot = &self.slots[index];
-            let original = slot.get();
-            if matches!(original, CompactInstruction::Breakpoint) {
-                continue;
-            }
-            added.push((index, original));
-            slot.set(CompactInstruction::Breakpoint);
-        }
+        // Every slot is read before any is written, so that an index
+        // outside the body panics with the body as it was.
+        let mut added: Vec<(usize, CompactInstruction)> = indices
+            .iter()
+            .map(|index| (*index, self.slots[*index].get()))
+            .filter(|(_, original)| !matches!(original, CompactInstruction::Breakpoint))
+            .collect();
         if added.is_empty() {
             return;
         }
         added.sort_unstable_by_key(|(index, _)| *index);
+        added.dedup_by_key(|(index, _)| *index);
+        for (index, _) in &added {
+            self.slots[*index].set(CompactInstruction::Breakpoint);
+        }
         let mut originals = self.originals.borrow_mut();
         let held = std::mem::take(&mut *originals);
         let mut merged = Vec::with_capacity(held.len() + added.len());

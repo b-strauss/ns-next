@@ -3072,7 +3072,9 @@ method foo: (args 1, registers 4)
 
     /// Overlapping sets patched and restored at once, each slot named
     /// more than once and some already patched, leave the body exactly
-    /// as patching and restoring them one by one does.
+    /// as patching and restoring them one by one does, and as the sets
+    /// say: a slot patched while some set holds it, every slot's
+    /// original the instruction it held before any patch.
     // spec: bytecode.compact.breakpoint
     #[test]
     fn slots_patched_and_restored_at_once_are_as_one_by_one() {
@@ -3085,8 +3087,21 @@ method foo: (args 1, registers 4)
         let second_set = [1, 2, last, 2, 0];
         let first_restored = [2, 0, 2, last];
         let second_restored = [last, 1, 0, 1];
-        let alike = |step: &str| {
-            for index in 0..count {
+        let emitted: Vec<CompactInstruction> = Vec::from_fn(count, |index| batched.slot(index));
+        let mut patched = std::collections::BTreeSet::new();
+        let alike = |patched: &std::collections::BTreeSet<usize>, step: &str| {
+            for (index, original) in emitted.iter().enumerate() {
+                let expected = if patched.contains(&index) {
+                    CompactInstruction::Breakpoint
+                } else {
+                    *original
+                };
+                assert_eq!(batched.slot(index), expected, "{step}: slot {index}");
+                assert_eq!(
+                    batched.original(index),
+                    *original,
+                    "{step}: original {index}"
+                );
                 assert_eq!(
                     batched.slot(index),
                     single.slot(index),
@@ -3098,24 +3113,33 @@ method foo: (args 1, registers 4)
                     "{step}: original {index}"
                 );
             }
+            assert_eq!(batched.has_patches(), !patched.is_empty(), "{step}");
             assert_eq!(batched.has_patches(), single.has_patches(), "{step}");
         };
         batched.patch_all(&first_set);
         first_set.iter().for_each(|index| single.patch(*index));
-        alike("the first set patched");
+        patched.extend(first_set);
+        alike(&patched, "the first set patched");
         batched.patch_all(&second_set);
         second_set.iter().for_each(|index| single.patch(*index));
-        alike("the second set patched");
+        patched.extend(second_set);
+        alike(&patched, "the second set patched");
         batched.restore_all(&first_restored);
         first_restored
             .iter()
             .for_each(|index| single.restore(*index));
-        alike("the first set restored");
+        first_restored.iter().for_each(|index| {
+            patched.remove(index);
+        });
+        alike(&patched, "the first set restored");
         batched.restore_all(&second_restored);
         second_restored
             .iter()
             .for_each(|index| single.restore(*index));
-        alike("the second set restored");
+        second_restored.iter().for_each(|index| {
+            patched.remove(index);
+        });
+        alike(&patched, "the second set restored");
         assert!(!batched.has_patches());
     }
 }
