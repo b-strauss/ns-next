@@ -3908,11 +3908,12 @@ impl<'gc> Mutator<'gc> {
                     .map(crate::mixin::InstantiationRefusal::MutableValueSlot)
             })
             .or_else(|| {
-                (inherits_value
-                    && !is_value_mixin
-                    && mixin.compiled_method(Symbol::IDENTICAL).is_some())
-                .then_some(mixin.name)
-                .map(|declaring| crate::mixin::InstantiationRefusal::IdentityMethod { declaring })
+                crate::mixin::ValueFacts::own_identity_method(mixin, inherits_value, is_value_mixin)
+                    .map(
+                        |declaring| crate::mixin::InstantiationRefusal::IdentityMethod {
+                            declaring,
+                        },
+                    )
             });
         // The declared slots, in field order, computed here for the same
         // reason `nested_slot` is: nothing about an application changes
@@ -4396,6 +4397,55 @@ mod tests {
             assert!(facts.inherits_value);
             assert_eq!(facts.identity_method, None);
         }
+    }
+
+    /// A level below `Value` that declares both a mutable slot and `==` is
+    /// refused for the slot, which ranks first, while its facts still name
+    /// it as the identity method: the refusal masks the fact, so the fact
+    /// has to be kept on the application rather than read back off the
+    /// refusal.
+    // spec: semantics.value.conditions
+    #[test]
+    fn a_refusal_of_higher_rank_does_not_mask_the_identity_method() {
+        let (mut interpreter, module) = load(indoc! {"
+            class Values = Object new () (
+              public class Both = Value new (
+                | public count ::= 0. |
+              ) (
+                public == other = ( ^true )
+              )
+            )
+        "});
+        let outer = expect_ok(
+            interpreter.send(&module, Symbol::intern("new"), &[]),
+            "Values new",
+        );
+        let (folded, built) = value_facts_of_class(&mut interpreter, &outer, "Both");
+        for facts in [folded, built] {
+            assert!(facts.inherits_value);
+            assert_eq!(facts.identity_method, Some(Symbol::intern("Both")));
+            assert!(facts.first_mutable_slot.is_some());
+        }
+        let class = expect_ok(
+            interpreter.send(&outer, Symbol::intern("Both"), &[]),
+            "Both",
+        );
+        interpreter.enter(|mutator| {
+            let class = mutator
+                .fetch(&class)
+                .as_object()
+                .expect("a nested class accessor answers a class object");
+            let application = mutator
+                .heap()
+                .class_application(class)
+                .expect("a class object has an application");
+            assert!(matches!(
+                application.instantiation_refusal,
+                Some(crate::mixin::InstantiationRefusal::MutableValueSlot(slot))
+                    if slot.class == Symbol::intern("Both")
+                        && slot.slot == Symbol::intern("count")
+            ));
+        });
     }
 
     /// Installing a fresh mixin under an id keeps the id for both versions

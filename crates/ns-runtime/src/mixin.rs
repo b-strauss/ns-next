@@ -1339,17 +1339,26 @@ impl ValueFacts {
             });
         let identity_method = superclass
             .and_then(|superclass| superclass.identity_method)
-            .or_else(|| {
-                (inherits_value
-                    && !is_value_mixin
-                    && mixin.compiled_method(Symbol::IDENTICAL).is_some())
-                .then_some(mixin.name)
-            });
+            .or_else(|| ValueFacts::own_identity_method(mixin, inherits_value, is_value_mixin));
         ValueFacts {
             inherits_value,
             first_mutable_slot,
             identity_method,
         }
+    }
+
+    /// The level's own identity method: `mixin`'s name when the chain
+    /// inherits `Value`, `mixin` is not `Value`'s own, whose `==` §3.1.1's
+    /// next sentence allows, and it declares an instance-side `==`. Both
+    /// `over` and `Mutator::apply_mixin`'s refusal ask it, so the fact and
+    /// the refusal it becomes cannot decide differently.
+    pub(crate) fn own_identity_method(
+        mixin: &Mixin,
+        inherits_value: bool,
+        is_value_mixin: bool,
+    ) -> Option<Symbol> {
+        (inherits_value && !is_value_mixin && mixin.compiled_method(Symbol::IDENTICAL).is_some())
+            .then_some(mixin.name)
     }
 
     /// The facts of an application already built, as `over` decided them
