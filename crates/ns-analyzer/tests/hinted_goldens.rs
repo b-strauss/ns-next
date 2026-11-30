@@ -155,12 +155,22 @@ fn ns_next() -> &'static Path {
 fn main() {
     let arguments = Arguments::from_args();
     let mut trials = Vec::new();
+    // Only a run that selects every trial can count them: under a filter the
+    // trials of the programs it leaves out are never built.
+    let unfiltered = arguments.filter.is_none() && arguments.skip.is_empty();
     // The benchmarks too: they are the largest programs the repository
     // holds, and they are held to their recorded outcomes as goldens are --
     // the Are We Fast Yet harness once per benchmark, as `run_benchmarks`
     // runs it, so that the benchmarks run in parallel.
+    //
+    // A program's `.toml` is read and its hints are applied only when a trial
+    // of it can be selected, so that a run by name touches one program.
     let mut programs: Vec<(String, PathBuf, Vec<Run>)> = common::golden_programs()
         .into_iter()
+        .filter(|program| {
+            let name = common::golden_name(program);
+            selects_a_trial_of(&arguments, &name, [name.as_str()])
+        })
         .map(|program| {
             let expectation = common::expectation_of(&program);
             let run = Run {
@@ -187,6 +197,9 @@ fn main() {
         }
     }
     for (name, program, runs) in programs {
+        if !selects_a_trial_of(&arguments, &name, runs.iter().map(|run| run.name.as_str())) {
+            continue;
+        }
         let sources = match sources_of(&program) {
             Ok(sources) => sources,
             Err(problem) => {
@@ -226,12 +239,29 @@ fn main() {
     // With no program the hints change, the oracle would shrink to the
     // fixed-point checks without anyone noticing.
     assert!(
-        trials
-            .iter()
-            .any(|trial| trial.name().starts_with("hinted::")),
+        !unfiltered
+            || trials
+                .iter()
+                .any(|trial| trial.name().starts_with("hinted::")),
         "the hints change no golden program, so no program is run hinted"
     );
     libtest_mimic::run(&arguments, trials).exit();
+}
+
+/// Whether `arguments` can select a trial of the program `name`: its
+/// fixed-point trial or a hinted one of any of `run_names`.
+fn selects_a_trial_of<'name>(
+    arguments: &Arguments,
+    name: &str,
+    run_names: impl IntoIterator<Item = &'name str>,
+) -> bool {
+    let mut names = vec![format!("fixed_point::{name}")];
+    for run_name in run_names {
+        for lowering in LOWERINGS {
+            names.push(format!("hinted::{lowering}::{run_name}"));
+        }
+    }
+    common::any_selected(arguments, names.iter().map(String::as_str))
 }
 
 /// Every parsable source still parses with every hint applied, and applying

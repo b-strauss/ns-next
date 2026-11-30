@@ -25,8 +25,26 @@ fn main() {
     let arguments = Arguments::from_args();
     let mut trials = Vec::new();
     let mut swept = 0;
+    // Only a run that selects every trial can count the goldens swept: under
+    // a filter the goldens it leaves out are never read.
+    let unfiltered = arguments.filter.is_none() && arguments.skip.is_empty();
     for program in common::golden_programs() {
         let name = common::golden_name(&program);
+        // Read the golden's `.toml` only when a trial of it can be selected.
+        if !common::any_selected(
+            &arguments,
+            LOWERINGS
+                .iter()
+                .flat_map(|lowering| {
+                    ["build_load", "debug_metadata"]
+                        .map(|kind| format!("{kind}::{lowering}::{name}"))
+                })
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str),
+        ) {
+            continue;
+        }
         // A skipped golden records what the runtime does not answer yet, so
         // the artifact cannot be held to `run` on it.
         let expectation = common::expectation_of(&program);
@@ -52,7 +70,7 @@ fn main() {
         }
     }
     assert!(
-        swept >= 10,
+        !unfiltered || swept >= 10,
         "expected several goldens to be swept, found {swept}"
     );
     libtest_mimic::run(&arguments, trials).exit();
