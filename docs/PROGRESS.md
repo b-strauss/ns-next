@@ -86,6 +86,7 @@ first.
 | The install's value check -- an install predicting every chain it re-applies, asserted against its commit in a debug build, and refusing, atomically, when an object the program reaches would pass as a value without being one, by five routes (a mutable slot, a re-parenting over a non-value slot, an `==` below `Value`, an enclosing object that is no value, a held object that loses value status), a refusal holding only for what the program reaches through a collection and a second commit | Complete | 2026-11-29 | [install-value-check](superpowers/plans/2026-11-29-0123-install-value-check.md) |
 | Faster stress runs -- the runtime's test binaries on mimalloc, a stop laying out and naming each application, class and body once and no layout for an empty range, a step patching and restoring each body once, the move stress mode realigning byte objects as it forwards, a full collection reusing its reclamation buffers and rewriting no object when it slides nothing, and mimalloc taken from its own repository at v3.7.1 | Complete | 2026-11-29 | [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md) |
 | Faster stress runs, round 2 -- the golden harness finding its goldens in one walk and building only the trials a filter selects, vacating the caches writing only the entries that hold something, a stop's tables hashing with the identity hasher, the optimizer's liveness iterating set bits and reaching its fixed point a word at a time with its intervals found once per compile, the resolver finding duplicate names in one pass, the remembered set's and the cells' verifications at a fraction of their cost, a mixin keeping only its declaration's header, and the unreached list measured afresh | Complete | 2026-11-30 | [faster-stress-runs-2](superpowers/plans/2026-11-30-1000-faster-stress-runs-2.md) |
+| The gates in the pull request's CI -- the end-of-batch gates moved from the development machine to the pull request, the suites built once per platform into a nextest archive every stress, image, cache and benchmark job runs from, the stress modes under the optimized lowering at a pull request and under both nightly on Linux, macOS and Windows, one runtime path filter, line tables only in the CI's debug builds, and the plugin's tests building the binaries as the suite does | Complete | 2026-11-30 | [ci-gates](superpowers/plans/2026-11-30-1341-ci-gates.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9223,7 +9224,7 @@ the whole stress group, each mode's summed test time fell 1 to 22%
 COLLECT 3647 to 3594 s): the reference lowering is 30 to 63% of each
 mode's time and a few deep-recursion and long-loop tests still bound each
 mode's wall time, both left to the work that moves the gates into the
-pull request's CI (`OPEN-WORK.md`, "Next").
+pull request's CI (below, "The gates in the pull request's CI").
 
 Wall time of the stress group's modes, each suite's own, before (the
 group run that verified the unmigratable-instance fix) and after (this
@@ -9342,4 +9343,53 @@ optimized lowering only and the nightly run both, with the gates' move
 into the CI; `opt-level = 2` is measured in the CI first; the
 reference-lowered artifact stays open; the move and scavenge modes'
 pacing floor stays at 2,000 ([memory.md](design/memory.md); `OPEN-WORK.md`,
-"Next").
+"Unexplained measurements and unmeasured decisions").
+
+## The gates in the pull request's CI (2026-11-30)
+
+Plan: [ci-gates](superpowers/plans/2026-11-30-1341-ci-gates.md): the
+gates of the end of a batch moved from the development machine into the
+pull request's CI, so that the machine stays free and none of them can be
+skipped by hand. Branch `feature/ci-gates`, PR #14. The user decided each
+part on 2026-11-30, after two measuring runs on the pull request.
+
+- **Where each gate runs** (`CLAUDE.md`, "The gates";
+  `docs/design/README.md`, "The gates in the CI"): locally the commit gate
+  and `analyzer` and `memory`; on every push and pull request the commit
+  gate on Linux, Windows and macOS, its formatting, specification book
+  and corpus parse on Linux alone; on a pull request that changes the
+  runtime -- a path under `.github/runtime-paths.txt`, which
+  `xtask/src/runtime_paths.rs` holds to the crates `ns-next` is built
+  from -- the stress runs, `images`, `caches`, `benchmarks`,
+  `release-checks` and `codegen` on Linux; on one that changes the plugin
+  `plugin-verification`; every night that `master` changed the stress runs
+  on Linux, macOS and Windows and `release-checks` on macOS. Each xtask
+  step is a step of its job's log, each job timed out at about three
+  times its measured length.
+- **The lowerings**: `cargo xtask gates stress-optimized` runs the stress
+  group without each suite's reference-lowered halves, 2,093 of 8,685
+  tests; the pull request runs it, the night the whole `stress` group.
+- **The archive** (`xtask/src/archive.rs`): `cargo xtask archive <file>`
+  builds the suites once into a nextest archive, and `cargo xtask gates
+  ... --archive <file>` runs a group's nextest steps and `run-corpus` from
+  it, extracted over the checkout's `target/` -- a test names what it
+  starts by the paths cargo built it with -- refusing a step that would
+  build. The build was most of every stress job: on Windows about ten of
+  thirteen minutes. A pull request's stress jobs went from 6.5-18 minutes
+  each to at most 10, the night's Windows jobs from 15-30 to 2-34.
+- **The build**: every workflow builds with line tables only, a quarter
+  off rebuilding the workspace and linking its tests (Linux 4.0 to 3.0
+  minutes, Windows 6.2 to 4.8); `rust-lld` linked slower than `link.exe`
+  on Windows and was dropped. The plugin's tests built `ns-next` with
+  `cargo build -p`, which resolved `windows-sys` without the
+  dev-dependencies' features and rebuilt the runtime after the suite,
+  four to nine minutes of every commit gate on Windows and macOS though
+  the tests themselves came from Gradle's build cache; they build as the
+  suite does now (`cargo build --workspace --tests`).
+- **Measured on PR #14**: a pull request's checks about 32 minutes, the
+  commit gate on macOS the longest; a night's 56 jobs 54 minutes.
+
+Open beside it (`docs/OPEN-WORK.md`, "Unexplained measurements and
+unmeasured decisions"): the dev profile at `opt-level = 2`, measurable in
+the CI now, and a reference-lowered shipped artifact in debug builds.
+

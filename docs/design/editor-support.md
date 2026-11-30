@@ -2394,8 +2394,8 @@ plugin, a source they read or, for the lexer comparison, the Rust sources
 `dump-tokens` runs or the build settings changed, and, for the debugger's
 three tasks, the runtime's sources or the build settings),
 the hints' behaviour oracle for a commit touching `crates/ns-analyzer/`
-("Hints"), and `verifyPlugin buildPlugin`, which downloads several IDEs, at
-the end of a batch that touched `editors/jetbrains/`. A change to
+("Hints"), and `verifyPlugin buildPlugin`, which downloads several IDEs, on
+a pull request that changes `editors/jetbrains/`, in the CI. A change to
 `crates/ns-syntax/src/lexer.rs` must be mirrored in `NewspeakLexer.kt` in the
 same commit, or the comparison fails.
 

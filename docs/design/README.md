@@ -431,13 +431,12 @@ runs one by one from that `.toml`.
 
 These are non-regression gates, not suggestions. Each has caught a real
 regression. Which gate runs when -- every commit, a commit touching a given
-part, the end of a batch -- is the table "The gates" in `CLAUDE.md`, the one
-place it is kept, and the commit gate runs again on GitHub Actions on
-Linux, Windows and macOS on Apple silicon at every push and pull request
-(`.github/workflows/tests.yml`), and the stress group's runs nightly on
-Linux and macOS, a job each (`.github/workflows/stress.yml`); the suite there is every crate's, ns-analyzer's included,
-whose `disasm` and `inspect` tests guard the compiler's output and the image
-format. The stress modes run the suite again, each with one of the
+part, a pull request that changes the runtime or the plugin, every night
+-- is the table "The gates" in `CLAUDE.md`, the one place it is kept: the
+development machine runs the commit gate and the small targeted groups,
+the CI everything else (below, "The gates in the CI"). The suite is every
+crate's, ns-analyzer's included, whose `disasm` and `inspect` tests guard
+the compiler's output and the image format. The stress modes run the suite again, each with one of the
 runtime's own stress switches set, and the stress gate runs it once more
 with the JIT off, the one run in which the interpreter runs every body:
 
@@ -475,7 +474,7 @@ NS_NEXT_NO_JIT=1 cargo nextest run --workspace          # the JIT off: every bod
 # leaves out")
 ```
 
-How long the end of a batch takes, each group run alone with `cargo xtask
+How long each group takes run by hand, alone with `cargo xtask
 gates <group>`, its builds included, on the development machine on
 2026-10-29: `images` 14 s, `caches` 4 s, `benchmarks` 70 s,
 `release-checks` 49 s, `codegen` 61 s (about 6 s of it the shipped-code
@@ -518,6 +517,64 @@ those of `Interpreter::enter` boot an interpreter and reserve memory
 what the host needs is `CLAUDE.md`'s, "Working in this
 repository", and [execution.md](execution.md), "Tests", has the image and
 why its QEMU is the one it is.
+
+### The gates in the CI
+
+The development machine ran the end of every batch until 2026-11-30;
+since then the pull request does (decided with the user on 2026-11-29 and
+2026-11-30), so that the machine stays free and no gate of the end of a
+batch can be skipped by hand -- `release-checks`, run only locally, was
+once, and a broken build reached `master`.
+
+- **Every push and pull request** (`.github/workflows/tests.yml`): the
+  commit gate on Linux x64, Windows x64 and macOS on Apple silicon, a step
+  of the job's log for each xtask step (`--only`); formatting, the
+  specification's book and the corpus's parse ask the platform nothing
+  and run on Linux alone, while the lint, the suite, the doctests and the
+  plugin's tests compile or run code a platform decides and run on all
+  three.
+- **A pull request that changes the runtime**: its `changes` job matches
+  the changed paths against `.github/runtime-paths.txt` -- the crates
+  `ns-next` is built from, which `xtask/src/runtime_paths.rs` holds the
+  list to, and what the gates run -- and on a match the runtime's groups
+  run on Linux. One job builds the suites into a nextest archive
+  (`cargo xtask archive`, `.github/workflows/archive.yml`), and every
+  stress run of `stress-optimized` -- the stress group with each suite's
+  reference-lowered halves (`::reference`, `::reference::<path>`) left
+  out -- and `images`, `caches` and `benchmarks` run from it, a job each
+  (`--archive`, `xtask/src/archive.rs`), extracted over the checkout's
+  `target/`, since a test names what it starts by the paths cargo built
+  it with. `release-checks` and `codegen` build profiles of their own.
+- **A pull request that changes `editors/jetbrains/`**:
+  `plugin-verification`.
+- **Every night that `master` changed, and by hand**
+  (`.github/workflows/stress.yml`): `stress` under both lowerings on
+  Linux, macOS and Windows, an archive each, each platform's runs
+  waiting only for its own archive; and `release-checks` on macOS, where
+  the size tests pin the types of Apple's JIT. What the reference
+  lowering checks under stress is found a night later than at the pull
+  request, which is the price of the pull request's time.
+
+Every workflow builds with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: it
+took a quarter off rebuilding the workspace and linking its test binaries
+(Linux 4.0 to 3.0 minutes, Windows 6.2 to 4.8) and changes no code, while
+a developer's builds keep the full debug info; `rust-lld`, measured beside
+it, linked slower than `link.exe` on Windows. The plugin's tests build the
+binaries they start as the suite does (`cargo build --workspace --tests`):
+`cargo build -p` of one binary resolved `windows-sys` without the
+dev-dependencies' features and rebuilt the runtime after the suite, four
+to nine minutes of every commit gate on Windows and macOS.
+
+The lengths measured on PR #14 (2026-11-30), from which each job's
+timeout is about three times: on a pull request the commit gate 10 to 23
+minutes (macOS the longest), the Linux archive 5, a stress job at most 10
+(ZONE), `images` 4.5, `caches` 2.3, `benchmarks` 10, `release-checks` 10,
+`codegen` 3 -- the pull request's checks about 32 minutes in all, the
+commit gate bounding them; a night the archives 6 (Linux), 9 (macOS) and
+10 (Windows) minutes, the longest stress job COLLECT under both lowerings
+33, 25 and 34, `release-checks` on macOS 14, and the night 54 minutes in
+all. Before the archive every stress job built the suite itself: on
+Windows about ten of a job's thirteen minutes.
 
 ### The tests a gate leaves out
 

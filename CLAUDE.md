@@ -967,8 +967,11 @@ group runs; several groups run in one call, one after another, and the
 first that fails stops it, and `--only <step>` runs one step of them --
 its label, `lint`, `suite` or `stress <mode>`, one stress run alone on
 every thread, its output shown and run past a failure -- after the
-shipped-code step, as the CI workflows run the commit group step by step
-and the stress group a run a job. Every `cargo xtask gates` call runs the
+shipped-code step, as the CI workflows run every group step by step,
+each step a step of the job's log, and the stress group a run a job;
+`--archive <file>` runs a group's nextest steps and `run-corpus` from a
+nextest archive `cargo xtask archive <file>` built, refusing a step that
+would build (`xtask/src/archive.rs`), as the CI's jobs do. Every `cargo xtask gates` call runs the
 shipped-code step once: it writes the embedded shipped code
 (`crates/ns-runtime/core-library/shipped-code.bin`, gitignored;
 `docs/design/core-library.md`, "The embedded shipped code") through
@@ -990,39 +993,52 @@ share the machine's threads among them by their measured lengths
 |---|---|---|
 | `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those and `corpus/modules`, the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
 | `analyzer` | the hints' behaviour oracle, profile `hints` | a commit touching `crates/ns-analyzer` |
-| `images` | every golden through `build` then `load`, profile `images` | a commit touching the image format (`crates/ns-runtime/src/image/`), the instruction encoding (`crates/ns-runtime/src/bytecode.rs`, `bytecode/`) or `ns-next build`/`load`; the end of a batch that changed the runtime |
-| `caches` | every golden with a two-entry global cache, profile `caches` | a commit touching the caches (`crates/ns-runtime/src/interpreter/inline_cache.rs`); the end of a batch that changed the runtime |
+| `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
+| `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |
 | `memory` | `ns-memory`'s clippy for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-pc-windows-msvc`, a target whose tests take no code zone measurement | a commit touching `crates/ns-memory` |
-| `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | when benchmarking; the end of a batch that changed the runtime |
-| `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | when a change touches a type a size test pins; the end of a batch that changed the runtime |
-| `stress` | the suite under the sixteen stress modes and once with `NS_NEXT_NO_JIT=1`, all at once, the machine's threads shared among them by each suite's measured length (34 on 24 cores, one to six a suite; `xtask/src/main.rs`'s `STRESS_SUITE_SECONDS`), in the nextest profile `stress` (`ns-syntax`, `ns-assembler` and `ns-memory` left out, the slowest tests started first) narrowed by the profiles `cargo xtask nextest-config` generates in `target/xtask/nextest.toml`: every mode but WIDE without the tests `xtask/unreached-tests.txt` lists, which make no interpreter and read no runtime switch, and without `debug_metadata`, WIDE without the listed tests that compile no body, each into `.temp/stress-<MODE>.log` (`NO_JIT` the last's), then `run-corpus` plain and under each mode (`docs/design/README.md`, "Gates") | the end of a batch that changed the runtime |
-| `codegen` | `cargo asm` (`cargo install cargo-show-asm --locked`) over `ns-runtime`'s lib in the `release` profile for `x86_64-pc-windows-msvc`, into `target/codegen`: each hot function of the send, push and return path held to a budget of instructions and of wide stack loads over narrower stores (`xtask/src/codegen.rs`; `execution.md`, "Keeping the hot path in registers") | a commit touching `vm.rs`, `interpreter/mod.rs`, `interpreter/sends.rs`, `heap.rs`, `heap/frames.rs` or `bytecode/compact.rs` (under `crates/ns-runtime/src/`); the end of a batch that changed the runtime |
+| `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | a pull request that changes the runtime, in the CI; when benchmarking |
+| `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime, in the CI on Linux; nightly on macOS |
+| `stress` | the suite under the sixteen stress modes and once with `NS_NEXT_NO_JIT=1`, all at once, the machine's threads shared among them by each suite's measured length (34 on 24 cores, one to six a suite; `xtask/src/main.rs`'s `STRESS_SUITE_SECONDS`), in the nextest profile `stress` (`ns-syntax`, `ns-assembler` and `ns-memory` left out, the slowest tests started first) narrowed by the profiles `cargo xtask nextest-config` generates in `target/xtask/nextest.toml`: every mode but WIDE without the tests `xtask/unreached-tests.txt` lists, which make no interpreter and read no runtime switch, and without `debug_metadata`, WIDE without the listed tests that compile no body, each into `.temp/stress-<MODE>.log` (`NO_JIT` the last's), then `run-corpus` plain and under each mode (`docs/design/README.md`, "Gates"); `stress-optimized` the same with each suite's reference-lowered halves left out | in the CI, a job a run: a pull request that changes the runtime runs `stress-optimized` on Linux, and every night that `master` changed runs `stress` on Linux, macOS and Windows |
+| `codegen` | `cargo asm` (`cargo install cargo-show-asm --locked`) over `ns-runtime`'s lib in the `release` profile for `x86_64-pc-windows-msvc`, into `target/codegen`: each hot function of the send, push and return path held to a budget of instructions and of wide stack loads over narrower stores (`xtask/src/codegen.rs`; `execution.md`, "Keeping the hot path in registers") | a pull request that changes the runtime, in the CI |
 | `linux` | in Docker, in an x86_64 container of the image `ns-next-gates` (`xtask/docker/Dockerfile`, built first, cached by Docker), the checkout mounted read-only and rsynced into a working-copy volume of its own, `ns-next-gates-<hash of the checkout's path>-work` (what a `.gitignore` names and `prior-art` excluded; `target`, cargo's registry and cargo's git checkouts in volumes of their own, so a second run builds incrementally and two checkouts never share one; a linked worktree's git metadata mounted read-only instead of copied): `cargo xtask shipped-code`, `cargo clippy --workspace --all-targets` warning-free, the default suite on as many threads as the container has CPUs without the tests `xtask/unreached-tests.txt` lists as reaching no platform-dependent code (the generated profile `platform`, written in the container by `cargo xtask nextest-config`), the doctests, and the Newspeak benchmark programs without their Java and Python counterparts, which run nothing that differs by platform (profile `benchmarks-newspeak`), all for `x86_64-unknown-linux-gnu` | when asked only: the CI's `commit` group covers Linux x64, Windows x64 and macOS on Apple silicon, the AArch64 JIT natively, at every pull request (decided with the user 2026-11-28) |
 | `aarch64` | in Docker, the same image and copy, then the shipped code, clippy for `aarch64-unknown-linux-gnu` warning-free, and the suite cross-compiled for it in the profile `platform`, as `linux` runs it, run through the image's own `qemu-aarch64`, a pinned QEMU release, as the target's runner, which also starts every `ns-next` and `ns-next-analyzer` a test starts (`aarch64-linux-gnu-gcc` the linker, `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64`, `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu`, `RUST_MIN_STACK=8388608`), no doctests (`docs/design/execution.md`, "Tests"); about 8 minutes | when asked only, as `linux` |
-| `plugin-verification` | `gradlew --no-daemon verifyPlugin buildPlugin`, which downloads several IDEs | the end of a batch that changed `editors/jetbrains/` |
+| `plugin-verification` | `gradlew --no-daemon verifyPlugin buildPlugin`, which downloads several IDEs | a pull request that changes `editors/jetbrains/`, in the CI |
 
-`end-of-batch` is `images`, `caches`, `benchmarks`, `release-checks`, `codegen`
-and `stress` together; the Docker groups `linux` and `aarch64` are not part
-of it (decided with the user 2026-11-15) and run only when the user asks,
-since the CI runs every platform (2026-11-28); none runs at a commit, nor
-under a stress mode.
-The `commit` group also runs on GitHub Actions (`.github/workflows/tests.yml`)
-on Linux x64, Windows x64 and macOS on Apple silicon -- the one place the
-AArch64 JIT runs natively -- at every push to `master` and every pull
-request that changes more than Markdown; work reaches `master` through a
-pull request, merged with a merge commit once the user agrees. The
-`stress` group's runs also run on GitHub Actions (`.github/workflows/stress.yml`),
-on Linux x64 and macOS on Apple silicon, nightly when `master` changed
-and by hand, never on a pull request: one job a stress mode, or the run
-without the JIT, each followed by `run-corpus` under its mode; the
-end-of-batch `stress` group stays a local gate all the same.
-"The runtime" is `crates/ns-runtime`, `ns-syntax`, `ns-tooling`, `ns-cli` or
-`ns-memory`; a batch that changed only `crates/ns-analyzer`, the plugin or
-Markdown runs no stress mode, no `run-corpus` and no benchmark programs, since
-the stress modes test the runtime's behaviour and cannot reach the analyzer
-otherwise than the plain suite does. A commit that never saw the gates of the
-end of its batch is work in progress, not finished work; a subagent
-implementing part of a batch is told this staggering explicitly.
+Locally the development machine runs the `commit` group at every commit
+and `analyzer` and `memory` at the commits the table names; every other
+group runs in the CI (decided with the user 2026-11-29 and 2026-11-30),
+and `end-of-batch` -- `images`, `caches`, `benchmarks`, `release-checks`,
+`codegen` and `stress` together -- stays a group one may run by hand.
+The Docker groups `linux` and `aarch64` run only when the user asks,
+since the CI runs every platform (2026-11-28); none runs under a stress
+mode. Work reaches `master` through a pull request, merged with a merge
+commit once the user agrees, and a batch is finished once every check of
+its pull request passed; a commit before that is work in progress, and a
+subagent implementing part of a batch is told so explicitly.
+
+The CI (`docs/design/README.md`, "Gates"): `.github/workflows/tests.yml`
+runs the `commit` group on Linux x64, Windows x64 and macOS on Apple
+silicon -- the one place the AArch64 JIT runs natively -- at every push
+to `master` and every pull request that changes more than Markdown, its
+formatting, specification book and corpus parse on Linux alone; and on
+a pull request whose changed paths fall under `.github/runtime-paths.txt`
+-- the crates `ns-next` is built from, which `xtask/src/runtime_paths.rs`
+holds the list to, and what the gates run: goldens, corpus, benchmarks,
+xtask, the build's and nextest's settings, the workflows -- the runtime's
+groups on Linux: the suites built once into a nextest archive
+(`.github/workflows/archive.yml`), from which each stress run of
+`stress-optimized` is a job, under the optimized lowering only, and
+`images`, `caches` and `benchmarks` run, `release-checks` and `codegen`
+building their own profiles; and `plugin-verification` when it changes
+`editors/jetbrains/`. `.github/workflows/stress.yml` runs `stress` under
+both lowerings every night that `master` changed, and by hand, on Linux,
+macOS and Windows, an archive each, and `release-checks` on macOS. Every
+workflow builds with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`, and each
+job's timeout is about three times its measured length. A pull request
+that changes only `crates/ns-analyzer`, the plugin or Markdown runs no
+stress mode, no `run-corpus` and no benchmark programs, since the stress
+modes test the runtime's behaviour and cannot reach the analyzer
+otherwise than the plain suite does.
 
 A change to `crates/ns-syntax/src/lexer.rs` is mirrored in
 `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/lexer/NewspeakLexer.kt`

@@ -15,53 +15,7 @@ when they were written.
 
 ## Next
 
-**The end-of-batch gates in the pull request's CI** (decided with the
-user on 2026-11-29): locally only the commit gate and the small targeted
-groups; `images`, `caches`, `release-checks`, `codegen`, `benchmarks` and
-the stress runs on the pull request, a batch finished once every check
-there passed. Proposed, not yet decided in detail: stress on Linux at
-every pull request that changes the runtime, its long modes split by
-`nextest --partition`, macOS (five concurrent runners on every plan below
-Enterprise) and probably Windows nightly as now, `timeout-minutes` on
-every job, about 30 minutes a pull request; Windows' stress durations in
-the CI measured first. CLAUDE.md's gate table, the `finishing-a-batch`
-skill and `.github/workflows/` change with it. Its stress runs split the
-lowerings (decided with the user on 2026-11-30): at a pull request the
-stress modes run the optimized lowering only, and the nightly stress run
-on `master` (`.github/workflows/stress.yml`) runs both under every mode,
-so that nothing the reference lowering checks under stress -- every send
-uncached, every conditional and loop a closure, the frames, reifications
-and non-local returns that come with them -- goes unchecked, only found a
-night later. The reference lowering's share of each mode's summed test
-time, in the stress run of 2026-11-30 (14,321 s together), by the tests'
-names: NO_JIT 40%, ZONE 30%, STEP 51%, CACHES 52%, SCAVENGE 55%, MOVES
-69%, COLLECT 73% -- COLLECT the mode that bounds the group --,
-concentrated in the 58 reference-lowered goldens under
-`runtime/optimizer` and `runtime/jit` and `ns-runtime`'s reference JIT
-tests. Two more questions on the stress runs' cost go with it:
-
-- *The dev profile at `opt-level = 2`* instead of 1: estimated by the
-  second profile of the stress runs (before that round's work) at about
-  10% off every mode's time -- about 1,400 s summed over the group now --
-  for slower builds and worse stepping in a debugger. Decided with the
-  user on 2026-11-30: measured once the gates run in the CI, both levels
-  on the same runner over the same suite, build time included, and
-  decided then.
-- *A reference-lowered shipped artifact in debug builds*, left open by
-  the user on 2026-11-30: a reference-lowered boot compiles the shipped
-  source by design, about 18 ms of a debug process's in-process boot
-  before the round (a whole reference-lowered run of `hello.ns` 32.5 ms
-  of process time after it); an embedded artifact compiled by the
-  reference lowering would save about 300 s summed by the profile's
-  estimate, about 2% of the group's summed time, but the goldens, run
-  under both lowerings, would no longer hold a boot from the artifact to
-  a boot from source, and the reference lowering would no longer be an
-  oracle that compiles everything afresh (`shipped_code/mod.rs`, the
-  documentation of where a boot takes the shipped modules' mixins from;
-  [core-library.md](design/core-library.md), "The embedded shipped
-  code").
-
-Then **hot swap in the debugger, the second of hot swap's three batches**
+**Hot swap in the debugger, the second of hot swap's three batches**
 (batch B, split with the user on 2026-11-22;
 [liveness-and-reflection.md](design/liveness-and-reflection.md), "The
 complete install"; [debugger.md](design/debugger.md), "Hot swap and
@@ -789,13 +743,13 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
     inside a leaf therefore ends the whole test run rather than failing
     one test. A leaf that is to report such a defect returns it as a
     value, as a template's read does (`ExitKind::DeadRegister`).
-  - **Paths no gate runs** (2026-11-04): the gate groups `linux` and
-    `aarch64` run the suite on Linux x64, with the benchmark programs,
-    and, under QEMU, on Linux AArch64, at the end of a batch, but
-    neither runs `images` or `caches` there, so those run on Windows x64
-    alone, and AArch64 runs no benchmark program; the stress modes run
-    on Linux x64 and macOS on Apple silicon only nightly
-    (`.github/workflows/stress.yml`), never on Linux AArch64. The code
+  - **Paths no gate runs** (2026-11-04): `images`, `caches` and the
+    benchmark programs run on Linux x64 alone, on a pull request
+    (`.github/workflows/tests.yml`); the stress modes run on Linux x64 at
+    a pull request and on Linux x64, macOS on Apple silicon and Windows
+    x64 nightly (`.github/workflows/stress.yml`), never on Linux AArch64,
+    which the gate group `aarch64` reaches under QEMU, when the user asks,
+    with no benchmark program. The code
     zone's BSD paths are checked by clippy alone (`memory`) and never
     ran; Apple's JIT runs on GitHub Actions' macOS runners, but QEMU
     models no incoherent instruction cache, so a missing flush on Linux
@@ -1841,9 +1795,11 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   SCAVENGE),
   `the_depth_limit_counts_suspended_activations` 160 s under PAUSE and
   `runtime/optimizer/inlined_block_returns_from_its_home` 101 s under
-  MOVES. The pull request's stress runs without the reference lowering,
-  `opt-level = 2` and a reference-lowered artifact would shorten it
-  further ("Next"). The candidates left, none built:
+  MOVES. That is the group run by hand on the development machine; the
+  CI runs each suite a job (`docs/design/README.md`, "The gates in the
+  CI"), the pull request's without the reference lowering, and
+  `opt-level = 2` and a reference-lowered artifact would shorten both
+  further ("Unexplained measurements and unmeasured decisions"). The candidates left, none built:
   - *The cell verification under `NS_NEXT_STRESS_SCAVENGE`*, paced by the
     cells checked ("What stage 3's reviews left", "The stress
     verification's cost", above); the remembered set's verification
@@ -2818,6 +2774,28 @@ constructs not built yet, each a rule whose identifier holds the segment
 
 ## Unexplained measurements and unmeasured decisions
 
+- **The dev profile at `opt-level = 2`** instead of 1, a question of the
+  stress runs' cost: estimated by the
+  second profile of the stress runs (before that round's work) at about
+  10% off every mode's time -- about 1,400 s summed over the group now --
+  for slower builds and worse stepping in a debugger. Decided with the
+  user on 2026-11-30: measured in the CI, both levels on the same runner
+  over the same suite, build time included, and decided then; the gates
+  run there since 2026-11-30 ([README.md](design/README.md), "The gates in
+  the CI"), so it can be measured now.
+- **A reference-lowered shipped artifact in debug builds**, left open by
+  the user on 2026-11-30: a reference-lowered boot compiles the shipped
+  source by design, about 18 ms of a debug process's in-process boot
+  before the round (a whole reference-lowered run of `hello.ns` 32.5 ms
+  of process time after it); an embedded artifact compiled by the
+  reference lowering would save about 300 s summed by the profile's
+  estimate, about 2% of the group's summed time, but the goldens, run
+  under both lowerings, would no longer hold a boot from the artifact to
+  a boot from source, and the reference lowering would no longer be an
+  oracle that compiles everything afresh (`shipped_code/mod.rs`, the
+  documentation of where a boot takes the shipped modules' mixins from;
+  [core-library.md](design/core-library.md), "The embedded shipped
+  code").
 - **ParserCombinators and Splay run slower than Primordial Soup's
   interpreter** (an outside measurement, 2026-11-24). On the eleven
   benchmarks of Primordial Soup's `BenchmarkRunner` on an Apple M1 Max --

@@ -59,7 +59,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
-  end-of-batch         images, caches, benchmarks, release-checks, codegen and stress, for a batch that changed the runtime; linux and aarch64 run on demand";
+  end-of-batch         images, caches, benchmarks, release-checks, codegen and stress, by hand: the CI runs them on a pull request that changes the runtime; linux and aarch64 run on demand";
 
 /// The stress switches the runtime reads in a debug build
 /// (`docs/design/README.md`, "Gates").

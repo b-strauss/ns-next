@@ -16041,8 +16041,8 @@ lookup's remembered answers ("The code zone").
   the suite, the doctests and the benchmark programs with their Java
   counterparts (profile `benchmarks-verify`) for
   `x86_64-unknown-linux-gnu` in the same working copy, System V's path.
-  Both run at the end of a batch that changed the runtime, never at a
-  commit, and under no stress mode. QEMU does not model an incoherent
+  Both run only when the user asks, since the CI runs every platform,
+  never at a commit, and under no stress mode. QEMU does not model an incoherent
   instruction cache, so a missing flush passes there; Apple's `MAP_JIT`
   path is checked by clippy only (`release-checks`' lint for
   `aarch64-apple-darwin`).

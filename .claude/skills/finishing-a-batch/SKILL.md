@@ -8,63 +8,71 @@ description: Use when a stretch of ns-next work is about to be handed back, merg
 ## Overview
 
 The per-commit gates in `CLAUDE.md` do not finish a batch. A batch is
-finished when the end-of-batch gates have passed and a fresh session, with no
-conversation history, could continue from the repository alone. Until both
-hold, the work is in progress.
+finished when every check of its pull request has passed -- the CI runs
+the gates of the end of a batch there, the development machine none of
+them -- and a fresh session, with no conversation history, could continue
+from the repository alone. Until both hold, the work is in progress.
 
 ## Checklist
 
 Create a todo for each item.
 
-1. **Decide which gates apply** from `CLAUDE.md`'s table "The gates", the
-   rows for the end of a batch, against `git diff --stat master...HEAD` (or the
-   batch's commits). Only Markdown changed → no gates; go to step 3.
-2. **Run the gates** the table names: for a batch that changed the runtime
-   `cargo xtask gates end-of-batch` (`images`, `caches`, `benchmarks`,
-   `release-checks`, `codegen` and `stress`; the Docker groups `linux` and
-   `aarch64` only when the user asks, as `CLAUDE.md`'s table says), and
-   `plugin-verification` beside it for one that changed the plugin. The stress modes act only in debug builds: MOVES
-   moves every object at the run loop's safepoints, CACHES vacates every inline
-   cache at every safepoint, COLLECT collects at every safepoint, SCAVENGE
-   verifies the remembered set and scavenges at every safepoint, WIDE encodes
-   every instruction in its wide form, SUSPEND suspends every activation into
-   its frame and runs on from the frames, JIT compiles every body at its first
-   entry and enters it at every push even when its machine code exits at once, EXIT makes every poll in
-   machine code take its exit, ZONE compacts the code zone at every safepoint,
-   freeing every body no activation runs -- every other compaction keeping
-   each body that has optimized code, which it slides -- OPTIMIZE arms every body's
-   optimization budget at 0, so that the next safepoint compiles its optimized
-   code once its baseline code first spends -- under it the back-off after an
-   abandonment or a trap is void, the budget times 4 to the version still 0 --
-   DEOPT does what OPTIMIZE does and
-   makes optimized code leave at every n-th interrupt point it passes, n
-   drawn afresh at each safepoint, and INVALIDATE does what OPTIMIZE does and
-   makes optimized code leave for a safepoint at every tenth interrupt point
-   it passes, which frees every body's optimized copies -- a body freed
-   often sitting out ever more rounds -- before it installs
-   what was requested since, and PAUSE stops the run as a debugger's pause
-   does at the safepoints its schedule picks, reads its whole stack and every
-   value one level deep, and continues, and BREAKPOINTS patches every
-   statement start of the bodies it finds running at its safepoints with a
-   breakpoint that never stops, each gone past through the run loop's arm,
-   and STEP stops the run at the safepoints its schedule picks and takes a
-   burst of steps into, over and out from there, the shipped filter on and
-   off, reading the stack at every stop, and INSTALL checks, after every
-   install's commit, every cache entry against a fresh lookup for its key
-   and every cell against its entry;
-   beside them the suite runs once with
-   `NS_NEXT_NO_JIT=1`, the interpreter alone, each suite without the tests
+1. **Decide which checks the pull request runs** from `CLAUDE.md`'s table
+   "The gates" against `git diff --stat master...HEAD` (or the batch's
+   commits): every pull request that changes more than Markdown the commit
+   gate on Linux, Windows and macOS; one that changes a path under
+   `.github/runtime-paths.txt` also the runtime's groups -- the suites
+   archived once, every stress run under the optimized lowering a job,
+   `images`, `caches`, `benchmarks`, `release-checks` and `codegen`; one
+   that changes `editors/jetbrains/` also `plugin-verification`. A change
+   to the gates' own paths that the list misses is a defect of the list,
+   which `xtask/src/runtime_paths.rs` holds to the crates; fix it on the
+   branch. The Docker groups `linux` and `aarch64` run only when the user
+   asks, locally. Only Markdown changed → no checks; go to step 3.
+2. **The checks pass** on the pull request (step 8 opens it, the skill
+   `watching-a-pull-request` follows it): every job green, a skipped one
+   only where its condition says so. A failed check is read in its log and
+   fixed on the branch. Under the stress modes, which act only in debug
+   builds, a failure is the runtime's, not the job's: MOVES moves every
+   object at the run loop's safepoints, CACHES vacates every inline cache
+   at every safepoint, COLLECT collects at every safepoint, SCAVENGE
+   verifies the remembered set and scavenges at every safepoint, WIDE
+   encodes every instruction in its wide form, SUSPEND suspends every
+   activation into its frame and runs on from the frames, JIT compiles
+   every body at its first entry and enters it at every push even when its
+   machine code exits at once, EXIT makes every poll in machine code take
+   its exit, ZONE compacts the code zone at every safepoint, freeing every
+   body no activation runs -- every other compaction keeping each body
+   that has optimized code, which it slides -- OPTIMIZE arms every body's
+   optimization budget at 0, so that the next safepoint compiles its
+   optimized code once its baseline code first spends -- under it the
+   back-off after an abandonment or a trap is void, the budget times 4 to
+   the version still 0 -- DEOPT does what OPTIMIZE does and makes
+   optimized code leave at every n-th interrupt point it passes, n drawn
+   afresh at each safepoint, INVALIDATE does what OPTIMIZE does and makes
+   optimized code leave for a safepoint at every tenth interrupt point it
+   passes, which frees every body's optimized copies -- a body freed often
+   sitting out ever more rounds -- before it installs what was requested
+   since, PAUSE stops the run as a debugger's pause does at the safepoints
+   its schedule picks, reads its whole stack and every value one level
+   deep, and continues, BREAKPOINTS patches every statement start of the
+   bodies it finds running at its safepoints with a breakpoint that never
+   stops, each gone past through the run loop's arm, STEP stops the run at
+   the safepoints its schedule picks and takes a burst of steps into, over
+   and out from there, the shipped filter on and off, reading the stack at
+   every stop, and INSTALL checks, after every install's commit, every
+   cache entry against a fresh lookup for its key and every cell against
+   its entry; beside them the run without the JIT, `NS_NEXT_NO_JIT=1`,
+   the interpreter alone. Each suite leaves out the tests
    `xtask/unreached-tests.txt` lists as reaching no switch (WIDE keeps
-   those that compile), and `linux` and `aarch64` run only the tests that
-   reach platform-dependent code or the runtime (`docs/design/README.md`,
-   "The tests a gate leaves out"). `stress` runs the seventeen suites at once,
-   because each ends in a long tail of a few depth-limit tests that leaves most
-   cores idle and the tails overlap (measured 2026-10-01 for the first three:
-   277 s, MOVES the longest, against 703 s, the sum of the three per-mode times,
-   one after another), each into `.temp/stress-<MODE>.log` (`NO_JIT` for the
-   run without the JIT), and prints each
-   summary line; each must report every test passed, and `run-corpus` "ran 6,
-   failed 0, skipped 205". Report failures with their output.
+   those that compile; `docs/design/README.md`, "The tests a gate leaves
+   out"), and `run-corpus` reports "ran 6, failed 0, skipped 205". The
+   pull request runs them under the optimized lowering only; the nightly
+   run on `master` runs both lowerings on Linux, macOS and Windows, so a
+   failure there after the merge is the batch's too, and is fixed at once
+   on a branch of its own. `cargo xtask gates <group>` still runs any
+   group by hand, `end-of-batch` all of the runtime's at once, for a
+   failure to reproduce locally. Report failures with their output.
 3. **Open work.** Remove from `docs/OPEN-WORK.md` every item the batch closed.
    Before adding anything, sort what the reviews, measurements and design
    discussions left open: a finding the batch's own work caused that belongs
@@ -115,8 +123,9 @@ Create a todo for each item.
 - **Trusting the task reviews for step 5.** Each looked at one diff; none
   followed the reader's entry path (`docs/design/README.md`, then
   `docs/OPEN-WORK.md`'s "Next"), which is where the gaps are.
-- **Running `verifyPlugin` for a batch that never touched the plugin.** It
-  downloads several IDEs for nothing.
+- **Calling a batch finished at its last local commit gate.** The gates
+  of the end of a batch run on the pull request; until its checks have
+  passed, the batch is work in progress.
 - **Leaving an open item only in a PROGRESS.md entry.** It belongs in
   `docs/OPEN-WORK.md`.
 - **Ending at the last local commit.** A batch that is finished but never
