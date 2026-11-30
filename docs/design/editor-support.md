@@ -2015,12 +2015,14 @@ plugin").
   from 17 to 26; the JDK 21 the build compiles with is a toolchain the foojay
   resolver provisions, so the build does not depend on which JDK happens to
   run Gradle.
-- **Rust from Gradle.** `buildLanguageServerDebug` and
-  `buildLanguageServerRelease` each run `cargo build -p ns-analyzer` at the
-  repository root, debug and `--release` respectively; the lexer comparison
-  depends on the debug build and points its test at it, and
-  `buildRuntimeDebug` builds `ns-next` (debug) for the DAP session test and
-  the debug process test. Every sandbox an IDE starts from depends on the
+- **Rust from Gradle.** `buildLanguageServerDebug` and `buildRuntimeDebug`
+  build the debug `ns-next-analyzer` and `ns-next` as the Rust suite builds
+  them, `cargo build --workspace --tests` at the repository root, for the
+  lexer comparison and for the DAP session and debug process tests:
+  `cargo build -p` of one binary resolves the dependencies' features
+  without the dev-dependencies' and rebuilt the runtime after the suite had
+  built it, minutes of every commit gate on Windows and macOS.
+  `buildLanguageServerRelease` runs `cargo build -p ns-analyzer --release`. Every sandbox an IDE starts from depends on the
   release build and gets the binary in `bin/<os>-<arch>/` for the host it
   runs on, the directory `platform-directories.properties` names for it (a
   host the file does not name fails the sandbox task rather than bundling a
@@ -2123,7 +2125,7 @@ The server's own tests are described under its section, above ("Testing").
   `initialize`, `attach`, `setBreakpoints`, `configurationDone`, the
   `stopped` event, the top frame of `stackTrace` and `continue` to the
   `exited` event's 0, every wait bounded; the debug build of `ns-next`
-  (`buildRuntimeDebug`, `cargo build -p ns-cli`) is named by the system
+  (`buildRuntimeDebug`) is named by the system
   property `nsNext.runtime`. A task of its own, `dapSessionTest`, which
   `check` depends on: its answers run through the whole runtime, so its
   inputs are the sources of `ns-cli`, `ns-runtime` (the core library

@@ -93,12 +93,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      # Temporary, removed before the branch merges: written on PR #14 too,
-      # so that a second run shows whether the plugin's tasks come from the
-      # build cache.
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: false
 
       # The tests' scratch directory (CARGO_TARGET_TMPDIR) comes back from
       # the cache pruned to half-written state -- a directory of shipped
@@ -182,9 +177,6 @@ jobs:
         run: cargo xtask gates commit --only "corpus parse"
 
       - name: Plugin
-        # Temporary: each task's build cache key in the log.
-        env:
-          GRADLE_OPTS: -Dorg.gradle.caching.debug=true
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo xtask gates commit --only plugin
 
