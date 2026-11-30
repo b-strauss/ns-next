@@ -3,21 +3,24 @@
 //! each, the image round trips, the cache contention, the benchmark
 //! programs -- only extracts them: `cargo xtask archive <file>` writes
 //! the shipped code, then the archive; `cargo xtask gates <group>...
-//! --archive <file>` extracts it under `target/archive/` and runs each
-//! nextest step from it and each `run-corpus` step through its
+//! --archive <file>` extracts it over the checkout's `target/` and runs
+//! each nextest step from it and each `run-corpus` step through its
 //! `ns-next`. A step that would build anything else is refused, since
-//! what it built would not be what the archive holds.
+//! what it built would not be what the archive holds. The extraction
+//! lands where cargo built the archive's files, since a test names what
+//! it starts and writes by the paths cargo gave it then
+//! (`CARGO_BIN_EXE_ns-next`, `CARGO_TARGET_TMPDIR`): the archive is
+//! meant for a CI job's fresh checkout, the path the same as the one it
+//! was built in, and in a developer's checkout it overwrites the build's
+//! own files with what they already are.
 
 use std::path::{Path, PathBuf};
 
 use crate::{Program, Step};
 
-/// Where an archive is extracted, relative to the checkout.
-const EXTRACTED: &str = "target/archive";
-
-/// The archive's target directory once extracted.
+/// The archive's target directory once extracted: the checkout's own.
 fn target_directory(root: &Path) -> PathBuf {
-    root.join(EXTRACTED).join("target")
+    root.join("target")
 }
 
 /// The archived `ns-next`, which a `run-corpus` step runs.
@@ -37,20 +40,11 @@ pub(crate) fn archive_step(file: &Path) -> Step {
     )
 }
 
-/// The directory the archive is extracted into, made if missing: nextest
-/// extracts only into a directory that exists.
-pub(crate) fn make_extraction_directory(root: &Path) -> Result<(), String> {
-    let directory = root.join(EXTRACTED);
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| format!("create {}: {error}", directory.display()))
-}
-
-/// The archive at `file` extracted under `target/archive/`, over what an
-/// earlier extraction left there, listing no test.
+/// The archive at `file` extracted into the checkout, its `target/` over
+/// the checkout's, listing no test.
 pub(crate) fn extract_step(file: &Path, root: &Path) -> Step {
     let file = file.display().to_string();
     let workspace = root.display().to_string();
-    let extracted = root.join(EXTRACTED).display().to_string();
     Step::cargo(
         "extract the archive",
         &[
@@ -61,7 +55,7 @@ pub(crate) fn extract_step(file: &Path, root: &Path) -> Step {
             "--workspace-remap",
             &workspace,
             "--extract-to",
-            &extracted,
+            &workspace,
             "--extract-overwrite",
             "-E",
             "none()",

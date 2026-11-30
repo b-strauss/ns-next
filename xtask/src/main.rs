@@ -1317,7 +1317,6 @@ fn write_archive(root: &Path, file: &Path) -> Result<(), String> {
 /// (`archive::from_archive`). A part that builds -- the recorded suite,
 /// the codegen budgets, the book -- is refused.
 fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>, String> {
-    archive::make_extraction_directory(root)?;
     let mut converted = vec![Part::Steps(vec![archive::extract_step(file, root)])];
     for part in parts {
         match part {
