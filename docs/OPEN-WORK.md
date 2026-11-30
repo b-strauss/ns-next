@@ -1815,24 +1815,26 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   level's own slots and a link) would keep it linear. Noted 2026-10-22.
   [object-model.md](design/object-model.md), "Instantiation".
 - **The stress gate's time** (noted with the user on 2026-11-01). The
-  stress step of `cargo xtask gates end-of-batch` takes about 748 s with
+  stress step of `cargo xtask gates end-of-batch` takes about 561 s with
   its seventeen suites at once (2026-11-30, after the faster stress runs'
-  two rounds): BREAKPOINTS, INVALIDATE, SUSPEND and WIDE end after 248 to
-  282 s, most modes after 361 to 404 s, MOVES after 526 s, ZONE after
-  573 s and COLLECT, the last, after 744 s. The suites share the cores,
-  so the gate is bound by the work of all of them. Each mode leaves out
+  two rounds and the suites' shares measured afresh): WIDE ends after
+  301 s, most modes after 379 to 471 s, BREAKPOINTS after 491 s, MOVES
+  after 552 s and COLLECT, the last, after 558 s. The suites share the
+  cores, so the gate is bound by the work of all of them. Each mode leaves out
   the tests measured to reach no switch (WIDE keeps those of them that
   compile; `docs/design/README.md`, "The tests a gate leaves out"), runs
   `debug_metadata` only under WIDE and starts the tests that ended a run
   alone first; each runs 4,235 tests, WIDE 6,255. The slowest tests now,
-  under the seventeen suites at once:
-  `a_long_chain_of_futures_resolves_without_recursing_per_link` 222 s,
-  `a_chain_deeper_than_the_depth_limit_overflows` 164 s and
-  `runtime/jit/counting_loop` 153 s under COLLECT, all three under the
-  reference lowering (`counting_loop` traces about 1,000 units over 10
-  million safepoints, so the floor collects, moves and scavenges it at
-  every one: 78 s under MOVES, 41 s under SCAVENGE),
-  `the_depth_limit_counts_suspended_activations` 158 s under PAUSE and
+  under the seventeen suites at once, all under the reference lowering:
+  `a_long_chain_of_futures_resolves_without_recursing_per_link` 262 s,
+  `a_long_chain_of_futures_is_abandoned_without_recursing_per_link`
+  195 s, `a_chain_deeper_than_the_depth_limit_overflows` 158 s,
+  `a_key_refused_for_good_does_not_starve_another_key` 150 s and
+  `runtime/jit/counting_loop` 144 s under COLLECT (`counting_loop` traces
+  about 1,000 units over 10 million safepoints, so the floor collects,
+  moves and scavenges it at every one: 75 s under MOVES, 39 s under
+  SCAVENGE),
+  `the_depth_limit_counts_suspended_activations` 160 s under PAUSE and
   `runtime/optimizer/inlined_block_returns_from_its_home` 101 s under
   MOVES. Three decisions that would shorten it further are the user's
   ("Next"). The candidates left, none built:
