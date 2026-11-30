@@ -5,12 +5,13 @@
 //! the shipped code, then the archive; `cargo xtask gates <group>...
 //! --archive <file>` extracts it over the checkout's `target/` and runs
 //! each nextest step from it and each `run-corpus` step through its
-//! `ns-next`, extracting it once however many calls run its steps. A step
-//! that would build anything else -- another cargo command, the plugin's
-//! Gradle build, a Docker group -- is refused, since what it built would
-//! not be what the archive holds. The extraction
-//! lands where cargo built the archive's files, since a test names what
-//! it starts and writes by the paths cargo gave it then
+//! `ns-next`. A CI job extracts it once however many of its calls run
+//! steps; anywhere else every call extracts it. A step that would build
+//! anything else -- another cargo command, the plugin's Gradle build, a
+//! Docker group -- is refused, since what it built would not be what the
+//! archive holds. The extraction lands where cargo built the archive's
+//! files, since a test names what it starts and writes by the paths cargo
+//! gave it then
 //! (`CARGO_BIN_EXE_ns-next`, `CARGO_TARGET_TMPDIR`): the archive is
 //! meant for a CI job's fresh checkout, the path the same as the one it
 //! was built in, and in a developer's checkout it overwrites the build's
@@ -33,9 +34,29 @@ fn marker(root: &Path) -> PathBuf {
         .join("extracted-archive")
 }
 
-/// What tells one archive file from another: its path, length and time of
-/// modification, so that a new archive at the same path is extracted anew.
-pub(crate) fn identity(file: &Path) -> Result<String, String> {
+/// The CI job a call runs in, from GitHub Actions' variables, or `None`
+/// outside one.
+pub(crate) fn ci_job() -> Option<String> {
+    let variable = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    Some(format!(
+        "{}/{}/{}",
+        variable("GITHUB_RUN_ID")?,
+        variable("GITHUB_RUN_ATTEMPT")?,
+        variable("GITHUB_JOB")?
+    ))
+}
+
+/// What tells one extraction from another, or `None` where none may be
+/// skipped: inside a CI job (`job`), the archive's path, length and time of
+/// modification, since nothing but the job's own steps touches `target/`
+/// between its calls. Outside one, anything may have rebuilt `target/`
+/// since the last extraction -- the developer's cargo, a test run, the
+/// plugin's Gradle build -- and no record of the archive could tell, so
+/// every call extracts.
+pub(crate) fn identity(file: &Path, job: Option<&str>) -> Result<Option<String>, String> {
+    let Some(job) = job else {
+        return Ok(None);
+    };
     let metadata =
         std::fs::metadata(file).map_err(|error| format!("{}: {error}", file.display()))?;
     let modified = metadata
@@ -44,23 +65,16 @@ pub(crate) fn identity(file: &Path) -> Result<String, String> {
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
     let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
-    Ok(format!(
-        "{}\n{}\n{modified}",
+    Ok(Some(format!(
+        "{job}\n{}\n{}\n{modified}",
         path.display(),
         metadata.len()
-    ))
+    )))
 }
 
 /// The identity of the archive last extracted over `root`'s `target/`.
 pub(crate) fn extracted(root: &Path) -> Option<String> {
     std::fs::read_to_string(marker(root)).ok()
-}
-
-/// Forgets which archive was extracted: a call that builds overwrites
-/// what the extraction left in `target/`, so that the next `--archive` call
-/// must extract again rather than run the developer's build.
-pub(crate) fn forget_extraction(root: &Path) {
-    let _ = std::fs::remove_file(marker(root));
 }
 
 /// Records that the archive of `identity` is what `target/` now holds.
@@ -299,20 +313,27 @@ mod tests {
         assert!(from_archive(&plugin, root).is_err());
     }
 
-    /// An archive extracted once is not extracted again by the next step's
-    /// call; another archive, or the same one written anew, is.
+    /// Within a CI job an archive extracted once is not extracted again by
+    /// the next step's call; another archive, the same one written anew or
+    /// another job's call is; outside a CI job every call extracts.
     #[test]
-    fn an_archive_is_extracted_once() {
+    fn an_archive_is_extracted_once_within_a_job_only() {
         let root = std::env::temp_dir().join(format!("xtask-archive-{}", std::process::id()));
         std::fs::create_dir_all(root.join("target").join("nextest")).expect("a scratch directory");
         let file = root.join("suite.tar.zst");
         std::fs::write(&file, b"one").expect("an archive");
         assert_eq!(extracted(&root), None);
-        let first = identity(&file).expect("an identity");
+        assert_eq!(identity(&file, None).expect("no identity"), None);
+        let first = identity(&file, Some("run/1/stress"))
+            .expect("an identity")
+            .expect("one inside a job");
         mark_extracted(&root, &first).expect("the marker");
         assert_eq!(extracted(&root).as_deref(), Some(first.as_str()));
+        let other_job = identity(&file, Some("run/1/images")).expect("an identity");
+        assert_ne!(other_job.as_deref(), Some(first.as_str()));
         std::fs::write(&file, b"another").expect("a new archive");
-        assert_ne!(identity(&file).expect("an identity"), first);
+        let rewritten = identity(&file, Some("run/1/stress")).expect("an identity");
+        assert_ne!(rewritten.as_deref(), Some(first.as_str()));
         std::fs::remove_dir_all(&root).expect("the scratch directory removed");
     }
 }

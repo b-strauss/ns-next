@@ -923,9 +923,6 @@ fn main() -> ExitCode {
         }
     }
     let from_an_archive = archive_file.is_some();
-    if !from_an_archive {
-        archive::forget_extraction(&root);
-    }
     let mut times = Vec::new();
     for part in &parts {
         let outcome = match part {
@@ -1314,7 +1311,6 @@ fn command_of(step: &Step, root: &Path) -> Command {
 /// `cargo xtask archive <file>`: the shipped code written unless current,
 /// then the suites built into the nextest archive `file`, which embeds it.
 fn write_archive(root: &Path, file: &Path) -> Result<(), String> {
-    archive::forget_extraction(root);
     let mut times = Vec::new();
     run_shipped_code(root, &mut times)?;
     run(&archive::archive_step(file), root, &mut times)?;
@@ -1349,22 +1345,27 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
     Ok(converted)
 }
 
-/// The archive `file` extracted over the checkout's `target/`, unless the
-/// last extraction there was of this very archive: a CI job runs a gate's
-/// steps one call each, and the suite's and the corpus's would otherwise
-/// both unpack it.
+/// The archive `file` extracted over the checkout's `target/`, unless a
+/// call of the same CI job extracted this very archive already: a job runs
+/// a gate's steps one call each, and the suite's and the corpus's would
+/// otherwise both unpack it (`archive::identity` says when it may skip).
 fn run_extraction(
     root: &Path,
     file: &Path,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
-    let identity = archive::identity(file)?;
-    if archive::extracted(root).as_deref() == Some(identity.as_str()) {
+    let identity = archive::identity(file, archive::ci_job().as_deref())?;
+    if let Some(identity) = &identity
+        && archive::extracted(root).as_deref() == Some(identity.as_str())
+    {
         println!("\n==> extract the archive: extracted already");
         return Ok(());
     }
     run(&archive::extract_step(file, root), root, times)?;
-    archive::mark_extracted(root, &identity)
+    match identity {
+        Some(identity) => archive::mark_extracted(root, &identity),
+        None => Ok(()),
+    }
 }
 
 /// Runs `step` with its output shown, and records how long it took.

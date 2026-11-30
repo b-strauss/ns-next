@@ -5,8 +5,8 @@
 //! harness's shape. A benchmark is sized to be measured, so this runs only
 //! in the nextest profile `benchmarks-verify`, when benchmarking and on a
 //! pull request that changes the runtime (`docs/design/execution.md`, "The
-//! Are We Fast Yet benchmarks"). It verifies; it measures nothing: a debug build's times
-//! say nothing, and the timed runs' scores are thrown away.
+//! Are We Fast Yet benchmarks"). It verifies; it measures nothing: a debug
+//! build's times say nothing, and the timed runs' scores are thrown away.
 //!
 //! One trial per run and lowering (`libtest-mimic`, so `harness = false`),
 //! each benchmark of the harness its own: run as one process over all of
