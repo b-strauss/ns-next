@@ -1156,8 +1156,10 @@ break.
 
 The stress runs are gates: `CLAUDE.md` requires the whole suite and
 `run-corpus` — every runnable module through `run` and through `build` then
-`load`, under both lowerings — under the variable at the end of a batch, as
-the `finishing-a-batch` skill lists them. A release build contains none of it:
+`load` — under the variable, on a pull request the suite under the
+optimized lowering and `run-corpus` under both, every night both under
+both (`CLAUDE.md`, "The gates"), as the `finishing-a-batch` skill lists
+them. A release build contains none of it:
 the epoch, the move, the schedule and the test hooks
 (`Interpreter::move_now`, `moves`, `stress_safepoints`, `set_stress_moves`)
 are `#[cfg(debug_assertions)]`, and only the poll is left, whose price is
@@ -2437,7 +2439,7 @@ are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
-There are sixteen stress modes, each a gate of its own at the end of a batch,
+There are sixteen stress modes, each a gate of its own, a job in the CI,
 each set by an environment variable to anything but empty or `0`, all of
 them debug builds only: `NS_NEXT_STRESS_MOVES` ("The move stress mode"),
 `NS_NEXT_STRESS_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),

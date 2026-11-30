@@ -11,3 +11,6 @@ goldens/language/slot/local/a_multi_line_string_a_bare_local_takes_keeps_its_lin
 # A golden that prints a module text its string literal spans several lines
 # of: keep its line feeds as committed on every platform.
 goldens/library/mirror-builder/a_module_is_declared_from_source.ns -text
+# The runtime paths the CI's bash reads line by line, untrimmed: LF on every
+# platform (`xtask/src/runtime_paths.rs`).
+.github/runtime-paths.txt text eol=lf

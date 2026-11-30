@@ -1,0 +1,95 @@
+# Builds the suites once into a nextest archive for one platform
+# (`cargo xtask archive`; `xtask/src/archive.rs`) and uploads it with the
+# tasks' binary as the artifact `suite-<runner.os>`, which every job that
+# runs a gate from it downloads (`.github/actions/from-archive`), so that
+# those jobs build nothing: measured on PR #14, the suite's build was most
+# of every stress job's time, about ten of a Windows job's thirteen
+# minutes. Called by `tests.yml` for a pull request and by `stress.yml`
+# for the nightly runs. The archive took 5 to 6 minutes on Linux, 9 on
+# macOS and 10 on Windows (PR #14, 2026-11-30); the timeout is three times
+# and more.
+
+name: Archive
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: The runner the archive is built on and for.
+        required: true
+        type: string
+
+# Debug builds here carry line tables only, not the full debug info a
+# developer's debugger reads: measured on PR #14 (2026-11-30), it takes a
+# quarter off rebuilding the workspace and linking its test binaries --
+# Linux 4.0 to 3.0 minutes, Windows 6.2 to 4.8 -- and changes no code. A
+# backtrace still names files and lines. The same in every workflow, so
+# that their builds share the caches.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    # Named by the runner alone: GitHub shows a called workflow's job as
+    # "<caller's job> / <this name>", and the caller's job is "archive".
+    name: ${{ inputs.os }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The commit gate's build, restored and never saved here, so that
+      # this job does not evict it from the repository's cache.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug-build
+          save-if: false
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+
+      # The tests' scratch directory comes back from the cache pruned to
+      # half-written state, which a test must never inherit.
+      - name: Clear the tests' scratch directory
+        run: rm -rf target/tmp
+
+      # The commit gate's key (`tests.yml`), so that the archive's build
+      # embeds the shipped code at once where the commit gate wrote it.
+      - name: Restore the shipped code
+        uses: actions/cache/restore@v4
+        with:
+          path: crates/ns-runtime/core-library/shipped-code.bin
+          key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
+
+      - name: Build the tasks
+        run: cargo build --package xtask
+
+      - name: Archive the suites
+        run: cargo xtask archive suite.tar.zst
+
+      # The tasks' binary beside the archive, so that a job running from it
+      # does not build the tasks, and with them the runtime, either.
+      - name: Gather the tasks' binary
+        run: mkdir -p tasks && cp target/debug/xtask${{ runner.os == 'Windows' && '.exe' || '' }} tasks/
+
+      # The archive is compressed already. Kept three days, so that a
+      # failed job re-run after a weekend still finds it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: suite-${{ runner.os }}
+          path: |
+            suite.tar.zst
+            tasks/
+          retention-days: 3
+          compression-level: 0

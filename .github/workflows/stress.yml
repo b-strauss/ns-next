@@ -1,11 +1,19 @@
 # Runs the stress group's runs (`cargo xtask gates stress`; CLAUDE.md,
-# "The gates") on Linux x64 and macOS on Apple silicon -- the one place the
-# AArch64 JIT runs under the stress modes on its own hardware: every night
-# that master changed, and by hand. Never on a pull request: a mode's suite
-# takes as long here as the commit gate's, so each run is a job of its own,
-# the suite under one stress mode, or without the JIT, then run-corpus
-# under it. Windows runs them locally, at the end of every batch that
-# changed the runtime.
+# "The gates") on Linux x64, macOS on Apple silicon -- the one place the
+# AArch64 JIT runs under the stress modes on its own hardware -- and
+# Windows x64, each under both lowerings, every night that master changed,
+# and by hand. A pull request runs them under the optimized lowering only
+# (`tests.yml`); what the reference lowering checks under stress -- every
+# send uncached, every conditional and loop a closure -- is checked here,
+# a night later (decided with the user on 2026-11-30). Each platform
+# builds the suites once into an archive (`archive.yml`) and runs each
+# stress mode, and the run without the JIT, from it, a job each: the
+# suite under the mode, then run-corpus under it. The release checks run
+# here on macOS too, where a size a type takes under AArch64's JIT shows.
+#
+# Each timeout is about three times the longest job measured on PR #14
+# (2026-11-30): COLLECT under both lowerings, 34 minutes on Windows
+# (`docs/design/README.md`, "The gates in the CI", has the lengths).
 
 name: Stress
 
@@ -13,6 +21,19 @@ on:
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
+
+# Debug builds here carry line tables only, not the full debug info a
+# developer's debugger reads: measured on PR #14 (2026-11-30), it takes a
+# quarter off rebuilding the workspace and linking its test binaries --
+# Linux 4.0 to 3.0 minutes, Windows 6.2 to 4.8 -- and changes no code. A
+# backtrace still names files and lines. The same in every workflow, so
+# that their builds share the caches.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  # The nextest profiles pin 18 threads for the development machine; these
+  # runners have three or four cores. A stress run passes its own.
+  NEXTEST_TEST_THREADS: num-cpus
 
 permissions:
   contents: read
@@ -28,6 +49,7 @@ jobs:
   changed:
     name: master changed
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
@@ -48,77 +70,142 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
-  stress:
-    name: ${{ matrix.run }} (${{ matrix.os }})
+  # An archive per platform, each platform's runs needing only its own, so
+  # that a slower platform's build holds none of the others back.
+  archive-linux:
+    name: archive
     needs: changed
     if: ${{ needs.changed.outputs.run == 'true' }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: ubuntu-latest
+
+  archive-macos:
+    name: archive
+    needs: changed
+    if: ${{ needs.changed.outputs.run == 'true' }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: macos-latest
+
+  archive-windows:
+    name: archive
+    needs: changed
+    if: ${{ needs.changed.outputs.run == 'true' }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: windows-latest
+
+  # The three platforms' runs are three jobs rather than one matrix over
+  # the platform, because a matrix leg cannot wait for its own platform's
+  # archive alone.
+  stress-linux:
+    name: ${{ matrix.run }} (ubuntu-latest)
+    needs: archive-linux
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
-        run:
-          - MOVES
-          - CACHES
-          - COLLECT
-          - SCAVENGE
-          - WIDE
-          - SUSPEND
-          - JIT
-          - EXIT
-          - ZONE
-          - OPTIMIZE
-          - DEOPT
-          - INVALIDATE
-          - PAUSE
-          - BREAKPOINTS
-          - STEP
-          - INSTALL
-          - NO_JIT
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
-    env:
-      CARGO_TERM_COLOR: always
+        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/from-archive
+      - name: Suite under ${{ matrix.run }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
 
+  stress-macos:
+    name: ${{ matrix.run }} (macos-latest)
+    needs: archive-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
+    runs-on: macos-latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/from-archive
+      - name: Suite under ${{ matrix.run }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+
+  stress-windows:
+    name: ${{ matrix.run }} (windows-latest)
+    needs: archive-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
+    runs-on: windows-latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/from-archive
+      - name: Suite under ${{ matrix.run }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() }}
+        run: tasks/xtask gates stress --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+
+  # The suite without debug assertions on AArch64, where the size tests
+  # pin the types of Apple's JIT; the pull request runs them on x64.
+  release-checks-macos:
+    name: release checks (macos-latest)
+    needs: changed
+    if: ${{ needs.changed.outputs.run == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-
-      # The commit gate's build (`tests.yml`), which these runs build
-      # alike: restored from its key and never saved here, so that thirty
-      # jobs do not evict it, nor each other, from the repository's cache.
+      - name: Add the targets
+        run: rustup target add aarch64-pc-windows-msvc
+      # Saved on master only, as every cache (`tests.yml`).
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: debug-build
-          save-if: false
-
+          shared-key: release-checks
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-
       - name: Clear the tests' scratch directory
-        shell: bash
         run: rm -rf target/tmp
-
       - name: Restore the shipped code
         uses: actions/cache/restore@v4
         with:
           path: crates/ns-runtime/core-library/shipped-code.bin
           key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
-
       - name: Build the tasks
         id: build
         run: cargo build --package xtask
-
-      # On every thread, past a failure, its output shown
-      # (`run_stress_suites`).
-      - name: Suite under ${{ matrix.run }}
+      - name: Shipped code
+        id: shipped-code
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates stress --only "stress ${{ matrix.run }}"
-
-      # The group runs the corpus plain and under each mode; the run
-      # without the JIT's job takes the plain one.
-      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo xtask gates stress --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+        run: cargo xtask gates release-checks --only "shipped code"
+      - name: Release checks
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
+        run: cargo xtask gates release-checks --only "release checks"
+      - name: Lint without a JIT
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
+        run: cargo xtask gates release-checks --only "lint without a JIT"
+      - name: Lint for Apple's JIT
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' }}
+        run: cargo xtask gates release-checks --only "lint for Apple's JIT"

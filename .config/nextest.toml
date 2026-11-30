@@ -1,7 +1,6 @@
 # The default profile is the per-commit gate: what every change can break.
-# The rest of the suite runs in profiles of its own, each when the code it
-# guards changes and once at the end of a batch that touched the runtime
-# (`CLAUDE.md`, "Working in this repository"):
+# The rest of the suite runs in profiles of its own, each when its gate
+# runs (`CLAUDE.md`, "The gates"):
 #
 #     cargo nextest run --workspace --profile benchmarks-verify
 #
@@ -15,23 +14,23 @@
 # `python` on `PATH`.
 # It verifies the benchmarks; it measures nothing. The full-size benchmarks
 # take seconds to a minute each in a debug build and much longer under the
-# stress modes, so they run on demand, when benchmarking, and once at the end
-# of a branch, in a plain run without a stress mode.
+# stress modes, so they run on demand, when benchmarking, and on a pull
+# request that changes the runtime, in the CI, in a plain run without a
+# stress mode.
 #
 #     cargo nextest run -p ns-cli --profile images
 #
 # Every golden through `build` then `load` (`ns-cli`'s `golden_round_trips`),
 # under both lowerings, against what `run` answers: the image format's
-# round trip. It doubles the goldens' cost, so it runs for a commit that
-# touches the image format or the instruction encoding, and at the end of a
-# batch.
+# round trip. It doubles the goldens' cost, so it runs in a job of its own
+# on a pull request that changes the runtime.
 #
 #     cargo nextest run -p ns-cli --profile caches
 #
 # Every golden with the global cache cut to one two-entry group
 # (`run_goldens`' `golden_with_a_two_entry_global_cache::`), so that every
-# insert contends: for a commit that touches the inline or global caches,
-# and at the end of a batch.
+# insert contends: in a job of its own on a pull request that changes the
+# runtime.
 #
 #     cargo nextest run -p ns-analyzer --profile hints
 #

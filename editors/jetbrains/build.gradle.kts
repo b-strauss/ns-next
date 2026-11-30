@@ -57,11 +57,22 @@ tasks.processResources {
 
 val executableSuffix = if (System.getProperty("os.name").startsWith("Windows")) ".exe" else ""
 
-/** The debug build is what the tests use: the release profile's fat LTO makes that build slow. */
+/**
+ * The debug build is what the tests use: the release profile's fat LTO makes
+ * that build slow. Built as the Rust suite builds it, the workspace's test
+ * targets with the binaries they start, rather than one package's binary
+ * alone: without the test targets Cargo resolves the dependencies' features
+ * without the dev-dependencies' -- `windows-sys` without those `insta` and
+ * the memory layer's tests enable -- and rebuilt the runtime and everything
+ * above it after the suite had built it, minutes of every commit gate on
+ * Windows and macOS (measured on PR #14, 2026-11-30).
+ */
+val cargoBuildAsTheSuite = listOf("cargo", "build", "--workspace", "--tests")
+
 val buildLanguageServerDebug = tasks.register<Exec>("buildLanguageServerDebug") {
     description = "Builds ns-next-analyzer (debug) with Cargo for the tests."
     workingDir = repositoryRoot
-    commandLine("cargo", "build", "-p", "ns-analyzer")
+    commandLine(cargoBuildAsTheSuite)
 }
 
 /**
@@ -226,7 +237,7 @@ val lexerComparisonTest = tasks.register<Test>("lexerComparisonTest") {
 val buildRuntimeDebug = tasks.register<Exec>("buildRuntimeDebug") {
     description = "Builds ns-next (debug) with Cargo for the tests."
     workingDir = repositoryRoot
-    commandLine("cargo", "build", "-p", "ns-cli")
+    commandLine(cargoBuildAsTheSuite)
 }
 
 /**

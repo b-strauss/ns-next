@@ -1957,6 +1957,10 @@ ns-tooling processor::tests::a_leaf_lacking_one_bit_names_exactly_that_feature
 ns-tooling processor::tests::a_leaf_with_every_bit_set_lacks_nothing
 ns-tooling processor::tests::an_empty_leaf_lacks_every_feature
 ns-tooling processor::tests::the_refusal_names_the_program_and_every_missing_feature
+xtask::bin/xtask archive::tests::a_corpus_run_takes_the_archived_binary
+xtask::bin/xtask archive::tests::a_nextest_run_takes_the_archives_metadata
+xtask::bin/xtask archive::tests::a_package_selection_becomes_one_filter_with_the_runs_own
+xtask::bin/xtask archive::tests::a_step_that_builds_is_refused
 xtask::bin/xtask codegen::tests::a_call_names_its_callee
 xtask::bin/xtask codegen::tests::a_read_of_the_stack_is_no_store
 xtask::bin/xtask codegen::tests::a_stack_operand_reads_its_width_base_and_offset
@@ -1971,6 +1975,10 @@ xtask::bin/xtask mcp::tests::the_build_is_copied_when_no_copy_is_there
 xtask::bin/xtask mcp::tests::without_a_build_the_task_refuses
 xtask::bin/xtask references::tests::every_paper_is_ignored_and_listed_with_its_checksum
 xtask::bin/xtask references::tests::the_hash_is_fips_180s
+xtask::bin/xtask runtime_paths::tests::comments_and_blank_lines_are_skipped
+xtask::bin/xtask runtime_paths::tests::every_crate_ns_next_is_built_from_is_listed
+xtask::bin/xtask runtime_paths::tests::the_analyzer_and_the_plugin_are_not_listed
+xtask::bin/xtask runtime_paths::tests::what_the_gates_run_is_listed
 xtask::bin/xtask spec::invariants::tests::a_detector_naming_no_rule_is_refused
 xtask::bin/xtask spec::invariants::tests::a_detector_naming_no_vm_rule_is_refused
 xtask::bin/xtask spec::invariants::tests::a_kind_that_is_none_is_refused
@@ -2051,11 +2059,12 @@ xtask::bin/xtask tests::the_docker_groups_build_the_image_and_copy_the_tree_firs
 xtask::bin/xtask tests::the_docker_suites_leave_out_what_no_platform_reaches
 xtask::bin/xtask tests::the_end_of_batch_runs_no_docker_group
 xtask::bin/xtask tests::the_end_of_batch_runs_the_runtime_gates_and_the_stress_runs
+xtask::bin/xtask tests::the_optimized_stress_group_leaves_the_reference_halves_out
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
 xtask::bin/xtask tests::the_stress_group_also_runs_the_suite_without_the_jit
 xtask::bin/xtask tests::the_stress_group_runs_sixteen_modes
 xtask::bin/xtask tests::the_stress_suites_share_the_threads_by_their_lengths
-xtask::bin/xtask tests::the_stress_workflow_runs_every_stress_run
+xtask::bin/xtask tests::the_stress_workflows_run_every_stress_run
 xtask::bin/xtask tests::the_usage_names_every_group
 xtask::bin/xtask tests::without_formatting_the_shipped_code_runs_first
 xtask::bin/xtask unreached::tests::a_generated_profile_narrows_its_parents_filter

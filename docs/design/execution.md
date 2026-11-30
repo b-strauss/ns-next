@@ -1240,9 +1240,10 @@ on 2026-10-01); run one by one in parallel, the whole
 Havlak's under the reference lowering (2026-10-14). Under the stress modes
 the gate took 37 minutes with them (MOVES, 2026-10-01).
 `.config/nextest.toml`'s default profile leaves them out, so neither the
-per-commit gate nor a stress run reaches them. They run on demand, when benchmarking, and once at the end of a
-branch, in a plain run without a stress mode (decided with the user on
-2026-10-01):
+per-commit gate nor a stress run reaches them. They run on demand, when
+benchmarking, and on a pull request that changes the runtime, in the CI, in
+a plain run without a stress mode (decided with the user on 2026-10-01 and
+2026-11-30):
 
 ```bash
 cargo nextest run --workspace --profile benchmarks-verify
@@ -16041,8 +16042,8 @@ lookup's remembered answers ("The code zone").
   the suite, the doctests and the benchmark programs with their Java
   counterparts (profile `benchmarks-verify`) for
   `x86_64-unknown-linux-gnu` in the same working copy, System V's path.
-  Both run at the end of a batch that changed the runtime, never at a
-  commit, and under no stress mode. QEMU does not model an incoherent
+  Both run only when the user asks, since the CI runs every platform,
+  never at a commit, and under no stress mode. QEMU does not model an incoherent
   instruction cache, so a missing flush passes there; Apple's `MAP_JIT`
   path is checked by clippy only (`release-checks`' lint for
   `aarch64-apple-darwin`).

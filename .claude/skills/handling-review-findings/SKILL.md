@@ -39,9 +39,10 @@ there. A known gap of the branch's own work never goes there.
   a finding out of "fixed now". Do not offer the user the choice of not
   fixing it either.
 - **The fix's gates run as `CLAUDE.md`'s gate table says.** A commit that
-  changes more than Markdown runs `commit`. A change to the runtime after
-  the end-of-batch gates ran runs them again, a comment in a shipped `.ns`
-  included. Do not skip one because "nothing it exercises changed".
+  changes more than Markdown runs `commit`, and a push of a change to the
+  runtime runs the pull request's gates of the end of a batch again, a
+  comment in a shipped `.ns` included: the fix is finished once they
+  pass. Do not skip one because "nothing it exercises changed".
 - Bundle the in-topic fixes of one review into one commit where they fit.
   That is how the rounds stay few, not by leaving findings.
 

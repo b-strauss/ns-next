@@ -146,8 +146,8 @@ fn matches_under_the_optimize_stress_mode(source: &Path) -> Result<(), Failed> {
 /// A golden answers alike when the global cache is one two-slot group, so
 /// that every insert contends for the same group
 /// (`NS_NEXT_GLOBAL_CACHE_ENTRIES`, read by debug builds only). Only the
-/// nextest profile `caches` runs these trials, for a commit that touches
-/// the caches and at the end of a batch.
+/// nextest profile `caches` runs these trials, a job of its own on a pull
+/// request that changes the runtime.
 fn matches_with_a_two_entry_global_cache(source: &Path) -> Result<(), Failed> {
     let expectation = common::expectation_of(source);
     let output = common::target_command(env!("CARGO_BIN_EXE_ns-next"))

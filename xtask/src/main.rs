@@ -16,12 +16,17 @@
 //! MCP server from, so that the server never locks the build (`mcp.rs`).
 //! `spec` checks the specification's book (`docs/spec/`) and the tests'
 //! references to its rules, and renders it into `target/spec/` (`spec.rs`).
+//! `archive` builds the suites into a nextest archive, which `gates`
+//! runs them from with `--archive`, so that a CI run builds them once for
+//! every job (`archive.rs`).
 
 #![forbid(unsafe_code)]
 
+mod archive;
 mod codegen;
 mod mcp;
 mod references;
+mod runtime_paths;
 mod spec;
 mod unreached;
 
@@ -30,7 +35,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: cargo xtask gates <group>... [--only <step>]
+usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
+       cargo xtask archive <file>
        cargo xtask shipped-code [--check]
        cargo xtask codegen [<tree>]
        cargo xtask unreached-tests
@@ -47,12 +53,13 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   memory               ns-memory's clippy for Linux, macOS and Windows on ARM
   benchmarks           the benchmark programs verified at full size (profile benchmarks-verify)
   stress               the suite under the sixteen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode
+  stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
-  end-of-batch         images, caches, benchmarks, release-checks, codegen and stress, for a batch that changed the runtime; linux and aarch64 run on demand";
+  end-of-batch         images, caches, benchmarks, release-checks, codegen and stress, by hand: the CI runs them on a pull request that changes the runtime; linux and aarch64 run on demand";
 
 /// The stress switches the runtime reads in a debug build
 /// (`docs/design/README.md`, "Gates").
@@ -98,8 +105,14 @@ fn stress_suite_runs() -> Vec<(String, String)> {
 /// (`unreached.rs`). `ns-cli`'s `debug_metadata` is left out too but under
 /// WIDE: it boots an interpreter, so the record does not list it, but runs
 /// no program -- only the boot every other test runs -- and only WIDE
-/// changes what it compiles.
-fn stress_suite_arguments(mode: &str, config: &Path, threads: usize) -> Vec<String> {
+/// changes what it compiles. Under `Lowerings::OptimizedOnly` the
+/// reference-lowered halves are left out too (`REFERENCE_HALVES`).
+fn stress_suite_arguments(
+    mode: &str,
+    config: &Path,
+    threads: usize,
+    lowerings: Lowerings,
+) -> Vec<String> {
     let profile = if mode == "WIDE" {
         unreached::WIDE_PROFILE
     } else {
@@ -115,8 +128,17 @@ fn stress_suite_arguments(mode: &str, config: &Path, threads: usize) -> Vec<Stri
         "--profile",
         profile,
     ];
+    // One expression: nextest runs the union of several `-E`s.
+    let mut left_out = Vec::new();
     if mode != "WIDE" {
-        arguments.extend(["-E", "not binary(debug_metadata)"]);
+        left_out.push("binary(debug_metadata)");
+    }
+    if lowerings == Lowerings::OptimizedOnly {
+        left_out.push(REFERENCE_HALVES);
+    }
+    let filter = (!left_out.is_empty()).then(|| format!("not ({})", left_out.join(" | ")));
+    if let Some(filter) = &filter {
+        arguments.extend(["-E", filter]);
     }
     let threads = threads.to_string();
     arguments.extend(["--test-threads", &threads]);
@@ -387,6 +409,8 @@ enum Program {
     /// `docker`: the gate image's build, or a bash script in a container
     /// of it.
     Docker,
+    /// The `ns-next` of the archive a gate runs from (`archive.rs`).
+    ArchivedNsNext,
 }
 
 /// One command of a gate.
@@ -489,6 +513,25 @@ impl Step {
 
 /// One part of a group: steps run one after another, or the stress runs of
 /// the suite, run at once.
+/// Which of a test's two lowerings a stress suite runs: a test written
+/// with `for_each_lowering!`, and a golden, runs once under each, its
+/// halves named `optimized` and `reference`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lowerings {
+    /// Both halves, as the nightly stress run on `master` runs them.
+    Both,
+    /// The optimized half alone, as a pull request's stress run does: the
+    /// reference lowering is the larger share of the long modes' time, and
+    /// what it checks under stress the nightly run still checks.
+    OptimizedOnly,
+}
+
+/// The tests that are a reference-lowered half: `for_each_lowering!`'s
+/// `reference`, and a golden's or a metadata check's `reference::<path>`.
+/// The reference lowering's own unit tests (`compiler::reference::tests`)
+/// are no half, and stay.
+const REFERENCE_HALVES: &str = r"test(/::reference$/) | test(/::reference::[a-z_]+\//)";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Part {
     Steps(Vec<Step>),
@@ -501,7 +544,7 @@ enum Part {
     /// a long tail of a few depth-limit tests that leaves most cores idle,
     /// and the tails overlap. One of them alone, as `--only stress <mode>`
     /// narrows the group to, runs on every thread with its output shown.
-    StressSuites(Vec<String>),
+    StressSuites(Vec<String>, Lowerings),
     /// `cargo xtask shipped-code`, unless the artifact is current
     /// (`run_shipped_code`). The shipped code's fingerprint covers Rust
     /// sources, so it runs after the one step that rewrites them,
@@ -509,6 +552,10 @@ enum Part {
     ShippedCode,
     /// The codegen budgets over this checkout (`codegen.rs`).
     Codegen,
+    /// The nextest archive at the path extracted over the checkout's
+    /// `target/`, unless a call of the same CI job extracted this very
+    /// archive already (`archive::identity`).
+    ExtractArchive(PathBuf),
     /// The specification's book checked and rendered (`spec.rs`), in this
     /// process: a `cargo run -p xtask` step would rebuild the running
     /// executable, which Windows keeps locked.
@@ -626,21 +673,8 @@ fn group(name: &str) -> Option<Vec<Part>> {
                 "benchmarks-verify",
             ],
         )]),
-        "stress" => {
-            let corpus = |label: &str| {
-                Step::cargo(
-                    label,
-                    &["run", "-p", "ns-cli", "--", "run-corpus", "corpus/modules"],
-                )
-            };
-            let mut runs = vec![corpus("run-corpus")];
-            runs.extend(STRESS_MODES.iter().map(|mode| {
-                corpus(&format!("run-corpus under {mode}"))
-                    .with_environment(&format!("NS_NEXT_STRESS_{mode}"), "1")
-            }));
-            let modes = stress_suite_runs().into_iter().map(|(mode, _)| mode);
-            vec![Part::StressSuites(modes.collect()), Part::Steps(runs)]
-        }
+        "stress" => stress_parts(Lowerings::Both),
+        "stress-optimized" => stress_parts(Lowerings::OptimizedOnly),
         // The size tests are `cfg(not(debug_assertions))`, so only a build
         // without debug assertions runs them; the profile skips the release
         // profile's fat LTO, which a test run does not need. Beside them,
@@ -713,6 +747,28 @@ fn group(name: &str) -> Option<Vec<Part>> {
         .collect(),
         _ => return None,
     })
+}
+
+/// The stress group's parts: the suites under every mode and without the
+/// JIT, their tests under `lowerings`, then run-corpus plain and under
+/// each mode.
+fn stress_parts(lowerings: Lowerings) -> Vec<Part> {
+    let corpus = |label: &str| {
+        Step::cargo(
+            label,
+            &["run", "-p", "ns-cli", "--", "run-corpus", "corpus/modules"],
+        )
+    };
+    let mut runs = vec![corpus("run-corpus")];
+    runs.extend(STRESS_MODES.iter().map(|mode| {
+        corpus(&format!("run-corpus under {mode}"))
+            .with_environment(&format!("NS_NEXT_STRESS_{mode}"), "1")
+    }));
+    let modes = stress_suite_runs().into_iter().map(|(mode, _)| mode);
+    vec![
+        Part::StressSuites(modes.collect(), lowerings),
+        Part::Steps(runs),
+    ]
 }
 
 /// `ns-runtime`'s clippy for `target`, warning-free.
@@ -808,12 +864,25 @@ fn main() -> ExitCode {
                 .map(|path| println!("{}", path.display())),
         );
     }
+    if task == "archive" {
+        return match groups {
+            [file] => report_outcome(write_archive(&repository_root(), Path::new(file))),
+            _ => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if task != "gates" || groups.is_empty() {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
     let (groups, only_label) = match groups {
         [names @ .., flag, label] if flag == "--only" => (names, Some(label.as_str())),
+        names => (names, None),
+    };
+    let (groups, archive_file) = match groups {
+        [names @ .., flag, file] if flag == "--archive" => (names, Some(PathBuf::from(file))),
         names => (names, None),
     };
     if groups.is_empty() {
@@ -845,6 +914,16 @@ fn main() -> ExitCode {
         }
     }
     let root = repository_root();
+    if let Some(file) = &archive_file {
+        match from_archive(parts, file, &root) {
+            Ok(converted) => parts = converted,
+            Err(refusal) => {
+                eprintln!("{refusal}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let from_an_archive = archive_file.is_some();
     let mut times = Vec::new();
     for part in &parts {
         let outcome = match part {
@@ -853,9 +932,12 @@ fn main() -> ExitCode {
                 .iter()
                 .try_for_each(|step| run(step, &root, &mut times)),
             Part::RecordedSuite => run_recorded_suite(&root, &mut times),
-            Part::StressSuites(modes) => run_stress_suites(&root, modes, &mut times),
+            Part::StressSuites(modes, lowerings) => {
+                run_stress_suites(&root, modes, *lowerings, from_an_archive, &mut times)
+            }
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
+            Part::ExtractArchive(file) => run_extraction(&root, file, &mut times),
         };
         if let Err(failure) = outcome {
             report(&times);
@@ -1079,12 +1161,13 @@ fn part_labels(part: &Part) -> Vec<String> {
     match part {
         Part::Steps(steps) => steps.iter().map(|step| step.label.clone()).collect(),
         Part::RecordedSuite => vec!["suite".to_string()],
-        Part::StressSuites(modes) => std::iter::once("stress suites".to_string())
+        Part::StressSuites(modes, _) => std::iter::once("stress suites".to_string())
             .chain(modes.iter().map(|mode| format!("stress {mode}")))
             .collect(),
         Part::ShippedCode => vec!["shipped code".to_string()],
         Part::Codegen => vec!["codegen".to_string()],
         Part::Spec => vec!["spec book".to_string()],
+        Part::ExtractArchive(_) => vec!["extract the archive".to_string()],
     }
 }
 
@@ -1112,10 +1195,10 @@ fn only(parts: Vec<Part>, label: &str) -> Result<Vec<Part>, String> {
                     .collect();
                 (!kept.is_empty()).then_some(Part::Steps(kept))
             }
-            Part::StressSuites(modes) if label != "stress suites" => modes
+            Part::StressSuites(modes, lowerings) if label != "stress suites" => modes
                 .into_iter()
                 .find(|mode| format!("stress {mode}") == label)
-                .map(|mode| Part::StressSuites(vec![mode])),
+                .map(|mode| Part::StressSuites(vec![mode], lowerings)),
             other => part_labels(&other)
                 .iter()
                 .any(|known| known == label)
@@ -1217,12 +1300,73 @@ fn command_of(step: &Step, root: &Path) -> Command {
             command
         }
         Program::Docker => Command::new("docker"),
+        Program::ArchivedNsNext => Command::new(archive::ns_next(root)),
     };
     command.args(&step.arguments).current_dir(root);
     for (name, value) in &step.environment {
         command.env(name, value);
     }
     command
+}
+
+/// `cargo xtask archive <file>`: the shipped code written unless current,
+/// then the suites built into the nextest archive `file`, which embeds it.
+fn write_archive(root: &Path, file: &Path) -> Result<(), String> {
+    let mut times = Vec::new();
+    run_shipped_code(root, &mut times)?;
+    run(&archive::archive_step(file), root, &mut times)?;
+    report(&times);
+    Ok(())
+}
+
+/// `parts` run from the archive `file`: extracted first, then without the
+/// shipped code, which the archive's binaries embed, each step converted
+/// (`archive::from_archive`). A part that builds -- the recorded suite,
+/// the codegen budgets, the book -- is refused.
+fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>, String> {
+    let mut converted = vec![Part::ExtractArchive(file.to_path_buf())];
+    for part in parts {
+        match part {
+            Part::ShippedCode => {}
+            Part::Steps(steps) => converted.push(Part::Steps(
+                steps
+                    .iter()
+                    .map(|step| archive::from_archive(step, root))
+                    .collect::<Result<_, _>>()?,
+            )),
+            Part::StressSuites(..) | Part::ExtractArchive(_) => converted.push(part),
+            Part::RecordedSuite | Part::Codegen | Part::Spec => {
+                return Err(format!(
+                    "`{}` builds, and a gate run from an archive builds nothing",
+                    part_labels(&part).join(", ")
+                ));
+            }
+        }
+    }
+    Ok(converted)
+}
+
+/// The archive `file` extracted over the checkout's `target/`, unless a
+/// call of the same CI job extracted this very archive already: a job runs
+/// a gate's steps one call each, and the suite's and the corpus's would
+/// otherwise both unpack it (`archive::identity` says when it may skip).
+fn run_extraction(
+    root: &Path,
+    file: &Path,
+    times: &mut Vec<(String, Duration)>,
+) -> Result<(), String> {
+    let identity = archive::identity(file, archive::ci_job().as_deref())?;
+    if let Some(identity) = &identity
+        && archive::extracted(root).as_deref() == Some(identity.as_str())
+    {
+        println!("\n==> extract the archive: extracted already");
+        return Ok(());
+    }
+    run(&archive::extract_step(file, root), root, times)?;
+    match identity {
+        Some(identity) => archive::mark_extracted(root, &identity),
+        None => Ok(()),
+    }
 }
 
 /// Runs `step` with its output shown, and records how long it took.
@@ -1270,6 +1414,8 @@ fn run_spec(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), Stri
 fn run_stress_suites(
     root: &Path,
     modes: &[String],
+    lowerings: Lowerings,
+    from_an_archive: bool,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
     let runs: Vec<(String, String)> = stress_suite_runs()
@@ -1281,14 +1427,14 @@ fn run_stress_suites(
     let machine = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     if let [(mode, variable)] = runs.as_slice() {
         let label = format!("stress {mode}");
-        let mut arguments = stress_suite_arguments(mode, &config, machine);
+        let mut arguments = stress_suite_arguments(mode, &config, machine, lowerings);
         arguments.push("--no-fail-fast".to_string());
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        return run(
-            &Step::cargo(&label, &arguments).with_environment(variable, "1"),
-            root,
-            times,
-        );
+        let mut step = Step::cargo(&label, &arguments).with_environment(variable, "1");
+        if from_an_archive {
+            step = archive::from_archive(&step, root)?;
+        }
+        return run(&step, root, times);
     }
     println!("\n==> the suite under {}, at once", names.join(", "));
     let logs = root.join(".temp");
@@ -1309,9 +1455,12 @@ fn run_stress_suites(
         let error_log = log
             .try_clone()
             .map_err(|error| format!("{}: {error}", log_path.display()))?;
-        let arguments = stress_suite_arguments(mode, &config, threads);
+        let arguments = stress_suite_arguments(mode, &config, threads, lowerings);
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        let step = Step::cargo("", &arguments).with_environment(variable, "1");
+        let mut step = Step::cargo("", &arguments).with_environment(variable, "1");
+        if from_an_archive {
+            step = archive::from_archive(&step, root)?;
+        }
         let child = command_of(&step, root)
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(error_log))
@@ -1384,10 +1533,11 @@ mod tests {
             .filter_map(|part| match part {
                 Part::Steps(steps) => Some(steps.iter().map(|step| step.label.as_str())),
                 Part::RecordedSuite
-                | Part::StressSuites(_)
+                | Part::StressSuites(..)
                 | Part::ShippedCode
                 | Part::Codegen
-                | Part::Spec => None,
+                | Part::Spec
+                | Part::ExtractArchive(_) => None,
             })
             .flatten()
             .collect();
@@ -1403,7 +1553,7 @@ mod tests {
         assert!(
             parts
                 .iter()
-                .any(|part| matches!(part, Part::StressSuites(modes) if modes.len() == STRESS_MODES.len() + 1))
+                .any(|part| matches!(part, Part::StressSuites(modes, Lowerings::Both) if modes.len() == STRESS_MODES.len() + 1))
         );
         assert!(parts.contains(&Part::Codegen));
         assert_eq!(
@@ -1431,7 +1581,7 @@ mod tests {
             kept,
             [
                 Part::ShippedCode,
-                Part::StressSuites(vec!["MOVES".to_string()])
+                Part::StressSuites(vec!["MOVES".to_string()], Lowerings::Both)
             ]
         );
         let kept = only(parts.clone(), "stress NO_JIT").expect("the run without the JIT");
@@ -1439,7 +1589,7 @@ mod tests {
             kept,
             [
                 Part::ShippedCode,
-                Part::StressSuites(vec!["NO_JIT".to_string()])
+                Part::StressSuites(vec!["NO_JIT".to_string()], Lowerings::Both)
             ]
         );
         let kept = only(parts.clone(), "run-corpus under MOVES").expect("a corpus run");
@@ -1776,24 +1926,60 @@ mod tests {
         }
     }
 
-    /// The stress workflow's matrix (`.github/workflows/stress.yml`) runs
-    /// every one of the group's runs, and nothing else, one a job.
-    #[test]
-    fn the_stress_workflow_runs_every_stress_run() {
+    /// The matrices of stress runs in the workflow `name` under
+    /// `.github/workflows/`: each `run:` key's list, written inline
+    /// (`run: [MOVES, …]`) or as the lines below it (`- MOVES`).
+    fn stress_matrices(name: &str) -> Vec<Vec<String>> {
         let workflow =
-            std::fs::read_to_string(repository_root().join(".github/workflows/stress.yml"))
-                .expect("the stress workflow");
-        let matrix: Vec<&str> = workflow
-            .lines()
-            .skip_while(|line| line.trim() != "run:")
-            .skip(1)
-            .map_while(|line| line.trim().strip_prefix("- "))
-            .collect();
+            std::fs::read_to_string(repository_root().join(".github/workflows").join(name))
+                .expect("the workflow");
+        let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
+        let mut matrices = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            if let Some(inline) = line.strip_prefix("run: [") {
+                let inline = inline
+                    .strip_suffix(']')
+                    .expect("an inline list ends its line");
+                matrices.push(
+                    inline
+                        .split(',')
+                        .map(|run| run.trim().to_string())
+                        .collect(),
+                );
+            } else if *line == "run:"
+                && lines
+                    .get(index + 1)
+                    .is_some_and(|next| next.starts_with("- "))
+            {
+                // `defaults: run:` holds no list.
+                matrices.push(
+                    lines[index + 1..]
+                        .iter()
+                        .map_while(|line| line.strip_prefix("- "))
+                        .map(str::to_string)
+                        .collect(),
+                );
+            }
+        }
+        matrices
+    }
+
+    /// Every matrix of stress runs -- the nightly workflow's one per
+    /// platform, the pull request's one -- runs every one of the group's
+    /// runs, and nothing else, one a job.
+    #[test]
+    fn the_stress_workflows_run_every_stress_run() {
         let runs: Vec<String> = stress_suite_runs()
             .into_iter()
             .map(|(mode, _)| mode)
             .collect();
-        assert_eq!(matrix, runs);
+        let nightly = stress_matrices("stress.yml");
+        assert_eq!(nightly.len(), 3, "Linux, macOS and Windows");
+        let pull_request = stress_matrices("tests.yml");
+        assert_eq!(pull_request.len(), 1, "Linux");
+        for matrix in nightly.iter().chain(&pull_request) {
+            assert_eq!(matrix, &runs);
+        }
     }
 
     #[test]
@@ -1836,13 +2022,42 @@ mod tests {
         assert!(shares[collect] > shares[no_jit]);
         assert_eq!(stress_threads(&modes, 1), vec![1; modes.len()]);
         assert_eq!(stress_threads(&["UNKNOWN", "NO_JIT"], 3), vec![3, 1]);
-        let arguments = stress_suite_arguments("MOVES", Path::new("generated.toml"), 3);
+        let arguments =
+            stress_suite_arguments("MOVES", Path::new("generated.toml"), 3, Lowerings::Both);
         assert!(
             arguments
                 .windows(2)
                 .any(|pair| pair == ["--test-threads", "3"]),
             "{arguments:?}"
         );
+    }
+
+    /// A pull request's stress runs leave the reference-lowered halves out
+    /// in the same expression as `debug_metadata`, since nextest runs the
+    /// union of several `-E`s; the nightly runs keep them.
+    #[test]
+    fn the_optimized_stress_group_leaves_the_reference_halves_out() {
+        let config = Path::new("generated.toml");
+        let filters = |mode: &str, lowerings| {
+            let arguments = stress_suite_arguments(mode, config, 2, lowerings);
+            arguments
+                .windows(2)
+                .filter(|pair| pair[0] == "-E")
+                .map(|pair| pair[1].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            filters("MOVES", Lowerings::OptimizedOnly),
+            [format!("not (binary(debug_metadata) | {REFERENCE_HALVES})")]
+        );
+        assert_eq!(
+            filters("WIDE", Lowerings::OptimizedOnly),
+            [format!("not ({REFERENCE_HALVES})")]
+        );
+        assert!(filters("WIDE", Lowerings::Both).is_empty());
+        assert!(group("stress-optimized").expect("a group").iter().any(
+            |part| matches!(part, Part::StressSuites(modes, Lowerings::OptimizedOnly) if modes.len() == STRESS_MODES.len() + 1)
+        ));
     }
 
     /// Every stress run takes a generated profile: WIDE the one that keeps
@@ -1852,7 +2067,7 @@ mod tests {
     fn every_stress_run_leaves_out_the_tests_it_cannot_reach_and_only_wide_checks_the_metadata() {
         let config = Path::new("generated.toml");
         for (mode, _) in stress_suite_runs() {
-            let arguments = stress_suite_arguments(&mode, config, 2);
+            let arguments = stress_suite_arguments(&mode, config, 2, Lowerings::Both);
             assert!(
                 arguments
                     .windows(2)
@@ -1870,7 +2085,7 @@ mod tests {
                     .any(|pair| pair == ["--profile", profile]),
                 "{mode} runs {profile}"
             );
-            let checks_metadata = !arguments.contains(&"not binary(debug_metadata)".to_string());
+            let checks_metadata = !arguments.contains(&"not (binary(debug_metadata))".to_string());
             assert_eq!(checks_metadata, mode == "WIDE", "{mode}");
         }
     }

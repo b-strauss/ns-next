@@ -1,10 +1,33 @@
 # Runs the commit gate (`cargo xtask gates commit`; CLAUDE.md, "The
 # gates") on Linux x64, Windows x64 and macOS on Apple silicon at every push
 # to master and every pull request -- the last the one place the AArch64
-# JIT runs natively rather than under QEMU. The stress modes run nightly in
-# a workflow of their own (`stress.yml`); the other end-of-batch gates
-# (benchmarks, codegen) stay local: a measurement on a shared runner says
-# nothing.
+# JIT runs natively rather than under QEMU -- and, on a pull request that
+# changes the runtime or the plugin, the end-of-batch gates the
+# development machine ran before (decided with the user on 2026-11-30):
+#
+# - `changes` says which: a changed path under `.github/runtime-paths.txt`'s
+#   prefixes is the runtime, one under `editors/jetbrains/` the plugin.
+# - The runtime's: the suites built once into a nextest archive
+#   (`archive.yml`), then from it each stress mode a job -- its suite
+#   under the optimized lowering only (`stress-optimized`; the nightly
+#   `stress.yml` runs both lowerings), run-corpus under both -- and the
+#   image round trips, the cache contention and the benchmark programs;
+#   the release checks and the codegen budgets build profiles of their
+#   own. All on Linux: none of them depends on the
+#   host, and the commit gate runs the platform-dependent code on all three.
+# - The plugin's: its verification against several IDEs.
+#
+# A push to master runs the commit gate and the release checks and codegen
+# budgets, the last two so that their builds are cached on master; a run
+# by hand runs the commit gate alone; the pull request ran the rest on the
+# same tree, and the nightly stress runs cover master. Every cache is
+# saved on master only and only read on a pull request (decided with the
+# user on 2026-11-30): the repository's caches are held to 10 GB, the
+# least recently used evicted first, and a pull request's copies of what
+# master holds pushed master's own entries out. Each xtask step is a step of its own (`--only`), so that
+# the log shows each one's time and outcome. Each timeout is three times
+# or more the job's length measured on PR #14 (2026-11-30;
+# `docs/design/README.md`, "The gates in the CI", has the lengths).
 
 name: Tests
 
@@ -17,6 +40,19 @@ on:
     paths-ignore:
       - "**/*.md"
   workflow_dispatch:
+
+# Debug builds here carry line tables only, not the full debug info a
+# developer's debugger reads: measured on PR #14 (2026-11-30), it takes a
+# quarter off rebuilding the workspace and linking its test binaries --
+# Linux 4.0 to 3.0 minutes, Windows 6.2 to 4.8 -- and changes no code. A
+# backtrace still names files and lines. The same in every workflow, so
+# that their builds share the caches.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  # The nextest profiles pin 18 threads for the development machine; these
+  # runners have three or four cores. A stress run passes its own.
+  NEXTEST_TEST_THREADS: num-cpus
 
 permissions:
   contents: read
@@ -34,11 +70,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      # The default profile pins 18 threads for the development machine;
-      # these runners have three or four cores.
-      NEXTEST_TEST_THREADS: num-cpus
-      CARGO_TERM_COLOR: always
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -46,13 +78,14 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
-      # Saved after a failing job too, so that a gate that finds something
-      # does not cost the next run its whole build. The stress workflow
-      # (`stress.yml`) restores the same build by its shared key.
+      # Saved on master only, after a failing job too, so that a gate that
+      # finds something does not cost the next run its whole build. The
+      # archive (`archive.yml`) restores the same build by its shared key.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: debug-build
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - uses: taiki-e/install-action@v2
         with:
@@ -94,18 +127,23 @@ jobs:
 
       # The commit group one step at a time (`--only`), each a check of its
       # own on the pull request; the group stays defined once, in xtask.
+      # Formatting, the specification's book and the corpus's parse ask
+      # the platform nothing, so they run on Linux alone; the lint, the
+      # suite, the doctests and the plugin's tests run on all three, since
+      # each compiles or runs code a platform decides (the memory layer,
+      # the JIT, starting a process).
       # Every call but formatting runs the shipped-code step first, at once
       # when current.
       # Each step runs however the ones before it ended, once the tasks are
       # built, so that a run reports every check, not only the first failure.
       - name: Format
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: cargo xtask gates commit --only format
 
       # Formatting rewrites the sources in place; a diff means a commit
       # that was not formatted.
       - name: Sources are formatted
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: git diff --exit-code
 
       - name: Shipped code
@@ -113,7 +151,7 @@ jobs:
         run: cargo xtask gates commit --only "shipped code"
 
       - name: Save the shipped code
-        if: ${{ !cancelled() && steps.shipped-code.outputs.cache-hit != 'true' && hashFiles('crates/ns-runtime/core-library/shipped-code.bin') != '' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.shipped-code.outputs.cache-hit != 'true' && hashFiles('crates/ns-runtime/core-library/shipped-code.bin') != '' }}
         uses: actions/cache/save@v4
         with:
           path: crates/ns-runtime/core-library/shipped-code.bin
@@ -135,13 +173,250 @@ jobs:
         run: cargo xtask gates commit --only doctests
 
       - name: Specification
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: cargo xtask gates commit --only "spec book"
 
       - name: Corpus parse
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: cargo xtask gates commit --only "corpus parse"
 
       - name: Plugin
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo xtask gates commit --only plugin
+
+  # What a pull request changed: the runtime -- a path under one of
+  # `.github/runtime-paths.txt`'s prefixes -- or the plugin. It fails
+  # closed: a diff or a list it cannot read fails the job, and with it
+  # every gate that needs it, rather than skipping them on a green pull
+  # request. A job skipped on its outputs reports "skipped"; a matrix job
+  # skipped whole reports one check under its unexpanded name, so a
+  # required check is better a job that needs all of them.
+  changes:
+    name: changes
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      runtime: ${{ steps.decide.outputs.runtime }}
+      plugin: ${{ steps.decide.outputs.plugin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: decide
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        # Each input read by a statement of its own, so that a failing
+        # `git diff` or `grep` fails the step; `--no-renames`, so that a
+        # file moved out of a runtime path counts by its old path too; `-z`,
+        # so that a path with a non-ASCII character, a tab or a quote comes
+        # as it is rather than quoted, which no prefix would match.
+        run: |
+          runtime=false
+          plugin=false
+          listed=$(grep -v '^[[:space:]]*#' .github/runtime-paths.txt)
+          mapfile -t prefixes < <(printf '%s\n' "$listed" | sed '/^[[:space:]]*$/d')
+          if [ "${#prefixes[@]}" -eq 0 ]; then
+            echo "no runtime paths listed" >&2
+            exit 1
+          fi
+          git diff -z --name-only --no-renames "$BASE"...HEAD > "$RUNNER_TEMP/changed"
+          mapfile -d '' -t changed < "$RUNNER_TEMP/changed"
+          for file in "${changed[@]}"; do
+            case "$file" in editors/jetbrains/*) plugin=true ;; esac
+            for prefix in "${prefixes[@]}"; do
+              case "$file" in "$prefix"*) runtime=true ;; esac
+            done
+          done
+          echo "runtime=$runtime plugin=$plugin"
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+          echo "plugin=$plugin" >> "$GITHUB_OUTPUT"
+
+  archive-linux:
+    name: archive
+    needs: changes
+    if: ${{ needs.changes.outputs.runtime == 'true' }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: ubuntu-latest
+
+  # Each stress mode, and the run without the JIT, a job: the suite under
+  # it from the archive, then run-corpus under it.
+  stress:
+    name: stress ${{ matrix.run }}
+    needs: archive-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
+        run:
+          - MOVES
+          - CACHES
+          - COLLECT
+          - SCAVENGE
+          - WIDE
+          - SUSPEND
+          - JIT
+          - EXIT
+          - ZONE
+          - OPTIMIZE
+          - DEOPT
+          - INVALIDATE
+          - PAUSE
+          - BREAKPOINTS
+          - STEP
+          - INSTALL
+          - NO_JIT
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/from-archive
+      - name: Suite under ${{ matrix.run }}
+        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() }}
+        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+
+  # The end-of-batch gates that run the debug build's tests, from the
+  # archive.
+  from-archive:
+    name: ${{ matrix.group }}
+    needs: archive-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: images
+            step: image round trips
+          - group: caches
+            step: cache contention
+          - group: benchmarks
+            step: benchmark programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # The benchmark programs' Java and Python counterparts.
+      - uses: actions/setup-java@v4
+        if: ${{ matrix.group == 'benchmarks' }}
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@v5
+        if: ${{ matrix.group == 'benchmarks' }}
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/from-archive
+      - name: ${{ matrix.step }}
+        run: tasks/xtask gates ${{ matrix.group }} --archive suite.tar.zst --only "${{ matrix.step }}"
+
+  # The end-of-batch gates that build profiles of their own: the suite
+  # without debug assertions and the lints for targets no runner here is,
+  # and the hot path's machine code for the target its budgets were
+  # measured for.
+  own-build:
+    name: ${{ matrix.group }}
+    needs: changes
+    # On a pull request that changes the runtime, and on every push to
+    # master, where nothing else would build their profiles into the cache
+    # the pull requests read. `!cancelled()` runs it on a push, where
+    # `changes` is skipped.
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.runtime == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: release-checks
+            targets: aarch64-pc-windows-msvc aarch64-apple-darwin
+            tools: cargo-nextest
+          - group: codegen
+            targets: x86_64-pc-windows-msvc
+            tools: cargo-show-asm
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Add the targets
+        run: rustup target add ${{ matrix.targets }}
+      # A cache of its own, since the profile is, saved on master only.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.group }}
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: ${{ matrix.tools }}
+      - name: Clear the tests' scratch directory
+        run: rm -rf target/tmp
+      - name: Restore the shipped code
+        uses: actions/cache/restore@v4
+        with:
+          path: crates/ns-runtime/core-library/shipped-code.bin
+          key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
+      - name: Build the tasks
+        id: build
+        run: cargo build --package xtask
+      - name: Shipped code
+        id: shipped-code
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ matrix.group }} --only "shipped code"
+      - name: Release checks
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "release checks"
+      - name: Lint without a JIT
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "lint without a JIT"
+      - name: Lint for Apple's JIT
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "lint for Apple's JIT"
+      - name: Codegen
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'codegen' }}
+        run: cargo xtask gates codegen --only codegen
+
+  # The plugin against several IDEs, which Gradle downloads once and
+  # `setup-gradle` keeps in its cache.
+  plugin-verification:
+    name: plugin verification
+    needs: changes
+    if: ${{ needs.changes.outputs.plugin == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug-build
+          save-if: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Clear the tests' scratch directory
+        shell: bash
+        run: rm -rf target/tmp
+      - name: Restore the shipped code
+        uses: actions/cache/restore@v4
+        with:
+          path: crates/ns-runtime/core-library/shipped-code.bin
+          key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
+      - name: Build the tasks
+        run: cargo build --package xtask
+      - name: Plugin verification
+        run: cargo xtask gates plugin-verification --only "plugin verification"
