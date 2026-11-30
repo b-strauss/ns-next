@@ -6,7 +6,6 @@
 //! its mark, if the agent marked it (`docs/design/debugger.md`, "Marking
 //! objects").
 
-use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use super::remote::{ModuleName, ValueDescription, ValueId, Variable, VariableValue};
@@ -75,7 +74,7 @@ pub(crate) struct StopValues {
     /// stands, and a full collection still reclaims an application
     /// nothing else holds, which counts the application's strong
     /// references (`interpreter/reclaim.rs`).
-    layouts: HashMap<(usize, usize), LaidOut>,
+    layouts: crate::hash::IdentityMap<(usize, usize), LaidOut>,
     /// The name each class object a description named is shown by
     /// (`Heap::class_display_name`), by the class object's identity key:
     /// a deep stack's values are mostly of a few classes. The key is the
@@ -85,13 +84,13 @@ pub(crate) struct StopValues {
     /// its stop), so only what an evaluation runs could, and its push
     /// forgets them. A rename an install makes keeps the class object, so
     /// the entries are forgotten with the layouts.
-    class_names: HashMap<usize, String>,
+    class_names: crate::hash::IdentityMap<usize, String>,
     /// What the stop named each body by, by what decides it
     /// (`stack::BodyKey`): a recursion's frames run the same body with
     /// the same class, and finding a body's declaration and naming it
     /// walks the heap's tables. Forgotten with the layouts, since an
     /// install renames a declaration without changing a frame's key.
-    bodies: HashMap<BodyKey, NamedEntry>,
+    bodies: crate::hash::IdentityMap<BodyKey, NamedEntry>,
 }
 
 /// A body a stop named, and the body, held weakly.
@@ -126,9 +125,9 @@ impl StopValues {
             first,
             held: Vec::new(),
             marks,
-            layouts: HashMap::new(),
-            class_names: HashMap::new(),
-            bodies: HashMap::new(),
+            layouts: crate::hash::IdentityMap::default(),
+            class_names: crate::hash::IdentityMap::default(),
+            bodies: crate::hash::IdentityMap::default(),
         }
     }
 
@@ -483,7 +482,7 @@ fn field_labels<'gc>(
             }
         })
         .collect();
-    let mut nearest: HashMap<Symbol, usize> = HashMap::new();
+    let mut nearest: crate::hash::IdentityMap<Symbol, usize> = crate::hash::IdentityMap::default();
     for field in declared.iter().flatten() {
         let level = nearest.entry(field.name).or_insert(field.level);
         *level = (*level).max(field.level);
@@ -492,7 +491,8 @@ fn field_labels<'gc>(
     // Numbered from the object's class upward, as the shadowed fields are
     // met reading up the chain; fields lie in level order, so that is the
     // reverse of field order.
-    let mut shadowed: HashMap<(Symbol, MixinId), u32> = HashMap::new();
+    let mut shadowed: crate::hash::IdentityMap<(Symbol, MixinId), u32> =
+        crate::hash::IdentityMap::default();
     let mut labels: Vec<FieldLabel> = Vec::with_capacity(field_count);
     for (index, field) in declared.iter().enumerate().rev() {
         let label = match field {
@@ -549,9 +549,10 @@ fn field_labels<'gc>(
 fn qualifiers(
     mutator: &Mutator<'_>,
     declared: &[Option<Declared>],
-    nearest: &HashMap<Symbol, usize>,
-) -> HashMap<(Symbol, MixinId), String> {
-    let mut declarers: HashMap<Symbol, Vec<(MixinId, Symbol)>> = HashMap::new();
+    nearest: &crate::hash::IdentityMap<Symbol, usize>,
+) -> crate::hash::IdentityMap<(Symbol, MixinId), String> {
+    let mut declarers: crate::hash::IdentityMap<Symbol, Vec<(MixinId, Symbol)>> =
+        crate::hash::IdentityMap::default();
     for field in declared.iter().flatten() {
         if nearest.get(&field.name) == Some(&field.level) {
             continue;
@@ -576,7 +577,7 @@ fn qualifiers(
             (false, false) => names.join("."),
         }
     };
-    let mut qualifiers = HashMap::new();
+    let mut qualifiers = crate::hash::IdentityMap::default();
     for (name, ids) in &declarers {
         let tiered: Vec<String> = ids
             .iter()

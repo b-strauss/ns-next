@@ -58,7 +58,7 @@ pub(crate) struct Breakpoints {
     /// Each patched slot, by its body's address and its index. The body
     /// is held, never named by its code id, which a full collection
     /// reclaims and mints again for another body.
-    patches: HashMap<(usize, usize), Patch>,
+    patches: crate::hash::IdentityMap<(usize, usize), Patch>,
     /// The slot a resumed stop goes past once (`PastOnce`).
     past_once: Option<PastOnce>,
     /// The reach of a slot whose stop was not made, which the frame's
@@ -122,7 +122,7 @@ pub(crate) struct Breakpoints {
     /// its body's address: the removal of the body's last patch, of
     /// whichever kind but the breakpoint stress mode's, switches it back
     /// on (`switch_fast_paths_back`).
-    switched_off: HashMap<usize, Rc<MixinMethod>>,
+    switched_off: crate::hash::IdentityMap<usize, Rc<MixinMethod>>,
     /// The attached debugger's arming lock, under which a step holds and
     /// drops its request bit (`debugger::stepping`), as the agent arms
     /// the poll under it; `None` while none is attached.
@@ -152,7 +152,7 @@ pub(crate) struct Breakpoints {
     /// other body takes its address, but a body nothing patched is not
     /// kept alive.
     #[cfg(debug_assertions)]
-    stressed: HashMap<usize, std::rc::Weak<CompiledCode>>,
+    stressed: crate::hash::IdentityMap<usize, std::rc::Weak<CompiledCode>>,
     /// How many times a `Breakpoint` arm went past a slot the breakpoint
     /// stress mode patched since the mode was last switched on.
     #[cfg(debug_assertions)]
@@ -576,10 +576,10 @@ struct Resolution {
     slots: Vec<Vec<(Rc<CompiledCode>, usize)>>,
     /// The address of every body walked, whether or not it has metadata:
     /// a body walked is one of the module's current bodies.
-    walked: HashSet<usize>,
+    walked: HashSet<usize, crate::hash::IdentityBuildHasher>,
     /// Every method of the module with a fast path, by its body's
     /// address.
-    fast_path_methods: HashMap<usize, Rc<MixinMethod>>,
+    fast_path_methods: crate::hash::IdentityMap<usize, Rc<MixinMethod>>,
 }
 
 impl Breakpoints {
@@ -1858,14 +1858,17 @@ fn resolve(mutator: &mut Mutator<'_>, name: &ModuleName, offsets: &[u32]) -> Opt
 fn module_bodies(
     mutator: &mut Mutator<'_>,
     name: &ModuleName,
-) -> Option<(PairedBodies, HashMap<usize, Rc<MixinMethod>>)> {
+) -> Option<(
+    PairedBodies,
+    crate::hash::IdentityMap<usize, Rc<MixinMethod>>,
+)> {
     let ids = mutator.heap.mixin_ids();
     let roots = module_roots(mutator, name);
     if roots.is_empty() {
         return None;
     }
     let mut bodies = Vec::new();
-    let mut fast_path_methods = HashMap::new();
+    let mut fast_path_methods = crate::hash::IdentityMap::default();
     for id in ids {
         let Some(mixin) = mutator.heap.mixin(id) else {
             continue;

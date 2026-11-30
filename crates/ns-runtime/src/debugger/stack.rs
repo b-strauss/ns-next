@@ -768,7 +768,7 @@ fn member_holding(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Member> {
 /// text bounds.
 fn family_holds(root: &Rc<CompiledCode>, code: &Rc<CompiledCode>) -> bool {
     let mut pending = vec![Rc::clone(root)];
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<usize, crate::hash::IdentityBuildHasher> = HashSet::default();
     while let Some(body) = pending.pop() {
         if Rc::ptr_eq(&body, code) {
             return true;
@@ -1267,7 +1267,7 @@ fn named_variables<'gc>(
     metadata: &BodyMetadata,
     read: &mut Vec<(String, Option<Value<'gc>>)>,
 ) {
-    let mut shown = HashSet::new();
+    let mut shown: HashSet<_, crate::hash::IdentityBuildHasher> = HashSet::default();
     for entry in metadata.variables.iter() {
         if shown.insert(entry.name) {
             read.push((entry.name.to_string(), reader.place(entry.place)));
