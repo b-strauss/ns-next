@@ -174,8 +174,24 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: cargo xtask gates commit --only "corpus parse"
 
+      # Temporary, removed before the branch merges: what the restored
+      # Gradle home holds on macOS, whose plugin tasks miss the build cache.
+      - name: Gradle build cache
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          echo "GRADLE_USER_HOME=$home"
+          du -sh "$home/caches" "$home/caches/build-cache-1" 2>&1 || true
+          ls "$home/caches/build-cache-1" 2>/dev/null | wc -l
+          cat "$home/gradle.properties" 2>/dev/null || true
+          ls -la "$home" || true
+
       - name: Plugin
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        # Temporary: each task's build cache key in the log, on macOS.
+        env:
+          GRADLE_OPTS: ${{ runner.os == 'macOS' && '-Dorg.gradle.caching.debug=true' || '' }}
         run: cargo xtask gates commit --only plugin
 
   # What a pull request changed: the runtime -- a path under one of
