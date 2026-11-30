@@ -1938,6 +1938,12 @@ mod tests {
             });
             let index = named_body.expect("a cell names a compiled body");
             let lean = u32::try_from(index).expect("a body index");
+            // Neither earlier assertion trips: the cells' check computes
+            // each expected cell from the slot, which still names the
+            // body whatever its `lean` says, so the cell agrees with its
+            // entry; and `value` is a method, which no machine entry row
+            // names. Their messages lack "a twin's start", so a breach
+            // reported on either path fails the test loudly.
             mutator.jit.bodies[index].lean = Some(lean);
             mutator.verify_code_zone_holders();
         });

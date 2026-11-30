@@ -18776,6 +18776,7 @@ mod tests {
     /// words of a `ByteArray` are no pointers, so an old one holding them
     /// needs no entry.
     #[cfg(debug_assertions)]
+    // spec: vm.heap.format-decides-pointer-words
     // spec: vm.heap.remembered-set-exact
     #[test]
     fn the_verification_reads_no_young_object_in_an_old_object_s_bytes() {

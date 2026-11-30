@@ -4669,6 +4669,46 @@ mod tests {
         );
     }
 
+    /// A filled slot of a polymorphic block whose cell disagrees with it
+    /// is reported by its block and slot.
+    // spec: vm.machine.cells-follow-entries
+    #[test]
+    fn the_verification_finds_a_polymorphic_block_slot_s_cell_disagreeing_with_its_slot() {
+        let jit = JitState::new();
+        let mut caches = InlineCaches::new();
+        let index = caches.fresh_range(1).index();
+        let slot = |field| Target::Slot {
+            field,
+            kind: AccessorKind::Getter,
+            chain: Chain::Public,
+            level: ApplicationIndex::UNREGISTERED,
+            recorded_guard: DispatchId::NONE,
+        };
+        let guard = |number: u32| DispatchId::from_counter(DispatchId::FIRST_MINTED + number);
+        for number in 0..3 {
+            caches.advance_public(index, guard(number), slot(number), false, &jit);
+        }
+        let Target::Polymorphic { block, .. } = caches.sites[index].target else {
+            panic!("three guards make a polymorphic site");
+        };
+        assert_eq!(caches.verify_cells_against(&|_| None, &jit), Ok(()));
+        let position = 1;
+        let cell = caches.cells.block_cell(block, position);
+        caches.cells.write_block_cell(
+            block,
+            position,
+            Cell {
+                level: cell.level + 1,
+                ..cell
+            },
+        );
+        let problem = breach_found(&caches, &jit);
+        assert!(
+            problem.starts_with(&format!("block {block} slot {position}: the cell reads")),
+            "{problem}"
+        );
+    }
+
     /// Every vacant row is read, wherever it stands in its run of vacant
     /// entries: right before the filled one, right after it, and the last.
     // spec: vm.machine.cells-follow-entries
