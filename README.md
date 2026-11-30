@@ -177,8 +177,8 @@ cargo xtask gates codegen
 cargo xtask gates stress
 # the JetBrains plugin against several IDEs, which it downloads
 cargo xtask gates plugin-verification
-# images, caches, benchmarks, release-checks, codegen and stress, for a
-# batch that changed the runtime
+# images, caches, benchmarks, release-checks, codegen and stress at once,
+# by hand: the CI runs them on a pull request that changes the runtime
 cargo xtask gates end-of-batch
 # in Docker, on demand: the suite for x86_64 Linux, and for AArch64 Linux
 # under QEMU

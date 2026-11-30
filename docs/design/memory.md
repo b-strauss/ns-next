@@ -1156,9 +1156,9 @@ break.
 
 The stress runs are gates: `CLAUDE.md` requires the whole suite and
 `run-corpus` — every runnable module through `run` and through `build` then
-`load` — under the variable, on a pull request under the optimized lowering
-and every night under both (`CLAUDE.md`, "The gates"), as the
-`finishing-a-batch` skill lists them. A release build contains none of it:
+`load` — under the variable, on a pull request the suite under the
+optimized lowering and `run-corpus` under both, every night both under both
+(`CLAUDE.md`, "The gates"), as the `finishing-a-batch` skill lists them. A release build contains none of it:
 the epoch, the move, the schedule and the test hooks
 (`Interpreter::move_now`, `moves`, `stress_safepoints`, `set_stress_moves`)
 are `#[cfg(debug_assertions)]`, and only the poll is left, whose price is

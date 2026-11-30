@@ -11,9 +11,9 @@
 # suite under the mode, then run-corpus under it. The release checks run
 # here on macOS too, where a size a type takes under AArch64's JIT shows.
 #
-# Each timeout is about three times the longest job measured from an
-# archive on PR #14 (2026-11-30): on Windows COLLECT's 24 minutes, the
-# archive 12.
+# Each timeout is about three times the longest job measured on PR #14
+# (2026-11-30): COLLECT under both lowerings, 34 minutes on Windows
+# (`docs/design/README.md`, "The gates in the CI", has the lengths).
 
 name: Stress
 
@@ -30,6 +30,10 @@ on:
 # that their builds share the caches.
 env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  # The nextest profiles pin 18 threads for the development machine; these
+  # runners have three or four cores. A stress run passes its own.
+  NEXTEST_TEST_THREADS: num-cpus
 
 permissions:
   contents: read
@@ -69,7 +73,7 @@ jobs:
   # An archive per platform, each platform's runs needing only its own, so
   # that a slower platform's build holds none of the others back.
   archive-linux:
-    name: archive Linux
+    name: archive
     needs: changed
     if: ${{ needs.changed.outputs.run == 'true' }}
     uses: ./.github/workflows/archive.yml
@@ -77,7 +81,7 @@ jobs:
       os: ubuntu-latest
 
   archive-macos:
-    name: archive macOS
+    name: archive
     needs: changed
     if: ${{ needs.changed.outputs.run == 'true' }}
     uses: ./.github/workflows/archive.yml
@@ -85,7 +89,7 @@ jobs:
       os: macos-latest
 
   archive-windows:
-    name: archive Windows
+    name: archive
     needs: changed
     if: ${{ needs.changed.outputs.run == 'true' }}
     uses: ./.github/workflows/archive.yml
@@ -104,9 +108,7 @@ jobs:
         # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
         run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
     runs-on: ubuntu-latest
-    timeout-minutes: 75
-    env:
-      CARGO_TERM_COLOR: always
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
@@ -127,9 +129,7 @@ jobs:
       matrix:
         run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
     runs-on: macos-latest
-    timeout-minutes: 75
-    env:
-      CARGO_TERM_COLOR: always
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
@@ -150,9 +150,7 @@ jobs:
       matrix:
         run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
     runs-on: windows-latest
-    timeout-minutes: 75
-    env:
-      CARGO_TERM_COLOR: always
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
@@ -173,8 +171,6 @@ jobs:
     if: ${{ needs.changed.outputs.run == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 45
-    env:
-      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned toolchain

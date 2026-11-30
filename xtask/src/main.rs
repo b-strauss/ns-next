@@ -136,9 +136,9 @@ fn stress_suite_arguments(
     if lowerings == Lowerings::OptimizedOnly {
         left_out.push(REFERENCE_HALVES);
     }
-    let filter = format!("not ({})", left_out.join(" | "));
-    if !left_out.is_empty() {
-        arguments.extend(["-E", &filter]);
+    let filter = (!left_out.is_empty()).then(|| format!("not ({})", left_out.join(" | ")));
+    if let Some(filter) = &filter {
+        arguments.extend(["-E", filter]);
     }
     let threads = threads.to_string();
     arguments.extend(["--test-threads", &threads]);
@@ -552,6 +552,9 @@ enum Part {
     ShippedCode,
     /// The codegen budgets over this checkout (`codegen.rs`).
     Codegen,
+    /// The nextest archive at the path extracted over the checkout's
+    /// `target/`, unless this archive already is (`archive.rs`).
+    ExtractArchive(PathBuf),
     /// The specification's book checked and rendered (`spec.rs`), in this
     /// process: a `cargo run -p xtask` step would rebuild the running
     /// executable, which Windows keeps locked.
@@ -933,6 +936,7 @@ fn main() -> ExitCode {
             }
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
+            Part::ExtractArchive(file) => run_extraction(&root, file, &mut times),
         };
         if let Err(failure) = outcome {
             report(&times);
@@ -1162,6 +1166,7 @@ fn part_labels(part: &Part) -> Vec<String> {
         Part::ShippedCode => vec!["shipped code".to_string()],
         Part::Codegen => vec!["codegen".to_string()],
         Part::Spec => vec!["spec book".to_string()],
+        Part::ExtractArchive(_) => vec!["extract the archive".to_string()],
     }
 }
 
@@ -1318,7 +1323,7 @@ fn write_archive(root: &Path, file: &Path) -> Result<(), String> {
 /// (`archive::from_archive`). A part that builds -- the recorded suite,
 /// the codegen budgets, the book -- is refused.
 fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>, String> {
-    let mut converted = vec![Part::Steps(vec![archive::extract_step(file, root)])];
+    let mut converted = vec![Part::ExtractArchive(file.to_path_buf())];
     for part in parts {
         match part {
             Part::ShippedCode => {}
@@ -1328,7 +1333,7 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
                     .map(|step| archive::from_archive(step, root))
                     .collect::<Result<_, _>>()?,
             )),
-            Part::StressSuites(..) => converted.push(part),
+            Part::StressSuites(..) | Part::ExtractArchive(_) => converted.push(part),
             Part::RecordedSuite | Part::Codegen | Part::Spec => {
                 return Err(format!(
                     "`{}` builds, and a gate run from an archive builds nothing",
@@ -1338,6 +1343,24 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
         }
     }
     Ok(converted)
+}
+
+/// The archive `file` extracted over the checkout's `target/`, unless the
+/// last extraction there was of this very archive: a CI job runs a gate's
+/// steps one call each, and the suite's and the corpus's would otherwise
+/// both unpack it.
+fn run_extraction(
+    root: &Path,
+    file: &Path,
+    times: &mut Vec<(String, Duration)>,
+) -> Result<(), String> {
+    let identity = archive::identity(file)?;
+    if archive::extracted(root).as_deref() == Some(identity.as_str()) {
+        println!("\n==> extract the archive: extracted already");
+        return Ok(());
+    }
+    run(&archive::extract_step(file, root), root, times)?;
+    archive::mark_extracted(root, &identity)
 }
 
 /// Runs `step` with its output shown, and records how long it took.
@@ -1507,7 +1530,8 @@ mod tests {
                 | Part::StressSuites(..)
                 | Part::ShippedCode
                 | Part::Codegen
-                | Part::Spec => None,
+                | Part::Spec
+                | Part::ExtractArchive(_) => None,
             })
             .flatten()
             .collect();

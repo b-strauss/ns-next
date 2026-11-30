@@ -8,22 +8,21 @@
 # - `changes` says which: a changed path under `.github/runtime-paths.txt`'s
 #   prefixes is the runtime, one under `editors/jetbrains/` the plugin.
 # - The runtime's: the suites built once into a nextest archive
-#   (`archive.yml`), then from it each stress mode a job, under the
-#   optimized lowering only (`stress-optimized`; the nightly `stress.yml`
-#   runs both lowerings), and the image round trips, the cache contention
-#   and the benchmark programs; the release checks and the codegen budgets
-#   build profiles of their own. All on Linux: none of them depends on the
+#   (`archive.yml`), then from it each stress mode a job -- its suite
+#   under the optimized lowering only (`stress-optimized`; the nightly
+#   `stress.yml` runs both lowerings), run-corpus under both -- and the
+#   image round trips, the cache contention and the benchmark programs;
+#   the release checks and the codegen budgets build profiles of their
+#   own. All on Linux: none of them depends on the
 #   host, and the commit gate runs the platform-dependent code on all three.
 # - The plugin's: its verification against several IDEs.
 #
-# A push to master runs the commit gate alone; the pull request ran the
-# rest on the same tree, and the nightly stress runs cover master. Each
-# xtask step is a step of its own (`--only`), so that the log shows each
-# one's time and outcome. Each timeout is about three times the job's
-# length measured on PR #14 (2026-11-30): the commit gate about 30
-# minutes, a stress job at most 10, the image round trips, the cache
-# contention and the benchmark programs at most 8, the release checks 13
-# and the codegen budgets 5.
+# A push to master, and a run by hand, runs the commit gate alone; the
+# pull request ran the rest on the same tree, and the nightly stress runs
+# cover master. Each xtask step is a step of its own (`--only`), so that
+# the log shows each one's time and outcome. Each timeout is three times
+# or more the job's length measured on PR #14 (2026-11-30;
+# `docs/design/README.md`, "The gates in the CI", has the lengths).
 
 name: Tests
 
@@ -45,6 +44,10 @@ on:
 # that their builds share the caches.
 env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: always
+  # The nextest profiles pin 18 threads for the development machine; these
+  # runners have three or four cores. A stress run passes its own.
+  NEXTEST_TEST_THREADS: num-cpus
 
 permissions:
   contents: read
@@ -63,11 +66,6 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    env:
-      # The default profile pins 18 threads for the development machine;
-      # these runners have three or four cores.
-      NEXTEST_TEST_THREADS: num-cpus
-      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
 
@@ -181,8 +179,12 @@ jobs:
         run: cargo xtask gates commit --only plugin
 
   # What a pull request changed: the runtime -- a path under one of
-  # `.github/runtime-paths.txt`'s prefixes -- or the plugin. A job that
-  # skips on it reports "skipped", which a required check takes as passed.
+  # `.github/runtime-paths.txt`'s prefixes -- or the plugin. It fails
+  # closed: a diff or a list it cannot read fails the job, and with it
+  # every gate that needs it, rather than skipping them on a green pull
+  # request. A job skipped on its outputs reports "skipped"; a matrix job
+  # skipped whole reports one check under its unexpanded name, so a
+  # required check is better a job that needs all of them.
   changes:
     name: changes
     if: ${{ github.event_name == 'pull_request' }}
@@ -199,17 +201,26 @@ jobs:
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+        # Each input read by a statement of its own, so that a failing
+        # `git diff` or `grep` fails the step; `--no-renames`, so that a
+        # file moved out of a runtime path counts by its old path too.
         run: |
           runtime=false
           plugin=false
-          mapfile -t prefixes < <(grep -v '^[[:space:]]*#' .github/runtime-paths.txt | sed '/^[[:space:]]*$/d')
+          listed=$(grep -v '^[[:space:]]*#' .github/runtime-paths.txt)
+          mapfile -t prefixes < <(printf '%s\n' "$listed" | sed '/^[[:space:]]*$/d')
+          if [ "${#prefixes[@]}" -eq 0 ]; then
+            echo "no runtime paths listed" >&2
+            exit 1
+          fi
+          changed=$(git diff --name-only --no-renames "$BASE"...HEAD)
           while read -r file; do
             [ -z "$file" ] && continue
             case "$file" in editors/jetbrains/*) plugin=true ;; esac
             for prefix in "${prefixes[@]}"; do
               case "$file" in "$prefix"*) runtime=true ;; esac
             done
-          done < <(git diff --name-only "$BASE"...HEAD)
+          done <<< "$changed"
           echo "runtime=$runtime plugin=$plugin"
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
           echo "plugin=$plugin" >> "$GITHUB_OUTPUT"
@@ -251,8 +262,6 @@ jobs:
           - NO_JIT
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: always
     defaults:
       run:
         shell: bash
@@ -282,8 +291,6 @@ jobs:
             step: benchmark programs
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CARGO_TERM_COLOR: always
     defaults:
       run:
         shell: bash
@@ -323,8 +330,6 @@ jobs:
             tools: cargo-show-asm
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      CARGO_TERM_COLOR: always
     defaults:
       run:
         shell: bash
@@ -334,7 +339,9 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Add the targets
         run: rustup target add ${{ matrix.targets }}
-      # A cache of its own, since the profile is.
+      # A cache of its own, since the profile is. It is saved in the pull
+      # request's scope only -- these jobs never run on master -- so each
+      # pull request's first run builds the profile cold.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.group }}
@@ -390,6 +397,14 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Clear the tests' scratch directory
+        shell: bash
+        run: rm -rf target/tmp
+      - name: Restore the shipped code
+        uses: actions/cache/restore@v4
+        with:
+          path: crates/ns-runtime/core-library/shipped-code.bin
+          key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
       - name: Build the tasks
         run: cargo build --package xtask
       - name: Plugin verification

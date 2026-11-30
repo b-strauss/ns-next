@@ -5,8 +5,10 @@
 //! the shipped code, then the archive; `cargo xtask gates <group>...
 //! --archive <file>` extracts it over the checkout's `target/` and runs
 //! each nextest step from it and each `run-corpus` step through its
-//! `ns-next`. A step that would build anything else is refused, since
-//! what it built would not be what the archive holds. The extraction
+//! `ns-next`, extracting it once however many calls run its steps. A step
+//! that would build anything else -- another cargo command, the plugin's
+//! Gradle build, a Docker group -- is refused, since what it built would
+//! not be what the archive holds. The extraction
 //! lands where cargo built the archive's files, since a test names what
 //! it starts and writes by the paths cargo gave it then
 //! (`CARGO_BIN_EXE_ns-next`, `CARGO_TARGET_TMPDIR`): the archive is
@@ -21,6 +23,43 @@ use crate::{Program, Step};
 /// The archive's target directory once extracted: the checkout's own.
 fn target_directory(root: &Path) -> PathBuf {
     root.join("target")
+}
+
+/// Where the identity of the archive last extracted is kept, beside the
+/// metadata the extraction wrote.
+fn marker(root: &Path) -> PathBuf {
+    target_directory(root)
+        .join("nextest")
+        .join("extracted-archive")
+}
+
+/// What tells one archive file from another: its path, length and time of
+/// modification, so that a new archive at the same path is extracted anew.
+pub(crate) fn identity(file: &Path) -> Result<String, String> {
+    let metadata =
+        std::fs::metadata(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let path = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    Ok(format!(
+        "{}\n{}\n{modified}",
+        path.display(),
+        metadata.len()
+    ))
+}
+
+/// The identity of the archive last extracted over `root`'s `target/`.
+pub(crate) fn extracted(root: &Path) -> Option<String> {
+    std::fs::read_to_string(marker(root)).ok()
+}
+
+/// Records that the archive of `identity` is what `target/` now holds.
+pub(crate) fn mark_extracted(root: &Path, identity: &str) -> Result<(), String> {
+    let path = marker(root);
+    std::fs::write(&path, identity).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The archived `ns-next`, which a `run-corpus` step runs.
@@ -107,16 +146,20 @@ fn narrowed_by_filters(arguments: &[&str]) -> Result<Vec<String>, String> {
 /// becomes the archived `ns-next`. Every other cargo step, and a nextest
 /// run in another cargo profile, is refused.
 pub(crate) fn from_archive(step: &Step, root: &Path) -> Result<Step, String> {
-    if step.program != Program::Cargo {
-        return Ok(step.clone());
-    }
-    let arguments: Vec<&str> = step.arguments.iter().map(String::as_str).collect();
     let refusal = || {
         format!(
             "`{}` builds, and a gate run from an archive builds nothing",
             step.label
         )
     };
+    match step.program {
+        Program::Cargo => {}
+        Program::ArchivedNsNext => return Ok(step.clone()),
+        // The plugin's Gradle build runs Cargo, and a Docker group builds
+        // in its container.
+        Program::Gradle | Program::Docker => return Err(refusal()),
+    }
+    let arguments: Vec<&str> = step.arguments.iter().map(String::as_str).collect();
     match arguments.as_slice() {
         ["nextest", "run", rest @ ..] => {
             if rest.contains(&"--cargo-profile") {
@@ -245,5 +288,24 @@ mod tests {
             ],
         );
         assert!(from_archive(&release, root).is_err());
+        let plugin = Step::gradle("plugin", &["check"]);
+        assert!(from_archive(&plugin, root).is_err());
+    }
+
+    /// An archive extracted once is not extracted again by the next step's
+    /// call; another archive, or the same one written anew, is.
+    #[test]
+    fn an_archive_is_extracted_once() {
+        let root = std::env::temp_dir().join(format!("xtask-archive-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("target").join("nextest")).expect("a scratch directory");
+        let file = root.join("suite.tar.zst");
+        std::fs::write(&file, b"one").expect("an archive");
+        assert_eq!(extracted(&root), None);
+        let first = identity(&file).expect("an identity");
+        mark_extracted(&root, &first).expect("the marker");
+        assert_eq!(extracted(&root).as_deref(), Some(first.as_str()));
+        std::fs::write(&file, b"another").expect("a new archive");
+        assert_ne!(identity(&file).expect("an identity"), first);
+        std::fs::remove_dir_all(&root).expect("the scratch directory removed");
     }
 }

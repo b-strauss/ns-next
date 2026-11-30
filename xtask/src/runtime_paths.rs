@@ -143,6 +143,20 @@ mod tests {
         }
     }
 
+    /// The list reads alike in the workflow's bash, which neither trims a
+    /// line nor drops a carriage return, and in these tests: a prefix with
+    /// trailing space or a CRLF line would match no path in the CI and turn
+    /// every pull request's runtime gates off unseen.
+    #[test]
+    fn every_line_is_its_own_trimmed_form() {
+        let text = std::fs::read_to_string(root().join(".github/runtime-paths.txt"))
+            .expect("the runtime paths are listed");
+        assert!(!text.contains('\r'), "the list has LF line ends only");
+        for line in text.split('\n') {
+            assert_eq!(line, line.trim(), "{line:?} has surrounding space");
+        }
+    }
+
     /// Blank lines and comments are no prefixes.
     #[test]
     fn comments_and_blank_lines_are_skipped() {

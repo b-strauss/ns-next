@@ -534,17 +534,19 @@ once, and a broken build reached `master`.
   plugin's tests compile or run code a platform decides and run on all
   three.
 - **A pull request that changes the runtime**: its `changes` job matches
-  the changed paths against `.github/runtime-paths.txt` -- the crates
-  `ns-next` is built from, which `xtask/src/runtime_paths.rs` holds the
-  list to, and what the gates run -- and on a match the runtime's groups
-  run on Linux. One job builds the suites into a nextest archive
+  the changed paths, a renamed file by its old path too, against
+  `.github/runtime-paths.txt` -- the crates `ns-next` is built from, which
+  `xtask/src/runtime_paths.rs` holds the list to, and what the gates run
+  -- and on a match the runtime's groups run on Linux. It fails closed: a
+  diff or a list it cannot read fails it, and every gate with it, rather
+  than skipping them. One job builds the suites into a nextest archive
   (`cargo xtask archive`, `.github/workflows/archive.yml`), and every
   stress run of `stress-optimized` -- the stress group with each suite's
   reference-lowered halves (`::reference`, `::reference::<path>`) left
   out -- and `images`, `caches` and `benchmarks` run from it, a job each
   (`--archive`, `xtask/src/archive.rs`), extracted over the checkout's
   `target/`, since a test names what it starts by the paths cargo built
-  it with. `release-checks` and `codegen` build profiles of their own.
+  it with, once however many of a job's steps run from it. `release-checks` and `codegen` build profiles of their own.
 - **A pull request that changes `editors/jetbrains/`**:
   `plugin-verification`.
 - **Every night that `master` changed, and by hand**

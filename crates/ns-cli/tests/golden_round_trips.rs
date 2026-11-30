@@ -5,9 +5,9 @@
 //! differs, and filters by name (`cargo nextest run -p ns-cli --test
 //! golden_round_trips lazy`); run as one loop, it was most of the suite's
 //! time, and almost all of it under the stress modes. It doubles the
-//! goldens' cost, so it runs in a nextest profile of its own, for a commit
-//! that touches the image format or the instruction encoding and at the
-//! end of a batch: `cargo nextest run -p ns-cli --profile images`. Beside
+//! goldens' cost, so it runs in a nextest profile of its own, a job of its
+//! own on a pull request that changes the runtime:
+//! `cargo nextest run -p ns-cli --profile images`. Beside
 //! each, the debugger's oracle over the loaded artifact: every body the
 //! image carries compiles again alike from the text it carries
 //! (`docs/design/debugger.md`, decision 14).
