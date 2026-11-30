@@ -1,0 +1,32 @@
+# The paths whose change makes a pull request run the runtime's gates --
+# the stress runs, the image round trips, the cache contention, the
+# benchmark programs, the release checks and the codegen budgets
+# (`.github/workflows/tests.yml`, its `changes` job): one path prefix a
+# line, a changed file matching when its path starts with one. Every crate
+# `ns-next` is built from is here, which `xtask/src/runtime_paths.rs`'s
+# tests hold the list to; the analyzer and the plugin are not, since a
+# stress mode reaches nothing of theirs that the commit gate does not.
+
+# The crates `ns-next` is built from.
+crates/ns-cli/
+crates/ns-runtime/
+crates/ns-syntax/
+crates/ns-tooling/
+crates/ns-memory/
+crates/ns-assembler/
+
+# What the gates run.
+goldens/
+corpus/
+benchmarks/
+xtask/
+
+# How they are built and run.
+Cargo.toml
+Cargo.lock
+rust-toolchain.toml
+.cargo/
+.config/nextest.toml
+.github/workflows/
+.github/actions/
+.github/runtime-paths.txt

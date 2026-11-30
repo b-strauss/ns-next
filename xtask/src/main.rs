@@ -26,6 +26,7 @@ mod archive;
 mod codegen;
 mod mcp;
 mod references;
+mod runtime_paths;
 mod spec;
 mod unreached;
 
