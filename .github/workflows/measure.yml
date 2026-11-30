@@ -1,0 +1,143 @@
+# Temporary, removed before the branch is merged: one measuring run of the
+# pull request's end-of-batch gates -- the stress runs under the optimized
+# lowering on Linux, the five other end-of-batch gates on Linux -- and of
+# the stress runs under both lowerings on Windows, so that the gates' move
+# into the CI is laid out by measured durations.
+
+name: Measure
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  stress:
+    name: ${{ matrix.group }} ${{ matrix.run }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        run:
+          - MOVES
+          - CACHES
+          - COLLECT
+          - SCAVENGE
+          - WIDE
+          - SUSPEND
+          - JIT
+          - EXIT
+          - ZONE
+          - OPTIMIZE
+          - DEOPT
+          - INVALIDATE
+          - PAUSE
+          - BREAKPOINTS
+          - STEP
+          - INSTALL
+          - NO_JIT
+        include:
+          - os: ubuntu-latest
+            group: stress-optimized
+          - os: windows-latest
+            group: stress
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug-build
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Clear the tests' scratch directory
+        shell: bash
+        run: rm -rf target/tmp
+      - name: Build the tasks
+        id: build
+        run: cargo build --package xtask
+      - name: Shipped code
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ matrix.group }} --only "shipped code"
+      - name: Suite under ${{ matrix.run }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ matrix.group }} --only "stress ${{ matrix.run }}"
+      - name: Corpus
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ matrix.group }} --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+
+  gate:
+    name: ${{ matrix.group }} (ubuntu-latest)
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [images, caches, benchmarks, release-checks, codegen]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Add the targets the release checks lint and codegen lists
+        run: rustup target add aarch64-pc-windows-msvc aarch64-apple-darwin x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ (matrix.group == 'release-checks' || matrix.group == 'codegen') && matrix.group || 'debug-build' }}
+          save-if: ${{ matrix.group == 'release-checks' || matrix.group == 'codegen' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-show-asm
+      - uses: actions/setup-java@v4
+        if: ${{ matrix.group == 'benchmarks' }}
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@v5
+        if: ${{ matrix.group == 'benchmarks' }}
+        with:
+          python-version: "3.13"
+      - name: Clear the tests' scratch directory
+        shell: bash
+        run: rm -rf target/tmp
+      - name: Build the tasks
+        id: build
+        run: cargo build --package xtask
+      # Each step of the group a step of its own (`--only`), so that the
+      # log shows each one's time and outcome.
+      - name: Shipped code
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ matrix.group }} --only "shipped code"
+      - name: Image round trips
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'images' }}
+        run: cargo xtask gates images --only "image round trips"
+      - name: Cache contention
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'caches' }}
+        run: cargo xtask gates caches --only "cache contention"
+      - name: Benchmark programs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'benchmarks' }}
+        run: cargo xtask gates benchmarks --only "benchmark programs"
+      - name: Release checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "release checks"
+      - name: Lint without a JIT
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "lint without a JIT"
+      - name: Lint for Apple's JIT
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "lint for Apple's JIT"
+      - name: Codegen
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.group == 'codegen' }}
+        run: cargo xtask gates codegen --only codegen
