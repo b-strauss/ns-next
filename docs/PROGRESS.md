@@ -9336,6 +9336,10 @@ those summed times, COLLECT takes 6, ZONE 3 and BREAKPOINTS, INVALIDATE
 and SUSPEND 1 each, and the group's wall time fell again, from 747.5 to
 561.1 s, the suites ending between 301 s (WIDE) and 558 s (COLLECT).
 
-Three ways to make the runs faster still change what is built or checked
-and are left to the user, with the profile's numbers
-(`OPEN-WORK.md`, "Next").
+The ways to make the runs faster that change what is built or checked
+went to the user (2026-11-30): the stress runs at a pull request take the
+optimized lowering only and the nightly run both, with the gates' move
+into the CI; `opt-level = 2` is measured in the CI first; the
+reference-lowered artifact stays open; the move and scavenge modes'
+pacing floor stays at 2,000 ([memory.md](design/memory.md); `OPEN-WORK.md`,
+"Next").

@@ -25,36 +25,41 @@ every pull request that changes the runtime, its long modes split by
 Enterprise) and probably Windows nightly as now, `timeout-minutes` on
 every job, about 30 minutes a pull request; Windows' stress durations in
 the CI measured first. CLAUDE.md's gate table, the `finishing-a-batch`
-skill and `.github/workflows/` change with it. Three decisions on the
-stress runs' cost are the user's, each changing what is built or checked,
-estimated by the second profile of the stress runs, taken before that
-round's work (2026-11-30, a debug build on Windows x64), and restated
-where the round's last stress run (the summed test times of its modes,
-14,321 s together) changes them:
+skill and `.github/workflows/` change with it. Its stress runs split the
+lowerings (decided with the user on 2026-11-30): at a pull request the
+stress modes run the optimized lowering only, and the nightly stress run
+on `master` (`.github/workflows/stress.yml`) runs both under every mode,
+so that nothing the reference lowering checks under stress -- every send
+uncached, every conditional and loop a closure, the frames, reifications
+and non-local returns that come with them -- goes unchecked, only found a
+night later. The reference lowering's share of each mode's summed test
+time, in the stress run of 2026-11-30 (14,321 s together), by the tests'
+names: NO_JIT 40%, ZONE 30%, STEP 51%, CACHES 52%, SCAVENGE 55%, MOVES
+69%, COLLECT 73% -- COLLECT the mode that bounds the group --,
+concentrated in the 58 reference-lowered goldens under
+`runtime/optimizer` and `runtime/jit` and `ns-runtime`'s reference JIT
+tests. Two more questions on the stress runs' cost go with it:
 
-- *The dev profile at `opt-level = 2`* instead of 1: about 10% off every
-  mode's time -- about 1,400 s summed over the group now -- for slower
-  builds and worse stepping in a debugger.
-- *A reference-lowered shipped artifact in debug builds*: a
-  reference-lowered boot compiles the shipped source by design, about
-  18 ms of a debug process's in-process boot before the round (a whole
-  reference-lowered run of `hello.ns` 32.5 ms of process time after
-  it); an embedded artifact compiled by the reference lowering would
-  save about 300 s summed by the profile's estimate, but contradicts the reference
-  lowering's role as an oracle that compiles everything afresh
-  (`shipped_code/mod.rs`, the documentation of where a boot takes the
-  shipped modules' mixins from; [core-library.md](design/core-library.md),
-  "The embedded shipped code").
-- *The reference lowering under the stress modes*, and the move and
-  scavenge modes' pacing floor. The reference lowering's share of each
-  mode's summed test time in the round's last run, by the tests' names:
-  NO_JIT 40%, ZONE 30%, STEP 51%, CACHES 52%, SCAVENGE 55%, MOVES 69%,
-  COLLECT 73% -- COLLECT the mode that bounds the group --, concentrated in the 58 reference-lowered goldens under
-  `runtime/optimizer` and `runtime/jit` and `ns-runtime`'s reference JIT
-  tests. The MOVES and SCAVENGE modes act at every safepoint while the
-  traced size is within 2,000 (`Pacing::HEAP_WALK`,
-  `interpreter/safepoint.rs`); a lower floor would shorten their small
-  loops' tests and check fewer moves and scavenges.
+- *The dev profile at `opt-level = 2`* instead of 1: estimated by the
+  second profile of the stress runs (before that round's work) at about
+  10% off every mode's time -- about 1,400 s summed over the group now --
+  for slower builds and worse stepping in a debugger. Decided with the
+  user on 2026-11-30: measured once the gates run in the CI, both levels
+  on the same runner over the same suite, build time included, and
+  decided then.
+- *A reference-lowered shipped artifact in debug builds*, left open by
+  the user on 2026-11-30: a reference-lowered boot compiles the shipped
+  source by design, about 18 ms of a debug process's in-process boot
+  before the round (a whole reference-lowered run of `hello.ns` 32.5 ms
+  of process time after it); an embedded artifact compiled by the
+  reference lowering would save about 300 s summed by the profile's
+  estimate, about 2% of the group's summed time, but the goldens, run
+  under both lowerings, would no longer hold a boot from the artifact to
+  a boot from source, and the reference lowering would no longer be an
+  oracle that compiles everything afresh (`shipped_code/mod.rs`, the
+  documentation of where a boot takes the shipped modules' mixins from;
+  [core-library.md](design/core-library.md), "The embedded shipped
+  code").
 
 Then **hot swap in the debugger, the second of hot swap's three batches**
 (batch B, split with the user on 2026-11-22;
@@ -1836,8 +1841,9 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   SCAVENGE),
   `the_depth_limit_counts_suspended_activations` 160 s under PAUSE and
   `runtime/optimizer/inlined_block_returns_from_its_home` 101 s under
-  MOVES. Three decisions that would shorten it further are the user's
-  ("Next"). The candidates left, none built:
+  MOVES. The pull request's stress runs without the reference lowering,
+  `opt-level = 2` and a reference-lowered artifact would shorten it
+  further ("Next"). The candidates left, none built:
   - *The cell verification under `NS_NEXT_STRESS_SCAVENGE`*, paced by the
     cells checked ("What stage 3's reviews left", "The stress
     verification's cost", above); the remembered set's verification

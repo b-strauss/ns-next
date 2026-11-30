@@ -1123,7 +1123,12 @@ frequency instead:
 HotSpot's `ScavengeALotInterval`, SpiderMonkey's `JS_GC_ZEAL=mode,N`, V8's
 `--gc-interval`. A fixed interval of one is the quadratic case, and any larger
 one takes coverage from the small tests to spare the large ones, so pacing by
-size was chosen instead, with the user, on 2026-09-13. A move comes only at a
+size was chosen instead, with the user, on 2026-09-13. The floor stays at
+2,000 although a lower one would shorten the small programs' long loops
+(`runtime/jit/counting_loop`, about 1,000 traced over 10 million
+safepoints, 75 s under MOVES): below the shipped world's 1,000 every
+program would be paced by the budget and moved at fewer of its
+safepoints (decided with the user on 2026-11-30). A move comes only at a
 safepoint, and a run that makes no send and closes no loop — a host's send of
 `answer = ( ^42 )` — passes none, so a test made only of such runs is not
 moved at all.
