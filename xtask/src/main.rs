@@ -1896,24 +1896,60 @@ mod tests {
         }
     }
 
-    /// The stress workflow's matrix (`.github/workflows/stress.yml`) runs
-    /// every one of the group's runs, and nothing else, one a job.
-    #[test]
-    fn the_stress_workflow_runs_every_stress_run() {
+    /// The matrices of stress runs in the workflow `name` under
+    /// `.github/workflows/`: each `run:` key's list, written inline
+    /// (`run: [MOVES, …]`) or as the lines below it (`- MOVES`).
+    fn stress_matrices(name: &str) -> Vec<Vec<String>> {
         let workflow =
-            std::fs::read_to_string(repository_root().join(".github/workflows/stress.yml"))
-                .expect("the stress workflow");
-        let matrix: Vec<&str> = workflow
-            .lines()
-            .skip_while(|line| line.trim() != "run:")
-            .skip(1)
-            .map_while(|line| line.trim().strip_prefix("- "))
-            .collect();
+            std::fs::read_to_string(repository_root().join(".github/workflows").join(name))
+                .expect("the workflow");
+        let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
+        let mut matrices = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            if let Some(inline) = line.strip_prefix("run: [") {
+                let inline = inline
+                    .strip_suffix(']')
+                    .expect("an inline list ends its line");
+                matrices.push(
+                    inline
+                        .split(',')
+                        .map(|run| run.trim().to_string())
+                        .collect(),
+                );
+            } else if *line == "run:"
+                && lines
+                    .get(index + 1)
+                    .is_some_and(|next| next.starts_with("- "))
+            {
+                // `defaults: run:` holds no list.
+                matrices.push(
+                    lines[index + 1..]
+                        .iter()
+                        .map_while(|line| line.strip_prefix("- "))
+                        .map(str::to_string)
+                        .collect(),
+                );
+            }
+        }
+        matrices
+    }
+
+    /// Every matrix of stress runs -- the nightly workflow's one per
+    /// platform, the pull request's one -- runs every one of the group's
+    /// runs, and nothing else, one a job.
+    #[test]
+    fn the_stress_workflows_run_every_stress_run() {
         let runs: Vec<String> = stress_suite_runs()
             .into_iter()
             .map(|(mode, _)| mode)
             .collect();
-        assert_eq!(matrix, runs);
+        let nightly = stress_matrices("stress.yml");
+        assert_eq!(nightly.len(), 3, "Linux, macOS and Windows");
+        let pull_request = stress_matrices("tests.yml");
+        assert_eq!(pull_request.len(), 1, "Linux");
+        for matrix in nightly.iter().chain(&pull_request) {
+            assert_eq!(matrix, &runs);
+        }
     }
 
     #[test]
