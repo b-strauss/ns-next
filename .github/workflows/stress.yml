@@ -177,10 +177,12 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Add the targets
         run: rustup target add aarch64-pc-windows-msvc
+      # Saved on master only, as every cache (`tests.yml`).
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-checks
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest

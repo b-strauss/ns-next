@@ -17,9 +17,14 @@
 #   host, and the commit gate runs the platform-dependent code on all three.
 # - The plugin's: its verification against several IDEs.
 #
-# A push to master, and a run by hand, runs the commit gate alone; the
-# pull request ran the rest on the same tree, and the nightly stress runs
-# cover master. Each xtask step is a step of its own (`--only`), so that
+# A push to master runs the commit gate and the release checks and codegen
+# budgets, the last two so that their builds are cached on master; a run
+# by hand runs the commit gate alone; the pull request ran the rest on the
+# same tree, and the nightly stress runs cover master. Every cache is
+# saved on master only and only read on a pull request (decided with the
+# user on 2026-11-30): the repository's caches are held to 10 GB, the
+# least recently used evicted first, and a pull request's copies of what
+# master holds pushed master's own entries out. Each xtask step is a step of its own (`--only`), so that
 # the log shows each one's time and outcome. Each timeout is three times
 # or more the job's length measured on PR #14 (2026-11-30;
 # `docs/design/README.md`, "The gates in the CI", has the lengths).
@@ -73,13 +78,14 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
-      # Saved after a failing job too, so that a gate that finds something
-      # does not cost the next run its whole build. The stress workflow
-      # (`stress.yml`) restores the same build by its shared key.
+      # Saved on master only, after a failing job too, so that a gate that
+      # finds something does not cost the next run its whole build. The
+      # archive (`archive.yml`) restores the same build by its shared key.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: debug-build
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
 
       - uses: taiki-e/install-action@v2
         with:
@@ -145,7 +151,7 @@ jobs:
         run: cargo xtask gates commit --only "shipped code"
 
       - name: Save the shipped code
-        if: ${{ !cancelled() && steps.shipped-code.outputs.cache-hit != 'true' && hashFiles('crates/ns-runtime/core-library/shipped-code.bin') != '' }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/master' && steps.shipped-code.outputs.cache-hit != 'true' && hashFiles('crates/ns-runtime/core-library/shipped-code.bin') != '' }}
         uses: actions/cache/save@v4
         with:
           path: crates/ns-runtime/core-library/shipped-code.bin
@@ -319,7 +325,11 @@ jobs:
   own-build:
     name: ${{ matrix.group }}
     needs: changes
-    if: ${{ needs.changes.outputs.runtime == 'true' }}
+    # On a pull request that changes the runtime, and on every push to
+    # master, where nothing else would build their profiles into the cache
+    # the pull requests read. `!cancelled()` runs it on a push, where
+    # `changes` is skipped.
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.runtime == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -341,13 +351,12 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - name: Add the targets
         run: rustup target add ${{ matrix.targets }}
-      # A cache of its own, since the profile is. It is saved in the pull
-      # request's scope only -- these jobs never run on master -- so each
-      # pull request's first run builds the profile cold.
+      # A cache of its own, since the profile is, saved on master only.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.group }}
           cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: ${{ matrix.tools }}

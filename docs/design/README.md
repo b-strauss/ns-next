@@ -551,6 +551,15 @@ once, and a broken build reached `master`.
   `release-checks` and `codegen` build profiles of their own.
 - **A pull request that changes `editors/jetbrains/`**:
   `plugin-verification`.
+- **Every push to `master`**: the commit gate, and `release-checks` and
+  `codegen`, which build their profiles into the cache there. Every cache
+  is saved on `master` only and only read on a pull request (decided with
+  the user on 2026-11-30): the repository's caches are held to 10 GB, the
+  least recently used evicted first, and on PR #14 the pull request's
+  copies of what `master` held pushed `master`'s macOS Gradle home out,
+  so that every plugin task on macOS ran again, 9 minutes of its commit
+  gate. Gradle's own cache (`setup-gradle`) writes on `master` only by
+  default.
 - **Every night that `master` changed, and by hand**
   (`.github/workflows/stress.yml`): `stress` under both lowerings on
   Linux, macOS and Windows, an archive each, each platform's runs
