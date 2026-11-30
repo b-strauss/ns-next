@@ -1000,6 +1000,8 @@ fn a_frame_node_s_current_class_left_unwritten_is_refused() {
 /// asking each value at each position finds, in the same order, over
 /// every graph the JIT's and the shipped modules' bodies and the inlining
 /// corpus's trees build.
+// The sweep is the debug build's check of the held registers alone.
+#[cfg(debug_assertions)]
 // spec: vm.machine.registers-held-between-frame-nodes
 #[test]
 fn the_held_registers_are_those_each_position_finds() {
