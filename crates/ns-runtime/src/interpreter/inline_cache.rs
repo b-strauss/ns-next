@@ -1280,11 +1280,18 @@ impl InlineCaches {
     pub(crate) fn invalidate(&mut self) {
         // Only an entry that holds something has a cell to write: a vacant
         // entry's cell already reads `Cell::VACANT` whole, which every writer
-        // keeps and `verify_cells` checks, so rewriting it would only cost
-        // (a stress mode vacates at every safepoint).
+        // keeps (audited), the debug assertion here and the SCAVENGE, ZONE,
+        // COLLECT and INSTALL modes' `verify_cells` check, so rewriting it
+        // would only cost (a stress mode vacates at every safepoint).
         for (index, entry) in self.sites.iter_mut().enumerate() {
             if !matches!(entry.target, Target::Vacant) {
                 self.cells.write_site(index, Cell::VACANT);
+            } else {
+                debug_assert_eq!(
+                    self.cells.site(index),
+                    Cell::VACANT,
+                    "site {index} is vacant but its cell is not"
+                );
             }
             *entry = CacheEntry::vacant();
         }
@@ -1775,12 +1782,19 @@ impl GlobalCache {
     /// Vacates every entry: `InlineCaches::invalidate`'s global half.
     fn clear(&mut self, cells: &mut Cells) {
         // As for the sites: a vacant entry's row already is
-        // `GlobalRow::VACANT` (`verify_cells`), so only the rows of entries
-        // that hold something are written.
+        // `GlobalRow::VACANT`, every writer vacates a row whole, and
+        // `verify_cells` checks it, so only the rows of entries that hold
+        // something are written.
         for (index, entry) in self.entries.iter_mut().enumerate() {
             if !entry.is_vacant() {
                 *entry = GlobalEntry::vacant();
                 cells.write_global_row(index, GlobalRow::VACANT);
+            } else {
+                debug_assert_eq!(
+                    cells.global_row(index),
+                    GlobalRow::VACANT,
+                    "global entry {index} is vacant but its row is not"
+                );
             }
         }
     }
@@ -3538,7 +3552,7 @@ impl InlineCaches {
             let words = &global_words[index * cells::ROW_WORDS..][..cells::ROW_WORDS];
             if entry.is_vacant() {
                 let row = GlobalRow::from_words(words);
-                if row.guard != VACANT_GUARD || row.entry != GlobalRow::VACANT.entry {
+                if row != GlobalRow::VACANT {
                     return Err(format!(
                         "global row {index} of a vacant entry reads {words:?}"
                     ));
