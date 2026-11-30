@@ -1042,3 +1042,62 @@ fn the_held_registers_are_those_each_position_finds() {
     }
     assert!(positions > 10_000, "{positions} positions compared");
 }
+
+/// The registers held at `position` asked of every value, as the emitter
+/// once asked at every node: the literal query `registers_held_by_position`
+/// reorganises by value.
+fn registers_held_at(allocation: &super::Allocation, position: u32) -> Vec<ns_assembler::Register> {
+    allocation
+        .ranges
+        .iter()
+        .enumerate()
+        .filter(|(_, ranges)| {
+            ranges
+                .iter()
+                .any(|(start, end)| *start <= position && position < *end)
+        })
+        .filter_map(|(index, _)| {
+            let value = crate::jit::optimizing::graph::ValueId(
+                u32::try_from(index).expect("internal: a value id fits a u32"),
+            );
+            match allocation.location_of(value, position) {
+                Location::Register(register) => Some(register),
+                Location::FrameWord | Location::EliminatedBlock(_) => None,
+            }
+        })
+        .collect()
+}
+
+/// The oracle of the held registers, which asks each value at every
+/// position of its ranges, answers at every position what asking every
+/// value there answers, over the JIT's bodies on every ABI.
+// spec: vm.machine.registers-held-between-frame-nodes
+#[test]
+fn the_held_registers_by_position_are_those_every_value_asked_finds() {
+    let mut held = 0usize;
+    for snapshot in corpus_of_bodies() {
+        let graph = build(&snapshot);
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            let order = block_order(&graph);
+            let allocation = allocate(
+                &graph,
+                &crate::jit::optimizing::liveness::intervals_knowing(&graph, &order),
+                &Roles::of_abi(abi),
+            );
+            let by_position = allocation.registers_held_by_position();
+            let last = allocation
+                .positions
+                .end_definition(*allocation.positions.order.last().expect("a block"));
+            for position in 0..last + 3 {
+                let asked = registers_held_at(&allocation, position);
+                held += asked.len();
+                assert_eq!(
+                    by_position.get(&position).map_or(&[][..], Vec::as_slice),
+                    asked.as_slice(),
+                    "at {position}"
+                );
+            }
+        }
+    }
+    assert!(held > 0, "some register holds a value");
+}

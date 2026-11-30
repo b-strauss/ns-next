@@ -1136,6 +1136,7 @@ mod tests {
     /// analysis, are those the reference computes: every block's bindings
     /// and live-in values, in the same ascending order, every range and
     /// every use.
+    // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
     fn the_intervals_are_the_reference_computation_s() {
         use crate::jit::optimizing::build::build_inlined;
