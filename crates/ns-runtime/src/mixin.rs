@@ -660,42 +660,66 @@ impl AppliedClause {
 
 const _: () = assert!((BuiltinClass::ALL.len() as u64) < BUILTIN_TAG_MASK);
 
-/// A class declaration a mixin was built from, named as the module it
-/// stands in and the member positions leading to it from the module's
-/// root class, rather than held as a copy of its own: every level of a
-/// module shares the one tree its resolution parsed, so that building a
-/// module copies none of it -- a copy per level would copy each nested
-/// declaration once for every declaration enclosing it. The module is
-/// never mutated once resolved, so the path names the same node for as
-/// long as the handle lives; it dereferences to that node.
+/// A class declaration a mixin was built from, named as a tree it stands
+/// in and the member positions leading to it from that tree's top, rather
+/// than held as a copy of its own: every level of a module built at once
+/// shares the one tree its resolution parsed, so that building a module
+/// copies none of it -- a copy per level would copy each nested
+/// declaration once for every declaration enclosing it. A tree is never
+/// mutated once resolved, so the path names the same node for as long as
+/// the handle lives; it dereferences to that node.
+///
+/// The tree is the whole module only where the mixins built from it are
+/// its whole tree; a nested declaration an edit builds alone holds a copy
+/// of its own subtree (`SharedDeclaration::own`), so that no version of a
+/// declaration keeps another's syntax alive, as its text does not
+/// (`docs/design/object-model.md`, "Source retention and provenance").
 #[derive(Clone)]
 pub struct SharedDeclaration {
-    module: Rc<ast::Module>,
+    tree: DeclarationTree,
     /// Indices into `ClassBody::members` of each enclosing declaration's
-    /// instance side, from the root class down; empty for the root class.
+    /// instance side, from the tree's top class down; empty for the top
+    /// class itself.
     path: Rc<[usize]>,
+}
+
+/// What a `SharedDeclaration`'s path starts from.
+#[derive(Clone)]
+enum DeclarationTree {
+    /// A resolved module, from its root class.
+    Module(Rc<ast::Module>),
+    /// One declaration's own subtree.
+    Declaration(Rc<ast::ClassDeclaration>),
 }
 
 impl SharedDeclaration {
     /// The root class of `module`.
     pub fn root(module: &Rc<ast::Module>) -> SharedDeclaration {
         SharedDeclaration {
-            module: Rc::clone(module),
+            tree: DeclarationTree::Module(Rc::clone(module)),
             path: Rc::from([]),
         }
     }
 
-    /// The nested class at `member_index` of this declaration's instance
-    /// side's members, `None` when that member is no class.
-    pub fn nested(&self, member_index: usize) -> Option<SharedDeclaration> {
-        let ast::Member::Class(_) = self.instance_side.members.get(member_index)? else {
-            return None;
-        };
-        let path: Rc<[usize]> = self.path.iter().copied().chain([member_index]).collect();
-        Some(SharedDeclaration {
-            module: Rc::clone(&self.module),
-            path,
-        })
+    /// `declaration` as the top of a tree of its own, which holds nothing
+    /// of the module it was read in but the subtree.
+    pub fn own(declaration: ast::ClassDeclaration) -> SharedDeclaration {
+        SharedDeclaration {
+            tree: DeclarationTree::Declaration(Rc::new(declaration)),
+            path: Rc::from([]),
+        }
+    }
+
+    /// The classes nested in this declaration's instance side, in source
+    /// order, as `ClassBody::nested_classes` walks them, each sharing this
+    /// declaration's tree.
+    pub fn nested_classes(&self) -> impl Iterator<Item = SharedDeclaration> + '_ {
+        let members = &self.instance_side.members;
+        members
+            .iter()
+            .enumerate()
+            .filter(|(_, member)| matches!(member, ast::Member::Class(_)))
+            .map(|(index, _)| self.at_member(index))
     }
 
     /// The declaration `names` leads to from the root class of `module`:
@@ -708,13 +732,24 @@ impl SharedDeclaration {
                 let index = declaration.instance_side.members.iter().position(
                     |member| matches!(member, ast::Member::Class(class) if class.name.name == name.as_str()),
                 )?;
-                declaration.nested(index)
+                Some(declaration.at_member(index))
             })
     }
 
-    /// The module the declaration stands in.
-    pub fn module(&self) -> &Rc<ast::Module> {
-        &self.module
+    /// Whether the handle holds a whole module rather than a subtree of
+    /// its own.
+    #[cfg(test)]
+    pub(crate) fn holds_module(&self) -> bool {
+        matches!(self.tree, DeclarationTree::Module(_))
+    }
+
+    /// The class at `member_index` of this declaration's instance side's
+    /// members, which the caller has seen is a class.
+    fn at_member(&self, member_index: usize) -> SharedDeclaration {
+        SharedDeclaration {
+            tree: self.tree.clone(),
+            path: self.path.iter().copied().chain([member_index]).collect(),
+        }
     }
 }
 
@@ -722,13 +757,16 @@ impl std::ops::Deref for SharedDeclaration {
     type Target = ast::ClassDeclaration;
 
     fn deref(&self) -> &ast::ClassDeclaration {
-        self.path.iter().fold(
-            &self.module.root_class,
-            |declaration, index| match &declaration.instance_side.members[*index] {
+        let top = match &self.tree {
+            DeclarationTree::Module(module) => &module.root_class,
+            DeclarationTree::Declaration(declaration) => declaration,
+        };
+        self.path.iter().fold(top, |declaration, index| {
+            match &declaration.instance_side.members[*index] {
                 ast::Member::Class(class) => class,
                 _ => unreachable!("internal: a declaration's path names only classes"),
-            },
-        )
+            }
+        })
     }
 }
 

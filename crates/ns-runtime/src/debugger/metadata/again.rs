@@ -158,6 +158,7 @@ pub(crate) fn compile_level_in(
     let collector = MetadataCollector::new();
     let fresh = mutator.mixin_level(
         &shared,
+        &resolved.module.root_class,
         &resolved.bindings,
         source,
         &module_text,
@@ -231,6 +232,7 @@ pub(crate) fn compile_unloaded_level(
     let collector = MetadataCollector::new();
     let fresh = mutator.mixin_level(
         declaration,
+        &resolved.module.root_class,
         &resolved.bindings,
         source,
         &resolved.source,

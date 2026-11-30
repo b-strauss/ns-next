@@ -510,9 +510,7 @@ impl<'gc> Mutator<'gc> {
             if enclosed {
                 continue;
             }
-            // The node `find_declaration` finds, named in the module's
-            // shared tree.
-            let Some(declaration) = SharedDeclaration::at_names(&resolved.module, path) else {
+            let Some(declaration) = find_declaration(&resolved.module.root_class, path) else {
                 return Err(format!(
                     "{name}'s edited source does not hold its declaration"
                 ));
@@ -532,7 +530,17 @@ impl<'gc> Mutator<'gc> {
                     identity,
                 )
             } else {
-                self.build_mixin(&declaration, &resolved.bindings, ModuleSource::User, &text)
+                // A copy of the edited subtree alone: the fresh mixins
+                // outlive this edit's resolution, and no version of a
+                // declaration may keep the rest of its module alive
+                // (`SharedDeclaration`).
+                self.build_mixin(
+                    &SharedDeclaration::own(declaration.clone()),
+                    &resolved.module.root_class,
+                    &resolved.bindings,
+                    ModuleSource::User,
+                    &text,
+                )
             };
             debug_assert!(
                 self.nothing_registers(&fresh),
@@ -1542,6 +1550,37 @@ mod tests {
         assert_eq!(*id, inner_id);
         assert!(fresh.methods.contains_key(&Symbol::intern("b")));
         assert!(fresh.methods.contains_key(&Symbol::intern("a")));
+    }
+
+    /// A nested class an edit rebuilds holds a copy of its own subtree, not
+    /// the edit's whole module, since it outlives that resolution: no
+    /// version of a declaration keeps the rest of its module's syntax
+    /// alive. The class nested in it shares that copy.
+    #[test]
+    fn an_edited_nested_class_holds_its_own_subtree_alone() {
+        let source = indoc! {"
+            class Outer = Object new () (
+              public class Inner = () (
+                public class Deep = () ()
+                public a = ( ^1 )
+              )
+            )
+        "};
+        let (mut interpreter, outer) = load(source);
+        let loaded = interpreter.enter(|mutator| root_mixin(mutator, &outer));
+        let shared = loaded.declaration.as_ref().expect("built from source");
+        assert!(shared.holds_module(), "a loaded module shares its tree");
+        let (_, inner_id) = root_and_inner_ids(&mut interpreter, &outer);
+        let prepared = prepare(&mut interpreter, inner_id, &add_method("public b = (^2)"));
+        let (id, fresh) = &prepared.replacements[0];
+        assert_eq!(*id, inner_id);
+        let declaration = fresh.declaration.as_ref().expect("built from source");
+        assert!(!declaration.holds_module());
+        assert_eq!(declaration.name.name, "Inner");
+        let deep = &fresh.declared_nested()[0];
+        let deep_declaration = deep.declaration.as_ref().expect("built from source");
+        assert!(!deep_declaration.holds_module());
+        assert_eq!(deep_declaration.name.name, "Deep");
     }
 
     /// The header answered is the parse's, from the declaration's start to

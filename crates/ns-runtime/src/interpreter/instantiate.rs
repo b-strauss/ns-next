@@ -402,8 +402,9 @@ impl<'gc> Mutator<'gc> {
     /// tree, class sides included, as `Mixin.shipped`; whether it is
     /// `Kernel.ns` itself decides which `Closure` may carry unwind markers,
     /// and whether it is another shipped module which methods are
-    /// recognized as class accessors of the module's root declaration
-    /// (`MixinMethod::class_accessor`). `module_text` is the
+    /// recognized as class accessors of `root`, the module's root
+    /// declaration (`MixinMethod::class_accessor`), which is read while the
+    /// tree is built and never stored. `module_text` is the
     /// module's text, from which each mixin of the tree takes its
     /// declaration's (`Mixin::text`, `declaration_text`); each mixin's
     /// nested ones and its class side are linked to it once it is shared
@@ -411,11 +412,12 @@ impl<'gc> Mutator<'gc> {
     pub(crate) fn build_mixin(
         &mut self,
         declaration: &SharedDeclaration,
+        root: &ast::ClassDeclaration,
         bindings: &Rc<HashMap<Span, Binding>>,
         source: ModuleSource,
         module_text: &Rc<str>,
     ) -> Rc<Mixin> {
-        let mixin = Rc::new(self.mixin_of(declaration, bindings, source, module_text));
+        let mixin = Rc::new(self.mixin_of(declaration, root, bindings, source, module_text));
         Mixin::set_enclosing_of_children(&mixin);
         mixin
     }
@@ -453,6 +455,7 @@ impl<'gc> Mutator<'gc> {
         let declaration = &module.root_class;
         let mut mixin = self.mixin_of(
             &SharedDeclaration::root(module),
+            declaration,
             bindings,
             source,
             module_text,
@@ -471,30 +474,31 @@ impl<'gc> Mutator<'gc> {
     fn mixin_of(
         &mut self,
         declaration: &SharedDeclaration,
+        root: &ast::ClassDeclaration,
         bindings: &Rc<HashMap<Span, Binding>>,
         source: ModuleSource,
         module_text: &Rc<str>,
     ) -> Mixin {
         self.mixin_level(
             declaration,
+            root,
             bindings,
             source,
             module_text,
             self.lowering,
             None,
             |mutator| {
-                // The nested classes in source order, as
-                // `ClassBody::nested_classes` walks them.
-                (0..declaration.instance_side.members.len())
-                    .filter_map(|index| declaration.nested(index))
-                    .map(|nested| mutator.build_mixin(&nested, bindings, source, module_text))
+                declaration
+                    .nested_classes()
+                    .map(|nested| mutator.build_mixin(&nested, root, bindings, source, module_text))
                     .collect()
             },
         )
     }
 
     /// The mixin of the own level of the declaration `shared` names --
-    /// which the mixin shares rather than copies -- its methods, initializer
+    /// which the mixin shares rather than copies -- in the module whose
+    /// root declaration is `root`, read here and never stored: its methods, initializer
     /// bodies, clause and class side -- compiled under `lowering`, its
     /// nested declarations those `nested` builds, which it calls where
     /// `build_mixin` has always built them, between the method table and
@@ -509,6 +513,7 @@ impl<'gc> Mutator<'gc> {
     pub(crate) fn mixin_level(
         &mut self,
         shared: &SharedDeclaration,
+        root: &ast::ClassDeclaration,
         bindings: &Rc<HashMap<Span, Binding>>,
         source: ModuleSource,
         module_text: &Rc<str>,
@@ -517,7 +522,6 @@ impl<'gc> Mutator<'gc> {
         nested: impl FnOnce(&mut Self) -> Vec<Rc<Mixin>>,
     ) -> Mixin {
         let declaration: &ast::ClassDeclaration = shared;
-        let root = &shared.module().root_class;
         let kernel = source.is_shipped();
         let slots = build_slots(&declaration.instance_side);
         // `Kernel.ns`'s own `Closure`, not a class of that name in another
