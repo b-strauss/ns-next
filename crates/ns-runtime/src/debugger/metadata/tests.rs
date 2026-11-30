@@ -731,13 +731,9 @@ fn a_variable_an_enclosing_block_was_handed_is_read_from_that_block() {
     );
 }
 
-/// The class `name` nested in `module`'s root as a mixin with what its
-/// bodies are compiled from: its slots, factory, initializer expressions
-/// and declaration.
-fn mixin_of(module: &Rc<ns_syntax::ast::Module>, name: &str) -> crate::mixin::Mixin {
-    let shared = crate::mixin::SharedDeclaration::at_names(module, &[Symbol::intern(name)])
-        .expect("a nested class");
-    let declaration: &ns_syntax::ast::ClassDeclaration = &shared;
+/// `declaration` as a mixin with what its bodies are compiled from: its
+/// slots, factory, initializer expressions and declaration.
+fn mixin_of(declaration: &ns_syntax::ast::ClassDeclaration) -> crate::mixin::Mixin {
     let argument_count = declaration
         .factory
         .as_ref()
@@ -754,7 +750,9 @@ fn mixin_of(module: &Rc<ns_syntax::ast::Module>, name: &str) -> crate::mixin::Mi
         }),
         has_body: true,
         initializer_expressions: declaration.instance_side.initializer_expressions.clone(),
-        declaration: Some(shared.clone()),
+        declaration: Some(Rc::new(crate::mixin::DeclarationHeader::copied_from(
+            declaration,
+        ))),
         ..crate::mixin::Mixin::empty(Symbol::intern(&declaration.name.name))
     }
 }
@@ -801,7 +799,7 @@ fn an_initializer_s_prologue_slots_and_lazy_getter_are_collected() {
     let collector = MetadataCollector::new();
 
     let applied = nested("Applied");
-    let mut mixin = mixin_of(&resolved.module, "Applied");
+    let mut mixin = mixin_of(applied);
     crate::compiler::compile_mixin_bodies(
         &mut mixin,
         &resolved.bindings,
@@ -861,7 +859,7 @@ fn an_initializer_s_prologue_slots_and_lazy_getter_are_collected() {
         statement_range(&getter, 0)
     );
 
-    let mut bare = mixin_of(&resolved.module, "Bare");
+    let mut bare = mixin_of(nested("Bare"));
     crate::compiler::compile_mixin_bodies(
         &mut bare,
         &resolved.bindings,
@@ -1213,8 +1211,15 @@ fn both_lowerings_record_the_same_initializer_statements() {
         panic!("does not resolve");
     };
     let statements_of = |name: &str, lowering: Lowering| {
+        let declaration = resolved
+            .module
+            .root_class
+            .instance_side
+            .nested_classes()
+            .find(|declaration| declaration.name.name == name)
+            .expect("a nested class");
         let collector = MetadataCollector::new();
-        let mut mixin = mixin_of(&resolved.module, name);
+        let mut mixin = mixin_of(declaration);
         crate::compiler::compile_mixin_bodies(
             &mut mixin,
             &resolved.bindings,

@@ -14,7 +14,6 @@ use crate::compiler::Lowering;
 use crate::debugger::breakpoints::breakable;
 use crate::interpreter::Interpreter;
 use crate::interpreter::instantiate::ModuleSource;
-use crate::mixin::SharedDeclaration;
 use crate::types::ResolvedModule;
 
 /// A statement a line breakpoint can stand at.
@@ -88,9 +87,9 @@ impl Interpreter {
             // statement is reported moved.
             let lowering = Lowering::Optimized;
             let mut spans = Vec::new();
-            for declaration in declarations(&resolved.module) {
+            for declaration in declarations(&resolved.module.root_class) {
                 let bodies =
-                    compile_unloaded_level(mutator, resolved, &declaration, source, lowering);
+                    compile_unloaded_level(mutator, resolved, declaration, source, lowering);
                 spans.extend(breakable(&bodies).map(|(_, span, _)| span));
             }
             spans
@@ -101,7 +100,7 @@ impl Interpreter {
         // start is never landed on.
         spans.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
         spans.dedup_by_key(|span| span.start);
-        let blocks = block_spans(&resolved.module);
+        let blocks = block_spans(&resolved.module.root_class);
         let mut opened = std::collections::HashSet::new();
         spans
             .into_iter()
@@ -116,28 +115,24 @@ impl Interpreter {
     }
 }
 
-/// `module`'s root class and every declaration nested in it, at any
-/// depth, each named in the module's shared tree, as a mixin built from it
-/// holds it: a worklist, since the nesting a text writes is the parser's
-/// to bound.
-fn declarations(module: &std::rc::Rc<ast::Module>) -> Vec<SharedDeclaration> {
+/// `root` and every declaration nested in it, at any depth: a worklist,
+/// since the nesting a text writes is the parser's to bound.
+fn declarations(root: &ast::ClassDeclaration) -> Vec<&ast::ClassDeclaration> {
     let mut found = Vec::new();
-    let mut pending = vec![SharedDeclaration::root(module)];
+    let mut pending = vec![root];
     while let Some(declaration) = pending.pop() {
-        pending.extend(declaration.nested_classes());
+        pending.extend(declaration.instance_side.nested_classes());
         found.push(declaration);
     }
     found
 }
 
-/// The span of every block literal of `module`'s root declaration and
-/// every declaration nested in it. A worklist rather than a recursion: a
-/// chain of messages is as deep as the source is long.
-fn block_spans(module: &std::rc::Rc<ast::Module>) -> Vec<Span> {
-    let declarations = declarations(module);
+/// The span of every block literal of `root`'s declaration and every
+/// declaration nested in it. A worklist rather than a recursion: a chain
+/// of messages is as deep as the source is long.
+fn block_spans(root: &ast::ClassDeclaration) -> Vec<Span> {
     let mut expressions: Vec<&ast::Expression> = Vec::new();
-    for declaration in &declarations {
-        let declaration: &ast::ClassDeclaration = declaration;
+    for declaration in declarations(root) {
         let clauses = declaration
             .superclass
             .iter()

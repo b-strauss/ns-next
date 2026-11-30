@@ -2257,15 +2257,15 @@ and cheap to carry.
   writing an image, which leaves the heap's duplicates and drops an old
   body's source.
 - **The syntax tree follows the same rule.** A mixin built from source
-  keeps the declaration it was read from for the compiler
-  (`Mixin::declaration`, a `SharedDeclaration` in `mixin.rs`): a tree and
-  the member positions leading from its top to the declaration, never a
-  copy per level, which would copy each nested declaration once for every
-  declaration enclosing it. A module loaded or rebuilt whole shares its
-  resolution's one tree among all its levels; a nested declaration an
-  edit rebuilds holds one copy of its own subtree, shared by the levels
-  nested in it, so that no version keeps the rest of its module's syntax
-  alive.
+  keeps of its declaration only the header the compiler, the edit and
+  the debugger read after the build -- its name, factory pattern,
+  superclass clause and `<:` clauses (`Mixin::declaration`, a
+  `DeclarationHeader` in `mixin.rs`), copied once per level -- and
+  nothing of its module: no member, no nested declaration, no module
+  tree. So no version outliving the module it was read in, loaded or
+  edited, root or nested, keeps any other part of that module's syntax
+  alive, and building a module copies no nested declaration once for
+  every declaration enclosing it.
 - **One text, two forms.** A shipped module's declarations share its one
   text per thread (`interpreter/core_library.rs`'s `SHIPPED_MODULE_TEXTS`,
   which exists so that no boot copies the core library), holes and all,

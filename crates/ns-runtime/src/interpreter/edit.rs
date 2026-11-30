@@ -14,7 +14,7 @@ use super::Mutator;
 use super::instantiate::{ModuleSource, method_name};
 use crate::Symbol;
 use crate::heap::{Heap, MixinId};
-use crate::mixin::{Mixin, SharedDeclaration};
+use crate::mixin::Mixin;
 use crate::types::{SourceOrigin, Value};
 
 /// A staged edit of one class, as a `ClassDeclarationBuilder` hands it
@@ -523,19 +523,15 @@ impl<'gc> Mutator<'gc> {
                 // its edited text declares, under the path it had.
                 let identity = edited_identity(&current, &original_text, &resolved.module, &text)?;
                 self.build_root_mixin(
-                    &resolved.module,
+                    declaration,
                     &resolved.bindings,
                     ModuleSource::User,
                     &text,
                     identity,
                 )
             } else {
-                // A copy of the edited subtree alone: the fresh mixins
-                // outlive this edit's resolution, and no version of a
-                // declaration may keep the rest of its module alive
-                // (`SharedDeclaration`).
                 self.build_mixin(
-                    &SharedDeclaration::own(declaration.clone()),
+                    declaration,
                     &resolved.module.root_class,
                     &resolved.bindings,
                     ModuleSource::User,
@@ -606,7 +602,7 @@ impl<'gc> Mutator<'gc> {
             version,
         };
         let root = self.build_root_mixin(
-            &resolved.module,
+            &resolved.module.root_class,
             &resolved.bindings,
             ModuleSource::User,
             &text,
@@ -671,7 +667,15 @@ impl<'gc> Mutator<'gc> {
                 return Err(does_not_hold(*id));
             };
             if current.has_body == fresh.has_body
-                && clauses_as_written(original_text, written) == clauses_as_written(text, edited)
+                && clauses_as_written(
+                    original_text,
+                    written.superclass.as_ref(),
+                    &written.mixin_applications,
+                ) == clauses_as_written(
+                    text,
+                    edited.superclass.as_ref(),
+                    &edited.mixin_applications,
+                )
             {
                 continue;
             }
@@ -1389,17 +1393,21 @@ fn check_kept_header<'module>(
         })
 }
 
-/// What decides a declaration's superclass, as its text writes it:
-/// whether it writes a superclass clause, and the text of that clause and
-/// of each `<:` clause.
-fn clauses_as_written(text: &str, declaration: &ast::ClassDeclaration) -> (bool, Vec<String>) {
-    let clauses = declaration
-        .superclass
-        .iter()
-        .chain(&declaration.mixin_applications)
+/// What decides a declaration's superclass, as its text writes it, from
+/// its `superclass` clause and its `<:` clauses, `applications`: whether
+/// it writes a superclass clause, and the text of that clause and of each
+/// `<:` clause.
+fn clauses_as_written(
+    text: &str,
+    superclass: Option<&ast::SuperclassClause>,
+    applications: &[ast::SuperclassClause],
+) -> (bool, Vec<String>) {
+    let clauses = superclass
+        .into_iter()
+        .chain(applications)
         .map(|clause| clause.span.text(text).to_string())
         .collect();
-    (declaration.superclass.is_some(), clauses)
+    (superclass.is_some(), clauses)
 }
 
 #[cfg(test)]
@@ -1524,6 +1532,46 @@ mod tests {
         )
     "};
 
+    /// A loaded module's mixins, root and nested, keep nothing of its
+    /// syntax tree but their headers: once the resolution is dropped the
+    /// tree is gone while every mixin lives, so that no version outliving
+    /// its module keeps the module alive. An edit's mixins are built by
+    /// the same `mixin_level`, and the header's type reaches no member and
+    /// no nested declaration.
+    #[test]
+    fn a_loaded_module_s_mixins_keep_none_of_its_syntax_tree() {
+        let source = indoc! {"
+            class Outer = Object new () (
+              public class Inner = Object new <: Outer new () (
+                public class Deep = () ()
+                public a = ( ^1 )
+              )
+            )
+        "};
+        let module = ns_syntax::parse(source).expect("parse");
+        let resolved = crate::resolve(
+            module,
+            Rc::from(source),
+            SourceOrigin::File(PathBuf::from("t.ns")),
+        )
+        .expect("resolve");
+        let tree = Rc::downgrade(&resolved.module);
+        let mut interpreter = Interpreter::bootstrap();
+        let class = interpreter.load_module(&resolved);
+        drop(resolved);
+        assert!(tree.upgrade().is_none(), "a mixin keeps the module's tree");
+        let (root_id, inner_id) = root_and_inner_ids(&mut interpreter, &class);
+        interpreter.enter(|mutator| {
+            let root = mutator.heap.mixin(root_id).expect("the root");
+            let header = root.declaration.as_ref().expect("built from source");
+            assert_eq!(header.name.name, "Outer");
+            let inner = mutator.heap.mixin(inner_id).expect("Inner");
+            let header = inner.declaration.as_ref().expect("built from source");
+            assert_eq!(header.name.name, "Inner");
+            assert_eq!(header.mixin_applications.len(), 1);
+        });
+    }
+
     /// An added method is appended to its side, and the rest of the
     /// module's text is kept byte for byte.
     #[test]
@@ -1550,37 +1598,6 @@ mod tests {
         assert_eq!(*id, inner_id);
         assert!(fresh.methods.contains_key(&Symbol::intern("b")));
         assert!(fresh.methods.contains_key(&Symbol::intern("a")));
-    }
-
-    /// A nested class an edit rebuilds holds a copy of its own subtree, not
-    /// the edit's whole module, since it outlives that resolution: no
-    /// version of a declaration keeps the rest of its module's syntax
-    /// alive. The class nested in it shares that copy.
-    #[test]
-    fn an_edited_nested_class_holds_its_own_subtree_alone() {
-        let source = indoc! {"
-            class Outer = Object new () (
-              public class Inner = () (
-                public class Deep = () ()
-                public a = ( ^1 )
-              )
-            )
-        "};
-        let (mut interpreter, outer) = load(source);
-        let loaded = interpreter.enter(|mutator| root_mixin(mutator, &outer));
-        let shared = loaded.declaration.as_ref().expect("built from source");
-        assert!(shared.holds_module(), "a loaded module shares its tree");
-        let (_, inner_id) = root_and_inner_ids(&mut interpreter, &outer);
-        let prepared = prepare(&mut interpreter, inner_id, &add_method("public b = (^2)"));
-        let (id, fresh) = &prepared.replacements[0];
-        assert_eq!(*id, inner_id);
-        let declaration = fresh.declaration.as_ref().expect("built from source");
-        assert!(!declaration.holds_module());
-        assert_eq!(declaration.name.name, "Inner");
-        let deep = &fresh.declared_nested()[0];
-        let deep_declaration = deep.declaration.as_ref().expect("built from source");
-        assert!(!deep_declaration.holds_module());
-        assert_eq!(deep_declaration.name.name, "Deep");
     }
 
     /// The header answered is the parse's, from the declaration's start to

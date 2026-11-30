@@ -660,120 +660,33 @@ impl AppliedClause {
 
 const _: () = assert!((BuiltinClass::ALL.len() as u64) < BUILTIN_TAG_MASK);
 
-/// A class declaration a mixin was built from, named as a tree it stands
-/// in and the member positions leading to it from that tree's top, rather
-/// than held as a copy of its own: every level of a module built at once
-/// shares the one tree its resolution parsed, so that building a module
-/// copies none of it -- a copy per level would copy each nested
-/// declaration once for every declaration enclosing it. A tree is never
-/// mutated once resolved, so the path names the same node for as long as
-/// the handle lives; it dereferences to that node.
-///
-/// The tree is the whole module only where the mixins built from it are
-/// its whole tree; a nested declaration an edit builds alone holds a copy
-/// of its own subtree (`SharedDeclaration::own`), so that no version of a
-/// declaration keeps another's syntax alive, as its text does not
+/// What a mixin keeps of the class declaration it was built from: the
+/// header's name, factory pattern and clauses, the only parts read after
+/// the build -- by the compiler, which lowers the clauses, and by the
+/// edit and the debugger, which compare and inspect them. Copied once per
+/// level, never the declaration's members or nested declarations, so that
+/// building a module copies no nested declaration once for every
+/// declaration enclosing it, and no mixin keeps any other part of its
+/// module's syntax alive: a version outliving the module it was read in
+/// holds its header alone, as its text holds its own bytes alone
 /// (`docs/design/object-model.md`, "Source retention and provenance").
-#[derive(Clone)]
-pub struct SharedDeclaration {
-    tree: DeclarationTree,
-    /// Indices into `ClassBody::members` of each enclosing declaration's
-    /// instance side, from the tree's top class down; empty for the top
-    /// class itself.
-    path: Rc<[usize]>,
+#[derive(Debug)]
+pub struct DeclarationHeader {
+    pub name: ast::Identifier,
+    pub factory: Option<ast::MessagePattern>,
+    pub superclass: Option<ast::SuperclassClause>,
+    pub mixin_applications: Vec<ast::SuperclassClause>,
 }
 
-/// What a `SharedDeclaration`'s path starts from.
-#[derive(Clone)]
-enum DeclarationTree {
-    /// A resolved module, from its root class.
-    Module(Rc<ast::Module>),
-    /// One declaration's own subtree.
-    Declaration(Rc<ast::ClassDeclaration>),
-}
-
-impl SharedDeclaration {
-    /// The root class of `module`.
-    pub fn root(module: &Rc<ast::Module>) -> SharedDeclaration {
-        SharedDeclaration {
-            tree: DeclarationTree::Module(Rc::clone(module)),
-            path: Rc::from([]),
+impl DeclarationHeader {
+    /// The header of `declaration`, copied out of it.
+    pub fn copied_from(declaration: &ast::ClassDeclaration) -> DeclarationHeader {
+        DeclarationHeader {
+            name: declaration.name.clone(),
+            factory: declaration.factory.clone(),
+            superclass: declaration.superclass.clone(),
+            mixin_applications: declaration.mixin_applications.clone(),
         }
-    }
-
-    /// `declaration` as the top of a tree of its own, which holds nothing
-    /// of the module it was read in but the subtree.
-    pub fn own(declaration: ast::ClassDeclaration) -> SharedDeclaration {
-        SharedDeclaration {
-            tree: DeclarationTree::Declaration(Rc::new(declaration)),
-            path: Rc::from([]),
-        }
-    }
-
-    /// The classes nested in this declaration's instance side, in source
-    /// order, as `ClassBody::nested_classes` walks them, each sharing this
-    /// declaration's tree.
-    pub fn nested_classes(&self) -> impl Iterator<Item = SharedDeclaration> + '_ {
-        let members = &self.instance_side.members;
-        members
-            .iter()
-            .enumerate()
-            .filter(|(_, member)| matches!(member, ast::Member::Class(_)))
-            .map(|(index, _)| self.at_member(index))
-    }
-
-    /// The declaration `names` leads to from the root class of `module`:
-    /// at each step the first nested class of that name, as
-    /// `interpreter::edit::find_declaration` walks it.
-    pub fn at_names(module: &Rc<ast::Module>, names: &[Symbol]) -> Option<SharedDeclaration> {
-        names
-            .iter()
-            .try_fold(SharedDeclaration::root(module), |declaration, name| {
-                let index = declaration.instance_side.members.iter().position(
-                    |member| matches!(member, ast::Member::Class(class) if class.name.name == name.as_str()),
-                )?;
-                Some(declaration.at_member(index))
-            })
-    }
-
-    /// Whether the handle holds a whole module rather than a subtree of
-    /// its own.
-    #[cfg(test)]
-    pub(crate) fn holds_module(&self) -> bool {
-        matches!(self.tree, DeclarationTree::Module(_))
-    }
-
-    /// The class at `member_index` of this declaration's instance side's
-    /// members, which the caller has seen is a class.
-    fn at_member(&self, member_index: usize) -> SharedDeclaration {
-        SharedDeclaration {
-            tree: self.tree.clone(),
-            path: self.path.iter().copied().chain([member_index]).collect(),
-        }
-    }
-}
-
-impl std::ops::Deref for SharedDeclaration {
-    type Target = ast::ClassDeclaration;
-
-    fn deref(&self) -> &ast::ClassDeclaration {
-        let top = match &self.tree {
-            DeclarationTree::Module(module) => &module.root_class,
-            DeclarationTree::Declaration(declaration) => declaration,
-        };
-        self.path.iter().fold(top, |declaration, index| {
-            match &declaration.instance_side.members[*index] {
-                ast::Member::Class(class) => class,
-                _ => unreachable!("internal: a declaration's path names only classes"),
-            }
-        })
-    }
-}
-
-/// Prints the declaration, as the copy it replaces printed.
-impl std::fmt::Debug for SharedDeclaration {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Debug::fmt(&**self, formatter)
     }
 }
 
@@ -836,12 +749,11 @@ pub struct Mixin {
     pub class_side: Option<Rc<Mixin>>,
     /// Provenance for reflection and the image.
     pub span: Span,
-    /// The declaration this mixin was built from: the compiler lowers its
-    /// superclass clause. `None` for a builtin's mixin, for a class side (a
-    /// `ClassBody` is not an `ast::ClassDeclaration`), and for a mixin decoded
-    /// from an image. Shared with every other level of its module
-    /// (`SharedDeclaration`).
-    pub declaration: Option<SharedDeclaration>,
+    /// The header of the declaration this mixin was built from: the
+    /// compiler lowers its superclass clause. `None` for a builtin's mixin,
+    /// for a class side (a `ClassBody` is not an `ast::ClassDeclaration`),
+    /// and for a mixin decoded from an image.
+    pub declaration: Option<Rc<DeclarationHeader>>,
     /// The full instance initializer, run on an instance of the level its
     /// declaration's class object is: each `<:` clause's selector checked
     /// against the class it names, the superclass clause's message
