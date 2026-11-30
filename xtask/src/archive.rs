@@ -11,11 +11,10 @@
 //! Docker group -- is refused, since what it built would not be what the
 //! archive holds. The extraction lands where cargo built the archive's
 //! files, since a test names what it starts and writes by the paths cargo
-//! gave it then
-//! (`CARGO_BIN_EXE_ns-next`, `CARGO_TARGET_TMPDIR`): the archive is
-//! meant for a CI job's fresh checkout, the path the same as the one it
-//! was built in, and in a developer's checkout it overwrites the build's
-//! own files with what they already are.
+//! gave it then (`CARGO_BIN_EXE_ns-next`, `CARGO_TARGET_TMPDIR`): the
+//! archive is meant for a CI job's fresh checkout, the path the same as the
+//! one it was built in, and in a developer's checkout it overwrites the
+//! build's own files with what they already are.
 
 use std::path::{Path, PathBuf};
 

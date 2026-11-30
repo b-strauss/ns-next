@@ -553,7 +553,8 @@ enum Part {
     /// The codegen budgets over this checkout (`codegen.rs`).
     Codegen,
     /// The nextest archive at the path extracted over the checkout's
-    /// `target/`, unless this archive already is (`archive.rs`).
+    /// `target/`, unless a call of the same CI job extracted this very
+    /// archive already (`archive::identity`).
     ExtractArchive(PathBuf),
     /// The specification's book checked and rendered (`spec.rs`), in this
     /// process: a `cargo run -p xtask` step would rebuild the running
