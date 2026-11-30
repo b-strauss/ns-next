@@ -12,7 +12,8 @@
  * without --timed, runs each benchmark (or the one named) once and prints
  * '<Name>: ok'; with it, measures each for at least --measure milliseconds
  * (20 by default) after --warm-up milliseconds (3 by default) of warm-up and
- * prints its runs per second with one fraction digit. An unknown name or a
+ * prints its runs per second with three fraction digits, which keep a slow
+ * benchmark's score, below one run a second, comparable. An unknown name or a
  * malformed command line throws, so the JVM exits non-zero with the message
  * on stderr.
  *
@@ -165,7 +166,7 @@ public final class AreWeFastYet {
     if (timed) {
       measure(benchmark, warmUpNanoseconds);
       double score = measure(benchmark, measureNanoseconds);
-      result = String.format(Locale.ROOT, "%.1f", score);
+      result = String.format(Locale.ROOT, "%.3f", score);
     } else {
       benchmark.bench();
       result = "ok";

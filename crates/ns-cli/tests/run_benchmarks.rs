@@ -263,8 +263,8 @@ fn answers_ok(side: Side, name: &str, expectation: &common::Expectation) -> Resu
 
 /// `side`'s harness run with `arguments`, which start with `--timed`,
 /// followed by `name` succeeds and prints `<name>: <runs per second>` with
-/// one fraction digit; the number differs between runs, so only its shape
-/// is checked. `timed::<name>`, `java-timed::<name>` and
+/// three fraction digits; the number differs between runs, so only its
+/// shape is checked. `timed::<name>`, `java-timed::<name>` and
 /// `python-timed::<name>` pass `--timed` alone; `flags::<side>::*` set the
 /// measuring windows as well, in either order.
 fn prints_a_score(side: Side, arguments: &[&str], name: &str) -> Result<(), Failed> {
@@ -276,7 +276,7 @@ fn prints_a_score(side: Side, arguments: &[&str], name: &str) -> Result<(), Fail
     }
     let stdout = common::normalize_newlines(&String::from_utf8_lossy(&output.stdout));
     if !score_is_shaped(&stdout, name) {
-        return Err(format!("expected `{name}: <digits>.<digit>`, got:\n{stdout}").into());
+        return Err(format!("expected `{name}: <digits>.<three digits>`, got:\n{stdout}").into());
     }
     Ok(())
 }
@@ -308,9 +308,9 @@ fn malformed_flags_are_refused(side: Side) -> Result<(), Failed> {
     Ok(())
 }
 
-/// Whether `stdout` is the one line `<name>: <digits>.<digit>`: a score
-/// with one fraction digit after a point, never a comma, whatever the
-/// locale.
+/// Whether `stdout` is the one line `<name>: <digits>.<three digits>`: a
+/// score with three fraction digits after a point, never a comma, whatever
+/// the locale.
 fn score_is_shaped(stdout: &str, name: &str) -> bool {
     stdout
         .strip_prefix(&format!("{name}: "))
@@ -319,7 +319,7 @@ fn score_is_shaped(stdout: &str, name: &str) -> bool {
         .is_some_and(|(whole, fraction)| {
             !whole.is_empty()
                 && whole.bytes().all(|byte| byte.is_ascii_digit())
-                && fraction.len() == 1
+                && fraction.len() == 3
                 && fraction.bytes().all(|byte| byte.is_ascii_digit())
         })
 }

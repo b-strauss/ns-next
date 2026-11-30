@@ -43,7 +43,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
@@ -67,7 +67,7 @@ jobs:
       # The commit gate's key (`tests.yml`), so that the archive's build
       # embeds the shipped code at once where the commit gate wrote it.
       - name: Restore the shipped code
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: crates/ns-runtime/core-library/shipped-code.bin
           key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
@@ -85,7 +85,7 @@ jobs:
 
       # The archive is compressed already. Kept three days, so that a
       # failed job re-run after a weekend still finds it.
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
           name: suite-${{ runner.os }}
           path: |

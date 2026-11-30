@@ -61,7 +61,7 @@ def geometric_mean(ratios):
 
 
 def score_text(value):
-    return "—" if value is None else f"{value:,.1f}"
+    return "—" if value is None else f"{value:,.3f}"
 
 
 def main(arguments):

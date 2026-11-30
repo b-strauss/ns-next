@@ -1274,7 +1274,9 @@ There are two ways to measure, and they report different things:
   3 ms unless `--warm-up` says otherwise, then for at least the measurement
   window, 20 ms unless `--measure` says otherwise, reading
   `platform time Stopwatch`, and prints
-  `<Name>: <runs per second>` with one fraction digit (`asStringFixed: 1`).
+  `<Name>: <runs per second>` with three fraction digits (`asStringFixed:
+  3`), which keep a slow benchmark's score, below one run a second,
+  comparable; the Java and Python harnesses print theirs alike.
   That score is a throughput after warm-up, comparable with Primordial
   Soup's own; it varies from run to run, so only its shape is checked
   (`crates/ns-cli/tests/run_benchmarks.rs`, `timed::<Name>`). The two flags

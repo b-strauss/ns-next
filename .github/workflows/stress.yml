@@ -113,7 +113,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
@@ -134,7 +134,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
@@ -155,7 +155,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/from-archive
       - name: Suite under ${{ matrix.run }}
         run: tasks/xtask gates stress --archive suite.tar.zst --only "stress ${{ matrix.run }}"
@@ -172,7 +172,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: Add the targets
@@ -189,7 +189,7 @@ jobs:
       - name: Clear the tests' scratch directory
         run: rm -rf target/tmp
       - name: Restore the shipped code
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           path: crates/ns-runtime/core-library/shipped-code.bin
           key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
