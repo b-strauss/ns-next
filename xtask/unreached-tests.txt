@@ -1444,6 +1444,7 @@ ns-runtime::resolver an_immutable_slot_and_a_method_of_its_setters_name_resolve
 ns-runtime::resolver an_implicit_factory_send_binds_to_the_declaring_class_not_an_enclosing_member
 ns-runtime::resolver an_undeclared_outer_class_in_a_mixin_clause_is_a_resolve_error
 ns-runtime::resolver bare_builtin_class_name_resolves_to_a_self_send_at_its_span
+ns-runtime::resolver every_later_duplicate_of_a_name_is_reported_in_declaration_order
 ns-runtime::resolver every_mixin_clause_of_an_application_is_resolved
 ns-runtime::resolver every_other_root_clause_is_one_resolve_error_at_that_clause
 ns-runtime::resolver every_working_combination_of_object_and_value_resolves
@@ -1459,6 +1460,7 @@ ns-runtime::shipped_source_files every_recorded_path_names_the_file_the_text_was
 ns-runtime::shipped_source_files every_source_file_under_the_directory_is_recorded
 ns-runtime::shipped_source_files only_a_shipped_module_s_exact_text_names_it
 ns-runtime::shipped_source_files the_fingerprint_is_sixteen_hexadecimal_digits_and_stable
+ns-runtime::test_allocator every_integration_test_file_declares_the_allocator_module
 ns-runtime::value_conditions an_unknown_root_superclass_is_a_resolve_error_of_the_root_rule
 ns-syntax ast::tests::a_long_chain_of_sends_drops_on_a_small_stack
 ns-syntax ast::tests::literals_compare_by_value
@@ -2095,6 +2097,7 @@ ns-runtime bytecode::tests::may_have_run_walks_the_control_flow_from_the_entry
 ns-runtime bytecode::tests::outer_reach_counts_a_nested_blocks_reach_one_level_less
 ns-runtime bytecode::tests::patching_keeps_the_body_s_identity
 ns-runtime bytecode::tests::restoring_a_slot_gives_back_its_instruction
+ns-runtime bytecode::tests::slots_patched_and_restored_at_once_are_as_one_by_one
 ns-runtime compiler::evaluation::tests::a_block_in_the_expression_reaches_the_frame_one_hop_further
 ns-runtime compiler::evaluation::tests::a_caret_in_a_nested_block_is_refused
 ns-runtime compiler::evaluation::tests::a_caret_is_refused
@@ -2211,6 +2214,8 @@ ns-runtime compiler::reference::tests::no_register_is_reused_across_statements
 ns-runtime compiler::reference::tests::reading_a_local_copies_it_into_a_fresh_register
 ns-runtime compiler::reference::tests::while_false_leaves_its_loop_on_true
 ns-runtime compiler::reference::tests::while_true_is_a_loop_of_value_sends_whose_blocks_reach_the_method_through_their_frames
+ns-runtime debugger::breakpoints::tests::one_shots_added_at_once_are_as_one_by_one
+ns-runtime debugger::breakpoints::tests::overlapping_breakpoints_and_one_shots_keep_every_original
 ns-runtime debugger::metadata::tests::a_block_s_variables_cover_its_whole_lexical_chain
 ns-runtime debugger::metadata::tests::a_cascade_s_sends_name_the_cascade_s_receiver
 ns-runtime debugger::metadata::tests::a_cloned_body_s_tables_move_with_rekey
@@ -2357,6 +2362,7 @@ ns-runtime heap::tests::a_closure_filled_in_place_is_the_block_its_allocation_wr
 ns-runtime heap::tests::a_closure_keeps_its_code_frame_feedback_base_and_copied_values_in_its_words
 ns-runtime heap::tests::a_closures_copied_values_land_after_the_activations_arguments
 ns-runtime heap::tests::a_collection_after_a_deep_pop_reads_nothing_above_the_top
+ns-runtime heap::tests::a_collection_that_slides_site_ranges_walks_the_objects
 ns-runtime heap::tests::a_dead_old_frame_s_register_and_a_divorce_into_an_old_frame_each_remember_it
 ns-runtime heap::tests::a_debug_read_of_a_dead_register_panics
 ns-runtime heap::tests::a_delivering_activation_takes_no_row
@@ -2599,8 +2605,14 @@ ns-runtime heap::tests::a_chain_of_young_ephemerons_dies_whole_in_a_scavenge
 ns-runtime heap::tests::a_class_objects_applied_clause_round_trips_through_its_field
 ns-runtime heap::tests::a_class_placeholder_of_the_wrong_size_is_refused_and_left_alone
 ns-runtime heap::tests::a_collection_after_a_longer_eden_compacts_as_over_a_fresh_table
+ns-runtime heap::tests::a_collection_after_a_scavenge_walks_the_objects_only_if_a_survivor_stayed_young
 ns-runtime heap::tests::a_collection_leaves_no_mark_bit_set
 ns-runtime heap::tests::a_collection_slides_the_survivors_together_from_the_first_offset
+ns-runtime heap::tests::a_collection_that_slides_nothing_leaves_the_objects_unwalked
+ns-runtime heap::tests::a_collection_that_slides_nothing_refuses_a_word_naming_the_vacated_nursery
+ns-runtime heap::tests::a_collection_whose_nursery_holds_an_object_walks_the_objects
+ns-runtime heap::tests::a_collection_with_a_dead_object_above_every_survivor_walks_the_objects
+ns-runtime heap::tests::a_collection_with_a_dead_object_below_a_survivor_walks_the_objects
 ns-runtime heap::tests::a_debugger_pause_lowers_the_depth_limit
 ns-runtime heap::tests::a_digit_shaped_like_an_object_word_is_never_forwarded
 ns-runtime heap::tests::a_fast_and_a_cold_allocation_write_the_same_words
@@ -2720,12 +2732,18 @@ ns-runtime heap::tests::the_decoder_s_allocations_go_old_and_are_not_remembered
 ns-runtime heap::tests::the_float_header_word_is_the_header_of_an_allocated_float
 ns-runtime heap::tests::the_forward_rewrites_every_holder_of_an_old_object
 ns-runtime heap::tests::the_identity_hash_counter_wraps_within_twenty_two_bits_and_skips_zero
+ns-runtime heap::tests::the_move_realigns_byte_arrays_at_a_region_s_edges_and_of_no_bytes
 ns-runtime heap::tests::the_new_object_takes_the_old_ones_identity_hash
 ns-runtime heap::tests::the_next_limit_is_twice_the_occupied_bytes_or_the_floor
 ns-runtime heap::tests::the_remembered_set_verifies_after_a_scavenge_of_weak_objects
 ns-runtime heap::tests::the_slot_accessors_refuse_an_ephemeron
 ns-runtime heap::tests::the_verification_finds_a_remembered_set_entry_at_a_wrong_offset
+ns-runtime heap::tests::the_verification_finds_a_young_object_named_by_an_old_one_s_last_field
+ns-runtime heap::tests::the_verification_finds_an_entry_naming_a_young_object
+ns-runtime heap::tests::the_verification_finds_an_entry_whose_object_lacks_the_bit
+ns-runtime heap::tests::the_verification_finds_an_offset_the_remembered_set_holds_twice
 ns-runtime heap::tests::the_verification_finds_an_old_object_naming_a_young_one_unremembered
+ns-runtime heap::tests::the_verification_reads_no_young_object_in_an_old_object_s_bytes
 ns-runtime heap::tests::two_ephemerons_sharing_a_key_reached_late_are_both_kept_in_a_collection
 ns-runtime heap::tests::two_ephemerons_sharing_a_key_reached_late_are_both_kept_in_a_scavenge
 ns-runtime heap::tests::two_frames_are_never_the_same_activation
