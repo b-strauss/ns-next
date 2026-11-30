@@ -37,8 +37,8 @@ pub fn goldens_root() -> PathBuf {
 /// benchmark under `benchmarks/micro/`, and the Are We Fast Yet project,
 /// which verifies every benchmark at its full size. Each has its `.toml`
 /// beside it, as a golden has, and is held to it as a golden is -- but only
-/// when benchmarking and at the end of a branch, since a benchmark is sized
-/// to be measured, not to be run on every commit.
+/// when benchmarking and on a pull request that changes the runtime, since a
+/// benchmark is sized to be measured, not to be run on every commit.
 pub fn benchmark_programs() -> Vec<PathBuf> {
     let benchmarks = repository_root().join("benchmarks");
     let mut programs: Vec<PathBuf> = directory_entries(&benchmarks.join("micro"))

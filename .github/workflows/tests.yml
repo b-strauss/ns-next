@@ -203,7 +203,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         # Each input read by a statement of its own, so that a failing
         # `git diff` or `grep` fails the step; `--no-renames`, so that a
-        # file moved out of a runtime path counts by its old path too.
+        # file moved out of a runtime path counts by its old path too; `-z`,
+        # so that a path with a non-ASCII character, a tab or a quote comes
+        # as it is rather than quoted, which no prefix would match.
         run: |
           runtime=false
           plugin=false
@@ -213,14 +215,14 @@ jobs:
             echo "no runtime paths listed" >&2
             exit 1
           fi
-          changed=$(git diff --name-only --no-renames "$BASE"...HEAD)
-          while read -r file; do
-            [ -z "$file" ] && continue
+          git diff -z --name-only --no-renames "$BASE"...HEAD > "$RUNNER_TEMP/changed"
+          mapfile -d '' -t changed < "$RUNNER_TEMP/changed"
+          for file in "${changed[@]}"; do
             case "$file" in editors/jetbrains/*) plugin=true ;; esac
             for prefix in "${prefixes[@]}"; do
               case "$file" in "$prefix"*) runtime=true ;; esac
             done
-          done <<< "$changed"
+          done
           echo "runtime=$runtime plugin=$plugin"
           echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
           echo "plugin=$plugin" >> "$GITHUB_OUTPUT"

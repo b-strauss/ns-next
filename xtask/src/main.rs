@@ -923,6 +923,9 @@ fn main() -> ExitCode {
         }
     }
     let from_an_archive = archive_file.is_some();
+    if !from_an_archive {
+        archive::forget_extraction(&root);
+    }
     let mut times = Vec::new();
     for part in &parts {
         let outcome = match part {
@@ -1311,6 +1314,7 @@ fn command_of(step: &Step, root: &Path) -> Command {
 /// `cargo xtask archive <file>`: the shipped code written unless current,
 /// then the suites built into the nextest archive `file`, which embeds it.
 fn write_archive(root: &Path, file: &Path) -> Result<(), String> {
+    archive::forget_extraction(root);
     let mut times = Vec::new();
     run_shipped_code(root, &mut times)?;
     run(&archive::archive_step(file), root, &mut times)?;

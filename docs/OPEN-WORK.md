@@ -4287,7 +4287,8 @@ Small, deliberately left, none affecting an outcome.
   `goldens/runtime/optimizer/` runs a second time in a debug build as
   `golden::optimizer::<name>` with `NS_NEXT_STRESS_OPTIMIZE=1`
   ([README.md](design/README.md), "The goldens"); every other mode
-  reaches a golden only through the `stress` gate at the end of a batch.
+  reaches a golden only through the stress runs of a pull request and of
+  the night.
   A golden written for a mode -- an exit inside an inlined scope for
   `DEOPT`, a freed copy for `INVALIDATE`, a moved frame for `MOVES` --
   should say so in its `.toml` (a key such as `stress_modes = ["DEOPT",

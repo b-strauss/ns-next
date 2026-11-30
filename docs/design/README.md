@@ -546,7 +546,8 @@ once, and a broken build reached `master`.
   out -- and `images`, `caches` and `benchmarks` run from it, a job each
   (`--archive`, `xtask/src/archive.rs`), extracted over the checkout's
   `target/`, since a test names what it starts by the paths cargo built
-  it with, once however many of a job's steps run from it. `release-checks` and `codegen` build profiles of their own.
+  it with, once however many of a job's steps run from it.
+  `release-checks` and `codegen` build profiles of their own.
 - **A pull request that changes `editors/jetbrains/`**:
   `plugin-verification`.
 - **Every night that `master` changed, and by hand**

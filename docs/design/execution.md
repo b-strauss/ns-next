@@ -1240,9 +1240,10 @@ on 2026-10-01); run one by one in parallel, the whole
 Havlak's under the reference lowering (2026-10-14). Under the stress modes
 the gate took 37 minutes with them (MOVES, 2026-10-01).
 `.config/nextest.toml`'s default profile leaves them out, so neither the
-per-commit gate nor a stress run reaches them. They run on demand, when benchmarking, and once at the end of a
-branch, in a plain run without a stress mode (decided with the user on
-2026-10-01):
+per-commit gate nor a stress run reaches them. They run on demand, when
+benchmarking, and on a pull request that changes the runtime, in the CI, in
+a plain run without a stress mode (decided with the user on 2026-10-01 and
+2026-11-30):
 
 ```bash
 cargo nextest run --workspace --profile benchmarks-verify

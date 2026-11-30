@@ -56,6 +56,13 @@ pub(crate) fn extracted(root: &Path) -> Option<String> {
     std::fs::read_to_string(marker(root)).ok()
 }
 
+/// Forgets which archive was extracted: a call that builds overwrites
+/// what the extraction left in `target/`, so that the next `--archive` call
+/// must extract again rather than run the developer's build.
+pub(crate) fn forget_extraction(root: &Path) {
+    let _ = std::fs::remove_file(marker(root));
+}
+
 /// Records that the archive of `identity` is what `target/` now holds.
 pub(crate) fn mark_extracted(root: &Path, identity: &str) -> Result<(), String> {
     let path = marker(root);

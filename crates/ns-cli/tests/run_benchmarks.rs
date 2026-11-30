@@ -3,9 +3,9 @@
 //! benchmark of the Are We Fast Yet harness, run by name at its full size,
 //! verifying its result. And a timed run of each prints a score of the
 //! harness's shape. A benchmark is sized to be measured, so this runs only
-//! in the nextest profile `benchmarks-verify`, when benchmarking and once at
-//! the end of a branch (`docs/design/execution.md`, "The Are We Fast Yet
-//! benchmarks"). It verifies; it measures nothing: a debug build's times
+//! in the nextest profile `benchmarks-verify`, when benchmarking and on a
+//! pull request that changes the runtime (`docs/design/execution.md`, "The
+//! Are We Fast Yet benchmarks"). It verifies; it measures nothing: a debug build's times
 //! say nothing, and the timed runs' scores are thrown away.
 //!
 //! One trial per run and lowering (`libtest-mimic`, so `harness = false`),
