@@ -238,7 +238,9 @@ fn walk_golden_directory(directory: &Path, walk: &mut GoldenWalk) {
         } else {
             assert!(
                 is_project_golden(&path),
-                "{} is a directory inside the category {} with no {PROJECT_FILE} in it --                  a category holds goldens, and only a project golden's directory may live                  one level deeper",
+                "{} is a directory inside the category {} with no {PROJECT_FILE} in it -- \
+                 a category holds goldens, and only a project golden's directory may live \
+                 one level deeper",
                 path.display(),
                 directory.display(),
             );

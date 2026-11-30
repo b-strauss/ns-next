@@ -959,8 +959,8 @@ ns-cli::debug_metadata debug_metadata::reference::language/module/root_superclas
 ns-cli::debug_metadata debug_metadata::reference::language/module/root_superclass_sending_other_than_new_is_refused
 ns-cli::run_goldens a_filter_builds_every_trial_libtest_mimic_selects_and_no_prefix
 ns-cli::run_goldens a_golden_may_name_the_rules_it_checks
-ns-cli::run_goldens the_golden_walk_finds_what_a_status_call_per_entry_finds
 ns-cli::run_goldens every_golden_is_a_complete_pair
+ns-cli::run_goldens the_golden_walk_finds_what_a_status_call_per_entry_finds
 ns-cli::run_goldens the_guards_on_skipped_refuse_what_they_promise_to
 ns-cli::source_formatting newspeak_sources_outside_the_corpus_comment_with_line_comments
 ns-cli::target_runner the_runner_variable_is_spelled_as_cargo_spells_it
