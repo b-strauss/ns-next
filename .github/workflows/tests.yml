@@ -114,18 +114,23 @@ jobs:
 
       # The commit group one step at a time (`--only`), each a check of its
       # own on the pull request; the group stays defined once, in xtask.
+      # Formatting, the specification's book and the corpus's parse ask
+      # the platform nothing, so they run on Linux alone; the lint, the
+      # suite, the doctests and the plugin's tests run on all three, since
+      # each compiles or runs code a platform decides (the memory layer,
+      # the JIT, starting a process).
       # Every call but formatting runs the shipped-code step first, at once
       # when current.
       # Each step runs however the ones before it ended, once the tasks are
       # built, so that a run reports every check, not only the first failure.
       - name: Format
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: cargo xtask gates commit --only format
 
       # Formatting rewrites the sources in place; a diff means a commit
       # that was not formatted.
       - name: Sources are formatted
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: git diff --exit-code
 
       - name: Shipped code
@@ -155,11 +160,11 @@ jobs:
         run: cargo xtask gates commit --only doctests
 
       - name: Specification
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: cargo xtask gates commit --only "spec book"
 
       - name: Corpus parse
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux' }}
         run: cargo xtask gates commit --only "corpus parse"
 
       - name: Plugin

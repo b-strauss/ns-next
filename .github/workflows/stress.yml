@@ -21,8 +21,6 @@ on:
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
-  # Temporary: one run on PR #14 before it merges, removed with its docs.
-  pull_request:
 
 permissions:
   contents: read
