@@ -1,10 +1,29 @@
 # Runs the commit gate (`cargo xtask gates commit`; CLAUDE.md, "The
 # gates") on Linux x64, Windows x64 and macOS on Apple silicon at every push
 # to master and every pull request -- the last the one place the AArch64
-# JIT runs natively rather than under QEMU. The stress modes run nightly in
-# a workflow of their own (`stress.yml`); the other end-of-batch gates
-# (benchmarks, codegen) stay local: a measurement on a shared runner says
-# nothing.
+# JIT runs natively rather than under QEMU -- and, on a pull request that
+# changes the runtime or the plugin, the end-of-batch gates the
+# development machine ran before (decided with the user on 2026-11-30):
+#
+# - `changes` says which: a changed path under `.github/runtime-paths.txt`'s
+#   prefixes is the runtime, one under `editors/jetbrains/` the plugin.
+# - The runtime's: the suites built once into a nextest archive
+#   (`archive.yml`), then from it each stress mode a job, under the
+#   optimized lowering only (`stress-optimized`; the nightly `stress.yml`
+#   runs both lowerings), and the image round trips, the cache contention
+#   and the benchmark programs; the release checks and the codegen budgets
+#   build profiles of their own. All on Linux: none of them depends on the
+#   host, and the commit gate runs the platform-dependent code on all three.
+# - The plugin's: its verification against several IDEs.
+#
+# A push to master runs the commit gate alone; the pull request ran the
+# rest on the same tree, and the nightly stress runs cover master. Each
+# xtask step is a step of its own (`--only`), so that the log shows each
+# one's time and outcome. Each timeout is about three times the job's
+# length measured on PR #14 (2026-11-30): the commit gate about 30
+# minutes, a stress job at most 10, the image round trips, the cache
+# contention and the benchmark programs at most 8, the release checks 13
+# and the codegen budgets 5.
 
 name: Tests
 
@@ -34,6 +53,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     env:
       # The default profile pins 18 threads for the development machine;
       # these runners have three or four cores.
@@ -145,3 +165,218 @@ jobs:
       - name: Plugin
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo xtask gates commit --only plugin
+
+  # What a pull request changed: the runtime -- a path under one of
+  # `.github/runtime-paths.txt`'s prefixes -- or the plugin. A job that
+  # skips on it reports "skipped", which a required check takes as passed.
+  changes:
+    name: changes
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      runtime: ${{ steps.decide.outputs.runtime }}
+      plugin: ${{ steps.decide.outputs.plugin }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: decide
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          runtime=false
+          plugin=false
+          mapfile -t prefixes < <(grep -v '^[[:space:]]*#' .github/runtime-paths.txt | sed '/^[[:space:]]*$/d')
+          while read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in editors/jetbrains/*) plugin=true ;; esac
+            for prefix in "${prefixes[@]}"; do
+              case "$file" in "$prefix"*) runtime=true ;; esac
+            done
+          done < <(git diff --name-only "$BASE"...HEAD)
+          echo "runtime=$runtime plugin=$plugin"
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
+          echo "plugin=$plugin" >> "$GITHUB_OUTPUT"
+
+  archive-linux:
+    name: archive
+    needs: changes
+    if: ${{ needs.changes.outputs.runtime == 'true' }}
+    uses: ./.github/workflows/archive.yml
+    with:
+      os: ubuntu-latest
+
+  # Each stress mode, and the run without the JIT, a job: the suite under
+  # it from the archive, then run-corpus under it.
+  stress:
+    name: stress ${{ matrix.run }}
+    needs: archive-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
+        run:
+          - MOVES
+          - CACHES
+          - COLLECT
+          - SCAVENGE
+          - WIDE
+          - SUSPEND
+          - JIT
+          - EXIT
+          - ZONE
+          - OPTIMIZE
+          - DEOPT
+          - INVALIDATE
+          - PAUSE
+          - BREAKPOINTS
+          - STEP
+          - INSTALL
+          - NO_JIT
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/from-archive
+      - name: Suite under ${{ matrix.run }}
+        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "stress ${{ matrix.run }}"
+      - name: ${{ matrix.run == 'NO_JIT' && 'Corpus' || format('Corpus under {0}', matrix.run) }}
+        if: ${{ !cancelled() }}
+        run: tasks/xtask gates stress-optimized --archive suite.tar.zst --only "${{ matrix.run == 'NO_JIT' && 'run-corpus' || format('run-corpus under {0}', matrix.run) }}"
+
+  # The end-of-batch gates that run the debug build's tests, from the
+  # archive.
+  from-archive:
+    name: ${{ matrix.group }}
+    needs: archive-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: images
+            step: image round trips
+          - group: caches
+            step: cache contention
+          - group: benchmarks
+            step: benchmark programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # The benchmark programs' Java and Python counterparts.
+      - uses: actions/setup-java@v4
+        if: ${{ matrix.group == 'benchmarks' }}
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-python@v5
+        if: ${{ matrix.group == 'benchmarks' }}
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/from-archive
+      - name: ${{ matrix.step }}
+        run: tasks/xtask gates ${{ matrix.group }} --archive suite.tar.zst --only "${{ matrix.step }}"
+
+  # The end-of-batch gates that build profiles of their own: the suite
+  # without debug assertions and the lints for targets no runner here is,
+  # and the hot path's machine code for the target its budgets were
+  # measured for.
+  own-build:
+    name: ${{ matrix.group }}
+    needs: changes
+    if: ${{ needs.changes.outputs.runtime == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: release-checks
+            targets: aarch64-pc-windows-msvc aarch64-apple-darwin
+            tools: cargo-nextest
+          - group: codegen
+            targets: x86_64-pc-windows-msvc
+            tools: cargo-show-asm
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Add the targets
+        run: rustup target add ${{ matrix.targets }}
+      # A cache of its own, since the profile is.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.group }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: ${{ matrix.tools }}
+      - name: Clear the tests' scratch directory
+        run: rm -rf target/tmp
+      - name: Restore the shipped code
+        uses: actions/cache/restore@v4
+        with:
+          path: crates/ns-runtime/core-library/shipped-code.bin
+          key: shipped-code-${{ runner.os }}-${{ hashFiles('crates/ns-runtime/core-library/Kernel.ns', 'crates/ns-runtime/core-library/PlatformFactory.ns', 'crates/ns-runtime/core-library/platform/**/*.ns', 'crates/ns-runtime/src/**/*.rs', 'crates/ns-syntax/src/**/*.rs', 'crates/ns-runtime/build.rs', 'crates/ns-runtime/Cargo.toml', 'crates/ns-syntax/Cargo.toml', 'rust-toolchain.toml') }}
+      - name: Build the tasks
+        id: build
+        run: cargo build --package xtask
+      - name: Shipped code
+        id: shipped-code
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates ${{ matrix.group }} --only "shipped code"
+      - name: Release checks
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "release checks"
+      - name: Lint without a JIT
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "lint without a JIT"
+      - name: Lint for Apple's JIT
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'release-checks' }}
+        run: cargo xtask gates release-checks --only "lint for Apple's JIT"
+      - name: Codegen
+        if: ${{ !cancelled() && steps.shipped-code.outcome == 'success' && matrix.group == 'codegen' }}
+        run: cargo xtask gates codegen --only codegen
+
+  # The plugin against several IDEs, which Gradle downloads once and
+  # `setup-gradle` keeps in its cache.
+  plugin-verification:
+    name: plugin verification
+    needs: changes
+    if: ${{ needs.changes.outputs.plugin == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug-build
+          save-if: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the tasks
+        run: cargo build --package xtask
+      - name: Plugin verification
+        run: cargo xtask gates plugin-verification --only "plugin verification"

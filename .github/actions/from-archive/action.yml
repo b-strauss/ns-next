@@ -1,0 +1,29 @@
+# What a job that runs a gate from its platform's archive (`archive.yml`)
+# needs after the checkout: the pinned toolchain, whose cargo starts
+# nextest; nextest; and the archive with the tasks' binary, executable,
+# so that `tasks/xtask gates <group> --archive suite.tar.zst --only <step>`
+# runs the step without building anything (`xtask/src/archive.rs`).
+
+name: From the archive
+description: The toolchain, nextest and this platform's suite archive with the tasks' binary.
+
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned toolchain
+      shell: bash
+      run: rustup show active-toolchain || rustup toolchain install
+
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-nextest
+
+    - uses: actions/download-artifact@v4
+      with:
+        name: suite-${{ runner.os }}
+
+    # An artifact keeps no file modes.
+    - name: Make the tasks' binary executable
+      if: ${{ runner.os != 'Windows' }}
+      shell: bash
+      run: chmod +x tasks/xtask
