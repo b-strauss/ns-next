@@ -1048,7 +1048,7 @@ mod tests {
         let mut interpreter = Interpreter::bootstrap();
         interpreter.enter(|mutator| {
             let root = mutator.build_root_mixin(
-                &resolved.module.root_class,
+                &resolved.module,
                 &resolved.bindings,
                 crate::interpreter::instantiate::ModuleSource::Kernel,
                 &resolved.source,

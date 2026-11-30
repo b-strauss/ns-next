@@ -585,7 +585,7 @@ impl<'gc> Mutator<'gc> {
         if name == KERNEL_MODULE {
             let resolved = super::kernel::resolved_kernel();
             let root_mixin = self.build_root_mixin(
-                &resolved.module.root_class,
+                &resolved.module,
                 &resolved.bindings,
                 super::instantiate::ModuleSource::Kernel,
                 &resolved.source,

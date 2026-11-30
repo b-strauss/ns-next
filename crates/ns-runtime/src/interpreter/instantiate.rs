@@ -15,7 +15,7 @@ use crate::hash::IdentityMap;
 use crate::heap::{ActivationReference, ClassLevel, Heap, Root};
 use crate::mixin::{
     ClauseMessage, DeclarationText, Factory, MethodEntry, Mixin, MixinApplicationClause,
-    MixinMethod, MixinSlot, slot_accessors,
+    MixinMethod, MixinSlot, SharedDeclaration, slot_accessors,
 };
 use crate::types::*;
 
@@ -402,21 +402,20 @@ impl<'gc> Mutator<'gc> {
     /// tree, class sides included, as `Mixin.shipped`; whether it is
     /// `Kernel.ns` itself decides which `Closure` may carry unwind markers,
     /// and whether it is another shipped module which methods are
-    /// recognized as class accessors of `root`, the module's root
-    /// declaration (`MixinMethod::class_accessor`). `module_text` is the
+    /// recognized as class accessors of the module's root declaration
+    /// (`MixinMethod::class_accessor`). `module_text` is the
     /// module's text, from which each mixin of the tree takes its
     /// declaration's (`Mixin::text`, `declaration_text`); each mixin's
     /// nested ones and its class side are linked to it once it is shared
     /// (`Mixin::enclosing`).
     pub(crate) fn build_mixin(
         &mut self,
-        declaration: &ast::ClassDeclaration,
-        root: &ast::ClassDeclaration,
+        declaration: &SharedDeclaration,
         bindings: &Rc<HashMap<Span, Binding>>,
         source: ModuleSource,
         module_text: &Rc<str>,
     ) -> Rc<Mixin> {
-        let mixin = Rc::new(self.mixin_of(declaration, root, bindings, source, module_text));
+        let mixin = Rc::new(self.mixin_of(declaration, bindings, source, module_text));
         Mixin::set_enclosing_of_children(&mixin);
         mixin
     }
@@ -430,7 +429,7 @@ impl<'gc> Mutator<'gc> {
             ModuleSource::User
         };
         self.build_root_mixin(
-            &resolved.module.root_class,
+            &resolved.module,
             &resolved.bindings,
             source,
             &resolved.source,
@@ -441,16 +440,23 @@ impl<'gc> Mutator<'gc> {
     /// A module's root mixin: `build_mixin`'s, with the root rule's verdict
     /// recorded on it for `apply_mixin` and the encoder to read, and the
     /// module's identity, `module_identity`, for whoever names the module.
-    /// `module_text` is the module's text, `ResolvedModule::source`.
+    /// `module` is the resolved module whose root class it is built from,
+    /// and `module_text` the module's text, `ResolvedModule::source`.
     pub(crate) fn build_root_mixin(
         &mut self,
-        declaration: &ast::ClassDeclaration,
+        module: &Rc<ast::Module>,
         bindings: &Rc<HashMap<Span, Binding>>,
         source: ModuleSource,
         module_text: &Rc<str>,
         module_identity: Option<Rc<crate::modules::ModuleIdentity>>,
     ) -> Rc<Mixin> {
-        let mut mixin = self.mixin_of(declaration, declaration, bindings, source, module_text);
+        let declaration = &module.root_class;
+        let mut mixin = self.mixin_of(
+            &SharedDeclaration::root(module),
+            bindings,
+            source,
+            module_text,
+        );
         mixin.root_clause_defect =
             crate::resolver::root_clause_defect(declaration).map(|(defect, _)| defect);
         mixin.root_shape = crate::resolver::root_shape(declaration);
@@ -464,31 +470,31 @@ impl<'gc> Mutator<'gc> {
     /// this interpreter's lowering, with its nested declarations.
     fn mixin_of(
         &mut self,
-        declaration: &ast::ClassDeclaration,
-        root: &ast::ClassDeclaration,
+        declaration: &SharedDeclaration,
         bindings: &Rc<HashMap<Span, Binding>>,
         source: ModuleSource,
         module_text: &Rc<str>,
     ) -> Mixin {
         self.mixin_level(
             declaration,
-            root,
             bindings,
             source,
             module_text,
             self.lowering,
             None,
             |mutator| {
-                declaration
-                    .instance_side
-                    .nested_classes()
-                    .map(|nested| mutator.build_mixin(nested, root, bindings, source, module_text))
+                // The nested classes in source order, as
+                // `ClassBody::nested_classes` walks them.
+                (0..declaration.instance_side.members.len())
+                    .filter_map(|index| declaration.nested(index))
+                    .map(|nested| mutator.build_mixin(&nested, bindings, source, module_text))
                     .collect()
             },
         )
     }
 
-    /// The mixin of `declaration`'s own level -- its methods, initializer
+    /// The mixin of the own level of the declaration `shared` names --
+    /// which the mixin shares rather than copies -- its methods, initializer
     /// bodies, clause and class side -- compiled under `lowering`, its
     /// nested declarations those `nested` builds, which it calls where
     /// `build_mixin` has always built them, between the method table and
@@ -502,8 +508,7 @@ impl<'gc> Mutator<'gc> {
     )]
     pub(crate) fn mixin_level(
         &mut self,
-        declaration: &ast::ClassDeclaration,
-        root: &ast::ClassDeclaration,
+        shared: &SharedDeclaration,
         bindings: &Rc<HashMap<Span, Binding>>,
         source: ModuleSource,
         module_text: &Rc<str>,
@@ -511,6 +516,8 @@ impl<'gc> Mutator<'gc> {
         collector: Option<&MetadataCollector>,
         nested: impl FnOnce(&mut Self) -> Vec<Rc<Mixin>>,
     ) -> Mixin {
+        let declaration: &ast::ClassDeclaration = shared;
+        let root = &shared.module().root_class;
         let kernel = source.is_shipped();
         let slots = build_slots(&declaration.instance_side);
         // `Kernel.ns`'s own `Closure`, not a class of that name in another
@@ -596,7 +603,7 @@ impl<'gc> Mutator<'gc> {
             nested_declarations: crate::mixin::NestedDeclarations::new(nested),
             class_side,
             span: declaration.span,
-            declaration: Some(Rc::new(declaration.clone())),
+            declaration: Some(shared.clone()),
             initializer_code: None,
             own_initializer_code: None,
             standalone_initializer_code: None,

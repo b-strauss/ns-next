@@ -660,6 +660,85 @@ impl AppliedClause {
 
 const _: () = assert!((BuiltinClass::ALL.len() as u64) < BUILTIN_TAG_MASK);
 
+/// A class declaration a mixin was built from, named as the module it
+/// stands in and the member positions leading to it from the module's
+/// root class, rather than held as a copy of its own: every level of a
+/// module shares the one tree its resolution parsed, so that building a
+/// module copies none of it -- a copy per level would copy each nested
+/// declaration once for every declaration enclosing it. The module is
+/// never mutated once resolved, so the path names the same node for as
+/// long as the handle lives; it dereferences to that node.
+#[derive(Clone)]
+pub struct SharedDeclaration {
+    module: Rc<ast::Module>,
+    /// Indices into `ClassBody::members` of each enclosing declaration's
+    /// instance side, from the root class down; empty for the root class.
+    path: Rc<[usize]>,
+}
+
+impl SharedDeclaration {
+    /// The root class of `module`.
+    pub fn root(module: &Rc<ast::Module>) -> SharedDeclaration {
+        SharedDeclaration {
+            module: Rc::clone(module),
+            path: Rc::from([]),
+        }
+    }
+
+    /// The nested class at `member_index` of this declaration's instance
+    /// side's members, `None` when that member is no class.
+    pub fn nested(&self, member_index: usize) -> Option<SharedDeclaration> {
+        let ast::Member::Class(_) = self.instance_side.members.get(member_index)? else {
+            return None;
+        };
+        let path: Rc<[usize]> = self.path.iter().copied().chain([member_index]).collect();
+        Some(SharedDeclaration {
+            module: Rc::clone(&self.module),
+            path,
+        })
+    }
+
+    /// The declaration `names` leads to from the root class of `module`:
+    /// at each step the first nested class of that name, as
+    /// `interpreter::edit::find_declaration` walks it.
+    pub fn at_names(module: &Rc<ast::Module>, names: &[Symbol]) -> Option<SharedDeclaration> {
+        names
+            .iter()
+            .try_fold(SharedDeclaration::root(module), |declaration, name| {
+                let index = declaration.instance_side.members.iter().position(
+                    |member| matches!(member, ast::Member::Class(class) if class.name.name == name.as_str()),
+                )?;
+                declaration.nested(index)
+            })
+    }
+
+    /// The module the declaration stands in.
+    pub fn module(&self) -> &Rc<ast::Module> {
+        &self.module
+    }
+}
+
+impl std::ops::Deref for SharedDeclaration {
+    type Target = ast::ClassDeclaration;
+
+    fn deref(&self) -> &ast::ClassDeclaration {
+        self.path.iter().fold(
+            &self.module.root_class,
+            |declaration, index| match &declaration.instance_side.members[*index] {
+                ast::Member::Class(class) => class,
+                _ => unreachable!("internal: a declaration's path names only classes"),
+            },
+        )
+    }
+}
+
+/// Prints the declaration, as the copy it replaces printed.
+impl std::fmt::Debug for SharedDeclaration {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, formatter)
+    }
+}
+
 /// `Debug` is derived so a class object's payload keeps its own derived
 /// `Debug` now that a class object's behaviour lives here. Printing one
 /// walks the whole superclass chain and every method's AST.
@@ -722,8 +801,9 @@ pub struct Mixin {
     /// The declaration this mixin was built from: the compiler lowers its
     /// superclass clause. `None` for a builtin's mixin, for a class side (a
     /// `ClassBody` is not an `ast::ClassDeclaration`), and for a mixin decoded
-    /// from an image.
-    pub declaration: Option<Rc<ast::ClassDeclaration>>,
+    /// from an image. Shared with every other level of its module
+    /// (`SharedDeclaration`).
+    pub declaration: Option<SharedDeclaration>,
     /// The full instance initializer, run on an instance of the level its
     /// declaration's class object is: each `<:` clause's selector checked
     /// against the class it names, the superclass clause's message

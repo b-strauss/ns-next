@@ -23,7 +23,7 @@ use crate::interpreter::core_library::{
 };
 use crate::interpreter::edit::find_declaration;
 use crate::interpreter::instantiate::{InitializerBody, ModuleSource, pattern_parameter_count};
-use crate::mixin::{MethodEntry, Mixin};
+use crate::mixin::{MethodEntry, Mixin, SharedDeclaration};
 use crate::types::{ResolvedModule, SourceOrigin};
 
 /// Which body of which declaration a frame runs.
@@ -153,12 +153,11 @@ pub(crate) fn compile_level_in(
         .ok()?;
         (Rc::new(resolved), ModuleSource::User, text)
     };
-    let root = &resolved.module.root_class;
-    let declaration = find_declaration(root, &path)?;
+    let shared = SharedDeclaration::at_names(&resolved.module, &path)?;
+    let declaration: &ast::ClassDeclaration = &shared;
     let collector = MetadataCollector::new();
     let fresh = mutator.mixin_level(
-        declaration,
-        root,
+        &shared,
         &resolved.bindings,
         source,
         &module_text,
@@ -225,14 +224,13 @@ pub(crate) fn member_code(side: &Mixin, member: &Member) -> Option<Rc<CompiledCo
 pub(crate) fn compile_unloaded_level(
     mutator: &mut Mutator<'_>,
     resolved: &ResolvedModule,
-    declaration: &ast::ClassDeclaration,
+    declaration: &SharedDeclaration,
     source: ModuleSource,
     lowering: Lowering,
 ) -> PairedBodies {
     let collector = MetadataCollector::new();
     let fresh = mutator.mixin_level(
         declaration,
-        &resolved.module.root_class,
         &resolved.bindings,
         source,
         &resolved.source,

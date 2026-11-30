@@ -14,6 +14,7 @@ use crate::compiler::Lowering;
 use crate::debugger::breakpoints::breakable;
 use crate::interpreter::Interpreter;
 use crate::interpreter::instantiate::ModuleSource;
+use crate::mixin::SharedDeclaration;
 use crate::types::ResolvedModule;
 
 /// A statement a line breakpoint can stand at.
@@ -87,9 +88,9 @@ impl Interpreter {
             // statement is reported moved.
             let lowering = Lowering::Optimized;
             let mut spans = Vec::new();
-            for declaration in declarations(&resolved.module.root_class) {
+            for declaration in shared_declarations(&resolved.module) {
                 let bodies =
-                    compile_unloaded_level(mutator, resolved, declaration, source, lowering);
+                    compile_unloaded_level(mutator, resolved, &declaration, source, lowering);
                 spans.extend(breakable(&bodies).map(|(_, span, _)| span));
             }
             spans
@@ -122,6 +123,21 @@ fn declarations(root: &ast::ClassDeclaration) -> Vec<&ast::ClassDeclaration> {
     let mut pending = vec![root];
     while let Some(declaration) = pending.pop() {
         pending.extend(declaration.instance_side.nested_classes());
+        found.push(declaration);
+    }
+    found
+}
+
+/// `declarations` of `module`'s root class, in the same order, each named
+/// in the module's shared tree, as a mixin built from it holds it.
+fn shared_declarations(module: &std::rc::Rc<ast::Module>) -> Vec<SharedDeclaration> {
+    let mut found = Vec::new();
+    let mut pending = vec![SharedDeclaration::root(module)];
+    while let Some(declaration) = pending.pop() {
+        pending.extend(
+            (0..declaration.instance_side.members.len())
+                .filter_map(|index| declaration.nested(index)),
+        );
         found.push(declaration);
     }
     found

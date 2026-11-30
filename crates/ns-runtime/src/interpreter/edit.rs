@@ -14,7 +14,7 @@ use super::Mutator;
 use super::instantiate::{ModuleSource, method_name};
 use crate::Symbol;
 use crate::heap::{Heap, MixinId};
-use crate::mixin::Mixin;
+use crate::mixin::{Mixin, SharedDeclaration};
 use crate::types::{SourceOrigin, Value};
 
 /// A staged edit of one class, as a `ClassDeclarationBuilder` hands it
@@ -510,7 +510,9 @@ impl<'gc> Mutator<'gc> {
             if enclosed {
                 continue;
             }
-            let Some(declaration) = find_declaration(&resolved.module.root_class, path) else {
+            // The node `find_declaration` finds, named in the module's
+            // shared tree.
+            let Some(declaration) = SharedDeclaration::at_names(&resolved.module, path) else {
                 return Err(format!(
                     "{name}'s edited source does not hold its declaration"
                 ));
@@ -523,20 +525,14 @@ impl<'gc> Mutator<'gc> {
                 // its edited text declares, under the path it had.
                 let identity = edited_identity(&current, &original_text, &resolved.module, &text)?;
                 self.build_root_mixin(
-                    declaration,
+                    &resolved.module,
                     &resolved.bindings,
                     ModuleSource::User,
                     &text,
                     identity,
                 )
             } else {
-                self.build_mixin(
-                    declaration,
-                    &resolved.module.root_class,
-                    &resolved.bindings,
-                    ModuleSource::User,
-                    &text,
-                )
+                self.build_mixin(&declaration, &resolved.bindings, ModuleSource::User, &text)
             };
             debug_assert!(
                 self.nothing_registers(&fresh),
@@ -602,7 +598,7 @@ impl<'gc> Mutator<'gc> {
             version,
         };
         let root = self.build_root_mixin(
-            &resolved.module.root_class,
+            &resolved.module,
             &resolved.bindings,
             ModuleSource::User,
             &text,
