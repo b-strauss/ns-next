@@ -1533,44 +1533,54 @@ impl Mutator<'_> {
     /// compaction and every slide they make.
     #[cfg(all(ns_jit, debug_assertions))]
     fn verify_code_zone_holders(&self) {
-        if let Err(message) = self.caches.verify_cells(&self.heap, &self.jit) {
-            panic!("internal: a cell names stale code after a compaction or a slide: {message}");
-        }
-        let Some(zone) = self.jit.zone.as_ref() else {
-            return;
-        };
-        let start_of = |body: &InstalledBody| {
-            zone.writer
-                .zone()
-                .executable_address(CodeOffset(body.start)) as u64
-        };
         // Only a lean body or the optimized code beside it is ever named:
         // a twin is entered by its lean body's and its optimized code's
-        // transfers and by a resumption alone.
-        let starts: Vec<u64> = self
-            .jit
-            .bodies
-            .iter()
-            .filter(|body| !body.free && body.lean.is_none())
-            .map(start_of)
-            .collect();
-        let twins: Vec<u64> = self
-            .jit
-            .bodies
-            .iter()
-            .filter(|body| !body.free && body.lean.is_some())
-            .map(start_of)
-            .collect();
+        // transfers and by a resumption alone. Sorted, so that each holder
+        // is a binary search.
+        let live_starts = |twin: bool| -> Vec<u64> {
+            let Some(zone) = self.jit.zone.as_ref() else {
+                return Vec::new();
+            };
+            let mut starts: Vec<u64> = self
+                .jit
+                .bodies
+                .iter()
+                .filter(|body| !body.free && body.lean.is_some() == twin)
+                .map(|body| {
+                    zone.writer
+                        .zone()
+                        .executable_address(CodeOffset(body.start)) as u64
+                })
+                .collect();
+            starts.sort_unstable();
+            starts
+        };
+        let (starts, twins) = (live_starts(false), live_starts(true));
+        // The cells' check reads every cell already, so it hands over the
+        // first entry naming a twin, reported where its own walk was.
+        let mut twin_named = None;
+        if let Err(message) =
+            self.caches
+                .verify_cells_visiting(&self.heap, &self.jit, &mut |entry| {
+                    if twin_named.is_none() && twins.binary_search(&entry).is_ok() {
+                        twin_named = Some(entry);
+                    }
+                })
+        {
+            panic!("internal: a cell names stale code after a compaction or a slide: {message}");
+        }
+        if self.jit.zone.is_none() {
+            return;
+        }
         for entry in self.heap.recorded_machine_entries() {
             assert!(
-                starts.contains(&entry),
+                starts.binary_search(&entry).is_ok(),
                 "internal: a machine entry row names {entry:#x}, no live lean body's start, \
                  after a compaction or a slide"
             );
         }
-        for entry in self.caches.cell_entries() {
-            assert!(
-                !twins.contains(&entry),
+        if let Some(entry) = twin_named {
+            panic!(
                 "internal: a cell names {entry:#x}, a twin's start, after a compaction or a slide"
             );
         }
@@ -1818,6 +1828,124 @@ mod tests {
             };
             assert_eq!(value, crate::heap::Immediate::boolean(false).bits());
             mutator.heap.pop_activation(running);
+        });
+    }
+
+    /// A machine entry row naming code a compaction freed is reported by
+    /// the check of the zone's holders.
+    #[cfg(all(ns_jit, debug_assertions))]
+    #[should_panic(expected = "no live lean body's start")]
+    // spec: vm.machine.compaction-remaps-every-holder
+    // spec: vm.machine.machine-entry-rows
+    #[test]
+    fn the_holders_check_finds_a_machine_entry_row_naming_freed_code() {
+        use crate::heap::CodeId;
+        use crate::interpreter::FeedbackBase;
+        use crate::jit::tests::machine::{body_making_a_closure, enter_twice};
+        use ns_memory::CodeOffset;
+        let mut interpreter =
+            crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
+        interpreter.set_jit_enabled(true);
+        interpreter.enter(|mutator| {
+            let code = body_making_a_closure();
+            enter_twice(&mut mutator.jit, &code);
+            let start = {
+                let body = mutator.jit.installed(&code).expect("compiled");
+                let zone = mutator.jit.zone.as_ref().expect("a zone");
+                zone.writer
+                    .zone()
+                    .executable_address(CodeOffset(body.start)) as u64
+            };
+            // The compaction frees the body no activation runs, and its
+            // own check finds every holder remapped.
+            mutator.compact_code_zone_for_stress(false);
+            assert_eq!(mutator.jit.body_offset(&code), None, "its code is freed");
+            let id = CodeId::from_raw(0);
+            assert!(!mutator.heap.machine_entry_recorded(id));
+            mutator
+                .heap
+                .record_machine_entry(id, start, FeedbackBase::NOT_ASSIGNED, 0);
+            mutator.verify_code_zone_holders();
+        });
+    }
+
+    /// A cell naming a twin's start is reported by the check of the
+    /// zone's holders, which the check of the cells hands every filled
+    /// cell's entry: here a cell naming a lean body agrees with its entry,
+    /// and the body is made to pass for a twin.
+    #[cfg(all(ns_jit, debug_assertions))]
+    #[should_panic(expected = "a twin's start")]
+    // spec: vm.machine.reify-only-in-twin
+    #[test]
+    fn the_holders_check_finds_a_cell_naming_a_twin_s_start() {
+        use crate::Symbol;
+        use ns_memory::CodeOffset;
+        let source = indoc::indoc! {"
+            class Program = Object new () (
+              public value = ( ^1 )
+              public run = ( ^value + value )
+            )
+        "};
+        let module = ns_syntax::parse(source).expect("parse");
+        let resolved = crate::resolve(
+            module,
+            std::rc::Rc::from(source),
+            crate::types::SourceOrigin::File(std::path::PathBuf::from("t.ns")),
+        )
+        .expect("resolve");
+        let mut interpreter =
+            crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
+        // Each would free the code or vacate the cell the test needs.
+        interpreter.set_stress_caches(false);
+        interpreter.set_stress_zone(false);
+        interpreter.set_stress_collect(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        interpreter.set_stress_install(false);
+        interpreter.set_jit_enabled(true);
+        let class = interpreter.load_module(&resolved);
+        let Ok(program) = interpreter.instantiate(&class, &[]) else {
+            panic!("a Program");
+        };
+        for _ in 0..4 {
+            if interpreter
+                .send(&program, Symbol::intern("run"), &[])
+                .is_err()
+            {
+                panic!("run");
+            }
+        }
+        interpreter.enter(|mutator| {
+            let mut named = Vec::new();
+            let checked =
+                mutator
+                    .caches
+                    .verify_cells_visiting(&mutator.heap, &mutator.jit, &mut |entry| {
+                        named.push(entry);
+                    });
+            assert_eq!(checked, Ok(()));
+            let zone = mutator.jit.zone.as_ref().expect("a zone");
+            let named_body = mutator.jit.bodies.iter().position(|body| {
+                !body.free
+                    && body.lean.is_none()
+                    && named.contains(
+                        &(zone
+                            .writer
+                            .zone()
+                            .executable_address(CodeOffset(body.start))
+                            as u64),
+                    )
+            });
+            let index = named_body.expect("a cell names a compiled body");
+            let lean = u32::try_from(index).expect("a body index");
+            // Neither earlier assertion trips: the cells' check computes
+            // each expected cell from the slot, which still names the
+            // body whatever its `lean` says, so the cell agrees with its
+            // entry; and `value` is a method, which no machine entry row
+            // names. Their messages lack "a twin's start", so a breach
+            // reported on either path fails the test loudly.
+            mutator.jit.bodies[index].lean = Some(lean);
+            mutator.verify_code_zone_holders();
         });
     }
 }

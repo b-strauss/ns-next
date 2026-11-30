@@ -167,6 +167,37 @@ pub(crate) struct PolledValue {
     pub(crate) read_on: bool,
 }
 
+/// The allocatable registers that hold a value live at each position,
+/// where the code emitted for it runs, which a debug build holds against
+/// a temporary
+/// (`MacroAssembler::hold_values`): `Allocation::held_registers`.
+#[cfg(debug_assertions)]
+pub(crate) struct HeldRegisters {
+    /// Where each position's registers begin in `registers`, and one past
+    /// the last position's end.
+    starts: Vec<usize>,
+    registers: Vec<Register>,
+    /// At each position, the first value live there that no record
+    /// places yet, which `Allocation::location_of` refuses.
+    unplaced: Vec<Option<ValueId>>,
+}
+
+#[cfg(debug_assertions)]
+impl HeldRegisters {
+    /// The registers holding a value live at `position`, in the order of
+    /// the values; none past every value's last range.
+    pub(crate) fn held_at(&self, position: u32) -> &[Register] {
+        let index = usize::try_from(position).expect("internal: a position fits a usize");
+        let Some(unplaced) = self.unplaced.get(index) else {
+            return &[];
+        };
+        if let Some(value) = unplaced {
+            panic!("internal: {value:?} is not placed at {position}");
+        }
+        &self.registers[self.starts[index]..self.starts[index + 1]]
+    }
+}
+
 impl Allocation {
     /// Where `value`, live at `position`, is there.
     pub(crate) fn location_of(&self, value: ValueId, position: u32) -> Location {
@@ -194,27 +225,118 @@ impl Allocation {
             .count()
     }
 
-    /// The allocatable registers that hold a value live at `position`,
-    /// where the code emitted for it runs: those a debug build holds
-    /// against a temporary (`MacroAssembler::hold_values`).
-    #[cfg(debug_assertions)]
-    pub(crate) fn registers_held_at(&self, position: u32) -> Vec<Register> {
-        self.ranges
-            .iter()
-            .enumerate()
-            .filter(|(_, ranges)| {
-                ranges
-                    .iter()
-                    .any(|(start, end)| *start <= position && position < *end)
-            })
-            .filter_map(|(index, _)| {
-                let value = ValueId(u32::try_from(index).expect("internal: a value id fits a u32"));
+    /// The allocatable registers that hold a value live at each position,
+    /// by position, those of each in the order of the values: each value
+    /// asked at every position of its ranges (`Allocation::location_of`).
+    /// The oracle of `held_registers`, which answers the same in one sweep.
+    #[cfg(test)]
+    pub(crate) fn registers_held_by_position(&self) -> BTreeMap<u32, Vec<Register>> {
+        let mut held: BTreeMap<u32, Vec<Register>> = BTreeMap::new();
+        for (index, ranges) in self.ranges.iter().enumerate() {
+            let value = ValueId(u32::try_from(index).expect("internal: a value id fits a u32"));
+            let live: std::collections::BTreeSet<u32> = ranges
+                .iter()
+                .flat_map(|(start, end)| *start..*end)
+                .collect();
+            for position in live {
                 match self.location_of(value, position) {
-                    Location::Register(register) => Some(register),
-                    Location::FrameWord | Location::EliminatedBlock(_) => None,
+                    Location::Register(register) => {
+                        held.entry(position).or_default().push(register);
+                    }
+                    Location::FrameWord | Location::EliminatedBlock(_) => {}
                 }
-            })
-            .collect()
+            }
+        }
+        held
+    }
+
+    /// The registers held at every position (`HeldRegisters::held_at`), found
+    /// in one sweep over the positions: the emitter asks at every node,
+    /// and asking each value at each would take the square of the body.
+    #[cfg(debug_assertions)]
+    pub(crate) fn held_registers(&self) -> HeldRegisters {
+        let span = self
+            .ranges
+            .iter()
+            .flatten()
+            .map(|(_, end)| *end)
+            .max()
+            .unwrap_or(0);
+        let span = usize::try_from(span).expect("internal: a position fits a usize");
+        // What changes at each position: a value's range ends or starts
+        // there, or a record places the value anew.
+        let mut ending: Vec<Vec<ValueId>> = vec![Vec::new(); span];
+        let mut starting: Vec<Vec<ValueId>> = vec![Vec::new(); span];
+        let mut placing: Vec<Vec<(ValueId, Location)>> = vec![Vec::new(); span];
+        for (index, (ranges, records)) in self.ranges.iter().zip(&self.location_at).enumerate() {
+            let value = ValueId(u32::try_from(index).expect("internal: a value id fits a u32"));
+            for (start, end) in ranges {
+                if let Some(starting) = starting.get_mut(*start as usize) {
+                    starting.push(value);
+                }
+                if let Some(ending) = ending.get_mut(*end as usize) {
+                    ending.push(value);
+                }
+            }
+            debug_assert!(
+                records.windows(2).all(|pair| pair[0].0 <= pair[1].0),
+                "internal: {value:?}'s places ascend"
+            );
+            for (from, location) in records {
+                if let Some(placing) = placing.get_mut(*from as usize) {
+                    placing.push((value, *location));
+                }
+            }
+        }
+        let value_count = self.location_at.len();
+        // How many of each value's ranges hold the position: a value is
+        // live where any does.
+        let mut live = vec![0i32; value_count];
+        let mut place: Vec<Option<Location>> = vec![None; value_count];
+        // The live values in a register, and those placed nowhere yet,
+        // by their ids, so that each position answers in the values' order.
+        let mut in_register: BTreeMap<ValueId, Register> = BTreeMap::new();
+        let mut unplaced: std::collections::BTreeSet<ValueId> = std::collections::BTreeSet::new();
+        let mut held = HeldRegisters {
+            starts: Vec::with_capacity(span + 1),
+            registers: Vec::new(),
+            unplaced: Vec::with_capacity(span),
+        };
+        let mut touched: Vec<ValueId> = Vec::new();
+        for position in 0..span {
+            for value in &ending[position] {
+                live[value.index()] -= 1;
+                touched.push(*value);
+            }
+            for value in &starting[position] {
+                live[value.index()] += 1;
+                touched.push(*value);
+            }
+            for (value, location) in &placing[position] {
+                place[value.index()] = Some(*location);
+                touched.push(*value);
+            }
+            for value in touched.drain(..) {
+                in_register.remove(&value);
+                unplaced.remove(&value);
+                if live[value.index()] > 0 {
+                    match place[value.index()] {
+                        Some(Location::Register(register)) => {
+                            in_register.insert(value, register);
+                        }
+                        Some(Location::FrameWord | Location::EliminatedBlock(_)) => {}
+                        None => {
+                            unplaced.insert(value);
+                        }
+                    }
+                }
+            }
+            held.starts.push(held.registers.len());
+            held.registers.extend(in_register.values().copied());
+            held.unplaced.push(unplaced.first().copied());
+        }
+        held.starts.push(held.registers.len());
+        held
     }
 
     /// The moves at `position`.

@@ -31,7 +31,6 @@
 //! program goes on.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::PoisonError;
@@ -45,6 +44,7 @@ use ns_syntax::Span;
 
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, Instruction, register_written};
+use crate::hash::IdentityMap;
 use crate::heap::{ActivationReference, DEBUGGER_STEP, FrameReference};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::FACTORY_INITIALIZE;
@@ -81,7 +81,7 @@ impl Default for StepFilters {
 /// its entry lives; a dead entry is forgotten at the next miss.
 #[derive(Default)]
 pub(crate) struct FilterDecisions {
-    bodies: RefCell<HashMap<usize, (Weak<CompiledCode>, bool)>>,
+    bodies: RefCell<IdentityMap<usize, (Weak<CompiledCode>, bool)>>,
 }
 
 impl FilterDecisions {

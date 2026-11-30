@@ -162,6 +162,22 @@ impl GlobalRow {
         ]
     }
 
+    /// Whether `words` hold `GlobalRow::VACANT` as `from_words` reads
+    /// them, the padding not compared: the check of a run of vacant
+    /// entries' rows, which decodes no row out of line.
+    #[inline(always)]
+    pub(crate) fn reads_vacant(words: &[u64; ROW_WORDS]) -> bool {
+        let [guard, selector, rule, entry, level, chain_start, ..] = *words;
+        GlobalRow {
+            guard,
+            selector,
+            rule,
+            entry,
+            level,
+            chain_start,
+        } == GlobalRow::VACANT
+    }
+
     /// The row `words` -- `ROW_WORDS` of them -- hold.
     pub(crate) fn from_words(words: &[u64]) -> GlobalRow {
         GlobalRow {
@@ -345,12 +361,11 @@ impl Cells {
 
     /// Writes every site cell of `range` vacant.
     pub(crate) fn vacate_sites(&mut self, range: std::ops::Range<usize>) {
-        let cells = vec![Cell::VACANT; range.len()];
-        write_cells(
+        vacate_cells(
             &mut self.reservation,
             &mut self.sites,
             range.start * CELL_BYTES,
-            &cells,
+            range.len(),
         );
     }
 
@@ -376,12 +391,11 @@ impl Cells {
 
     /// Writes every cell of the blocks of `blocks` vacant.
     pub(crate) fn vacate_blocks(&mut self, blocks: std::ops::Range<usize>) {
-        let cells = vec![Cell::VACANT; blocks.len() * POLYMORPHIC_WIDTH];
-        write_cells(
+        vacate_cells(
             &mut self.reservation,
             &mut self.blocks,
             blocks.start * BLOCK_BYTES,
-            &cells,
+            blocks.len() * POLYMORPHIC_WIDTH,
         );
     }
 
@@ -431,8 +445,20 @@ impl Cells {
 
     /// Writes every global row of `rows` vacant.
     pub(crate) fn vacate_global_rows(&mut self, rows: std::ops::Range<usize>) {
-        let vacant = vec![GlobalRow::VACANT; rows.len()];
-        self.write_global_rows(rows.start, &vacant);
+        if rows.is_empty() {
+            return;
+        }
+        let offset = rows.start * ROW_BYTES;
+        let end = offset + rows.len() * ROW_BYTES;
+        if !ensure_committed(&mut self.reservation, &mut self.global, end) {
+            return;
+        }
+        let range = self.global.start + offset..self.global.start + end;
+        if let Some(words) = self.reservation.words_mut(range) {
+            for slot in words.as_chunks_mut::<ROW_WORDS>().0.iter_mut() {
+                *slot = GlobalRow::VACANT.words();
+            }
+        }
     }
 
     /// Writes `rows` from row `index` on, committing what they need first.
@@ -494,6 +520,24 @@ fn write_cells(reservation: &mut Reservation, region: &mut Region, offset: usize
     if let Some(words) = reservation.words_mut(region.start + offset..region.start + end) {
         for (slot, cell) in words.as_chunks_mut::<CELL_WORDS>().0.iter_mut().zip(cells) {
             *slot = cell.words();
+        }
+    }
+}
+
+/// Writes `count` vacant cells from `offset` bytes into `region`, the words
+/// `write_cells` would write for a slice of `Cell::VACANT`, without the
+/// slice: a stress mode vacates at every safepoint.
+fn vacate_cells(reservation: &mut Reservation, region: &mut Region, offset: usize, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let end = offset + count * CELL_BYTES;
+    if !ensure_committed(reservation, region, end) {
+        return;
+    }
+    if let Some(words) = reservation.words_mut(region.start + offset..region.start + end) {
+        for slot in words.as_chunks_mut::<CELL_WORDS>().0.iter_mut() {
+            *slot = Cell::VACANT.words();
         }
     }
 }

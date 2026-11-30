@@ -43,6 +43,7 @@ pub fn benchmark_programs() -> Vec<PathBuf> {
     let benchmarks = repository_root().join("benchmarks");
     let mut programs: Vec<PathBuf> = directory_entries(&benchmarks.join("micro"))
         .into_iter()
+        .map(|(path, _)| path)
         .filter(|path| path.extension().is_some_and(|extension| extension == "ns"))
         .collect();
     programs.push(benchmarks.join("are-we-fast-yet/newspeak"));
@@ -165,18 +166,13 @@ pub fn benchmark_name(program: &Path) -> String {
 /// unnoticed. The category is the organizing principle, so a file outside one
 /// is a mistake to report, not a layout to support.
 pub fn golden_files(extension: &str) -> Vec<PathBuf> {
-    let mut files = Vec::new();
     let root = goldens_root();
-    for entry in directory_entries(&root) {
-        assert!(
-            entry.is_dir(),
-            "{} is a file at the root of {} -- every golden belongs in a category directory",
-            entry.display(),
-            root.display()
-        );
-        walk_golden_directory(&entry, extension, &mut files);
-    }
-    files.sort();
+    let files: Vec<PathBuf> = golden_walk()
+        .files
+        .iter()
+        .filter(|path| path.extension().and_then(|found| found.to_str()) == Some(extension))
+        .cloned()
+        .collect();
     assert!(
         !files.is_empty(),
         "no .{extension} files found under {} -- the directory moved or the walk is wrong",
@@ -185,23 +181,60 @@ pub fn golden_files(extension: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Collects the goldens with `extension` in `directory`, a category if it
-/// holds any file and a group of directories otherwise.
-fn walk_golden_directory(directory: &Path, extension: &str, files: &mut Vec<PathBuf>) {
+/// What one walk of `goldens/` found. Every kind of question about the tree
+/// is answered from it, so a process walks the directories once, whatever it
+/// asks and however often.
+struct GoldenWalk {
+    /// Every file of every category, sorted.
+    files: Vec<PathBuf>,
+    /// Every project golden's directory, sorted, in a category that holds a
+    /// `.toml`: a project's recorded outcome is the directory's path with
+    /// `.toml`, so a project directory with none beside it is found by the
+    /// pairing check's other direction rather than here.
+    projects: Vec<PathBuf>,
+}
+
+fn golden_walk() -> &'static GoldenWalk {
+    static WALK: std::sync::OnceLock<GoldenWalk> = std::sync::OnceLock::new();
+    WALK.get_or_init(|| {
+        let mut walk = GoldenWalk {
+            files: Vec::new(),
+            projects: Vec::new(),
+        };
+        let root = goldens_root();
+        for (entry, is_file) in directory_entries(&root) {
+            assert!(
+                !is_file,
+                "{} is a file at the root of {} -- every golden belongs in a category directory",
+                entry.display(),
+                root.display()
+            );
+            walk_golden_directory(&entry, &mut walk);
+        }
+        walk.files.sort();
+        walk.projects.sort();
+        walk
+    })
+}
+
+/// Collects the goldens in `directory`, a category if it holds any file and a
+/// group of directories otherwise.
+fn walk_golden_directory(directory: &Path, walk: &mut GoldenWalk) {
     let entries = directory_entries(directory);
     assert!(
         !entries.is_empty(),
         "{} is empty -- a directory below goldens/ holds goldens or further directories",
         directory.display()
     );
-    let is_category = entries.iter().any(|entry| entry.is_file());
-    for path in entries {
-        if path.is_file() {
-            if path.extension().and_then(|found| found.to_str()) == Some(extension) {
-                files.push(path);
-            }
+    let is_category = entries.iter().any(|(_, is_file)| *is_file);
+    let mut has_expectation = false;
+    let mut projects = Vec::new();
+    for (path, is_file) in entries {
+        if is_file {
+            has_expectation |= path.extension().and_then(|found| found.to_str()) == Some("toml");
+            walk.files.push(path);
         } else if !is_category {
-            walk_golden_directory(&path, extension, files);
+            walk_golden_directory(&path, walk);
         } else {
             assert!(
                 is_project_golden(&path),
@@ -211,14 +244,27 @@ fn walk_golden_directory(directory: &Path, extension: &str, files: &mut Vec<Path
                 path.display(),
                 directory.display(),
             );
+            projects.push(path);
         }
+    }
+    if has_expectation {
+        walk.projects.extend(projects);
     }
 }
 
-fn directory_entries(directory: &Path) -> Vec<PathBuf> {
+/// A directory's entries with whether each is a file, taken from the listing
+/// itself: a status call per entry costs far more than the listing does.
+fn directory_entries(directory: &Path) -> Vec<(PathBuf, bool)> {
     std::fs::read_dir(directory)
         .unwrap_or_else(|error| panic!("read {}: {error}", directory.display()))
-        .map(|entry| entry.expect("goldens directory entry").path())
+        .map(|entry| {
+            let entry = entry.expect("goldens directory entry");
+            let is_file = entry
+                .file_type()
+                .unwrap_or_else(|error| panic!("file type of {}: {error}", entry.path().display()))
+                .is_file();
+            (entry.path(), is_file)
+        })
         .collect()
 }
 
@@ -237,22 +283,9 @@ fn is_project_golden(directory: &Path) -> bool {
 }
 
 /// Every project golden: the directory of each `newspeak.json` one level
-/// below a category, which is what `ns-next` is given to run it, sorted. Its
-/// recorded outcome is the directory's path with `.toml`, so a project
-/// directory with no `.toml` beside it is found by the pairing check's other
-/// direction rather than here.
+/// below a category, which is what `ns-next` is given to run it, sorted.
 pub fn golden_projects() -> Vec<PathBuf> {
-    let categories: std::collections::BTreeSet<PathBuf> = golden_files("toml")
-        .iter()
-        .filter_map(|expectation| expectation.parent().map(Path::to_path_buf))
-        .collect();
-    let mut projects: Vec<PathBuf> = categories
-        .iter()
-        .flat_map(|category| directory_entries(category))
-        .filter(|entry| entry.is_dir() && is_project_golden(entry))
-        .collect();
-    projects.sort();
-    projects
+    golden_walk().projects.clone()
 }
 
 /// Every golden program, a `.ns` source or a project golden's directory,
@@ -303,6 +336,25 @@ pub fn golden_name(source: &Path) -> String {
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// Whether libtest-mimic could select a trial of `names` under `arguments`:
+/// the question is put to its own `is_filtered_out`, with a probe trial of
+/// each name, so that the selection is never reimplemented here. A harness
+/// builds a golden's trials -- and reads its `.toml` -- only when this holds,
+/// which leaves a `--exact` run reading one golden. The ignored flag is left
+/// out of the question, so that the answer is a superset of what a run
+/// selects and the run's own filtering decides the rest.
+pub fn any_selected<'name>(
+    arguments: &libtest_mimic::Arguments,
+    names: impl IntoIterator<Item = &'name str>,
+) -> bool {
+    let mut arguments = arguments.clone();
+    arguments.ignored = false;
+    names.into_iter().any(|name| {
+        let probe = libtest_mimic::Trial::test(name, || Ok(()));
+        !arguments.is_filtered_out(&probe)
+    })
 }
 
 /// A golden's recorded outcome. Every field defaults to the success case, so

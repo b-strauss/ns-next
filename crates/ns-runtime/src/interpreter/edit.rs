@@ -667,7 +667,15 @@ impl<'gc> Mutator<'gc> {
                 return Err(does_not_hold(*id));
             };
             if current.has_body == fresh.has_body
-                && clauses_as_written(original_text, written) == clauses_as_written(text, edited)
+                && clauses_as_written(
+                    original_text,
+                    written.superclass.as_ref(),
+                    &written.mixin_applications,
+                ) == clauses_as_written(
+                    text,
+                    edited.superclass.as_ref(),
+                    &edited.mixin_applications,
+                )
             {
                 continue;
             }
@@ -1385,17 +1393,21 @@ fn check_kept_header<'module>(
         })
 }
 
-/// What decides a declaration's superclass, as its text writes it:
-/// whether it writes a superclass clause, and the text of that clause and
-/// of each `<:` clause.
-fn clauses_as_written(text: &str, declaration: &ast::ClassDeclaration) -> (bool, Vec<String>) {
-    let clauses = declaration
-        .superclass
-        .iter()
-        .chain(&declaration.mixin_applications)
+/// What decides a declaration's superclass, as its text writes it, from
+/// its `superclass` clause and its `<:` clauses, `applications`: whether
+/// it writes a superclass clause, and the text of that clause and of each
+/// `<:` clause.
+fn clauses_as_written(
+    text: &str,
+    superclass: Option<&ast::SuperclassClause>,
+    applications: &[ast::SuperclassClause],
+) -> (bool, Vec<String>) {
+    let clauses = superclass
+        .into_iter()
+        .chain(applications)
         .map(|clause| clause.span.text(text).to_string())
         .collect();
-    (declaration.superclass.is_some(), clauses)
+    (superclass.is_some(), clauses)
 }
 
 #[cfg(test)]
@@ -1519,6 +1531,46 @@ mod tests {
           )
         )
     "};
+
+    /// A loaded module's mixins, root and nested, keep nothing of its
+    /// syntax tree but their headers: once the resolution is dropped the
+    /// tree is gone while every mixin lives, so that no version outliving
+    /// its module keeps the module alive. An edit's mixins are built by
+    /// the same `mixin_level`, and the header's type reaches no member and
+    /// no nested declaration.
+    #[test]
+    fn a_loaded_module_s_mixins_keep_none_of_its_syntax_tree() {
+        let source = indoc! {"
+            class Outer = Object new () (
+              public class Inner = Object new <: Outer new () (
+                public class Deep = () ()
+                public a = ( ^1 )
+              )
+            )
+        "};
+        let module = ns_syntax::parse(source).expect("parse");
+        let resolved = crate::resolve(
+            module,
+            Rc::from(source),
+            SourceOrigin::File(PathBuf::from("t.ns")),
+        )
+        .expect("resolve");
+        let tree = Rc::downgrade(&resolved.module);
+        let mut interpreter = Interpreter::bootstrap();
+        let class = interpreter.load_module(&resolved);
+        drop(resolved);
+        assert!(tree.upgrade().is_none(), "a mixin keeps the module's tree");
+        let (root_id, inner_id) = root_and_inner_ids(&mut interpreter, &class);
+        interpreter.enter(|mutator| {
+            let root = mutator.heap.mixin(root_id).expect("the root");
+            let header = root.declaration.as_ref().expect("built from source");
+            assert_eq!(header.name.name, "Outer");
+            let inner = mutator.heap.mixin(inner_id).expect("Inner");
+            let header = inner.declaration.as_ref().expect("built from source");
+            assert_eq!(header.name.name, "Inner");
+            assert_eq!(header.mixin_applications.len(), 1);
+        });
+    }
 
     /// An added method is appended to its side, and the rest of the
     /// module's text is kept byte for byte.

@@ -24,11 +24,42 @@ every pull request that changes the runtime, its long modes split by
 `nextest --partition`, macOS (five concurrent runners on every plan below
 Enterprise) and probably Windows nightly as now, `timeout-minutes` on
 every job, about 30 minutes a pull request; Windows' stress durations in
-the CI measured first. Whether the reference lowering runs under the
-stress modes at all -- 30 to 63% of each mode's time before the faster
-stress runs -- is the user's decision, put with numbers. CLAUDE.md's
-gate table, the `finishing-a-batch` skill and `.github/workflows/`
-change with it.
+the CI measured first. CLAUDE.md's gate table, the `finishing-a-batch`
+skill and `.github/workflows/` change with it. Its stress runs split the
+lowerings (decided with the user on 2026-11-30): at a pull request the
+stress modes run the optimized lowering only, and the nightly stress run
+on `master` (`.github/workflows/stress.yml`) runs both under every mode,
+so that nothing the reference lowering checks under stress -- every send
+uncached, every conditional and loop a closure, the frames, reifications
+and non-local returns that come with them -- goes unchecked, only found a
+night later. The reference lowering's share of each mode's summed test
+time, in the stress run of 2026-11-30 (14,321 s together), by the tests'
+names: NO_JIT 40%, ZONE 30%, STEP 51%, CACHES 52%, SCAVENGE 55%, MOVES
+69%, COLLECT 73% -- COLLECT the mode that bounds the group --,
+concentrated in the 58 reference-lowered goldens under
+`runtime/optimizer` and `runtime/jit` and `ns-runtime`'s reference JIT
+tests. Two more questions on the stress runs' cost go with it:
+
+- *The dev profile at `opt-level = 2`* instead of 1: estimated by the
+  second profile of the stress runs (before that round's work) at about
+  10% off every mode's time -- about 1,400 s summed over the group now --
+  for slower builds and worse stepping in a debugger. Decided with the
+  user on 2026-11-30: measured once the gates run in the CI, both levels
+  on the same runner over the same suite, build time included, and
+  decided then.
+- *A reference-lowered shipped artifact in debug builds*, left open by
+  the user on 2026-11-30: a reference-lowered boot compiles the shipped
+  source by design, about 18 ms of a debug process's in-process boot
+  before the round (a whole reference-lowered run of `hello.ns` 32.5 ms
+  of process time after it); an embedded artifact compiled by the
+  reference lowering would save about 300 s summed by the profile's
+  estimate, about 2% of the group's summed time, but the goldens, run
+  under both lowerings, would no longer hold a boot from the artifact to
+  a boot from source, and the reference lowering would no longer be an
+  oracle that compiles everything afresh (`shipped_code/mod.rs`, the
+  documentation of where a boot takes the shipped modules' mixins from;
+  [core-library.md](design/core-library.md), "The embedded shipped
+  code").
 
 Then **hot swap in the debugger, the second of hot swap's three batches**
 (batch B, split with the user on 2026-11-22;
@@ -906,10 +937,9 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
       answer (`platform/windows.rs`); `the_ordinary_end_follows_growth`
       does not say why three distinct ends prove that the end follows a
       growth.
-    - *Smaller costs*: the cells' vacate helpers build a temporary `Vec`;
-      `describe_activations` runs on every unhandled error for a test
-      hook; `emit_group` uses `multiply_checked` as a plain multiply,
-      four instructions on AArch64; the BSD stack-bounds path is built by
+    - *Smaller costs*: `describe_activations` runs on every unhandled
+      error for a test hook; `emit_group` uses `multiply_checked` as a
+      plain multiply, four instructions on AArch64; the BSD stack-bounds path is built by
       no gate; the global mirror reserves 64 MiB of address space for
       2^20 rows where 1,024 is the default.
 - **Step 9, an optimizing JIT** with type feedback, inlining and
@@ -1065,9 +1095,7 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
       gives every key's next copy that site's slow path.
     - *Costs*: a method body's keyed copies are searched linearly at a
       push and at a call past the rows (O(keys)); `Heap::machine_frame_receiver_and_current_class`
-      repeats its neighbour's read of the frame words; and
-      `intervals_knowing` runs three times per optimization, once in
-      the allocation and twice in `verify_allocation`.
+      repeats its neighbour's read of the frame words.
     - *Tests*: `a_caller_whose_callees_keep_requesting_optimization_is_not_abandoned`
       takes about 95 to 150 s under INVALIDATE and the pairs of ZONE with
       OPTIMIZE or DEOPT, and `counting_loop` 72 to 97 s under the ZONE
@@ -1792,33 +1820,36 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   level's own slots and a link) would keep it linear. Noted 2026-10-22.
   [object-model.md](design/object-model.md), "Instantiation".
 - **The stress gate's time** (noted with the user on 2026-11-01). The
-  stress step of `cargo xtask gates end-of-batch` takes about 662 s with
-  its sixteen suites at once (2026-11-14; 1,038 s before the move and
-  scavenge modes took a floor of 2,000 and a budget of 250, the pause
-  mode weighed the stack and a full collection's fixed costs were cut,
-  1,233 s before the tests no switch reaches were left out, 1,642 s on
-  the whole suite): every mode ends after 551 to 642 s, COLLECT the
-  last. The suites share the cores, so the gate is bound by the work of
-  all of them. Each mode leaves out the tests measured to reach no
-  switch (WIDE keeps those of them that compile; `docs/design/README.md`,
-  "The tests a gate leaves out"), runs `debug_metadata` only under WIDE
-  and starts the tests that ended a run alone first. The slowest tests
-  now, under the sixteen suites at once: `runtime/jit/counting_loop`
-  232 s under COLLECT, 168 s under SCAVENGE and 146 s under MOVES (it
-  traces about 1,000 units over 10 million safepoints, so the floor
-  moves and scavenges it at every one; under SCAVENGE most of it is the
-  remembered set's verification walking the old space), the
-  `the_depth_limit_counts_suspended_activations` test 265 s under PAUSE
-  and `runtime/optimizer/inlined_block_returns_from_its_home` 220 s under
-  MOVES. The dev profile already builds at `opt-level = 1`, so a profile
-  of `opt-level = 2` with debug assertions would gain less than an
-  unoptimized build would suggest; unmeasured. The candidates left, none
-  built:
-  - *The remembered set's verification under `NS_NEXT_STRESS_SCAVENGE`*,
-    a walk of the old space at every scavenge, which the floor runs at
-    every safepoint of a small loop; and the cell verification beside
-    it, paced by the cells checked ("What stage 3's reviews left", "The
-    stress verification's cost", above). A gain for the gate only.
+  stress step of `cargo xtask gates end-of-batch` takes about 561 s with
+  its seventeen suites at once (2026-11-30, after the faster stress runs'
+  two rounds and the suites' shares measured afresh): WIDE ends after
+  301 s, most modes after 379 to 471 s, BREAKPOINTS after 491 s, MOVES
+  after 552 s and COLLECT, the last, after 558 s. The suites share the
+  cores, so the gate is bound by the work of all of them. Each mode leaves out
+  the tests measured to reach no switch (WIDE keeps those of them that
+  compile; `docs/design/README.md`, "The tests a gate leaves out"), runs
+  `debug_metadata` only under WIDE and starts the tests that ended a run
+  alone first; each runs 4,235 tests, WIDE 6,255. The slowest tests now,
+  under the seventeen suites at once, all under the reference lowering:
+  `a_long_chain_of_futures_resolves_without_recursing_per_link` 262 s,
+  `a_long_chain_of_futures_is_abandoned_without_recursing_per_link`
+  195 s, `a_chain_deeper_than_the_depth_limit_overflows` 158 s,
+  `a_key_refused_for_good_does_not_starve_another_key` 150 s and
+  `runtime/jit/counting_loop` 144 s under COLLECT (`counting_loop` traces
+  about 1,000 units over 10 million safepoints, so the floor collects,
+  moves and scavenges it at every one: 75 s under MOVES, 39 s under
+  SCAVENGE),
+  `the_depth_limit_counts_suspended_activations` 160 s under PAUSE and
+  `runtime/optimizer/inlined_block_returns_from_its_home` 101 s under
+  MOVES. The pull request's stress runs without the reference lowering,
+  `opt-level = 2` and a reference-lowered artifact would shorten it
+  further ("Next"). The candidates left, none built:
+  - *The cell verification under `NS_NEXT_STRESS_SCAVENGE`*, paced by the
+    cells checked ("What stage 3's reviews left", "The stress
+    verification's cost", above); the remembered set's verification
+    beside it still walks the old space at every scavenge, which the
+    floor runs at every safepoint of a small loop, at a fraction of its
+    former cost. A gain for the gate only.
   - *A full collection's remaining fixed costs*: `Heap::applied_mixin_ids`
     is built afresh whenever the tree walk runs (the walk is skipped
     while the last walk's witnesses stand, `object-model.md`), and

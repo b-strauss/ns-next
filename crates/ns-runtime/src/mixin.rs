@@ -660,6 +660,36 @@ impl AppliedClause {
 
 const _: () = assert!((BuiltinClass::ALL.len() as u64) < BUILTIN_TAG_MASK);
 
+/// What a mixin keeps of the class declaration it was built from: the
+/// header's name, factory pattern and clauses, the only parts read after
+/// the build -- by the compiler, which lowers the clauses, and by the
+/// edit and the debugger, which compare and inspect them. Copied once per
+/// level, never the declaration's members or nested declarations, so that
+/// building a module copies no nested declaration once for every
+/// declaration enclosing it, and no mixin keeps any other part of its
+/// module's syntax alive: a version outliving the module it was read in
+/// holds its header alone, as its text holds its own bytes alone
+/// (`docs/design/object-model.md`, "Source retention and provenance").
+#[derive(Debug)]
+pub struct DeclarationHeader {
+    pub name: ast::Identifier,
+    pub factory: Option<ast::MessagePattern>,
+    pub superclass: Option<ast::SuperclassClause>,
+    pub mixin_applications: Vec<ast::SuperclassClause>,
+}
+
+impl DeclarationHeader {
+    /// The header of `declaration`, copied out of it.
+    pub fn copied_from(declaration: &ast::ClassDeclaration) -> DeclarationHeader {
+        DeclarationHeader {
+            name: declaration.name.clone(),
+            factory: declaration.factory.clone(),
+            superclass: declaration.superclass.clone(),
+            mixin_applications: declaration.mixin_applications.clone(),
+        }
+    }
+}
+
 /// `Debug` is derived so a class object's payload keeps its own derived
 /// `Debug` now that a class object's behaviour lives here. Printing one
 /// walks the whole superclass chain and every method's AST.
@@ -719,11 +749,11 @@ pub struct Mixin {
     pub class_side: Option<Rc<Mixin>>,
     /// Provenance for reflection and the image.
     pub span: Span,
-    /// The declaration this mixin was built from: the compiler lowers its
-    /// superclass clause. `None` for a builtin's mixin, for a class side (a
-    /// `ClassBody` is not an `ast::ClassDeclaration`), and for a mixin decoded
-    /// from an image.
-    pub declaration: Option<Rc<ast::ClassDeclaration>>,
+    /// The header of the declaration this mixin was built from: the
+    /// compiler lowers its superclass clause. `None` for a builtin's mixin,
+    /// for a class side (a `ClassBody` is not an `ast::ClassDeclaration`),
+    /// and for a mixin decoded from an image.
+    pub declaration: Option<Rc<DeclarationHeader>>,
     /// The full instance initializer, run on an instance of the level its
     /// declaration's class object is: each `<:` clause's selector checked
     /// against the class it names, the superclass clause's message

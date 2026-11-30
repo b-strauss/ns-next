@@ -14,8 +14,8 @@ use crate::debugger::metadata::MetadataCollector;
 use crate::hash::IdentityMap;
 use crate::heap::{ActivationReference, ClassLevel, Heap, Root};
 use crate::mixin::{
-    ClauseMessage, DeclarationText, Factory, MethodEntry, Mixin, MixinApplicationClause,
-    MixinMethod, MixinSlot, slot_accessors,
+    ClauseMessage, DeclarationHeader, DeclarationText, Factory, MethodEntry, Mixin,
+    MixinApplicationClause, MixinMethod, MixinSlot, slot_accessors,
 };
 use crate::types::*;
 
@@ -596,7 +596,7 @@ impl<'gc> Mutator<'gc> {
             nested_declarations: crate::mixin::NestedDeclarations::new(nested),
             class_side,
             span: declaration.span,
-            declaration: Some(Rc::new(declaration.clone())),
+            declaration: Some(Rc::new(DeclarationHeader::copied_from(declaration))),
             initializer_code: None,
             own_initializer_code: None,
             standalone_initializer_code: None,

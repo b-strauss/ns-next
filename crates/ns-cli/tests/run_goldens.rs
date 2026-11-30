@@ -20,6 +20,14 @@ fn main() {
     let arguments = Arguments::from_args();
     let mut trials = vec![
         Trial::test(
+            "the_golden_walk_finds_what_a_status_call_per_entry_finds",
+            the_golden_walk_finds_what_a_status_call_per_entry_finds,
+        ),
+        Trial::test(
+            "a_filter_builds_every_trial_libtest_mimic_selects_and_no_prefix",
+            a_filter_builds_every_trial_libtest_mimic_selects_and_no_prefix,
+        ),
+        Trial::test(
             "the_guards_on_skipped_refuse_what_they_promise_to",
             the_guards_on_skipped_refuse_what_they_promise_to,
         ),
@@ -34,6 +42,19 @@ fn main() {
     ];
     for source in common::golden_programs() {
         let name = common::golden_name(&source);
+        // A golden's `.toml` is read only when a trial of it can be selected,
+        // so that a run of one golden by name reads one file.
+        let mut names = vec![
+            format!("golden::optimized::{name}"),
+            format!("golden::reference::{name}"),
+            format!("golden_with_a_two_entry_global_cache::{name}"),
+        ];
+        if let Some(optimizer_name) = name.strip_prefix("runtime/optimizer/") {
+            names.push(format!("golden::optimizer::{optimizer_name}"));
+        }
+        if !common::any_selected(&arguments, names.iter().map(String::as_str)) {
+            continue;
+        }
         let expectation = common::expectation_of(&source);
         // A skipped golden is a recorded intention, not a failure: it is
         // listed as ignored, and `cargo nextest run --run-ignored all` runs it to see
@@ -217,4 +238,117 @@ fn every_golden_is_a_complete_pair() -> Result<(), Failed> {
          expectations without a golden: {orphaned_expectation:?}"
     )
     .into())
+}
+
+/// The goldens as the walk found them before it took each entry's kind from
+/// the listing: a status call per entry, one walk for the sources and one for
+/// the expectations. The one walk must find exactly these, in the same order.
+fn the_golden_walk_finds_what_a_status_call_per_entry_finds() -> Result<(), Failed> {
+    fn entries(directory: &Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(directory)
+            .expect("read a goldens directory")
+            .map(|entry| entry.expect("a directory entry").path())
+            .collect()
+    }
+    fn walk(directory: &Path, extension: &str, files: &mut Vec<std::path::PathBuf>) {
+        let found = entries(directory);
+        let is_category = found.iter().any(|entry| entry.is_file());
+        for path in found {
+            if path.is_file() {
+                if path.extension().and_then(|found| found.to_str()) == Some(extension) {
+                    files.push(path);
+                }
+            } else if !is_category {
+                walk(&path, extension, files);
+            }
+        }
+    }
+    fn files_with(extension: &str) -> Vec<std::path::PathBuf> {
+        let mut files = Vec::new();
+        for entry in entries(&common::goldens_root()) {
+            walk(&entry, extension, &mut files);
+        }
+        files.sort();
+        files
+    }
+    for extension in ["ns", "toml"] {
+        assert_eq!(common::golden_files(extension), files_with(extension));
+    }
+    let categories: std::collections::BTreeSet<std::path::PathBuf> = files_with("toml")
+        .iter()
+        .filter_map(|expectation| expectation.parent().map(Path::to_path_buf))
+        .collect();
+    let mut projects: Vec<std::path::PathBuf> = categories
+        .iter()
+        .flat_map(|category| entries(category))
+        .filter(|entry| entry.is_dir() && entry.join(common::PROJECT_FILE).is_file())
+        .collect();
+    projects.sort();
+    assert_eq!(common::golden_projects(), projects);
+    let mut programs = files_with("ns");
+    programs.extend(projects);
+    programs.sort();
+    assert_eq!(common::golden_programs(), programs);
+    Ok(())
+}
+
+/// A harness builds a golden's trials only when `any_selected` says one can
+/// be selected, so the answer must hold every trial libtest-mimic's own
+/// selection takes -- under `--exact`, where a name that is the prefix of
+/// another's selects only itself, and under a plain filter, which matches
+/// anywhere in the name, a `--skip` and `--ignored` included.
+fn a_filter_builds_every_trial_libtest_mimic_selects_and_no_prefix() -> Result<(), Failed> {
+    let names = [
+        "golden::optimized::language/a/b",
+        "golden::optimized::language/a/bc",
+        "golden::optimized::language/a",
+        "golden::reference::language/a/b",
+        "golden_with_a_two_entry_global_cache::language/a/b",
+    ];
+    let filters = [
+        None,
+        Some(names[0]),
+        Some(names[2]),
+        Some("a/b"),
+        Some("optimized"),
+        Some("nonexistent"),
+    ];
+    for filter in filters {
+        for exact in [false, true] {
+            for skip in [None, Some(names[1]), Some("reference")] {
+                for ignored in [false, true] {
+                    let arguments = Arguments {
+                        filter: filter.map(str::to_owned),
+                        exact,
+                        skip: skip.map(str::to_owned).into_iter().collect(),
+                        ignored,
+                        ..Arguments::default()
+                    };
+                    for name in names {
+                        let selected_by_the_run = !arguments
+                            .is_filtered_out(&Trial::test(name, || Ok(())).with_ignored_flag(true));
+                        if selected_by_the_run {
+                            assert!(
+                                common::any_selected(&arguments, [name]),
+                                "{name} is selected by {arguments:?} but not built"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let exact = |filter: &str| Arguments {
+        filter: Some(filter.to_owned()),
+        exact: true,
+        ..Arguments::default()
+    };
+    let only = exact(names[2]);
+    assert!(common::any_selected(&only, [names[2]]));
+    assert!(!common::any_selected(
+        &only,
+        [names[0], names[1], names[3], names[4]]
+    ));
+    assert!(!common::any_selected(&exact("language/a"), names));
+    Ok(())
 }

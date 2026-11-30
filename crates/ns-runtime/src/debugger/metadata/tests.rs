@@ -750,7 +750,9 @@ fn mixin_of(declaration: &ns_syntax::ast::ClassDeclaration) -> crate::mixin::Mix
         }),
         has_body: true,
         initializer_expressions: declaration.instance_side.initializer_expressions.clone(),
-        declaration: Some(Rc::new(declaration.clone())),
+        declaration: Some(Rc::new(crate::mixin::DeclarationHeader::copied_from(
+            declaration,
+        ))),
         ..crate::mixin::Mixin::empty(Symbol::intern(&declaration.name.name))
     }
 }

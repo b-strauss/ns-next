@@ -434,14 +434,17 @@ impl Resolver<'_> {
     /// two locals of one name are the same error as a parameter and a local
     /// -- the rule's reason, applied to every pair (no prior art checks any
     /// of them: Primordial Soup's compiler checks a class's members only).
-    /// Each repeated name is reported once, at its second declaration.
+    /// Each later declaration of a name is reported, at its own span, naming
+    /// the kind of the name's first declaration.
     fn check_activation_names(
         &mut self,
         parameters: &[&ast::Identifier],
         temporaries: &[ast::SlotDeclaration],
         owner: &str,
     ) {
-        let mut seen: Vec<(&str, &'static str)> = Vec::new();
+        // A map, since a factory may declare thousands of parameters and a
+        // linear search per declaration made the check quadratic.
+        let mut seen: HashMap<&str, &'static str> = HashMap::new();
         let declarations = parameters
             .iter()
             .map(|parameter| (*parameter, "a parameter"))
@@ -451,15 +454,17 @@ impl Resolver<'_> {
                     .map(|temporary| (&temporary.name, "a local")),
             );
         for (identifier, kind) in declarations {
-            match seen.iter().find(|(name, _)| *name == identifier.name) {
-                Some((_, first_kind)) => self.errors.push(ResolveError {
+            match seen.get(identifier.name.as_str()) {
+                Some(first_kind) => self.errors.push(ResolveError {
                     span: identifier.span,
                     message: format!(
                         "{owner} declares `{}` twice, as {first_kind} and as {kind} (§3.6)",
                         identifier.name
                     ),
                 }),
-                None => seen.push((&identifier.name, kind)),
+                None => {
+                    seen.insert(&identifier.name, kind);
+                }
             }
         }
     }

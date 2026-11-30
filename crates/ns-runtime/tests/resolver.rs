@@ -177,6 +177,7 @@ fn a_lowercase_outer_class_name_is_an_outer_send() {
 /// locals, a method's, a block's and a factory's alike. A block's own
 /// parameter may still share a name with the enclosing method's, since it
 /// is another activation's slot.
+// spec: semantics.method.return
 #[test]
 fn an_activation_declares_each_name_once() {
     let errors = |member: &str| {
@@ -213,6 +214,58 @@ fn an_activation_declares_each_name_once() {
         ]
     );
     assert_eq!(errors("bar: a = ( ^[:a | a] )"), Vec::<String>::new());
+}
+
+/// Each repeated name is reported at each later declaration, naming the kind
+/// of its first declaration, in declaration order: parameters first, then
+/// locals.
+// spec: semantics.method.return
+#[test]
+fn every_later_duplicate_of_a_name_is_reported_in_declaration_order() {
+    let source = indoc! {"
+        class Foo = Object new () (
+          bar: a with: b with: a = ( | b c a c c | ^a )
+        ) : ()
+    "};
+    let module = ns_syntax::parse(source).expect("parse");
+    let Err(errors) = resolve(module, source.into(), SourceOrigin::File("test.ns".into())) else {
+        panic!("the duplicates must be refused");
+    };
+    let reported: Vec<(String, &str)> = errors
+        .iter()
+        .map(|error| {
+            (
+                error.message.clone(),
+                &source[error.span.start as usize..error.span.end as usize],
+            )
+        })
+        .collect();
+    let expected = [
+        (
+            "method `bar:with:with:` declares `a` twice, as a parameter and as a parameter (§3.6)",
+            "a",
+        ),
+        (
+            "method `bar:with:with:` declares `b` twice, as a parameter and as a local (§3.6)",
+            "b",
+        ),
+        (
+            "method `bar:with:with:` declares `a` twice, as a parameter and as a local (§3.6)",
+            "a",
+        ),
+        (
+            "method `bar:with:with:` declares `c` twice, as a local and as a local (§3.6)",
+            "c",
+        ),
+        (
+            "method `bar:with:with:` declares `c` twice, as a local and as a local (§3.6)",
+            "c",
+        ),
+    ];
+    assert_eq!(
+        reported,
+        expected.map(|(message, text)| (message.to_string(), text))
+    );
 }
 
 /// The resolve errors `source` produces, as messages; empty when it resolves.

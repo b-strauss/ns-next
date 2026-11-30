@@ -19,7 +19,7 @@ use super::allocate::{Allocation, Location, Move, PointKind, Spot, allocate};
 use ns_assembler::Register;
 
 use super::graph::{BlockId, Graph, GraphScope, Node, ScopeId, ValueId};
-use super::liveness::{Positions, block_order, intervals_knowing, poll_target};
+use super::liveness::{Intervals, Positions, block_order, intervals_knowing, poll_target};
 use super::verify::VerifyError;
 use crate::heap::CodeId;
 use crate::jit::macro_assembler::Roles;
@@ -96,7 +96,7 @@ pub(crate) fn allocate_and_describe(graph: &Graph, roles: &Roles) -> (Allocation
     let allocation = allocate(graph, &intervals, roles);
     let metadata = metadata(graph, &allocation);
     debug_assert_eq!(
-        verify_allocation(graph, &allocation, &metadata),
+        verify_allocation(graph, &allocation, &metadata, &intervals),
         Ok(()),
         "internal: the allocation is refused"
     );
@@ -301,32 +301,37 @@ impl Replay {
 /// so of every scope the point stops in; no move names a register no
 /// value is allocated to; and no value is kept past a leaf call in a
 /// register the call clobbers.
+///
+/// `lives` are the graph's intervals knowing the leftover analysis in the
+/// allocation's order (`intervals_knowing`), the very ones a compile
+/// allocated over: the replay checks the moves against the liveness, a
+/// function of the graph alone, which finding again would only repeat.
 pub(crate) fn verify_allocation(
     graph: &Graph,
     allocation: &Allocation,
     metadata: &Metadata,
+    lives: &Intervals,
 ) -> Result<(), VerifyError> {
-    let order = &allocation.positions.order;
-    let leaf_calls = intervals_knowing(graph, order).leaf_calls;
-    replay(graph, allocation, metadata, &leaf_calls)
+    replay(graph, allocation, metadata, lives, &lives.leaf_calls)
 }
 
-/// `verify_allocation` with the leaf calls at `leaf_calls`.
+/// `verify_allocation` over `lives` with the leaf calls at `leaf_calls`.
 fn replay(
     graph: &Graph,
     allocation: &Allocation,
     metadata: &Metadata,
+    lives: &Intervals,
     leaf_calls: &[u32],
 ) -> Result<(), VerifyError> {
     let order = &allocation.positions.order;
     let positions = Positions::of_graph(graph, order);
     if positions != allocation.positions
+        || lives.positions != allocation.positions
         || metadata.points.len() != allocation.dirty_at.len()
         || order.first() != Some(&BlockId(0))
     {
         return Err(VerifyError::Unaligned);
     }
-    let lives = intervals_knowing(graph, order);
     let named_registers = graph
         .scopes
         .iter()
@@ -1149,5 +1154,6 @@ pub(crate) fn replay_with_leaf_calls(
     metadata: &Metadata,
     leaf_calls: &[u32],
 ) -> Result<(), VerifyError> {
-    replay(graph, allocation, metadata, leaf_calls)
+    let lives = intervals_knowing(graph, &allocation.positions.order);
+    replay(graph, allocation, metadata, &lives, leaf_calls)
 }

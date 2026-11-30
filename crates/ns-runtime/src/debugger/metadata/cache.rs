@@ -3,7 +3,7 @@
 //! On the `Mutator`, so that the pause stress mode, which runs with no
 //! debugger attached, reads through it too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::{Rc, Weak};
 
 use ns_syntax::Span;
@@ -14,6 +14,7 @@ use super::again::{
 use super::{BodyMetadata, address};
 use crate::bytecode::CompiledCode;
 use crate::compiler::Lowering;
+use crate::hash::{IdentityBuildHasher, IdentityMap};
 use crate::heap::MixinId;
 use crate::interpreter::Mutator;
 use crate::mixin::{DeclarationText, Mixin};
@@ -23,16 +24,16 @@ use crate::mixin::{DeclarationText, Mixin};
 /// compiled from, keyed by the module's root.
 #[derive(Default)]
 pub(crate) struct Cache {
-    bodies: HashMap<usize, Entry>,
+    bodies: IdentityMap<usize, Entry>,
     /// One text per module, which every level of it compiled again and
     /// every entry of their bodies share, rather than a copy per level.
     /// A shipped module's text is the binary's, shared already
     /// (`shipped_module_text`).
-    texts: HashMap<MixinId, Rc<str>>,
+    texts: IdentityMap<MixinId, Rc<str>>,
     /// Where each body a trace described stands as it was compiled
     /// (`own_placement`), keyed by the body's address, held weakly as
     /// `bodies` is.
-    placements: HashMap<usize, PlacementEntry>,
+    placements: IdentityMap<usize, PlacementEntry>,
     /// How many placements may be kept before the dead ones are dropped:
     /// twice what lived at the last drop, so that the drops cost as much
     /// as the inserts, and no more.
@@ -297,7 +298,7 @@ impl Cache {
         let own_root = version.slice(root.source)?.to_string();
         let own_length = u32::try_from(own_root.len()).ok()?;
         let family = family_of(&root);
-        let mut found: HashMap<usize, Rc<PlacedMetadata>> = HashMap::new();
+        let mut found: IdentityMap<usize, Rc<PlacedMetadata>> = IdentityMap::default();
         let mut current = None;
         for lowering in lowerings(mutator.lowering) {
             let Some(shared) = Cache::current_level(mutator, &origin.mixin, lowering) else {
@@ -423,8 +424,8 @@ impl Cache {
 
 /// The addresses of `root` and every block it creates, at any depth: a
 /// worklist, since an image's body chooses how deep its blocks nest.
-fn family_of(root: &Rc<CompiledCode>) -> HashSet<usize> {
-    let mut family = HashSet::new();
+fn family_of(root: &Rc<CompiledCode>) -> HashSet<usize, IdentityBuildHasher> {
+    let mut family = HashSet::default();
     let mut pending = vec![Rc::clone(root)];
     while let Some(body) = pending.pop() {
         if family.insert(address(&body)) {
