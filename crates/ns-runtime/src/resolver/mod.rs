@@ -434,7 +434,8 @@ impl Resolver<'_> {
     /// two locals of one name are the same error as a parameter and a local
     /// -- the rule's reason, applied to every pair (no prior art checks any
     /// of them: Primordial Soup's compiler checks a class's members only).
-    /// Each repeated name is reported once, at its second declaration.
+    /// Each later declaration of a name is reported, at its own span, naming
+    /// the kind of the name's first declaration.
     fn check_activation_names(
         &mut self,
         parameters: &[&ast::Identifier],
@@ -443,8 +444,7 @@ impl Resolver<'_> {
     ) {
         // A map, since a factory may declare thousands of parameters and a
         // linear search per declaration made the check quadratic.
-        let mut seen: std::collections::HashMap<&str, &'static str> =
-            std::collections::HashMap::new();
+        let mut seen: HashMap<&str, &'static str> = HashMap::new();
         let declarations = parameters
             .iter()
             .map(|parameter| (*parameter, "a parameter"))

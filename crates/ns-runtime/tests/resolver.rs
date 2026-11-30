@@ -177,6 +177,7 @@ fn a_lowercase_outer_class_name_is_an_outer_send() {
 /// locals, a method's, a block's and a factory's alike. A block's own
 /// parameter may still share a name with the enclosing method's, since it
 /// is another activation's slot.
+// spec: semantics.method.return
 #[test]
 fn an_activation_declares_each_name_once() {
     let errors = |member: &str| {
@@ -218,6 +219,7 @@ fn an_activation_declares_each_name_once() {
 /// Each repeated name is reported at each later declaration, naming the kind
 /// of its first declaration, in declaration order: parameters first, then
 /// locals.
+// spec: semantics.method.return
 #[test]
 fn every_later_duplicate_of_a_name_is_reported_in_declaration_order() {
     let source = indoc! {"
