@@ -485,7 +485,10 @@ at once, without the tests no switch reaches (1,233 s with them, 1,642 s
 on the whole suite), beside another build on the machine, and
 `run-corpus` plain and under each mode a few seconds more; on
 2026-11-15, the threads shared by the suites' lengths, the suites 782 s
-(at two threads each 1,323 s, COLLECT alone on in the end) -- and on
+(at two threads each 1,323 s, COLLECT alone on in the end), and on
+2026-11-30, the sixteen modes and the run without the JIT after the faster
+stress runs' two rounds, 748 s, COLLECT the last to end (PROGRESS.md,
+"Faster stress runs, round 2") -- and on
 2026-11-13, in Docker with a warm image, `linux` about three and a half
 minutes (the copy 7 s, the suite step 80 s with its build, nextest's run
 29 s against 52 s for the whole suite, the doctests 1 s, the Newspeak

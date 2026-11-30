@@ -1572,7 +1572,11 @@ The entries are designed for invalidation
 (`Interpreter::invalidate_caches`) vacates every site, clears the pool and its
 free list, and vacates the global cache, keeping every family's range, since
 running activations keep their bases — the next send through a vacated site
-fills the same index again. A debug-build stress mode,
+fills the same index again. Vacating writes only the entries that hold
+something, a vacant entry's cell and row being vacant whole already: every
+writer leaves them so, and `InlineCaches::verify_cells` checks it under the
+stress modes that verify the cells, since reading each skipped cell back at
+every vacate would cost more than the skip saves. A debug-build stress mode,
 `NS_NEXT_STRESS_CACHES=1`, invalidates at every safepoint
 (`interpreter/safepoint.rs`, ahead of the move stress mode's schedule, either
 mode keeping the safepoint request set), so that filling, transitions and

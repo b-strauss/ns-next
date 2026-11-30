@@ -3511,6 +3511,13 @@ entry is the header of an old object carrying the remembered bit, that
 every old object carrying the bit is an entry, and that every old object
 naming a young one carries the bit -- by any word `pointer_ranges` names,
 a weak one included, since the next scavenge must forward or clear it.
+It sorts the entries, so that a duplicate is a pair of neighbours and an
+offset is found by a binary search; it skips an object carrying the bit,
+whatever it names, and tests an unremembered one's words by their content
+first, building its pointer ranges only where a word could name a young
+object, so that a `ByteArray`'s bytes are never taken for a pointer; and
+it counts the remembered headers it finds, each one an entry, so that the
+entries are exactly those headers when the counts agree.
 The verification runs only under the stress mode, since it walks the old
 space at every scavenge (chosen by the plan). It is Strongtalk's
 `VerifyBeforeScavenge` (`universe_more.cpp:98`) and HotSpot's

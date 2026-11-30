@@ -85,6 +85,7 @@ first.
 | Values under construction -- an instance of a value class marked under construction in its header until its factory's new `CompleteInstance` clears the mark, every question whose answer depends on its state refused, a construction cut short leaving it marked for good; the mark carried by an image as object-body tag 17 and kept or cleared by an install's migration; `nil`, `true` and `false` answering `Value>>=` by identity before the walk; the equality and hash walks of `builtins/value.rs` answering exactly as `valueEquals:`, `behaviorEquals:` and `valueHashOfSlots` would, declining every node whose `=` or `hash` they do not compute themselves, held to the methods by a differential test; a value's hash defined over the first 4096 nodes of its breadth-first unfolding, in the leaf and the method alike | Complete | 2026-11-28 | [half-built-values](superpowers/plans/2026-11-28-1043-half-built-values.md) |
 | The install's value check -- an install predicting every chain it re-applies, asserted against its commit in a debug build, and refusing, atomically, when an object the program reaches would pass as a value without being one, by five routes (a mutable slot, a re-parenting over a non-value slot, an `==` below `Value`, an enclosing object that is no value, a held object that loses value status), a refusal holding only for what the program reaches through a collection and a second commit | Complete | 2026-11-29 | [install-value-check](superpowers/plans/2026-11-29-0123-install-value-check.md) |
 | Faster stress runs -- the runtime's test binaries on mimalloc, a stop laying out and naming each application, class and body once and no layout for an empty range, a step patching and restoring each body once, the move stress mode realigning byte objects as it forwards, a full collection reusing its reclamation buffers and rewriting no object when it slides nothing, and mimalloc taken from its own repository at v3.7.1 | Complete | 2026-11-29 | [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md) |
+| Faster stress runs, round 2 -- the golden harness finding its goldens in one walk and building only the trials a filter selects, vacating the caches writing only the entries that hold something, a stop's tables hashing with the identity hasher, the optimizer's liveness iterating set bits and reaching its fixed point a word at a time with its intervals found once per compile, the resolver finding duplicate names in one pass, the remembered set's and the cells' verifications at a fraction of their cost, a mixin keeping only its declaration's header, and the unreached list measured afresh | Complete | 2026-11-30 | [faster-stress-runs-2](superpowers/plans/2026-11-30-1000-faster-stress-runs-2.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9244,3 +9245,89 @@ workspace takes mimalloc's own Rust bindings from its repository at
 `v3.7.1` instead (`docs/design/memory.md`, "The allocator of the Rust
 side"); a pinned release build measured the boot of `hello.ns` 6.8 ms on
 both and `parse-corpus` 68.1 against 66.1 ms.
+
+## Faster stress runs, round 2 (2026-11-30)
+
+Plan: [faster-stress-runs-2](superpowers/plans/2026-11-30-1000-faster-stress-runs-2.md):
+the stress runs made faster again without changing what any test or
+stress mode checks, from a second profile of where each mode's time
+goes. Branch `feature/faster-stress-runs-2`.
+
+The profile found a floor of about 400 s of summed test time in every
+mode, the run without the JIT included, and a few costs behind each
+mode's longer tests; each was removed:
+
+- **The golden harness** found its goldens in two walks, a metadata call
+  per entry and every `.toml` read for the ignored flag, at every test
+  process's start. It now walks once, taking each entry's kind from the
+  directory entry, and reads a golden's `.toml` only when a filter can
+  select one of its trials (`crates/ns-cli/tests/common/mod.rs`,
+  `any_selected`, which asks libtest-mimic's own filter). A short
+  golden's test fell from 90 to 33 ms.
+- **Vacating the caches** wrote every site's cell and every global row,
+  vacant or not, through a temporary vector of 1,024 vacant rows. It now
+  writes only the entries that hold something (`InlineCaches::invalidate`,
+  `GlobalCache::clear`): a CACHES golden 27.6 to 16.0 s. A vacant entry's
+  cell is vacant whole because every writer leaves it so, which the
+  writers' audit established and `InlineCaches::verify_cells` checks under
+  the SCAVENGE, ZONE, COLLECT and INSTALL modes; a debug assertion
+  reading each skipped cell back at every vacate was tried and removed,
+  since it made the CACHES golden about four times as slow as the skip
+  saves.
+- **A stop's tables** -- the stop's layouts, names and bodies, the
+  breakpoints' patches and the metadata cache -- hash with the VM's
+  identity hasher instead of SipHash: STEP's `send_recursion_overflow`
+  27.3 to 16.6 s, PAUSE's 28.4 to 18.2 s.
+- **The optimizer's liveness** tested every bit of every word of a value
+  set and rebuilt its fixed point each round. It now iterates the set
+  bits, reaches the live-in fixed point a word at a time, joins a block's
+  entry bindings again only when a way in changed, finds the intervals
+  once per compile -- `verify_allocation` replaying over the intervals
+  the allocation was made over -- and, in a debug build, finds the
+  registers held at every position in one sweep:
+  `every_inlined_allocation_verifies` 17.1 to 7.5 s,
+  `positions_ascend_and_cover_the_code` 9.7 to 3.4 s; the set bits, the
+  fixed point and the entry bindings make every optimizing compile of a
+  release build faster too. The intervals and the held registers
+  are held to the old computations, kept in their tests as oracles.
+- **The resolver** compared each of an activation's names with every
+  earlier one; it now finds a duplicate in one pass:
+  `a_factory_of_more_parameters_than_registers_raises_the_too_large_error`
+  10.0 to 0.18 s.
+- **The remembered set's and the cells' verifications** check the same
+  at a fraction of the cost: the remembered set's entries sorted instead
+  of two SipHash sets, an unremembered old object's words tested by
+  content first and its pointer ranges built only where a word could
+  name a young object, and the entries proved to be the remembered
+  headers by their count; the cells compared a row at a time, and the
+  code zone's check of cells naming a twin made in the cells' own walk.
+  A SCAVENGE golden 56.8 to 26.1 s, a ZONE golden 19.2 to 17.6 s.
+- **A mixin** kept a deep copy of its declaration, nested declarations
+  included, so a module of nesting depth *d* copied each nested class
+  *d* + 1 times. It now keeps only its declaration's header -- name,
+  factory pattern, superclass clause and `<:` clauses
+  (`DeclarationHeader`, `mixin.rs`) -- and nothing of its module
+  ([object-model.md](design/object-model.md)): a reference-lowered boot
+  of `hello.ns` 34.8 to 32.5 ms in a debug build.
+- **The unreached list** (`xtask/unreached-tests.txt`) was measured
+  afresh: 18 more tests, of both rounds, read no runtime switch and stay
+  out of the stress runs.
+
+Over the whole stress group (`cargo xtask gates end-of-batch`), each
+mode's summed test time and wall time in seconds now: BREAKPOINTS
+555/278, CACHES 722/361, COLLECT 2969/744, DEOPT 404/404, EXIT 366/367,
+INSTALL 403/403, INVALIDATE 532/267, JIT 392/392, MOVES 1577/526,
+NO_JIT 380/381, OPTIMIZE 401/401, PAUSE 1117/374, SCAVENGE 1162/388,
+STEP 1144/386, SUSPEND 495/248, WIDE 562/282, ZONE 1140/573. Against
+round 1's last run, summed: PAUSE 1894 to 1117 s, STEP 1971 to 1144 s,
+CACHES 1367 to 722 s, COLLECT 3594 to 2969 s; wall: COLLECT 900 to
+744 s, MOVES 703 to 526 s, STEP 664 to 386 s, SCAVENGE 732 to 388 s,
+PAUSE 633 to 374 s. The group's wall time fell from 903.5 to 747.5 s,
+COLLECT the last mode to end, bound by
+`a_long_chain_of_futures_resolves_without_recursing_per_link` under the
+reference lowering, 222 s. Each mode runs 4,235 tests, WIDE 6,255; part
+of the drop is the 18 tests the unreached list now leaves out.
+
+Three ways to make the runs faster still change what is built or checked
+and are left to the user, with the profile's numbers
+(`OPEN-WORK.md`, "Next").
