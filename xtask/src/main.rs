@@ -16,9 +16,13 @@
 //! MCP server from, so that the server never locks the build (`mcp.rs`).
 //! `spec` checks the specification's book (`docs/spec/`) and the tests'
 //! references to its rules, and renders it into `target/spec/` (`spec.rs`).
+//! `archive` builds the suites into a nextest archive, which `gates`
+//! runs them from with `--archive`, so that a CI run builds them once for
+//! every job (`archive.rs`).
 
 #![forbid(unsafe_code)]
 
+mod archive;
 mod codegen;
 mod mcp;
 mod references;
@@ -30,7 +34,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: cargo xtask gates <group>... [--only <step>]
+usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
+       cargo xtask archive <file>
        cargo xtask shipped-code [--check]
        cargo xtask codegen [<tree>]
        cargo xtask unreached-tests
@@ -403,6 +408,8 @@ enum Program {
     /// `docker`: the gate image's build, or a bash script in a container
     /// of it.
     Docker,
+    /// The `ns-next` of the archive a gate runs from (`archive.rs`).
+    ArchivedNsNext,
 }
 
 /// One command of a gate.
@@ -852,12 +859,25 @@ fn main() -> ExitCode {
                 .map(|path| println!("{}", path.display())),
         );
     }
+    if task == "archive" {
+        return match groups {
+            [file] => report_outcome(write_archive(&repository_root(), Path::new(file))),
+            _ => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if task != "gates" || groups.is_empty() {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
     let (groups, only_label) = match groups {
         [names @ .., flag, label] if flag == "--only" => (names, Some(label.as_str())),
+        names => (names, None),
+    };
+    let (groups, archive_file) = match groups {
+        [names @ .., flag, file] if flag == "--archive" => (names, Some(PathBuf::from(file))),
         names => (names, None),
     };
     if groups.is_empty() {
@@ -889,6 +909,16 @@ fn main() -> ExitCode {
         }
     }
     let root = repository_root();
+    if let Some(file) = &archive_file {
+        match from_archive(parts, file, &root) {
+            Ok(converted) => parts = converted,
+            Err(refusal) => {
+                eprintln!("{refusal}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let from_an_archive = archive_file.is_some();
     let mut times = Vec::new();
     for part in &parts {
         let outcome = match part {
@@ -898,7 +928,7 @@ fn main() -> ExitCode {
                 .try_for_each(|step| run(step, &root, &mut times)),
             Part::RecordedSuite => run_recorded_suite(&root, &mut times),
             Part::StressSuites(modes, lowerings) => {
-                run_stress_suites(&root, modes, *lowerings, &mut times)
+                run_stress_suites(&root, modes, *lowerings, from_an_archive, &mut times)
             }
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
@@ -1263,12 +1293,51 @@ fn command_of(step: &Step, root: &Path) -> Command {
             command
         }
         Program::Docker => Command::new("docker"),
+        Program::ArchivedNsNext => Command::new(archive::ns_next(root)),
     };
     command.args(&step.arguments).current_dir(root);
     for (name, value) in &step.environment {
         command.env(name, value);
     }
     command
+}
+
+/// `cargo xtask archive <file>`: the shipped code written unless current,
+/// then the suites built into the nextest archive `file`, which embeds it.
+fn write_archive(root: &Path, file: &Path) -> Result<(), String> {
+    let mut times = Vec::new();
+    run_shipped_code(root, &mut times)?;
+    run(&archive::archive_step(file), root, &mut times)?;
+    report(&times);
+    Ok(())
+}
+
+/// `parts` run from the archive `file`: extracted first, then without the
+/// shipped code, which the archive's binaries embed, each step converted
+/// (`archive::from_archive`). A part that builds -- the recorded suite,
+/// the codegen budgets, the book -- is refused.
+fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>, String> {
+    archive::make_extraction_directory(root)?;
+    let mut converted = vec![Part::Steps(vec![archive::extract_step(file, root)])];
+    for part in parts {
+        match part {
+            Part::ShippedCode => {}
+            Part::Steps(steps) => converted.push(Part::Steps(
+                steps
+                    .iter()
+                    .map(|step| archive::from_archive(step, root))
+                    .collect::<Result<_, _>>()?,
+            )),
+            Part::StressSuites(..) => converted.push(part),
+            Part::RecordedSuite | Part::Codegen | Part::Spec => {
+                return Err(format!(
+                    "`{}` builds, and a gate run from an archive builds nothing",
+                    part_labels(&part).join(", ")
+                ));
+            }
+        }
+    }
+    Ok(converted)
 }
 
 /// Runs `step` with its output shown, and records how long it took.
@@ -1317,6 +1386,7 @@ fn run_stress_suites(
     root: &Path,
     modes: &[String],
     lowerings: Lowerings,
+    from_an_archive: bool,
     times: &mut Vec<(String, Duration)>,
 ) -> Result<(), String> {
     let runs: Vec<(String, String)> = stress_suite_runs()
@@ -1331,11 +1401,11 @@ fn run_stress_suites(
         let mut arguments = stress_suite_arguments(mode, &config, machine, lowerings);
         arguments.push("--no-fail-fast".to_string());
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        return run(
-            &Step::cargo(&label, &arguments).with_environment(variable, "1"),
-            root,
-            times,
-        );
+        let mut step = Step::cargo(&label, &arguments).with_environment(variable, "1");
+        if from_an_archive {
+            step = archive::from_archive(&step, root)?;
+        }
+        return run(&step, root, times);
     }
     println!("\n==> the suite under {}, at once", names.join(", "));
     let logs = root.join(".temp");
@@ -1358,7 +1428,10 @@ fn run_stress_suites(
             .map_err(|error| format!("{}: {error}", log_path.display()))?;
         let arguments = stress_suite_arguments(mode, &config, threads, lowerings);
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-        let step = Step::cargo("", &arguments).with_environment(variable, "1");
+        let mut step = Step::cargo("", &arguments).with_environment(variable, "1");
+        if from_an_archive {
+            step = archive::from_archive(&step, root)?;
+        }
         let child = command_of(&step, root)
             .stdout(Stdio::from(log))
             .stderr(Stdio::from(error_log))
