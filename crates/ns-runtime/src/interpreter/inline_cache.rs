@@ -1278,10 +1278,16 @@ impl InlineCaches {
     /// is what leaves every polymorphic block vacant too, not merely
     /// unreachable from a site that still names it.
     pub(crate) fn invalidate(&mut self) {
-        for entry in &mut self.sites {
+        // Only an entry that holds something has a cell to write: a vacant
+        // entry's cell already reads `Cell::VACANT` whole, which every writer
+        // keeps and `verify_cells` checks, so rewriting it would only cost
+        // (a stress mode vacates at every safepoint).
+        for (index, entry) in self.sites.iter_mut().enumerate() {
+            if !matches!(entry.target, Target::Vacant) {
+                self.cells.write_site(index, Cell::VACANT);
+            }
             *entry = CacheEntry::vacant();
         }
-        self.cells.vacate_sites(0..self.sites.len());
         self.cells.vacate_blocks(0..self.pool.len());
         self.pool.clear();
         self.free_blocks.clear();
@@ -1768,10 +1774,15 @@ impl GlobalCache {
 
     /// Vacates every entry: `InlineCaches::invalidate`'s global half.
     fn clear(&mut self, cells: &mut Cells) {
-        for entry in &mut self.entries {
-            *entry = GlobalEntry::vacant();
+        // As for the sites: a vacant entry's row already is
+        // `GlobalRow::VACANT` (`verify_cells`), so only the rows of entries
+        // that hold something are written.
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            if !entry.is_vacant() {
+                *entry = GlobalEntry::vacant();
+                cells.write_global_row(index, GlobalRow::VACANT);
+            }
         }
-        cells.vacate_global_rows(0..self.entries.len());
     }
 
     /// Vacates every entry `keep` refuses: `InlineCaches::forget_freed`'s
