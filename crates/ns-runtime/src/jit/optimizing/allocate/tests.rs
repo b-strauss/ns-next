@@ -5,7 +5,7 @@ use crate::jit::optimizing::build::build_speculating as build;
 use crate::jit::optimizing::graph::{BlockId, Graph, Node};
 use crate::jit::optimizing::liveness::{block_order, intervals};
 use crate::jit::optimizing::metadata::{
-    Resumes, allocate_and_describe, metadata, replay_with_leaf_calls, verify_allocation,
+    Resumes, allocate_and_describe, metadata, replay_with_leaf_calls,
 };
 use crate::jit::optimizing::snapshot::Snapshot;
 use crate::jit::optimizing::verify::VerifyError;
@@ -21,6 +21,21 @@ fn allocated(snapshot: &Snapshot, abi: Abi) -> (Graph, super::Allocation) {
         &Roles::of_abi(abi),
     );
     (graph, allocation)
+}
+
+/// `metadata::verify_allocation` over the intervals knowing the leftover
+/// analysis, found afresh: a test may have allocated over others.
+fn verify_allocation(
+    graph: &Graph,
+    allocation: &super::Allocation,
+    described: &crate::jit::optimizing::metadata::Metadata,
+) -> Result<(), VerifyError> {
+    crate::jit::optimizing::metadata::verify_allocation(
+        graph,
+        allocation,
+        described,
+        &crate::jit::optimizing::liveness::intervals_knowing(graph, &allocation.positions.order),
+    )
 }
 
 fn verified(graph: &Graph, allocation: &super::Allocation) -> Result<(), VerifyError> {
@@ -979,4 +994,51 @@ fn a_frame_node_s_current_class_left_unwritten_is_refused() {
         verify_allocation(&graph, &allocation, &described),
         Err(VerifyError::NotWrittenBack { register, .. }) if register == class
     ));
+}
+
+/// The registers held at every position, found in one sweep, are those
+/// asking each value at each position finds, in the same order, over
+/// every graph the JIT's and the shipped modules' bodies and the inlining
+/// corpus's trees build.
+// spec: vm.machine.registers-held-between-frame-nodes
+#[test]
+fn the_held_registers_are_those_each_position_finds() {
+    use crate::jit::optimizing::build::build_inlined;
+    use crate::jit::optimizing::plan::plan_with;
+    use crate::jit::optimizing::{SWEEP_LIMITS, Speculation, inlining_corpus};
+
+    let mut graphs = vec![];
+    for snapshot in corpus_of_bodies().iter().chain(&shipped_bodies()) {
+        graphs.push(build(snapshot));
+    }
+    for tree in inlining_corpus() {
+        for speculation in [Speculation::Traps, Speculation::None] {
+            let plan = plan_with(&tree, &SWEEP_LIMITS, speculation);
+            graphs.push(build_inlined(&tree, &plan, speculation));
+        }
+    }
+    let mut positions = 0usize;
+    for graph in &graphs {
+        let order = block_order(graph);
+        // System V's three survivors of a leaf call move values the most.
+        let allocation = allocate(
+            graph,
+            &crate::jit::optimizing::liveness::intervals_knowing(graph, &order),
+            &Roles::of_abi(Abi::SystemV),
+        );
+        let held = allocation.held_registers();
+        let expected = allocation.registers_held_by_position();
+        let last = allocation
+            .positions
+            .end_definition(*allocation.positions.order.last().expect("a block"));
+        for position in 0..last + 3 {
+            assert_eq!(
+                held.held_at(position),
+                expected.get(&position).map_or(&[][..], Vec::as_slice),
+                "at {position}"
+            );
+            positions += 1;
+        }
+    }
+    assert!(positions > 10_000, "{positions} positions compared");
 }

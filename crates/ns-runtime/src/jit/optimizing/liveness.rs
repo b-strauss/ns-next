@@ -376,9 +376,16 @@ pub(crate) fn entry_bindings(
     let mut entries: Vec<Option<Vec<Binding>>> = vec![None; count];
     // For each block, what it leaves each successor with.
     let mut exits: Vec<Vec<(BlockId, Vec<Binding>)>> = vec![Vec::new(); count];
+    // Whether a way into each block changed since it was last joined: one
+    // none of whose ways in changed joins to the entry it has, and leaves
+    // its successors what it left them, so it is passed over in its round.
+    let mut stale = vec![true; count];
     loop {
         let mut changed = false;
         for block in &positions.order {
+            if !std::mem::replace(&mut stale[block.index()], false) {
+                continue;
+            }
             let entry = if block.index() == 0 {
                 vec![Binding::FRAME_WORD; register_count]
             } else {
@@ -401,10 +408,14 @@ pub(crate) fn entry_bindings(
                     &tainted_at_top[block.index()],
                 )
             };
-            if entries[block.index()].as_ref() != Some(&entry) {
-                changed = true;
+            if entries[block.index()].as_ref() == Some(&entry) {
+                continue;
             }
+            changed = true;
             exits[block.index()] = block_exits(graph, *block, &entry);
+            for (successor, _) in &exits[block.index()] {
+                stale[successor.index()] = true;
+            }
             entries[block.index()] = Some(entry);
         }
         if !changed {
@@ -450,15 +461,22 @@ impl ValueSet {
         self.words[value.index() / 64] |= 1 << (value.index() % 64);
     }
 
+    /// The values in ascending order. Only the set bits are visited: the
+    /// sets of a large body are sparse, and every round of the fixed point
+    /// and every range reads them.
     fn values(&self) -> impl Iterator<Item = ValueId> {
         self.words.iter().enumerate().flat_map(|(index, word)| {
-            (0..64)
-                .filter(move |bit| word & (1 << bit) != 0)
-                .map(move |bit| {
-                    ValueId(
-                        u32::try_from(index * 64 + bit).expect("internal: a value id fits a u32"),
-                    )
-                })
+            let mut remaining = *word;
+            std::iter::from_fn(move || {
+                if remaining == 0 {
+                    return None;
+                }
+                let bit = remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                Some(ValueId(
+                    u32::try_from(index * 64 + bit).expect("internal: a value id fits a u32"),
+                ))
+            })
         })
     }
 }
@@ -644,9 +662,7 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
         }
     }
 
-    // The values live at each block's top, to the fixed point: those it
-    // reads, or hands a successor, that it does not define.
-    let mut live_in: Vec<ValueSet> = vec![ValueSet::empty(value_count); graph.blocks.len()];
+    let live_in = live_in_to_fixed_point(graph, order, &reads, &definition, value_count);
     let handed = |block: BlockId, live_in: &[ValueSet]| -> Vec<(u32, ValueId)> {
         let mut handed = Vec::new();
         for successor in graph.block(block).successors() {
@@ -657,26 +673,6 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
         }
         handed
     };
-    loop {
-        let mut changed = false;
-        for block in order.iter().rev() {
-            let mut live = ValueSet::empty(value_count);
-            let read = reads[block.index()].iter().map(|(_, value, _)| *value);
-            let handed_on = handed(*block, &live_in);
-            for value in read.chain(handed_on.into_iter().map(|(_, value)| value)) {
-                if definition[value.index()].0 != *block {
-                    live.insert(value);
-                }
-            }
-            if live != live_in[block.index()] {
-                live_in[block.index()] = live;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
 
     // The ranges: in each block, from the definition or the top to past
     // the last position that needs the value.
@@ -747,13 +743,429 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
     }
 }
 
+/// The values live at each block's top, to the least fixed point: those
+/// it reads, or hands a successor, that it does not define -- each
+/// block's own reads (`generated`) and definitions (`killed`) found once,
+/// and every round taking a word of the sets at a time, since one word of
+/// a block's set depends on that word of its successors' alone. The
+/// blocks are visited in the reverse of `order`, each written in place.
+fn live_in_to_fixed_point(
+    graph: &Graph,
+    order: &[BlockId],
+    reads: &[Vec<(u32, ValueId, Need)>],
+    definition: &[(BlockId, u32)],
+    value_count: usize,
+) -> Vec<ValueSet> {
+    let block_count = graph.blocks.len();
+    let mut killed = vec![ValueSet::empty(value_count); block_count];
+    for (index, (block, _)) in definition.iter().enumerate() {
+        if let Some(killing) = killed.get_mut(block.index()) {
+            killing.insert(ValueId(
+                u32::try_from(index).expect("internal: a value id fits a u32"),
+            ));
+        }
+    }
+    let mut generated = vec![ValueSet::empty(value_count); block_count];
+    for block in order {
+        for (_, value, _) in &reads[block.index()] {
+            if definition[value.index()].0 != *block {
+                generated[block.index()].insert(*value);
+            }
+        }
+    }
+    let successors: Vec<Vec<BlockId>> = graph.blocks.iter().map(Block::successors).collect();
+    let word_count = value_count.div_ceil(64);
+    let mut live_in = vec![ValueSet::empty(value_count); block_count];
+    loop {
+        let mut changed = false;
+        for block in order.iter().rev() {
+            let index = block.index();
+            for word in 0..word_count {
+                let handed = successors[index].iter().fold(0, |handed, successor| {
+                    handed | live_in[successor.index()].words[word]
+                });
+                let live = generated[index].words[word] | (handed & !killed[index].words[word]);
+                if live != live_in[index].words[word] {
+                    live_in[index].words[word] = live;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return live_in;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{block_order, intervals};
+    use super::{block_order, intervals, intervals_with};
     use crate::bytecode::{Instruction, Literal};
     use crate::jit::optimizing::build::build_speculating as build;
-    use crate::jit::optimizing::graph::{BlockId, Node};
+    use crate::jit::optimizing::graph::{BlockId, Graph, Node};
     use crate::jit::optimizing::{corpus_of_bodies, test_snapshot};
+
+    /// The live ranges computed the plain way, the oracle the computation
+    /// in use is held to: every block's live-in set built afresh from its
+    /// reads and its successors' in every round, every bit of every word
+    /// tested, and every block joined again in every round of the
+    /// bindings' fixed point.
+    mod reference {
+        use super::super::{
+            Binding, Intervals, Need, Positions, bind, block_exits, join, named_registers,
+            poll_target,
+        };
+        use crate::jit::optimizing::graph::{BlockId, Graph, Node, ValueId};
+        use std::ops::Range;
+
+        /// The bindings at each block's top, `None` for a block not in the
+        /// order, found by iterating the joins to their fixed point: a loop's
+        /// head is first joined from its ways in from before it. `knowing` says
+        /// whether the leftover analysis the graph's scopes carry is read.
+        fn entry_bindings(
+            graph: &Graph,
+            positions: &Positions,
+            register_count: usize,
+            knowing: bool,
+        ) -> Vec<Option<Vec<Binding>>> {
+            let count = graph.blocks.len();
+            // Each block's top's tainted registers, found once: the fixed point
+            // joins at each top many times.
+            let tainted_at_top: Vec<Vec<Range<u16>>> = graph
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(index, _)| {
+                    if knowing {
+                        graph.tainted_at_top(BlockId::of_index(index))
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect();
+            let mut entries: Vec<Option<Vec<Binding>>> = vec![None; count];
+            // For each block, what it leaves each successor with.
+            let mut exits: Vec<Vec<(BlockId, Vec<Binding>)>> = vec![Vec::new(); count];
+            loop {
+                let mut changed = false;
+                for block in &positions.order {
+                    let entry = if block.index() == 0 {
+                        vec![Binding::FRAME_WORD; register_count]
+                    } else {
+                        let incoming: Vec<Option<&[Binding]>> = graph
+                            .block(*block)
+                            .predecessors
+                            .iter()
+                            .map(|predecessor| {
+                                exits[predecessor.index()]
+                                    .iter()
+                                    .find(|(successor, _)| successor == block)
+                                    .map(|(_, bindings)| bindings.as_slice())
+                            })
+                            .collect();
+                        join(
+                            graph,
+                            *block,
+                            &incoming,
+                            register_count,
+                            &tainted_at_top[block.index()],
+                        )
+                    };
+                    if entries[block.index()].as_ref() != Some(&entry) {
+                        changed = true;
+                    }
+                    exits[block.index()] = block_exits(graph, *block, &entry);
+                    entries[block.index()] = Some(entry);
+                }
+                if !changed {
+                    return entries;
+                }
+            }
+        }
+
+        /// A set of values, one bit each, every bit of every word tested.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        struct ReferenceValueSet {
+            words: Vec<u64>,
+        }
+
+        impl ReferenceValueSet {
+            fn empty(count: usize) -> ReferenceValueSet {
+                ReferenceValueSet {
+                    words: vec![0; count.div_ceil(64)],
+                }
+            }
+
+            fn insert(&mut self, value: ValueId) {
+                self.words[value.index() / 64] |= 1 << (value.index() % 64);
+            }
+
+            fn values(&self) -> impl Iterator<Item = ValueId> {
+                self.words.iter().enumerate().flat_map(|(index, word)| {
+                    (0..64)
+                        .filter(move |bit| word & (1 << bit) != 0)
+                        .map(move |bit| {
+                            ValueId(
+                                u32::try_from(index * 64 + bit)
+                                    .expect("internal: a value id fits a u32"),
+                            )
+                        })
+                })
+            }
+        }
+
+        pub(super) fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals {
+            let positions = Positions::of_graph(graph, order);
+            let register_count = named_registers(graph);
+            let entry_bindings = entry_bindings(graph, &positions, register_count, knowing);
+            let value_count = graph.values.len();
+
+            // Every read of a value in each block, write-backs included, and the
+            // definitions.
+            let mut reads: Vec<Vec<(u32, ValueId, Need)>> = vec![Vec::new(); graph.blocks.len()];
+            let mut frames = Vec::new();
+            let mut leaf_calls = Vec::new();
+            let mut polls = Vec::new();
+            for block in order {
+                let entry = entry_bindings[block.index()]
+                    .as_ref()
+                    .expect("internal: every block in the order has its bindings");
+                let mut bindings = entry.clone();
+                let reads = &mut reads[block.index()];
+                let write_back =
+                    |bindings: &[Binding], position: u32, reads: &mut Vec<(u32, ValueId, Need)>| {
+                        for binding in bindings {
+                            if let Binding {
+                                value: Some(value),
+                                clean: false,
+                            } = binding
+                            {
+                                reads.push((position, *value, Need::Anywhere));
+                            }
+                        }
+                    };
+                let nodes = &graph.block(*block).nodes;
+                for (index, node) in nodes.iter().enumerate() {
+                    let position = positions.node_use(*block, index);
+                    // A simple node reads each of its operands in a machine
+                    // register.
+                    if let Node::Frame { .. } = node {
+                        frames.push(position);
+                        write_back(&bindings, position, reads);
+                    } else {
+                        for operand in node.uses() {
+                            reads.push((position, operand, Need::Register));
+                        }
+                    }
+                    // A trap leaves the frame as the interpreter's, as a frame
+                    // node does, on the way its fast path fails.
+                    if node.trap().is_some() {
+                        write_back(&bindings, position, reads);
+                    }
+                    if node.calls_leaf() {
+                        leaf_calls.push(position);
+                    }
+                    bind(&mut bindings, node);
+                }
+                let end_use = positions.end_use(*block);
+                if let Some(value) = graph.block(*block).end.uses() {
+                    reads.push((end_use, value, Need::Register));
+                }
+                if poll_target(graph, *block).is_some() {
+                    polls.push(end_use);
+                    write_back(&bindings, end_use, reads);
+                }
+                if graph.end_trap(*block).is_some() {
+                    write_back(&bindings, end_use, reads);
+                }
+                // A merge's way in: the phis' inputs, and every dirty binding the
+                // merge does not carry on.
+                let end_definition = positions.end_definition(*block);
+                for successor in graph.block(*block).end.successors() {
+                    let target = graph.block(successor);
+                    if target.predecessors.len() < 2 {
+                        continue;
+                    }
+                    let way = target
+                        .predecessors
+                        .iter()
+                        .position(|predecessor| predecessor == block)
+                        .expect("internal: a block is its successor's predecessor");
+                    for phi in &target.phis {
+                        reads.push((end_definition, phi.inputs[way], Need::Anywhere));
+                    }
+                    let merged = entry_bindings[successor.index()]
+                        .as_ref()
+                        .expect("internal: a successor is in the order");
+                    for (binding, joined) in bindings.iter().zip(merged) {
+                        if let Binding {
+                            value: Some(value),
+                            clean: false,
+                        } = binding
+                            && *joined == Binding::FRAME_WORD
+                        {
+                            reads.push((end_definition, *value, Need::Anywhere));
+                        }
+                    }
+                }
+            }
+
+            // Where each value is defined.
+            let mut definition = vec![(BlockId(u32::MAX), 0u32); value_count];
+            for block in order {
+                for phi in &graph.block(*block).phis {
+                    definition[phi.value.index()] = (*block, positions.phi_definition(*block));
+                }
+                for (index, node) in graph.block(*block).nodes.iter().enumerate() {
+                    if let Some(value) = node.defined() {
+                        definition[value.index()] =
+                            (*block, positions.node_definition(*block, index));
+                    }
+                }
+            }
+
+            // The values live at each block's top, to the fixed point: those it
+            // reads, or hands a successor, that it does not define.
+            let mut live_in: Vec<ReferenceValueSet> =
+                vec![ReferenceValueSet::empty(value_count); graph.blocks.len()];
+            let handed = |block: BlockId, live_in: &[ReferenceValueSet]| -> Vec<(u32, ValueId)> {
+                let mut handed = Vec::new();
+                for successor in graph.block(block).successors() {
+                    let exit = positions.exit(graph, block, successor);
+                    for value in live_in[successor.index()].values() {
+                        handed.push((exit, value));
+                    }
+                }
+                handed
+            };
+            loop {
+                let mut changed = false;
+                for block in order.iter().rev() {
+                    let mut live = ReferenceValueSet::empty(value_count);
+                    let read = reads[block.index()].iter().map(|(_, value, _)| *value);
+                    let handed_on = handed(*block, &live_in);
+                    for value in read.chain(handed_on.into_iter().map(|(_, value)| value)) {
+                        if definition[value.index()].0 != *block {
+                            live.insert(value);
+                        }
+                    }
+                    if live != live_in[block.index()] {
+                        live_in[block.index()] = live;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+
+            // The ranges: in each block, from the definition or the top to past
+            // the last position that needs the value.
+            let mut ranges: Vec<Vec<(u32, u32)>> = vec![Vec::new(); value_count];
+            let mut register_uses: Vec<Vec<u32>> = vec![Vec::new(); value_count];
+            for block in order {
+                let mut last: std::collections::BTreeMap<ValueId, u32> =
+                    std::collections::BTreeMap::new();
+                let mut need = |value: ValueId, position: u32| {
+                    let entry = last.entry(value).or_insert(position);
+                    *entry = (*entry).max(position);
+                };
+                for (position, value, kind) in &reads[block.index()] {
+                    need(*value, *position);
+                    if *kind == Need::Register {
+                        register_uses[value.index()].push(*position);
+                    }
+                }
+                for (exit, value) in handed(*block, &live_in) {
+                    need(value, exit);
+                }
+                for value in live_in[block.index()].values() {
+                    need(value, positions.entry(*block));
+                }
+                for phi in &graph.block(*block).phis {
+                    need(phi.value, positions.phi_definition(*block));
+                }
+                for (index, node) in graph.block(*block).nodes.iter().enumerate() {
+                    if let Some(value) = node.defined() {
+                        need(value, positions.node_definition(*block, index));
+                    }
+                }
+                for (value, end) in last {
+                    let (defining, defined_at) = definition[value.index()];
+                    let start = if defining == *block {
+                        defined_at
+                    } else {
+                        positions.entry(*block)
+                    };
+                    ranges[value.index()].push((start, end + 1));
+                }
+            }
+            for ranges in &mut ranges {
+                ranges.sort_unstable();
+                let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+                for (start, end) in ranges.drain(..) {
+                    match merged.last_mut() {
+                        Some(previous) if previous.1 >= start => previous.1 = previous.1.max(end),
+                        _ => merged.push((start, end)),
+                    }
+                }
+                *ranges = merged;
+            }
+            for uses in &mut register_uses {
+                uses.sort_unstable();
+                uses.dedup();
+            }
+
+            Intervals {
+                positions,
+                ranges,
+                register_uses,
+                frames,
+                leaf_calls,
+                polls,
+                live_in: live_in.iter().map(|set| set.values().collect()).collect(),
+                entry_bindings,
+                register_count,
+            }
+        }
+    }
+
+    /// Over every body the JIT's and the shipped modules' snapshots hold
+    /// and every graph the inlining corpus's trees plan, speculating and
+    /// not, the intervals a compile allocates over, knowing the leftover
+    /// analysis, are those the reference computes: every block's bindings
+    /// and live-in values, in the same ascending order, every range and
+    /// every use.
+    #[test]
+    fn the_intervals_are_the_reference_computation_s() {
+        use crate::jit::optimizing::build::build_inlined;
+        use crate::jit::optimizing::plan::plan_with;
+        use crate::jit::optimizing::{SWEEP_LIMITS, Speculation, inlining_corpus, shipped_bodies};
+
+        let compare = |graph: &Graph| {
+            let order = block_order(graph);
+            assert_eq!(
+                intervals_with(graph, &order, true),
+                reference::intervals_with(graph, &order, true),
+                "{graph:#?}"
+            );
+        };
+        let mut graphs = 0usize;
+        for snapshot in corpus_of_bodies().iter().chain(&shipped_bodies()) {
+            for speculation in [Speculation::Traps, Speculation::None] {
+                compare(&crate::jit::optimizing::build::build(snapshot, speculation));
+                graphs += 1;
+            }
+        }
+        for tree in inlining_corpus() {
+            for speculation in [Speculation::Traps, Speculation::None] {
+                let plan = plan_with(&tree, &SWEEP_LIMITS, speculation);
+                compare(&build_inlined(&tree, &plan, speculation));
+                graphs += 1;
+            }
+        }
+        assert!(graphs > 100, "{graphs} graphs compared");
+    }
 
     #[test]
     fn the_block_order_puts_every_block_after_its_ways_in_but_a_loop_s_back_edge() {

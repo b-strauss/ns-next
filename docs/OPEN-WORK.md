@@ -1065,9 +1065,7 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
       gives every key's next copy that site's slow path.
     - *Costs*: a method body's keyed copies are searched linearly at a
       push and at a call past the rows (O(keys)); `Heap::machine_frame_receiver_and_current_class`
-      repeats its neighbour's read of the frame words; and
-      `intervals_knowing` runs three times per optimization, once in
-      the allocation and twice in `verify_allocation`.
+      repeats its neighbour's read of the frame words.
     - *Tests*: `a_caller_whose_callees_keep_requesting_optimization_is_not_abandoned`
       takes about 95 to 150 s under INVALIDATE and the pairs of ZONE with
       OPTIMIZE or DEOPT, and `counting_loop` 72 to 97 s under the ZONE

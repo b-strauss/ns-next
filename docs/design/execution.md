@@ -12413,9 +12413,10 @@ value or by running the instruction again (`Resumes`), and where the
 value of each register the leftover analysis does not taint is --
 always its frame word, or a block the compile eliminated ("Inlining").
 A debug build verifies the allocation
-against it (`metadata::verify_allocation`), replaying every move: a use
-whose reload is left out, a value a leaf call clobbers and a way into
-a merge that disagrees are each refused. The install keeps the
+against it (`metadata::verify_allocation`), replaying every move over
+the intervals the allocation was made over, which a compile finds once:
+a use whose reload is left out, a value a leaf call clobbers and a way
+into a merge that disagrees are each refused. The install keeps the
 metadata only for a copy with an inlined scope or an eliminated block
 (`jit::OptimizedMetadata`), which the exit's walk and the leaves read;
 a copy of the body's own scope alone needs none, its frame being its

@@ -266,6 +266,8 @@ pub(in crate::jit) fn emit(
         traps: Vec::new(),
         mixed_paths: Vec::new(),
         trampolines: Vec::new(),
+        #[cfg(debug_assertions)]
+        held: allocation.held_registers(),
     };
     // The push enters here, past the prologue, which falls through, and
     // before the first block, whose own label a back edge may jump to with
@@ -465,6 +467,10 @@ struct Emitter<'graph> {
     /// register at an inlined scope's register 0: the label the template
     /// jumps to, the shift there, and the block, entered with none.
     trampolines: Vec<(Label, i32, Label)>,
+    /// The registers held at each position, which a debug build holds
+    /// against a temporary (`hold`).
+    #[cfg(debug_assertions)]
+    held: super::allocate::HeldRegisters,
 }
 
 impl Emitter<'_> {
@@ -492,7 +498,7 @@ impl Emitter<'_> {
     fn hold(&self, body: &mut BodyAssembler, position: u32) {
         #[cfg(debug_assertions)]
         body.macro_assembler
-            .hold_values(&self.allocation.registers_held_at(position));
+            .hold_values(self.held.held_at(position));
         #[cfg(not(debug_assertions))]
         let _ = (body, position);
     }
