@@ -126,30 +126,29 @@ fn stress_suite_arguments(mode: &str, config: &Path, threads: usize) -> Vec<Stri
         .collect()
 }
 
-/// How long each stress suite ran, in seconds, at two test threads apiece
-/// on the development machine's 24 cores (2026-11-15): the weights by
-/// which `stress_threads` shares the threads out. Only their ratios
-/// matter; a mode missing here weighs as the heaviest. INSTALL's is
-/// NO_JIT's scaled by the two suites' lengths alone on every thread
-/// (2026-11-27: 35.6 s and 33.8 s).
+/// How long each stress suite's tests ran, summed, in seconds, in the
+/// stress group's run of 2026-11-30 on the development machine's 24 cores
+/// (each suite at the threads these weights gave before; `.temp/stress-<MODE>.log`):
+/// the weights by which `stress_threads` shares the threads out. Only
+/// their ratios matter; a mode missing here weighs as the heaviest.
 const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
-    ("MOVES", 748),
-    ("CACHES", 527),
-    ("COLLECT", 1323),
-    ("SCAVENGE", 704),
-    ("WIDE", 429),
-    ("SUSPEND", 353),
-    ("JIT", 339),
-    ("EXIT", 332),
-    ("ZONE", 618),
-    ("OPTIMIZE", 338),
-    ("DEOPT", 338),
-    ("INVALIDATE", 356),
-    ("PAUSE", 890),
-    ("BREAKPOINTS", 431),
-    ("STEP", 839),
-    ("INSTALL", 347),
-    ("NO_JIT", 329),
+    ("MOVES", 1577),
+    ("CACHES", 722),
+    ("COLLECT", 2969),
+    ("SCAVENGE", 1162),
+    ("WIDE", 562),
+    ("SUSPEND", 495),
+    ("JIT", 392),
+    ("EXIT", 366),
+    ("ZONE", 1140),
+    ("OPTIMIZE", 401),
+    ("DEOPT", 404),
+    ("INVALIDATE", 532),
+    ("PAUSE", 1117),
+    ("BREAKPOINTS", 555),
+    ("STEP", 1144),
+    ("INSTALL", 403),
+    ("NO_JIT", 380),
 ];
 
 /// The test threads each of the stress group's suites `modes` takes, in

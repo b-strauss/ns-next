@@ -463,7 +463,7 @@ NS_NEXT_NO_JIT=1 cargo nextest run --workspace          # the JIT off: every bod
 # plain: "ran 6, failed 0, skipped 205" -- every row under both lowerings
 # `cargo xtask gates stress` runs the seventeen suites at once, the machine's
 # threads shared among them by each suite's measured length (34 on 24
-# cores, one to four a suite: at 18 each, 288 test processes stalled tests
+# cores, one to six a suite: at 18 each, 288 test processes stalled tests
 # that wait on a process they start past their bounds), each into its own log, `.temp/stress-NO_JIT.log` the last's
 # (`--only "stress <MODE>"` runs one alone, on every thread, its output shown), in the nextest profile `stress`
 # (`.config/nextest.toml`) without `ns-syntax`, `ns-assembler` and
@@ -487,7 +487,8 @@ on the whole suite), beside another build on the machine, and
 2026-11-15, the threads shared by the suites' lengths, the suites 782 s
 (at two threads each 1,323 s, COLLECT alone on in the end), and on
 2026-11-30, the sixteen modes and the run without the JIT after the faster
-stress runs' two rounds, 748 s, COLLECT the last to end (PROGRESS.md,
+stress runs' two rounds and the suites' shares measured afresh, 561 s,
+COLLECT the last to end (PROGRESS.md,
 "Faster stress runs, round 2") -- and on
 2026-11-13, in Docker with a warm image, `linux` about three and a half
 minutes (the copy 7 s, the suite step 80 s with its build, nextest's run

@@ -9232,8 +9232,8 @@ branch's last run): COLLECT 914 to 900 s, MOVES 748 to 703 s, STEP 843 to
 time did not fall: 903.5 s after, against 859 s in the install value
 check's last run, since the longest suites bound it, the suites share the
 machine's threads by `STRESS_SUITE_SECONDS` (`xtask/src/main.rs`), left as
-measured before, and the runs vary with the machine's load. Those shares
-are measured again by the work that moves the gates into the CI.
+measured before, and the runs vary with the machine's load; round 2
+measured the shares again.
 
 The allocator in the test binaries met a defect of mimalloc 3.3.2, the
 version crates.io's `mimalloc` 0.1.52 builds: on Windows its realloc reads
@@ -9311,7 +9311,8 @@ mode's longer tests; each was removed:
   of `hello.ns` 34.8 to 32.5 ms in a debug build.
 - **The unreached list** (`xtask/unreached-tests.txt`) was measured
   afresh: 18 more tests, of both rounds, read no runtime switch and stay
-  out of the stress runs.
+  out of the stress runs (20 on the branch, with the golden harness's
+  two).
 
 Over the whole stress group (`cargo xtask gates end-of-batch`), each
 mode's summed test time and wall time in seconds now: BREAKPOINTS
@@ -9327,6 +9328,13 @@ COLLECT the last mode to end, bound by
 `a_long_chain_of_futures_resolves_without_recursing_per_link` under the
 reference lowering, 222 s. Each mode runs 4,235 tests, WIDE 6,255; part
 of the drop is the 18 tests the unreached list now leaves out.
+
+The suites share the machine's threads by their measured lengths
+(`STRESS_SUITE_SECONDS`, `xtask/src/main.rs`), whose weights dated from
+2026-11-15 and gave COLLECT 4 threads, ZONE 2, MOVES 3; taken afresh from
+those summed times, COLLECT takes 6, ZONE 3 and BREAKPOINTS, INVALIDATE
+and SUSPEND 1 each, and the group's wall time fell again, from 747.5 to
+561.1 s, the suites ending between 301 s (WIDE) and 558 s (COLLECT).
 
 Three ways to make the runs faster still change what is built or checked
 and are left to the user, with the profile's numbers

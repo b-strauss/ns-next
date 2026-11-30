@@ -271,7 +271,9 @@ impl Allocation {
         for (index, (ranges, records)) in self.ranges.iter().zip(&self.location_at).enumerate() {
             let value = ValueId(u32::try_from(index).expect("internal: a value id fits a u32"));
             for (start, end) in ranges {
-                starting[*start as usize].push(value);
+                if let Some(starting) = starting.get_mut(*start as usize) {
+                    starting.push(value);
+                }
                 if let Some(ending) = ending.get_mut(*end as usize) {
                     ending.push(value);
                 }

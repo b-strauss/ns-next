@@ -27,25 +27,29 @@ every job, about 30 minutes a pull request; Windows' stress durations in
 the CI measured first. CLAUDE.md's gate table, the `finishing-a-batch`
 skill and `.github/workflows/` change with it. Three decisions on the
 stress runs' cost are the user's, each changing what is built or checked,
-measured by the second profile of the stress runs (2026-11-30, a debug
-build on Windows x64; the group's wall time 747.5 s after the faster
-stress runs, round 2):
+estimated by the second profile of the stress runs, taken before that
+round's work (2026-11-30, a debug build on Windows x64), and restated
+where the round's last stress run (the summed test times of its modes,
+14,321 s together) changes them:
 
 - *The dev profile at `opt-level = 2`* instead of 1: about 10% off every
-  mode's time, about 2,000 s summed over the group, for slower builds and
-  worse stepping in a debugger.
+  mode's time -- about 1,400 s summed over the group now -- for slower
+  builds and worse stepping in a debugger.
 - *A reference-lowered shipped artifact in debug builds*: a
   reference-lowered boot compiles the shipped source by design, about
-  18 ms in a debug build; an embedded artifact compiled by the reference
-  lowering would save about 300 s summed, but contradicts the reference
+  18 ms of a debug process's in-process boot before the round (a whole
+  reference-lowered run of `hello.ns` 32.5 ms of process time after
+  it); an embedded artifact compiled by the reference lowering would
+  save about 300 s summed by the profile's estimate, but contradicts the reference
   lowering's role as an oracle that compiles everything afresh
   (`shipped_code/mod.rs`, the documentation of where a boot takes the
   shipped modules' mixins from; [core-library.md](design/core-library.md),
   "The embedded shipped code").
 - *The reference lowering under the stress modes*, and the move and
   scavenge modes' pacing floor. The reference lowering's share of each
-  mode's time: 37% plain, ZONE 29%, STEP 46%, CACHES 55%, SCAVENGE 58%,
-  MOVES 63%, concentrated in the 58 reference-lowered goldens under
+  mode's summed test time in the round's last run, by the tests' names:
+  NO_JIT 40%, ZONE 30%, STEP 51%, CACHES 52%, SCAVENGE 55%, MOVES 69%,
+  COLLECT 73% -- COLLECT the mode that bounds the group --, concentrated in the 58 reference-lowered goldens under
   `runtime/optimizer` and `runtime/jit` and `ns-runtime`'s reference JIT
   tests. The MOVES and SCAVENGE modes act at every safepoint while the
   traced size is within 2,000 (`Pacing::HEAP_WALK`,
