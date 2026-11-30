@@ -1799,6 +1799,27 @@ What to look at next is in OPEN-WORK.md, "Unexplained measurements and
 unmeasured decisions": CD against CPython, the send- and object-heavy
 programs against CPython, and the comparison in containers.
 
+#### Every night, on a shared runner
+
+`.github/workflows/benchmarks.yml` repeats the comparison every night that
+`master` changed, and by hand (requested by the user on 2026-12-01): on
+one `ubuntu-latest` runner, the Java, the Python and the Newspeak ports one
+after another, each program a process of its own, with this baseline's
+protocol and versions -- `--timed --warm-up 2000 --measure 3000`, Amazon
+Corretto 27 with classes from `javac --release 21`, CPython 3.15 as
+`python -E -S -B`, ns-next a release build with the `measuring-performance`
+skill's pins (`-C target-cpu=x86-64-v2 -C llvm-args=-align-all-functions=6`)
+-- but one round, in a fixed order, without pinned cores. The run's summary
+(`.github/scripts/benchmark_summary.py`) says ns-next's runs per second
+over Java's and over CPython's, program by program and as their geometric
+mean, each as how many times faster or slower, a ratio within 10% a draw;
+the scores go into a CSV artifact kept 90 days. A benchmark that fails or
+answers no score fails the run; a slower one does not. A shared runner's
+nights differ by ten to twenty percent, so the run shows a large
+regression and the standing against the JVM and CPython on one machine,
+never a small change, which only the skill's measurement on the
+development machine decides.
+
 ### What the eight-byte value moved
 
 Measured on 2026-10-02 on the machine of the baseline above (Windows 11,
