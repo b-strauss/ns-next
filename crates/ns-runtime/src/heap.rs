@@ -11799,50 +11799,59 @@ impl<'gc> Heap<'gc> {
     /// stress mode runs it.
     #[cfg(debug_assertions)]
     pub(crate) fn verify_remembered_set(&self) {
-        let entries: std::collections::HashSet<NonZeroU64> =
-            self.remembered.iter().copied().collect();
-        assert_eq!(
-            entries.len(),
-            self.remembered.len(),
+        // Sorted rather than hashed: a duplicate is an adjacent pair, and
+        // each remembered object's membership a binary search, with no
+        // set built at every scavenge the stress mode makes.
+        let mut entries: Vec<u64> = self.remembered.iter().map(|entry| entry.get()).collect();
+        entries.sort_unstable();
+        assert!(
+            entries.windows(2).all(|pair| pair[0] != pair[1]),
             "internal: the remembered set holds an offset twice"
         );
+        let names_young = |bits: &u64| {
+            Word::from_bits(*bits)
+                .object_offset()
+                .is_some_and(space::is_young)
+        };
         let words = self.space.words();
-        let mut remembered_headers = std::collections::HashSet::new();
+        let mut remembered_headers = 0;
         let old = self.space.region(RegionName::Old);
         let mut position = old.start / 8;
         while position < old.top / 8 {
             let (header, next) = object_at(words, position);
-            let block = block_range(words, header);
-            let names_young = object::pointer_ranges(&words[block.clone()]).any(|range| {
-                words[range.start + block.start..range.end + block.start]
-                    .iter()
-                    .any(|bits| {
-                        Word::from_bits(*bits)
-                            .object_offset()
-                            .is_some_and(space::is_young)
-                    })
-            });
-            let remembered = Header(words[header]).remembered();
-            assert!(
-                !names_young || remembered,
-                "internal: an old object names a young one without being remembered: a store missed the write barrier"
-            );
-            if remembered {
+            if Header(words[header]).remembered() {
+                // A remembered object may name a young one, so only its
+                // entry is checked.
                 let offset = 8 * header as u64;
                 assert!(
-                    NonZeroU64::new(offset).is_some_and(|offset| entries.contains(&offset)),
+                    offset != 0 && entries.binary_search(&offset).is_ok(),
                     "internal: an object carries the remembered bit but the remembered set lacks its offset"
                 );
-                remembered_headers.insert(offset);
+                remembered_headers += 1;
+            } else {
+                let block = &words[block_range(words, header)];
+                // A pointer word naming a young object is a word that
+                // would name one, whatever the format, so an object none of
+                // whose words would -- nearly every unremembered one -- is
+                // decided by one plain pass, and only the rest has its
+                // pointer ranges built to tell a pointer from a number.
+                assert!(
+                    !block.iter().any(names_young)
+                        || !object::pointer_ranges(block)
+                            .any(|range| block[range].iter().any(names_young)),
+                    "internal: an old object names a young one without being remembered: a store missed the write barrier"
+                );
             }
             position = next;
         }
-        for entry in &entries {
-            assert!(
-                !space::is_young(*entry) && remembered_headers.contains(&entry.get()),
-                "internal: the remembered set holds an offset that is not an old object carrying the remembered bit"
-            );
-        }
+        // Every remembered object found is an entry, and no two entries
+        // are alike, so the entries are exactly those objects when the
+        // counts agree: one more is an offset no old object carrying the
+        // bit has, a young object's among them.
+        assert!(
+            remembered_headers == entries.len(),
+            "internal: the remembered set holds an offset that is not an old object carrying the remembered bit"
+        );
     }
 
     /// Sets eden's occupied bytes at which an allocation asks for a
@@ -18742,6 +18751,91 @@ mod tests {
             .filter(|object| heap.header(*object).remembered())
             .count();
         assert_eq!(bits, heap.remembered.len(), "the counts agree");
+        heap.verify_remembered_set();
+    }
+
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "missed the write barrier")]
+    // spec: vm.heap.barrier
+    #[test]
+    fn the_verification_finds_a_young_object_named_by_an_old_one_s_last_field() {
+        let mut heap = Heap::new();
+        let class = old_instance_class(&mut heap);
+        let young = heap.allocate_instance(class, 0);
+        let holder = old_instance(&mut heap, class);
+        // Past every other field, the object's other words naming nothing
+        // young: what only the walk of its pointer ranges tells apart.
+        let last = LARGE_OBJECT_BYTES / 8 - 1;
+        heap.instance_set_field(holder, last, Value::object(young));
+        heap.remembered.clear();
+        heap.set_header(holder, heap.header(holder).with_remembered(false));
+        heap.verify_remembered_set();
+    }
+
+    /// A number that reads as a young object's offset names nothing: the
+    /// words of a `ByteArray` are no pointers, so an old one holding them
+    /// needs no entry.
+    #[cfg(debug_assertions)]
+    // spec: vm.heap.remembered-set-exact
+    #[test]
+    fn the_verification_reads_no_young_object_in_an_old_object_s_bytes() {
+        let mut heap = Heap::new();
+        let class = old_instance_class(&mut heap);
+        let young = heap.allocate_instance(class, 0);
+        let offset = young.offset.get().to_le_bytes();
+        let bytes: Vec<u8> = offset.iter().copied().cycle().take(64).collect();
+        heap.set_allocating_old(true);
+        let holder = heap.allocate_byte_array(class, &bytes);
+        heap.set_allocating_old(false);
+        assert!(
+            heap.fields(holder).contains(&young.offset.get()),
+            "a word of the bytes reads as the young object's offset"
+        );
+        heap.remembered.clear();
+        heap.set_header(holder, heap.header(holder).with_remembered(false));
+        heap.verify_remembered_set();
+    }
+
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "holds an offset twice")]
+    // spec: vm.heap.remembered-set-exact
+    #[test]
+    fn the_verification_finds_an_offset_the_remembered_set_holds_twice() {
+        let mut heap = Heap::new();
+        let class = old_instance_class(&mut heap);
+        let holder = old_instance(&mut heap, class);
+        heap.remembered.clear();
+        heap.remembered.extend([holder.offset, holder.offset]);
+        heap.set_header(holder, heap.header(holder).with_remembered(true));
+        heap.verify_remembered_set();
+    }
+
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "not an old object carrying the remembered bit")]
+    // spec: vm.heap.remembered-set-exact
+    #[test]
+    fn the_verification_finds_an_entry_whose_object_lacks_the_bit() {
+        let mut heap = Heap::new();
+        let class = old_instance_class(&mut heap);
+        let holder = old_instance(&mut heap, class);
+        let other = old_instance(&mut heap, class);
+        heap.remembered.clear();
+        heap.remembered.extend([holder.offset, other.offset]);
+        heap.set_header(holder, heap.header(holder).with_remembered(true));
+        heap.set_header(other, heap.header(other).with_remembered(false));
+        heap.verify_remembered_set();
+    }
+
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "not an old object carrying the remembered bit")]
+    // spec: vm.heap.remembered-set-exact
+    #[test]
+    fn the_verification_finds_an_entry_naming_a_young_object() {
+        let mut heap = Heap::new();
+        let class = old_instance_class(&mut heap);
+        let young = heap.allocate_instance(class, 0);
+        heap.remembered.clear();
+        heap.remembered.push(young.offset);
         heap.verify_remembered_set();
     }
 

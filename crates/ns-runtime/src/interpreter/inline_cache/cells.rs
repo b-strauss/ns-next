@@ -162,6 +162,22 @@ impl GlobalRow {
         ]
     }
 
+    /// Whether `words` hold `GlobalRow::VACANT` as `from_words` reads
+    /// them, the padding not compared: the check of a run of vacant
+    /// entries' rows, which decodes no row out of line.
+    #[inline(always)]
+    pub(crate) fn reads_vacant(words: &[u64; ROW_WORDS]) -> bool {
+        let [guard, selector, rule, entry, level, chain_start, ..] = *words;
+        GlobalRow {
+            guard,
+            selector,
+            rule,
+            entry,
+            level,
+            chain_start,
+        } == GlobalRow::VACANT
+    }
+
     /// The row `words` -- `ROW_WORDS` of them -- hold.
     pub(crate) fn from_words(words: &[u64]) -> GlobalRow {
         GlobalRow {

@@ -1045,36 +1045,6 @@ impl InlineCaches {
         }
     }
 
-    /// The entry address of every cell -- a site's own, a polymorphic
-    /// block's, a global row -- as the cells hold them: what a debug
-    /// build's check after a compaction or a slide holds to naming no twin
-    /// (`Mutator::verify_code_zone_holders`).
-    /// Each table's cells are read as one slice, and a vacant global
-    /// entry's row is not read at all: the cells hold it vacant, its entry
-    /// word 0 (`verify_cells`), and the global cache's rows, a thousand,
-    /// are mostly vacant.
-    #[cfg(all(ns_jit, debug_assertions))]
-    pub(crate) fn cell_entries(&self) -> impl Iterator<Item = u64> {
-        let cell_entry = |words: &[u64; cells::CELL_WORDS]| Cell::from_words(words).entry;
-        let sites = self.cells.site_words(self.sites.len());
-        let blocks = self.cells.block_words(self.pool.len());
-        let global = self.cells.global_words(self.global.entries.len());
-        let global_entries = self
-            .global
-            .entries
-            .iter()
-            .zip(global.as_chunks::<{ cells::ROW_WORDS }>().0)
-            .filter(|(entry, _)| !entry.is_vacant())
-            .map(|(_, words)| GlobalRow::from_words(words).entry);
-        sites
-            .as_chunks::<{ cells::CELL_WORDS }>()
-            .0
-            .iter()
-            .chain(blocks.as_chunks::<{ cells::CELL_WORDS }>().0)
-            .map(cell_entry)
-            .chain(global_entries)
-    }
-
     /// Rewrites the entry address of every cell -- a site's own, a
     /// polymorphic block's, a global row -- through `plan`: a compaction of
     /// the code zone moved the bodies the cells name, and freed some, whose
@@ -3458,16 +3428,48 @@ impl InlineCaches {
     /// otherwise. Run by `Interpreter::verify_cells` and, in a debug build,
     /// before every scavenge of the scavenge stress mode.
     pub(crate) fn verify_cells(&self, heap: &Heap<'_>, jit: &JitState) -> Result<(), String> {
-        self.verify_cells_against(&|word| heap.application_dispatch_id_for_word(word), jit)
+        self.verify_cells_visiting(heap, jit, &mut |_| {})
+    }
+
+    /// `verify_cells`, handing `visit` the entry address of every cell of
+    /// an entry that is not vacant -- a site's own, a polymorphic block's,
+    /// a global row -- in that order, as the cells hold them: what a debug
+    /// build's check after a compaction or a slide holds to naming no twin
+    /// (`Mutator::verify_code_zone_holders`), with no second walk of the
+    /// cells. A vacant entry's cell is held to `Cell::VACANT` whole, its
+    /// entry word 0, which names no code.
+    pub(crate) fn verify_cells_visiting(
+        &self,
+        heap: &Heap<'_>,
+        jit: &JitState,
+        visit: &mut dyn FnMut(u64),
+    ) -> Result<(), String> {
+        self.verify_cells_visiting_against(
+            &|word| heap.application_dispatch_id_for_word(word),
+            jit,
+            visit,
+        )
     }
 
     /// `verify_cells`, with `application_of` answering the instances id
     /// of the application whose class objects hold a word in their
     /// application field (`Heap::application_dispatch_id_for_word`).
+    #[cfg(test)]
     fn verify_cells_against(
         &self,
         application_of: &dyn Fn(u64) -> Option<DispatchId>,
         jit: &JitState,
+    ) -> Result<(), String> {
+        self.verify_cells_visiting_against(application_of, jit, &mut |_| {})
+    }
+
+    /// `verify_cells_visiting`, with `application_of` as
+    /// `verify_cells_against` takes it.
+    fn verify_cells_visiting_against(
+        &self,
+        application_of: &dyn Fn(u64) -> Option<DispatchId>,
+        jit: &JitState,
+        visit: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
         let site_words = self.cells.site_words(self.sites.len());
         let block_words = self.cells.block_words(self.pool.len());
@@ -3484,27 +3486,29 @@ impl InlineCaches {
         // `Cell::VACANT` whole: the guard no receiver matches, and the entry
         // word 0, since the polymorphic stub, entered on every mismatch,
         // jumps to the entry of a cell whose guard is vacant.
-        let check_cell = |entry: &CacheEntry, words: &[u64], place: &dyn Fn() -> String| {
-            if matches!(entry.target, Target::Vacant) {
-                if words != Cell::VACANT.words() {
-                    return Err(format!(
-                        "{}: a vacant entry's cell reads {words:?}",
-                        place()
-                    ));
+        let mut check_cell =
+            |entry: &CacheEntry, words: &[u64; cells::CELL_WORDS], place: &dyn Fn() -> String| {
+                if matches!(entry.target, Target::Vacant) {
+                    if *words != Cell::VACANT.words() {
+                        return Err(format!(
+                            "{}: a vacant entry's cell reads {words:?}",
+                            place()
+                        ));
+                    }
+                    return Ok(None);
                 }
-                return Ok(None);
-            }
-            let found = Cell::from_words(words);
-            match expected_cell(entry.guard, &entry.target, found, application_of, jit) {
-                Ok(Some(expected)) if !cell_may_be(found, expected, jit) => Err(format!(
-                    "{}: the cell reads {found:?}, its entry's is {expected:?}",
-                    place()
-                )),
-                Ok(Some(_)) => Ok(None),
-                Ok(None) => Ok(Some(found)),
-                Err(problem) => Err(format!("{}: {problem}", place())),
-            }
-        };
+                let found = Cell::from_words(words);
+                visit(found.entry);
+                match expected_cell(entry.guard, &entry.target, found, application_of, jit) {
+                    Ok(Some(expected)) if !cell_may_be(found, expected, jit) => Err(format!(
+                        "{}: the cell reads {found:?}, its entry's is {expected:?}",
+                        place()
+                    )),
+                    Ok(Some(_)) => Ok(None),
+                    Ok(None) => Ok(Some(found)),
+                    Err(problem) => Err(format!("{}: {problem}", place())),
+                }
+            };
         for (index, (entry, words)) in self
             .sites
             .iter()
@@ -3537,11 +3541,12 @@ impl InlineCaches {
                 }
             }
         }
-        for (index, entry) in self.global.entries.iter().enumerate() {
-            let words = &global_words[index * cells::ROW_WORDS..][..cells::ROW_WORDS];
+        let rows = global_words.as_chunks::<{ cells::ROW_WORDS }>().0;
+        for (index, (entry, words)) in self.global.entries.iter().zip(rows).enumerate() {
+            // Most of the thousand entries are vacant, each row held to
+            // `GlobalRow::VACANT` as plain words, no row decoded.
             if entry.is_vacant() {
-                let row = GlobalRow::from_words(words);
-                if row != GlobalRow::VACANT {
+                if !GlobalRow::reads_vacant(words) {
                     return Err(format!(
                         "global row {index} of a vacant entry reads {words:?}"
                     ));
@@ -3549,6 +3554,7 @@ impl InlineCaches {
                 continue;
             }
             let found = GlobalRow::from_words(words);
+            visit(found.entry);
             let found_cell = Cell {
                 guard: found.guard,
                 entry: found.entry,
@@ -4581,6 +4587,160 @@ mod tests {
         // Out of range is a no-op, not a panic.
         caches.advance_public(usize::MAX, guard(0), slot(0), false, &jit);
         assert_eq!(caches.verify_cells_against(&|_| None, &jit), Ok(()));
+    }
+
+    /// Caches with one site filled and one left vacant, and one global
+    /// entry filled among the vacant rest, each cell as its entry's: the
+    /// ground the forged cells below disagree with.
+    fn caches_to_forge(jit: &JitState) -> (InlineCaches, usize, usize, usize) {
+        let mut caches = InlineCaches::new();
+        let base = caches.fresh_range(2).index();
+        let slot = Target::Slot {
+            field: 0,
+            kind: AccessorKind::Getter,
+            chain: Chain::Public,
+            level: ApplicationIndex::UNREGISTERED,
+            recorded_guard: DispatchId::NONE,
+        };
+        let guard = DispatchId::from_counter(DispatchId::FIRST_MINTED);
+        caches.advance_public(base, guard, slot.clone(), false, jit);
+        let cell = public_cell(guard, &slot, jit);
+        caches.global_insert(
+            guard,
+            Symbol::intern("value"),
+            CacheRule::Public,
+            slot,
+            cell,
+        );
+        let row = caches
+            .global
+            .entries
+            .iter()
+            .position(|entry| !entry.is_vacant())
+            .expect("the inserted entry");
+        assert_eq!(caches.verify_cells_against(&|_| None, jit), Ok(()));
+        (caches, base, base + 1, row)
+    }
+
+    /// The verification's answer for `caches`, which must find a breach.
+    fn breach_found(caches: &InlineCaches, jit: &JitState) -> String {
+        match caches.verify_cells_against(&|_| None, jit) {
+            Ok(()) => panic!("the forged cell went unnoticed"),
+            Err(problem) => problem,
+        }
+    }
+
+    // spec: vm.machine.cells-follow-entries
+    #[test]
+    fn the_verification_finds_a_vacant_site_s_cell_that_is_not_vacant() {
+        let jit = JitState::new();
+        let (mut caches, _, vacant, _) = caches_to_forge(&jit);
+        caches.cells.write_site(
+            vacant,
+            Cell {
+                level: 1,
+                ..Cell::VACANT
+            },
+        );
+        let problem = breach_found(&caches, &jit);
+        assert!(
+            problem.starts_with(&format!("site {vacant}: a vacant entry's cell reads")),
+            "{problem}"
+        );
+    }
+
+    // spec: vm.machine.cells-follow-entries
+    #[test]
+    fn the_verification_finds_a_filled_site_s_cell_disagreeing_with_its_entry() {
+        let jit = JitState::new();
+        let (mut caches, filled, _, _) = caches_to_forge(&jit);
+        let cell = caches.cells.site(filled);
+        caches.cells.write_site(
+            filled,
+            Cell {
+                level: cell.level + 1,
+                ..cell
+            },
+        );
+        let problem = breach_found(&caches, &jit);
+        assert!(
+            problem.starts_with(&format!("site {filled}: the cell reads")),
+            "{problem}"
+        );
+    }
+
+    /// Every vacant row is read, wherever it stands in its run of vacant
+    /// entries: right before the filled one, right after it, and the last.
+    // spec: vm.machine.cells-follow-entries
+    #[test]
+    fn the_verification_finds_a_vacant_global_row_that_is_not_vacant() {
+        let jit = JitState::new();
+        let (caches, _, _, filled) = caches_to_forge(&jit);
+        let last = caches.global.entries.len() - 1;
+        for row in [0, filled.saturating_sub(1), filled + 1, last] {
+            if row == filled {
+                continue;
+            }
+            let (mut caches, _, _, _) = caches_to_forge(&jit);
+            caches.cells.write_global_row(
+                row,
+                GlobalRow {
+                    selector: 7,
+                    ..GlobalRow::VACANT
+                },
+            );
+            let problem = breach_found(&caches, &jit);
+            assert!(
+                problem.starts_with(&format!("global row {row} of a vacant entry reads")),
+                "{problem}"
+            );
+        }
+        // The padding is no field of a row, which `from_words` reads.
+        let mut words = GlobalRow::VACANT.words();
+        words[cells::ROW_WORDS - 1] = 1;
+        assert!(GlobalRow::reads_vacant(&words));
+    }
+
+    // spec: vm.machine.cells-follow-entries
+    #[test]
+    fn the_verification_finds_a_filled_global_row_disagreeing_with_its_entry() {
+        let jit = JitState::new();
+        let (mut caches, _, _, filled) = caches_to_forge(&jit);
+        let row = caches.cells.global_row(filled);
+        caches.cells.write_global_row(
+            filled,
+            GlobalRow {
+                level: row.level + 1,
+                ..row
+            },
+        );
+        let problem = breach_found(&caches, &jit);
+        assert!(
+            problem.starts_with(&format!("global row {filled} reads")),
+            "{problem}"
+        );
+    }
+
+    /// The verification hands over the entry word of every cell of an
+    /// entry that holds something, in the order of the tables, and of no
+    /// vacant one's: what the code zone's check holds to naming no twin.
+    // spec: vm.machine.reify-only-in-twin
+    #[test]
+    fn the_verification_visits_every_filled_cell_s_entry() {
+        let jit = JitState::new();
+        let (caches, filled, _, row) = caches_to_forge(&jit);
+        let mut visited = Vec::new();
+        let result = caches.verify_cells_visiting_against(&|_| None, &jit, &mut |entry| {
+            visited.push(entry);
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            visited,
+            [
+                caches.cells.site(filled).entry,
+                caches.cells.global_row(row).entry
+            ]
+        );
     }
 
     /// A site saw only receivers of a guard while it caches at least one
