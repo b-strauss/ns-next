@@ -97,6 +97,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # v5, not v6, decided with the user on 2026-12-01: v6's default
+      # caching is a proprietary component under Gradle's Terms of Use, and
+      # its MIT alternative (`cache-provider: basic`) keys one entry on the
+      # build files alone, so the plugin's test results would stop coming
+      # from the cache once the runtime changed; v5 is MIT and caches as v6's
+      # proprietary one does. Once v5 is no longer maintained: v6's basic
+      # provider beside an `actions/cache` of Gradle's build cache per commit.
       - uses: gradle/actions/setup-gradle@v5
 
       # The tests' scratch directory (CARGO_TARGET_TMPDIR) comes back from
@@ -407,6 +414,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      # v5, for the reason the commit gate's says.
       - uses: gradle/actions/setup-gradle@v5
       - name: Clear the tests' scratch directory
         shell: bash
