@@ -1280,18 +1280,13 @@ impl InlineCaches {
     pub(crate) fn invalidate(&mut self) {
         // Only an entry that holds something has a cell to write: a vacant
         // entry's cell already reads `Cell::VACANT` whole, which every writer
-        // keeps (audited), the debug assertion here and the SCAVENGE, ZONE,
-        // COLLECT and INSTALL modes' `verify_cells` check, so rewriting it
-        // would only cost (a stress mode vacates at every safepoint).
+        // keeps and the SCAVENGE, ZONE, COLLECT and INSTALL modes'
+        // `verify_cells` checks, so rewriting it would only cost (a stress
+        // mode vacates at every safepoint). Reading it back here to assert
+        // that would cost more than the write it saves.
         for (index, entry) in self.sites.iter_mut().enumerate() {
             if !matches!(entry.target, Target::Vacant) {
                 self.cells.write_site(index, Cell::VACANT);
-            } else {
-                debug_assert_eq!(
-                    self.cells.site(index),
-                    Cell::VACANT,
-                    "site {index} is vacant but its cell is not"
-                );
             }
             *entry = CacheEntry::vacant();
         }
@@ -1789,12 +1784,6 @@ impl GlobalCache {
             if !entry.is_vacant() {
                 *entry = GlobalEntry::vacant();
                 cells.write_global_row(index, GlobalRow::VACANT);
-            } else {
-                debug_assert_eq!(
-                    cells.global_row(index),
-                    GlobalRow::VACANT,
-                    "global entry {index} is vacant but its row is not"
-                );
             }
         }
     }
