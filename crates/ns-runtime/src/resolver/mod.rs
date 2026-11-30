@@ -441,7 +441,10 @@ impl Resolver<'_> {
         temporaries: &[ast::SlotDeclaration],
         owner: &str,
     ) {
-        let mut seen: Vec<(&str, &'static str)> = Vec::new();
+        // A map, since a factory may declare thousands of parameters and a
+        // linear search per declaration made the check quadratic.
+        let mut seen: std::collections::HashMap<&str, &'static str> =
+            std::collections::HashMap::new();
         let declarations = parameters
             .iter()
             .map(|parameter| (*parameter, "a parameter"))
@@ -451,15 +454,17 @@ impl Resolver<'_> {
                     .map(|temporary| (&temporary.name, "a local")),
             );
         for (identifier, kind) in declarations {
-            match seen.iter().find(|(name, _)| *name == identifier.name) {
-                Some((_, first_kind)) => self.errors.push(ResolveError {
+            match seen.get(identifier.name.as_str()) {
+                Some(first_kind) => self.errors.push(ResolveError {
                     span: identifier.span,
                     message: format!(
                         "{owner} declares `{}` twice, as {first_kind} and as {kind} (§3.6)",
                         identifier.name
                     ),
                 }),
-                None => seen.push((&identifier.name, kind)),
+                None => {
+                    seen.insert(&identifier.name, kind);
+                }
             }
         }
     }
