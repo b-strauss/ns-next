@@ -13,6 +13,7 @@ use super::stack::{BodyKey, NamedBody};
 use super::{NO_SUCH_VALUE, WITHHELD};
 use crate::builtins::object_class::identical;
 use crate::bytecode::CompiledCode;
+use crate::hash::IdentityMap;
 use crate::heap::{ClassReference, MixinId, ObjectReference, ObjectShape};
 use crate::interpreter::Mutator;
 use crate::mixin::{FieldName, MixinApplication};
@@ -74,7 +75,7 @@ pub(crate) struct StopValues {
     /// stands, and a full collection still reclaims an application
     /// nothing else holds, which counts the application's strong
     /// references (`interpreter/reclaim.rs`).
-    layouts: crate::hash::IdentityMap<(usize, usize), LaidOut>,
+    layouts: IdentityMap<(usize, usize), LaidOut>,
     /// The name each class object a description named is shown by
     /// (`Heap::class_display_name`), by the class object's identity key:
     /// a deep stack's values are mostly of a few classes. The key is the
@@ -84,13 +85,13 @@ pub(crate) struct StopValues {
     /// its stop), so only what an evaluation runs could, and its push
     /// forgets them. A rename an install makes keeps the class object, so
     /// the entries are forgotten with the layouts.
-    class_names: crate::hash::IdentityMap<usize, String>,
+    class_names: IdentityMap<usize, String>,
     /// What the stop named each body by, by what decides it
     /// (`stack::BodyKey`): a recursion's frames run the same body with
     /// the same class, and finding a body's declaration and naming it
     /// walks the heap's tables. Forgotten with the layouts, since an
     /// install renames a declaration without changing a frame's key.
-    bodies: crate::hash::IdentityMap<BodyKey, NamedEntry>,
+    bodies: IdentityMap<BodyKey, NamedEntry>,
 }
 
 /// A body a stop named, and the body, held weakly.
@@ -125,9 +126,9 @@ impl StopValues {
             first,
             held: Vec::new(),
             marks,
-            layouts: crate::hash::IdentityMap::default(),
-            class_names: crate::hash::IdentityMap::default(),
-            bodies: crate::hash::IdentityMap::default(),
+            layouts: IdentityMap::default(),
+            class_names: IdentityMap::default(),
+            bodies: IdentityMap::default(),
         }
     }
 
@@ -482,7 +483,7 @@ fn field_labels<'gc>(
             }
         })
         .collect();
-    let mut nearest: crate::hash::IdentityMap<Symbol, usize> = crate::hash::IdentityMap::default();
+    let mut nearest: IdentityMap<Symbol, usize> = IdentityMap::default();
     for field in declared.iter().flatten() {
         let level = nearest.entry(field.name).or_insert(field.level);
         *level = (*level).max(field.level);
@@ -491,8 +492,7 @@ fn field_labels<'gc>(
     // Numbered from the object's class upward, as the shadowed fields are
     // met reading up the chain; fields lie in level order, so that is the
     // reverse of field order.
-    let mut shadowed: crate::hash::IdentityMap<(Symbol, MixinId), u32> =
-        crate::hash::IdentityMap::default();
+    let mut shadowed: IdentityMap<(Symbol, MixinId), u32> = IdentityMap::default();
     let mut labels: Vec<FieldLabel> = Vec::with_capacity(field_count);
     for (index, field) in declared.iter().enumerate().rev() {
         let label = match field {
@@ -549,10 +549,9 @@ fn field_labels<'gc>(
 fn qualifiers(
     mutator: &Mutator<'_>,
     declared: &[Option<Declared>],
-    nearest: &crate::hash::IdentityMap<Symbol, usize>,
-) -> crate::hash::IdentityMap<(Symbol, MixinId), String> {
-    let mut declarers: crate::hash::IdentityMap<Symbol, Vec<(MixinId, Symbol)>> =
-        crate::hash::IdentityMap::default();
+    nearest: &IdentityMap<Symbol, usize>,
+) -> IdentityMap<(Symbol, MixinId), String> {
+    let mut declarers: IdentityMap<Symbol, Vec<(MixinId, Symbol)>> = IdentityMap::default();
     for field in declared.iter().flatten() {
         if nearest.get(&field.name) == Some(&field.level) {
             continue;
@@ -577,7 +576,7 @@ fn qualifiers(
             (false, false) => names.join("."),
         }
     };
-    let mut qualifiers = crate::hash::IdentityMap::default();
+    let mut qualifiers = IdentityMap::default();
     for (name, ids) in &declarers {
         let tiered: Vec<String> = ids
             .iter()
