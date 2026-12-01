@@ -597,8 +597,7 @@ kernel's.
 - **`Top` is not nameable** (`r[vm.mirror.class-unnameable]`). It is
   declared private in `Kernel.ns`, as
   only `Activation`, `NonBooleanReceiver`, `FutureImplementation`, `Mixin`,
-  `IndexedCollection`, `LittleEndianDataView` and `BigEndianDataView` are
-  besides it, so §6.3.1 keeps it out of every other module's reach; `Object`
+  `LittleEndianDataView` and `BigEndianDataView` are besides it, so §6.3.1 keeps it out of every other module's reach; `Object`
   declares no accessor for it among §3.2's accessors for the predefined
   classes, so a bare `Top` is `self Top` and ends in `doesNotUnderstand:`
   (`goldens/language/builtin-names/top_is_not_a_name.ns`); and the image

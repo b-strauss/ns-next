@@ -219,9 +219,15 @@ orders, classes no program may name — every other class says `public`,
 because §6.3.1 makes an undeclared member protected and a protected class
 is unreachable from any other module, which is where a program's `Integer`
 or `String` has to come from. `IndexedCollection` is public for that reason
-too, though no program may name it either: the module that is its other
-user, `TypedArraysFactory.ns`, reaches it as `kernel IndexedCollection`,
-and no facet hands it out. §3.1.1 says a
+too: `TypedArraysFactory.ns` reaches it as `kernel IndexedCollection`, and
+`platform kernel IndexedCollection` and `platform collections
+IndexedCollection` hand the same class to a program, so that a
+collection of its own applies the sequence protocol over `Collection`
+as `Array` and the typed arrays do -- answering `size`, `at:`,
+`at:put:`, `newOfSize:` and `do:` -- rather than subclassing `Array`,
+whose instances would hold no elements and answer `isKindOfArray` all
+the same (decided with the user on 2026-12-01;
+`goldens/library/collection/a_programs_collection_applies_the_sequence_protocol`). §3.1.1 says a
 value object's "class inherits from class `Value`", so every class whose
 instances are values hangs below `Value`, and `Number` sits between it and
 `Integer`, `Float` and `Fraction` because §3.1.1 names `Number` among them.

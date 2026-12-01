@@ -20481,22 +20481,23 @@ fn non_boolean_receiver_as_a_value_is_refused() {
     });
 }
 
-/// `Kernel IndexedCollection` is public only so that `TypedArraysFactory.ns`
-/// may apply it, and no facet hands it out, so no program reaches it by
-/// running: a crafted image naming it as a value, as a class record's
-/// superclass or as the mixin a level applies is refused on load, and the
-/// encoder refuses a graph holding it as a value rather than write an image
-/// nothing loads.
+/// `Kernel IndexedCollection` is handed to a program by `platform kernel`
+/// and `platform collections`, which hold it as a value and apply it over
+/// `Collection`: an image may name it as a value, as a class record's
+/// superclass and as the mixin a level applies -- the crafted sections
+/// here are checked only for passing the names' positions -- and the
+/// encoder writes a graph holding it as a value.
 // spec: image.shipped.positions
 #[test]
-fn indexed_collection_as_a_value_or_a_superclass_is_refused() {
-    let not_allowed = |position: &'static str| decode::DecodeError::ShippedNameNotAllowed {
-        name: "Kernel IndexedCollection".to_string(),
-        position,
+fn indexed_collection_is_a_value_and_a_superclass() {
+    let allowed = |decoded: Result<(), decode::DecodeError>, what: &str| {
+        if let Err(decode::DecodeError::ShippedNameNotAllowed { name, position }) = decoded {
+            panic!("{what}: {name} was refused as {position}");
+        }
     };
-    assert_eq!(
-        GraphFixture::new().decode_error(&shipped_class_value(INDEXED_COLLECTION_NAME)),
-        not_allowed("a value")
+    GraphFixture::new().decode(
+        &shipped_class_value(INDEXED_COLLECTION_NAME),
+        |_, decoded| allowed(decoded.map(|_| ()), "Kernel IndexedCollection as a value"),
     );
     let over_indexed_collection = one_class_object(0, |writer| {
         writer.write_boolean(true);
@@ -20504,15 +20505,14 @@ fn indexed_collection_as_a_value_or_a_superclass_is_refused() {
         writer.write_boolean(false); // no enclosing object
         writer.write_boolean(false); // no declaring class
     });
-    assert_eq!(
-        GraphFixture::new().decode_error(&over_indexed_collection),
-        not_allowed("a superclass or an applied mixin")
-    );
+    GraphFixture::new().decode(&over_indexed_collection, |_, decoded| {
+        allowed(decoded.map(|_| ()), "a class over Kernel IndexedCollection")
+    });
     let mut fixture = GraphFixture::with_source(APPLYING_MODULE);
     let applied = row_named(&fixture, "Applied");
-    assert_eq!(
-        fixture.decode_error(&shipped_mixin_record(INDEXED_COLLECTION_NAME, (applied, 0))),
-        not_allowed("a superclass or an applied mixin")
+    fixture.decode(
+        &shipped_mixin_record(INDEXED_COLLECTION_NAME, (applied, 0)),
+        |_, decoded| allowed(decoded.map(|_| ()), "Kernel IndexedCollection applied"),
     );
     let (mut interpreter, class) = load(indoc! {"
         class Root = Object new () ()
@@ -20527,21 +20527,16 @@ fn indexed_collection_as_a_value_or_a_superclass_is_refused() {
         let Ok(resolved) = image::shipped_names::resolve_in(mutator, &[name], false) else {
             panic!("Kernel IndexedCollection is a shipped name");
         };
-        let refused = snapshot_one(
+        let written = snapshot_one(
             mutator,
             false,
             "t.ns",
             root_class,
             &[Value::object(resolved[0].object)],
         );
-        let Err(message) = refused else {
-            panic!("a graph holding Kernel IndexedCollection as a value was encoded");
-        };
-        assert_eq!(
-            message,
-            "image encoding refuses Kernel IndexedCollection as a value: no program may name \
-             it there, and the loader refuses an image that does"
-        );
+        if written.is_err() {
+            panic!("a graph holding Kernel IndexedCollection as a value was refused");
+        }
     });
 }
 
