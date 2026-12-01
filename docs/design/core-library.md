@@ -5370,6 +5370,40 @@ non-integral literal stays a `Float` (§5.1.1, "A non-integral literal is a
 binary float" above), and there is no `Character` (§5.1.4); the
 specification of ns-next's appendix lists all three.
 
+**Where Primordial Soup's own tests see a difference.** A run of Primordial
+Soup's `Minitest.ns` and its kernel, weak, collection and access suites on
+ns-next (2026-12-01) passed CollectionsTesting and AccessModifierTesting
+whole; every other test of KernelTests and KernelWeakTests it failed is one
+of the deliberate differences below, each decided where the last column
+points. A Soup test that fails for any other reason is a defect.
+
+| The difference | Primordial Soup | ns-next | Soup's tests | Decided in |
+|---|---|---|---|---|
+| A non-integral literal | `1.5` a `Fraction` | a `Float` | `testIsKindOfFloat`, `testIsKindOfFraction`, `testFractionAsString` | "A non-integral literal is a binary float" |
+| A NaN | unequal to itself | equal to itself | `testFloatParse` | "A NaN equals a NaN" |
+| Mixed arithmetic | `addFromNumber:` and the other double-dispatch selectors | the leaves compute every combination | none fails | "No double-dispatch selectors" |
+| A String and a Symbol | `'foo' = #foo` | unequal | `testStringEquals` | "`Symbol` is a subclass of `String`" |
+| A String's `printString` | between double quotes, escaped | between single quotes, doubled | `testStringPrintString` | "What exists", a String's `printString` |
+| A String's elements | UTF-8 bytes | code points | `testWideStringAt`, `…Size`, `…Concatenation`, `…CopyFromTo` | "Strings are code points in two widths" |
+| `String withAll:` | bytes, refusing one past 255 | code points | `testStringWithAll` | "UTF-8" |
+| A `ByteArray` argument to a `String` | taken as bytes | refused | `testStringStartsWith`, `testStringEndsWith` | "UTF-8" |
+| The UTF-8 conversions | `asString`, `asByteArray`, `copyStringFrom:to:`, `copyByteArrayFrom:to:`, `StringBuilder addByte:` | `String fromUtf8:`, `asUtf8`, `copyFrom:to:`, `addCodePoint:` | the tests of those selectors | "`ByteArray`'s protocol", "`StringBuilder`" |
+| The typed accessors | `int8At:` to `float64At:put:` on `ByteArray` | on `DataView` | `testInt8` to `testFloat64` | "`ByteArray`'s protocol", "`DataView`" |
+| An integer to a `ByteArray`'s search | refused | an element | `testByteArrayIndexOf` and its five siblings | "`ByteArray`'s protocol", "The searches" |
+| `Array new`, `ByteArray new` | not understood | an empty one | `testArrayNew`, `testByteArrayNew` | "`ByteArray` in the heap, the movers and the image" |
+| A subclass of `Array`, `ByteArray` or `String` | refused | allowed, holding no elements | `testClassCannotSubclassArray`, `…ByteArray`, `…String` | [object-model.md](object-model.md), "A user subclass of a builtin inherits its methods but not its payload" |
+| A radix number's sign | `-16r12` | `16r-12` (`r[lex.number.radix]`), the language server warning at the other | `testSmallIntegerDigitAt`, `testSmallIntegerDigitLength` | [editor-support.md](editor-support.md), "A radix number's sign" |
+| A Symbol as a weak key | taken | refused, a value | `testSymbolTableWeakness2` | "A weak collection refuses a value as a key" |
+| `Object>>out`, `String>>out` | write to standard output | not adopted | -- | "What exists", the transcript |
+| `isKindOfFuture` | answered by the future | forwarded to its value | -- | [object-model.md](object-model.md), "Simultaneous slots" |
+
+Primordial Soup's suites need more than the kernel elsewhere: its
+configurations send `manifest KernelTests`, a unary send the manifest does
+not answer ("The manifest"), and Minitest binds `platform actors Promise`,
+which needs actors; MirrorTesting, MirrorBuilderTesting, TimeTests,
+RandomTests and ActivationMirrorTesting need mirror protocol, `DateTime`,
+`platform random` and the activation mirrors ns-next does not have.
+
 **Six sub-projects, in this order**, each with its own design and plan
 (decided with the user on 2026-10-06):
 

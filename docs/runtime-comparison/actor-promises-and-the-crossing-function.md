@@ -128,9 +128,7 @@ This is the design input to the actor work, not a step before it:
    operations; the formal semantics' three questions on broken promises, promise
    transport and value transfer are answered
    ([formal-semantics-cases-and-questions.md](formal-semantics-cases-and-questions.md)).
-6. Tests: Primordial Soup's `ActorsTesting`
-   ([conformance-against-primordial-soups-test-suites.md](conformance-against-primordial-soups-test-suites.md)),
-   goldens for forwarding chains and pipelining, a stress mode that reorders
+6. Tests: Primordial Soup's `ActorsTesting`, goldens for forwarding chains and pipelining, a stress mode that reorders
    deliveries wherever E-order allows.
 
 An image of a world with actors writes records and mailboxes; the
