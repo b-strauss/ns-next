@@ -243,6 +243,9 @@ pub(crate) fn after_clause<'gc>(
         let Some(super_application) = mutator.heap.class_application(superclass) else {
             return Err(not_a_class_error(nested.name, Value::object(superclass)));
         };
+        if is_metaclass(mutator, superclass) {
+            return Err(metaclass_error(nested.name, superclass));
+        }
         (superclass, super_application)
     } else {
         superclass_with_applied_levels(mutator, &nested, superclass)?
@@ -456,6 +459,9 @@ fn superclass_with_applied_levels<'gc>(
     let Some(super_application) = mutator.heap.class_application(superclass) else {
         return Err(not_a_class_error(nested.name, Value::object(superclass)));
     };
+    if is_metaclass(mutator, superclass) {
+        return Err(metaclass_error(nested.name, superclass));
+    }
     let applied: Vec<(usize, Value<'gc>)> = applied.into_iter().enumerate().collect();
     let top = build_applied_levels(
         mutator,
@@ -812,6 +818,26 @@ fn not_a_class_error<'gc>(name: Symbol, value: Value<'gc>) -> Signal<'gc> {
         name,
         value,
         format!("the superclass clause of class {name} did not evaluate to a class object"),
+    ))
+}
+
+/// Whether `class` is a metaclass: its class is `Metaclass` (§3.2, "All
+/// metaclasses are instances of class Metaclass").
+fn is_metaclass<'gc>(mutator: &Mutator<'gc>, class: ClassReference<'gc>) -> bool {
+    mutator.heap.class_builtin(mutator.heap.object_class(class)) == Some(BuiltinClass::Metaclass)
+}
+
+/// `newspeak-spec.pdf` §3.2: "Metaclasses may not be subclassed." A
+/// superclass clause answering a class object is checked for this before
+/// the class is made, so that no class over a metaclass exists, rather
+/// than one whose every instantiation fails.
+fn metaclass_error<'gc>(name: Symbol, superclass: ClassReference<'gc>) -> Signal<'gc> {
+    Signal::Error(NewspeakError::error(
+        name,
+        Value::object(superclass),
+        format!(
+            "the superclass clause of class {name} evaluated to a metaclass, which no class may inherit from"
+        ),
     ))
 }
 

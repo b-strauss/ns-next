@@ -1,0 +1,6 @@
+rules = ["runtime.install.superclass", "semantics.class.metaclass-not-subclassed"]
+stdout = '''
+the superclass clause of Inner answered the class Base class, a metaclass, which no class may inherit from
+the superclass clause of Inner answered the class Base class, a metaclass, which no class may inherit from
+#base true
+'''

@@ -601,6 +601,12 @@ metaclass. A class-side method's lexical scope is its class's: an
 implicit-receiver or outer send reaches the enclosing declarations as
 an instance method's does.
 
+r[semantics.class.metaclass-not-subclassed]
+A metaclass may not be subclassed (Bracha §3.2): a superclass clause
+whose receiver evaluates to a metaclass is a run-time error when the
+class is made, with or without `<:` clauses, and no class over it is
+made; so is a new superclass clause an install evaluates.
+
 ## Exceptions
 
 r[semantics.exception.signal]

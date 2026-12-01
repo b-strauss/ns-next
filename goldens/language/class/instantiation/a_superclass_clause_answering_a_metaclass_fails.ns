@@ -1,0 +1,51 @@
+/// newspeak-spec.pdf 3.2: "Metaclasses may not be subclassed." A
+/// superclass clause that answers a metaclass -- here `Plain`'s, which its
+/// class side answers as `self class` -- is refused when the class is
+/// made, with or without `<:` clauses, so no class over a metaclass
+/// exists; a clause answering an ordinary class still makes its class.
+class ASuperclassClauseAnsweringAMetaclassFails = Object new () (
+  class Module superclass: given = Object new (
+    |
+      Superclass = given.
+    |
+  ) (
+    public class Subclass = Superclass () ()
+
+    public class Mixed = Superclass <: Extra () ()
+
+    public class Extra = Object new () ()
+  )
+
+  class Plain = Object new () () : (
+    public metaclass = (
+      ^self class.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      over
+    |
+    over:: Module superclass: Plain metaclass.
+    transcript
+        show: ([
+          over Subclass.
+          'made'.
+        ] on: Error do: [:error | error messageText]);
+        newLine.
+    transcript
+        show: ([
+          over Mixed.
+          'made'.
+        ] on: Error do: [:error | error messageText]);
+        newLine.
+    over:: Module superclass: Plain.
+    transcript
+        show: ([
+          over Subclass.
+          'made'.
+        ] on: Error do: [:error | error messageText]);
+        newLine.
+  )
+)

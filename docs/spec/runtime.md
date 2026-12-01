@@ -164,7 +164,10 @@ Makes a class object
 1. If *superclass* is not a class object, signal `the superclass clause
    of class C did not evaluate to a class object`, or for the *n*-th `<:`
    clause's class `mixin application clause n of class C did not
-   evaluate to a class object`.
+   evaluate to a class object`. If the superclass clause's class is a
+   metaclass, signal `the superclass clause of class C evaluated to a
+   metaclass, which no class may inherit from`
+   ([`semantics.class.metaclass-not-subclassed`](language/semantics.md#r-semantics.class.metaclass-not-subclassed)).
 2. Let *K* be a new class object, the application of *mixin* to
    *superclass*, with *enclosing* as its enclosing object and the class
    that declares *mixin*'s declaration as its declaring class, and a new
@@ -500,7 +503,10 @@ declaration was evaluated in, as part of the class that declares it,
 against the world as it is before the install, and caching nothing. A
 clause that signals ends the install with what it signals, changing
 nothing. If an answer is no class, signal
-`the superclass clause of Inner answered 3, which is no class`; if it
+`the superclass clause of Inner answered 3, which is no class`; if its
+superclass is a metaclass, signal `the superclass clause of Inner
+answered the class Base class, a metaclass, which no class may inherit
+from`; if it
 would make a class inherit from itself, signal `the superclass clause of
 Base answers a class that inherits from Base`; and change nothing. The
 commit then re-parents each class object over what its clauses answered
