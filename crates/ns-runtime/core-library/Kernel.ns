@@ -1688,19 +1688,25 @@ class Kernel vmMirror: mirror = Value (
   /// answers a Symbol for every message made here; a selector that is no
   /// String is held as it is rather than refused, so that making a
   /// message never fails and `sendTo:` alone reports what cannot be sent.
+  /// Arguments in a Collection that is no Array are held as a new Array
+  /// of its elements, so that the message sends what it was made with
+  /// even if the Collection changes later, and `arguments` answers an
+  /// Array, or nil, for every message made from a Collection.
   /// @param aSelector the selector: a Symbol, or a String, whose Symbol
   /// the message then holds.
-  /// @param someArguments the arguments, an Array, another Collection,
-  /// which `sendTo:` sends as an Array of its elements, or nil for none;
-  /// held, not copied.
+  /// @param someArguments the arguments: an Array, held as it is; another
+  /// Collection, whose elements the message holds as a new Array, in its
+  /// `do:` order; or nil for none.
   public class Message selector: aSelector arguments: someArguments = Object (
     |
       /// The selector, a Symbol for every message made from a Symbol or a
       /// String.
       public selector = aSelector isKindOfString ifTrue: [aSelector asSymbol] ifFalse: [aSelector].
-      /// The arguments, an Array, another Collection, or nil for none.
-      /// The message reads them when it is sent, not when it is made.
-      public arguments = someArguments.
+      /// The arguments, an Array, or nil for none, for every message
+      /// made from a Collection or nil.
+      public arguments = (someArguments isKindOfCollection and: [
+        someArguments isKindOfArray not.
+      ]) ifTrue: [outer Kernel Array withAll: someArguments] ifFalse: [someArguments].
     |
   ) (
     /// Sends the message to `receiver` as a public send: only public
@@ -1710,29 +1716,18 @@ class Kernel vmMirror: mirror = Value (
     /// unary selector, one for a binary one, one per keyword --, whatever
     /// the receiver has: no method takes the selector with that many.
     ///
-    /// A message whose arguments are nil is sent with none. Arguments
-    /// held in a Collection that is no Array are sent as a new Array of
-    /// its elements, in its `do:` order, made when the message is sent;
-    /// the message itself is left unchanged.
-    ///
-    /// The copy is made only on the leaf's failure path, so a message
-    /// holding an Array, the one the kernel and every `doesNotUnderstand:`
-    /// handler receive, is sent without it.
+    /// A message whose arguments are nil is sent with none.
     ///
     /// @param receiver any object.
     /// @answers the result of the send.
     /// @signals Error 'sendTo: needs a Symbol selector and an Array of
     /// arguments', when `selector` is no Symbol or `arguments` is neither
-    /// a Collection nor nil.
+    /// an Array nor nil.
     /// @signals MessageNotUnderstood through the receiver's
     /// `doesNotUnderstand:`, when nothing public answers the selector or
     /// the arguments are not as many as it takes.
     public sendTo: receiver = (
       ^vmMirror message: self sendTo: receiver ifFail: [
-        (arguments isKindOfCollection and: [arguments isKindOfArray not]) ifTrue: [
-          ^(outer Kernel Message selector: selector
-              arguments: (outer Kernel Array withAll: arguments)) sendTo: receiver.
-        ].
         ^(outer
             Kernel
             Error
