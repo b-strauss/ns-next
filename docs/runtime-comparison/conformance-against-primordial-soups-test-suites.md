@@ -53,6 +53,34 @@ widening of the platform only on demand.
   are spread over `docs/design/core-library.md` (the numeric tower's
   decisions, "No double-dispatch selectors", the strings) and the
   specification's appendix; no one list holds them against tests.
+- A trial run on 2026-12-01 ran Primordial Soup's own `Minitest.ns` and
+  suites, copied unchanged from `prior-art/primordialsoup/newspeak/` into
+  a scratch project, under a runner of its own: the configurations'
+  `manifest KernelTests` is a unary send to the manifest, which answers
+  only `at:`, so the runner instantiates each suite itself; Minitest's
+  slot `platform actors Promise` needs a stub, its synchronous `step`
+  needing no actor. Minitest itself needed `Message selector:arguments:`
+  and a `sendTo:` that takes a String selector, both since built (PR
+  #16). KernelTests ran 268 of 317 green, KernelWeakTests 27 of 28,
+  CollectionsTesting 65 of 65, AccessModifierTesting 87 of 87,
+  MinitestTests 11 of 12 (the asynchronous run, which needs actors).
+  Of the KernelTests failures, the four of `Message` are fixed (PR #16)
+  and the rest are decided differences -- `1.5` a Float, a NaN equal to
+  a NaN, `'foo' = #foo` false, a String's `printString` in single
+  quotes, Strings of code points, `String withAll:` of code points, the
+  UTF-8 conversions renamed, the typed accessors on `DataView`, no
+  double-dispatch selectors, `Array new` and `ByteArray new` answering
+  an empty one, an integer an element of a `ByteArray`'s searches, a
+  radix number without a leading `-` (`r[lex.number.radix]`), a subclass
+  of `Array`, `ByteArray` or `String` allowed and holding no elements,
+  a Symbol refused as a weak key -- or not built: `ExceptionSet` and
+  `handles:`. The `-16r12` spelling both implementations accept is still
+  to be decided. MirrorTesting (its model's `transient` slots written
+  `lazy`) ran 20 of 65 green and MirrorBuilderTesting 9 of 79, short of
+  Primordial Soup's mirror API (`header`, a method's `literals` and
+  `selectors`, `applyToObject`, `evaluate:` and more); TimeTests need
+  `DateTime`, RandomTests `platform random`, ActivationMirrorTesting
+  `ActivationMirror` and `ClosureMirror`, ActorsTesting the actors.
 
 ## What other systems do
 
