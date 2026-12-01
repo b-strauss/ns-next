@@ -685,7 +685,7 @@ fn a_program_made_symbol_finds_a_method_installed_after_it() {
                 builder install.
             )
             public performHeld = (
-                ^(kernel Message new selector: held; arguments: {}) sendTo: Subject new
+                ^(kernel Message selector: held arguments: {}) sendTo: Subject new
             )
             public answerIsHeld: answer = ( ^answer == held )
         ) : ()

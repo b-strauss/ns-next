@@ -1673,20 +1673,34 @@ class Kernel vmMirror: mirror = Value (
   )
 
   /// A message: a selector and its arguments. `doesNotUnderstand:`
-  /// receives one, and a program may build one and send it.
+  /// receives one, and a program may make one and send it.
   ///
   /// What a `doesNotUnderstand:` handler receives. `sendTo:` sends it as
-  /// an ordinary public send (§5.5): a program can build a message, so a
+  /// an ordinary public send (§5.5): a program can make a message, so a
   /// send through one must reach no protected or private method.
-  public class Message = Object (
+  ///
+  /// Immutable, so that a handler cannot change the message it was
+  /// handed: `Object>>doesNotUnderstand:` sends that very message again
+  /// when it is resumed, and must send what was not understood.
+  ///
+  /// @factory makes a message of `aSelector` and `someArguments`, not yet
+  /// sent. A String selector is held as its Symbol, so that `selector`
+  /// answers a Symbol for every message made here; a selector that is no
+  /// String is held as it is rather than refused, so that making a
+  /// message never fails and `sendTo:` alone reports what cannot be sent.
+  /// @param aSelector the selector: a Symbol, or a String, whose Symbol
+  /// the message then holds.
+  /// @param someArguments the arguments, an Array, another Collection,
+  /// which `sendTo:` sends as an Array of its elements, or nil for none;
+  /// held, not copied.
+  public class Message selector: aSelector arguments: someArguments = Object (
     |
-      /// The selector, a Symbol; `selector:` sets it and answers the
-      /// receiver.
-      public selector ::= nil.
-      /// The arguments, an Array, another Collection, or nil for none;
-      /// `arguments:` sets them and answers the receiver. The message
-      /// reads them when it is sent, not when they are set.
-      public arguments ::= nil.
+      /// The selector, a Symbol for every message made from a Symbol or a
+      /// String.
+      public selector = aSelector isKindOfString ifTrue: [aSelector asSymbol] ifFalse: [aSelector].
+      /// The arguments, an Array, another Collection, or nil for none.
+      /// The message reads them when it is sent, not when it is made.
+      public arguments = someArguments.
     |
   ) (
     /// Sends the message to `receiver` as a public send: only public
@@ -1696,10 +1710,10 @@ class Kernel vmMirror: mirror = Value (
     /// unary selector, one for a binary one, one per keyword --, whatever
     /// the receiver has: no method takes the selector with that many.
     ///
-    /// A message built without `arguments:` holds nil there, and is
-    /// sent with none. Arguments held in a Collection that is no Array
-    /// are sent as a new Array of its elements, in its `do:` order, made
-    /// when the message is sent; the message itself is left unchanged.
+    /// A message whose arguments are nil is sent with none. Arguments
+    /// held in a Collection that is no Array are sent as a new Array of
+    /// its elements, in its `do:` order, made when the message is sent;
+    /// the message itself is left unchanged.
     ///
     /// The copy is made only on the leaf's failure path, so a message
     /// holding an Array, the one the kernel and every `doesNotUnderstand:`
@@ -1724,30 +1738,6 @@ class Kernel vmMirror: mirror = Value (
             Error
             new) signal: 'sendTo: needs a Symbol selector and an Array of arguments'.
       ].
-    )
-  ) : (
-    /// Makes a message of `aSelector` and `someArguments`, not yet sent.
-    /// A String selector is held as its Symbol, so that `selector`
-    /// answers a Symbol for every message made here. Nothing else is
-    /// checked: `sendTo:` checks the selector and the arguments when the
-    /// message is sent.
-    ///
-    /// A selector that is no String is held as it is rather than refused
-    /// here, so that making a message never fails and `sendTo:` alone
-    /// reports what cannot be sent.
-    ///
-    /// @param aSelector the selector: a Symbol, or a String, whose Symbol
-    /// the message then holds.
-    /// @param someArguments the arguments, an Array, another Collection,
-    /// which `sendTo:` sends as an Array of its elements, or nil for
-    /// none; held, not copied.
-    /// @answers a new Message holding the selector and `someArguments`.
-    /// @see `Message>>sendTo:`.
-    public selector: aSelector arguments: someArguments = (
-      ^self new
-          selector: (aSelector isKindOfString ifTrue: [aSelector asSymbol] ifFalse: [aSelector]);
-          arguments: someArguments;
-          yourself.
     )
   )
 

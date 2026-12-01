@@ -1,11 +1,12 @@
-/// `Message class>>selector:arguments:` makes a message a program can send
+/// `Message`'s factory `selector:arguments:` makes a message a program can send
 /// with `sendTo:`, holding a String selector as its Symbol and any other
 /// selector as it is, for `sendTo:` to refuse, and sending arguments held
 /// in a Collection that is no Array as an Array of its elements, the
 /// message left holding the Collection; and
 /// `MessageNotUnderstood class>>receiver:message:`
 /// makes the exception for a message sent to an object, carrying both, as
-/// a handler then reads them.
+/// a handler then reads them. A message is immutable: it has no setter, and
+/// no factory but that one.
 class MessageAndMessageNotUnderstoodFactories = Object new () (
   public main: platform args: arguments = (
     |
@@ -68,6 +69,12 @@ class MessageAndMessageNotUnderstoodFactories = Object new () (
     transcript
         show: ((Message selector: #size arguments: platform collections List new) sendTo: 'string')
             printString;
+        newLine.
+    transcript
+        show: ([keyword selector: #size] on: MessageNotUnderstood do: [:error | error messageText]);
+        newLine.
+    transcript
+        show: ([Message new] on: MessageNotUnderstood do: [:error | error messageText]);
         newLine.
     exception:: MessageNotUnderstood receiver: 3 message: keyword.
     transcript

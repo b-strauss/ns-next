@@ -66,10 +66,7 @@ class ProgramSymbolIdentity = Object new () (
   /// Answers the selector of the message `symbol` names, sent to 3 by
   /// `Message>>sendTo:`, which 3 does not understand.
   selectorNotUnderstood: symbol in: kernel = (
-    ^[
-      (kernel Message new
-          selector: symbol;
-          arguments: {}) sendTo: 3.
-    ] on: kernel MessageNotUnderstood do: [:error | error message selector].
+    ^[(kernel Message selector: symbol arguments: {}) sendTo: 3] on: kernel MessageNotUnderstood
+        do: [:error | error message selector].
   )
 )
