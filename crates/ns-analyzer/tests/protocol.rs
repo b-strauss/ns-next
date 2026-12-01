@@ -834,6 +834,56 @@ fn a_hint_is_published_with_its_quick_fix_and_the_fix_for_the_file() {
     shut_down(&client, server_thread);
 }
 
+/// A negative radix number written with a leading `-` is published as a
+/// warning, with the quick fix that writes the sign after the `r`, and is
+/// not among the fixes "Apply all hints in this file" applies.
+// spec: lex.number.radix
+#[test]
+fn a_leading_minus_on_a_radix_number_is_a_warning_with_its_fix() {
+    let text = indoc! {"
+        class Module = () (
+          public value = (
+            ^-16r1F
+          )
+        )
+    "};
+    let (client, server_thread) = initialized_server();
+    notify(
+        &client,
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": URI, "languageId": "newspeak", "version": 1, "text": text } }),
+    );
+    let published = next_diagnostics(&client);
+    let diagnostics = published["diagnostics"].as_array().expect("an array");
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], 2, "a warning");
+    assert_eq!(diagnostics[0]["code"], "radix-sign");
+    assert_eq!(
+        diagnostics[0]["range"],
+        json!({ "start": { "line": 2, "character": 5 }, "end": { "line": 2, "character": 11 } })
+    );
+    let actions = request(
+        &client,
+        2,
+        "textDocument/codeAction",
+        json!({
+            "textDocument": { "uri": URI },
+            "range": { "start": { "line": 2, "character": 7 }, "end": { "line": 2, "character": 7 } },
+            "context": { "diagnostics": diagnostics },
+        }),
+    );
+    let actions = actions.as_array().expect("an array of actions");
+    assert_eq!(actions.len(), 1, "{actions:?}");
+    assert_eq!(actions[0]["title"], "Write `16r-1F`");
+    assert_eq!(actions[0]["kind"], "quickfix");
+    let edits = actions[0]["edit"]["changes"][URI]
+        .as_array()
+        .expect("edits for the document");
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0]["newText"], "16r-1F");
+    shut_down(&client, server_thread);
+}
+
 #[track_caller]
 fn breakable_lines(client: &Connection, id: i32, uri: &str) -> Value {
     request_within(

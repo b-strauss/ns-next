@@ -379,7 +379,9 @@ Rust 1.100.0, edition 2024, seven crates:
   reads it -- an id not ending in the class's name, a malformed version,
   an id under `newspeak.` outside the core library's own sources, and as
   a warning a malformed expectation before a parameter
-  (`module_metadata.rs`) -- and a hover with a declaration's signature,
+  (`module_metadata.rs`) --, a negative radix number written with a
+  leading `-` as a warning with the fix that writes the sign after the
+  `r` (`radix_sign.rs`), and a hover with a declaration's signature,
   doc comment and `:module:`);
   `dump-tokens`, which the JetBrains plugin's lexer is checked against;
   `parse`, `parse-corpus`, `disasm` and `inspect`; and `fmt`, the one command

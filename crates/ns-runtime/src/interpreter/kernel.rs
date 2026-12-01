@@ -1236,10 +1236,6 @@ mod tests {
         ("Closure", "on:do:"),
         ("Closure", "ensure:"),
         ("Closure", "ifCurtailed:"),
-        // A forwarder in shape, but of its argument rather than of `self`,
-        // for the reason `Value`'s slot readers above are: the leaf's
-        // subject is the exception, and the class is its argument.
-        ("Class", "handles:"),
         // `Object>>halt` signals a `Halt`: sends, no leaf.
         ("Object", "halt"),
         // `Object>>doesNotUnderstand:` signals a `MessageNotUnderstood` and

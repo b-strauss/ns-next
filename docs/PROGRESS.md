@@ -9397,11 +9397,9 @@ the CI now, and a reference-lowered shipped artifact in debug builds.
 ## `Message` to Primordial Soup's protocol (2026-12-01)
 
 Branch `feature/message-factories`, PR #16. A trial run of Primordial
-Soup's own Minitest and test suites on ns-next, the first step of
-`docs/RUNTIME-COMPARISON.md`'s rank 1, found what kept Minitest from
-running and what the kernel's suites fail on
-([conformance-against-primordial-soups-test-suites](runtime-comparison/conformance-against-primordial-soups-test-suites.md),
-"Where ns-next stands"); the user decided each point.
+Soup's own Minitest and test suites on ns-next found what kept Minitest
+from running and what the kernel's suites fail on; the user decided each
+point.
 
 - **`Message`** ([core-library.md](design/core-library.md),
   "Exceptions"): immutable, so that a `doesNotUnderstand:` handler cannot
@@ -9430,8 +9428,13 @@ running and what the kernel's suites fail on
   `ByteArray` or `String` is allowed and holds no elements, which the
   specification does not forbid.
 
-Open beside it: recording the decided differences in an
-expected-differences file and the suites' runner and gate, `ExceptionSet`,
-the `-16r12` spelling, and the mirror API, `DateTime`, `platform random`
-and the activation mirrors the other suites need (the conformance
-document above).
+The rest of the trial run followed on branch `feature/radix-minus-hint`,
+PR #17: the language server warns at `-16r12`, whose sign the
+specification writes after the `r`; an `on:do:` naming no class is passed
+by, and an `on:do:` catches by its exception class alone, `Class>>handles:`
+gone ([core-library.md](design/core-library.md), "A handler catches by its
+class alone"). The differences from Primordial Soup its suites see are
+listed with their decisions ([core-library.md](design/core-library.md),
+"Where Primordial Soup's own tests see a difference"); running the suites
+as a gate was dropped with `docs/RUNTIME-COMPARISON.md`'s entry for it
+(decided with the user on 2026-12-01).

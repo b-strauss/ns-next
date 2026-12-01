@@ -718,7 +718,7 @@ class Kernel vmMirror: mirror = Value (
   )
 
   /// What a class object answers, as an instance of its metaclass: its
-  /// name, its printed form and `handles:`.
+  /// name and its printed form.
   public class Class = Behavior () (
     /// Reads the class's name off its declaration, through the VM
     /// mirror.
@@ -734,29 +734,6 @@ class Kernel vmMirror: mirror = Value (
     /// @answers the class's `name`.
     public printString = (
       ^name.
-    )
-
-    /// Tests whether an `on:do:` for the receiver catches `exception`.
-    /// `on:do:` asks it of its exception class. It never signals.
-    ///
-    /// ANSI's `handles:`, by default "an instance of me or of a
-    /// subclass", compared by declaration so that a nested exception
-    /// class catches its instances under any enclosing instance: a class
-    /// declared without a body is its own declaration's class and the
-    /// class of the mixin it applies, never another declaration's that
-    /// applies the same mixin. Here rather
-    /// than on `Exception`'s class side because §3.2's metaclasses are
-    /// flat: a class side is not inherited, so only `Class` reaches every
-    /// exception class, and a class side that declares its own
-    /// `handles:` is searched first and overrides it
-    /// (docs/design/core-library.md, "Exceptions").
-    ///
-    /// @param exception any object.
-    /// @answers whether `exception` is an instance of the receiver or of
-    /// a subclass of it, compared by declaration, so that an instance
-    /// made under any enclosing object counts; a Boolean.
-    public handles: exception = (
-      ^vmMirror object: exception inheritsMixinOf: self ifFail: [false].
     )
   )
 
@@ -916,7 +893,8 @@ class Kernel vmMirror: mirror = Value (
     )
 
     /// Signals the exception: offers it to each enabled `on:do:` on the
-    /// stack, innermost first, whose exception class `handles:` it, and
+    /// stack, innermost first, whose exception class it is an instance
+    /// of, and
     /// runs the handler of the first that does on top of the stack,
     /// with every `on:do:` passed disabled while it runs. A handler
     /// that returns instead of resuming makes its `on:do:` answer. With
@@ -1109,8 +1087,8 @@ class Kernel vmMirror: mirror = Value (
 
     /// The search `signal` and `pass` run: walks the senders from
     /// `handlerActivation` outwards and invokes the handler of the
-    /// first enabled `on:do:` whose exception class `handles:` the
-    /// exception, disabling every enabled `on:do:` passed on the way,
+    /// first enabled `on:do:` whose exception class the exception is an
+    /// instance of, disabling every enabled `on:do:` passed on the way,
     /// the handler's included; with none, marks the default reached and
     /// runs `defaultAction` -- or, for a `Halt` an attached debugger's
     /// `Halt` breakpoint stopped, resumes it with nil.
@@ -1174,31 +1152,30 @@ class Kernel vmMirror: mirror = Value (
     )
 
     /// Tests whether the `on:do:` activation `activation` handles the
-    /// exception, by sending its exception class `handles:` while that
-    /// `on:do:` is disabled, and enabling it again however the test is
-    /// left.
+    /// exception: whether the exception is an instance of that `on:do:`'s
+    /// exception class or of a subclass of it, compared by declaration,
+    /// so that a nested exception class catches its instances under any
+    /// enclosing object -- a class declared without a body being its own
+    /// declaration's class and the class of the mixin it applies, never
+    /// another declaration's that applies the same mixin. An `on:do:`
+    /// whose exception class is no class -- `on: nil do:`, `on: #Name
+    /// do:` -- handles nothing.
     ///
-    /// The candidate is disabled while `handles:` runs, so that an
-    /// exception `handles:` raises -- a `nil handles:`'s
-    /// `doesNotUnderstand:` for `on: nil do:` -- is not offered to the
-    /// very `on:do:` whose test raised it: that would test it again, and
-    /// every nested search would walk the whole stack once more. It is
-    /// enabled again however the test is left, as the handlers
-    /// `invokeHandlerAt:disabling:` disables are: an `on:do:` inside the
-    /// protected block may catch that exception and return, which leaves
-    /// the candidate on the stack.
+    /// The class's place in the exception's class chain alone decides, as
+    /// in Primordial Soup's and the canonical implementation's searches:
+    /// no Newspeak code runs while the search looks, so the test never
+    /// signals, and nothing a program declares changes what a handler
+    /// catches; a handler that wants fewer exceptions tests the one it
+    /// was given and sends it `pass`.
     ///
     /// @param activation an enabled `on:do:` activation on the stack.
-    /// @answers what its exception class answers to `handles:`: a Boolean
-    /// for `Class`'s `handles:`, though a class side may declare its own.
+    /// @answers whether the exception is an instance of the activation's
+    /// exception class or of a subclass of it; a Boolean.
     private isHandledAt: activation = (
       |
         exceptionClass = vmMirror activationHandlerClass: activation ifFail: [nil].
       |
-      vmMirror activation: activation handlerActive: false ifFail: [nil].
-      ^[exceptionClass handles: self] ensure: [
-        vmMirror activation: activation handlerActive: true ifFail: [nil].
-      ].
+      ^vmMirror object: self inheritsMixinOf: exceptionClass ifFail: [false].
     )
 
     /// Runs the handler block of the `on:do:` activation `activation`,
@@ -1270,7 +1247,7 @@ class Kernel vmMirror: mirror = Value (
     /// does.
     ///
     /// §3.2's metaclasses are flat, so each kernel exception class
-    /// declares these on its own class side; `handles:` is `Class`'s.
+    /// declares these on its own class side.
     ///
     /// @answers what the new exception's `signal` answers: the value a
     /// handler resumes it with; nothing to its sender when the handler
@@ -8549,8 +8526,9 @@ class Kernel vmMirror: mirror = Value (
       [self value] repeat.
     )
 
-    /// Evaluates the receiver. An exception signalled meanwhile whose
-    /// class `exceptionClass handles:` runs `handler`, given the exception.
+    /// Evaluates the receiver. An exception signalled meanwhile that is
+    /// an instance of `exceptionClass` or of a subclass of it runs
+    /// `handler`, given the exception.
     ///
     /// ANSI's handler: the marker on this method's code tells `signal`
     /// this activation handles `exceptionClass` with `handler`, while
@@ -8558,9 +8536,9 @@ class Kernel vmMirror: mirror = Value (
     /// "Exceptions"). The body is a tail send that tail-call elimination
     /// must never skip (docs/design/execution.md, "Planned: tail calls").
     ///
-    /// @param exceptionClass an exception class, or anything understanding
-    /// `handles:`; sent `handles:` with each exception signalled, while
-    /// this `on:do:` is disabled.
+    /// @param exceptionClass an exception class, whose instances and its
+    /// subclasses' this `on:do:` handles, compared by declaration;
+    /// anything else, which handles nothing.
     /// @param handler a block of no argument or one, or anything
     /// understanding `cull:`; sent `cull:` with the exception.
     /// @answers the receiver's value; or, once `handler` runs, the

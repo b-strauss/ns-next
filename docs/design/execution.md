@@ -10104,9 +10104,8 @@ could only end the run as L, uncatchable and under the wrong name.
   `searching` slot), or running its default action (`reachedDefault`), or the
   kernel's `doesNotUnderstand:` still building its exception — the run ends
   with that error, as it would have had there been room to signal it; an error
-  the search itself raised, a `handles:` nothing understands, belongs to the
-  search it arose in, so the walk reports the outermost of a run of such
-  holders. If a handler, or anything run once one was found, overran it, the
+  the search itself raised belongs to the search it arose in, so the walk
+  reports the outermost of a run of such holders. If a handler, or anything run once one was found, overran it, the
   run ends with L's own error, "stack overflow: recursion too deep". A
   `signal` push that the used-up reserve refuses ends the run with the error
   being signalled, the same way.

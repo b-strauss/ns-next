@@ -141,7 +141,7 @@ Top                     (private; no superclass, declares nothing)
     ├── Future          class side computing:; no instances
     └── Behavior        =, ==, hash (a class object's, derived from its state
         │               when it is a value)
-        ├── Class       name, printString, handles:
+        ├── Class       name, printString
         └── Metaclass   name, printString, =, ==
 ```
 
@@ -3674,9 +3674,8 @@ specification names are §5.5's — `Object`'s default `doesNotUnderstand:`
 activation leaves, as Primordial Soup builds them
 (`prior-art/primordialsoup/newspeak/KernelForPrimordialSoup.ns`, `Exception`
 and `Activation`), not native in the VM as SOMns maps them onto Truffle and
-Java exceptions. That keeps the methods optimizable Newspeak, lets a class
-decide which exceptions it handles (`handles:`, which Rust could not ask
-without calling back into Newspeak), and makes the activation objects the
+Java exceptions. That keeps the methods optimizable Newspeak and makes the
+activation objects the
 foundation the reflection step's `ActivationMirror` and the debugger build
 on. They are kernel material by the rule for `Kernel.ns` above: delivering
 an error is the VM's business.
@@ -3756,11 +3755,7 @@ exception class.** §3.2's metaclasses are flat
 ([object-model.md](object-model.md), "Class sides and metaclasses"): a
 class side is its own mixin applied to `Class`, not a subclass of its
 superclass's class side, so a class-side method declared on `Exception`
-alone would not reach `Error`. The default `handles: anException` — "an
-instance of me or of a subclass", the `inheritsMixinOf:` leaf, compared by
-declaration so that a nested exception class catches its instances under
-any enclosing object — is therefore on `Class`'s instance side, where every class object answers it
-and a class side that declares its own `handles:` overrides it. `signal`
+alone would not reach `Error`. `signal`
 and `signal:` (`^self new signal`) are declared on the class side of each
 of the eight: `Exception`, `Error`, `MessageNotUnderstood`, `Halt` and the
 four classes that carry a subject. A program's own subclass answers
@@ -3851,20 +3846,32 @@ walks the senders twice. The first walk only counts the enabled `on:do:`
 activations it passes, stopping at the one that handles the exception; the
 second walk covers the same range again and fills an `Array new: count`
 with them, the handler last, since every handler the first walk passed is
-still enabled when the second one runs — `isHandledAt:` disables only the
-candidate it tests, and re-enables it in an `ensure:` before the walk moves
-on. Invoking the handler then walks that array twice more, to disable and to
+still enabled when the second one runs. Invoking the handler then walks that array twice more, to disable and to
 enable — the same order as the search itself, so signalling stays linear in
 the depth it searches, but one small array allocated per handler invocation,
 in place of the growable `OrderedCollection` an in-order walk once needed to
 collect while it searched.
 `goldens/library/exception/a_handlers_exception_is_looked_for_outside_its_on_do`
-and `a_resumed_handler_is_enabled_again` pin it. The candidate `on:do:` is
-likewise disabled, under an `ensure:`, while its class's `handles:` runs, so
-an exception the test raises — `nil handles:` for `on: nil do:` — is not
-offered to that same `on:do:` again, which would nest one search per level
-and walk the whole stack each time
-(`goldens/library/exception/on_a_non_class_ends_the_run_with_its_handles_error`).
+and `a_resumed_handler_is_enabled_again` pin it.
+
+**A handler catches by its class alone** (decided with the user on
+2026-12-01, `r[runtime.handler-search]`): an `on:do:` handles an exception
+that is an instance of its exception class or of a subclass, tested by
+`isHandledAt:` through the `inheritsMixinOf:` leaf, compared by
+declaration so that a nested exception class catches its instances under
+any enclosing object; one whose exception class is no class -- `on: nil
+do:`, `on: #Name do:` -- handles nothing, and the search goes on outwards.
+That is Primordial Soup's and the canonical implementation's matching,
+which ask no Newspeak code. No overridable `handles:`, ANSI's, is asked:
+a test that runs program code in the middle of the search could signal
+there -- a `nil handles:` for `on: nil do:` would end the run or be caught
+further out in place of the exception -- and would have to disable the
+candidate while it ran, lest it be offered its own test's error. A handler that wants fewer exceptions than its class tests the one
+it is given and sends it `pass`
+(`goldens/library/exception/a_class_sides_handles_decides_nothing`,
+`a_handler_naming_no_class_is_passed_by`). An `ExceptionSet`, which the
+canonical implementation and Primordial Soup lack too, would be a case of
+its own in the search.
 
 **With no handler** (`r[semantics.exception.unhandled]`), `signal` sets
 `reachedDefault` and runs `defaultAction`: for `Exception`, `Error`,
@@ -3965,7 +3972,7 @@ with an argument that is no `Message` fails inside the handler, on
   the flag;
   `returnValue:` and `restart`, which answer the signals the unwinder
   carries out (a returned target is §7.2's "cannotReturn: the activation has
-  already returned"); `inheritsMixinOf:` for `Class>>handles:`;
+  already returned"); `inheritsMixinOf:` for the handler search's test;
   `terminate…` for `defaultAction`; and `exceptionUnhandled` and
   `exceptionCaughtAt:` (`exceptionUnhandled:ifFail:` and
   `exceptionCaught:at:ifFail:`), the search's reports to an attached
@@ -4094,9 +4101,7 @@ with an argument that is no `Message` fails inside the handler, on
   If the overrun is the signalling machinery's — the error it holds the
   reserve for is still searching for its handler, after `signal` or a
   `pass`, or running its default action — the run ends with that error, as
-  it would have had there been room to signal it; an error the search
-  itself raises, a `handles:` nothing understands, belongs to that search,
-  so the error reported is the outermost one still searching. An overrun
+  it would have had there been room to signal it. An overrun
   inside a handler, or in anything run once a handler was found, ends the
   run with "stack overflow: recursion too deep". Both lowerings keep
   counting alike, and the stack holds at most 129 × (L + `DEPTH_RESERVE`)
@@ -4140,7 +4145,8 @@ tail calls, skipped but kept").
 `goldens/runtime/depth-limit/`) — a handler's value
 answered by `on:do:`; `return:`, `retry` (with a counter, so it ends),
 `resume:` on an `Exception` and refused on an `Error`, `pass` reaching an
-outer handler; an overridden `handles:`; an exception in a handler
+outer handler; a class side's `handles:`, which the search does not
+ask; an exception in a handler
 searching further out, past the protected block's own `on:do:`, and a
 resumed handler enabled again; `ensure:` on a normal end, a `^` from a
 block, a `return:` and termination after an uncaught error, `ifCurtailed:`
@@ -5364,6 +5370,40 @@ non-integral literal stays a `Float` (§5.1.1, "A non-integral literal is a
 binary float" above), and there is no `Character` (§5.1.4); the
 specification of ns-next's appendix lists all three.
 
+**Where Primordial Soup's own tests see a difference.** A run of Primordial
+Soup's `Minitest.ns` and its kernel, weak, collection and access suites on
+ns-next (2026-12-01) passed CollectionsTesting and AccessModifierTesting
+whole; every other test of KernelTests and KernelWeakTests it failed is one
+of the deliberate differences below, each decided where the last column
+points. A Soup test that fails for any other reason is a defect.
+
+| The difference | Primordial Soup | ns-next | Soup's tests | Decided in |
+|---|---|---|---|---|
+| A non-integral literal | `1.5` a `Fraction` | a `Float` | `testIsKindOfFloat`, `testIsKindOfFraction`, `testFractionAsString` | "A non-integral literal is a binary float" |
+| A NaN | unequal to itself | equal to itself | `testFloatParse` | "A NaN equals a NaN" |
+| Mixed arithmetic | `addFromNumber:` and the other double-dispatch selectors | the leaves compute every combination | none fails | "No double-dispatch selectors" |
+| A String and a Symbol | `'foo' = #foo` | unequal | `testStringEquals` | "`Symbol` is a subclass of `String`" |
+| A String's `printString` | between double quotes, escaped | between single quotes, doubled | `testStringPrintString` | "What exists", a String's `printString` |
+| A String's elements | UTF-8 bytes | code points | `testWideStringAt`, `…Size`, `…Concatenation`, `…CopyFromTo` | "Strings are code points in two widths" |
+| `String withAll:` | bytes, refusing one past 255 | code points | `testStringWithAll` | "UTF-8" |
+| A `ByteArray` argument to a `String` | taken as bytes | refused | `testStringStartsWith`, `testStringEndsWith` | "UTF-8" |
+| The UTF-8 conversions | `asString`, `asByteArray`, `copyStringFrom:to:`, `copyByteArrayFrom:to:`, `StringBuilder addByte:` | `String fromUtf8:`, `asUtf8`, `copyFrom:to:`, `addCodePoint:` | the tests of those selectors | "`ByteArray`'s protocol", "`StringBuilder`" |
+| The typed accessors | `int8At:` to `float64At:put:` on `ByteArray` | on `DataView` | `testInt8` to `testFloat64` | "`ByteArray`'s protocol", "`DataView`" |
+| An integer to a `ByteArray`'s search | refused | an element | `testByteArrayIndexOf` and its five siblings | "`ByteArray`'s protocol", "The searches" |
+| `Array new`, `ByteArray new` | not understood | an empty one | `testArrayNew`, `testByteArrayNew` | "`ByteArray` in the heap, the movers and the image" |
+| A subclass of `Array`, `ByteArray` or `String` | refused | allowed, holding no elements | `testClassCannotSubclassArray`, `…ByteArray`, `…String` | [object-model.md](object-model.md), "A user subclass of a builtin inherits its methods but not its payload" |
+| A radix number's sign | `-16r12` | `16r-12` (`r[lex.number.radix]`), the language server warning at the other | `testSmallIntegerDigitAt`, `testSmallIntegerDigitLength` | [editor-support.md](editor-support.md), "A radix number's sign" |
+| A Symbol as a weak key | taken | refused, a value | `testSymbolTableWeakness2` | "A weak collection refuses a value as a key" |
+| `Object>>out`, `String>>out` | write to standard output | not adopted | -- | "What exists", the transcript |
+| `isKindOfFuture` | answered by the future | forwarded to its value | -- | [object-model.md](object-model.md), "Simultaneous slots" |
+
+Primordial Soup's suites need more than the kernel elsewhere: its
+configurations send `manifest KernelTests`, a unary send the manifest does
+not answer ("The manifest"), and Minitest binds `platform actors Promise`,
+which needs actors; MirrorTesting, MirrorBuilderTesting, TimeTests,
+RandomTests and ActivationMirrorTesting need mirror protocol, `DateTime`,
+`platform random` and the activation mirrors ns-next does not have.
+
 **Six sub-projects, in this order**, each with its own design and plan
 (decided with the user on 2026-10-06):
 
@@ -5700,8 +5740,8 @@ specification of ns-next's appendix lists all three.
   at a `FrameReference`; `Activation` is the frame object itself, reachable
   only through mirror leaves; `halt` terminates in the CLI; and programs name
   the classes through `platform kernel`. Settled while building it: class
-  sides are not inherited, so `handles:` is on `Class` and `signal` and
-  `signal:` on each kernel exception class's class side; every `on:do:` the
+  sides are not inherited, so `signal` and `signal:` are on each kernel
+  exception class's class side; every `on:do:` the
   search passed is disabled while a handler runs, ANSI's environment rather
   than Primordial Soup's one flag; and the reserve is taken by any VM error
   and by the kernel's `doesNotUnderstand:` near the limit, not by a

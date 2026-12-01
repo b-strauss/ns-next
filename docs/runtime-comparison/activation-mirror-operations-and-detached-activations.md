@@ -124,9 +124,7 @@ the protocol as tests (`prior-art/primordialsoup/newspeak/`).
    (`r[runtime.vm-mirror]`).
 5. The book: the gap rule goes, the reflection part gains the activation's
    operations and their failures. Tests: as much of `ActivationMirrorTesting.ns`
-   as the protocol offers
-   ([conformance-against-primordial-soups-test-suites.md](conformance-against-primordial-soups-test-suites.md)),
-   goldens for a dead mirror and for a broken computation resumed.
+   as the protocol offers, goldens for a dead mirror and for a broken computation resumed.
 
 Images: a detached, unreturned frame would be the first frame an image carries
 that has not returned, which is the running-world image's question

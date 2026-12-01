@@ -1,0 +1,7 @@
+rules = ["semantics.exception.signal", "semantics.exception.handler", "runtime.handler-search"]
+stdout = '''
+error catches plain
+picky catches mine
+picked mine
+passed other
+'''

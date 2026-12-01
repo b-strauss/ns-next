@@ -45,6 +45,9 @@ pub struct Analysis {
     /// (`method_names.rs`); `None` where it refuses them.
     pub module_identity: Option<crate::method_names::ModuleIdentity>,
     pub hints: Vec<crate::hints::Hint>,
+    /// Every negative radix number written with a leading `-`, a warning
+    /// with its fix (`radix_sign.rs`).
+    pub radix_signs: Vec<crate::radix_sign::RadixSign>,
 }
 
 /// Every error `ns-next run` would refuse `text` for before running it --
@@ -89,6 +92,7 @@ pub(crate) fn guarded(text: &str, analyzer: impl FnOnce(&str) -> Analysis) -> An
                 method_names: Vec::new(),
                 module_identity: None,
                 hints: Vec::new(),
+                radix_signs: Vec::new(),
             }
         }
     }
@@ -134,6 +138,7 @@ fn analyze_unguarded(text: &str, path: Option<&Path>) -> Analysis {
     // Only a source that parses without error gets hints: their fixes are
     // made against the tree `parse` answers.
     let hints = crate::hints::hints_of(text);
+    let radix_signs = crate::radix_sign::radix_signs(&tokens, text);
     let mut findings: Vec<Finding> = diagnostics.into_iter().map(Finding::from).collect();
     findings.extend(resolution.errors.into_iter().map(|error| Finding {
         span: error.span,
@@ -156,6 +161,7 @@ fn analyze_unguarded(text: &str, path: Option<&Path>) -> Analysis {
         method_names,
         module_identity,
         hints,
+        radix_signs,
     }
 }
 

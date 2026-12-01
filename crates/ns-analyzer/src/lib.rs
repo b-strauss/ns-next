@@ -29,6 +29,7 @@ pub mod hints;
 pub mod hover;
 pub mod method_names;
 pub mod module_metadata;
+pub mod radix_sign;
 pub mod semantic_tokens;
 pub mod server;
 pub mod token_dump;

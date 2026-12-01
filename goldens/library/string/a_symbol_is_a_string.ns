@@ -1,5 +1,5 @@
 /// A Symbol is a String (§5.1.6, as in every reference kernel), which
-/// `String handles:` reads as inheritance: it answers
+/// `isKindOfString` answers: it answers
 /// `size`, `at:`, `copyFrom:to:` and `,` as a String of its text does, and
 /// those two answer a String, which `printString` shows here and
 /// `crates/ns-runtime/tests/representation.rs` checks by the class. `=`
@@ -11,7 +11,7 @@ class ASymbolIsAString = Object new () (
       transcript = platform transcript.
     |
     transcript
-        print: (String handles: #abc);
+        print: #abc isKindOfString;
         newLine.
     transcript
         print: #abc size;
