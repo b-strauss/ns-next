@@ -1,0 +1,41 @@
+/// An `on:do:` whose exception class is no class -- a Symbol, nil, a
+/// number -- handles nothing: the search passes it by and goes on
+/// outwards to the handler that names the exception's class, as
+/// Primordial Soup's and the canonical implementation's searches do. A
+/// class's own `handles:` is still asked, and an exception it raises is
+/// looked for outside the `on:do:` whose test raised it -- here caught
+/// further out in place of the one signalled -- never offered to that
+/// `on:do:` again.
+class AHandlerNamingNoClassIsPassedBy = Object new () (
+  class Mine = Error new () ()
+
+  class Raising = Error new () () : (
+    public handles: exception = (
+      ^Error new signal: 'raised by handles:'.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    {#NotAClass. nil. 3} do: [:notAClass |
+      transcript
+          show: ([
+            [
+              Mine new signal: 'mine'.
+              'not reached'.
+            ] on: notAClass do: [:error | 'wrong'].
+          ] on: Mine do: [:error | 'caught ' , error messageText]);
+          newLine.
+    ].
+    transcript
+        show: ([
+          [
+            Mine new signal: 'mine'.
+            'not reached'.
+          ] on: Raising do: [:error | 'wrong'].
+        ] on: Error do: [:error | 'caught ' , error messageText]);
+        newLine.
+  )
+)

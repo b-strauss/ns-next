@@ -3861,10 +3861,15 @@ collect while it searched.
 `goldens/library/exception/a_handlers_exception_is_looked_for_outside_its_on_do`
 and `a_resumed_handler_is_enabled_again` pin it. The candidate `on:do:` is
 likewise disabled, under an `ensure:`, while its class's `handles:` runs, so
-an exception the test raises — `nil handles:` for `on: nil do:` — is not
-offered to that same `on:do:` again, which would nest one search per level
-and walk the whole stack each time
-(`goldens/library/exception/on_a_non_class_ends_the_run_with_its_handles_error`).
+an exception a class's own `handles:` raises is not offered to that same
+`on:do:` again, which would nest one search per level and walk the whole
+stack each time. An `on:do:` whose exception class is no class -- `on: nil
+do:`, `on: #Name do:` -- is passed by without a `handles:`, as Primordial
+Soup's and the canonical implementation's searches pass it by (decided
+with the user on 2026-12-01): sending it `handles:` signalled a
+`MessageNotUnderstood` in the middle of the search, which ended the run,
+or was caught in place of the exception, whatever handled it further
+out (`goldens/library/exception/a_handler_naming_no_class_is_passed_by`).
 
 **With no handler** (`r[semantics.exception.unhandled]`), `signal` sets
 `reachedDefault` and runs `defaultAction`: for `Exception`, `Error`,

@@ -1174,13 +1174,21 @@ class Kernel vmMirror: mirror = Value (
     )
 
     /// Tests whether the `on:do:` activation `activation` handles the
-    /// exception, by sending its exception class `handles:` while that
-    /// `on:do:` is disabled, and enabling it again however the test is
-    /// left.
+    /// exception: an `on:do:` whose exception class is no class -- `on:
+    /// nil do:`, `on: #Name do:` -- handles nothing, and for a class, by
+    /// sending it `handles:` while that `on:do:` is disabled, and enabling
+    /// it again however the test is left.
+    ///
+    /// A handler naming no class is passed by, as Primordial Soup's and
+    /// the canonical implementation's handler searches pass it by, so
+    /// that the search goes on outwards to a handler that names the
+    /// exception's class; sending it `handles:` would signal a
+    /// `MessageNotUnderstood` in the middle of the search, which ended the
+    /// run, or was caught in place of the exception, whatever handled
+    /// the exception further out.
     ///
     /// The candidate is disabled while `handles:` runs, so that an
-    /// exception `handles:` raises -- a `nil handles:`'s
-    /// `doesNotUnderstand:` for `on: nil do:` -- is not offered to the
+    /// exception a class's own `handles:` raises is not offered to the
     /// very `on:do:` whose test raised it: that would test it again, and
     /// every nested search would walk the whole stack once more. It is
     /// enabled again however the test is left, as the handlers
@@ -1189,12 +1197,14 @@ class Kernel vmMirror: mirror = Value (
     /// the candidate on the stack.
     ///
     /// @param activation an enabled `on:do:` activation on the stack.
-    /// @answers what its exception class answers to `handles:`: a Boolean
-    /// for `Class`'s `handles:`, though a class side may declare its own.
+    /// @answers false for an exception class that is no class, and
+    /// otherwise what it answers to `handles:`: a Boolean for `Class`'s
+    /// `handles:`, though a class side may declare its own.
     private isHandledAt: activation = (
       |
         exceptionClass = vmMirror activationHandlerClass: activation ifFail: [nil].
       |
+      exceptionClass isKindOfBehavior ifFalse: [^false].
       vmMirror activation: activation handlerActive: false ifFail: [nil].
       ^[exceptionClass handles: self] ensure: [
         vmMirror activation: activation handlerActive: true ifFail: [nil].

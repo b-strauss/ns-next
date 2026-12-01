@@ -377,10 +377,12 @@ starts from where it runs.
 r[runtime.handler-search]
 1. Let *a* be the activation that signalled *exception*.
 2. Walk outwards from *a*: for each activation of an `on:do:` whose
-   handler is enabled, if its class answers `true` to `handles:
-   exception`, disable the handler, run its handler block with
-   *exception* in a new activation above *a*, and when the block answers
-   *v*, [Unwind](#r-runtime.unwind) to that `on:do:` with *v*.
+   handler is enabled and whose exception class is a class -- one that
+   names no class, `nil` or a Symbol, is passed by -- if that class
+   answers `true` to `handles: exception`, asked while the handler is
+   disabled, disable the handler, run its handler block with *exception*
+   in a new activation above *a*, and when the block answers *v*,
+   [Unwind](#r-runtime.unwind) to that `on:do:` with *v*.
 3. If no handler is found, run *exception*'s `defaultAction`, and answer
    what it answers from the `signal`.
 

@@ -1,8 +1,0 @@
-rules = ["semantics.exception.signal", "semantics.exception.handler"]
-status = 1
-stdout = '''
-caught #handles:
-'''
-stderr = '''
-Uncaught Newspeak error: an object does not understand #handles:
-'''

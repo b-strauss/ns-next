@@ -624,7 +624,8 @@ a handler can catch.
 r[semantics.exception.handler]
 `[body] on: ExceptionClass do: [:exception | handler]` runs `body`, and
 answers its value unless an exception the class handles is signalled
-while it runs; then the handler block runs with the exception, while
+while it runs -- an `on:do:` whose `ExceptionClass` is no class handles
+nothing, and the search goes on outwards past it; then the handler block runs with the exception, while
 `body`'s activations still exist, and its value is the value of
 `on:do:`. Within the handler the exception answers `return: value`,
 which ends `on:do:` with `value`; `retry`, which runs `body` again;

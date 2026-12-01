@@ -73,8 +73,12 @@ widening of the platform only on demand.
   an empty one, an integer an element of a `ByteArray`'s searches, a
   radix number without a leading `-` (`r[lex.number.radix]`), a subclass
   of `Array`, `ByteArray` or `String` allowed and holding no elements,
-  a Symbol refused as a weak key -- or not built: `ExceptionSet` and
-  `handles:`. The `-16r12` spelling both implementations accept stays
+  a Symbol refused as a weak key. `testExceptionTypeMatch4`, an `on:do:`
+  naming no class, failed on the `handles:` the search sent it; such a
+  handler is now passed by, as Primordial Soup passes it (decided with
+  the user on 2026-12-01). Neither Primordial Soup nor the canonical
+  implementation has an `ExceptionSet`, and no suite asks for one. The
+  `-16r12` spelling both implementations accept stays
   refused, the language server warning at it with its fix (decided with
   the user on 2026-12-01; `docs/design/editor-support.md`, "A radix
   number's sign"). MirrorTesting (its model's `transient` slots written

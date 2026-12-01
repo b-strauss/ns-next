@@ -1,0 +1,7 @@
+rules = ["semantics.exception.handler", "runtime.handler-search"]
+stdout = '''
+caught mine
+caught mine
+caught mine
+caught raised by handles:
+'''
