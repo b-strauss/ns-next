@@ -1,0 +1,165 @@
+# Times the Are We Fast Yet benchmarks every night that master changed,
+# and by hand: the Java, the Python and the Newspeak ports one after
+# another on one Linux runner, each program in a process of its own, by
+# the protocol of the baseline in `docs/design/execution.md`, "Against
+# Java and CPython" -- `--timed --warm-up 2000 --measure 3000`, Amazon
+# Corretto 27 with classes from `javac --release 21`, CPython 3.15 run as
+# `python -E -S -B`, ns-next a release build pinned as the
+# `measuring-performance` skill pins one (requested by the user on
+# 2026-12-01). The run's summary says how ns-next stands against Java and
+# CPython, overall and program by program (`.github/scripts/
+# benchmark_summary.py`); the scores themselves go into a CSV artifact.
+#
+# A shared runner is noisy, ten to twenty percent between two nights, so
+# the numbers show a large regression and how ns-next stands against the
+# JVM and CPython on the same machine, never a small change: that is the
+# skill's measurement on the development machine. A benchmark that
+# crashes or answers no score fails the run; a slower score does not.
+
+name: Benchmarks
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # A night whose master the last successful run already timed runs
+  # nothing; a run by hand always runs.
+  changed:
+    name: master changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          timed=$(gh run list --repo "${{ github.repository }}" --workflow benchmarks.yml \
+            --branch master --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
+          if [ "$timed" = "${{ github.sha }}" ]; then
+            echo "master at $timed was timed already"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  benchmarks:
+    name: are we fast yet (ubuntu-latest)
+    needs: changed
+    if: ${{ needs.changed.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    # The release build's fat LTO and the 48 timed processes of about six
+    # seconds each, three times over and more.
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The baseline's versions.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: corretto
+          java-version: "27"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      # The release build's cache of its own, saved on master only, as
+      # every cache (`tests.yml`).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: benchmarks-release
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      # The embedded shipped code, so that the release build boots from it
+      # as a shipped binary does.
+      - name: Shipped code
+        run: cargo xtask shipped-code
+
+      # The `measuring-performance` skill's pins: x86-64-v2, as every
+      # x86_64 build here, and functions aligned to 64 bytes, so that a
+      # change elsewhere moves no hot loop across a cache line.
+      - name: Build ns-next for release
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v2 -C llvm-args=-align-all-functions=6
+        run: cargo build --release --package ns-cli
+
+      - name: Compile the Java benchmarks
+        working-directory: benchmarks/are-we-fast-yet/java
+        # Every source, the packages' under the directory too, as the
+        # benchmarks gate compiles them (`run_benchmarks.rs`).
+        run: |
+          find . -name '*.java' > "$RUNNER_TEMP/java-sources"
+          javac --release 21 -encoding UTF-8 -d "$RUNNER_TEMP/java-classes" @"$RUNNER_TEMP/java-sources"
+
+      - name: Time the benchmarks
+        env:
+          CLASSES: ${{ runner.temp }}/java-classes
+          NS_NEXT: ${{ github.workspace }}/target/release/ns-next
+          RESULTS: ${{ runner.temp }}/scores.csv
+        run: |
+          programs=(Bounce CD DeltaBlue DeltaBlueTon80 Havlak Json List Mandelbrot NBody Permute Queens Richards RichardsTon80 Sieve Storage Towers)
+          windows=(--timed --warm-up 2000 --measure 3000)
+          echo "side,program,runs_per_second" > "$RESULTS"
+          failed=0
+          # A score is the harness's line `<program>: <runs per second>`;
+          # a process that fails or prints none fails the run at its end,
+          # after every other program was timed.
+          time_one() {
+            local side="$1" program="$2" output="" score=""
+            shift 2
+            if output=$("$@" 2>&1); then
+              score=$(printf '%s\n' "$output" | sed -n "s/^$program: \([0-9][0-9]*\.[0-9][0-9]*\)\$/\1/p" | tail -1)
+            fi
+            if [ -z "$score" ]; then
+              echo "::error::$side $program answered no score"
+              printf '%s\n' "$output"
+              failed=1
+            fi
+            echo "$side,$program,$score" >> "$RESULTS"
+            echo "$side $program: ${score:-none}"
+          }
+          # One side after another, each program a process of its own. The
+          # Python harness imports the benchmarks from its own directory,
+          # which `-E -S` leave on the module path.
+          for program in "${programs[@]}"; do
+            time_one java "$program" java -cp "$CLASSES" AreWeFastYet "${windows[@]}" "$program"
+          done
+          for program in "${programs[@]}"; do
+            time_one python "$program" python -E -S -B benchmarks/are-we-fast-yet/python/are_we_fast_yet.py "${windows[@]}" "$program"
+          done
+          for program in "${programs[@]}"; do
+            time_one ns-next "$program" "$NS_NEXT" run benchmarks/are-we-fast-yet/newspeak -- "${windows[@]}" "$program"
+          done
+          python -E -S -B .github/scripts/benchmark_summary.py "$RESULTS" "${GITHUB_SHA::8}" >> "$GITHUB_STEP_SUMMARY"
+          exit "$failed"
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: are-we-fast-yet-${{ github.sha }}
+          path: ${{ runner.temp }}/scores.csv
+          retention-days: 90

@@ -567,6 +567,9 @@ once, and a broken build reached `master`.
   the size tests pin the types of Apple's JIT. What the reference
   lowering checks under stress is found a night later than at the pull
   request, which is the price of the pull request's time.
+  `.github/workflows/benchmarks.yml` times the Are We Fast Yet
+  benchmarks the same nights, a measurement rather than a gate
+  ([execution.md](execution.md), "Against Java and CPython").
 
 Every workflow builds with `CARGO_PROFILE_DEV_DEBUG=line-tables-only`: it
 took a quarter off rebuilding the workspace and linking its test binaries

@@ -534,7 +534,14 @@ Both are held to the outcomes recorded beside them, the Java and Python
 counterparts to the same record, by
 `crates/ns-cli/tests/run_benchmarks.rs`, in the nextest profile
 `benchmarks-verify` only, which verifies them and measures nothing
-(`docs/design/execution.md`, "The Are We Fast Yet benchmarks").
+(`docs/design/execution.md`, "The Are We Fast Yet benchmarks"). Every
+night that `master` changed, and by hand, `.github/workflows/benchmarks.yml`
+times the Java, the Python and the Newspeak ports one after another on a
+Linux runner by the baseline's protocol and writes how ns-next stands
+against Java and CPython into the run's summary
+(`.github/scripts/benchmark_summary.py`), the scores into an artifact;
+a shared runner's numbers show a large regression, never a small change
+(`execution.md`, "Against Java and CPython").
 
 Read `docs/design/README.md` first — it maps the living design documents and says
 how much of each aspect exists. `docs/PROGRESS.md` is the milestone chronology.

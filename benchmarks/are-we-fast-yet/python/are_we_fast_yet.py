@@ -12,7 +12,8 @@
 # without --timed, runs each benchmark (or the one named) once and prints
 # '<Name>: ok'; with it, measures each for at least --measure milliseconds
 # (20 by default) after --warm-up milliseconds (3 by default) of warm-up and
-# prints its runs per second with one fraction digit. An unknown name or a
+# prints its runs per second with three fraction digits, which keep a slow
+# benchmark's score, below one run a second, comparable. An unknown name or a
 # malformed command line ends the run with exit status 1 and the message on
 # stderr; a benchmark whose check fails raises, so Python ends the run with
 # exit status 1 and the traceback on stderr.
@@ -160,7 +161,7 @@ def report(name, benchmark, timed, warm_up_nanoseconds, measure_nanoseconds):
     if timed:
         measure(benchmark, warm_up_nanoseconds)
         score = measure(benchmark, measure_nanoseconds)
-        result = "%.1f" % score
+        result = "%.3f" % score
     else:
         benchmark.bench()
         result = "ok"

@@ -24,7 +24,8 @@
 /// '<Name>: ok'; with it, measures each for at least --measure
 /// milliseconds (20 by default) after --warm-up milliseconds (3 by
 /// default) of warm-up and prints its runs per second, as Primordial Soup
-/// does. A value is a non-negative decimal integer; a malformed command
+/// does, with three fraction digits, which keep a slow benchmark's score,
+/// below one run a second, comparable. A value is a non-negative decimal integer; a malformed command
 /// line signals the usage.
 class AreWeFastYet packageUsing: manifest = (
   |
@@ -87,7 +88,7 @@ class AreWeFastYet packageUsing: manifest = (
       instance:: benchmark usingPlatform: benchmarkPlatform som: som.
       timed ifTrue: [
         measure: [instance bench] forAtLeast: warmUpNanoseconds.
-        result:: (measure: [instance bench] forAtLeast: measureNanoseconds) asStringFixed: 1.
+        result:: (measure: [instance bench] forAtLeast: measureNanoseconds) asStringFixed: 3.
       ] ifFalse: [
         instance bench.
         result:: 'ok'.
