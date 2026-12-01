@@ -122,6 +122,24 @@ r[runtime.does-not-understand]
 *message* and *receiver*, whose text is `an object does not understand
 #selector`, and answers the value it is resumed with.
 
+### MessageSend(message, receiver)
+
+r[runtime.message-send]
+`Message>>sendTo:`: a program's own message, sent as an ordinary send.
+
+1. Let *s* be *message*'s `selector`. If *s* is no Symbol, signal
+   `sendTo: needs a Symbol selector and an Array of arguments`.
+2. Let *a* be *message*'s `arguments`: none for `nil`, its elements for
+   an `Array`, and for any other Collection a new `Array` of its elements
+   in its `do:` order, *message* left holding the Collection. For
+   anything else, signal `sendTo: needs a Symbol selector and an Array of
+   arguments`.
+3. If *a* holds another number of arguments than *s* takes -- none for a
+   unary selector, one for a binary one, one per keyword -- answer
+   [DoesNotUnderstand](#r-runtime.does-not-understand)(*receiver*, the
+   class of *receiver*, *s*, *a*): no method takes *s* with that many.
+4. Answer [Send](#r-runtime.send)(*receiver*, *s*, *a*).
+
 ## Classes and objects
 
 ### EnclosingObject(activation, depth)

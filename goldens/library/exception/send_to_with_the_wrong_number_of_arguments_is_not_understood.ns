@@ -1,0 +1,59 @@
+/// `Message>>sendTo:` sends a message whose arguments are not as many as
+/// its selector takes to the receiver's `doesNotUnderstand:`, whatever the
+/// receiver has -- a method written in Newspeak, a native operation or a
+/// slot accessor -- since no method takes the selector with that many; a
+/// handler reads the message as it was sent. Too many and too few alike,
+/// and a correct count still reaches the method.
+class SendToWithTheWrongNumberOfArgumentsIsNotUnderstood = Object new () (
+  class Holder = Object new (
+    |
+      public slot ::= 7.
+    |
+  ) (
+    public twoArguments: first and: second = (
+      ^first + second.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      Message = kernel Message.
+      holder = Holder new.
+      array = Array new: 2.
+    |
+    {
+      {3. #+. {}}.
+      {3. #+. {4. 5}}.
+      {array. #at:put:. {1}}.
+      {array. #at:. {}}.
+      {'hello'. #size. {1. 2}}.
+      {holder. #slot. {9}}.
+      {holder. #slot:. {}}.
+      {holder. #twoArguments:and:. {1}}.
+      {holder. #twoArguments:and:. {1. 2. 3}}.
+    } do: [:row |
+      transcript
+          show: ([
+            ((Message selector: (row at: 2) arguments: (row at: 3)) sendTo: (row at: 1))
+                printString.
+          ] on: kernel MessageNotUnderstood do: [:error |
+            error messageText , ' with ' , error message arguments size printString.
+          ]);
+          newLine.
+    ].
+    transcript
+        show: (array at: 1) printString;
+        newLine.
+    transcript
+        show: holder slot printString;
+        newLine.
+    transcript
+        show: ((Message selector: #twoArguments:and: arguments: {1. 2}) sendTo: holder) printString;
+        newLine.
+    transcript
+        show: ((Message selector: #at:put: arguments: {1. 5}) sendTo: array) printString;
+        newLine.
+  )
+)

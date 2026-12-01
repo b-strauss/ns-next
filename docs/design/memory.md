@@ -2275,7 +2275,7 @@ answers with the Ephemeron's refusal of a value as its key).
   looks a name up treats `None` as "nothing has this name", since every
   selector, slot name and class name is interned: `Message>>sendTo:`
   reaches `doesNotUnderstand:` with the symbol object in the `Message`
-  (`Mutator::decide_unnamed_send`), and a mirror's lookup by name
+  (`Mutator::decide_not_understood_send`), and a mirror's lookup by name
   declines to its not-found result. A reader of the text reads the
   object's own (`Heap::symbol_text`). A symbol's `hash` is its text's
   (`r[vm.heap.symbol-hash-from-text]`),

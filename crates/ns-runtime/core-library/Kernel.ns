@@ -1691,9 +1691,10 @@ class Kernel vmMirror: mirror = Value (
   ) (
     /// Sends the message to `receiver` as a public send: only public
     /// methods are found, and a selector nothing public answers reaches
-    /// the receiver's `doesNotUnderstand:`. For a slot's accessor or a
-    /// method backed by a native operation the number of arguments is not
-    /// checked.
+    /// the receiver's `doesNotUnderstand:`. So does a message whose
+    /// arguments are not as many as its selector takes -- none for a
+    /// unary selector, one for a binary one, one per keyword --, whatever
+    /// the receiver has: no method takes the selector with that many.
     ///
     /// A message built without `arguments:` holds nil there, and is
     /// sent with none. Arguments held in a Collection that is no Array
@@ -1709,9 +1710,9 @@ class Kernel vmMirror: mirror = Value (
     /// @signals Error 'sendTo: needs a Symbol selector and an Array of
     /// arguments', when `selector` is no Symbol or `arguments` is neither
     /// a Collection nor nil.
-    /// @signals Error 'wrong number of arguments: `…` takes …, got …',
-    /// when the method found is written in Newspeak and takes another
-    /// number of arguments than `arguments` holds.
+    /// @signals MessageNotUnderstood through the receiver's
+    /// `doesNotUnderstand:`, when nothing public answers the selector or
+    /// the arguments are not as many as it takes.
     public sendTo: receiver = (
       ^vmMirror message: self sendTo: receiver ifFail: [
         (arguments isKindOfCollection and: [arguments isKindOfArray not]) ifTrue: [

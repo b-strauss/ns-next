@@ -675,16 +675,18 @@ impl<'gc> Mutator<'gc> {
         )
     }
 
-    /// Decides a public send of `selector`, a program-made Symbol whose
-    /// text nothing has interned: nothing has that name, since every
-    /// selector, slot name and class name is interned, so §5.5's lookup
-    /// finds nothing and the send goes to `doesNotUnderstand:` as any send
+    /// Decides a public send of `selector` that nothing understands, which
+    /// `Message>>sendTo:` knows without a lookup: a program-made Symbol
+    /// whose text nothing has interned, which nothing has as its name,
+    /// since every selector, slot name and class name is interned; or a
+    /// selector given another number of arguments than it takes, which no
+    /// method takes. The send goes to `doesNotUnderstand:` as any send
     /// nothing understands does -- its `Message` holding the very symbol
-    /// object (`Message>>sendTo:`; `docs/design/memory.md`, "Weak
-    /// references").
+    /// object and the arguments as given (`Message>>sendTo:`;
+    /// `docs/design/memory.md`, "Weak references").
     #[cold]
     #[inline(never)]
-    pub(crate) fn decide_unnamed_send(
+    pub(crate) fn decide_not_understood_send(
         &mut self,
         receiver: Value<'gc>,
         selector: ObjectReference<'gc>,

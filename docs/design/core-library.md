@@ -3723,7 +3723,12 @@ an error is the VM's business.
   Collection that is no Array are sent, as Primordial Soup sends them, as
   a new Array of its elements, made on the leaf's failure path when the
   message is sent, so that a message holding an Array pays nothing for it
-  and the message keeps its Collection; a selector that is no Symbol or
+  and the message keeps its Collection; a message whose arguments are not
+  as many as its selector takes reaches the receiver's
+  `doesNotUnderstand:`, as Primordial Soup's does, before any lookup
+  (`builtins/message.rs`, `r[runtime.message-send]`), since only a method
+  written in Newspeak counts its arguments and a leaf or a slot accessor
+  would read one that is not there or drop one that is; a selector that is no Symbol or
   arguments that are neither a Collection nor nil make `sendTo:` signal an
   `Error`. It is
   what every `doesNotUnderstand:` handler receives

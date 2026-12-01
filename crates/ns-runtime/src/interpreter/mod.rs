@@ -3985,7 +3985,11 @@ impl<'gc> Mutator<'gc> {
 /// Newspeak error -- never a panic, since the caller may be a host.
 ///
 /// No Newspeak-level send can reach this: the parser builds a message whose
-/// argument count matches its selector by construction. The reachable
+/// argument count matches its selector by construction, and
+/// `Message>>sendTo:`, the one send whose arguments a program counts
+/// itself, hands a message whose count differs from its selector's to
+/// `doesNotUnderstand:` before any lookup (`builtins/message.rs`), since a
+/// leaf or a slot accessor counts nothing. The reachable
 /// callers are host-initiated sends -- the entry send of `ns-next run`, `load`
 /// and `bench`, always `main:args:` with its fixed two arguments, and any
 /// embedder driving `Interpreter::send` directly with an argument list of its
