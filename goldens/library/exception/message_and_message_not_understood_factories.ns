@@ -1,5 +1,7 @@
 /// `Message class>>selector:arguments:` makes a message a program can send
-/// with `sendTo:`, and `MessageNotUnderstood class>>receiver:message:`
+/// with `sendTo:`, holding a String selector as its Symbol and any other
+/// selector as it is, for `sendTo:` to refuse; and
+/// `MessageNotUnderstood class>>receiver:message:`
 /// makes the exception for a message sent to an object, carrying both, as
 /// a handler then reads them.
 class MessageAndMessageNotUnderstoodFactories = Object new () (
@@ -12,6 +14,7 @@ class MessageAndMessageNotUnderstoodFactories = Object new () (
       unary
       keyword
       exception
+      spelled
     |
     unary:: Message selector: #size arguments: {}.
     transcript
@@ -29,6 +32,23 @@ class MessageAndMessageNotUnderstoodFactories = Object new () (
         newLine.
     transcript
         show: ((Message selector: #, arguments: {' world'}) sendTo: 'hello');
+        newLine.
+    spelled:: Message selector: 'si' , 'ze' arguments: {}.
+    transcript
+        show: spelled selector printString;
+        newLine.
+    transcript
+        show: (spelled sendTo: 'hello') printString;
+        newLine.
+    transcript
+        show: ([
+          (Message selector: 'neverDeclaredAnywhere' arguments: {}) sendTo: 3.
+        ] on: MessageNotUnderstood do: [:error | error message selector printString]);
+        newLine.
+    transcript
+        show: ([(Message selector: 3 arguments: {}) sendTo: 3] on: Error do: [:error |
+          error messageText.
+        ]);
         newLine.
     exception:: MessageNotUnderstood receiver: 3 message: keyword.
     transcript

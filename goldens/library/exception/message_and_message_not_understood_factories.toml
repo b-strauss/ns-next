@@ -5,6 +5,10 @@ stdout = '''
 5
 ell
 hello world
+#size
+5
+#neverDeclaredAnywhere
+sendTo: needs a Symbol selector and an Array of arguments
 3
 #copyFrom:to:
 2

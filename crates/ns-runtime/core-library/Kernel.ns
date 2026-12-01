@@ -1716,18 +1716,24 @@ class Kernel vmMirror: mirror = Value (
     )
   ) : (
     /// Makes a message of `aSelector` and `someArguments`, not yet sent.
-    /// Neither is checked here: `sendTo:` checks both when the message
-    /// is sent.
+    /// A String selector is held as its Symbol, so that `selector`
+    /// answers a Symbol for every message made here. Nothing else is
+    /// checked: `sendTo:` checks the selector and the arguments when the
+    /// message is sent.
     ///
-    /// @param aSelector the selector, a Symbol for a message `sendTo:`
-    /// can send.
+    /// A selector that is no String is held as it is rather than refused
+    /// here, so that making a message never fails and `sendTo:` alone
+    /// reports what cannot be sent.
+    ///
+    /// @param aSelector the selector: a Symbol, or a String, whose Symbol
+    /// the message then holds.
     /// @param someArguments the arguments, an Array, or nil for none;
     /// held, not copied.
-    /// @answers a new Message holding `aSelector` and `someArguments`.
+    /// @answers a new Message holding the selector and `someArguments`.
     /// @see `Message>>sendTo:`.
     public selector: aSelector arguments: someArguments = (
       ^self new
-          selector: aSelector;
+          selector: (aSelector isKindOfString ifTrue: [aSelector asSymbol] ifFalse: [aSelector]);
           arguments: someArguments;
           yourself.
     )

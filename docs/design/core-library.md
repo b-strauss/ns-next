@@ -3712,8 +3712,10 @@ an error is the VM's business.
   fifth, is the collections module's ("The collections module (plan 2)"
   below).
 - `Message`: `selector`, `arguments`, the class-side factory
-  `selector:arguments:`, Primordial Soup's primary factory, which checks
-  neither, and `sendTo: receiver`, which sends the
+  `selector:arguments:`, Primordial Soup's primary factory, which holds a
+  String selector as its Symbol, as the canonical implementation's
+  factory does, so that `selector` answers a Symbol for every message it
+  makes, and checks nothing else, and `sendTo: receiver`, which sends the
   message as an ordinary *public* send (§5.5) — a program can obtain and
   build messages, so a send through one must not reach a protected or
   private method. A message
