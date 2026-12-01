@@ -9,6 +9,9 @@ hello world
 5
 #neverDeclaredAnywhere
 sendTo: needs a Symbol selector and an Array of arguments
+ell
+true
+6
 3
 #copyFrom:to:
 2

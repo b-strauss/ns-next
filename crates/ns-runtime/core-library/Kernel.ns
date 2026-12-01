@@ -1683,9 +1683,9 @@ class Kernel vmMirror: mirror = Value (
       /// The selector, a Symbol; `selector:` sets it and answers the
       /// receiver.
       public selector ::= nil.
-      /// The arguments, an Array, or nil for none; `arguments:` sets
-      /// them and answers the receiver. The message reads the Array
-      /// when it is sent, not when it is set.
+      /// The arguments, an Array, another Collection, or nil for none;
+      /// `arguments:` sets them and answers the receiver. The message
+      /// reads them when it is sent, not when they are set.
       public arguments ::= nil.
     |
   ) (
@@ -1696,18 +1696,28 @@ class Kernel vmMirror: mirror = Value (
     /// checked.
     ///
     /// A message built without `arguments:` holds nil there, and is
-    /// sent with none.
+    /// sent with none. Arguments held in a Collection that is no Array
+    /// are sent as a new Array of its elements, in its `do:` order, made
+    /// when the message is sent; the message itself is left unchanged.
+    ///
+    /// The copy is made only on the leaf's failure path, so a message
+    /// holding an Array, the one the kernel and every `doesNotUnderstand:`
+    /// handler receive, is sent without it.
     ///
     /// @param receiver any object.
     /// @answers the result of the send.
     /// @signals Error 'sendTo: needs a Symbol selector and an Array of
     /// arguments', when `selector` is no Symbol or `arguments` is neither
-    /// an Array nor nil.
+    /// a Collection nor nil.
     /// @signals Error 'wrong number of arguments: `…` takes …, got …',
     /// when the method found is written in Newspeak and takes another
     /// number of arguments than `arguments` holds.
     public sendTo: receiver = (
       ^vmMirror message: self sendTo: receiver ifFail: [
+        (arguments isKindOfCollection and: [arguments isKindOfArray not]) ifTrue: [
+          ^(outer Kernel Message selector: selector
+              arguments: (outer Kernel Array withAll: arguments)) sendTo: receiver.
+        ].
         ^(outer
             Kernel
             Error
@@ -1727,8 +1737,9 @@ class Kernel vmMirror: mirror = Value (
     ///
     /// @param aSelector the selector: a Symbol, or a String, whose Symbol
     /// the message then holds.
-    /// @param someArguments the arguments, an Array, or nil for none;
-    /// held, not copied.
+    /// @param someArguments the arguments, an Array, another Collection,
+    /// which `sendTo:` sends as an Array of its elements, or nil for
+    /// none; held, not copied.
     /// @answers a new Message holding the selector and `someArguments`.
     /// @see `Message>>sendTo:`.
     public selector: aSelector arguments: someArguments = (

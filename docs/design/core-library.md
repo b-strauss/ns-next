@@ -3719,8 +3719,13 @@ an error is the VM's business.
   message as an ordinary *public* send (§5.5) — a program can obtain and
   build messages, so a send through one must not reach a protected or
   private method. A message
-  built without `arguments:` is sent with none; a selector that is no Symbol
-  or arguments that are no Array make `sendTo:` signal an `Error`. It is
+  built without `arguments:` is sent with none; arguments held in a
+  Collection that is no Array are sent, as Primordial Soup sends them, as
+  a new Array of its elements, made on the leaf's failure path when the
+  message is sent, so that a message holding an Array pays nothing for it
+  and the message keeps its Collection; a selector that is no Symbol or
+  arguments that are neither a Collection nor nil make `sendTo:` signal an
+  `Error`. It is
   what every `doesNotUnderstand:` handler receives
   ([dispatch.md](dispatch.md), "The reified message is a `Message`").
 - `Activation`: private to the kernel, like `Top` (below).

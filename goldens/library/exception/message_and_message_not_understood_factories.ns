@@ -1,6 +1,8 @@
 /// `Message class>>selector:arguments:` makes a message a program can send
 /// with `sendTo:`, holding a String selector as its Symbol and any other
-/// selector as it is, for `sendTo:` to refuse; and
+/// selector as it is, for `sendTo:` to refuse, and sending arguments held
+/// in a Collection that is no Array as an Array of its elements, the
+/// message left holding the Collection; and
 /// `MessageNotUnderstood class>>receiver:message:`
 /// makes the exception for a message sent to an object, carrying both, as
 /// a handler then reads them.
@@ -15,6 +17,8 @@ class MessageAndMessageNotUnderstoodFactories = Object new () (
       keyword
       exception
       spelled
+      listed
+      list
     |
     unary:: Message selector: #size arguments: {}.
     transcript
@@ -49,6 +53,21 @@ class MessageAndMessageNotUnderstoodFactories = Object new () (
         show: ([(Message selector: 3 arguments: {}) sendTo: 3] on: Error do: [:error |
           error messageText.
         ]);
+        newLine.
+    list:: platform collections List new.
+    list
+        add: 2;
+        add: 4.
+    listed:: Message selector: #copyFrom:to: arguments: list.
+    transcript
+        show: (listed sendTo: 'hello');
+        newLine.
+    transcript
+        show: listed arguments isKindOfList printString;
+        newLine.
+    transcript
+        show: ((Message selector: #size arguments: platform collections List new) sendTo: 'string')
+            printString;
         newLine.
     exception:: MessageNotUnderstood receiver: 3 message: keyword.
     transcript
