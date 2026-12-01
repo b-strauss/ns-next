@@ -2058,10 +2058,16 @@ sequence protocol, and `Collection`'s:
   since the block may answer anything, and `select:` and `reject:` a
   `ByteArray`. `asArray` answers an `Array` of integers, `asByteArray`
   the receiver.
-- **Primordial Soup's searches.** `indexOf:`, `indexOf:startingAt:`,
+- **The searches.** `indexOf:`, `indexOf:startingAt:`,
   `lastIndexOf:`, `lastIndexOf:startingAt:`, `startsWith:` and `endsWith:`
   decide by the argument: an integer is an element, a `ByteArray` or a
-  `String` a subsequence -- one byte means the same either way. The bounds
+  `String` a subsequence -- one byte means the same either way.
+  Primordial Soup's take a subsequence only and refuse an integer with an
+  `ArgumentError` (its `KernelTests.ns` checks `indexOf: 0` and
+  `startsWith: 0` signal); here `ByteArray` has the sequence protocol,
+  whose `indexOf:` finds an element in every `IndexedCollection`, so an
+  integer is the element it is in `Array>>indexOf:` (decided with the
+  user on 2026-10-12, its reason confirmed on 2026-12-01). The bounds
   of a start are Primordial Soup's: 1 to `size + 1`, an empty subsequence
   found at the start. Anything else is looked for as an element by
   `indexOf:` and `lastIndexOf:`, each byte sent `=` with it, and is refused
