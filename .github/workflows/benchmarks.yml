@@ -22,8 +22,6 @@ on:
   schedule:
     - cron: "30 3 * * *"
   workflow_dispatch:
-  # Temporary: one run on its own pull request before it merges.
-  pull_request:
 
 permissions:
   contents: read
