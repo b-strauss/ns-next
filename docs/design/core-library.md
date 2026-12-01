@@ -3718,21 +3718,23 @@ an error is the VM's business.
   String selector as its Symbol, as the canonical implementation's
   factory does, so that `selector` answers a Symbol for every message it
   makes, holds arguments given in a Collection that is no Array as a new
-  Array of its elements -- Primordial Soup copies them when the message
-  is sent, but an immutable message sends what it was made with, and its
-  `arguments` answer an Array or nil, as the runtime's own messages'
-  do --, and checks nothing else; the read-only slots `selector` and
+  Array of its elements and nil as an empty Array -- Primordial Soup
+  copies them when the message is sent, but an immutable message sends
+  what it was made with, and its `arguments` answer an Array, as the
+  runtime's own messages' do --, and checks nothing else; the class-side
+  `selector:`, beyond Primordial Soup's API, for the unary message most
+  programs make; the read-only slots `selector` and
   `arguments`; and `sendTo: receiver`, which sends the message as an
   ordinary *public* send (§5.5) — a program can obtain and make
   messages, so a send through one must not reach a protected or private
-  method. A message whose arguments are nil is sent with none; a message whose
+  method. A message whose
   arguments are not as many as its selector takes reaches the receiver's
   `doesNotUnderstand:`, as Primordial Soup's does, before any lookup
   (`builtins/message.rs`, `r[runtime.message-send]`), since only a method
   written in Newspeak counts its arguments and a leaf or a slot accessor
   would read one that is not there or drop one that is; a selector that
-  is no Symbol or arguments that are neither an Array nor nil make
-  `sendTo:` signal an `Error`. It is what every `doesNotUnderstand:`
+  is no Symbol or arguments given as no Collection make `sendTo:` signal
+  an `Error`. It is what every `doesNotUnderstand:`
   handler receives, made by slot name without the factory
   ([dispatch.md](dispatch.md), "The reified message is a `Message`").
 - `Activation`: private to the kernel, like `Top` (below).

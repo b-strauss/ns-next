@@ -2,7 +2,9 @@
 /// with `sendTo:`, holding a String selector as its Symbol and any other
 /// selector as it is, for `sendTo:` to refuse, and arguments given in a
 /// Collection that is no Array as a new Array of its elements, so that a
-/// change to the Collection afterwards changes nothing it sends; and
+/// change to the Collection afterwards changes nothing it sends, and nil
+/// as an empty Array; `Message class>>selector:` makes a unary message;
+/// and
 /// `MessageNotUnderstood class>>receiver:message:`
 /// makes the exception for a message sent to an object, carrying both, as
 /// a handler then reads them. A message is immutable: it has no setter, and
@@ -70,6 +72,20 @@ class MessageAndMessageNotUnderstoodFactories = Object new () (
     transcript
         show: ((Message selector: #size arguments: platform collections List new) sendTo: 'string')
             printString;
+        newLine.
+    transcript
+        show: ((Message selector: #size) sendTo: 'hello') printString;
+        newLine.
+    transcript
+        show: (Message selector: 'size') arguments size printString;
+        newLine.
+    transcript
+        show: ((Message selector: #size arguments: nil) arguments isKindOfArray) printString;
+        newLine.
+    transcript
+        show: ([(Message selector: #size arguments: 3) sendTo: 'hello'] on: Error do: [:error |
+          error messageText.
+        ]);
         newLine.
     transcript
         show: ([keyword selector: #size] on: MessageNotUnderstood do: [:error | error messageText]);

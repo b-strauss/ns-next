@@ -20,8 +20,8 @@ use crate::types::*;
 
 /// Runs `primitive` on `subject`, a `Message`. `None` -- the kernel
 /// method's failure block, which raises an `Error` -- for a subject that is
-/// no `Message`, a selector that is no Symbol or arguments that are neither
-/// an Array nor nil.
+/// no `Message`, a selector that is no Symbol or arguments that are no
+/// Array.
 pub(crate) fn execute<'gc>(
     mutator: &mut Mutator<'gc>,
     primitive: MessagePrimitive,
@@ -62,13 +62,11 @@ fn message_parts<'gc>(
     let selector = field("selector")?
         .as_object()
         .filter(|selector| mutator.heap.is_symbol(*selector))?;
-    // The slot's default: a message built without `arguments:` is sent
-    // with none, as a unary message a program builds naturally is.
-    let message_arguments = match field("arguments")?.kind() {
-        ValueKind::Nil => Vec::new(),
-        ValueKind::Object(message_arguments) => mutator.heap.array_elements(message_arguments)?,
-        _ => return None,
-    };
+    // `Message`'s factory holds nil and every other Collection as an
+    // Array, so what is no Array here was given as no Collection.
+    let message_arguments = mutator
+        .heap
+        .array_elements(field("arguments")?.as_object()?)?;
     Some((selector, message_arguments))
 }
 

@@ -129,11 +129,11 @@ r[runtime.message-send]
 
 1. Let *s* be *message*'s `selector`. If *s* is no Symbol, signal
    `sendTo: needs a Symbol selector and an Array of arguments`.
-2. Let *a* be *message*'s `arguments`: none for `nil`, its elements for
-   an `Array`. For anything else, signal `sendTo: needs a Symbol selector
-   and an Array of arguments`. `Message`'s factory holds arguments given
-   in any other Collection as a new `Array` of its elements, in its `do:`
-   order, made when the message is made.
+2. Let *a* be the elements of *message*'s `arguments`, an `Array`. If it
+   is no `Array`, signal `sendTo: needs a Symbol selector and an Array of
+   arguments`. `Message`'s factory holds arguments given as `nil` as an
+   empty `Array`, and in any other Collection as a new `Array` of its
+   elements, in its `do:` order, made when the message is made.
 3. If *a* holds another number of arguments than *s* takes -- none for a
    unary selector, one for a binary one, one per keyword -- answer
    [DoesNotUnderstand](#r-runtime.does-not-understand)(*receiver*, the

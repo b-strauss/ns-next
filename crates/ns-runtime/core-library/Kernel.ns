@@ -1690,23 +1690,30 @@ class Kernel vmMirror: mirror = Value (
   /// message never fails and `sendTo:` alone reports what cannot be sent.
   /// Arguments in a Collection that is no Array are held as a new Array
   /// of its elements, so that the message sends what it was made with
-  /// even if the Collection changes later, and `arguments` answers an
-  /// Array, or nil, for every message made from a Collection.
+  /// even if the Collection changes later, and nil as an empty Array, so
+  /// that `arguments` answers an Array for every message made from a
+  /// Collection or nil, as for the runtime's own messages.
   /// @param aSelector the selector: a Symbol, or a String, whose Symbol
   /// the message then holds.
   /// @param someArguments the arguments: an Array, held as it is; another
   /// Collection, whose elements the message holds as a new Array, in its
-  /// `do:` order; or nil for none.
+  /// `do:` order; or nil for none, held as an empty Array.
   public class Message selector: aSelector arguments: someArguments = Object (
     |
       /// The selector, a Symbol for every message made from a Symbol or a
       /// String.
       public selector = aSelector isKindOfString ifTrue: [aSelector asSymbol] ifFalse: [aSelector].
-      /// The arguments, an Array, or nil for none, for every message
-      /// made from a Collection or nil.
-      public arguments = (someArguments isKindOfCollection and: [
-        someArguments isKindOfArray not.
-      ]) ifTrue: [outer Kernel Array withAll: someArguments] ifFalse: [someArguments].
+      /// The arguments, an Array, empty for none, for every message made
+      /// from a Collection or nil.
+      public arguments = someArguments isNil ifTrue: [
+        {}.
+      ] ifFalse: [
+        (someArguments isKindOfCollection and: [someArguments isKindOfArray not]) ifTrue: [
+          outer Kernel Array withAll: someArguments.
+        ] ifFalse: [
+          someArguments.
+        ].
+      ].
     |
   ) (
     /// Sends the message to `receiver` as a public send: only public
@@ -1716,13 +1723,11 @@ class Kernel vmMirror: mirror = Value (
     /// unary selector, one for a binary one, one per keyword --, whatever
     /// the receiver has: no method takes the selector with that many.
     ///
-    /// A message whose arguments are nil is sent with none.
-    ///
     /// @param receiver any object.
     /// @answers the result of the send.
     /// @signals Error 'sendTo: needs a Symbol selector and an Array of
-    /// arguments', when `selector` is no Symbol or `arguments` is neither
-    /// an Array nor nil.
+    /// arguments', when `selector` is no Symbol or `arguments` is no
+    /// Array.
     /// @signals MessageNotUnderstood through the receiver's
     /// `doesNotUnderstand:`, when nothing public answers the selector or
     /// the arguments are not as many as it takes.
@@ -1733,6 +1738,18 @@ class Kernel vmMirror: mirror = Value (
             Error
             new) signal: 'sendTo: needs a Symbol selector and an Array of arguments'.
       ].
+    )
+  ) : (
+    /// Makes a message of `aSelector` without arguments, not yet sent:
+    /// the primary factory with an empty Array, for the unary message
+    /// most programs make.
+    ///
+    /// @param aSelector the selector: a Symbol, or a String, whose Symbol
+    /// the message then holds.
+    /// @answers a new Message of `aSelector` and no arguments.
+    /// @see `Message class>>selector:arguments:`.
+    public selector: aSelector = (
+      ^self selector: aSelector arguments: {}.
     )
   )
 

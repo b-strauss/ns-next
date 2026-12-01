@@ -1413,10 +1413,11 @@ mod tests {
         ("CannotReturn", "result:"),
         ("NonBooleanReceiver", "receiver:"),
         ("CannotInstantiate", "behavior:"),
-        // The two-part factories of a message and of the exception for
-        // one: an instantiation and a cascade of two setters.
+        // The exception's factory for a message, an instantiation and a
+        // cascade of two setters, and the unary message's, a send of the
+        // primary factory.
         ("MessageNotUnderstood", "receiver:message:"),
-        ("Message", "selector:arguments:"),
+        ("Message", "selector:"),
         // Their `description`: a test of `messageText`, and a send of
         // `printString` to the subject.
         ("ArgumentError", "description"),
