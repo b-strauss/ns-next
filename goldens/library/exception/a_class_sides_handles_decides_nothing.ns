@@ -1,0 +1,37 @@
+/// An `on:do:` catches an exception that is an instance of its class or of
+/// a subclass, and nothing a program declares changes that: `Picky`'s
+/// class side declares a `handles:` answering true for everything, which
+/// the handler search does not ask, so `on: Picky do:` catches a `Picky`
+/// and no plain `Error`, which the `on: Error do:` further out catches. A
+/// handler that wants fewer exceptions than its class tests the one it is
+/// given and sends it `pass`, which offers it further out.
+class AClassSidesHandlesDecidesNothing = Object new () (
+  public class Picky = Error new () () : (
+    public handles: exception = (
+      ^true.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: ([[Error signal: 'plain'] on: Picky do: [:e | 'wrong']] on: Error do: [:e |
+          'error catches ' , e messageText.
+        ]);
+        newLine.
+    transcript
+        show: ([Picky new signal: 'mine'] on: Picky do: [:e | 'picky catches ' , e messageText]);
+        newLine.
+    {'mine'. 'other'} do: [:text |
+      transcript
+          show: ([
+            [Error signal: text] on: Error do: [:e |
+              e messageText = 'mine' ifTrue: ['picked ' , e messageText] ifFalse: [e pass].
+            ].
+          ] on: Error do: [:e | 'passed ' , e messageText]);
+          newLine.
+    ].
+  )
+)

@@ -9551,15 +9551,21 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `hot:`, which loops and then, when its argument is 0, sends `handles:`
-/// to its class, whose mirror send leaves machine code: `handles:` exits
-/// at every call until it is abandoned, and from then on its refused call
-/// is an exit of `hot:`'s. The interpreter runs both without allocating,
-/// so `hot: 0` exits and `hot: 1` does not, and neither allocates.
+/// `hot:`, which loops and then, when its argument is 0, sends
+/// `valueWithArguments:` to a block it holds, with an Array it holds too,
+/// whose mirror send leaves machine code: `valueWithArguments:` exits at
+/// every call until it is abandoned, and from then on its refused call is
+/// an exit of `hot:`'s. The interpreter runs both without allocating, so
+/// `hot: 0` exits and `hot: 1` does not, and neither allocates.
 /// `run:exitEvery:` sends `hot:` `count` times from a loop, its argument 0
 /// at every `period`th turn.
 const ALLOCATION_FREE: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      |
+        refuse = [:candidate | false].
+        once = {0}.
+      |
+    ) (
       public hot: value = (
         |
           index ::= 0.
@@ -9568,7 +9574,7 @@ const ALLOCATION_FREE: &str = indoc! {"
           index:: index + 1.
         ].
         ^value = 0
-          ifTrue: [(self class handles: value) ifTrue: [0] ifFalse: [2]]
+          ifTrue: [(refuse valueWithArguments: once) ifTrue: [0] ifFalse: [2]]
           ifFalse: [index]
       )
       public run: count exitEvery: period = (
@@ -9641,7 +9647,8 @@ ns_runtime::for_each_lowering! {
         interpreter.set_jit_counting(true);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let measured = lowering == Lowering::Optimized && !a_stress_mode_is_on();
-        // `handles:` is compiled too, and leaves at its mirror send: the
+        // `valueWithArguments:` is compiled too, and leaves at its mirror
+        // send: the
         // first 64 rare exits are its own, and abandon it, and from then
         // on its refused call is `hot:`'s exit. `hot:` is abandoned at
         // about the 128,000th call and revived 4,096 interpreted calls
@@ -9653,7 +9660,7 @@ ns_runtime::for_each_lowering! {
             assert!(!collected, "the run allocates nothing");
             assert!(
                 long_run.abandoned_bodies >= 2,
-                "`handles:` and `hot:` spent their budgets: {long_run:?}"
+                "`valueWithArguments:` and `hot:` spent their budgets: {long_run:?}"
             );
             assert!(long_run.revived_bodies >= 1, "`hot:`'s entries revived it");
             assert_eq!(
@@ -9687,8 +9694,9 @@ ns_runtime::for_each_lowering! {
         if measured {
             assert!(!collected, "the run allocates nothing");
             // The waits are 4,096, 8,192, 16,384, 32,768 and then 65,536
-            // entries each. Two bodies take turns: `handles:`, which leaves
-            // at its mirror send, and `hot:`, whose call of `handles:` is
+            // entries each. Two bodies take turns: `valueWithArguments:`,
+            // which leaves at its mirror send, and `hot:`, whose call of
+            // `valueWithArguments:` is
             // refused while that is abandoned.
             let mut most = 0u64;
             let mut waited = 0u64;

@@ -804,8 +804,7 @@ impl<'gc> Mutator<'gc> {
     /// `signal` or a `pass`, or running its default action -- it is that
     /// error: the run ends as it would have had there been room to signal
     /// it, not as the depth limit. An error the machinery itself raised
-    /// while looking -- a `handles:` nothing understands -- is part of the
-    /// search it arose in, so the error reported is the outermost of a run
+    /// while looking is part of the search it arose in, so the error reported is the outermost of a run
     /// of such errors, each raised by the search of the one below it. When
     /// a handler, or anything else that runs once a handler has been
     /// found, overran the reserve, it is the depth limit's own error. A

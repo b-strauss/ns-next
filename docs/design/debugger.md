@@ -4818,7 +4818,7 @@ the frame shown first (decision 16; `stepping::begin`). Going on lets
 class does not override it, as its `terminate…` leaf does without a
 debugger, resumable ones included; a `Halt` and a declined
 `MessageNotUnderstood` are handled as below. Whether a handler takes an
-exception is decided by Newspeak code (`handles:`), so "caught" is known
+exception is decided by the kernel's search in Newspeak (`isHandledAt:`), so "caught" is known
 only once the search found one: a caught-exception breakpoint, off by
 default, stops where the search invokes the handler it found
 (`invokeHandlerAt:disabling:`), before the handler runs, `caught: true`.
@@ -4845,8 +4845,8 @@ receives). A handler that does not understand `cull:` pushes
 stop shows on top and a step steps in as in any kernel code. A class
 filter -- `ClassName`s, as the step filters name a declaration -- is
 decided in Rust by walking the exception's class chain by declaration,
-each level's applied mixin and body-less declaration as `Class>>handles:`
-reads them (`activation::inherits_any`), running no code; with no class
+each level's applied mixin and body-less declaration as the handler
+search's `inheritsMixinOf:` reads them (`activation::inherits_any`), running no code; with no class
 named, every exception is taken. `halt` signals `Halt`, whose breakpoint
 is on by default under the debugger: an uncaught `Halt` stops
 (`StopReason::Halt { exits }`), and going on resumes it with `nil`, which

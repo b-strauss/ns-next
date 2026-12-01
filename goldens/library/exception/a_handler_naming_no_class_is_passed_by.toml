@@ -3,5 +3,4 @@ stdout = '''
 caught mine
 caught mine
 caught mine
-caught raised by handles:
 '''

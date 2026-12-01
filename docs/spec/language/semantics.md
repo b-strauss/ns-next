@@ -613,7 +613,8 @@ r[semantics.exception.signal]
 An exception is an instance of `Exception` or a subclass. `signal`, or
 `signal: text` with its message text, searches the handlers of the
 activations from the signalling one outwards, innermost first, for one
-whose class `handles:` it, and runs the first one found (Bracha §8.6
+whose class it is an instance of, that class or a subclass, and runs
+the first one found (Bracha §8.6
 leaves exceptions to the library; ns-next's are `Kernel.ns`'s). `Error`
 is the class of the errors the language and the core library signal:
 `MessageNotUnderstood`, `ArgumentError`, `CannotReturn`,
@@ -623,9 +624,11 @@ a handler can catch.
 
 r[semantics.exception.handler]
 `[body] on: ExceptionClass do: [:exception | handler]` runs `body`, and
-answers its value unless an exception the class handles is signalled
-while it runs -- an `on:do:` whose `ExceptionClass` is no class handles
-nothing, and the search goes on outwards past it; then the handler block runs with the exception, while
+answers its value unless an exception that is an instance of
+`ExceptionClass` or of a subclass is signalled while it runs -- the
+class's place in the exception's class chain alone decides, nothing a
+program declares changing it, and an `on:do:` whose `ExceptionClass` is
+no class handles nothing, the search going on outwards past it; then the handler block runs with the exception, while
 `body`'s activations still exist, and its value is the value of
 `on:do:`. Within the handler the exception answers `return: value`,
 which ends `on:do:` with `value`; `retry`, which runs `body` again;

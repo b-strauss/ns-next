@@ -1,4 +1,4 @@
-/// `handles:` answers whether an exception is an instance of the handler's
+/// An `on:do:` catches an exception that is an instance of the handler's
 /// class or of a subclass of it, compared by declaration, so that a nested
 /// exception class catches its instances under any enclosing object. A
 /// declaration without a body is the level its last clause adds
