@@ -1379,6 +1379,19 @@ class Kernel vmMirror: mirror = Value (
       ^message isNil ifTrue: [super hostReceiver] ifFalse: [receiver].
     )
   ) : (
+    /// Makes the exception for `message` sent to `object`, not yet
+    /// signalled.
+    ///
+    /// @param object the object the message was sent to, any object.
+    /// @param message the `Message` nothing understood.
+    /// @answers a new MessageNotUnderstood carrying `object` and `message`.
+    public receiver: object message: message = (
+      ^self new
+          receiver: object;
+          message: message;
+          yourself.
+    )
+
     /// As `Exception class>>signal`: signals a new MessageNotUnderstood,
     /// which carries no message.
     ///
@@ -1700,6 +1713,23 @@ class Kernel vmMirror: mirror = Value (
             Error
             new) signal: 'sendTo: needs a Symbol selector and an Array of arguments'.
       ].
+    )
+  ) : (
+    /// Makes a message of `aSelector` and `someArguments`, not yet sent.
+    /// Neither is checked here: `sendTo:` checks both when the message
+    /// is sent.
+    ///
+    /// @param aSelector the selector, a Symbol for a message `sendTo:`
+    /// can send.
+    /// @param someArguments the arguments, an Array, or nil for none;
+    /// held, not copied.
+    /// @answers a new Message holding `aSelector` and `someArguments`.
+    /// @see `Message>>sendTo:`.
+    public selector: aSelector arguments: someArguments = (
+      ^self new
+          selector: aSelector;
+          arguments: someArguments;
+          yourself.
     )
   )
 

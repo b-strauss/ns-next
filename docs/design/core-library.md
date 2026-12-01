@@ -3687,8 +3687,9 @@ an error is the VM's business.
 - `Error` under `Exception`: `isResumable` is `false`, and `resume:` on one
   signals an `Error` of its own, "cannot resume a non-resumable exception",
   as in Squeak.
-- `MessageNotUnderstood` under `Error`: `message`, `receiver`, and
-  `isResumable` `true`, as in Squeak, so the live system can offer to create
+- `MessageNotUnderstood` under `Error`: `message`, `receiver`, the
+  class-side factory `receiver:message:`, Primordial Soup's primary
+  factory, and `isResumable` `true`, as in Squeak, so the live system can offer to create
   the missing method and continue (below).
 - `Halt` under `Exception`, resumable, signalled by `Object>>halt`, as in
   Squeak rather than SOMns's `vmMirror halt: self` breakpoint primitive: a
@@ -3710,7 +3711,9 @@ an error is the VM's business.
   can catch it and signal it for classes of its own. `NotFound`, the
   fifth, is the collections module's ("The collections module (plan 2)"
   below).
-- `Message`: `selector`, `arguments`, and `sendTo: receiver`, which sends the
+- `Message`: `selector`, `arguments`, the class-side factory
+  `selector:arguments:`, Primordial Soup's primary factory, which checks
+  neither, and `sendTo: receiver`, which sends the
   message as an ordinary *public* send (§5.5) — a program can obtain and
   build messages, so a send through one must not reach a protected or
   private method. A message

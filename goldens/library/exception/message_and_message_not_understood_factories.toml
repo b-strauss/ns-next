@@ -1,0 +1,11 @@
+rules = ["semantics.send.does-not-understand", "semantics.exception.signal"]
+stdout = '''
+#size
+0
+5
+ell
+hello world
+3
+#copyFrom:to:
+2
+'''
