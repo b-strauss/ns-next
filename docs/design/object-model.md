@@ -597,8 +597,7 @@ kernel's.
 - **`Top` is not nameable** (`r[vm.mirror.class-unnameable]`). It is
   declared private in `Kernel.ns`, as
   only `Activation`, `NonBooleanReceiver`, `FutureImplementation`, `Mixin`,
-  `IndexedCollection`, `LittleEndianDataView` and `BigEndianDataView` are
-  besides it, so §6.3.1 keeps it out of every other module's reach; `Object`
+  `LittleEndianDataView` and `BigEndianDataView` are besides it, so §6.3.1 keeps it out of every other module's reach; `Object`
   declares no accessor for it among §3.2's accessors for the predefined
   classes, so a bare `Top` is `self Top` and ends in `doesNotUnderstand:`
   (`goldens/language/builtin-names/top_is_not_a_name.ns`); and the image
@@ -1911,6 +1910,18 @@ ns-next builds it literally (designed with the user on 2026-09-25, "Decisions"
 below): every class object's class is its own metaclass, every metaclass's
 class is `Metaclass`, and `Behavior`, `Class` and `Metaclass` are declared
 classes of `Kernel.ns`.
+
+**No class inherits from a metaclass** (§3.2, "Metaclasses may not be
+subclassed"; `r[semantics.class.metaclass-not-subclassed]`). A superclass
+clause whose receiver answers a metaclass -- a class-side method's `self
+class` -- is refused when the class is made (`interpreter/nested.rs`,
+`metaclass_error`), before any class object over it exists, and so is a
+new clause an install evaluates (`install/superclasses.rs`,
+`unpack_answer`); an image naming a metaclass as a superclass is refused
+by the decoder ([image-format.md](image-format.md), "Verification").
+`goldens/language/class/instantiation/a_superclass_clause_answering_a_metaclass_fails`
+and `goldens/library/mirror-builder/a_clause_answering_a_metaclass_is_refused`
+pin it.
 
 **The hierarchy** is Primordial Soup's:
 

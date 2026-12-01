@@ -618,7 +618,7 @@ r[image.shipped.positions]
 
     | Position | Where it stands | What may stand there |
     |---|---|---|
-    | a value | a slot, an element, a copied value, a root, a frame's register, an enclosing object, and every class written as a value (`class-tag`) | a shipped class that is public, or that a public class accessor of its module answers, and that class's metaclass -- but `Kernel IndexedCollection`, public only for another shipped module |
+    | a value | a slot, an element, a copied value, a root, a frame's register, an enclosing object, and every class written as a value (`class-tag`) | a shipped class that is public, or that a public class accessor of its module answers, and that class's metaclass |
     | a superclass | a class record's superclass, the class a `<:` clause named, the shipped mixin a level applies | a class that may be a value, never its metaclass, and never `Behavior`, `Class` or `Metaclass` |
     | a record's class | an object record's class, a metaclass record's class | any shipped class but `Top` and a module's root, never a metaclass or a level; `Activation` only on a frame record, and `FutureImplementation` only on an unresolved future's instance record |
     | a frame's class | a frame's current class, the class its kind names, a class record's declaring class | any shipped class, metaclass or level, a module's root, its metaclass and its levels included |

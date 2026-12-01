@@ -87,6 +87,7 @@ first.
 | Faster stress runs -- the runtime's test binaries on mimalloc, a stop laying out and naming each application, class and body once and no layout for an empty range, a step patching and restoring each body once, the move stress mode realigning byte objects as it forwards, a full collection reusing its reclamation buffers and rewriting no object when it slides nothing, and mimalloc taken from its own repository at v3.7.1 | Complete | 2026-11-29 | [faster-stress-runs](superpowers/plans/2026-11-29-1615-faster-stress-runs.md) |
 | Faster stress runs, round 2 -- the golden harness finding its goldens in one walk and building only the trials a filter selects, vacating the caches writing only the entries that hold something, a stop's tables hashing with the identity hasher, the optimizer's liveness iterating set bits and reaching its fixed point a word at a time with its intervals found once per compile, the resolver finding duplicate names in one pass, the remembered set's and the cells' verifications at a fraction of their cost, a mixin keeping only its declaration's header, and the unreached list measured afresh | Complete | 2026-11-30 | [faster-stress-runs-2](superpowers/plans/2026-11-30-1000-faster-stress-runs-2.md) |
 | The gates in the pull request's CI -- the end-of-batch gates moved from the development machine to the pull request, the suites built once per platform into a nextest archive every stress, image, cache and benchmark job runs from, the stress modes under the optimized lowering at a pull request and under both nightly on Linux, macOS and Windows, one runtime path filter, line tables only in the CI's debug builds, and the plugin's tests building the binaries as the suite does | Complete | 2026-11-30 | [ci-gates](superpowers/plans/2026-11-30-1341-ci-gates.md) |
+| `Message` to Primordial Soup's protocol, from a trial run of its test suites -- `Message` immutable with the primary factory `selector:arguments:`, a String selector its Symbol, arguments in a Collection a new Array and nil `{}`, `Message selector:`; `MessageNotUnderstood receiver:message:`; a message sent with the wrong number of arguments not understood, where a leaf or a slot accessor read or dropped one at exit status 0 (`runtime.message-send`); `IndexedCollection` handed out by `platform kernel` and `platform collections`; no class over a metaclass (`semantics.class.metaclass-not-subclassed`) | Complete | 2026-12-01 | -- |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9393,3 +9394,44 @@ Open beside it (`docs/OPEN-WORK.md`, "Unexplained measurements and
 unmeasured decisions"): the dev profile at `opt-level = 2`, measurable in
 the CI now, and a reference-lowered shipped artifact in debug builds.
 
+## `Message` to Primordial Soup's protocol (2026-12-01)
+
+Branch `feature/message-factories`, PR #16. A trial run of Primordial
+Soup's own Minitest and test suites on ns-next, the first step of
+`docs/RUNTIME-COMPARISON.md`'s rank 1, found what kept Minitest from
+running and what the kernel's suites fail on
+([conformance-against-primordial-soups-test-suites](runtime-comparison/conformance-against-primordial-soups-test-suites.md),
+"Where ns-next stands"); the user decided each point.
+
+- **`Message`** ([core-library.md](design/core-library.md),
+  "Exceptions"): immutable, so that a `doesNotUnderstand:` handler cannot
+  change the message `Object>>doesNotUnderstand:` sends again when
+  resumed, made by its primary factory `selector:arguments:`, which holds
+  a String selector as its Symbol, as the canonical implementation's
+  does, arguments given in a Collection as a new Array and nil as `{}`;
+  `Message selector:` for a unary one, beyond Primordial Soup's API.
+  `MessageNotUnderstood receiver:message:` beside it.
+- **The wrong number of arguments**: `Message>>sendTo:`'s leaf handed the
+  arguments on uncounted, and only a method written in Newspeak counted
+  them, so `#at:put:` with one argument stored nil and `#+` with two
+  dropped one, at exit status 0. The leaf compares the count with the
+  selector's arity first and sends a mismatch to `doesNotUnderstand:`, as
+  Primordial Soup does (`r[runtime.message-send]`).
+- **`IndexedCollection`**: handed out by `platform kernel` and `platform
+  collections`, so that a program's collection applies the sequence
+  protocol over `Collection` rather than subclassing `Array`; an image may
+  name it as a value and a superclass.
+- **No class over a metaclass** (§3.2): a superclass clause answering a
+  metaclass is refused when the class is made and when an install
+  evaluates it (`r[semantics.class.metaclass-not-subclassed]`); before, the
+  class was made and only its instantiation failed.
+- **Kept as decided**: a `ByteArray`'s searches take an integer as an
+  element, where Primordial Soup refuses one; a subclass of `Array`,
+  `ByteArray` or `String` is allowed and holds no elements, which the
+  specification does not forbid.
+
+Open beside it: recording the decided differences in an
+expected-differences file and the suites' runner and gate, `ExceptionSet`,
+the `-16r12` spelling, and the mirror API, `DateTime`, `platform random`
+and the activation mirrors the other suites need (the conformance
+document above).

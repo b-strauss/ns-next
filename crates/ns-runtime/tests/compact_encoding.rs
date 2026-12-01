@@ -365,27 +365,30 @@ fn a_message_of_more_arguments_than_registers_raises_the_too_large_error() {
     let source = formatdoc! {"
         class Generated = Object new () (
           public {pattern}= ( ^p0 )
-          public grab = ( ^self missing )
-          public doesNotUnderstand: message = ( ^message )
         ) : ()
     "};
     for lowering in [Lowering::Optimized, Lowering::Reference] {
         let (mut interpreter, class) = load(&source, lowering);
         let instance = new_instance(&mut interpreter, &class);
-        let message = expect_ok(send(&mut interpreter, &instance, "grab", &[]), "grab");
         let (selector_root, arguments_root) = interpreter.enter(|mutator| {
             let symbol = mutator.new_symbol(Symbol::intern(&selector));
             let elements = vec![Value::small_integer(1); usize::from(u16::MAX) + 1];
             let array = Value::object(mutator.new_array(elements));
             (mutator.stash(symbol), mutator.stash(array))
         });
-        expect_ok(
-            send(&mut interpreter, &message, "selector:", &[selector_root]),
-            "selector:",
-        );
-        expect_ok(
-            send(&mut interpreter, &message, "arguments:", &[arguments_root]),
-            "arguments:",
+        // A message is immutable, so this one is made through `Message`'s
+        // factory, which the kernel hands out as `platform kernel Message`.
+        let platform = interpreter.platform();
+        let kernel = expect_ok(send(&mut interpreter, &platform, "kernel", &[]), "kernel");
+        let message_class = expect_ok(send(&mut interpreter, &kernel, "Message", &[]), "Message");
+        let message = expect_ok(
+            send(
+                &mut interpreter,
+                &message_class,
+                "selector:arguments:",
+                &[selector_root, arguments_root],
+            ),
+            "selector:arguments:",
         );
         assert_eq!(
             expect_error(

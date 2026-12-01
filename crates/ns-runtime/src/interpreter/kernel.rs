@@ -750,12 +750,18 @@ pub(super) fn check_kernel_shape(heap: &Heap<'_>, root: &Rc<Mixin>, resolved: &R
         // simultaneous slot clause makes its futures without sending it.
         // `WeakArray` names its factory so that `WeakArray new` is not
         // understood: its class side's `new:` makes one with slots, and a
-        // `new` would answer an instance holding none.
+        // `new` would answer an instance holding none. `Message` takes its
+        // selector and arguments through its factory, so that its slots
+        // are immutable and a `doesNotUnderstand:` handler cannot change
+        // the message it re-sends; the runtime's own messages are filled
+        // by slot name (`resolve.rs`'s `message_of`), without the factory.
         assert!(
             declaration.factory.is_none()
                 || matches!(
                     kind,
-                    BuiltinClass::FutureImplementation | BuiltinClass::WeakArray
+                    BuiltinClass::FutureImplementation
+                        | BuiltinClass::WeakArray
+                        | BuiltinClass::Message
                 ),
             "internal: Kernel.ns's {name} declares a factory; a builtin's is `new`"
         );
@@ -1407,6 +1413,11 @@ mod tests {
         ("CannotReturn", "result:"),
         ("NonBooleanReceiver", "receiver:"),
         ("CannotInstantiate", "behavior:"),
+        // The exception's factory for a message, an instantiation and a
+        // cascade of two setters, and the unary message's, a send of the
+        // primary factory.
+        ("MessageNotUnderstood", "receiver:message:"),
+        ("Message", "selector:"),
         // Their `description`: a test of `messageText`, and a send of
         // `printString` to the subject.
         ("ArgumentError", "description"),

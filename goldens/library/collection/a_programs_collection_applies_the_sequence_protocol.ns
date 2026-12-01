@@ -1,0 +1,84 @@
+/// `platform kernel IndexedCollection`, the very class `platform
+/// collections IndexedCollection` answers, hands a program the sequence
+/// protocol as a mixin, which a collection of its own applies over
+/// `Collection`, as `Array` and the typed arrays do: answering `size`,
+/// `at:`, `at:put:`, `newOfSize:` and `do:`, which `Collection`'s members
+/// build on, it gets `indexOf:`, `copyFrom:to:`, `collect:`, `,` and the rest,
+/// each copy an instance of its own class, and it is no Array.
+class AProgramsCollectionAppliesTheSequenceProtocol = Object new (
+  |
+    Collection ::= nil.
+    IndexedCollection ::= nil.
+  |
+) (
+  class Ring new: count = Collection <: IndexedCollection (
+    |
+      elements = Array new: count.
+    |
+  ) (
+    public size = (
+      ^elements size.
+    )
+
+    public at: index = (
+      ^elements at: index.
+    )
+
+    public at: index put: value = (
+      ^elements at: index put: value.
+    )
+
+    protected newOfSize: count = (
+      ^Ring new: count.
+    )
+
+    public do: action = (
+      elements do: action.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      ring
+      copy
+      show
+    |
+    Collection:: kernel Collection.
+    IndexedCollection:: kernel IndexedCollection.
+    transcript
+        show: (IndexedCollection == platform collections IndexedCollection) printString;
+        newLine.
+    show:: [:sequence |
+      sequence do: [:each | transcript show: each printString] separatedBy: [transcript show: ' '].
+      transcript newLine.
+    ].
+    ring:: Ring new: 5.
+    1 to: 5 do: [:index | ring at: index put: index * index].
+    show value: ring.
+    transcript
+        show: (ring indexOf: 9) printString;
+        newLine.
+    copy:: ring copyFrom: 2 to: 4.
+    show value: copy.
+    transcript
+        show: (copy
+            at: 1 put: 0;
+            yourself)
+            size
+            printString;
+        newLine.
+    show value: (ring collect: [:each | each + 1]).
+    show value: copy , ring.
+    transcript
+        show: (copy , ring) size printString;
+        newLine.
+    transcript
+        show: ring isKindOfArray printString;
+        newLine.
+    transcript
+        show: ring isKindOfCollection printString;
+        newLine.
+  )
+)

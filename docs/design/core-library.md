@@ -219,9 +219,15 @@ orders, classes no program may name — every other class says `public`,
 because §6.3.1 makes an undeclared member protected and a protected class
 is unreachable from any other module, which is where a program's `Integer`
 or `String` has to come from. `IndexedCollection` is public for that reason
-too, though no program may name it either: the module that is its other
-user, `TypedArraysFactory.ns`, reaches it as `kernel IndexedCollection`,
-and no facet hands it out. §3.1.1 says a
+too: `TypedArraysFactory.ns` reaches it as `kernel IndexedCollection`, and
+`platform kernel IndexedCollection` and `platform collections
+IndexedCollection` hand the same class to a program, so that a
+collection of its own applies the sequence protocol over `Collection`
+as `Array` and the typed arrays do -- answering `size`, `at:`,
+`at:put:`, `newOfSize:` and `do:` -- rather than subclassing `Array`,
+whose instances would hold no elements and answer `isKindOfArray` all
+the same (decided with the user on 2026-12-01;
+`goldens/library/collection/a_programs_collection_applies_the_sequence_protocol`). §3.1.1 says a
 value object's "class inherits from class `Value`", so every class whose
 instances are values hangs below `Value`, and `Number` sits between it and
 `Integer`, `Float` and `Fraction` because §3.1.1 names `Number` among them.
@@ -2058,10 +2064,16 @@ sequence protocol, and `Collection`'s:
   since the block may answer anything, and `select:` and `reject:` a
   `ByteArray`. `asArray` answers an `Array` of integers, `asByteArray`
   the receiver.
-- **Primordial Soup's searches.** `indexOf:`, `indexOf:startingAt:`,
+- **The searches.** `indexOf:`, `indexOf:startingAt:`,
   `lastIndexOf:`, `lastIndexOf:startingAt:`, `startsWith:` and `endsWith:`
   decide by the argument: an integer is an element, a `ByteArray` or a
-  `String` a subsequence -- one byte means the same either way. The bounds
+  `String` a subsequence -- one byte means the same either way.
+  Primordial Soup's take a subsequence only and refuse an integer with an
+  `ArgumentError` (its `KernelTests.ns` checks `indexOf: 0` and
+  `startsWith: 0` signal); here `ByteArray` has the sequence protocol,
+  whose `indexOf:` finds an element in every `IndexedCollection`, so an
+  integer is the element it is in `Array>>indexOf:` (decided with the
+  user on 2026-10-12, its reason confirmed on 2026-12-01). The bounds
   of a start are Primordial Soup's: 1 to `size + 1`, an empty subsequence
   found at the start. Anything else is looked for as an element by
   `indexOf:` and `lastIndexOf:`, each byte sent `=` with it, and is refused
@@ -3687,8 +3699,9 @@ an error is the VM's business.
 - `Error` under `Exception`: `isResumable` is `false`, and `resume:` on one
   signals an `Error` of its own, "cannot resume a non-resumable exception",
   as in Squeak.
-- `MessageNotUnderstood` under `Error`: `message`, `receiver`, and
-  `isResumable` `true`, as in Squeak, so the live system can offer to create
+- `MessageNotUnderstood` under `Error`: `message`, `receiver`, the
+  class-side factory `receiver:message:`, Primordial Soup's primary
+  factory, and `isResumable` `true`, as in Squeak, so the live system can offer to create
   the missing method and continue (below).
 - `Halt` under `Exception`, resumable, signalled by `Object>>halt`, as in
   Squeak rather than SOMns's `vmMirror halt: self` breakpoint primitive: a
@@ -3710,13 +3723,31 @@ an error is the VM's business.
   can catch it and signal it for classes of its own. `NotFound`, the
   fifth, is the collections module's ("The collections module (plan 2)"
   below).
-- `Message`: `selector`, `arguments`, and `sendTo: receiver`, which sends the
-  message as an ordinary *public* send (§5.5) — a program can obtain and
-  build messages, so a send through one must not reach a protected or
-  private method. A message
-  built without `arguments:` is sent with none; a selector that is no Symbol
-  or arguments that are no Array make `sendTo:` signal an `Error`. It is
-  what every `doesNotUnderstand:` handler receives
+- `Message`: immutable, as Primordial Soup's is, so that a
+  `doesNotUnderstand:` handler cannot change the message
+  `Object>>doesNotUnderstand:` sends again when it is resumed: the
+  primary factory `selector:arguments:`, Primordial Soup's, which holds a
+  String selector as its Symbol, as the canonical implementation's
+  factory does, so that `selector` answers a Symbol for every message it
+  makes, holds arguments given in a Collection that is no Array as a new
+  Array of its elements and nil as an empty Array -- Primordial Soup
+  copies them when the message is sent, but an immutable message sends
+  what it was made with, and its `arguments` answer an Array, as the
+  runtime's own messages' do --, and checks nothing else; the class-side
+  `selector:`, beyond Primordial Soup's API, for the unary message most
+  programs make; the read-only slots `selector` and
+  `arguments`; and `sendTo: receiver`, which sends the message as an
+  ordinary *public* send (§5.5) — a program can obtain and make
+  messages, so a send through one must not reach a protected or private
+  method. A message whose
+  arguments are not as many as its selector takes reaches the receiver's
+  `doesNotUnderstand:`, as Primordial Soup's does, before any lookup
+  (`builtins/message.rs`, `r[runtime.message-send]`), since only a method
+  written in Newspeak counts its arguments and a leaf or a slot accessor
+  would read one that is not there or drop one that is; a selector that
+  is no Symbol or arguments given as no Collection make `sendTo:` signal
+  an `Error`. It is what every `doesNotUnderstand:`
+  handler receives, made by slot name without the factory
   ([dispatch.md](dispatch.md), "The reified message is a `Message`").
 - `Activation`: private to the kernel, like `Top` (below).
 

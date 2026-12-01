@@ -3495,18 +3495,6 @@ program's subclass of `String` as an argument, the error of a
   method's comment says only that a zero step never ends. Noted
   2026-10-01.
   [core-library.md](design/core-library.md), "What exists".
-- **`Message>>sendTo:` with too few arguments for a native-backed method
-  answers nil silently.** `(Message new selector: #at:put:; arguments:
-  {1}) sendTo: anArray` stores nil at index 1 and answers nil, at exit
-  status 0, where the same message sent to a method written in Newspeak
-  signals the arity `Error`. Not yet diagnosed: the leaf
-  `message:sendTo:ifFail:` (`crates/ns-runtime/src/builtins/message.rs`)
-  hands the message's arguments to `Mutator::decide_send` without
-  comparing their count with the selector's, which the activation of a
-  Newspeak method checks and a primitive method's leaf apparently does
-  not. Found 2026-10-10, outside the collections and strings
-  sub-project's scope. [core-library.md](design/core-library.md),
-  "Exceptions".
 - **`String withAll:` answers nil for an argument that answers
   `isKindOfArray` or `isKindOfString` true without being one.** The class
   side (`Kernel.ns`, `String class>>withAll:`) asks the leaf, and when the

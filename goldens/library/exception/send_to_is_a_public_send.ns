@@ -27,39 +27,28 @@ class SendToIsAPublicSend = Object new () (
     |
     holder:: Holder new.
     transcript
-        show: ((Message new
-            selector: #open;
-            arguments: {}) sendTo: holder);
+        show: ((Message selector: #open arguments: {}) sendTo: holder);
         newLine.
     transcript
-        show: ([
-          (Message new
-              selector: #secret;
-              arguments: {}) sendTo: holder.
-        ] on: Error do: [:e | e messageText]);
+        show: ([(Message selector: #secret arguments: {}) sendTo: holder] on: Error do: [:e |
+          e messageText.
+        ]);
         newLine.
     transcript
-        show: ([
-          (Message new
-              selector: #guarded;
-              arguments: {}) sendTo: holder.
-        ] on: Error do: [:e | e messageText]);
+        show: ([(Message selector: #guarded arguments: {}) sendTo: holder] on: Error do: [:e |
+          e messageText.
+        ]);
         newLine.
     transcript
-        show: ((Message new
-            selector: #at:;
-            arguments: {2}) sendTo: {7. 8})
-            printString;
+        show: ((Message selector: #at: arguments: {2}) sendTo: {7. 8}) printString;
         newLine.
     transcript
-        show: ((Message new selector: #open) sendTo: holder);
+        show: ((Message selector: #open arguments: nil) sendTo: holder);
         newLine.
     transcript
-        show: ([
-          (Message new
-              selector: 'open';
-              arguments: {}) sendTo: holder.
-        ] on: Error do: [:e | e messageText]);
+        show: ([(Message selector: 3 arguments: {}) sendTo: holder] on: Error do: [:e |
+          e messageText.
+        ]);
         newLine.
   )
 )

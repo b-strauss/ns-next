@@ -121,6 +121,10 @@ class PlatformFactory usingVmMirror: mirror kernel: kernel = Value (
     /// Read from the kernel instance once, as the factory runs; every
     /// `platform kernel` facet answers it.
     private Collection = kernel Collection.
+    /// The kernel's `IndexedCollection`, which `KernelNamespace` hands
+    /// out. Read from the kernel instance once, as the factory runs; every
+    /// `platform kernel` facet answers it.
+    private IndexedCollection = kernel IndexedCollection.
     /// The kernel's `StringBuilder`, which `KernelNamespace` hands out.
     /// Read from the kernel instance once, as the factory runs; every
     /// `platform kernel` facet answers it.
@@ -252,8 +256,9 @@ class PlatformFactory usingVmMirror: mirror kernel: kernel = Value (
 
     /// The namespace of the collections module's classes -- `List`,
     /// `Map`, `IdentityMap`, `Set` and the Errors `NotFound` and
-    /// `ConcurrentModification` -- and of the kernel's `Collection`.
-    /// Built on first use; every later send answers the same one.
+    /// `ConcurrentModification` -- and of the kernel's `Collection` and
+    /// `IndexedCollection`. Built on first use; every later send answers
+    /// the same one.
     lazy public collections = collectionsModule build.
 
     /// The namespace of the kernel classes a program may name, a
@@ -379,6 +384,23 @@ class PlatformFactory usingVmMirror: mirror kernel: kernel = Value (
     /// `Array`, `List`, `Map` and `Set`, the same class on every send.
     public Collection = (
       ^outer PlatformFactory Collection.
+    )
+
+    /// Hands out the kernel's sequence protocol, a mixin for a program to
+    /// apply over `Collection`, as `Array` and the typed arrays do: a
+    /// class that applies it and answers `size`, `at:`, `at:put:`,
+    /// `newOfSize:` and `do:`, which `Collection`'s members build on, gets
+    /// `copyFrom:to:`, `indexOf:`, `collect:` and the rest of the protocol
+    /// written over them.
+    ///
+    /// The way to the sequence protocol for a collection of a program's
+    /// own, rather than a subclass of `Array`, whose instances hold no
+    /// elements of their own and answer `isKindOfArray` all the same.
+    ///
+    /// @answers the kernel's class `IndexedCollection`, the same class on
+    /// every send.
+    public IndexedCollection = (
+      ^outer PlatformFactory IndexedCollection.
     )
 
     /// Hands out the kernel's `StringBuilder` class, which a program

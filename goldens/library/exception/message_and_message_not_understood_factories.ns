@@ -1,0 +1,109 @@
+/// `Message`'s factory `selector:arguments:` makes a message a program can send
+/// with `sendTo:`, holding a String selector as its Symbol and any other
+/// selector as it is, for `sendTo:` to refuse, and arguments given in a
+/// Collection that is no Array as a new Array of its elements, so that a
+/// change to the Collection afterwards changes nothing it sends, and nil
+/// as an empty Array; `Message class>>selector:` makes a unary message;
+/// and
+/// `MessageNotUnderstood class>>receiver:message:`
+/// makes the exception for a message sent to an object, carrying both, as
+/// a handler then reads them. A message is immutable: it has no setter, and
+/// no factory but that one.
+class MessageAndMessageNotUnderstoodFactories = Object new () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      Message = kernel Message.
+      MessageNotUnderstood = kernel MessageNotUnderstood.
+      unary
+      keyword
+      exception
+      spelled
+      listed
+      list
+    |
+    unary:: Message selector: #size arguments: {}.
+    transcript
+        show: unary selector printString;
+        newLine.
+    transcript
+        show: unary arguments size printString;
+        newLine.
+    transcript
+        show: (unary sendTo: 'hello') printString;
+        newLine.
+    keyword:: Message selector: #copyFrom:to: arguments: {2. 4}.
+    transcript
+        show: (keyword sendTo: 'hello');
+        newLine.
+    transcript
+        show: ((Message selector: #, arguments: {' world'}) sendTo: 'hello');
+        newLine.
+    spelled:: Message selector: 'si' , 'ze' arguments: {}.
+    transcript
+        show: spelled selector printString;
+        newLine.
+    transcript
+        show: (spelled sendTo: 'hello') printString;
+        newLine.
+    transcript
+        show: ([
+          (Message selector: 'neverDeclaredAnywhere' arguments: {}) sendTo: 3.
+        ] on: MessageNotUnderstood do: [:error | error message selector printString]);
+        newLine.
+    transcript
+        show: ([(Message selector: 3 arguments: {}) sendTo: 3] on: Error do: [:error |
+          error messageText.
+        ]);
+        newLine.
+    list:: platform collections List new.
+    list
+        add: 2;
+        add: 4.
+    listed:: Message selector: #copyFrom:to: arguments: list.
+    list at: 2 put: 5.
+    transcript
+        show: (listed sendTo: 'hello');
+        newLine.
+    transcript
+        show: listed arguments isKindOfArray printString;
+        newLine.
+    transcript
+        show: ((Message selector: #size arguments: platform collections List new) sendTo: 'string')
+            printString;
+        newLine.
+    transcript
+        show: ((Message selector: #size) sendTo: 'hello') printString;
+        newLine.
+    transcript
+        show: (Message selector: 'size') arguments size printString;
+        newLine.
+    transcript
+        show: ((Message selector: #size arguments: nil) arguments isKindOfArray) printString;
+        newLine.
+    transcript
+        show: ([(Message selector: #size arguments: 3) sendTo: 'hello'] on: Error do: [:error |
+          error messageText.
+        ]);
+        newLine.
+    transcript
+        show: ([keyword selector: #size] on: MessageNotUnderstood do: [:error | error messageText]);
+        newLine.
+    transcript
+        show: ([Message new] on: MessageNotUnderstood do: [:error | error messageText]);
+        newLine.
+    exception:: MessageNotUnderstood receiver: 3 message: keyword.
+    transcript
+        show: exception receiver printString;
+        newLine.
+    transcript
+        show: exception message selector printString;
+        newLine.
+    transcript
+        show: ([exception signal] on: MessageNotUnderstood do: [:error |
+          error message arguments size.
+        ]) printString;
+        newLine.
+  )
+)

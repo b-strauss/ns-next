@@ -1,0 +1,6 @@
+rules = ["runtime.apply-mixin", "semantics.class.metaclass-not-subclassed"]
+stdout = '''
+the superclass clause of class Subclass evaluated to a metaclass, which no class may inherit from
+the superclass clause of class Mixed evaluated to a metaclass, which no class may inherit from
+made
+'''

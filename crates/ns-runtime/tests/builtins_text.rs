@@ -566,7 +566,7 @@ fn perform_of_an_unnamed_program_symbol_does_not_understand() {
             public doesNotUnderstand: message = ( ^message selector )
             public hold = ( held:: ('fro' , 'bnicated') asSymbol )
             public send = (
-                ^(kernel Message new selector: held; arguments: {}) sendTo: self
+                ^(kernel Message selector: held arguments: {}) sendTo: self
             )
             public sentIsHeld = ( ^self send == held )
         ) : ()

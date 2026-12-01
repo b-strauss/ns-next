@@ -1,0 +1,24 @@
+rules = ["runtime.message-send", "semantics.send.does-not-understand", "semantics.exception.signal"]
+stdout = '''
+#size
+0
+5
+ell
+hello world
+#size
+5
+#neverDeclaredAnywhere
+sendTo: needs a Symbol selector and an Array of arguments
+ell
+true
+6
+5
+0
+true
+sendTo: needs a Symbol selector and an Array of arguments
+an object does not understand #selector:
+an object does not understand #new
+3
+#copyFrom:to:
+2
+'''

@@ -3,12 +3,12 @@
 /// signal, `NotFound` and `ConcurrentModification`, reached through
 /// `platform collections`. Built on its first demand, or by the loader
 /// when an image names it, over the kernel,
-/// from which it takes `Collection`, `ArgumentError`, `WeakArray` and
-/// `WeakMap`; `Error` and `Array` it names bare, through `Object`'s
-/// accessors.
+/// from which it takes `Collection`, `IndexedCollection`,
+/// `ArgumentError`, `WeakArray` and `WeakMap`; `Error` and `Array` it
+/// names bare, through `Object`'s accessors.
 ///
 /// The factory pattern `PlatformFactory.ns` is written in. This root keeps
-/// of the kernel only the four classes it needs, never the kernel instance,
+/// of the kernel only the five classes it needs, never the kernel instance,
 /// and nothing hands its instance to a program: the platform's root builds
 /// it through the mirror on its first use -- again after an unwind
 /// interrupted that use, which records nothing -- and keeps it in a
@@ -31,15 +31,16 @@
 /// the facet in a slot.
 ///
 /// @factory makes the collections module over `kernel`, copying its
-/// `ArgumentError`, `Collection`, `WeakArray` and `WeakMap` into slots of
-/// its own and keeping nothing else of it. The platform's root sends it
+/// `ArgumentError`, `Collection`, `IndexedCollection`, `WeakArray` and
+/// `WeakMap` into slots of its own and keeping nothing else of it. The platform's root sends it
 /// to the class the mirror answers on the module's first demand, and again
 /// on the next demand after an unwind interrupted one, which records
 /// nothing; the loader sends it instead when an image names the module.
 /// @param kernel the kernel module instance; its `Collection` is the
 /// superclass of `List`, `Map` and `Set`, its `ArgumentError` what they
-/// signal for an index or a capacity out of range, and its `WeakArray` and
-/// `WeakMap` what the facet hands out beside them.
+/// signal for an index or a capacity out of range, and its
+/// `IndexedCollection`, `WeakArray` and `WeakMap` what the facet hands out
+/// beside them.
 (* :module: newspeak.core.CollectionsFactory *)
 class CollectionsFactory usingKernel: kernel = Value (
   |
@@ -49,6 +50,10 @@ class CollectionsFactory usingKernel: kernel = Value (
     /// The kernel's `Collection`, the superclass of `List`, `Map` and
     /// `Set`.
     private Collection = kernel Collection.
+    /// The kernel's sequence protocol, which the `Collections` facet hands
+    /// out. It is the very class `platform kernel IndexedCollection`
+    /// answers.
+    private IndexedCollection = kernel IndexedCollection.
     /// The kernel's `WeakArray`, which the `Collections` facet hands out.
     /// It is the very class `platform kernel WeakArray` answers.
     private WeakArray = kernel WeakArray.
@@ -59,7 +64,7 @@ class CollectionsFactory usingKernel: kernel = Value (
 ) (
   /// The namespace `platform collections` answers: it hands out the
   /// module's classes, one accessor each, and the kernel's `Collection`,
-  /// `WeakArray` and `WeakMap`; nothing else. Its own class is not among
+  /// `IndexedCollection`, `WeakArray` and `WeakMap`; nothing else. Its own class is not among
   /// them, so a program makes no second namespace.
   private class Collections = Value () (
     /// Hands out the module's ordered, growable sequence: `List new`,
@@ -137,6 +142,19 @@ class CollectionsFactory usingKernel: kernel = Value (
     /// @answers the kernel's `Collection` class.
     public Collection = (
       ^outer CollectionsFactory Collection.
+    )
+
+    /// Hands out the kernel's sequence protocol, a mixin for a program to
+    /// apply over `Collection`: a class that applies it and answers
+    /// `size`, `at:`, `at:put:`, `newOfSize:` and `do:`, which
+    /// `Collection`'s members build on, gets `copyFrom:to:`, `indexOf:`,
+    /// `collect:` and the rest of the protocol written over them, as
+    /// `Array` does.
+    ///
+    /// @answers the kernel's `IndexedCollection` class, the one `platform
+    /// kernel IndexedCollection` answers.
+    public IndexedCollection = (
+      ^outer CollectionsFactory IndexedCollection.
     )
 
     /// Hands out the Error a `List`, `Map` or `Set` signals when it is

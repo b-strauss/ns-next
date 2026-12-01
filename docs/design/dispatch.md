@@ -433,7 +433,13 @@ receiver` sends it again as an ordinary *public* send (§5.5;
 `r[semantics.send.does-not-understand]`), through the
 `message:sendTo:ifFail:` leaf's `decide_send` — a program can build a
 message, so a send through one must reach no protected or private method
-(`goldens/library/exception/send_to_is_a_public_send`). A handler reads
+(`goldens/library/exception/send_to_is_a_public_send`). The leaf first
+compares the arguments' count with the selector's arity and decides a
+mismatch as not understood (`decide_not_understood_send`,
+`r[runtime.message-send]`): a leaf or a slot accessor counts no
+arguments, so only that check keeps one from reading an argument that is
+not there
+(`goldens/library/exception/send_to_with_the_wrong_number_of_arguments_is_not_understood`). A handler reads
 `message selector` and `message arguments`, which
 `goldens/runtime/cache/does_not_understand_site_with_three_kinds_of_handler.ns`
 records.

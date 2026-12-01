@@ -1,0 +1,16 @@
+rules = ["runtime.message-send", "runtime.does-not-understand", "semantics.send.does-not-understand"]
+stdout = '''
+an object does not understand #+ with 0
+an object does not understand #+ with 2
+an object does not understand #at:put: with 1
+an object does not understand #at: with 0
+an object does not understand #size with 2
+an object does not understand #slot with 1
+an object does not understand #slot: with 0
+an object does not understand #twoArguments:and: with 1
+an object does not understand #twoArguments:and: with 3
+nil
+7
+3
+5
+'''

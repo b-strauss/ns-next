@@ -149,10 +149,10 @@ const DEEP: &str = indoc! {"
             ^self notUnderstood: n + 1 to: bottom
         )
         public unnamedNotUnderstood: n to: bottom = (
-            ^self send: (Message new selector: ('fro' , 'bnicated') asSymbol; arguments: {}) at: n to: bottom
+            ^self send: (Message selector: ('fro' , 'bnicated') asSymbol arguments: {}) at: n to: bottom
         )
         public unnamedNotUnderstoodInTheReserveAt: bottom = (
-            | message = Message new selector: ('fro' , 'bnicated') asSymbol; arguments: {}. |
+            | message = Message selector: ('fro' , 'bnicated') asSymbol arguments: {}. |
             ^[[self probe: 1] on: Error do: [:e | self send: message at: 1 to: bottom]] on: Error do: [:e | 7]
         )
         send: message at: n to: bottom = (

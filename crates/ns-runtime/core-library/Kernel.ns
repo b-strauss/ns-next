@@ -1379,6 +1379,19 @@ class Kernel vmMirror: mirror = Value (
       ^message isNil ifTrue: [super hostReceiver] ifFalse: [receiver].
     )
   ) : (
+    /// Makes the exception for `message` sent to `object`, not yet
+    /// signalled.
+    ///
+    /// @param object the object the message was sent to, any object.
+    /// @param message the `Message` nothing understood.
+    /// @answers a new MessageNotUnderstood carrying `object` and `message`.
+    public receiver: object message: message = (
+      ^self new
+          receiver: object;
+          message: message;
+          yourself.
+    )
+
     /// As `Exception class>>signal`: signals a new MessageNotUnderstood,
     /// which carries no message.
     ///
@@ -1660,39 +1673,64 @@ class Kernel vmMirror: mirror = Value (
   )
 
   /// A message: a selector and its arguments. `doesNotUnderstand:`
-  /// receives one, and a program may build one and send it.
+  /// receives one, and a program may make one and send it.
   ///
   /// What a `doesNotUnderstand:` handler receives. `sendTo:` sends it as
-  /// an ordinary public send (§5.5): a program can build a message, so a
+  /// an ordinary public send (§5.5): a program can make a message, so a
   /// send through one must reach no protected or private method.
-  public class Message = Object (
+  ///
+  /// Immutable, so that a handler cannot change the message it was
+  /// handed: `Object>>doesNotUnderstand:` sends that very message again
+  /// when it is resumed, and must send what was not understood.
+  ///
+  /// @factory makes a message of `aSelector` and `someArguments`, not yet
+  /// sent. A String selector is held as its Symbol, so that `selector`
+  /// answers a Symbol for every message made here; a selector that is no
+  /// String is held as it is rather than refused, so that making a
+  /// message never fails and `sendTo:` alone reports what cannot be sent.
+  /// Arguments in a Collection that is no Array are held as a new Array
+  /// of its elements, so that the message sends what it was made with
+  /// even if the Collection changes later, and nil as an empty Array, so
+  /// that `arguments` answers an Array for every message made from a
+  /// Collection or nil, as for the runtime's own messages.
+  /// @param aSelector the selector: a Symbol, or a String, whose Symbol
+  /// the message then holds.
+  /// @param someArguments the arguments: an Array, held as it is; another
+  /// Collection, whose elements the message holds as a new Array, in its
+  /// `do:` order; or nil for none, held as an empty Array.
+  public class Message selector: aSelector arguments: someArguments = Object (
     |
-      /// The selector, a Symbol; `selector:` sets it and answers the
-      /// receiver.
-      public selector ::= nil.
-      /// The arguments, an Array, or nil for none; `arguments:` sets
-      /// them and answers the receiver. The message reads the Array
-      /// when it is sent, not when it is set.
-      public arguments ::= nil.
+      /// The selector, a Symbol for every message made from a Symbol or a
+      /// String.
+      public selector = aSelector isKindOfString ifTrue: [aSelector asSymbol] ifFalse: [aSelector].
+      /// The arguments, an Array, empty for none, for every message made
+      /// from a Collection or nil.
+      public arguments = someArguments isNil ifTrue: [
+        {}.
+      ] ifFalse: [
+        (someArguments isKindOfCollection and: [someArguments isKindOfArray not]) ifTrue: [
+          outer Kernel Array withAll: someArguments.
+        ] ifFalse: [
+          someArguments.
+        ].
+      ].
     |
   ) (
     /// Sends the message to `receiver` as a public send: only public
     /// methods are found, and a selector nothing public answers reaches
-    /// the receiver's `doesNotUnderstand:`. For a slot's accessor or a
-    /// method backed by a native operation the number of arguments is not
-    /// checked.
-    ///
-    /// A message built without `arguments:` holds nil there, and is
-    /// sent with none.
+    /// the receiver's `doesNotUnderstand:`. So does a message whose
+    /// arguments are not as many as its selector takes -- none for a
+    /// unary selector, one for a binary one, one per keyword --, whatever
+    /// the receiver has: no method takes the selector with that many.
     ///
     /// @param receiver any object.
     /// @answers the result of the send.
     /// @signals Error 'sendTo: needs a Symbol selector and an Array of
-    /// arguments', when `selector` is no Symbol or `arguments` is neither
-    /// an Array nor nil.
-    /// @signals Error 'wrong number of arguments: `…` takes …, got …',
-    /// when the method found is written in Newspeak and takes another
-    /// number of arguments than `arguments` holds.
+    /// arguments', when `selector` is no Symbol or `arguments` is no
+    /// Array.
+    /// @signals MessageNotUnderstood through the receiver's
+    /// `doesNotUnderstand:`, when nothing public answers the selector or
+    /// the arguments are not as many as it takes.
     public sendTo: receiver = (
       ^vmMirror message: self sendTo: receiver ifFail: [
         ^(outer
@@ -1700,6 +1738,18 @@ class Kernel vmMirror: mirror = Value (
             Error
             new) signal: 'sendTo: needs a Symbol selector and an Array of arguments'.
       ].
+    )
+  ) : (
+    /// Makes a message of `aSelector` without arguments, not yet sent:
+    /// the primary factory with an empty Array, for the unary message
+    /// most programs make.
+    ///
+    /// @param aSelector the selector: a Symbol, or a String, whose Symbol
+    /// the message then holds.
+    /// @answers a new Message of `aSelector` and no arguments.
+    /// @see `Message class>>selector:arguments:`.
+    public selector: aSelector = (
+      ^self selector: aSelector arguments: {}.
     )
   )
 
@@ -5566,9 +5616,9 @@ class Kernel vmMirror: mirror = Value (
   /// superclass, `Collection`, records that its members build on
   /// `Collection`'s protocol; applying it takes only its own members.
   /// Public so that a shipped module can apply it (`TypedArraysFactory`
-  /// applies it over `Collection` to make the typed arrays); no facet
-  /// hands it to a program, which meets it only through the classes that
-  /// apply it.
+  /// applies it over `Collection` to make the typed arrays), and handed
+  /// to a program by `platform kernel IndexedCollection`, so that a
+  /// collection of the program's own applies it as they do.
   ///
   /// An instance of a program's subclass of `Array` or `ByteArray` holds
   /// no elements, which only the class itself gets: its leaves decline,

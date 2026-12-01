@@ -504,11 +504,12 @@ fn root_application<'gc>(
 
 /// The kernel classes that are public only so that another shipped
 /// module's root, which holds the kernel instance, may send `kernel <Name>`
-/// for them -- `TypedArraysFactory.ns` applies `IndexedCollection` -- and
-/// that neither `Object`'s class accessors nor `KernelNamespace`'s hand
-/// out. No program reaches one by running, so an image may name it only as
-/// a private class without an accessor stands: as a record's class or a
-/// frame's, never as a value or a superclass.
+/// for them, and that neither `Object`'s class accessors nor
+/// `KernelNamespace`'s hand out. No program reaches one by running, so an
+/// image may name it only as a private class without an accessor stands:
+/// as a record's class or a frame's, never as a value or a superclass.
+/// None is today: `IndexedCollection`, which `TypedArraysFactory.ns`
+/// applies, `platform kernel` hands out too.
 ///
 /// A named list, because the two facets' accessors are not data the boot
 /// reads here: `Object`'s are recognized as `MethodFastPath::BuiltinClass`,
@@ -516,7 +517,7 @@ fn root_application<'gc>(
 /// `PlatformFactory`'s slots, which hold what the kernel answered.
 /// `tests::the_kernel_classes_for_shipped_modules_are_exactly_those_no_facet_hands_out`
 /// holds the list to the two facets.
-const KERNEL_CLASSES_FOR_SHIPPED_MODULES: &[&str] = &["IndexedCollection"];
+const KERNEL_CLASSES_FOR_SHIPPED_MODULES: &[&str] = &[];
 
 /// Where an image may put `class`, the class object the declaration
 /// `nested` in the root of the shipped module `module` evaluated to;
@@ -764,8 +765,14 @@ mod tests {
                 );
             }
             // The byte storage, its builder and its view are public
-            // classes a program names, subclasses and keeps instances of.
-            for public in ["ByteArray", "StringBuilder", "DataView"] {
+            // classes a program names, subclasses and keeps instances of,
+            // and the sequence protocol a mixin it names and applies.
+            for public in [
+                "ByteArray",
+                "StringBuilder",
+                "DataView",
+                "IndexedCollection",
+            ] {
                 let positions = positions_of(world, name("Kernel", public, ShippedKind::Class));
                 assert!(
                     positions.value && positions.superclass && positions.header,
@@ -773,14 +780,9 @@ mod tests {
                 );
             }
             // `DataView on:byteOrder:` answers instances of the two byte
-            // orders and `IndexedCollection`, public only for the shipped
-            // module that applies it, is only mixed in: no facet hands the
-            // classes out, so a record's class only.
-            for private in [
-                "LittleEndianDataView",
-                "BigEndianDataView",
-                "IndexedCollection",
-            ] {
+            // orders: no facet hands the classes out, so a record's class
+            // only.
+            for private in ["LittleEndianDataView", "BigEndianDataView"] {
                 let positions = positions_of(world, name("Kernel", private, ShippedKind::Class));
                 assert!(
                     !positions.value && !positions.superclass && positions.header,

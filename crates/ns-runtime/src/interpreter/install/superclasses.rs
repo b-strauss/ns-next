@@ -192,15 +192,29 @@ impl<'gc> Mutator<'gc> {
                 .filter(|object| self.heap.class_application(*object).is_some())
                 .ok_or_else(|| no_class(value))
         };
+        // §3.2: "Metaclasses may not be subclassed", as the clause's
+        // evaluation outside an install refuses (`nested.rs`).
+        let superclass_of = |value: Value<'gc>| {
+            let class = class_of(value)?;
+            if self.heap.class_builtin(self.heap.object_class(class))
+                == Some(BuiltinClass::Metaclass)
+            {
+                return Err(format!(
+                    "the superclass clause of {name} answered {}, a metaclass, which no class may inherit from",
+                    self.heap.describe(value)
+                ));
+            }
+            Ok(class)
+        };
         if fresh.mixin_applications.is_empty() {
-            return Ok((class_of(answer)?, Vec::new()));
+            return Ok((superclass_of(answer)?, Vec::new()));
         }
         let elements = answer
             .as_object()
             .and_then(|object| self.heap.array_elements(object))
             .filter(|elements| elements.len() == 1 + fresh.mixin_applications.len())
             .ok_or_else(|| no_class(answer))?;
-        let superclass = class_of(elements[0])?;
+        let superclass = superclass_of(elements[0])?;
         let mut applied = Vec::with_capacity(elements.len() - 1);
         for (index, element) in elements[1..].iter().enumerate() {
             class_of(*element)?;
