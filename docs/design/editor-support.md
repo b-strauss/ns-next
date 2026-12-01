@@ -862,6 +862,27 @@ titles say; after the first, the editor offers "Make `count` read-only".
   stay close to the programs they adapt, and `corpus/` stays upstream's
   verbatim copy.
 
+### A radix number's sign
+
+The specification's grammar writes a negative radix number with its sign
+after the `r`, `16r-1F` (§5.1.1, `r[lex.number.radix]`), so `-16r1F` is
+the number `-16` sent the unary message `r1F`, which nothing
+understands, and the mistake shows only when the program runs. Primordial
+Soup and the canonical implementation read `-16r1F` as a number, so code
+written for them meets it. ns-next keeps the specification's spelling
+(decided with the user on 2026-12-01) and the server warns at once
+(`radix_sign.rs`, code `radix-sign`): a negative integer token
+immediately followed by an identifier that is `r` and the digits of a
+valid number in that radix -- the radix 2 to 36, each digit an ASCII
+digit or uppercase letter below it -- so that the fix yields a number the
+lexer reads. The quick fix writes `16r-1F` where a literal stands, and
+`- 16r1F` where an operand ends just before, the `-` then a binary
+selector: `x -16r1F` is `x - (16 r1F)`. A warning rather than a hint,
+and not among "Apply all hints in this file": a hint's fix keeps what the
+program does, and this one changes a send that fails into the number
+meant. It is found on the lexer's tokens, so a file with other errors
+gets it too.
+
 ### Structure
 
 `document_symbols.rs` computes a document's symbols once per version, with

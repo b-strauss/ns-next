@@ -74,8 +74,10 @@ widening of the platform only on demand.
   radix number without a leading `-` (`r[lex.number.radix]`), a subclass
   of `Array`, `ByteArray` or `String` allowed and holding no elements,
   a Symbol refused as a weak key -- or not built: `ExceptionSet` and
-  `handles:`. The `-16r12` spelling both implementations accept is still
-  to be decided. MirrorTesting (its model's `transient` slots written
+  `handles:`. The `-16r12` spelling both implementations accept stays
+  refused, the language server warning at it with its fix (decided with
+  the user on 2026-12-01; `docs/design/editor-support.md`, "A radix
+  number's sign"). MirrorTesting (its model's `transient` slots written
   `lazy`) ran 20 of 65 green and MirrorBuilderTesting 9 of 79, short of
   Primordial Soup's mirror API (`header`, a method's `literals` and
   `selectors`, `applyToObject`, `evaluate:` and more); TimeTests need

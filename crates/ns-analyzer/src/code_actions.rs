@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use crate::hints::Hint;
+use crate::radix_sign::RadixSign;
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, Diagnostic, DiagnosticSeverity,
     NumberOrString, Position, Range, TextEdit, Uri, WorkspaceEdit,
@@ -33,6 +34,52 @@ pub fn diagnostic(hint: &Hint, text: &str, line_index: &LineIndex) -> Diagnostic
         message: hint.message(),
         ..Diagnostic::default()
     }
+}
+
+/// `sign` as the diagnostic the editor shows at the text: a warning, since
+/// the program as written sends a message nothing understands.
+pub fn radix_sign_diagnostic(sign: &RadixSign, text: &str, line_index: &LineIndex) -> Diagnostic {
+    Diagnostic {
+        range: range_of(sign.span, text, line_index),
+        severity: Some(DiagnosticSeverity::WARNING),
+        code: Some(NumberOrString::String(sign.code().to_string())),
+        source: Some("ns-next".to_string()),
+        message: sign.message(),
+        ..Diagnostic::default()
+    }
+}
+
+/// The quick fixes of the radix signs `range` touches. They are not among
+/// "Apply all hints in this file", whose fixes keep what the program does.
+pub fn radix_sign_actions(
+    uri: &Uri,
+    signs: &[RadixSign],
+    text: &str,
+    line_index: &LineIndex,
+    range: Range,
+) -> Vec<CodeActionOrCommand> {
+    signs
+        .iter()
+        .filter(|sign| touches(range_of(sign.span, text, line_index), range))
+        .map(|sign| {
+            let edits = sign
+                .edits
+                .iter()
+                .map(|edit| TextEdit {
+                    range: range_of(edit.span, text, line_index),
+                    new_text: edit.text.clone(),
+                })
+                .collect();
+            CodeActionOrCommand::CodeAction(CodeAction {
+                title: sign.title(),
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: Some(vec![radix_sign_diagnostic(sign, text, line_index)]),
+                edit: Some(workspace_edit(uri, edits)),
+                is_preferred: Some(true),
+                ..CodeAction::default()
+            })
+        })
+        .collect()
 }
 
 fn ordered(position: Position) -> (u32, u32) {

@@ -599,8 +599,8 @@ fn report_malformed(connection: &Connection, message: String) -> ServerResult<()
     Ok(())
 }
 
-/// The diagnostics to publish for `uri`: its findings and its hints, or
-/// none once closed.
+/// The diagnostics to publish for `uri`: its findings, its hints and its
+/// radix signs, or none once closed.
 fn diagnostics_of(uri: &Uri, document: Option<&Document>) -> PublishDiagnosticsParams {
     let diagnostics =
         document.map_or_else(Vec::new, |document| {
@@ -631,6 +631,9 @@ fn diagnostics_of(uri: &Uri, document: Option<&Document>) -> PublishDiagnosticsP
                     code_actions::diagnostic(hint, &document.text, &document.line_index)
                 }),
             );
+            diagnostics.extend(document.analysis.radix_signs.iter().map(|sign| {
+                code_actions::radix_sign_diagnostic(sign, &document.text, &document.line_index)
+            }));
             diagnostics
         });
     PublishDiagnosticsParams {
@@ -640,8 +643,8 @@ fn diagnostics_of(uri: &Uri, document: Option<&Document>) -> PublishDiagnosticsP
     }
 }
 
-/// The code actions at a range of an open document: its hints' quick fixes
-/// and the fix for the whole file. None for a document never opened, as
+/// The code actions at a range of an open document: its radix signs' and
+/// its hints' quick fixes and the fix for the whole file. None for a document never opened, as
 /// for its folds.
 fn code_actions_of(documents: &HashMap<String, Document>, request: Request) -> Response {
     let params: CodeActionParams = match serde_json::from_value(request.params) {
@@ -658,7 +661,14 @@ fn code_actions_of(documents: &HashMap<String, Document>, request: Request) -> R
     let actions = documents
         .get(uri.as_str())
         .map(|document| {
-            code_actions::actions(
+            let mut actions = code_actions::radix_sign_actions(
+                uri,
+                &document.analysis.radix_signs,
+                &document.text,
+                &document.line_index,
+                params.range,
+            );
+            actions.extend(code_actions::actions(
                 uri,
                 &document.analysis.hints,
                 &document.text,
@@ -670,7 +680,8 @@ fn code_actions_of(documents: &HashMap<String, Document>, request: Request) -> R
                         .get_or_init(|| code_actions::whole_file_edit(&document.text))
                         .clone()
                 },
-            )
+            ));
+            actions
         })
         .unwrap_or_default();
     Response::new_ok(request.id, actions)
