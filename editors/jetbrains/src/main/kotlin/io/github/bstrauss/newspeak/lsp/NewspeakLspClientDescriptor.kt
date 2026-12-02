@@ -24,7 +24,7 @@ class NewspeakLspClientDescriptor(project: Project, private val server: Path) :
 
     override val lspCustomization: LspCustomization = NewspeakLspCustomization
 
-    /** The server's own requests beside the protocol's: `newspeak/breakableLines`. */
+    /** The server's own requests beside the protocol's, which [NewspeakLanguageServer] declares. */
     override val lsp4jServerClass: Class<out LanguageServer> = NewspeakLanguageServer::class.java
 }
 

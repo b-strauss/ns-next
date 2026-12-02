@@ -35,6 +35,7 @@ import com.intellij.openapi.ui.TestDialogManager
 import com.intellij.openapi.ui.TestInputDialog
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
+import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
@@ -61,6 +62,7 @@ import com.intellij.xdebugger.breakpoints.XBreakpoint
 import com.intellij.xdebugger.breakpoints.XBreakpointListener
 import com.intellij.xdebugger.breakpoints.XLineBreakpoint
 import com.intellij.xdebugger.evaluation.EvaluationMode
+import com.intellij.xdebugger.evaluation.ExpressionInfo
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import com.intellij.xdebugger.frame.XCompositeNode
 import com.intellij.xdebugger.frame.XDebuggerTreeNodeHyperlink
@@ -85,9 +87,12 @@ import io.github.bstrauss.newspeak.library.CoreLibraryStore
 import io.github.bstrauss.newspeak.library.NewspeakCoreLibrary
 import io.github.bstrauss.newspeak.library.NewspeakCoreLibraryRoots
 import io.github.bstrauss.newspeak.library.NewspeakCoreLibraryRootsProvider
+import io.github.bstrauss.newspeak.lsp.ExpressionAtAnswer
 import io.github.bstrauss.newspeak.run.NewspeakConfigurationType
 import io.github.bstrauss.newspeak.run.NewspeakRunConfiguration
 import io.github.bstrauss.newspeak.settings.NewspeakSettings
+import org.eclipse.lsp4j.Position
+import org.eclipse.lsp4j.Range
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -661,8 +666,10 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
      * The Evaluate dialog's evaluator, the frame's: an expression over a
      * local answers its value, with children where it has some; one that
      * does not compile answers the agent's reason as its error. A hover
-     * offers every name, a send's too, since its evaluation is checked: one
-     * that would change the program is refused, and the dialog's writes.
+     * offers what the language server answers for the position -- a
+     * selector's send with its receiver, a name -- and nothing without
+     * it; its evaluation is checked: one that would change the program is
+     * refused, and the dialog's writes.
      */
     fun testEvaluateAnswersALocalsValue() {
         val program = program("Stops", STOPS)
@@ -677,16 +684,37 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
         assertEquals(listOf("[1]", "[2]", "[3]"), childrenOf(elements).keys.toList())
         assertTrue(evaluationError(frame, "count +").startsWith("the expression does not compile"))
 
-        val document = EditorFactory.getInstance().createDocument("count printString. platform nothing")
-        val evaluator = checkNotNull(frame.evaluator)
-        fun hovered(offset: Int): String? =
-            evaluator.getExpressionInfoAtOffsetAsync(project, document, offset, false).blockingGet(WAIT_SECONDS.toInt() * 1000)
-                ?.let { info -> info.textRange.subSequence(document.charsSequence).toString() }
-        assertEquals("count", hovered(2))
-        assertEquals("a send's name is hovered", "printString", hovered(8))
-        assertEquals("platform", hovered(22))
-        assertEquals("nothing", hovered(30))
-        assertNull("nor the room between names", hovered(18))
+        // The server's answers for the text, as `newspeak/expressionAt`
+        // gives them (`crates/ns-analyzer/src/expression_at.rs`).
+        val document = EditorFactory.getInstance().createDocument("count printString. (* count *)")
+        val hoverExpressions = HoverExpressions.getInstance(project)
+        val asked = CopyOnWriteArrayList<Position>()
+        hoverExpressions.server = { _, position ->
+            asked.add(position)
+            when (position.character) {
+                in 0..4 -> ExpressionAtAnswer(lspRange(0, 0, 5), "count", 1)
+                in 6..16 -> ExpressionAtAnswer(lspRange(0, 0, 17), "count printString", 1)
+                else -> null
+            }
+        }
+        try {
+            val evaluator = checkNotNull(frame.evaluator)
+            fun hovered(offset: Int): String? =
+                evaluator.getExpressionInfoAtOffsetAsync(project, document, offset, false).blockingGet(WAIT_SECONDS.toInt() * 1000)
+                    ?.let { info -> info.expressionText ?: info.textRange.subSequence(document.charsSequence).toString() }
+            assertEquals("count", hovered(2))
+            assertEquals("a selector is hovered with its receiver", "count printString", hovered(8))
+            assertNull("nothing in a comment", hovered(23))
+            assertEquals(listOf(Position(0, 2), Position(0, 8), Position(0, 23)), asked.toList())
+            assertEquals("the String \"3\"", presentationOf(evaluated(frame, checkNotNull(hovered(8)), hover = true)).value)
+        } finally {
+            hoverExpressions.server = null
+        }
+        assertNull(
+            "no hint without the server, never a guess from the text",
+            checkNotNull(frame.evaluator).getExpressionInfoAtOffsetAsync(project, document, 8, false)
+                .blockingGet(WAIT_SECONDS.toInt() * 1000),
+        )
 
         val refused = evaluationError(frame, "elements at: 1 put: 0", hover = true)
         assertTrue(refused, refused.startsWith("the evaluation would change the program: "))
@@ -1173,6 +1201,58 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
     }
 
     /**
+     * A hover over a selector evaluates the send the language server
+     * answers for it, its receiver with it, and over a cascade's later
+     * message the message after the cascade's receiver, the range the
+     * editor marks being the message alone: the agent is asked for
+     * `count printString` and `stream newLine`, never `printString` or
+     * `newLine` alone.
+     */
+    fun testAHoverOverASelectorAsksForItsSend() {
+        val faked = fakeSession()
+        val agent = identifiedAgent(faked, ::loggingAgentAnswer)
+        agent.configured.get(WAIT_SECONDS, TimeUnit.SECONDS)
+        agent.event("stopped", JsonObject().apply { addProperty("reason", "pause") })
+        faked.debugging.nextPause()
+        val frame = checkNotNull(faked.debugging.session.currentStackFrame)
+
+        val document = EditorFactory.getInstance().createDocument("stream print: count printString; newLine")
+        val hoverExpressions = HoverExpressions.getInstance(project)
+        hoverExpressions.server = { _, position ->
+            when (position.character) {
+                in 20..30 -> ExpressionAtAnswer(lspRange(0, 14, 31), "count printString", 1)
+                in 33..39 -> ExpressionAtAnswer(lspRange(0, 33, 40), "stream newLine", 1)
+                else -> null
+            }
+        }
+        val infos = try {
+            listOf(24, 35).map { offset ->
+                checkNotNull(
+                    checkNotNull(frame.evaluator).getExpressionInfoAtOffsetAsync(project, document, offset, false)
+                        .blockingGet(WAIT_SECONDS.toInt() * 1000),
+                )
+            }
+        } finally {
+            hoverExpressions.server = null
+        }
+        assertEquals(listOf(TextRange(14, 31), TextRange(33, 40)), infos.map(ExpressionInfo::textRange))
+        assertEquals("the range's own text", null, infos[0].expressionText)
+        assertEquals("stream newLine", infos[1].expressionText)
+
+        // As the platform's value hint evaluates an expression info: its text, else its range's.
+        for (info in infos) {
+            evaluated(frame, info.expressionText ?: info.textRange.subSequence(document.charsSequence).toString(), hover = true)
+        }
+        assertEquals(
+            listOf(
+                """{"expression":"count printString","frameId":1,"context":"hover"}""",
+                """{"expression":"stream newLine","frameId":1,"context":"hover"}""",
+            ),
+            agent.requests("evaluate").map(JsonObject::toString),
+        )
+    }
+
+    /**
      * A log expression of a breakpoint that stops is evaluated by the
      * session at the stop, once, in the top frame; a stop whose condition
      * or log message failed evaluates nothing.
@@ -1267,6 +1347,9 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
         }
 
     /** The agent's stop at the logging breakpoint whose condition failed, its error the `text`. */
+    /** The LSP range of characters [start] to [end] on [line]. */
+    private fun lspRange(line: Int, start: Int, end: Int): Range = Range(Position(line, start), Position(line, end))
+
     private fun failedConditionStop(): JsonObject = JsonObject().apply {
         addProperty("reason", "breakpoint")
         add("hitBreakpointIds", JsonArray().apply { add(LOGGED_BREAKPOINT) })

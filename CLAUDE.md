@@ -408,7 +408,11 @@ Rust 1.100.0, edition 2024, seven crates:
   (`method_names.rs`) answer a document's methods by the tools' names,
   with their ranges, and its module's id and version as the loader gives
   them, by which the plugin watches methods (`editor-support.md`,
-  "Method names"). It never runs a program: `disasm` compiles a module or
+  "Method names"); and `newspeak/expressionAt` (`expression_at.rs`) the
+  expression the debugger's value hint evaluates at a position, a
+  selector's send with its receiver, a name read, a cascade's later
+  message after its receiver, `null` where nothing is
+  (`editor-support.md`, "The hover's expression"). It never runs a program: `disasm` compiles a module or
   decodes an image, `inspect` reads an image without loading it, and neither runs
   the program's code (the interpreters `disasm` and the breakable lines
   bootstrap instantiate only the shipped core library). Its server dependencies

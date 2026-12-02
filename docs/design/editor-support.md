@@ -4,7 +4,7 @@
 > `semantic_tokens.rs`, `hover.rs`, `folding.rs`, `document_symbols.rs`, `hints/`,
 > `code_actions.rs`, the formatting answer in `server.rs`, the breakable
 > lines in `breakable.rs`, the method names and module identities in
-> `method_names.rs`; on
+> `method_names.rs`, the hover's expression in `expression_at.rs`; on
 > `ns_syntax::parse_for_editor` and `resolve_for_editor` in
 > `crates/ns-runtime/src/resolver/mod.rs`) and the JetBrains plugin
 > (`editors/jetbrains/`, its structure view in the `structure` package and
@@ -30,7 +30,10 @@
 > package), with line breakpoints on the lines the server's
 > `newspeak/breakableLines` answers, their block variants and pass
 > counts, and method and exception breakpoints ("Breakable lines";
-> [debugger.md](debugger.md), "The JetBrains plugin"). Run and Debug
+> [debugger.md](debugger.md), "The JetBrains plugin"), and a value hint
+> over the expression the server's `newspeak/expressionAt` answers --
+> a selector's send with its receiver, a name ("The hover's
+> expression"). Run and Debug
 > trace a program as its run configuration's "Developer Tool" tab and
 > the project's watched methods ask, the methods named by the server's
 > `newspeak/methodNames` ("Method names"), and the plugin shows the
@@ -1305,6 +1308,56 @@ names before a traced run. Both answer from the editor's analysis of
 the current text (`tests/protocol.rs`,
 `method_names_answer_the_tool_names`,
 `module_identity_answers_the_loader_s_id_and_version`).
+
+### The hover's expression
+
+The custom request `newspeak/expressionAt` (`expression_at.rs`) answers
+the expression the debugger's value hint evaluates at a position, so
+that the JetBrains plugin, which parses no Newspeak, marks and evaluates
+what the code computes there rather than the word under the pointer:
+`printString` in `point printString` alone would be a send to the
+frame's receiver, answering `an Object` where the code computes
+`Point(1, 2)`. Its params are `{ "textDocument": { "uri" }, "position" }`;
+its answer is `{ "range", "expression", "version" }` -- the range the
+editor marks, the text evaluated and the version of the document they
+were computed for, `null` for a document read from disk -- or `null`
+where nothing is evaluated. It answers from the analysis of the current
+text, a recovered module included, the targets collected once per
+version (`Analysis::expression_targets`), a chain of messages walked
+link by link.
+
+The rule is the one IntelliJ's Java and Kotlin debuggers follow for
+their value hints: the smallest expression of the source that holds
+the token under the pointer and, evaluated alone in the stopped frame,
+means what the code means there -- never a selector without its
+receiver.
+
+| Under the pointer | Evaluated |
+|---|---|
+| a name read -- a local, a slot, a parameter, `self`, an implicit-receiver send | the name |
+| a unary selector | the send up to and including it, its receiver chain with it: `b` in `a foo b c` is `a foo b` |
+| a keyword of a send | the whole keyword send, every part and argument, an implicit receiver's too |
+| a binary operator | the binary send: `*` in `a + b * c` is `a + b * c`, `+` is `a + b` |
+| the first message of a cascade | its send with the cascade's receiver |
+| a later message of a cascade | the message after the cascade's receiver, in parentheses where it is a binary send, the range the message alone: `newLine` in `s print: x; newLine` is `s newLine` |
+| `outer N` | `outer N` over `N`, an outer send with its message |
+| the target of an assignment, a slot's, a temporary's or a parameter's name in its declaration | the name, a read of what it declares |
+| a cascade on `self`, `super`, `outer N` or the implicit receiver | nothing: alone, its message would be a self, super or outer send, which reaches members the cascade's ordinary send does not (`r[semantics.send.cascade]`) |
+| `super` or `outer` alone, a literal, a comment, a string, a symbol, a pattern's selector, a class's name, a superclass clause, punctuation | nothing |
+
+A literal needs no evaluation: the editor shows its value already. A
+superclass clause runs in its class's factory scope, which no frame the
+debugger stops in is. A cascade's later message re-evaluates the
+cascade's receiver, as a hover is evaluated checked and changes nothing
+the program can see ([debugger.md](debugger.md), "Evaluation").
+The plugin asks the request off the event dispatch thread, refuses an
+answer for another version of the document than its client holds or
+made before an edit since, and shows no hint without an answer: with no
+server running yet, a guess from the text would evaluate a selector
+without its receiver, or a word in a comment ([debugger.md](debugger.md),
+"The JetBrains plugin"). Tested in `expression_at.rs` (every row of the
+table, a broken source, a chain of 20,000 links) and `tests/protocol.rs`
+(`expression_at_answers_the_send_a_selector_belongs_to`).
 
 ### Robustness
 

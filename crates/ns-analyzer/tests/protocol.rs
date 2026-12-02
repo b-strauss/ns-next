@@ -1521,3 +1521,74 @@ fn module_identity_answers_the_loader_s_id_and_version() {
     );
     shut_down(&client, server_thread);
 }
+
+#[track_caller]
+fn expression_at(client: &Connection, id: i32, uri: &str, line: u32, character: u32) -> Value {
+    request(
+        client,
+        id,
+        "newspeak/expressionAt",
+        json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": line, "character": character },
+        }),
+    )
+}
+
+/// The expression the debugger's value hint evaluates at a position: a
+/// selector's send with its receiver, a name read, a cascade's later
+/// message with the cascade's receiver written before it, each with the
+/// range the editor marks and the document's version; `null` in a
+/// comment, past the text and for a URI that names no readable file.
+#[test]
+fn expression_at_answers_the_send_a_selector_belongs_to() {
+    let (client, server_thread) = initialized_server();
+    let uri = "file:///C:/work/Demo.ns";
+    open_document(
+        &client,
+        uri,
+        indoc! {"
+            class Demo = () (
+              run = (
+                | point stream |
+                (* point printString *)
+                stream print: point printString; newLine.
+                ^point
+              )
+            ) : ()
+        "},
+    );
+    let range = |line: u32, start: u32, end: u32| {
+        json!({
+            "start": { "line": line, "character": start },
+            "end": { "line": line, "character": end },
+        })
+    };
+    assert_eq!(
+        expression_at(&client, 2, uri, 4, 24),
+        json!({
+            "range": range(4, 18, 35),
+            "expression": "point printString",
+            "version": 1,
+        })
+    );
+    assert_eq!(
+        expression_at(&client, 3, uri, 4, 38),
+        json!({
+            "range": range(4, 37, 44),
+            "expression": "stream newLine",
+            "version": 1,
+        })
+    );
+    assert_eq!(
+        expression_at(&client, 4, uri, 5, 6),
+        json!({ "range": range(5, 5, 10), "expression": "point", "version": 1 })
+    );
+    assert_eq!(expression_at(&client, 5, uri, 3, 13), Value::Null);
+    assert_eq!(expression_at(&client, 6, uri, 40, 0), Value::Null);
+    assert_eq!(
+        expression_at(&client, 7, "file:///C:/no/such/Missing.ns", 0, 0),
+        Value::Null
+    );
+    shut_down(&client, server_thread);
+}

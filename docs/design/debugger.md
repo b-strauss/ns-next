@@ -4431,7 +4431,10 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
 - **Checked** (`r[vm.activation.evaluation-checked]`;
   `interpreter/checked.rs`; tests
   `crates/ns-runtime/tests/debugger_checked_evaluation.rs`). The editor
-  evaluates a hover unasked, as the pointer rests on a name, so a hover's
+  evaluates a hover unasked, as the pointer rests on a name or a
+  selector -- the name, or the send the selector belongs to with its
+  receiver, as the language server answers it ([editor-support.md](editor-support.md),
+  "The hover's expression") -- so a hover's
   evaluation must change nothing the program can see:
   `Command::Evaluate { checked: true }`, which the DAP agent sends for an
   `evaluate` of the context `hover` alone. It follows V8's rule for a
@@ -6612,12 +6615,19 @@ evaluates it checked; the Evaluate dialog, the watches and the inline
 watches ask with an `XExpression`, sent without a context and evaluated
 unchecked (`testAHoverAsksWithTheHoverContext`). The platform's own
 origin of an evaluation, which would tell them apart otherwise, is
-internal API. A hover takes the identifier under the pointer, whether
-side effects are allowed or not, a name that is no variable included:
-such a name is a send of the receiver's, which a hover runs unasked, and
-its checked evaluation is refused where it would change the program, its
-reason the hint's text; one that does not end is aborted by the agent's
-hover bound. A frame's own variable has a
+internal API. A hover takes the expression the language server's
+`newspeak/expressionAt` answers for the pointer's position
+(`HoverExpressions`; [editor-support.md](editor-support.md), "The
+hover's expression"): over a selector the send it belongs to, its
+receiver with it -- `point printString` over `printString`, never
+`printString` alone, a send to the frame's receiver -- over a name the
+name, and nothing over a comment, a string or a literal; without the
+server's answer there is no hint, never a guess from the text
+(`testEvaluateAnswersALocalsValue`, `testAHoverOverASelectorAsksForItsSend`).
+Whether side effects are allowed changes nothing, since a hover runs
+its sends unasked and its checked evaluation is refused where it would
+change the program, its reason the hint's text; one that does not end
+is aborted by the agent's hover bound. A frame's own variable has a
 `NewspeakValueModifier` (`XValue.getModifier`), Set Value, which sends
 `setVariable` to the frame's `Locals` reference and has the platform read
 the frame again; a withheld value -- the agent's `readOnly` -- a value's
