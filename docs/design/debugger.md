@@ -4514,7 +4514,9 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
     "`show:` writes output", "an assignment writes a variable of a frame
     made before it", "a slot's initialization writes an object made
     before it", "`hash` draws an identity hash for an object made before
-    it", "it allocates too much" -- naming the selector the program sent,
+    it", "`<selector>` changes the program by reflection", "`<selector>`
+    changes the VM's resources", "it allocates too much" -- naming the
+    selector the program sent,
     the kernel's selector where a row is reached inside `Kernel.ns`
     (`MirrorEntry::reported`), so that the hover shows why it answered
     nothing. The stop serves on, the program as the hover found it.

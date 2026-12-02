@@ -11484,8 +11484,8 @@ compiled callee (`jit::called`, `jit::called_closure`) -- and the checks
 of `interpreter/checked.rs` stand at the stores, the mirror sends and the
 act path.
 
-`vm::run` drives `run_stretch::<false>` exactly as it did before the
-checked copy existed; it holds no test of the mode. The switch is inside
+`vm::run` drives `run_stretch::<false>` and holds no test of the
+mode. The switch is inside
 the cold `take_safepoint`: once the safepoint was served, it reads
 whether a checked evaluation runs (`Breakpoints::checked_marks`, set by
 the command that pushed one), and if so calls the cold, out-of-line
@@ -11495,8 +11495,8 @@ each of its safepoints itself (`served_safepoint`, never
 `AfterSafepoint` of the first safepoint that finds the evaluation ended,
 `run` going on as after any safepoint. `after_safepoint` in the checked
 mode resumes no frame in machine code. `decide_send_in::<CHECKED>` is
-left to the inliner, as `decide_send` was: forced inline it put two more
-copies of `act` into `vm::run` and broke its budget. The two cold sites
+left to the inliner, as `decide_send` is: forced inline, it puts two
+more copies of `act` into `vm::run`, over its budget. The two cold sites
 outside the run loop that decide a send -- `Message>>sendTo:`'s leaf and a
 VM error's `signal` -- and the first draw of an identity hash read the
 mode at run time, off the hot path.
