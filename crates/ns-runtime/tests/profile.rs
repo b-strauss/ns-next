@@ -95,13 +95,29 @@ fn profiled_through(
     // the first entry, and a body the breakpoint, step or zone stress mode
     // patches or frees leaves its machine code where these tests count.
     interpreter.set_jit_stress(false);
+    // Off whatever the environment says: the optimize stress mode inlines
+    // the sites these tests count at, so that their leaves are never
+    // called, and the deopt and invalidate stress modes free the copies
+    // over and over, each exit and miss of the baseline code they go back
+    // to counted beside the ones a test pins.
+    interpreter.set_optimize_stress(false);
+    interpreter.set_deopt_stress(false);
+    interpreter.set_invalidate_stress(false);
     #[cfg(debug_assertions)]
     {
+        // The cache stress mode vacates every cache at each safepoint, so
+        // that a site misses again where a test pins the stub its cell
+        // names.
+        interpreter.set_stress_caches(false);
         interpreter.set_stress_breakpoints(false);
         interpreter.set_stress_step(false);
         interpreter.set_stress_zone(false);
         interpreter.set_stress_scavenge(false);
         interpreter.set_stress_collect(false);
+        // A stop of the pause stress mode delivers the counts made so far,
+        // and so a body's before an install lets it die: the dead-body
+        // test would see it delivered alive.
+        interpreter.set_stress_pause(false);
     }
     prepare(&mut interpreter);
     let events = Rc::new(RefCell::new(Vec::new()));

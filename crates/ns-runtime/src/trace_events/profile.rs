@@ -355,6 +355,9 @@ enum Naming {
 struct SiteBody {
     code: Weak<CompiledCode>,
     naming: Naming,
+    /// Its place in the order the table first counted at its bodies,
+    /// which the flush names them in.
+    first_counted: u64,
 }
 
 /// A counted site's body as `ProfileTable::take` answers it: the body
@@ -400,9 +403,13 @@ pub(crate) struct ProfileTable {
     /// What a leaf noted of the last send it decided, at which site --
     /// the body held weakly; taken by the next exit.
     noted: Option<((Weak<CompiledCode>, usize), Noted)>,
-    /// The name of every body whose counts were delivered by its name,
-    /// having died since the flush that named it: a test's view of the
-    /// path (`Interpreter::profile_delivered_by_name`).
+    /// How many bodies the table has first counted at: the next one's
+    /// `first_counted`.
+    bodies_counted: u64,
+    /// The name of every body whose counts the last delivery made by its
+    /// name, having died since the flush that named it: a test's view of
+    /// the path (`Interpreter::profile_delivered_by_name`), one delivery's
+    /// worth, cleared at the next.
     pub(crate) delivered_by_name: Vec<String>,
 }
 
@@ -434,8 +441,10 @@ impl ProfileTable {
                             SiteBody {
                                 code: Rc::downgrade(code),
                                 naming: Naming::Unnamed,
+                                first_counted: self.bodies_counted,
                             },
                         );
+                        self.bodies_counted += 1;
                         self.unnamed += 1;
                     }
                 }
@@ -468,7 +477,7 @@ impl ProfileTable {
         for (address, body) in &self.bodies {
             if matches!(body.naming, Naming::Unnamed) {
                 match body.code.upgrade() {
-                    Some(code) => alive.push((*address, code)),
+                    Some(code) => alive.push((body.first_counted, *address, code)),
                     None => dead.push(*address),
                 }
             }
@@ -480,10 +489,14 @@ impl ProfileTable {
         for address in dead {
             self.forget(address);
         }
-        // In the order of the bodies' addresses, so that a run numbers
+        // In the order they were first counted at, as the trace numbers
+        // bodies in the order it first names them, so that a run numbers
         // them alike every time.
-        alive.sort_by_key(|(address, _)| *address);
+        alive.sort_by_key(|(first_counted, _, _)| *first_counted);
         alive
+            .into_iter()
+            .map(|(_, address, code)| (address, code))
+            .collect()
     }
 
     /// Records what the flush found of the body at `address`: its name,
@@ -554,6 +567,7 @@ impl ProfileTable {
                     let Some(SiteBody {
                         code,
                         naming: Naming::Admitted(name),
+                        ..
                     }) = bodies.get(&body)
                     else {
                         unreachable!("internal: a counted site's body is named before delivery");
@@ -605,6 +619,7 @@ impl ProfileTable {
             SiteBody {
                 code: Rc::downgrade(code),
                 naming: name.map_or(Naming::Refused, Naming::Admitted),
+                first_counted: 0,
             },
         );
     }
@@ -661,8 +676,12 @@ pub(crate) fn deliver(mutator: &mut Mutator<'_>) -> bool {
 /// version of which an install keeps among the tables' superseded ones
 /// -- until a full collection reclaims it (`Mutator::reclaim_ids`), which
 /// runs only at the run loop's safepoint, after its first flush, or
-/// between runs, after the run's end delivered the table, or before a
-/// checked evaluation at a stop, which delivered it too. A code-zone
+/// between runs, after the run's end delivered the table -- the
+/// collections served before a checked evaluation at a stop among the
+/// first: the stop is served at a safepoint, after its first flush, and a
+/// stop an unchecked evaluation comes back to is entered again through a
+/// safepoint whose first flush named what the evaluation counted at. A
+/// code-zone
 /// compaction, `free_dead_bodies` and a moved feedback base free machine
 /// code, never a body; an install's commit supersedes a mixin without
 /// dropping it.
@@ -684,6 +703,7 @@ pub(crate) fn at_flush(
     if !table.delivery_requested {
         return Vec::new();
     }
+    table.delivered_by_name.clear();
     let entries = table.take();
     let mut totals: HashMap<ProfileKind, u64> = HashMap::new();
     let mut named: Vec<(ProfileEntry, Option<String>)> = entries
