@@ -88,7 +88,7 @@ first.
 | Faster stress runs, round 2 -- the golden harness finding its goldens in one walk and building only the trials a filter selects, vacating the caches writing only the entries that hold something, a stop's tables hashing with the identity hasher, the optimizer's liveness iterating set bits and reaching its fixed point a word at a time with its intervals found once per compile, the resolver finding duplicate names in one pass, the remembered set's and the cells' verifications at a fraction of their cost, a mixin keeping only its declaration's header, and the unreached list measured afresh | Complete | 2026-11-30 | [faster-stress-runs-2](superpowers/plans/2026-11-30-1000-faster-stress-runs-2.md) |
 | The gates in the pull request's CI -- the end-of-batch gates moved from the development machine to the pull request, the suites built once per platform into a nextest archive every stress, image, cache and benchmark job runs from, the stress modes under the optimized lowering at a pull request and under both nightly on Linux, macOS and Windows, one runtime path filter, line tables only in the CI's debug builds, and the plugin's tests building the binaries as the suite does | Complete | 2026-11-30 | [ci-gates](superpowers/plans/2026-11-30-1341-ci-gates.md) |
 | `Message` to Primordial Soup's protocol, from a trial run of its test suites -- `Message` immutable with the primary factory `selector:arguments:`, a String selector its Symbol, arguments in a Collection a new Array and nil `{}`, `Message selector:`; `MessageNotUnderstood receiver:message:`; a message sent with the wrong number of arguments not understood, where a leaf or a slot accessor read or dropped one at exit status 0 (`runtime.message-send`); `IndexedCollection` handed out by `platform kernel` and `platform collections`; no class over a metaclass (`semantics.class.metaclass-not-subclassed`) | Complete | 2026-12-01 | -- |
-| An effect class on every row of the VM mirror, and the editor's hover evaluated checked -- each of the 278 rows pure, heap read, heap write (of what it allocates, its subject or an identity hash), control, reflective, input, output or resource, by one exhaustive match (`builtins/effect.rs`, `vm.mirror.effect-classified`); a checked evaluation, interpreted in the run loop's second instantiation, writing only what it made since its allocation marks, running a leaf by its class, drawing identity hashes from a counter of its own, moving no object, and refused with the change it would make (`interpreter/checked.rs`, `vm.activation.evaluation-checked`); the DAP agent checking an `evaluate` of the context `hover`, the plugin's value hint sending it and offering every name | Complete | 2026-12-02 | [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md) |
+| An effect class on every row of the VM mirror, and the editor's hover evaluated checked -- each of the 278 rows pure, heap read, heap write (of what it allocates, its subject or an identity hash), control, reflective, input, output or resource, by one exhaustive match (`builtins/effect.rs`, `vm.mirror.effect-classified`); a checked evaluation, interpreted in the run loop's second instantiation, writing only what it made since its allocation marks, running a leaf by its class, drawing identity hashes from a counter of its own, moving no object, and refused with the change it would make (`interpreter/checked.rs`, `vm.activation.evaluation-checked`); the DAP agent checking an `evaluate` of the context `hover`, the plugin's value hint sending it over the expression the language server's `newspeak/expressionAt` answers | Complete | 2026-12-02 | [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9476,6 +9476,25 @@ evaluation unchecked.
 - **The hover**: the DAP agent evaluates an `evaluate` of the context
   `hover` checked and every other context, and the MCP server's
   `debug_evaluate`, unchecked; the plugin's value hint sends the context
-  `hover`, the Evaluate dialog and the watches none, and a hover offers
-  every name, a send's included ([debugger.md](design/debugger.md),
-  "Launching, the start and the end", "The JetBrains plugin").
+  `hover`, the Evaluate dialog and the watches none
+  ([debugger.md](design/debugger.md), "Launching, the start and the
+  end", "The JetBrains plugin").
+- **The hover's expression**: the language server's
+  `newspeak/expressionAt` (`expression_at.rs`) answers the expression
+  under the pointer from the AST -- a selector with its receiver, a
+  keyword send whole, a cascade's later message only on a temporary, a
+  parameter or a private slot -- and the scope whose names it reads; the
+  plugin shows a hint only where the stopped frame sees that scope, and
+  none without the server ([editor-support.md](design/editor-support.md),
+  "The hover's expression").
+- **The boot path invisible to a run**: a run behaves alike whether the
+  embedded shipped code was decoded or the shipped source compiled --
+  the stress modes paced by live symbols, their schedules restarted at
+  the boot's end, `NS_NEXT_COMPILE_SHIPPED=1` forcing the compiled boot
+  in a debug build -- but for the global cache's group placement
+  (`vm.compiler.boot-path-invisible`; [core-library.md](design/core-library.md),
+  "The embedded shipped code").
+- **A writer let go is finished**: the DAP agent finishes the writer of
+  a session that ended before the program, so a `disconnect`'s response
+  is written before the process ends ([debugger.md](design/debugger.md),
+  "Launching, the start and the end").
