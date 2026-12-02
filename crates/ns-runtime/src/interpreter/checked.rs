@@ -181,9 +181,23 @@ fn frame_is_the_evaluations<'gc>(
 
 /// Whether the activation of `frame`, running or suspended, is the
 /// evaluation's base or one of the activations above it: met on the walk
-/// from the top of the stack down to the base. The walk ends at the base,
-/// so that a refused store -- into a program frame below it -- costs the
-/// evaluation's own depth, never the program's.
+/// from the top of the stack down to the base.
+///
+/// Exact in both directions, however the frame is reached -- a block
+/// whose home is suspended included: the running activations of a run,
+/// live and suspended alike, form one chain of senders from the top
+/// (`WalkedActivation::sender`). A resumed activation returns to its
+/// suspended sender, and each suspended frame names the frame it returns
+/// to, down to the run's floor (`Heap::suspend_activations`), which lies
+/// below the evaluation's base, since the evaluation runs within the run
+/// it stopped. No activation runs off that chain -- there are no
+/// processes -- so a running frame above the base is met before it, and
+/// one not met lies below it: the program's, its frame object reified
+/// during the evaluation or not.
+///
+/// Bounded by the evaluation's own depth: the walk ends at the base, so
+/// that a refused store into a program frame below it never walks the
+/// program's stack.
 fn lies_above_the_base<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> bool {
     let heap = &mutator.heap;
     let mut walked = heap.top_activation().map(WalkedActivation::Live);

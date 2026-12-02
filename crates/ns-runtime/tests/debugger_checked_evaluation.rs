@@ -551,6 +551,69 @@ fn a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes() {
     }
 }
 
+/// Under the suspend stress mode, which suspends every activation of the
+/// run into its frame at the safepoints its schedule picks and resumes
+/// only the top one, the hover's own frame is suspended while a block it
+/// made writes the hover's temporary by reference -- a `StoreOuterLocal`
+/// under the reference lowering, as
+/// `a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes`
+/// pins -- and the write passes, the suspended frame lying above the
+/// evaluation's base; an assignment to the stopped frame's local, whose
+/// activation is suspended below the base, stays refused. The suspensions
+/// the run made past those of a twin run whose stop evaluates nothing are
+/// the hover's.
+#[cfg(debug_assertions)]
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_writing_its_suspended_frames_temporary_passes() {
+    let suspended_run = |hover: bool| {
+        let (mut interpreter, instance) = writes_instance(Lowering::Reference);
+        interpreter.set_stress_suspend(true);
+        let stop = Stop {
+            module: "Writes",
+            source: WRITES,
+            selector: "stopping",
+            stop_at: "x:: x + 1.",
+        };
+        let (answers, _, result) = served_at_a_stop_in(
+            &mut interpreter,
+            &instance,
+            &stop,
+            move |remote| {
+                hover.then(|| {
+                    let written = label(evaluate(
+                        remote,
+                        "| t | 1 to: 2000 do: [:each | t:: each]. t",
+                        true,
+                    ));
+                    let refused = refusal(evaluate(
+                        remote,
+                        "1 to: 2000 do: [:each | x:: each]. x",
+                        true,
+                    ));
+                    (written, refused)
+                })
+            },
+            true,
+        );
+        let result = expect_ok(result, "stopping");
+        assert_eq!(small_integer(&mut interpreter, &result), 2);
+        (answers, interpreter.stress_suspensions())
+    };
+    let (answers, with_the_hover) = suspended_run(true);
+    let (_, without) = suspended_run(false);
+    let (written, refused) = answers.expect("the hover evaluated");
+    assert_eq!(written, "2000");
+    assert_eq!(
+        refused,
+        format!("{SIDE_EFFECT}an assignment writes a variable of a frame made before it")
+    );
+    assert!(
+        with_the_hover > without,
+        "the hover's frames were suspended: {with_the_hover} against {without}"
+    );
+}
+
 /// `at:put:` into an `Array` the program made is refused, the element
 /// unchanged; into one the hover made, it passes.
 // spec: vm.activation.evaluation-checked
