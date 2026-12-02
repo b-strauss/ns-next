@@ -431,6 +431,10 @@ impl Interpreter {
             }
             self.serve_pending_collection();
         }
+        debug_assert!(
+            !self.world.collection_requested() && !self.world.scavenge_requested(),
+            "internal: a collection or scavenge is still requested after {PENDING_COLLECTION_ROUNDS} rounds before a checked evaluation"
+        );
     }
 }
 
