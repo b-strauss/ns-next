@@ -299,6 +299,49 @@ mod tests {
         }
     }
 
+    /// A block an evaluation creates writes the evaluation's temporary,
+    /// which no other block shares: by reference into the evaluation's
+    /// frame (`StoreOuterLocal` of depth 1) under the reference lowering,
+    /// through the indirection vector the evaluation makes under the
+    /// optimized one, which puts every variable a block writes into one --
+    /// what `debugger_checked_evaluation`'s
+    /// `a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes`
+    /// relies on to reach the checked `StoreOuterLocal`.
+    // spec: vm.activation.evaluation-checked
+    #[test]
+    fn a_block_in_an_evaluation_writes_its_temporary_by_reference_or_through_a_vector() {
+        for lowering in [Lowering::Optimized, Lowering::Reference] {
+            let stop = stopped(COUNTER, &["Counter"], lowering);
+            let code = compiled(&stop, "| t | [:u | t:: u. t] value: 5", &[], lowering);
+            let block = code
+                .body()
+                .created_blocks()
+                .next()
+                .expect("the evaluation creates its block")
+                .code
+                .clone();
+            let by_reference = block.instructions().iter().any(|instruction| {
+                matches!(instruction, Instruction::StoreOuterLocal { depth: 1, .. })
+            });
+            let through_a_vector = block
+                .instructions()
+                .iter()
+                .any(|instruction| matches!(instruction, Instruction::StoreVector { .. }));
+            match lowering {
+                Lowering::Reference => assert!(
+                    by_reference && !through_a_vector,
+                    "{lowering:?}: {:?}",
+                    block.instructions()
+                ),
+                Lowering::Optimized => assert!(
+                    through_a_vector && !by_reference,
+                    "{lowering:?}: {:?}",
+                    block.instructions()
+                ),
+            }
+        }
+    }
+
     #[test]
     fn an_assignment_writes_the_frame_variable() {
         for lowering in [Lowering::Optimized, Lowering::Reference] {

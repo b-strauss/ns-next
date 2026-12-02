@@ -532,6 +532,25 @@ fn a_block_in_the_hover_assigning_its_own_local_passes() {
     }
 }
 
+/// A block the hover made writes the hover's own temporary, which no
+/// other block shares, through its frame's registers by reference -- a
+/// `StoreOuterLocal` into the hover's frame under the reference lowering,
+/// an indirection vector the hover made under the optimized one, which
+/// puts every variable a block writes into one (`compiler::evaluation`'s
+/// `a_block_in_an_evaluation_writes_its_temporary_by_reference_or_through_a_vector`
+/// pins both) -- and the hover answers the written value: the frame lies
+/// above the evaluation's base.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_block_in_the_hover_writing_the_hovers_temporary_by_reference_passes() {
+    for lowering in LOWERINGS {
+        let written = at_the_writes_stop(lowering, |remote| {
+            label(evaluate(remote, "| t | [:u | t:: u. t] value: 5", true))
+        });
+        assert_eq!(written, "5", "{lowering:?}");
+    }
+}
+
 /// `at:put:` into an `Array` the program made is refused, the element
 /// unchanged; into one the hover made, it passes.
 // spec: vm.activation.evaluation-checked
