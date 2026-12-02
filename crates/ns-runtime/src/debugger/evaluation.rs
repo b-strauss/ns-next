@@ -29,7 +29,7 @@ use super::{
     Stop,
 };
 use crate::bytecode::{CompiledCode, may_have_run};
-use crate::heap::{ActivationReference, FrameReference, NewClosure};
+use crate::heap::{ActivationReference, AllocationMarks, FrameReference, NewClosure};
 use crate::interpreter::{
     Arguments, EVALUATION_DEPTH_RESERVE, FeedbackBase, MAX_ACTIVATION_DEPTH, Mutator, Step,
     StepArguments,
@@ -66,6 +66,16 @@ pub(crate) const NO_SOURCE: &str = "the frame's source is not known";
 /// activation.
 pub(crate) const NO_ROOM: &str = "the stack has no room for the evaluation";
 
+/// What precedes what a checked evaluation would change in the error that
+/// ends it -- "`at:put:` writes an object made before it", "`show:`
+/// writes output" -- so that the hover shows why it answered nothing
+/// (`docs/design/debugger.md`, "Evaluation").
+#[expect(
+    dead_code,
+    reason = "the checks of a checked evaluation's effects raise it"
+)]
+pub(crate) const SIDE_EFFECT: &str = "the evaluation would change the program: ";
+
 /// An expression compiled for an evaluation, and the marked objects it
 /// names, in the order its block takes them as arguments
 /// (`docs/design/debugger.md`, "Marking objects").
@@ -86,6 +96,20 @@ pub(crate) struct RunningEvaluation {
     /// its base, the termination's signal, answers that it was aborted,
     /// whatever an `ensure:` block it ran raised on the way.
     aborted: bool,
+    /// For a checked evaluation, where the next allocation went when it
+    /// was pushed, which tells the objects it made from the program's;
+    /// `None` for an unchecked one. While it is `Some` the run loop runs
+    /// its checked instantiation (`vm::run`; `docs/design/debugger.md`,
+    /// "Evaluation").
+    marks: Option<AllocationMarks>,
+}
+
+impl RunningEvaluation {
+    /// The allocation marks of a checked evaluation; `None` for an
+    /// unchecked one.
+    pub(crate) fn marks(&self) -> Option<AllocationMarks> {
+        self.marks
+    }
 }
 
 /// What an evaluation answered, held until the stop takes it.
@@ -424,7 +448,9 @@ fn assignabilities(
 }
 
 /// Begins evaluating `code`, compiled by `compile` for the frame at index
-/// `frame` of `stop`'s stack, with `arguments`, its parameters: the frame
+/// `frame` of `stop`'s stack, with `arguments`, its parameters -- checked,
+/// interpreted in the run loop's checked instantiation, when `checked` is
+/// set, with the allocation marks taken as it is pushed: the frame
 /// loses the registers the leftover analysis finds tainted at the program
 /// counter it stores, which a block reading it by reference would read
 /// otherwise, is reified, as a `MakeClosure` in it would reify it, and goes
@@ -448,6 +474,7 @@ pub(crate) fn begin<'gc>(
     frame: usize,
     code: Rc<CompiledCode>,
     arguments: &[Value<'gc>],
+    checked: bool,
 ) -> Result<(), &'static str> {
     let frames = stop.frames(mutator);
     let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
@@ -457,19 +484,22 @@ pub(crate) fn begin<'gc>(
         code,
         arguments,
         Continuation::Evaluated,
+        checked,
     )
 }
 
 /// `begin` in `stack_frame`, the frame `code` was compiled for, its base
 /// going on with `then` once it returns: `Continuation::Evaluated`, or,
 /// for a method breakpoint's condition at an exit by an unwind,
-/// `Continuation::ExitEvaluated` with the unwind it interrupted.
+/// `Continuation::ExitEvaluated` with the unwind it interrupted; checked
+/// when `checked` is set.
 pub(crate) fn begin_in<'gc>(
     mutator: &mut Mutator<'gc>,
     stack_frame: &StackFrame,
     code: Rc<CompiledCode>,
     arguments: &[Value<'gc>],
     then: Continuation<'gc>,
+    checked: bool,
 ) -> Result<(), &'static str> {
     if let StackFrame::Running(activation) = stack_frame {
         mutator.heap.nil_tainted_registers(*activation);
@@ -477,6 +507,10 @@ pub(crate) fn begin_in<'gc>(
     }
     let captured_frame = stack::reified(&mut mutator.heap, stack_frame);
     retain_reached_frames(mutator, captured_frame, farthest_reach(&code));
+    // Taken before the expression's closure is made, so that the closure,
+    // the evaluation's own, counts among what it made; the stopped frame's
+    // object, reified above, is the program's.
+    let marks = checked.then(|| mutator.heap.allocation_marks());
     let closure = mutator.new_closure(NewClosure {
         code,
         captured_frame,
@@ -491,6 +525,7 @@ pub(crate) fn begin_in<'gc>(
         Some(RunningEvaluation {
             exception: None,
             aborted: false,
+            marks,
         }),
         raise,
     );

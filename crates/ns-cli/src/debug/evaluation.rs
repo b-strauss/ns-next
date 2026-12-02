@@ -54,6 +54,7 @@ impl Agent {
         let command = Command::Evaluate {
             frame,
             expression: arguments.expression,
+            checked: false,
         };
         let conversion = Conversion::Evaluated {
             generation: self.stop.generation(),
@@ -184,7 +185,11 @@ impl Agent {
                     generation: self.stop.generation(),
                     frame,
                 };
-                let command = Command::Evaluate { frame, expression };
+                let command = Command::Evaluate {
+                    frame,
+                    expression,
+                    checked: false,
+                };
                 if self.forward_converted(connection, request, command, conversion) {
                     self.force_return_evaluating = true;
                 }

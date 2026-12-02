@@ -708,6 +708,16 @@ impl Breakpoints {
         self.evaluation.is_some()
     }
 
+    /// The allocation marks of the checked evaluation that runs; `None`
+    /// while none runs or the one that runs is unchecked. The run loop
+    /// asks at each safepoint, where an evaluation begins and ends, which
+    /// of its instantiations runs (`vm::run`).
+    pub(crate) fn checked_marks(&self) -> Option<crate::heap::AllocationMarks> {
+        self.evaluation
+            .as_ref()
+            .and_then(super::evaluation::RunningEvaluation::marks)
+    }
+
     /// Whether a token or a reach whose stop was not made waits for its
     /// frame's fetch of the slot again. The pause stress mode evaluates
     /// nothing then: the suspend stress mode follows the token only to the

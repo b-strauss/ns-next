@@ -1,0 +1,243 @@
+//! A checked evaluation at a stop (`docs/design/debugger.md`,
+//! "Evaluation"): the editor's hover evaluates an expression that must
+//! change nothing the program can see, and runs it in an interpreted run
+//! loop of its own, which never enters machine code.
+
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use indoc::indoc;
+use ns_runtime::debugger::{Evaluation, LineBreakpoint, ModuleName};
+use ns_runtime::{
+    Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Lowering,
+    Root, StopReason, Symbol,
+};
+
+/// How long the agent waits for an event before it fails the test: long
+/// enough for a debug build under a loaded machine.
+const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `twice:` is warmed into machine code by `warm`; `checked` and
+/// `unchecked` each hold the statement a breakpoint stops at, and each is
+/// run once, so that neither is compiled by its own entries.
+const TWICE: &str = indoc! {"
+    class Twice = Object new () (
+      public twice: number = (
+        ^number + number
+      )
+      public warm = (
+        | sum ::= 0. |
+        1 to: 1000 do: [:index | sum:: sum + (self twice: index)].
+        ^sum
+      )
+      public checked = (
+        ^0
+      )
+      public unchecked = (
+        ^1
+      )
+    ) : ()
+"};
+
+fn expect_ok(result: HostResult, what: &str) -> Root {
+    match result {
+        Ok(root) => root,
+        Err(HostSignal::Return) => panic!("{what}: a non-local return escaped"),
+        Err(HostSignal::Error(error)) => {
+            panic!("{what}: unexpected Newspeak error: {}", error.message)
+        }
+    }
+}
+
+/// An instance of `TWICE`'s module class under `lowering`, the JIT as the
+/// environment leaves it.
+fn instance(lowering: Lowering) -> (Interpreter, Root) {
+    let module = ns_syntax::parse(TWICE).expect("parse");
+    let resolved = ns_runtime::resolve(
+        module,
+        TWICE.into(),
+        ns_runtime::SourceOrigin::File("test.ns".into()),
+    )
+    .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap_with(lowering);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    (interpreter, instance)
+}
+
+/// Whether the JIT's counters mean what the test asserts: machine code
+/// exists in this build, the environment leaves it on, and no stress mode
+/// changes when it compiles and exits.
+fn counters_are_exact() -> bool {
+    cfg!(ns_jit)
+        && std::env::var_os("NS_NEXT_NO_JIT").is_none()
+        && !std::env::vars_os().any(|(name, value)| {
+            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
+                && !value.is_empty()
+                && value != "0"
+        })
+}
+
+/// The entries into machine code the statistics count: a push's and a
+/// call's.
+fn entries(statistics: &JitStatistics) -> u64 {
+    statistics.machine_entries + statistics.called_entries
+}
+
+/// The offset of the start of the line of `TWICE` that holds `text`.
+fn line_start(text: &str) -> u32 {
+    let found = TWICE
+        .find(text)
+        .unwrap_or_else(|| panic!("the source holds {text}"));
+    let start = TWICE[..found].rfind('\n').map_or(0, |newline| newline + 1);
+    u32::try_from(start).expect("a test's source is small")
+}
+
+/// The next event, which must come.
+fn next(remote: &DebugRemote) -> Event {
+    remote
+        .next_event(EVENT_TIMEOUT)
+        .expect("the program answers")
+}
+
+/// Runs `selector` on `instance` with a breakpoint at the line holding
+/// `stop_at`, has `agent` serve the stop -- the remote's thread continues
+/// it once `agent` returned -- and answers what `agent` answered and the
+/// entries into machine code the run made.
+fn at_a_stop<T: Send + 'static>(
+    interpreter: &mut Interpreter,
+    instance: &Root,
+    selector: &str,
+    stop_at: &str,
+    agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+) -> (T, u64) {
+    let remote = interpreter.attach_debugger();
+    remote.send(Command::SetBreakpoints {
+        module: ModuleName::named("Twice"),
+        breakpoints: vec![LineBreakpoint::at_offset(line_start(stop_at))],
+    });
+    let (answers, answered) = mpsc::channel();
+    let agent = thread::spawn(move || {
+        assert!(matches!(next(&remote), Event::Breakpoints { .. }));
+        assert!(matches!(
+            next(&remote),
+            Event::Stopped {
+                reason: StopReason::Breakpoint { .. },
+                ..
+            }
+        ));
+        answers.send(agent(&remote)).expect("the test waits");
+        remote.send(Command::Continue);
+        assert!(matches!(next(&remote), Event::Continued));
+        // Held until the run ended, so that the run does not take the
+        // remote's departure for a detach.
+        remote
+    });
+    let before = entries(&interpreter.jit_statistics());
+    let result = interpreter.send(instance, Symbol::intern(selector), &[]);
+    let after = entries(&interpreter.jit_statistics());
+    drop(agent.join().expect("the agent's thread"));
+    expect_ok(result, selector);
+    let answer = answered.recv().expect("the agent answered");
+    (answer, after - before)
+}
+
+/// What evaluating `expression` in the stopped frame answers, `checked`
+/// as asked.
+fn evaluate(remote: &DebugRemote, expression: &str, checked: bool) -> Evaluation {
+    remote.send(Command::Evaluate {
+        frame: 0,
+        expression: String::from(expression),
+        checked,
+    });
+    match next(remote) {
+        Event::Evaluated(evaluation) => evaluation,
+        other => panic!("the answer of {expression} was expected, not {other:?}"),
+    }
+}
+
+/// The label of the value `evaluation` answered, which must be one.
+fn label(evaluation: Evaluation) -> String {
+    match evaluation {
+        Evaluation::Value(value) => value.label,
+        other => panic!("a value was expected, not {other:?}"),
+    }
+}
+
+/// A checked evaluation answers what the expression answers, and runs
+/// interpreted: the method it sends, compiled beforehand, is never entered
+/// in machine code, where an unchecked evaluation of the same expression
+/// calls it there. Under the optimized lowering only, the one the JIT
+/// compiles.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_checked_evaluation_runs_interpreted_and_answers() {
+    let (mut interpreter, instance) = instance(Lowering::Optimized);
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("warm"), &[]),
+        "warm",
+    );
+    let (checked, checked_entries) =
+        at_a_stop(&mut interpreter, &instance, "checked", "^0", |remote| {
+            label(evaluate(remote, "self twice: 21", true))
+        });
+    let (unchecked, unchecked_entries) =
+        at_a_stop(&mut interpreter, &instance, "unchecked", "^1", |remote| {
+            label(evaluate(remote, "self twice: 21", false))
+        });
+    assert_eq!(checked, "42");
+    assert_eq!(unchecked, "42");
+    if counters_are_exact() {
+        assert!(
+            interpreter.jit_statistics().compiled_bodies > 0,
+            "`warm` compiled `twice:`"
+        );
+        assert_eq!(
+            checked_entries, 0,
+            "a checked evaluation enters no machine code"
+        );
+        assert!(
+            unchecked_entries > 0,
+            "an unchecked evaluation calls the compiled `twice:`, which the test relies on"
+        );
+    }
+}
+
+/// A checked evaluation that loops without end is aborted as any
+/// evaluation is, its loop never switched into machine code however often
+/// it jumps back, and the stop it was asked at serves on: a second checked
+/// evaluation there answers, and the program runs to its end.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn an_aborted_checked_evaluation_leaves_its_stop_serving() {
+    let (mut interpreter, instance) = instance(Lowering::Optimized);
+    let ((taken, aborted, again), entered) =
+        at_a_stop(&mut interpreter, &instance, "checked", "^0", |remote| {
+            remote.send(Command::Evaluate {
+                frame: 0,
+                expression: String::from("[true] whileTrue: []"),
+                checked: true,
+            });
+            thread::sleep(Duration::from_millis(50));
+            remote.send(Command::AbortEvaluation);
+            let taken = next(remote);
+            let aborted = next(remote);
+            let again = label(evaluate(remote, "self twice: 2", true));
+            (taken, aborted, again)
+        });
+    assert!(
+        matches!(taken, Event::AbortTaken),
+        "the abort was taken, not {taken:?}"
+    );
+    assert!(
+        matches!(aborted, Event::Evaluated(Evaluation::Aborted)),
+        "the evaluation was aborted, not {aborted:?}"
+    );
+    assert_eq!(again, "4");
+    if counters_are_exact() {
+        assert_eq!(entered, 0, "a checked evaluation's loop stays interpreted");
+    }
+}
+
+mod support;

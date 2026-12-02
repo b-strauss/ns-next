@@ -1424,6 +1424,20 @@ run.
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`semantics.depth-limit`](language/semantics.md#r-semantics.depth-limit)
 
+r[vm.activation.evaluation-checked]
+A checked evaluation -- the editor's hover -- runs in the run loop's
+checked instantiation, interpreted: no push, send, return, backward jump
+or safepoint within it enters or resumes machine code, so that every
+send it makes passes that instantiation's own copy of the send path; and
+it writes no object made before it, the objects it made told apart by
+the allocation marks taken as it was pushed. The program's instantiation
+pays nothing for it: the loop chooses between the two only at a
+safepoint, where an evaluation begins and ends.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.slot.write`](runtime.md#r-runtime.slot.write),
+[`semantics.object`](language/semantics.md#r-semantics.object)
+
 r[vm.activation.debugger-unwinds-through-the-unwinder]
 A restart and a forced return name their target by its frame object and
 are carried by the one unwinder, every `ensure:` and `ifCurtailed:`

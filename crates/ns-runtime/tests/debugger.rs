@@ -12526,6 +12526,7 @@ mod evaluation {
             Command::Evaluate {
                 frame,
                 expression: expression.to_owned(),
+                checked: false,
             },
         ) {
             Event::Evaluated(evaluation) => evaluation,
@@ -12559,6 +12560,7 @@ mod evaluation {
             Command::Evaluate {
                 frame,
                 expression: expression.to_owned(),
+                checked: false,
             },
         ) {
             Event::Refused { command, reason } => {
@@ -13416,6 +13418,7 @@ mod evaluation {
         remote.send(Command::Evaluate {
             frame: 0,
             expression: ENDLESS.to_owned(),
+            checked: false,
         });
         thread::sleep(PAUSE_DELAY);
     }
@@ -13509,6 +13512,7 @@ mod evaluation {
                         remote.send(Command::Evaluate {
                             frame: 0,
                             expression: evaluated,
+                            checked: false,
                         });
                         thread::sleep(PAUSE_DELAY);
                         remote.pause();
@@ -13616,6 +13620,7 @@ mod evaluation {
                     remote.send(Command::Evaluate {
                         frame: 0,
                         expression: String::from("[true] whileTrue: []"),
+                        checked: false,
                     });
                     thread::sleep(PAUSE_DELAY);
                     remote.send(Command::AbortEvaluation);
@@ -14019,6 +14024,7 @@ mod evaluation {
                     remote.send(Command::Evaluate {
                         frame: 0,
                         expression: String::from("self descend: 500"),
+                        checked: false,
                     });
                     thread::sleep(PAUSE_DELAY);
                     remote.send(Command::Terminate);
@@ -14844,6 +14850,7 @@ mod conditions {
                     let command = Command::Evaluate {
                         frame: 0,
                         expression: "counter value".to_owned(),
+                        checked: false,
                     };
                     let first = match request(remote, command) {
                         Event::Evaluated(Evaluation::Value(value)) => value.label,
@@ -15787,6 +15794,7 @@ mod restarting {
             Command::Evaluate {
                 frame,
                 expression: expression.to_owned(),
+                checked: false,
             },
         ) {
             Event::Evaluated(Evaluation::Value(value)) => value.id,
@@ -17237,6 +17245,7 @@ mod marking {
             Command::Evaluate {
                 frame,
                 expression: expression.to_owned(),
+                checked: false,
             },
         ) {
             Event::Evaluated(evaluation) => evaluation,
@@ -17417,6 +17426,7 @@ mod marking {
                 remote.send(Command::Evaluate {
                     frame: 0,
                     expression: String::from("self relayout"),
+                    checked: false,
                 });
                 expect_breakpoints(remote, "Relayout");
                 match remote.next_event(EVENT_TIMEOUT) {
@@ -17506,6 +17516,7 @@ mod marking {
                     remote.send(Command::Evaluate {
                         frame: 0,
                         expression: String::from("self rename"),
+                        checked: false,
                     });
                     let mut answer = remote.next_event(EVENT_TIMEOUT);
                     while let Some(Event::Breakpoints { .. }) = answer {
@@ -17619,6 +17630,7 @@ mod marking {
                     remote.send(Command::Evaluate {
                         frame: 0,
                         expression: String::from("self rename"),
+                        checked: false,
                     });
                     let mut answer = remote.next_event(EVENT_TIMEOUT);
                     while let Some(Event::Breakpoints { .. }) = answer {
@@ -17705,6 +17717,7 @@ mod marking {
                     remote.send(Command::Evaluate {
                         frame: 0,
                         expression: String::from("self rename"),
+                        checked: false,
                     });
                     let mut answer = remote.next_event(EVENT_TIMEOUT);
                     while let Some(Event::Breakpoints { .. }) = answer {
@@ -18419,6 +18432,7 @@ mod memory_view {
                     Command::Evaluate {
                         frame: 1,
                         expression: String::from("Value"),
+                        checked: false,
                     },
                 ) {
                     Event::Evaluated(Evaluation::Value(value)) => value,
@@ -18696,6 +18710,7 @@ mod memory_view {
                     Command::Evaluate {
                         frame: 0,
                         expression: expression.to_owned(),
+                        checked: false,
                     },
                 ) {
                     Event::Evaluated(Evaluation::Value(_)) => {}

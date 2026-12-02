@@ -664,6 +664,18 @@ impl<'gc> StackExhausted<'gc> {
 #[derive(Debug)]
 pub(crate) struct PushRefused;
 
+/// Where eden's bump cursor and the old space's top stood when a checked
+/// evaluation was pushed (`Heap::allocation_marks`): every object at or
+/// above them is one the evaluation made, which it may write, since the
+/// program cannot reach it (`docs/design/debugger.md`, "Evaluation").
+/// Byte offsets in the object space, which no collection keeps meaning
+/// what they meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AllocationMarks {
+    eden: usize,
+    old: usize,
+}
+
 /// Names the refusal and nothing of the header, which holds a value.
 impl std::fmt::Debug for StackExhausted<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3221,6 +3233,42 @@ impl<'gc> Heap<'gc> {
             .checked_mul(8)
             .is_some_and(|bytes| bytes <= old.end - old.base);
         inside_the_reservation && Vec::<u64>::new().try_reserve_exact(field_count).is_ok()
+    }
+
+    /// Where the next allocation goes now, young and old: what a checked
+    /// evaluation takes as it is pushed, so that it can tell the objects
+    /// it made from the program's (`made_since`;
+    /// `docs/design/debugger.md`, "Evaluation").
+    pub(crate) fn allocation_marks(&self) -> AllocationMarks {
+        AllocationMarks {
+            eden: self.space.region(RegionName::Eden).top,
+            old: self.space.region(RegionName::Old).top,
+        }
+    }
+
+    /// Whether `object` was allocated after `marks` were taken: in eden at
+    /// or above eden's mark, or in the old space at or above its mark. A
+    /// survivor space holds only what a scavenge moved there, older than
+    /// any mark. Every collection moves objects across the marks, so they
+    /// mean nothing past one: a checked evaluation that collects ends
+    /// refused.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the checks of a checked evaluation's writes are its readers"
+        )
+    )]
+    pub(crate) fn made_since(&self, marks: AllocationMarks, object: ObjectReference<'gc>) -> bool {
+        self.check_object_origin(object);
+        let Ok(offset) = usize::try_from(object.offset.get()) else {
+            return false;
+        };
+        if offset >= NURSERY_END {
+            offset >= marks.old
+        } else {
+            offset >= marks.eden
+        }
     }
 
     /// A `ByteArray` of `class` holding `bytes`, in order. Crate-private: a
@@ -13538,6 +13586,30 @@ mod tests {
         let class = named_class(&mut heap, "Activation");
         heap.set_activation_class(class);
         heap
+    }
+
+    /// The marks tell an object made after them, young or old, from one
+    /// made before, young or old.
+    // spec: vm.activation.evaluation-checked
+    #[test]
+    fn the_allocation_marks_tell_what_was_made_since() {
+        let mut heap = Heap::new();
+        let class = heap.allocate_self_referential(0);
+        let young_before = heap.allocate_array(class, &[Value::small_integer(1)]);
+        heap.set_allocating_old(true);
+        let old_before = heap.allocate_array(class, &[Value::small_integer(2)]);
+        heap.set_allocating_old(false);
+        let marks = heap.allocation_marks();
+        let young_after = heap.allocate_array(class, &[Value::small_integer(3)]);
+        heap.set_allocating_old(true);
+        let old_after = heap.allocate_array(class, &[Value::small_integer(4)]);
+        heap.set_allocating_old(false);
+        assert!(space::is_young(young_before.offset) && space::is_young(young_after.offset));
+        assert!(!space::is_young(old_before.offset) && !space::is_young(old_after.offset));
+        assert!(!heap.made_since(marks, young_before));
+        assert!(!heap.made_since(marks, old_before));
+        assert!(heap.made_since(marks, young_after));
+        assert!(heap.made_since(marks, old_after));
     }
 
     /// Reading a handle through a heap that did not allocate it is the one

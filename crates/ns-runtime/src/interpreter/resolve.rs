@@ -339,15 +339,23 @@ impl<'gc> Mutator<'gc> {
     /// 1.9%/2.6% faster than a decision behind a function boundary
     /// (`docs/design/execution.md`, "What primitives as method-table entries
     /// moved").
+    ///
+    /// `CHECKED` is the run loop's instantiation that sends it (`vm::run`):
+    /// the send path of a checked evaluation reaches what a send runs, a
+    /// fast path's leaf or a slot's accessor, through its own copy of this,
+    /// so that what that copy checks of a checked evaluation's effects
+    /// costs every other send nothing (`docs/design/debugger.md`,
+    /// "Evaluation"). Every caller outside the run loop's send path is the
+    /// program's, `false`.
     #[inline(always)]
-    pub(crate) fn act(
+    pub(crate) fn act<const CHECKED: bool>(
         &mut self,
         resolved: Resolved<'gc>,
         receiver: Value<'gc>,
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
-        self.act_with_base(
+        self.act_with_base::<CHECKED>(
             resolved,
             FeedbackBase::NOT_ASSIGNED,
             receiver,
@@ -360,7 +368,7 @@ impl<'gc> Mutator<'gc> {
     /// knows its target's family, so the push need not ask the map. The one
     /// executor both paths share; `act` is this with `NOT_ASSIGNED`.
     #[inline(always)]
-    pub(crate) fn act_with_base(
+    pub(crate) fn act_with_base<const CHECKED: bool>(
         &mut self,
         resolved: Resolved<'gc>,
         feedback_base: FeedbackBase,
@@ -482,7 +490,7 @@ impl<'gc> Mutator<'gc> {
                 recorded_guard,
             } => match chain {
                 Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand => {
-                    self.act_handler_slot(kind, field, receiver, selector, arguments)
+                    self.act_handler_slot::<CHECKED>(kind, field, receiver, selector, arguments)
                 }
                 // §6.3.2: a slot's accessors answer a send exactly when a
                 // method with the slot's accessibility would; `super x`
@@ -502,7 +510,7 @@ impl<'gc> Mutator<'gc> {
                     {
                         return Err(self.no_longer_has_the_slots(receiver, level, selector));
                     }
-                    self.decide_slot_accessor(receiver, kind, selector, field, arguments)
+                    self.decide_slot_accessor::<CHECKED>(receiver, kind, selector, field, arguments)
                 }
             },
             // §6: the implicit accessor a nested declaration defines is
@@ -610,7 +618,7 @@ impl<'gc> Mutator<'gc> {
             }
             _ => return None,
         }
-        match self.act_with_base(
+        match self.act_with_base::<false>(
             resolved,
             FeedbackBase::NOT_ASSIGNED,
             receiver,
@@ -657,7 +665,7 @@ impl<'gc> Mutator<'gc> {
     /// handler, and stores the message.
     #[cold]
     #[inline(never)]
-    fn act_handler_slot(
+    fn act_handler_slot<const CHECKED: bool>(
         &mut self,
         kind: AccessorKind,
         field: usize,
@@ -666,7 +674,7 @@ impl<'gc> Mutator<'gc> {
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let message = self.handler_message(selector, arguments);
-        self.decide_slot_accessor(
+        self.decide_slot_accessor::<CHECKED>(
             receiver,
             kind,
             Symbol::DOES_NOT_UNDERSTAND,
@@ -709,7 +717,7 @@ impl<'gc> Mutator<'gc> {
             }
             Resolved::Slot { kind, field, .. } => {
                 let message = self.message_of(Value::object(selector), arguments);
-                self.decide_slot_accessor(
+                self.decide_slot_accessor::<false>(
                     receiver,
                     kind,
                     Symbol::DOES_NOT_UNDERSTAND,
@@ -859,7 +867,7 @@ mod tests {
                 Some(MethodFastPath::BuiltinClass(BuiltinClass::String))
             );
             let string = mutator.builtin_class(BuiltinClass::String);
-            match mutator.act_with_base(
+            match mutator.act_with_base::<false>(
                 resolved,
                 FeedbackBase::NOT_ASSIGNED,
                 receiver,
@@ -1006,7 +1014,7 @@ mod tests {
         let mut interpreter = Interpreter::bootstrap();
         interpreter.enter(|mutator| {
             let resolved = mutator.resolve_public(Value::small_integer(3), Symbol::intern("+"));
-            match mutator.act(
+            match mutator.act::<false>(
                 resolved,
                 Value::small_integer(3),
                 Symbol::intern("+"),

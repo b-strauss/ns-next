@@ -106,8 +106,9 @@ fn runs_declaration_code<'gc>(
 /// virtual, on `enclosing`'s actual class, and, when `enclosing` is a class
 /// object, on its metaclass first (§6.3). A slot's accessors are found by
 /// the same lookups as any method (§6.3.2), so a subclass that overrides one
-/// is obeyed here too. The lookup is `Mutator::resolve_lexical`.
-pub(crate) fn decide_lexical_send<'gc>(
+/// is obeyed here too. The lookup is `Mutator::resolve_lexical`. `CHECKED`
+/// is the run loop's instantiation that sends it (`Mutator::act`).
+pub(crate) fn decide_lexical_send<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     depth: u16,
@@ -119,7 +120,7 @@ pub(crate) fn decide_lexical_send<'gc>(
     let enclosing = dispatch::kth_enclosing_object(&mutator.heap, self_value, origin, depth);
     let lexical_class = dispatch::kth_lexical_class(&mutator.heap, origin, depth);
     let resolved = mutator.resolve_lexical(enclosing, lexical_class, selector);
-    mutator.act(resolved, enclosing, selector, arguments)
+    mutator.act::<CHECKED>(resolved, enclosing, selector, arguments)
 }
 
 /// `outer N` as a value: the object `outer N m` sends `m` to, found the same
@@ -151,9 +152,10 @@ pub(crate) fn enclosing_object<'gc>(
 /// Inlined, it once made the per-instruction step a function of its own,
 /// and every instruction -- not only every send -- paid a call and a `Flow`
 /// returned through memory, 6.6-13.6% on all seven benchmarks; `vm::run`
-/// now forces its stretch inline.
+/// now forces its stretch inline. `CHECKED` is the run loop's
+/// instantiation that sends it (`Mutator::act`).
 #[inline(never)]
-pub(crate) fn decide_super_send<'gc>(
+pub(crate) fn decide_super_send<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     selector: Symbol,
@@ -177,5 +179,5 @@ pub(crate) fn decide_super_send<'gc>(
     let self_value = mutator.heap.activation_receiver(activation);
     let resolved = mutator.resolve_super(superclass, selector);
     mutator.check_super_handler_slot(&resolved, self_value)?;
-    mutator.act(resolved, self_value, selector, arguments)
+    mutator.act::<CHECKED>(resolved, self_value, selector, arguments)
 }

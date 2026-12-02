@@ -1005,7 +1005,7 @@ impl Interpreter {
                 .collect();
             let class = mutator.builtin_class(lexical_class);
             let resolved = mutator.resolve_lexical(receiver, Some(class), selector);
-            let decided = mutator.act(
+            let decided = mutator.act::<false>(
                 resolved,
                 receiver,
                 selector,
@@ -2061,8 +2061,22 @@ impl<'gc> Mutator<'gc> {
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
+        self.decide_send_in::<false>(receiver, selector, arguments)
+    }
+
+    /// `decide_send` in the run loop's instantiation `CHECKED`
+    /// (`Mutator::act`). Left to the inliner, as `decide_send` is: the
+    /// reference lowering's sends and an uncached site's come here, and
+    /// forced inline it would put two more copies of `act` into the run
+    /// loop (`cargo xtask gates codegen`).
+    pub(crate) fn decide_send_in<const CHECKED: bool>(
+        &mut self,
+        receiver: Value<'gc>,
+        selector: Symbol,
+        arguments: Arguments<'_, 'gc>,
+    ) -> Result<Step<'gc>, Signal<'gc>> {
         let resolved = self.resolve_public(receiver, selector);
-        self.act(resolved, receiver, selector, arguments)
+        self.act::<CHECKED>(resolved, receiver, selector, arguments)
     }
 
     /// Pushes an activation, refusing one that would take the counted depth
@@ -2946,8 +2960,12 @@ impl<'gc> Mutator<'gc> {
     /// first copied into a place of its own, reading the decision's
     /// narrow stores back wide -- a store-forwarding stall on every
     /// interpreted push.
+    ///
+    /// The run loop's checked instantiation (`CHECKED`) calls no machine
+    /// code: a checked evaluation runs interpreted, every callee pushed
+    /// (`docs/design/debugger.md`, "Evaluation").
     #[inline(always)]
-    pub(crate) fn enter_sent(
+    pub(crate) fn enter_sent<const CHECKED: bool>(
         &mut self,
         step: Step<'gc>,
         send_arguments: Arguments<'_, 'gc>,
@@ -2956,6 +2974,11 @@ impl<'gc> Mutator<'gc> {
         slots: Option<u16>,
     ) -> Result<Sent<'gc>, Signal<'gc>> {
         let mut arguments = send_arguments;
+        if CHECKED {
+            return self
+                .push_sent(step, arguments, sender, inlinable, slots)
+                .map(|(activation, program_counter)| Sent::Pushed(activation, program_counter));
+        }
         match &step {
             Step::Method {
                 receiver,

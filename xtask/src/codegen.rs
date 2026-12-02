@@ -88,9 +88,11 @@ const BUDGETS: &[Budget] = &[
         wide_loads: 54,
         never_calls: &[],
     },
-    // Measured 1,087 and 8.
+    // Measured 1,087 and 8. The program's instantiation: the checked
+    // one, `run_wide::<true>`, runs only a checked evaluation, and like
+    // `run_checked` is held to no budget.
     Budget {
-        function: "ns_runtime::vm::run_wide",
+        function: "ns_runtime::vm::run_wide::<false>",
         instructions: 1_200,
         wide_loads: 10,
         never_calls: &[],

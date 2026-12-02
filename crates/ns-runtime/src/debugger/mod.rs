@@ -476,6 +476,7 @@ impl StressReader {
                             .extend(evaluated.iter().map(|(name, _)| Command::Evaluate {
                                 frame: 0,
                                 expression: name.clone(),
+                                checked: false,
                             }));
                         self.expected.extend(evaluated);
                     }
@@ -2057,7 +2058,11 @@ impl Interpreter {
         #[cfg(debug_assertions)]
         let mut compilations = std::mem::take(&mut self.stress_compilations);
         let compiled = self.enter(|mutator| match command {
-            Command::Evaluate { frame, expression } => {
+            Command::Evaluate {
+                frame,
+                expression,
+                checked,
+            } => {
                 #[cfg(debug_assertions)]
                 if matches!(stop.source, CommandSource::Reader(_)) {
                     return evaluation::compile_for_stress(
@@ -2067,30 +2072,31 @@ impl Interpreter {
                         expression,
                         &mut compilations,
                     )
-                    .map(|code| (*frame, code));
+                    .map(|code| (*frame, *checked, code));
                 }
-                evaluation::compile(mutator, stop, *frame, expression).map(|code| (*frame, code))
+                evaluation::compile(mutator, stop, *frame, expression)
+                    .map(|code| (*frame, *checked, code))
             }
             Command::SetVariable {
                 frame,
                 name,
                 expression,
             } => evaluation::compile_assignment(mutator, stop, *frame, name, expression)
-                .map(|code| (*frame, code)),
+                .map(|code| (*frame, false, code)),
             _ => unreachable!("internal: only an `Evaluate` and a `SetVariable` evaluate"),
         });
         #[cfg(debug_assertions)]
         {
             self.stress_compilations = compilations;
         }
-        let (frame, compiled) = compiled?;
+        let (frame, checked, compiled) = compiled?;
         self.enter(|mutator| {
             let marked: Vec<Value<'_>> = compiled
                 .marked
                 .iter()
                 .map(|root| mutator.heap.fetch(root))
                 .collect();
-            evaluation::begin(mutator, stop, frame, compiled.code, &marked)
+            evaluation::begin(mutator, stop, frame, compiled.code, &marked, checked)
         })
         .map_err(String::from)
     }
