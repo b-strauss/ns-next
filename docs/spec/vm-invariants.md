@@ -3022,11 +3022,13 @@ r[vm.mirror.effect-classified]
 Every mirror row has one effect class -- pure, heap read, heap write,
 control, reflective, input, output or resource -- which says the most
 its leaf may do, and a heap-write row says whether it writes only the
-objects it allocates, its subject or an identity hash. Only an input
-row answers a value taken from outside the virtual machine, and only a
-resource row one that depends on the virtual machine's resources -- the
-room left for an allocation; every other row answers a function of the
-program's state. Only an output row sends a value out of the virtual
+objects it allocates, its subject or an identity hash; a send to the
+mirror object that names a row has that row's class. Only an input row
+answers a value taken from outside the virtual machine -- the host's
+clock, whether the operating system grants memory; every other row
+answers a function of the program's state or, for the two rows through
+which the handler search reports to an attached debugger, what that
+debugger decides. Only an output row sends a value out of the virtual
 machine.
 
 Protects: [`vm.machine.stub-acts-as-interpreter`](#r-vm.machine.stub-acts-as-interpreter)

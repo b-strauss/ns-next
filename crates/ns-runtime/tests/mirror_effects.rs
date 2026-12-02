@@ -10,8 +10,8 @@ use ns_runtime::builtins::effect::Effect::{
     self, Control, HeapRead, HeapWrite, Input, Output, Pure, Reflective, Resource,
 };
 use ns_runtime::builtins::primitive::{
-    ActivationPrimitive, BlockPrimitive, MessagePrimitive, Primitive, ReflectionPrimitive,
-    mirror_rows,
+    ActivationPrimitive, BlockPrimitive, BytePrimitive, MessagePrimitive, Primitive,
+    ReflectionPrimitive, mirror_primitive_named, mirror_rows,
 };
 
 /// Every row of the mirror, in the table's order, with its class.
@@ -188,7 +188,7 @@ const CLASSES: &[(&str, Effect)] = &[
     ("numberAsFloat:ifFail:", Pure),
     ("futureMade:ifFail:", Control),
     ("byteArrayClass:new:ifFail:", HeapWrite),
-    ("byteArrayClass:fits:ifFail:", Resource),
+    ("byteArrayClass:fits:ifFail:", Input),
     ("byteArraySize:ifFail:", HeapRead),
     ("byteArray:at:ifFail:", HeapRead),
     ("byteArray:at:put:ifFail:", HeapWrite),
@@ -329,29 +329,52 @@ fn the_classes_are_pinned() {
     }
 }
 
+/// Whether `primitive`'s leaf reaches outside the VM: a host function of
+/// `platform.rs`, or the reservation and the operating system, which
+/// `ByteArray`'s `fits:` asks whether they grant memory of a size
+/// (`Heap::byte_array_fits`).
+fn reaches_outside(primitive: Primitive) -> bool {
+    matches!(
+        primitive,
+        Primitive::Platform(_) | Primitive::Bytes(BytePrimitive::Fits)
+    )
+}
+
 // spec: vm.mirror.effect-classified
 #[test]
-fn only_input_and_output_rows_reach_the_host() {
-    let mut host_rows: Vec<(&str, Effect)> = mirror_rows()
-        .filter(|(_, primitive)| matches!(primitive, Primitive::Platform(_)))
+fn only_input_and_output_rows_reach_the_host_or_the_operating_system() {
+    let mut outside_rows: Vec<(&str, Effect)> = mirror_rows()
+        .filter(|(_, primitive)| reaches_outside(*primitive))
         .map(|(selector, primitive)| (selector, primitive.effect()))
         .collect();
-    host_rows.sort_unstable_by_key(|(selector, _)| *selector);
+    outside_rows.sort_unstable_by_key(|(selector, _)| *selector);
     assert_eq!(
-        host_rows,
+        outside_rows,
         [
+            ("byteArrayClass:fits:ifFail:", Input),
             ("clockMonotonicNanoseconds:ifFail:", Input),
             ("transcript:show:ifFail:", Output),
             ("transcriptNewLine:ifFail:", Output),
         ]
     );
     for (selector, primitive) in mirror_rows() {
-        if !matches!(primitive, Primitive::Platform(_)) {
+        if !reaches_outside(primitive) {
             assert!(
                 !matches!(primitive.effect(), Input | Output),
-                "{selector} reaches no host function, so it takes nothing in and sends nothing out"
+                "{selector} reaches neither the host nor the operating system,                  so it takes nothing in and sends nothing out"
             );
         }
+    }
+}
+
+// spec: vm.mirror.effect-classified
+#[test]
+fn a_send_to_the_mirror_object_has_the_class_of_the_row_it_names() {
+    for (selector, primitive) in mirror_rows() {
+        let row = mirror_primitive_named(selector).expect("every row is named by its selector");
+        let sent = Primitive::Mirror(row);
+        assert_eq!(sent.effect(), primitive.effect(), "{selector}");
+        assert_eq!(sent.written(), primitive.written(), "{selector}");
     }
 }
 

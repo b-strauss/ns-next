@@ -6,16 +6,19 @@
 //! it runs one; `tests/mirror_effects.rs` pins it for every row of
 //! `MIRROR`.
 //!
-//! A class is the strongest thing the leaf may do on any path, its
-//! failures included: a leaf that declines or raises has changed nothing
-//! (`builtins::execute`), so a class says what an answering leaf does.
+//! A class covers what the leaf itself does to the program's state and
+//! to the world outside, on any of its paths. It does not cover what its
+//! caller does after a decline or an error: a failure path that looks for
+//! a future among the operands may force one and run its computation
+//! (`interpreter::future::after_a_failed_leaf`), which is the sends of
+//! that computation's own, each classified where it runs.
 
 use crate::builtins::primitive::{
     ActivationPrimitive, AnyIntegerPrimitive, BehaviorPrimitive, BlockPrimitive, BytePrimitive,
     CollectionPrimitive, FloatPrimitive, FractionPrimitive, FuturePrimitive, IntegerPrimitive,
     LargeIntegerPrimitive, MessagePrimitive, ModulePrimitive, NumberPrimitive, ObjectPrimitive,
     PlatformPrimitive, Primitive, ReflectionPrimitive, StringPrimitive, SymbolPrimitive,
-    ValuePrimitive, WeakPrimitive,
+    ValuePrimitive, WeakPrimitive, mirror_entry,
 };
 
 /// What a leaf may do, from the least to the most a caller must assume.
@@ -35,20 +38,26 @@ pub enum Effect {
     /// says which.
     HeapWrite,
     /// Creates or transfers control: activates a block or a method,
-    /// unwinds, restarts or ends the run, or reads or writes the running
-    /// activations.
+    /// unwinds, restarts or ends the run, reads the running activations,
+    /// or reports to an attached debugger. A control leaf may write the
+    /// activations it names -- an `on:do:` activation's handler register
+    /// -- and the run's own bookkeeping -- the stack an unhandled error
+    /// ends the run with, the switch that lets machine code make futures
+    /// -- so a caller never takes it as writing nothing.
     Control,
     /// Changes the program, or reaches an object outside the program's
     /// lexical reach: a bulk forward, an install's steps, a shipped
     /// module's instance by name.
     Reflective,
-    /// Answers a value taken from outside the VM, no function of the
-    /// program's state: what a replay answers from its log.
+    /// Answers a value taken from outside the VM -- the host's clock, the
+    /// operating system's answer whether it grants memory -- no function
+    /// of the program's state: what a replay answers from its log.
     Input,
     /// Sends a value out of the VM: what a replay compares.
     Output,
-    /// Observes or changes the VM's resources -- a collection, the room
-    /// left for an allocation -- which no program state determines.
+    /// Changes the VM's resources without the program asking for any state
+    /// of its own: a full collection, which clears weak slots and mourns
+    /// ephemerons whatever the program holds.
     Resource,
 }
 
@@ -319,10 +328,12 @@ impl Primitive {
                 | BytePrimitive::Replace
                 | BytePrimitive::WriteCodePoint,
             ) => Class::Subject,
-            // Asks the operating system whether it grants memory of the
-            // size, so the answer depends on the machine, not on the
-            // program.
-            Primitive::Bytes(BytePrimitive::Fits) => Class::Resource,
+            // Asks the reservation and the operating system whether they
+            // grant memory of the size, so the answer is taken from outside
+            // the program's state; it writes nothing, and allocates
+            // nothing, so an evaluation that must change nothing may still
+            // ask it before it makes a `ByteArray`.
+            Primitive::Bytes(BytePrimitive::Fits) => Class::Input,
             Primitive::Element(access) => {
                 if access.write() {
                     Class::Subject
@@ -340,9 +351,12 @@ impl Primitive {
                 Class::Output
             }
             Primitive::Platform(PlatformPrimitive::MonotonicNanoseconds) => Class::Input,
-            // Each reads or writes the running activations, reifies one,
-            // unwinds, restarts or ends the run, or reports to the
-            // debugger.
+            // Each reads the running activations or reifies one, unwinds,
+            // restarts or ends the run, or reports to the debugger.
+            // `SetHandlerActive` writes its subject's handler register,
+            // `Terminate` records the stack the run ends with, and
+            // `ExceptionUnhandled` answers what an attached debugger's
+            // exception breakpoints decide.
             Primitive::Activation(
                 ActivationPrimitive::Current
                 | ActivationPrimitive::Sender
@@ -367,8 +381,11 @@ impl Primitive {
                 | ModulePrimitive::ClassNamed
                 | ModulePrimitive::Record,
             ) => Class::Reflective,
-            // Turns on the runtime's looking for futures, which changes
-            // how every later send treats one.
+            // Notes once that the heap has made a future: from then on
+            // machine code's `MakeFuture` makes futures itself, the
+            // collectors replace resolved ones, and a failed leaf's caller
+            // looks for one among the operands (`Mutator::note_futures_made`,
+            // `interpreter::future`). No answer of a program changes by it.
             Primitive::Future(FuturePrimitive::Made) => Class::Control,
             Primitive::Future(
                 FuturePrimitive::IsFuture | FuturePrimitive::State | FuturePrimitive::Computation,
@@ -433,10 +450,12 @@ impl Primitive {
                 | ReflectionPrimitive::EvaluateClause
                 | ReflectionPrimitive::CommitInstall,
             ) => Class::Reflective,
-            // A send to the mirror object, decided as the row it names
-            // only when it runs (`interpreter::mirror::execute_sent`): a
-            // transfer to a leaf no caller knows beforehand.
-            Primitive::Mirror(_) => Class::Control,
+            // A mirror send the reference lowering, or a dynamic send to
+            // the mirror object, decides as this variant runs the row it
+            // names (`interpreter::mirror::execute_sent`), so it does what
+            // that row's leaf does. A row's leaf is never a `Mirror`
+            // (`MirrorEntry::primitive`), so this recurses once at most.
+            Primitive::Mirror(row) => mirror_entry(row).primitive.class(),
         }
     }
 }
