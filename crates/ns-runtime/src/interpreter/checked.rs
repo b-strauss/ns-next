@@ -42,13 +42,18 @@
 //! the evaluation answers the error, `SIDE_EFFECT` followed by what it
 //! would change.
 
+use std::rc::Rc;
+
 use crate::builtins::effect::{Effect, Written};
 use crate::builtins::primitive::Primitive;
 use crate::debugger::evaluation::SIDE_EFFECT;
 use crate::heap::{ActivationReference, AllocationMarks, FrameReference, ObjectReference};
 use crate::interpreter::future::FutureState;
+use crate::interpreter::locals::outer_frame_written;
+use crate::interpreter::nested::would_make;
 use crate::interpreter::unwind::WalkedActivation;
 use crate::interpreter::{Mutator, Signal};
+use crate::mixin::Mixin;
 use crate::types::*;
 use crate::{Symbol, Value};
 
@@ -148,9 +153,7 @@ pub(crate) fn allows_outer_store<'gc>(
     let Some(marks) = mutator.breakpoints.checked_marks() else {
         return Ok(());
     };
-    let Some(frame) =
-        crate::interpreter::locals::outer_frame_written(&mutator.heap, activation, depth)
-    else {
+    let Some(frame) = outer_frame_written(&mutator.heap, activation, depth) else {
         return Ok(());
     };
     if frame_is_the_evaluations(mutator, marks, frame) {
@@ -169,23 +172,29 @@ fn frame_is_the_evaluations<'gc>(
     frame: FrameReference<'gc>,
 ) -> bool {
     let heap = &mutator.heap;
-    let walked = match heap.frame_activation(frame) {
-        Some(married) => WalkedActivation::Live(married),
-        None if heap.frame_is_suspended(frame) => WalkedActivation::Suspended(frame),
-        None => return heap.made_since(marks, heap.frame_object(frame)),
-    };
-    lies_above_the_base(mutator, walked)
+    if heap.frame_is_running(frame) {
+        lies_above_the_base(mutator, frame)
+    } else {
+        heap.made_since(marks, heap.frame_object(frame))
+    }
 }
 
-/// Whether `start` is the evaluation's base or one of the activations
-/// above it: whether its senders reach the base.
-fn lies_above_the_base<'gc>(mutator: &Mutator<'gc>, start: WalkedActivation<'gc>) -> bool {
-    let mut walked = Some(start);
+/// Whether the activation of `frame`, running or suspended, is the
+/// evaluation's base or one of the activations above it: met on the walk
+/// from the top of the stack down to the base. The walk ends at the base,
+/// so that a refused store -- into a program frame below it -- costs the
+/// evaluation's own depth, never the program's.
+fn lies_above_the_base<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> bool {
+    let heap = &mutator.heap;
+    let mut walked = heap.top_activation().map(WalkedActivation::Live);
     while let Some(activation) = walked {
-        if activation.is_evaluation_base(&mutator.heap) {
+        if activation.is_activation_of(heap, frame) {
             return true;
         }
-        walked = activation.sender(&mutator.heap);
+        if activation.is_evaluation_base(heap) {
+            return false;
+        }
+        walked = activation.sender(heap);
     }
     false
 }
@@ -216,7 +225,20 @@ pub(crate) fn allows_row<'gc>(
                 // An immediate subject: the leaf declines, writing nothing.
                 None => Ok(()),
             },
-            Some(Written::NewObjects | Written::IdentityHash) | None => Ok(()),
+            Some(Written::NewObjects | Written::IdentityHash) => Ok(()),
+            // `Primitive::written` answers `Some` for every `HeapWrite`
+            // leaf; were one ever without it, what it writes is unknown, and
+            // it is refused rather than let through.
+            None => {
+                debug_assert!(
+                    primitive.written().is_some(),
+                    "internal: a HeapWrite leaf says what it writes"
+                );
+                Err(refused(
+                    mutator,
+                    Writer::Send(reported).writes_an_old_object(),
+                ))
+            }
         },
         Effect::Output => Err(refused(mutator, format!("`{reported}` writes output"))),
         Effect::Reflective => Err(refused(
@@ -258,10 +280,10 @@ fn written_subject<'gc>(
 pub(crate) fn allows_nested_class<'gc>(
     mutator: &Mutator<'gc>,
     receiver: Value<'gc>,
-    nested: &std::rc::Rc<crate::mixin::Mixin>,
+    nested: &Rc<Mixin>,
 ) -> Result<(), Signal<'gc>> {
     match receiver.as_object() {
-        Some(enclosing) if crate::interpreter::nested::would_make(mutator, receiver, nested) => {
+        Some(enclosing) if would_make(mutator, receiver, nested) => {
             allows_store(mutator, enclosing, Writer::Send(nested.name.as_str()))
         }
         _ => Ok(()),
