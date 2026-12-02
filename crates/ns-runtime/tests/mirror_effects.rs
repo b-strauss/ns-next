@@ -361,7 +361,7 @@ fn only_input_and_output_rows_reach_the_host_or_the_operating_system() {
         if !reaches_outside(primitive) {
             assert!(
                 !matches!(primitive.effect(), Input | Output),
-                "{selector} reaches neither the host nor the operating system,                  so it takes nothing in and sends nothing out"
+                "{selector} reaches neither the host nor the operating system"
             );
         }
     }
