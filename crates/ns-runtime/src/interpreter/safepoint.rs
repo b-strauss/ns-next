@@ -748,6 +748,48 @@ impl Interpreter {
         self.world.set_safepoint_requested(enabled);
     }
 
+    /// Starts every stress mode's schedule afresh at the boot's end
+    /// (`bootstrap_on`), each mode left on or off as it is: the moves',
+    /// the collect, scavenge, suspend, zone and pause stress modes'
+    /// safepoints since they last fired and their counts, the step stress
+    /// mode's burst and rotation, a step it left in progress ended, the
+    /// cache and the breakpoint stress modes' counts, the patches kept,
+    /// and the deopt and invalidate stress modes' countdowns. The modes
+    /// act during the boot, which runs the shipped modules' code like any
+    /// other; but where a mode acts in a program's run is counted from the
+    /// program's first safepoint, never from the boot's, so that a program
+    /// runs the same whether the boot decoded the embedded shipped code or
+    /// compiled the source (`docs/design/core-library.md`, "The embedded
+    /// shipped code").
+    pub(super) fn restart_stress_schedules(&mut self) {
+        if let Some(stress) = &mut self.stress {
+            *stress = StressMoves::default();
+        }
+        for schedule in [
+            &mut self.stress_collect,
+            &mut self.stress_scavenge,
+            &mut self.stress_suspend,
+            &mut self.stress_zone,
+            &mut self.stress_pause,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *schedule = StressSchedule::paced(schedule.pacing);
+        }
+        if self.stress_step.is_some() {
+            if self.debugger.is_none() {
+                self.enter(crate::debugger::stepping::end);
+            }
+            self.stress_step = Some(crate::debugger::StepStress::default());
+        }
+        self.cache_invalidations = 0;
+        self.enter(|mutator| {
+            mutator.breakpoints.restart_stress_hits();
+            mutator.jit.restart_stress_countdowns();
+        });
+    }
+
     /// Turns the stress mode on or off for this interpreter, whatever
     /// `NS_NEXT_STRESS_MOVES` says. For tests. Keeps the safepoint request
     /// set while any other stress mode is on (`hold_safepoints_for_stress`).
@@ -867,7 +909,7 @@ impl Interpreter {
     }
 
     /// How many of the step stress mode's steps have stopped since it was
-    /// switched on; 0 while it is off.
+    /// switched on or the boot ended; 0 while it is off.
     pub fn stress_steps(&self) -> usize {
         self.stress_step.as_ref().map_or(0, |stress| stress.stopped)
     }
@@ -881,14 +923,14 @@ impl Interpreter {
 
     /// How many of the step stress mode's steps it ended itself, still in
     /// progress several periods of its schedule after a burst fell due,
-    /// since it was switched on; 0 while it is off.
+    /// since it was switched on or the boot ended; 0 while it is off.
     pub fn stress_steps_ended(&self) -> usize {
         self.stress_step.as_ref().map_or(0, |stress| stress.ended)
     }
 
     /// How many times a `Breakpoint` arm went past a slot the breakpoint
-    /// stress mode patched since the mode was switched on; 0 while it is
-    /// off.
+    /// stress mode patched since the mode was switched on or the boot
+    /// ended; 0 while it is off.
     pub fn stress_breakpoint_hits(&mut self) -> usize {
         self.enter(|mutator| mutator.breakpoints.stress_hits())
     }
@@ -901,13 +943,13 @@ impl Interpreter {
     }
 
     /// How many times the pause stress mode has stopped the run since it
-    /// was turned on; 0 while it is off.
+    /// was turned on or the boot ended; 0 while it is off.
     pub fn stress_pauses(&self) -> usize {
         self.stress_pause.as_ref().map_or(0, |stress| stress.fired)
     }
 
     /// How many compactions the zone stress mode has made since it was
-    /// turned on; 0 while it is off. A compaction a full zone asked for
+    /// turned on or the boot ended; 0 while it is off. A compaction a full zone asked for
     /// never advances this.
     pub fn stress_zone_compactions(&self) -> usize {
         self.stress_zone.as_ref().map_or(0, |stress| stress.fired)
@@ -932,7 +974,7 @@ impl Interpreter {
     }
 
     /// How many safepoints the stress mode has taken since it was turned
-    /// on, whether or not each moved; 0 while it is off. For tests: with
+    /// on or the boot ended, whether or not each moved; 0 while it is off. For tests: with
     /// `moves`, it pins that a heap within the budget moves at every
     /// safepoint.
     pub fn stress_safepoints(&self) -> usize {
@@ -940,7 +982,7 @@ impl Interpreter {
     }
 
     /// How many collections the collect stress mode has actually caused
-    /// since it was turned on; 0 while it is off. Unlike `moves`, an
+    /// since it was turned on or the boot ended; 0 while it is off. Unlike `moves`, an
     /// ordinary collection never advances this, so it is what a test pins
     /// against to show the mode did something, rather than merely being a
     /// schedule that never fires.
@@ -951,7 +993,7 @@ impl Interpreter {
     }
 
     /// How many scavenges the scavenge stress mode has actually caused
-    /// since it was turned on, each after verifying the remembered set; 0
+    /// since it was turned on or the boot ended, each after verifying the remembered set; 0
     /// while it is off. An ordinary scavenge never advances this.
     pub fn stress_scavenges(&self) -> usize {
         self.stress_scavenge
@@ -961,7 +1003,7 @@ impl Interpreter {
 
     /// How many times the suspend stress mode has suspended every
     /// activation of the run and resumed the top one since it was turned
-    /// on; 0 while it is off.
+    /// on or the boot ended; 0 while it is off.
     pub fn stress_suspensions(&self) -> usize {
         self.stress_suspend
             .as_ref()

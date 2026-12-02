@@ -1723,7 +1723,10 @@ The embedded compiled code of the shipped modules is decoded only when
 its header carries the magic, the format version and the fingerprint of
 the sources the binary was built with; a stale or missing artifact makes
 the boot compile the source instead, and code compiled without primitive
-methods is never embedded.
+methods is never embedded. Either boot leaves a program the same world
+and the same run: the same heap, counters and tables, and every stress
+mode's schedule started afresh at the boot's end and paced by nothing a
+thread's interning order decides.
 
 Protects:
 [`image.header.fingerprint`](image-format.md#r-image.header.fingerprint),

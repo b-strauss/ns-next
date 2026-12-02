@@ -2492,6 +2492,17 @@ impl JitState {
         self.optimize_stress
     }
 
+    /// Starts the deopt and the invalidate stress modes' countdowns afresh,
+    /// as turning them on does, without changing whether they are on: at
+    /// the boot's end, so that a program's forced exits and rounds are
+    /// counted from its own first safepoint, whatever the boot passed
+    /// (`Interpreter::restart_stress_schedules`).
+    pub(crate) fn restart_stress_countdowns(&mut self) {
+        self.deoptimization_draw = DEOPTIMIZATION_SEED;
+        self.rotate_deoptimization_countdown();
+        self.arm_invalidation_count();
+    }
+
     /// Under the deopt stress mode, sets the countdown to the next value
     /// drawn from `DEOPTIMIZATION_ROTATION` by a xorshift sequence from
     /// `DEOPTIMIZATION_SEED`, whose period of 2^64 - 1 draws every value

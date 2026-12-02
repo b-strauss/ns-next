@@ -4,6 +4,8 @@
 //! `locals.rs`, the errors a deferred literal raises in `literals.rs`; the
 //! bootstrap and class instantiation are in `instantiate.rs`.
 
+#[cfg(all(test, debug_assertions))]
+mod boot_path_tests;
 pub(crate) mod breakpoint;
 pub(crate) mod checked;
 pub(crate) mod core_library;
@@ -782,10 +784,15 @@ impl Interpreter {
     /// reference lowering is for checking the optimized one against it; an
     /// artifact decoded into either runs the code it carries.
     pub fn bootstrap_with(lowering: Lowering) -> Interpreter {
+        let embedded = if crate::shipped_code::compiling_requested() {
+            &[]
+        } else {
+            crate::shipped_code::embedded()
+        };
         let path = crate::shipped_code::path_for(
             lowering,
             crate::compiler::primitive_method::disabled(),
-            crate::shipped_code::embedded(),
+            embedded,
         );
         Interpreter::bootstrap_on(lowering, path)
     }
@@ -795,6 +802,10 @@ impl Interpreter {
     pub(crate) fn bootstrap_on(lowering: Lowering, path: ShippedCodePath) -> Interpreter {
         let mut interpreter = Interpreter::with_kernel(lowering, path);
         interpreter.install_shipped_modules();
+        // The boot ends here: a program's run, whose stress schedules
+        // count from its own first safepoint, begins.
+        #[cfg(debug_assertions)]
+        interpreter.restart_stress_schedules();
         interpreter
     }
 
@@ -862,7 +873,8 @@ impl Interpreter {
         }
         // Last, after the stress modes are set up: the kernel's own
         // instantiation is a run like any other, and they should see it, as
-        // they see the shipped modules' that `bootstrap_with` boots next.
+        // they see the shipped modules' that `bootstrap_with` boots next;
+        // their schedules start afresh once the boot ends (`bootstrap_on`).
         interpreter.install_kernel();
         interpreter
     }
@@ -1850,7 +1862,7 @@ impl Interpreter {
     }
 
     /// How many times the cache stress mode has invalidated the caches since
-    /// it was turned on; 0 while it is off.
+    /// it was turned on or the boot ended; 0 while it is off.
     pub fn cache_invalidations(&self) -> usize {
         self.cache_invalidations
     }

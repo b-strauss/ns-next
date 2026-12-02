@@ -682,8 +682,16 @@ build ([memory.md](memory.md), "The move stress mode", "The gates the collector 
 "The compact instruction encoding", "Suspending and resuming", "The code
 zone", "The optimizing tier's foundation", "Speculation", "Inlining";
 [debugger.md](debugger.md), "The pause stress mode", "The breakpoint stress
-mode", "The step stress mode"). Under the optimize stress
-mode the back-off of a body whose optimized code was abandoned or made
+mode", "The step stress mode"). The modes act during the boot as in a
+program's run, but each schedule, count and countdown starts afresh at
+the boot's end (`Interpreter::restart_stress_schedules`), and the size
+the schedules are paced by counts live table entries, never a table
+indexed by a symbol's number, so a mode acts at the same places of a
+program whether the boot decoded the embedded shipped code or compiled
+the source, and whatever ran on the thread before: a focused stress run
+after a Rust edit, whose artifact is stale, meets a test as the CI does
+([core-library.md](core-library.md), "The embedded shipped code"). Under
+the optimize stress mode the back-off of a body whose optimized code was abandoned or made
 not entrant is void, the budget times 4 to the version still 0, so a
 body is optimized again at its next spend until it is refused, one
 failure past its last version. Clippy's gate

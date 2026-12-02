@@ -2063,6 +2063,12 @@ impl Breakpoints {
         self.stress_hits
     }
 
+    /// Counts the breakpoint stress mode's hits from 0 again, its patches
+    /// kept: at the boot's end (`Interpreter::restart_stress_schedules`).
+    pub(crate) fn restart_stress_hits(&mut self) {
+        self.stress_hits = 0;
+    }
+
     /// A step went on from a suspended frame.
     pub(crate) fn count_step_from_suspended(&mut self) {
         self.steps_from_suspended += 1;

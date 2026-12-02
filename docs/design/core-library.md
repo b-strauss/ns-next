@@ -3440,6 +3440,38 @@ change every golden's `stderr`, and the gates regenerate the artifact
 before they test. Each interpreter decodes its own mixins, as the source
 path compiles its own: no interpreter shares a mixin with another.
 
+**The boot path is invisible to a run** (`r[vm.compiler.embedded-code-current]`).
+A program runs the same after either boot -- its output, the identity
+hashes and class stamps it draws, the heap and the tables its run leaves,
+the JIT's work, and every place a stress mode acts in it -- whatever ran
+in the process or the thread before, so that a focused run after a Rust
+edit, which compiles the shipped source, behaves as the CI's, which
+decodes it. The two paths hand the build the same mixins, and neither
+decoding nor compiling allocates in the heap or passes a safepoint, so
+the boot runs the same code through the same safepoints to the same
+heap. What the paths leave differently is outside the heap: the
+compiling boot interns several hundred symbols the decoding one does
+not, and a symbol's number is the thread's interning order, which every
+interpreter booted on the thread before adds to as well. Nothing a run
+observes may depend on that number: the canonical symbols' table is
+indexed by it, so `Heap::traced_size`, which paces the stress modes'
+schedules, counts the table's live entries (and the reified mixins'),
+never its length -- paced by the length, the suspend stress mode fired
+at every safepoint of a test after a decoding boot and at every other
+after a compiling one. Each stress mode also counts from the boot's end:
+the modes act during the boot, which runs the shipped modules' code like
+any other, and `Interpreter::restart_stress_schedules` then starts every
+schedule, count and countdown afresh, so where a mode acts in a program
+never depends on what the boot passed (`docs/design/README.md`, "Gates").
+`a_run_is_the_same_after_either_boot_path`
+(`interpreter/boot_path_tests.rs`) holds a program's run to it under
+every stress mode a test can switch on, each boot first on its thread
+and after the other's, and the stress gates run it under each mode the
+environment asks for. A debug build's `NS_NEXT_COMPILE_SHIPPED=1` makes
+every boot compile the source as a stale artifact does, so that the
+suite, or any run, takes the compiling boot with a current artifact
+embedded (`shipped_code::compiling_requested`).
+
 **Only the optimized lowering is embedded.** The reference lowering
 compiles every shipped module it builds from source, so it stays an
 oracle that compiles everything afresh, and the goldens, run under both

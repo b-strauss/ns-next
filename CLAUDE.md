@@ -1005,7 +1005,13 @@ the fingerprint of the sources as they are, which the call computes with
 built, and it refuses, failing the call, under
 `NS_NEXT_NO_PRIMITIVE_METHODS=1` either way. It runs right after
 `cargo fmt --all` in the `commit` group, which is the only step that
-rewrites sources, and otherwise before the first group. "Every commit" is
+rewrites sources, and otherwise before the first group. A plain
+`cargo nextest run` after a Rust edit finds the artifact stale and
+compiles the shipped source, and every test but the artifact's own runs
+as under the CI's decoded boot, a stress mode's included, because the
+boot path is invisible to a run (`core-library.md`, "The embedded shipped
+code"; a debug build's `NS_NEXT_COMPILE_SHIPPED=1` takes that boot with a
+current artifact). "Every commit" is
 every commit that changes more than Markdown (check `git diff --stat`): a
 change to Rust, a test, a fixture, a golden, a `.ns` or a `Cargo.toml` runs
 its gates however small. The nextest profiles are `.config/nextest.toml`'s;

@@ -12472,9 +12472,19 @@ impl<'gc> Heap<'gc> {
     }
 
     /// How much a move has to rewrite: the objects, the activation stack's
-    /// words, the suspended activations, the continuations, the reified-mixin,
-    /// canonical symbol and program-made symbol tables, and the host roots. The stress mode paces
-    /// its moves by it.
+    /// words, the suspended activations, the continuations, the reified
+    /// mixins, the canonical and the program-made symbols, and the host
+    /// roots. The stress modes pace their schedules by it.
+    ///
+    /// The reified mixins and the canonical symbols are counted by their
+    /// live entries, never by their tables' lengths: those tables are
+    /// indexed by a mixin's id and by a symbol's number, and a symbol's
+    /// number is the thread's interning order, which whatever ran before
+    /// in the thread decides -- another interpreter, or the boot's
+    /// compiling the shipped source where another boot decodes it. Paced
+    /// by a length, a schedule would fire at other safepoints of the same
+    /// program after another history (`docs/design/core-library.md`, "The
+    /// embedded shipped code").
     #[cfg(debug_assertions)]
     pub(crate) fn traced_size(&self) -> usize {
         self.object_count
@@ -12482,10 +12492,76 @@ impl<'gc> Heap<'gc> {
             + self.stack.frames.top()
             + self.suspensions.rows.len()
             + self.continuations.rows.len()
-            + self.mixin_objects.len()
-            + self.canonical_symbols.len()
+            + self.mixin_objects.iter().flatten().count()
+            + self.symbol_of.len()
             + self.program_symbols.len()
             + self.host_roots.borrow().slots.len()
+    }
+
+    /// What a program or a stress schedule could observe of this heap, by
+    /// name: the counters it draws from, its objects and their regions'
+    /// fill, the collections and moves made, and its tables' rows. Leaves
+    /// out what the process or the thread decides rather than the heap's
+    /// own history -- the code-table epoch, a process-wide counter, and
+    /// the canonical symbols' table length, which the thread's interning
+    /// order decides. For the test that a boot decoding the embedded
+    /// shipped code and one compiling the source are alike to a run.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn history_independent_state(&self) -> Vec<(&'static str, usize)> {
+        let [survivor, eden, old] = self.space.occupied();
+        let counters = [
+            ("next identity hash", self.next_identity_hash as usize),
+            (
+                "next evaluation identity hash",
+                self.next_evaluation_identity_hash as usize,
+            ),
+            (
+                "next class stamp",
+                usize::try_from(self.next_class_stamp).unwrap_or(usize::MAX),
+            ),
+        ];
+        let objects = [
+            ("objects", self.object_count),
+            ("young objects", self.young_objects),
+            ("machine allocations", self.machine_allocations()),
+            ("activation stack top", self.stack.frames.top()),
+            ("suspensions", self.suspensions.rows.len()),
+            ("continuations", self.continuations.rows.len()),
+            (
+                "reified mixins",
+                self.mixin_objects.iter().flatten().count(),
+            ),
+            ("canonical symbols", self.symbol_of.len()),
+            ("program symbols", self.program_symbols.len()),
+            ("host roots", self.host_roots.borrow().slots.len()),
+            ("traced size", self.traced_size()),
+            ("survivor bytes", survivor.len()),
+            ("eden bytes", eden.len()),
+            ("old bytes", old.len()),
+            ("remembered", self.remembered.len()),
+        ];
+        let collections = [
+            ("scavenges", self.scavenges),
+            ("collections", self.collections),
+            ("move epoch", self.epoch as usize),
+            ("next collection", self.next_collection),
+            ("scavenge threshold", self.scavenge_threshold),
+        ];
+        let tables = [
+            ("mixin rows", self.tables.mixins.len()),
+            ("application rows", self.tables.applications.len()),
+            ("code rows", self.tables.codes.len()),
+            (
+                "dispatch id rows",
+                self.tables.dispatch_id_applications.len(),
+            ),
+        ];
+        counters
+            .into_iter()
+            .chain(objects)
+            .chain(collections)
+            .chain(tables)
+            .collect()
     }
 
     // ---------- Moving everything (debug builds only) ----------

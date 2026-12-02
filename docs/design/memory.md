@@ -1100,8 +1100,11 @@ and held to the whole suite, before the collector is.
 
 **The schedule is budgeted, not every safepoint.** A move costs work
 proportional to what it traces — the objects, the activation stack's words,
-the canonical symbol table and the host roots
-(`Heap::traced_size`) — so moving at every
+the canonical symbols and the host roots
+(`Heap::traced_size`, which counts the live entries of a table indexed by
+a symbol's number, never its length, since the thread's interning order
+decides that length: [core-library.md](core-library.md), "The embedded
+shipped code") — so moving at every
 safepoint is quadratic in a deep recursion: the tests and goldens that recurse
 to 100,000 activations, and the `bench_*` fixtures, would take hours per suite
 run in a debug build. So while the traced size is at most a floor of 2,000,
