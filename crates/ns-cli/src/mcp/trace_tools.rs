@@ -3912,7 +3912,7 @@ mod tests {
             ),
             (
                 [Some("all"), None, None, None],
-                "events of session 1, category=all (9 of 9); not traced: osr, optimize",
+                "events of session 1, category=all (9 of 9); not traced: osr, optimize, profile",
                 &[1, 2, 3, 4, 5, 6, 7, 8, 9],
             ),
             // The record's word and the line's.
@@ -4089,7 +4089,7 @@ mod tests {
         let index = scratch.caught_up();
         assert_eq!(
             queried(&index, &handle, [Some("nothing"), None, None, None], None, None),
-            Err("category: no category `nothing`; the categories are compile, osr, optimize, inlining, deoptimize, code-zone, caches, or all".to_string())
+            Err("category: no category `nothing`; the categories are compile, osr, optimize, inlining, deoptimize, code-zone, caches, profile, or all".to_string())
         );
         assert_eq!(
             queried(&index, &handle, [None, None, None, Some("#99")], None, None),

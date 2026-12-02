@@ -29,7 +29,9 @@ use crate::heap::reclaim::{FreedIds, StaleIds};
 use crate::heap::{ActivationReference, ApplicationIndex, Heap};
 use crate::jit::{self, JitState};
 use crate::mixin::{AccessorKind, DispatchId, Mixin, MixinMethod};
-use crate::trace_events::{Pending, PendingKind, SiteState, TraceCategory, VacateCause};
+use crate::trace_events::{
+    MissOutcome, Pending, PendingKind, SiteState, TraceCategory, VacateCause,
+};
 use crate::types::*;
 
 use super::resolve::{Chain, Resolved};
@@ -2791,8 +2793,153 @@ pub(crate) enum MissAnswer {
     /// current class handed over in the machine words
     /// (`Heap::hand_machine_callee`).
     Enter(u64),
-    /// Refuse the call: the interpreter runs the send.
-    Refuse,
+    /// Jump to this address, the stub that runs the target, its receiver
+    /// handed over (`Heap::hand_machine_receiver`).
+    EnterStub(u64),
+    /// Refuse the call: the interpreter runs the send. Machine code refuses
+    /// it alike for every reason; the profile tells them apart.
+    Refuse(MissOutcome),
+}
+
+impl MissAnswer {
+    /// The address machine code jumps to, 0 to refuse the call.
+    pub(crate) fn address(&self) -> u64 {
+        match self {
+            MissAnswer::Enter(address) | MissAnswer::EnterStub(address) => *address,
+            MissAnswer::Refuse(_) => 0,
+        }
+    }
+
+    /// What the answer was, as the profile counts it.
+    pub(crate) fn outcome(&self) -> MissOutcome {
+        match self {
+            MissAnswer::Enter(_) => MissOutcome::Entered,
+            MissAnswer::EnterStub(_) => MissOutcome::EnteredStub,
+            MissAnswer::Refuse(outcome) => *outcome,
+        }
+    }
+}
+
+/// The address the compiled send at `program_counter` of `activation`
+/// calls through its cells for its receiver, and the receiver's dispatch
+/// id: its site's own cell's entry, or, at a polymorphic or a megamorphic
+/// site, the entry the site's block or the global cache holds for the
+/// send's key, as the stub the site's cell names looks it up -- `None`
+/// where nothing holds it, and for a send without a cell. Read for the
+/// profile at a refused push (`jit::declined_stub`), it changes nothing:
+/// no entry promoted, no cell written.
+pub(crate) fn entry_called_at<'gc>(
+    mutator: &Mutator<'gc>,
+    activation: ActivationReference,
+    program_counter: u32,
+) -> (Option<u64>, Option<DispatchId>) {
+    let heap = &mutator.heap;
+    let code = heap.activation_code(activation);
+    let feedback_base = heap.activation_feedback_base(activation);
+    let family_size = code.family_size;
+    let Some(CachedSend {
+        kind,
+        selector,
+        call_site,
+        ..
+    }) = code.cached_send(program_counter as usize)
+    else {
+        return (None, None);
+    };
+    let application_word = |class: Option<ClassReference<'gc>>| {
+        class
+            .and_then(|class| heap.class_application_word(class))
+            .unwrap_or(VACANT_GUARD)
+    };
+    // The site, the key's guard and rule, the word its cells compare a
+    // receiver's guard with (`cell_for`), and the receiver.
+    let keyed = match kind {
+        CachedSendKind::Public {
+            receiver: receiver_register,
+        } => site_index(feedback_base, family_size, call_site).map(|index| {
+            let receiver =
+                heap.register(heap.activation_register_base(activation), receiver_register);
+            let guard = heap.dispatch_id(receiver);
+            (
+                index,
+                Some((guard, CacheRule::Public, u64::from(guard.bits()))),
+                receiver,
+            )
+        }),
+        CachedSendKind::Lexical { depth } => lexical_site(
+            &mutator.caches,
+            feedback_base,
+            family_size,
+            call_site,
+            code.is_declaration_code(),
+        )
+        .map(|(index, privacy)| {
+            let (enclosing, origin) = lexical_receiver(heap, activation, depth);
+            // A site whose privacy is undecided has never been filled.
+            let key = privacy.map(|private| {
+                let key = lexical_key(heap, &enclosing, origin, depth, private);
+                if private {
+                    (
+                        key.guard,
+                        CacheRule::LexicalPrivate,
+                        application_word(key.lexical_class),
+                    )
+                } else {
+                    let lexical_class = dispatch::kth_lexical_class(heap, origin, depth);
+                    (
+                        key.guard,
+                        CacheRule::Lexical(lexical_dispatch_id(heap, lexical_class)),
+                        u64::from(key.guard.bits()),
+                    )
+                }
+            });
+            (index, key, enclosing)
+        }),
+        CachedSendKind::Super => {
+            super_site(mutator, activation, feedback_base, family_size, call_site).map(
+                |(index, current_class, superclass)| {
+                    let self_value = heap.activation_receiver(activation);
+                    let key = super_key(heap, &self_value, current_class, superclass);
+                    (
+                        index,
+                        Some((
+                            key.guard,
+                            CacheRule::Super,
+                            application_word(Some(superclass)),
+                        )),
+                        self_value,
+                    )
+                },
+            )
+        }
+    };
+    let Some((index, key, receiver)) = keyed else {
+        return (None, None);
+    };
+    let receiver = Some(heap.dispatch_id(receiver));
+    let caches = &mutator.caches;
+    let entry = match (caches.sites.get(index).map(|site| &site.target), key) {
+        (Some(Target::Polymorphic { block, .. }), Some((_, _, guard_word))) => (0
+            ..POLYMORPHIC_WIDTH)
+            .map(|slot| caches.cells.block_cell(*block, slot))
+            .find(|cell| cell.guard == guard_word)
+            .map(|cell| cell.entry),
+        (Some(Target::Megamorphic { .. }), Some((guard, rule, _))) => {
+            let first = caches.global.group(guard, selector, rule);
+            (first..first + 2)
+                .find(|slot| {
+                    caches
+                        .global
+                        .entries
+                        .get(*slot)
+                        .is_some_and(|entry| entry.holds(guard, selector, rule))
+                })
+                .map(|slot| caches.cells.global_row(slot).entry)
+        }
+        (Some(Target::Polymorphic { .. } | Target::Megamorphic { .. }), None) | (None, _) => None,
+        (Some(_), _) => Some(caches.cells.site(index).entry),
+    };
+    (entry, receiver)
 }
 
 /// A send's decision as `decision_at` makes it for machine code's leaves:
@@ -2954,11 +3101,13 @@ fn decision_at<'gc>(
 /// receiver handed over. Every other decision refuses the call, and the interpreter,
 /// running the send again, finds the entry the fill made, or raises the
 /// error a `super` send without a current class or a superclass raises.
+/// Answered with the receiver's dispatch id while the profile counts,
+/// which keys the miss's count (`trace_events::profile`).
 pub(crate) fn decide_at<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     program_counter: u32,
-) -> MissAnswer {
+) -> (MissAnswer, Option<DispatchId>) {
     let Some(Decision {
         resolved,
         base,
@@ -2970,8 +3119,54 @@ pub(crate) fn decide_at<'gc>(
         ..
     }) = decision_at(mutator, activation, program_counter)
     else {
-        return MissAnswer::Refuse;
+        return (MissAnswer::Refuse(MissOutcome::RefusedUncachedSite), None);
     };
+    // The receiver's own application, read only for the profile: a
+    // `super` send's or a private lexical send's guard is another's.
+    let receiver_id = mutator
+        .jit
+        .profile
+        .is_some()
+        .then(|| mutator.heap.dispatch_id(receiver));
+    (
+        decided_at(
+            mutator,
+            Decided {
+                resolved,
+                base,
+                receiver,
+                guard,
+                index,
+                global_key,
+                argument_count,
+            },
+        ),
+        receiver_id,
+    )
+}
+
+/// What `decide_at` acts on of a send's decision.
+struct Decided<'gc> {
+    resolved: Resolved<'gc>,
+    base: FeedbackBase,
+    receiver: Value<'gc>,
+    guard: DispatchId,
+    index: usize,
+    global_key: Option<(Symbol, CacheRule)>,
+    argument_count: u16,
+}
+
+/// `decide_at`'s answer for a send `decision_at` decided.
+fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAnswer {
+    let Decided {
+        resolved,
+        base,
+        receiver,
+        guard,
+        index,
+        global_key,
+        argument_count,
+    } = decided;
     // A factory's body runs on the class object the send instantiates, as
     // its receiver and its current class: compiled and entered as a
     // method's body is, below. One that stands for too many arguments
@@ -2983,7 +3178,7 @@ pub(crate) fn decide_at<'gc>(
     // compile the body.
     if let Resolved::Factory { level, code, .. } = &resolved {
         if code.argument_count != argument_count {
-            return MissAnswer::Refuse;
+            return MissAnswer::Refuse(MissOutcome::RefusedFactoryArguments);
         }
         let base = mutator.feedback_base_for(code);
         jit::note_entry(
@@ -3000,7 +3195,7 @@ pub(crate) fn decide_at<'gc>(
             .refresh_cells(index, guard, global_key, &mutator.jit);
         let Some(address) = address else {
             jit::note_call_refused(&mut mutator.jit, code);
-            return MissAnswer::Refuse;
+            return MissAnswer::Refuse(MissOutcome::RefusedNoMachineEntry);
         };
         mutator.heap.hand_machine_callee(receiver, *level);
         return MissAnswer::Enter(address);
@@ -3034,16 +3229,16 @@ pub(crate) fn decide_at<'gc>(
             field: *field,
         }),
         Resolved::Unhandled => {
-            return MissAnswer::Refuse;
+            return MissAnswer::Refuse(MissOutcome::RefusedUnhandled);
         }
     };
     if let Some(stubbed) = stubbed {
         return match jit::stub_entry(&mutator.jit, &stubbed) {
             Some(entry) => {
                 mutator.heap.hand_machine_receiver(receiver);
-                MissAnswer::Enter(entry)
+                MissAnswer::EnterStub(entry)
             }
-            None => MissAnswer::Refuse,
+            None => MissAnswer::Refuse(MissOutcome::RefusedNoStubEntry),
         };
     }
     let Resolved::Method {
@@ -3075,7 +3270,7 @@ pub(crate) fn decide_at<'gc>(
         .refresh_cells(index, guard, global_key, &mutator.jit);
     let Some(address) = address else {
         jit::note_call_refused(&mut mutator.jit, &method.code);
-        return MissAnswer::Refuse;
+        return MissAnswer::Refuse(MissOutcome::RefusedNoMachineEntry);
     };
     mutator.heap.hand_machine_callee(receiver, defining_class);
     MissAnswer::Enter(address)

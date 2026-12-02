@@ -109,7 +109,8 @@ enum Command {
         jit_statistics: bool,
         /// Write a line on stderr for every event of the categories
         /// named, separated by commas: `compile`, `osr`, `optimize`,
-        /// `inlining`, `deoptimize`, `code-zone`, `caches`, or `all`.
+        /// `inlining`, `deoptimize`, `code-zone`, `caches`, `profile`, or
+        /// `all`.
         #[arg(long, value_name = "CATEGORIES")]
         trace: Option<String>,
         /// Trace only the bodies a pattern selects, one pattern each time

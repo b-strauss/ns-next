@@ -293,6 +293,27 @@ pub(crate) fn line(event: &TraceEvent) -> String {
             fields.event(event);
             fields.value("cause", cause.name());
         }
+        TraceEventKind::Counted {
+            kind,
+            program_counter,
+            receiver,
+            count,
+        } => {
+            fields.event(event);
+            if let Some(program_counter) = program_counter {
+                fields.value("at", program_counter);
+            }
+            fields.value("way", kind.name());
+            if let Some(receiver) = receiver {
+                fields.name("receiver", receiver);
+            }
+            fields.value("count", count);
+        }
+        TraceEventKind::ProfileTotal { kind, count } => {
+            fields.event(event);
+            fields.value("way", kind.name());
+            fields.value("count", count);
+        }
     }
     line
 }
@@ -359,9 +380,9 @@ impl TraceSink for StandardErrorSink {
 pub(crate) mod tests {
     use super::*;
     use ns_runtime::trace_events::{
-        BodyName, CodeTier, CompactionFreeing, CompileRefusal, CompileTrigger, Deferral, FreeCause,
-        HoldReason, InlineDecline, InvalidationCause, OsrRefusal, RecompileWalkEnd, RetireReason,
-        Revival, SiteState, VacateCause,
+        BodyName, CodeTier, CompactionFreeing, CompileRefusal, CompileTrigger, DeclinedStub,
+        Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, MissOutcome, OsrRefusal,
+        ProfileExit, ProfileKind, RecompileWalkEnd, RetireReason, Revival, SiteState, VacateCause,
     };
 
     /// `name`, numbered as a trace's first body is.
@@ -398,7 +419,9 @@ pub(crate) mod tests {
     /// in `every_kind_is_listed` makes a new kind fail to compile until it
     /// has a line here.
     pub(crate) fn every_event() -> Vec<(TraceEvent, &'static str)> {
-        use TraceCategory::{Caches, CodeZone, Compile, Deoptimize, Inlining, Optimize, Osr};
+        use TraceCategory::{
+            Caches, CodeZone, Compile, Deoptimize, Inlining, Optimize, Osr, Profile,
+        };
         vec![
             (
                 about(
@@ -781,6 +804,55 @@ pub(crate) mod tests {
                 ),
                 "[caches] {} vacated cause=jit-switched",
             ),
+            (
+                about(
+                    Profile,
+                    "Demo>>run",
+                    TraceEventKind::Counted {
+                        kind: ProfileKind::PushRefused(DeclinedStub::Row),
+                        program_counter: Some(14),
+                        receiver: named("Demo/Account"),
+                        count: 99_950,
+                    },
+                ),
+                "[profile] {Demo>>run} counted at=14 way=push-refused:row \
+                 receiver={Demo/Account} count=99950",
+            ),
+            (
+                about(
+                    Profile,
+                    "Demo>>run",
+                    TraceEventKind::Counted {
+                        kind: ProfileKind::Miss(MissOutcome::RefusedNoMachineEntry),
+                        program_counter: Some(3),
+                        receiver: None,
+                        count: 2,
+                    },
+                ),
+                "[profile] {Demo>>run} counted at=3 way=miss:refused-no-machine-entry count=2",
+            ),
+            (
+                about_no_body(
+                    Profile,
+                    TraceEventKind::Counted {
+                        kind: ProfileKind::Allocate,
+                        program_counter: None,
+                        receiver: named("newspeak.core.Kernel/Array"),
+                        count: 12,
+                    },
+                ),
+                "[profile] {} counted way=allocate receiver={newspeak.core.Kernel/Array} count=12",
+            ),
+            (
+                about_no_body(
+                    Profile,
+                    TraceEventKind::ProfileTotal {
+                        kind: ProfileKind::Exit(ProfileExit::Safepoint),
+                        count: 7,
+                    },
+                ),
+                "[profile] {} profile-total way=exit:safepoint count=7",
+            ),
         ]
     }
 
@@ -793,7 +865,7 @@ pub(crate) mod tests {
 
     /// How many kinds of event there are: one past the last index the
     /// match in `every_kind_is_listed` gives, raised with every arm added.
-    const EVENT_KINDS: usize = 28;
+    const EVENT_KINDS: usize = 30;
 
     /// Every kind of event appears in `every_event`: the match fails to
     /// compile for a kind added without its arm, and the test fails for
@@ -831,6 +903,8 @@ pub(crate) mod tests {
                 TraceEventKind::OptimizationDropped { .. } => 25,
                 TraceEventKind::CachesVacated { .. } => 26,
                 TraceEventKind::InlineDeclinedNoBody { .. } => 27,
+                TraceEventKind::Counted { .. } => 28,
+                TraceEventKind::ProfileTotal { .. } => 29,
             };
             seen.insert(index);
         }

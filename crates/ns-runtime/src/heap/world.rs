@@ -454,7 +454,11 @@ impl World {
             self.mutator.caches.apply_slide(slide);
         }
         // After `reclaim_ids`, which let the bodies of freed code rows die:
-        // their machine code is freed now, not when the zone fills.
+        // their machine code is freed now, not when the zone fills -- the
+        // profile first letting go of the bodies only it holds.
+        if self.mutator.jit.profile.is_some() {
+            crate::trace_events::profile::release_dead_bodies(&mut self.mutator);
+        }
         self.mutator.jit.free_dead_bodies();
         let mut forwarder = self.mutator.heap.compact_with(slide.as_ref());
         self.forward_step_state(&mut forwarder);

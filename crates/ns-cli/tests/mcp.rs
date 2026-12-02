@@ -1530,7 +1530,7 @@ fn a_traced_stop_says_its_trace() {
     );
     assert!(
         overview.contains(
-            "\ntraced: compile, osr, optimize, inlining, deoptimize, code-zone, caches; listed: code, inlining\n"
+            "\ntraced: compile, osr, optimize, inlining, deoptimize, code-zone, caches, profile; listed: code, inlining\n"
         ),
         "{overview}"
     );
@@ -2170,7 +2170,7 @@ fn events_are_filtered_and_paged() {
     );
     assert_eq!(
         refused,
-        "category: no category `nothing`; the categories are compile, osr, optimize, inlining, deoptimize, code-zone, caches, or all"
+        "category: no category `nothing`; the categories are compile, osr, optimize, inlining, deoptimize, code-zone, caches, profile, or all"
     );
 }
 

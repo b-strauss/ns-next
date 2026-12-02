@@ -1744,6 +1744,15 @@ impl Interpreter {
                 ReturnedValue { call, value }
             })
         });
+        // The profile's counts since the last stop or run's end reach the
+        // sink before the stop is reported, so that the stop's reader -- a
+        // trace file the MCP server answers from -- sees them; one batch
+        // per stop, never one per safepoint.
+        self.enter(|mutator| {
+            if crate::trace_events::profile::deliver(mutator) {
+                crate::trace_events::flush(mutator);
+            }
+        });
         let mut stop = Stop {
             exceptional,
             caught,

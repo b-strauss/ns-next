@@ -1272,6 +1272,8 @@ struct RecordHead<'line> {
     selector: Option<Cow<'line, str>>,
     site: Option<u32>,
     receiver: Option<Cow<'line, str>>,
+    /// A `profile` event's way out of machine code.
+    way: Option<Cow<'line, str>>,
 }
 
 /// An event field's value as its text line spells it.
@@ -1320,6 +1322,8 @@ fn field_order(word: &str) -> &'static [&'static str] {
         "replaced" => &["bodies-freed"],
         "transition" => &["selector", "site", "receiver"],
         "vacated" => &["cause"],
+        "counted" => &["at", "way", "receiver", "count"],
+        "profile-total" => &["way", "count"],
         _ => &[],
     }
 }
@@ -1372,6 +1376,7 @@ impl RecordHead<'_> {
                 .map(|selector| Spelled::Plain(format!("#{selector}"))),
             "site" => number(self.site.map(u64::from)),
             "receiver" => self.receiver.as_deref().map(Spelled::Name),
+            "way" => plain(&self.way),
             _ => None,
         }
     }

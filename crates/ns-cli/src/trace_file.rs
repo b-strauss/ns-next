@@ -611,6 +611,21 @@ pub(crate) fn event_record(event: &TraceEvent) -> Value {
             fields.value("receiver", receiver.as_str());
         }
         TraceEventKind::CachesVacated { cause } => fields.value("cause", cause.name()),
+        TraceEventKind::Counted {
+            kind,
+            program_counter,
+            receiver,
+            count,
+        } => {
+            fields.value("at", *program_counter);
+            fields.value("way", kind.name());
+            fields.value("receiver", receiver.clone());
+            fields.value("count", *count);
+        }
+        TraceEventKind::ProfileTotal { kind, count } => {
+            fields.value("way", kind.name());
+            fields.value("count", *count);
+        }
     }
     Value::Object(fields.0)
 }

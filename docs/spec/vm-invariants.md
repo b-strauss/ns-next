@@ -945,9 +945,11 @@ r[vm.handle.trace-holds-no-handle]
 A pending trace event or listing holds its bodies as owned references,
 its selectors as symbols, a copy's key as a dispatch id named before a
 full collection can reclaim the id and its receiver class as a computed
-name; it holds no handle and keeps no program object alive, so a
-collection or a move between recording and delivery changes nothing it
-names.
+name, and the profile's table holds a site as its body's owned
+reference and an instruction index and a receiver as a dispatch id
+named before a full collection can reclaim the id; neither holds a
+handle or keeps a program object alive, so a collection or a move
+between recording and delivery changes nothing it names.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron)
@@ -2894,11 +2896,13 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.object`](language/semantics.md#r-semantics.object)
 
 r[vm.machine.tracing-changes-nothing]
-Recording a trace event or a listing inside a leaf only queues it,
-requests no safepoint, polls none and calls no host code; delivery to
-the host's sink happens only outside machine code, and annotating a
-compile for a listing emits no byte, so machine code and the run are the
-same with and without tracing and printing.
+Recording a trace event or a listing inside a leaf only queues it, and
+counting the profile inside a leaf or at an exit only adds to a table
+Rust alone writes; neither requests a safepoint, polls, compiles,
+writes a cache or calls host code; delivery to the host's sink happens
+only outside machine code, and annotating a compile for a listing emits
+no byte, so machine code and the run are the same with and without
+tracing, the profile and printing.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),

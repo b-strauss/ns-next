@@ -1130,7 +1130,9 @@ impl Interpreter {
                     crate::debugger::evaluation::run_ended(mutator);
                     // What the run's last stretch recorded is delivered
                     // before the host reads its result, so that no event
-                    // waits for a run that may never come.
+                    // waits for a run that may never come; the profile's
+                    // counts of the run with them, as one batch.
+                    let _ = crate::trace_events::profile::deliver(mutator);
                     if mutator.jit.tracer.flush_due() {
                         crate::trace_events::flush(mutator);
                     }
@@ -1285,6 +1287,12 @@ impl Interpreter {
         sink: Box<dyn crate::trace_events::TraceSink>,
     ) {
         self.enter(|mutator| {
+            // The profile's table lives exactly while its category is on:
+            // what the leaves and the exit handler test before counting.
+            mutator.jit.profile = settings
+                .categories
+                .contains(crate::trace_events::TraceCategory::Profile)
+                .then(crate::trace_events::profile::ProfileTable::default);
             mutator.jit.tracer.install(settings, sink);
             if mutator.jit.tracer.flush_due() {
                 crate::trace_events::flush(mutator);

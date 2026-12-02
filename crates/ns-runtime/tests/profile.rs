@@ -1,0 +1,573 @@
+//! The `profile` trace category (`ns_runtime::trace_events::profile`):
+//! what left machine code, counted by kind, site and receiver and
+//! delivered as summaries. These pin what the leaves and the exit handler
+//! count, so they run with the JIT on whatever the environment says, as
+//! `tests/trace.rs` does.
+#![cfg(ns_jit)]
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use indoc::indoc;
+use ns_runtime::trace_events::{
+    CodeTier, DeclinedStub, FreeCause, Listing, MissOutcome, ProfileKind,
+};
+use ns_runtime::{
+    HostResult, HostSignal, Interpreter, JitStatistics, Printing, Root, SourceOrigin, Symbol,
+    TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter, TraceSettings,
+    TraceSink,
+};
+
+/// A sink that keeps every event and listing it receives where the test
+/// reads them.
+struct Collector {
+    events: Rc<RefCell<Vec<TraceEvent>>>,
+    listings: Rc<RefCell<Vec<Listing>>>,
+}
+
+impl TraceSink for Collector {
+    fn event(&mut self, event: &TraceEvent) {
+        self.events.borrow_mut().push(event.clone());
+    }
+
+    fn listing(&mut self, listing: &Listing) {
+        self.listings.borrow_mut().push(listing.clone());
+    }
+}
+
+fn expect_ok(result: HostResult, what: &str) -> Root {
+    match result {
+        Ok(root) => root,
+        Err(HostSignal::Return) => panic!("{what}: a non-local return escaped"),
+        Err(HostSignal::Error(error)) => {
+            panic!("{what}: unexpected Newspeak error: {}", error.message)
+        }
+    }
+}
+
+/// What a run delivered, and the JIT's statistics' growth over it.
+struct Profiled {
+    events: Vec<TraceEvent>,
+    listings: Vec<Listing>,
+    statistics: JitStatistics,
+}
+
+/// `source`'s class loaded, instantiated with `usingPlatform:` when
+/// `platform` says so, and sent `run`, the trace of `categories` and the
+/// listings of `printing` collected, after `prepare` was given the
+/// interpreter.
+fn profiled(
+    source: &str,
+    categories: &[TraceCategory],
+    printing: Printing,
+    platform: bool,
+    prepare: impl FnOnce(&mut Interpreter),
+) -> Profiled {
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = ns_runtime::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    // On whatever the environment says: what is counted is machine code's,
+    // and the stress gate runs the suite once with `NS_NEXT_NO_JIT=1`.
+    interpreter.set_jit_enabled(true);
+    // Off whatever the environment says: the JIT stress mode compiles at
+    // the first entry, and a body the breakpoint, step or zone stress mode
+    // patches or frees leaves its machine code where these tests count.
+    interpreter.set_jit_stress(false);
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        interpreter.set_stress_zone(false);
+        interpreter.set_stress_scavenge(false);
+        interpreter.set_stress_collect(false);
+    }
+    prepare(&mut interpreter);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let listings = Rc::new(RefCell::new(Vec::new()));
+    let categories = categories
+        .iter()
+        .fold(TraceCategories::default(), |set, category| {
+            set.with(*category)
+        });
+    let before = interpreter.jit_statistics();
+    interpreter.set_trace(
+        TraceSettings {
+            categories,
+            filter: TraceFilter::everything(),
+            printing,
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Collector {
+            events: Rc::clone(&events),
+            listings: Rc::clone(&listings),
+        }),
+    );
+    let class = interpreter.load_module(&resolved);
+    let instance = if platform {
+        let platform = interpreter.platform();
+        expect_ok(
+            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+            "usingPlatform:",
+        )
+    } else {
+        expect_ok(interpreter.instantiate(&class, &[]), "instantiate")
+    };
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let after = interpreter.jit_statistics();
+    assert_eq!(
+        interpreter.trace_queue_length(),
+        0,
+        "a run's end delivers the profile"
+    );
+    let statistics = JitStatistics {
+        leaf_calls: after.leaf_calls - before.leaf_calls,
+        miss_leaf_calls: after.miss_leaf_calls - before.miss_leaf_calls,
+        act_leaf_calls: after.act_leaf_calls - before.act_leaf_calls,
+        exits: after.exits - before.exits,
+        pushes_refused: after.pushes_refused - before.pushes_refused,
+        ..JitStatistics::default()
+    };
+    Profiled {
+        events: events.take(),
+        listings: listings.take(),
+        statistics,
+    }
+}
+
+/// `profiled` with the `profile` category alone and nothing printed.
+fn profile_of(source: &str, prepare: impl FnOnce(&mut Interpreter)) -> Profiled {
+    profiled(
+        source,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        false,
+        prepare,
+    )
+}
+
+/// One `counted` event, taken apart.
+#[derive(Debug)]
+struct Counted<'event> {
+    body: Option<&'event str>,
+    program_counter: Option<u32>,
+    kind: ProfileKind,
+    receiver: Option<&'event str>,
+    count: u64,
+}
+
+/// Every `counted` event of `events`.
+fn counted(events: &[TraceEvent]) -> Vec<Counted<'_>> {
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TraceEventKind::Counted {
+                kind,
+                program_counter,
+                receiver,
+                count,
+            } => {
+                assert_eq!(event.category, TraceCategory::Profile);
+                Some(Counted {
+                    body: event.body.as_ref().map(|body| body.name.as_str()),
+                    program_counter: *program_counter,
+                    kind: *kind,
+                    receiver: receiver.as_deref(),
+                    count: *count,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The sum of every `profile-total` of `events` for each kind.
+fn totals(events: &[TraceEvent]) -> BTreeMap<String, u64> {
+    let mut totals = BTreeMap::new();
+    for event in events {
+        if let TraceEventKind::ProfileTotal { kind, count } = &event.kind {
+            assert_eq!(event.category, TraceCategory::Profile);
+            assert!(event.body.is_none(), "a total is about no body");
+            *totals.entry(kind.name()).or_insert(0) += count;
+        }
+    }
+    totals
+}
+
+/// Every `counted` of `events` summed by kind: what the totals say.
+fn summed(events: &[TraceEvent]) -> BTreeMap<String, u64> {
+    let mut sums = BTreeMap::new();
+    for counted in counted(events) {
+        *sums.entry(counted.kind.name()).or_insert(0) += counted.count;
+    }
+    sums
+}
+
+/// A send its receiver's class answers in its own `doesNotUnderstand:`,
+/// whose cell names the refusing stub: every compiled call of it is
+/// refused, until the body that makes it has spent its exit budget and
+/// is abandoned.
+const DECLINING: &str = indoc! {"
+    class Declining = Object new () (
+      class Handler = () (
+        protected doesNotUnderstand: message = (
+          ^1.
+        )
+      )
+
+      public run = (
+        |
+          handler = Handler new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | sum:: sum + handler frobnicate].
+        ^sum.
+      )
+    )
+"};
+
+/// A refused push is counted at the send that made it, by the stub that
+/// refused it and the receiver it was sent to, and summed by kind.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_declined_send_is_counted_at_its_site() {
+    let profile = profile_of(DECLINING, |_| {});
+    let counted = counted(&profile.events);
+    let refused: Vec<&Counted<'_>> = counted
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing))
+        .collect();
+    assert_eq!(refused.len(), 1, "one site, one receiver: {counted:?}");
+    let refused = refused[0];
+    assert_eq!(refused.body, Some("[] in Declining>>run"), "{refused:?}");
+    assert!(refused.program_counter.is_some(), "{refused:?}");
+    assert_eq!(refused.receiver, Some("Declining/Handler"), "{refused:?}");
+    assert!(refused.count > 0, "{refused:?}");
+    let totals = totals(&profile.events);
+    assert_eq!(totals.get("push-refused:refusing"), Some(&refused.count));
+    assert_eq!(totals, summed(&profile.events), "each total sums its kind");
+}
+
+/// Every leaf call, every exit and every refused push is counted once:
+/// the profile's sums are the JIT's own statistics over the run.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn every_leaf_call_and_exit_is_counted() {
+    for source in [DECLINING, MEGAMORPHIC, REFUSED_MISS] {
+        let profile = profile_of(source, |_| {});
+        let sums = summed(&profile.events);
+        let sum_of = |filter: &dyn Fn(&str) -> bool| -> u64 {
+            sums.iter()
+                .filter(|(name, _)| filter(name))
+                .map(|(_, count)| *count)
+                .sum()
+        };
+        let group = |name: &str| name.split(':').next().unwrap_or(name).to_string();
+        let statistics = profile.statistics;
+        assert_eq!(
+            sum_of(&|name| name.starts_with("push-refused")),
+            statistics.pushes_refused,
+            "{sums:?}"
+        );
+        assert_eq!(
+            sum_of(&|name| { name.starts_with("push-refused") || name.starts_with("exit:") }),
+            statistics.exits,
+            "{sums:?}"
+        );
+        assert_eq!(
+            sum_of(&|name| group(name) == "miss"),
+            statistics.miss_leaf_calls,
+            "{sums:?}"
+        );
+        assert_eq!(
+            sum_of(&|name| matches!(group(name).as_str(), "act" | "mirror-method")),
+            statistics.act_leaf_calls,
+            "{sums:?}"
+        );
+        assert_eq!(
+            sum_of(&|name| !name.starts_with("push-refused") && !name.starts_with("exit:")),
+            statistics.leaf_calls,
+            "{sums:?}"
+        );
+        assert!(statistics.leaf_calls > 0, "the run called leaves");
+    }
+}
+
+/// One `hash` send over five receivers' classes, each answered by a
+/// mirror method stub's leaf: the site turns megamorphic.
+const MEGAMORPHIC: &str = indoc! {"
+    class Megamorphic = Object new () (
+      public run = (
+        |
+          items = {'text'. #symbol. Array new: 3. 1.5. 12345678901234567890123}.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | items do: [:each | sum:: sum + each hash]].
+        ^sum.
+      )
+    )
+"};
+
+/// A megamorphic site's leaf calls are counted apart by the receiver's
+/// class, each receiver's at the one site, every turn of each but the few
+/// before the block was compiled.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_megamorphic_site_counts_its_act_calls_by_receiver() {
+    let profile = profile_of(MEGAMORPHIC, |_| {});
+    let counted = counted(&profile.events);
+    let hashes: Vec<&Counted<'_>> = counted
+        .iter()
+        .filter(|counted| {
+            matches!(counted.kind, ProfileKind::MirrorMethod(_))
+                && counted.kind.name().ends_with("Hash:ifFail:")
+        })
+        .collect();
+    let sites: std::collections::BTreeSet<(Option<&str>, Option<u32>)> = hashes
+        .iter()
+        .map(|counted| (counted.body, counted.program_counter))
+        .collect();
+    assert_eq!(sites.len(), 1, "one site: {hashes:?}");
+    let receivers: BTreeMap<&str, u64> = hashes
+        .iter()
+        .map(|counted| (counted.receiver.expect("a send's receiver"), counted.count))
+        .collect();
+    assert_eq!(receivers.len(), 5, "{receivers:?}");
+    for class in ["String", "Symbol", "Array", "Float", "LargeInteger"] {
+        let count = receivers
+            .get(format!("newspeak.core.Kernel/{class}").as_str())
+            .unwrap_or_else(|| panic!("{class} in {receivers:?}"));
+        assert!((1990..=2000).contains(count), "{class}: {count}");
+    }
+}
+
+/// A send whose callee has no machine code when the compiled caller first
+/// makes it: once, past the loop's compile, so that the callee is entered
+/// first by the miss leaf, which counts its first entry and refuses it.
+const REFUSED_MISS: &str = indoc! {"
+    class RefusedMiss = Object new () (
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index |
+          index = 1000 ifTrue: [sum:: sum + self once].
+          sum:: sum + index
+        ].
+        ^sum.
+      )
+
+      once = (
+        ^1.
+      )
+    )
+"};
+
+/// The miss leaf's refusal is counted by its reason.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_refused_miss_names_its_reason() {
+    let profile = profile_of(REFUSED_MISS, |_| {});
+    let counted = counted(&profile.events);
+    let refused = counted
+        .iter()
+        .find(|counted| counted.kind == ProfileKind::Miss(MissOutcome::RefusedNoMachineEntry))
+        .unwrap_or_else(|| panic!("no refused miss: {counted:?}"));
+    assert_eq!(refused.body, Some("[] in RefusedMiss>>run"), "{refused:?}");
+    assert_eq!(refused.count, 1, "{refused:?}");
+    assert_eq!(
+        refused.receiver,
+        Some("RefusedMiss"),
+        "the receiver is the send's: {refused:?}"
+    );
+    assert_eq!(
+        ProfileKind::Miss(MissOutcome::RefusedNoMachineEntry).name(),
+        "miss:refused-no-machine-entry"
+    );
+}
+
+/// A body whose machine code is freed -- abandoned for its exits --
+/// before the profile is delivered keeps its counts and its name: the
+/// count is delivered about the body the code-zone event names freed.
+// spec: vm.handle.trace-holds-no-handle
+#[test]
+fn a_freed_bodys_counts_keep_its_name() {
+    let profile = profiled(
+        DECLINING,
+        &[TraceCategory::Profile, TraceCategory::CodeZone],
+        Printing::default(),
+        false,
+        |_| {},
+    );
+    let freed = profile
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event.kind,
+                TraceEventKind::Freed {
+                    tier: CodeTier::Baseline,
+                    cause: FreeCause::Abandoned,
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("the block is abandoned: {:?}", profile.events));
+    let freed_body = freed.body.clone().expect("a freed body is named");
+    assert_eq!(freed_body.name, "[] in Declining>>run");
+    let refused = profile
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event.kind,
+                TraceEventKind::Counted {
+                    kind: ProfileKind::PushRefused(DeclinedStub::Refusing),
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("the refused pushes are counted: {:?}", profile.events));
+    assert_eq!(
+        refused.body.as_ref(),
+        Some(&freed_body),
+        "the same body, by name and number"
+    );
+}
+
+/// A class whose application a full collection reclaims within the run
+/// that counted sends to its instances: `Cell`, applied over `Narrow` in
+/// each `Box`, unreachable once `run`'s loop is done.
+const RECLAIMED: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        kernel = platform kernel.
+      |
+    ) (
+      class Narrow = Object new () ()
+
+      class Box on: base = Object new (
+        |
+          base = base.
+        |
+      ) (
+        public class Cell = base new () (
+          protected doesNotUnderstand: message = (
+            ^2.
+          )
+        )
+      )
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 3 do: [:round | sum:: sum + (self sumOf: (Box on: Narrow) Cell new)].
+        kernel garbageCollect.
+        ^sum.
+      )
+
+      sumOf: cell = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 1000] whileTrue: [
+          sum:: sum + cell frobnicate.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+/// A receiver whose dispatch id a full collection reclaims before the
+/// profile is delivered is named as its class was, never `#<id>`.
+// spec: vm.handle.trace-holds-no-handle
+#[test]
+fn a_reclaimed_receivers_count_keeps_its_name() {
+    let profile = profiled(
+        RECLAIMED,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        true,
+        |_| {},
+    );
+    let counted = counted(&profile.events);
+    assert!(
+        counted
+            .iter()
+            .any(|counted| counted.receiver == Some("Subject/Box.Cell")),
+        "{counted:?}"
+    );
+    for counted in &counted {
+        if let Some(receiver) = counted.receiver {
+            assert!(!receiver.starts_with('#'), "{counted:?}");
+        }
+    }
+}
+
+/// Without the category nothing is counted and no `counted` event is
+/// delivered, whatever else is traced.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn the_profile_off_counts_nothing() {
+    let profile = profiled(
+        DECLINING,
+        &[TraceCategory::Compile, TraceCategory::CodeZone],
+        Printing::default(),
+        false,
+        |_| {},
+    );
+    assert!(
+        !profile.events.is_empty(),
+        "the other categories are traced"
+    );
+    assert!(
+        profile
+            .events
+            .iter()
+            .all(|event| event.category != TraceCategory::Profile),
+        "{:?}",
+        profile.events
+    );
+    assert!(profile.statistics.exits > 0, "machine code ran and exited");
+}
+
+/// The profile counts in Rust alone: every body's machine code is the
+/// same bytes with the category and without it.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn machine_code_is_alike_with_the_profile() {
+    let printing = Printing {
+        code: true,
+        ..Printing::default()
+    };
+    let code_of = |categories: &[TraceCategory]| {
+        let profile = profiled(MEGAMORPHIC, categories, printing, false, |_| {});
+        let listings: Vec<(String, Vec<u8>)> = profile
+            .listings
+            .into_iter()
+            .filter_map(|listing| match listing {
+                Listing::Code(code) => Some((
+                    format!("{} {}", code.body.name, code.tier.name()),
+                    code.bytes,
+                )),
+                _ => None,
+            })
+            .collect();
+        (listings, profile.statistics)
+    };
+    let (plain, plain_statistics) = code_of(&[]);
+    let (profiled, profiled_statistics) = code_of(&[TraceCategory::Profile]);
+    assert!(!plain.is_empty(), "the run compiled bodies");
+    assert_eq!(plain, profiled);
+    assert_eq!(
+        (plain_statistics.exits, plain_statistics.leaf_calls),
+        (profiled_statistics.exits, profiled_statistics.leaf_calls),
+        "and the run is the same"
+    );
+}
+
+mod support;
