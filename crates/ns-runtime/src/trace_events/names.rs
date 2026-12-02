@@ -122,6 +122,11 @@ impl BodyNames {
         std::mem::take(&mut self.minted)
     }
 
+    /// Whether a body was numbered since `take_minted` last took them.
+    pub(crate) fn has_minted(&self) -> bool {
+        !self.minted.is_empty()
+    }
+
     /// How many bodies were numbered since `take_minted` last took them:
     /// what a flush reads after each delivery it makes, so that a body's
     /// description goes before the first delivery that names it.

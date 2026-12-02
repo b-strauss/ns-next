@@ -11,15 +11,19 @@
 //! is the same byte for byte with and without the category
 //! (`r[vm.machine.tracing-changes-nothing]`). A key holds no handle and no
 //! name (`r[vm.handle.trace-holds-no-handle]`): a site is its body, held
-//! as `Rc<CompiledCode>` -- so that a body freed or compiled again keeps
-//! its counts and no count lands on another body that took its address --
-//! and an instruction index; a receiver is its application's dispatch id,
-//! named before a full collection reclaims the id (`name_receivers`). The
+//! weakly -- so that the table keeps no body alive and the run's liveness
+//! decisions are the same with and without it, while the allocation the
+//! `Weak` keeps lets no other body take its address -- named and numbered
+//! the first time it is counted (`count`), so that a body that dies
+//! before the delivery keeps its counts, its name and its description;
+//! and an instruction index. A receiver is its application's dispatch
+//! id, named before a full collection reclaims the id (`name_receivers`).
+//! The
 //! table is taken, emptied and delivered at a host run's end and at every
 //! debugger stop (`deliver`), never at the other flushes.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use crate::builtins::primitive::{MirrorPrimitive, mirror_entry};
 use crate::bytecode::CompiledCode;
@@ -27,7 +31,7 @@ use crate::hash::IdentityMap;
 use crate::interpreter::Mutator;
 use crate::mixin::DispatchId;
 
-use super::{Pending, PendingKind, TraceCategory};
+use super::{BodyName, Pending, PendingKind, TraceCategory};
 
 /// What left machine code, as the profile counts it.
 ///
@@ -316,21 +320,13 @@ pub(crate) enum ProfileReceiver {
     Named(String),
 }
 
-/// A key's site's body: held, by its address, which the table's
-/// `bodies` keeps from being another's while the key lives; or released
-/// at a full collection that would otherwise have found it dead, by its
-/// name's place in `released`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum SiteBody {
-    Held(usize),
-    Released(usize),
-}
-
-/// One count's key: its site's body and the instruction's index.
+/// One count's key: its site's body by its address, which the table's
+/// `bodies` keeps from being another's -- a `Weak` keeps its allocation --
+/// and the instruction's index.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ProfileKey {
     kind: ProfileKind,
-    site: Option<(SiteBody, usize)>,
+    site: Option<(usize, usize)>,
     receiver: Option<ProfileReceiver>,
 }
 
@@ -339,11 +335,25 @@ fn address(code: &Rc<CompiledCode>) -> usize {
     Rc::as_ptr(code) as usize
 }
 
-/// A counted site's body as `ProfileTable::take` answers it: the body,
-/// or the name of one released at a full collection.
+/// A body a site of the table names: held weakly, so that the table keeps
+/// no body alive, and named the first time it was counted, while it
+/// lived, so that its counts are delivered by its name and number when it
+/// died since.
+struct SiteBody {
+    code: Weak<CompiledCode>,
+    /// Whether the trace's filter lets the body's events through: a body
+    /// it refuses is counted nowhere.
+    admitted: bool,
+    /// Its name and number, `None` but for an admitted body the trace
+    /// numbered.
+    name: Option<BodyName>,
+}
+
+/// A counted site's body as `ProfileTable::take` answers it: the body
+/// while it lives, its name and number once it died.
 pub(crate) enum CountedBody {
-    Held(Rc<CompiledCode>),
-    Released(String),
+    Alive(Rc<CompiledCode>),
+    Dead(Option<BodyName>),
 }
 
 /// One count, as `ProfileTable::take` answers it.
@@ -355,14 +365,15 @@ pub(crate) struct ProfileEntry {
 }
 
 /// What a leaf last noted of a send at a site, which the exit of a
-/// refused push there reads to tell which stub refused it when the site's
-/// cell does not say (`jit::declined_stub`).
+/// refused push there reads (`jit::declined_stub`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Noted {
     /// The miss leaf entered the call at this address: a body's entry or
-    /// a stub's.
+    /// a stub's. It may outlive later calls the site made without a leaf,
+    /// so it is read only where the site's cells say nothing.
     Entered(u64),
-    /// A leaf declined or refused the call itself.
+    /// A leaf declined or refused the call itself, which exits at once:
+    /// the next exit's own.
     Declined(DeclinedStub),
 }
 
@@ -370,34 +381,53 @@ pub(crate) enum Noted {
 #[derive(Default)]
 pub(crate) struct ProfileTable {
     counts: HashMap<ProfileKey, u64>,
-    /// Every body a key's site names, by its address: held, so that a body
-    /// whose machine code is freed or compiled again keeps its counts and
-    /// its address is never another body's while the table counts -- but
-    /// never past a full collection that finds only the table holding it
-    /// (`release_dead_bodies`), so that no machine code outlives its body
-    /// for the profile's sake.
-    bodies: HashMap<usize, Rc<CompiledCode>>,
-    /// The names of the bodies released, by `SiteBody::Released`.
-    released: Vec<String>,
-    /// What a leaf noted of the last send it decided, and at which site;
-    /// taken by the next exit.
-    noted: Option<(ProfileSite, Noted)>,
+    /// Every body a key's site names, by its address.
+    bodies: HashMap<usize, SiteBody>,
+    /// What a leaf noted of the last send it decided, at which site --
+    /// the body held weakly; taken by the next exit.
+    noted: Option<((Weak<CompiledCode>, usize), Noted)>,
 }
 
 impl ProfileTable {
+    /// Whether `code` was counted at before, and if so, whether the filter
+    /// admits it.
+    pub(crate) fn admits(&self, code: &Rc<CompiledCode>) -> Option<bool> {
+        self.bodies.get(&address(code)).map(|body| body.admitted)
+    }
+
+    /// Records `code`, admitted or not by the filter, named `name`.
+    pub(crate) fn know(&mut self, code: &Rc<CompiledCode>, admitted: bool, name: Option<BodyName>) {
+        self.bodies.insert(
+            address(code),
+            SiteBody {
+                code: Rc::downgrade(code),
+                admitted,
+                name,
+            },
+        );
+    }
+
     /// Counts one occurrence of `kind`, at `site` where it has one, of a
     /// send to a receiver of the application `receiver` where it has one.
+    /// A site whose body the filter refuses is not counted; one not known
+    /// yet is known from here on, admitted and unnamed.
     pub(crate) fn count(
         &mut self,
         kind: ProfileKind,
-        site: Option<ProfileSite>,
+        site: Option<(&Rc<CompiledCode>, usize)>,
         receiver: Option<DispatchId>,
     ) {
-        let site = site.map(|(code, index)| {
-            let body = address(&code);
-            self.bodies.entry(body).or_insert(code);
-            (SiteBody::Held(body), index)
-        });
+        let site = match site {
+            Some((code, index)) => {
+                match self.admits(code) {
+                    Some(false) => return,
+                    Some(true) => {}
+                    None => self.know(code, true, None),
+                }
+                Some((address(code), index))
+            }
+            None => None,
+        };
         let key = ProfileKey {
             kind,
             site,
@@ -407,22 +437,14 @@ impl ProfileTable {
     }
 
     /// Notes what the miss leaf answered at `site`, replacing any note.
-    pub(crate) fn note(&mut self, site: ProfileSite, noted: Noted) {
-        self.noted = Some((site, noted));
+    pub(crate) fn note(&mut self, site: &ProfileSite, noted: Noted) {
+        self.noted = Some(((Rc::downgrade(&site.0), site.1), noted));
     }
 
     /// Notes that a leaf stub's or a mirror method stub's leaf declined
-    /// the call at `site` -- but for a call the miss leaf entered there,
-    /// whose stub's fallback the leaf is: the stub the miss entered says
-    /// more.
-    pub(crate) fn note_leaf_declined(&mut self, site: ProfileSite) {
-        if let Some(((code, index), Noted::Entered(_))) = &self.noted
-            && Rc::ptr_eq(code, &site.0)
-            && *index == site.1
-        {
-            return;
-        }
-        self.noted = Some((site, Noted::Declined(DeclinedStub::Leaf)));
+    /// the call at `site`.
+    pub(crate) fn note_leaf_declined(&mut self, site: &ProfileSite) {
+        self.note(site, Noted::Declined(DeclinedStub::Leaf));
     }
 
     /// The note of the send at `site`, taken; any other note is dropped
@@ -430,27 +452,24 @@ impl ProfileTable {
     pub(crate) fn take_noted(&mut self, site: Option<&ProfileSite>) -> Option<Noted> {
         let ((code, index), noted) = self.noted.take()?;
         let (site_code, site_index) = site?;
-        (Rc::ptr_eq(&code, site_code) && index == *site_index).then_some(noted)
+        (Weak::as_ptr(&code) == Rc::as_ptr(site_code) && index == *site_index).then_some(noted)
     }
 
     /// Every count, the table emptied.
     pub(crate) fn take(&mut self) -> Vec<ProfileEntry> {
         self.noted = None;
         let bodies = std::mem::take(&mut self.bodies);
-        let released = std::mem::take(&mut self.released);
         self.counts
             .drain()
             .map(|(key, count)| ProfileEntry {
                 kind: key.kind,
                 site: key.site.map(|(body, index)| {
-                    let counted = match body {
-                        SiteBody::Held(address) => {
-                            let Some(code) = bodies.get(&address) else {
-                                unreachable!("internal: a counted site's body is held");
-                            };
-                            CountedBody::Held(Rc::clone(code))
-                        }
-                        SiteBody::Released(place) => CountedBody::Released(released[place].clone()),
+                    let Some(body) = bodies.get(&body) else {
+                        unreachable!("internal: a counted site's body is known");
+                    };
+                    let counted = match body.code.upgrade() {
+                        Some(code) => CountedBody::Alive(code),
+                        None => CountedBody::Dead(body.name.clone()),
                     };
                     (counted, index)
                 }),
@@ -480,33 +499,6 @@ impl ProfileTable {
         }
     }
 
-    /// Every body only the table holds, no longer held: what a full
-    /// collection would have found dead but for the table.
-    fn dead_bodies(&mut self) -> Vec<(usize, Rc<CompiledCode>)> {
-        self.bodies
-            .extract_if(|_, code| Rc::strong_count(code) == 1)
-            .collect()
-    }
-
-    /// Keys every site of the bodies of `named`, each by its address, by
-    /// its name instead.
-    fn release(&mut self, named: Vec<(usize, String)>) {
-        let mut places = HashMap::new();
-        for (address, name) in named {
-            places.insert(address, self.released.len());
-            self.released.push(name);
-        }
-        let counts = std::mem::take(&mut self.counts);
-        for (mut key, count) in counts {
-            if let Some((SiteBody::Held(address), index)) = key.site
-                && let Some(place) = places.get(&address)
-            {
-                key.site = Some((SiteBody::Released(*place), index));
-            }
-            *self.counts.entry(key).or_insert(0) += count;
-        }
-    }
-
     /// How many counts the table holds: a test's view.
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -514,33 +506,62 @@ impl ProfileTable {
     }
 }
 
-/// Releases every body only the profile's table holds, each keyed by its
-/// name from here on: run by a full collection once the code rows it
-/// reclaims let their bodies go, before it frees the machine code of the
-/// dead ones (`JitState::free_dead_bodies`), so that the table keeps no
-/// machine code installed that the collection would have freed
-/// (`r[vm.machine.tracing-changes-nothing]`). Named now, while the body
-/// lives, as the flush names a body.
+/// Counts one occurrence of `kind` in the profile, at `site` where it has
+/// one, of a send to a receiver of the application `receiver` where it
+/// has one: the counting point of every leaf and of the exit handler. A
+/// body counted at for the first time since the last delivery is looked
+/// at first: the trace's filter decides whether it is counted at all, so
+/// that every total sums the events delivered, and an admitted one is
+/// named and numbered now, while it lives (`BodyNames::name`), so that
+/// its counts reach the sink by its name and its description even when
+/// it dies before the delivery. Naming reads the heap's mixins and writes
+/// only the trace's own index: it runs no Newspeak code and collects
+/// nothing.
 #[cold]
 #[inline(never)]
-pub(crate) fn release_dead_bodies(mutator: &mut Mutator<'_>) {
-    let Some(table) = mutator.jit.profile.as_mut() else {
+pub(crate) fn count(
+    mutator: &mut Mutator<'_>,
+    kind: ProfileKind,
+    site: Option<ProfileSite>,
+    receiver: Option<DispatchId>,
+) {
+    if let Some((code, _)) = &site
+        && !admits(mutator, code)
+    {
         return;
+    }
+    if let Some(table) = mutator.jit.profile.as_mut() {
+        table.count(
+            kind,
+            site.as_ref().map(|(code, index)| (code, *index)),
+            receiver,
+        );
+    }
+}
+
+/// Whether the filter admits `code`'s counts, looked at and, if admitted,
+/// numbered the first time.
+fn admits(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
+    let Some(table) = mutator.jit.profile.as_ref() else {
+        return false;
     };
-    let dead = table.dead_bodies();
-    if dead.is_empty() {
-        return;
+    if let Some(admitted) = table.admits(code) {
+        return admitted;
     }
     let mut names = std::mem::take(&mut mutator.jit.tracer.names);
-    let named: Vec<(usize, String)> = dead
-        .iter()
-        .map(|(address, code)| (*address, names.text(mutator, code)))
-        .collect();
+    let text = names.text(mutator, code);
+    let admitted = mutator
+        .jit
+        .tracer
+        .filter
+        .as_ref()
+        .is_none_or(|filter| filter.matches(&text));
+    let name = admitted.then(|| names.name(mutator, code));
     mutator.jit.tracer.names = names;
-    drop(dead);
     if let Some(table) = mutator.jit.profile.as_mut() {
-        table.release(named);
+        table.know(code, admitted, name);
     }
+    admitted
 }
 
 /// Queues the profile's counts since its last delivery as events, the
@@ -604,13 +625,15 @@ pub(crate) fn deliver(mutator: &mut Mutator<'_>) -> bool {
             count: entry.count,
         };
         tracer.record(match entry.site {
-            Some((CountedBody::Held(code), _)) => {
+            Some((CountedBody::Alive(code), _)) => {
                 Pending::about_body(TraceCategory::Profile, Some(code), kind)
             }
-            Some((CountedBody::Released(name), _)) => {
+            Some((CountedBody::Dead(Some(name)), _)) => {
                 Pending::about_named(TraceCategory::Profile, name, kind)
             }
-            None => Pending::about_body(TraceCategory::Profile, None, kind),
+            Some((CountedBody::Dead(None), _)) | None => {
+                Pending::about_body(TraceCategory::Profile, None, kind)
+            }
         });
     }
     for (kind, count) in totals {
@@ -638,17 +661,17 @@ mod tests {
     fn a_site_is_its_body_and_its_index() {
         let (first, second) = (body(), body());
         let mut table = ProfileTable::default();
-        table.count(ProfileKind::Step, Some((Rc::clone(&first), 4)), None);
-        table.count(ProfileKind::Step, Some((Rc::clone(&first), 4)), None);
-        table.count(ProfileKind::Step, Some((Rc::clone(&second), 4)), None);
-        table.count(ProfileKind::Step, Some((Rc::clone(&first), 5)), None);
+        table.count(ProfileKind::Step, Some((&first, 4)), None);
+        table.count(ProfileKind::Step, Some((&first, 4)), None);
+        table.count(ProfileKind::Step, Some((&second, 4)), None);
+        table.count(ProfileKind::Step, Some((&first, 5)), None);
         table.count(ProfileKind::Allocate, None, None);
         assert_eq!(table.len(), 4);
         let entries = table.take();
         let first_count: u64 = entries
             .iter()
             .filter(|entry| {
-                matches!(&entry.site, Some((CountedBody::Held(code), 4)) if Rc::ptr_eq(code, &first))
+                matches!(&entry.site, Some((CountedBody::Alive(code), 4)) if Rc::ptr_eq(code, &first))
             })
             .map(|entry| entry.count)
             .sum();
@@ -656,44 +679,39 @@ mod tests {
         assert_eq!(table.len(), 0, "taken, the table is empty");
     }
 
-    /// A body only the table holds is let go and its sites keyed by its
-    /// name, its counts kept; a body something else holds stays held.
+    /// The table keeps no body alive: a body nothing else holds dies, as
+    /// it would without the profile, its counts kept.
     // spec: vm.machine.tracing-changes-nothing
     #[test]
-    fn a_body_only_the_table_holds_is_released_by_its_name() {
-        let (dead, live) = (body(), body());
+    fn the_table_keeps_no_body_alive() {
+        let code = body();
         let mut table = ProfileTable::default();
-        table.count(ProfileKind::Step, Some((Rc::clone(&dead), 1)), None);
-        table.count(ProfileKind::Step, Some((Rc::clone(&live), 1)), None);
-        let weak = Rc::downgrade(&dead);
-        drop(dead);
-        let released = table.dead_bodies();
-        assert_eq!(released.len(), 1, "only the body nothing else holds");
-        let named = released
-            .iter()
-            .map(|(address, _)| (*address, "Demo>>gone".to_string()))
-            .collect();
-        drop(released);
-        table.release(named);
-        assert!(weak.upgrade().is_none(), "the table holds it no longer");
-        table.count(ProfileKind::Step, Some((Rc::clone(&live), 1)), None);
-        let mut sites: Vec<(String, u64)> = table
-            .take()
-            .into_iter()
-            .map(|entry| match entry.site {
-                Some((CountedBody::Held(code), _)) => {
-                    assert!(Rc::ptr_eq(&code, &live));
-                    ("live".to_string(), entry.count)
-                }
-                Some((CountedBody::Released(name), _)) => (name, entry.count),
-                None => unreachable!("every count has a site"),
-            })
-            .collect();
-        sites.sort();
-        assert_eq!(
-            sites,
-            vec![("Demo>>gone".to_string(), 1), ("live".to_string(), 2)]
+        let name = BodyName {
+            number: 3,
+            name: "Demo>>gone".to_string(),
+        };
+        table.know(&code, true, Some(name.clone()));
+        table.count(ProfileKind::Step, Some((&code, 1)), None);
+        let weak = Rc::downgrade(&code);
+        drop(code);
+        assert!(weak.upgrade().is_none(), "the table holds the body alive");
+        let entries = table.take();
+        assert_eq!(entries.len(), 1, "its counts are kept");
+        assert!(
+            matches!(&entries[0].site, Some((CountedBody::Dead(Some(dead)), 1)) if *dead == name),
+            "delivered by the name it had"
         );
+    }
+
+    /// A body the filter refuses is counted nowhere.
+    #[test]
+    fn a_refused_body_is_not_counted() {
+        let code = body();
+        let mut table = ProfileTable::default();
+        table.know(&code, false, None);
+        table.count(ProfileKind::Step, Some((&code, 1)), None);
+        table.count(ProfileKind::Allocate, None, None);
+        assert_eq!(table.len(), 1);
     }
 
     /// A reclaimed receiver is named, its counts kept, and two ids that
@@ -709,11 +727,7 @@ mod tests {
         );
         let mut table = ProfileTable::default();
         for receiver in [kept, reclaimed, reclaimed, other] {
-            table.count(
-                ProfileKind::Act,
-                Some((Rc::clone(&site), 2)),
-                Some(receiver),
-            );
+            table.count(ProfileKind::Act, Some((&site, 2)), Some(receiver));
         }
         let mut freed = IdentityMap::default();
         freed.insert(reclaimed, "Demo/Gone".to_string());
@@ -734,24 +748,25 @@ mod tests {
         );
     }
 
-    /// A note is read only at its own site, and the leaf's decline does
-    /// not hide the stub the miss entered there.
+    /// A note is read only at its own site, taken by the exit after it,
+    /// and a leaf's decline replaces what the miss noted there.
     #[test]
     fn a_note_is_read_at_its_own_site() {
         let code = body();
         let site = (Rc::clone(&code), 3);
         let mut table = ProfileTable::default();
-        table.note(site.clone(), Noted::Entered(64));
-        table.note_leaf_declined(site.clone());
+        table.note(&site, Noted::Entered(64));
         assert_eq!(table.take_noted(Some(&site)), Some(Noted::Entered(64)));
         assert_eq!(table.take_noted(Some(&site)), None, "taken once");
-        table.note_leaf_declined(site.clone());
+        table.note_leaf_declined(&site);
         assert_eq!(table.take_noted(Some(&(Rc::clone(&code), 4))), None);
         assert_eq!(table.take_noted(Some(&site)), None, "dropped by the exit");
-        table.note_leaf_declined(site.clone());
+        table.note(&site, Noted::Entered(64));
+        table.note_leaf_declined(&site);
         assert_eq!(
             table.take_noted(Some(&site)),
-            Some(Noted::Declined(DeclinedStub::Leaf))
+            Some(Noted::Declined(DeclinedStub::Leaf)),
+            "a decline is the call's own"
         );
     }
 

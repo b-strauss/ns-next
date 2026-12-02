@@ -1230,6 +1230,88 @@ fn a_whole_run_describes_every_body_it_numbers() {
     }
 }
 
+/// A method whose body an install replaces mid-run, after the profile
+/// counted at a site of its block, and which a full collection then lets
+/// die: its counts reach the trace file about a body the file describes,
+/// by its name.
+// spec: vm.handle.trace-holds-no-handle
+#[test]
+fn a_dead_body_s_counts_reach_the_trace_file_with_its_name() {
+    let directory = ScratchDirectory::new("trace-file-dead-body");
+    let program = directory.join("DyingBody.ns");
+    std::fs::write(
+        &program,
+        indoc::indoc! {"
+            class DyingBody = Object new () (
+              class Subject = Object new () (
+                class Refusing = () (
+                  protected doesNotUnderstand: message = (
+                    ^1.
+                  )
+                )
+
+                public hot = (
+                  |
+                    refusing = Refusing new.
+                    sum ::= 0.
+                  |
+                  1 to: 2000 do: [:index | sum:: sum + refusing frobnicate].
+                  ^sum.
+                )
+              )
+
+              public main: platform args: arguments = (
+                |
+                  ClassMirror = platform mirrors ClassMirror.
+                  instance = Subject new.
+                  builder = (ClassMirror reflecting: Subject) mixin declaration asBuilder.
+                |
+                instance hot.
+                builder instanceSide methods addFromSource: 'public hot = (^0)'.
+                builder install.
+                platform kernel garbageCollect.
+                ^instance hot.
+              )
+            )
+        "},
+    )
+    .unwrap();
+    let file = directory.join("trace.jsonl");
+    let run = plain_run(&program)
+        .arg("--trace=profile")
+        .arg(format!("--trace-file={}", file.display()))
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut names = std::collections::BTreeMap::new();
+    let mut counted = Vec::new();
+    for line in text.lines().skip(1) {
+        let record: serde_json::Value =
+            serde_json::from_str(line).unwrap_or_else(|error| panic!("{error}: {line}"));
+        if record["kind"] == "body" {
+            names.insert(
+                record["body"].as_u64().unwrap(),
+                record["name"].as_str().unwrap().to_string(),
+            );
+        } else if record["event"] == "counted" && !record["body"].is_null() {
+            let body = record["body"].as_u64().unwrap();
+            let name = names
+                .get(&body)
+                .unwrap_or_else(|| panic!("body {body} is counted before it is described: {text}"));
+            counted.push((name.clone(), record["way"].clone(), record["count"].clone()));
+        }
+    }
+    assert!(
+        counted
+            .iter()
+            .any(|(name, way, count)| name == "[] in DyingBody/Subject>>hot"
+                && way == "push-refused:refusing"
+                && count.as_u64().is_some_and(|count| count > 0)),
+        "{counted:?}"
+    );
+}
+
 /// With `--trace-file` the file replaces standard error for the trace and
 /// the listings, every category and every kind: the run writes nothing
 /// there, where the same run without the file lists its bytecode -- with

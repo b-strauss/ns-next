@@ -64,6 +64,23 @@ fn profiled(
     platform: bool,
     prepare: impl FnOnce(&mut Interpreter),
 ) -> Profiled {
+    profiled_through(
+        source,
+        (categories, TraceFilter::everything()),
+        printing,
+        platform,
+        prepare,
+    )
+}
+
+/// `profiled`, the events of the bodies `filter` selects alone.
+fn profiled_through(
+    source: &str,
+    (categories, filter): (&[TraceCategory], TraceFilter),
+    printing: Printing,
+    platform: bool,
+    prepare: impl FnOnce(&mut Interpreter),
+) -> Profiled {
     let module = ns_syntax::parse(source).expect("parse");
     let resolved = ns_runtime::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .expect("resolve");
@@ -95,7 +112,7 @@ fn profiled(
     interpreter.set_trace(
         TraceSettings {
             categories,
-            filter: TraceFilter::everything(),
+            filter,
             printing,
             print_filter: TraceFilter::everything(),
             describe_bodies: false,
@@ -571,3 +588,101 @@ fn machine_code_is_alike_with_the_profile() {
 }
 
 mod support;
+
+/// A polymorphic site whose miss entered a slot's getter for one receiver
+/// and, at the next send, refuses another's push at the refusing stub its
+/// cell names for it: the refusal is the refusing stub's, never the
+/// getter's the miss noted at the site before.
+const STALE_NOTE: &str = indoc! {"
+    class Stale = Object new () (
+      class Refusing = () (
+        protected doesNotUnderstand: message = (
+          ^1.
+        )
+      )
+
+      class Plain = () (
+        public frobnicate = (
+          ^2.
+        )
+      )
+
+      class Slotted = Object new (
+        |
+          public frobnicate ::= 3.
+        |
+      ) ()
+
+      public run = (
+        |
+          refusing = Refusing new.
+          plain = Plain new.
+          slotted = Slotted new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index |
+          | receiver |
+          receiver:: plain.
+          index = 1 ifTrue: [receiver:: refusing].
+          index = 1000 ifTrue: [receiver:: slotted].
+          index = 1001 ifTrue: [receiver:: refusing].
+          sum:: sum + receiver frobnicate
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A note the miss leaf left at a site for one receiver names no later
+/// refusal of another receiver's push there: the cell the send called
+/// through says which stub refused it.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_stale_note_names_no_later_refusal() {
+    let profile = profile_of(STALE_NOTE, |_| {});
+    let counted = counted(&profile.events);
+    let refusing: Vec<&Counted<'_>> = counted
+        .iter()
+        .filter(|counted| {
+            matches!(counted.kind, ProfileKind::PushRefused(_))
+                && counted.receiver == Some("Stale/Refusing")
+        })
+        .collect();
+    assert!(!refusing.is_empty(), "{counted:?}");
+    for refused in refusing {
+        assert_eq!(
+            refused.kind,
+            ProfileKind::PushRefused(DeclinedStub::Refusing),
+            "{counted:?}"
+        );
+    }
+}
+
+/// With a filter, each total is the sum of the `counted` events the
+/// filter let through: the bodies it refuses are counted in neither.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_filtered_total_sums_what_was_delivered() {
+    let filter = TraceFilter::parse(&["Declining>>run"]).expect("a pattern");
+    let profile = profiled_through(
+        DECLINING,
+        (&[TraceCategory::Profile], filter),
+        Printing::default(),
+        false,
+        |_| {},
+    );
+    let counted = counted(&profile.events);
+    assert!(
+        counted
+            .iter()
+            .any(|counted| counted.body == Some("[] in Declining>>run")),
+        "{counted:?}"
+    );
+    assert!(
+        counted.iter().all(|counted| counted
+            .body
+            .is_none_or(|body| body.contains("Declining>>run"))),
+        "{counted:?}"
+    );
+    assert_eq!(totals(&profile.events), summed(&profile.events));
+}

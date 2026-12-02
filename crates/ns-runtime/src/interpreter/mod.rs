@@ -1287,6 +1287,11 @@ impl Interpreter {
         sink: Box<dyn crate::trace_events::TraceSink>,
     ) {
         self.enter(|mutator| {
+            // Counts not delivered yet reach the sink that was counting
+            // them, before another replaces it: its names number them.
+            if crate::trace_events::profile::deliver(mutator) {
+                crate::trace_events::flush(mutator);
+            }
             // The profile's table lives exactly while its category is on:
             // what the leaves and the exit handler test before counting.
             mutator.jit.profile = settings

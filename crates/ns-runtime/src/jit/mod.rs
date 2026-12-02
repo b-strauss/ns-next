@@ -8833,9 +8833,7 @@ fn profile_exit(
             unreachable!("internal: a return is answered before the exit is decoded")
         }
     };
-    if let Some(profile) = mutator.jit.profile.as_mut() {
-        profile.count(kind, Some(site), receiver);
-    }
+    crate::trace_events::profile::count(mutator, kind, Some(site), receiver);
 }
 
 /// Counts in the profile the call an interpreted `sender` made into
@@ -8853,24 +8851,29 @@ fn profile_refused_call(mutator: &mut Mutator<'_>, sender: ActivationReference) 
     );
     if let Some(profile) = mutator.jit.profile.as_mut() {
         let _ = profile.take_noted(None);
-        profile.count(
-            ProfileKind::PushRefused(DeclinedStub::Prologue),
-            Some(site),
-            None,
-        );
     }
+    crate::trace_events::profile::count(
+        mutator,
+        ProfileKind::PushRefused(DeclinedStub::Prologue),
+        Some(site),
+        None,
+    );
 }
 
 /// What refused the compiled call of the send at `program_counter` of
 /// `activation`, and its receiver's dispatch id: every stub's decline
 /// jumps to one exit, so the refuser is read afterwards. A prologue's
-/// refusal the exit's word names says so itself; otherwise what a leaf
-/// noted of the send decides first -- the miss leaf's refusal, or the
-/// address it entered the call at, since it may have written the cells
-/// since -- then the entry the send's cells name for its receiver
-/// (`inline_cache::entry_called_at`): a row stub over the leaf of its
-/// fallback, the leaf a declining leaf noted over a polymorphic or a
-/// megamorphic stub's entry no longer held. `Unknown` where nothing says.
+/// refusal the exit's word names says so itself. A leaf's own decline or
+/// refusal of the call comes next: a decline exits at once, so the note
+/// is this exit's -- the miss leaf's refusal even where it wrote the
+/// cells since, the leaf a leaf stub or a mirror method stub declined in
+/// but where the cell names a row's stub, whose fallback that leaf is.
+/// Then the entry the send's cells name for its receiver now
+/// (`inline_cache::entry_called_at`). Last, the address the miss leaf
+/// entered the call at, only where the cells hold no entry for the
+/// receiver: that note survives the calls the site made since without a
+/// leaf, the other receivers' at a polymorphic site among them, so it is
+/// trusted only where nothing newer says. `Unknown` where nothing says.
 #[cfg(ns_jit)]
 fn declined_stub(
     mutator: &Mutator<'_>,
@@ -8887,21 +8890,18 @@ fn declined_stub(
     if by_a_prologue {
         return (DeclinedStub::Prologue, receiver);
     }
-    let stub = match noted {
-        Some(Noted::Declined(DeclinedStub::Miss)) => DeclinedStub::Miss,
-        Some(Noted::Entered(address)) => mutator
+    let reached = reached.and_then(|address| mutator.jit.stub_at(address));
+    let stub = match (noted, reached) {
+        (
+            Some(Noted::Declined(DeclinedStub::Leaf)),
+            Some(stub @ (DeclinedStub::Row | DeclinedStub::Float)),
+        ) => stub,
+        (Some(Noted::Declined(stub)), _) | (_, Some(stub)) => stub,
+        (Some(Noted::Entered(address)), None) => mutator
             .jit
             .stub_at(address)
             .unwrap_or(DeclinedStub::Unknown),
-        noted => match (
-            reached.and_then(|address| mutator.jit.stub_at(address)),
-            noted,
-        ) {
-            (Some(stub @ (DeclinedStub::Row | DeclinedStub::Float)), _) => stub,
-            (_, Some(Noted::Declined(stub))) => stub,
-            (Some(stub), _) => stub,
-            (None, _) => DeclinedStub::Unknown,
-        },
+        (None, None) => DeclinedStub::Unknown,
     };
     (stub, receiver)
 }

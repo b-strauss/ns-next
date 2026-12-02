@@ -254,9 +254,7 @@ fn count_cold<'gc>(
     key: impl FnOnce(&Mutator<'gc>) -> (Option<ProfileSite>, Option<DispatchId>),
 ) {
     let (site, receiver) = key(mutator);
-    if let Some(profile) = mutator.jit.profile.as_mut() {
-        profile.count(kind, site, receiver);
-    }
+    crate::trace_events::profile::count(mutator, kind, site, receiver);
 }
 
 /// The site a leaf's frame stands at: its body and `program_counter`.
@@ -699,17 +697,21 @@ fn note_miss(
     receiver: Option<DispatchId>,
 ) {
     let site = mutator.jit.sending_site(return_address);
-    let Some(profile) = mutator.jit.profile.as_mut() else {
-        return;
-    };
-    profile.count(ProfileKind::Miss(answer.outcome()), site.clone(), receiver);
-    if let Some(site) = site {
+    if let Some(site) = &site
+        && let Some(profile) = mutator.jit.profile.as_mut()
+    {
         let noted = match answer {
             MissAnswer::Enter(address) | MissAnswer::EnterStub(address) => Noted::Entered(*address),
             MissAnswer::Refuse(_) => Noted::Declined(crate::trace_events::DeclinedStub::Miss),
         };
         profile.note(site, noted);
     }
+    crate::trace_events::profile::count(
+        mutator,
+        ProfileKind::Miss(answer.outcome()),
+        site,
+        receiver,
+    );
 }
 
 /// Counts a leaf stub's or a mirror method stub's call of its leaf at its
@@ -725,15 +727,13 @@ fn note_stub_leaf(
     answer: u64,
 ) {
     let site = mutator.jit.sending_site(return_address);
-    let Some(profile) = mutator.jit.profile.as_mut() else {
-        return;
-    };
-    profile.count(kind, site.clone(), receiver);
     if answer == Word::NO_VALUE_BITS
-        && let Some(site) = site
+        && let Some(site) = &site
+        && let Some(profile) = mutator.jit.profile.as_mut()
     {
         profile.note_leaf_declined(site);
     }
+    crate::trace_events::profile::count(mutator, kind, site, receiver);
 }
 
 /// The leaf stub's leaf (`targets::assemble_accessor_stubs`), which a send

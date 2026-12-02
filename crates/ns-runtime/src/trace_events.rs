@@ -120,6 +120,10 @@ impl TraceCategory {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TraceCategories(u8);
 
+// Every category's bit fits the set's byte: a ninth category widens
+// `TraceCategories` to `u16`.
+const _: () = assert!(TraceCategory::ALL.len() <= u8::BITS as usize);
+
 impl TraceCategories {
     /// This set and `category`.
     pub fn with(self, category: TraceCategory) -> TraceCategories {
@@ -187,8 +191,7 @@ pub struct TraceSettings {
 /// bodies share one name. Numbers start at 1, in the order the trace
 /// first names the bodies, and no number is given two bodies of one sink,
 /// even when one dies and the other takes its address; 0 names a body
-/// outside the trace, as a stopped frame's code does, and a dead body the
-/// profile counted at, which it let go of before delivering its counts.
+/// outside the trace, as a stopped frame's code does.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BodyName {
     pub number: u32,
@@ -982,10 +985,10 @@ pub(crate) struct Pending {
     pub(crate) category: TraceCategory,
     pub(crate) body: Option<Rc<CompiledCode>>,
     pub(crate) kind: PendingKind,
-    /// The name of the body the event is about when the body itself was
-    /// let go before the flush (`profile::release_dead_bodies`): delivered
-    /// about a body numbered 0, outside the trace's numbering.
-    named_body: Option<String>,
+    /// The name and number of the body the event is about when the body
+    /// died before the flush: numbered while it lived (`profile::count`),
+    /// and described by the flush after that.
+    named_body: Option<BodyName>,
     /// The names of the kind's customization key, given before the flush
     /// when a full collection reclaimed an id of the key
     /// (`name_freed_keys`): named at the flush, the id would be no
@@ -1164,7 +1167,11 @@ impl Pending {
 
     /// A pending event of `category` about the body named `name`, which
     /// the event outlived.
-    pub(crate) fn about_named(category: TraceCategory, name: String, kind: PendingKind) -> Pending {
+    pub(crate) fn about_named(
+        category: TraceCategory,
+        name: BodyName,
+        kind: PendingKind,
+    ) -> Pending {
         Pending {
             category,
             body: None,
@@ -1419,10 +1426,14 @@ impl EventTracer {
     /// is printed, whose bodies a flush finds by looking for the mixins
     /// made since the last one. The test of every flush point but a
     /// compile trigger's -- the safepoint's and a host's -- so that a
-    /// mixin made mid-run is listed at the next of them (decision 10).
+    /// mixin made mid-run is listed at the next of them (decision 10) --
+    /// or a body was numbered to be described, which the profile numbers
+    /// when it first counts at it: described there, so that the
+    /// description's hold on it ends before the safepoint's collection or
+    /// compaction.
     #[inline]
     pub(crate) fn flush_due(&self) -> bool {
-        self.has_pending() || self.printing.bytecode
+        self.has_pending() || self.printing.bytecode || self.names.has_minted()
     }
 
     /// Installs `sink` for `settings`, replacing any sink and dropping
@@ -1502,13 +1513,13 @@ pub(crate) fn flush(mutator: &mut Mutator<'_>) {
         // name takes no number.
         let passes = match (&mutator.jit.tracer.filter, &body, &named_body) {
             (Some(filter), Some(code), _) => filter.matches(&names.text(mutator, code)),
-            (Some(filter), None, Some(name)) => filter.matches(name),
+            (Some(filter), None, Some(named)) => filter.matches(&named.name),
             _ => true,
         };
         if passes {
             let body = match (body, named_body) {
                 (Some(code), _) => Some(names.name(mutator, &code)),
-                (None, Some(name)) => Some(BodyName { number: 0, name }),
+                (None, Some(named)) => Some(named),
                 (None, None) => None,
             };
             let kind = event_kind(mutator, &mut names, kind, named_key);
@@ -1560,6 +1571,17 @@ fn with_descriptions(
         }
         taken = numbered;
         described.push(delivery);
+    }
+    // A body numbered for no delivery of this flush -- the profile numbers
+    // the bodies it counts at when it first counts them -- is described
+    // all the same, before any later flush delivers an event naming it.
+    for body in minted {
+        if let Some(origin) = &body.origin
+            && let Some(description) =
+                descriptions::describe(mutator, &body.code, origin, body.body, body.family)
+        {
+            described.push(Delivery::Body(Box::new(description)));
+        }
     }
     mutator.debug_metadata.end_placements();
     described
