@@ -67,8 +67,12 @@ different tiers.
   (`r[runtime.memory.weak]`, `r[runtime.memory.ephemeron]`), so what a
   program reads from a `WeakArray` without an explicit
   `platform kernel garbageCollect` depends on the schedule.
-- There is no log, no replaying host, and no rule saying which mirror
-  rows may be nondeterministic.
+- Every mirror row has an effect class, and only an input row answers a
+  value taken from outside the VM -- the host's clock, whether the
+  operating system grants memory -- and only an output row sends one out
+  (`r[vm.mirror.effect-classified]`; `crates/ns-runtime/src/builtins/effect.rs`;
+  `docs/design/core-library.md`, "The VM mirror is the whole Rust
+  boundary"). There is no log and no replaying host.
 
 ## What other systems do
 
@@ -105,12 +109,11 @@ input (`:969-979`).
 
 1. The boundary first:
    [one-host-interface-for-every-effect.md](one-host-interface-for-every-effect.md)
-   and the input and output classes of
-   [effect-classes-on-mirror-rows.md](effect-classes-on-mirror-rows.md).
-2. Two `vm.*` rules, each with a test: only an input row answers
-   something that is no function of the program's state; and nothing the
-   VM allocates for itself -- a cache's entry, the JIT's records, a
-   trace's names -- is visible to a program.
+   and the input and output rows the mirror's effect classes name
+   (`r[vm.mirror.effect-classified]`).
+2. A `vm.*` rule with a test: nothing the VM allocates for itself -- a
+   cache's entry, the JIT's records, a trace's names -- is visible to a
+   program.
 3. A recording host and a replaying host in `ns-cli`, `run --record`
    and `run --replay`, the log a file beside the program; a replay's
    divergence is an exit status of its own and a line naming the event.

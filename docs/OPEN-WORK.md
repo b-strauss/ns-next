@@ -2247,9 +2247,7 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
       from until `target/mcp/` is deleted and the task run again
       ([debugger.md](design/debugger.md), "The MCP server", "Starting
       it").
-    - *The plugin*: its hovers send no `context: "hover"` -- they
-      evaluate only a frame's variable names -- so the agent's hover
-      bound and its abort never apply to them; the memory view's panel
+    - *The plugin*: the memory view's panel
       is tested through its model only; and Force Return, Step Into
       Shipped, Mark Object…, Smart Step Into, Reset Frame and the memory
       panel under the split debugger were checked by hand on 2026-11-17

@@ -82,7 +82,9 @@
 > with its defaults costs a running program nothing measurable ("What
 > stage 4 moved"). The VM evaluates an expression in a stopped frame,
 > with a depth reserve of its own, and a pause aborts it
-> ("Evaluation"), and sets a stopped frame's variable, refusing one a
+> ("Evaluation"), evaluates the editor's hover checked, refusing it
+> where it would change anything the program can see ("Evaluation",
+> "Checked"), and sets a stopped frame's variable, refusing one a
 > block may already hold a copy of ("Writing a frame", "Assigning a
 > captured variable"), and decides a breakpoint's condition and a
 > logpoint's message, each an evaluation in the frame that reached it
@@ -184,7 +186,9 @@
 > debugger is
 > `editors/jetbrains/src/main/kotlin/io/github/bstrauss/newspeak/debugger/`
 > (its DAP client in `dap/`). The tests are in
-> `crates/ns-runtime/tests/debugger.rs`, `tests/stress.rs` (the pause,
+> `crates/ns-runtime/tests/debugger.rs`,
+> `tests/debugger_checked_evaluation.rs` (a hover's checked evaluation),
+> `tests/stress.rs` (the pause,
 > breakpoint and step stress modes), `debugger/metadata/tests.rs`, the
 > oracle's runners `crates/ns-cli/tests/debug_metadata.rs` and
 > `golden_round_trips.rs`, the agent's
@@ -2063,8 +2067,22 @@ not.
   -- instances counted and listed, referrers from objects and from the
   stack, a shipped instance, the mirror's class and a frame object
   withheld, weak words and an ephemeron's key no references, and returned
-  frame objects. The agent's (`crates/ns-cli/tests/debug_adapter.rs`):
-  `evaluate`, its error, a hover's bound and `cancel`, `setVariable`, a
+  frame objects. The checked evaluation's
+  (`tests/debugger_checked_evaluation.rs`, each under both lowerings but
+  where one lowering alone reaches the case): it runs interpreted, its
+  stop serving and resuming as it was after it and after its abort; an
+  assignment to the stopped frame's variable, a write to an old array, a
+  setter of an old object, printing, a lazy slot's first value and a
+  nested class's object in an old object, a send by `sendTo:`, a first
+  identity hash of a program object, and a hover needing a collection or
+  a scavenge refused, the program's object unchanged; a hover's own
+  temporaries written by its blocks, by reference, through a vector and
+  in a suspended frame, a getter filling a builder, an identity hash
+  already drawn and an unchecked evaluation answering; and the moving
+  stress modes leaving its safepoints out. `effect.rs`'s classes are
+  pinned row by row (`crates/ns-runtime/tests/mirror_effects.rs`). The
+  agent's (`crates/ns-cli/tests/debug_adapter.rs`):
+  `evaluate`, its error, a hover's check, its bound and `cancel`, `setVariable`, a
   conditional breakpoint, a failing condition, a logpoint, a mark named
   later, a withheld value read-only, `stepInTargets` and `stepIn` with a
   target, a stale target refused, `restartFrame`, `nsNext/forceReturn`
@@ -2786,8 +2804,9 @@ stopped frame's scope (`resolver::resolve_evaluation`,
 (`Command::SetVariable`; "Writing a frame") and as a breakpoint's
 condition and a logpoint's message ("Hit counts and temporary
 breakpoints"), and the agent serves `evaluate` in every context, a
-watch's among them, and the plugin evaluates through it in the Evaluate
-dialog, its watches and its hovers ("The JetBrains plugin").
+watch's among them, a hover's checked -- refused where it would change
+the program ("Evaluation") -- and the plugin evaluates through it in the
+Evaluate dialog, its watches and its hovers ("The JetBrains plugin").
 
 An expression -- `evaluate`, a breakpoint's condition, a log message, a
 watch, `setVariable` as `name:: expression` -- is resolved and compiled as
@@ -4139,8 +4158,9 @@ expression runs, whether or not it writes.
 (`Command::Evaluate`, answered by `Event::Evaluated`;
 `debugger/evaluation.rs`; tests `evaluation::*` in
 `crates/ns-runtime/tests/debugger.rs`): where it lies, how it returns,
-the frame it reads, its errors, its depth reserve and aborting it,
-below; and a breakpoint's condition and log, evaluated the same way at
+the frame it reads, its errors, its depth reserve, aborting it and the
+checked evaluation the editor's hover asks for, below; and a
+breakpoint's condition and log, evaluated the same way at
 the safepoint a reach leaves for ("Hot conditions"; "Hit counts and
 temporary breakpoints"). `compiler/evaluation.rs`
 parses it as a code body standing alone (`ns_syntax::parse_code_body`),
@@ -4408,6 +4428,102 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   `a_detach_during_an_evaluation_aborts_it` and
   `a_terminate_during_an_evaluation_ends_the_program`. A renderer past its
   limit will be stopped the same way.
+- **Checked** (`r[vm.activation.evaluation-checked]`;
+  `interpreter/checked.rs`; tests
+  `crates/ns-runtime/tests/debugger_checked_evaluation.rs`). The editor
+  evaluates a hover unasked, as the pointer rests on a name, so a hover's
+  evaluation must change nothing the program can see:
+  `Command::Evaluate { checked: true }`, which the DAP agent sends for an
+  `evaluate` of the context `hover` alone. It follows V8's rule for a
+  side-effect-free evaluation: it writes only what it made itself. Its
+  allocation marks -- eden's top and the old space's -- are taken as it
+  is pushed, after the stopped frame is reified and before the
+  expression's closure is made (`RunningEvaluation::marks`,
+  `Heap::allocation_marks`), and an object at or past them is made since
+  (`Heap::made_since`), which tests allocation order, not provenance.
+  - **Where it runs.** Interpreted only, in the run loop's checked
+    instantiation (`vm::run_stretch::<true>`, driven by the cold
+    `vm::run_checked`, which the cold `take_safepoint` enters when the
+    safepoint that served the command pushed the evaluation, and leaves
+    once a safepoint finds it ended): no push, send, return, backward jump
+    or safepoint within it enters or resumes machine code, so every send
+    it makes passes that instantiation's own copy of the send path
+    (`Mutator::act::<true>`, `decide_slot_accessor::<true>`), where the
+    checks stand; `Message>>sendTo:`'s leaf and a VM error's `signal`,
+    which decide a send outside the run loop, pick the checked copy while
+    one runs (`Mutator::decide_send_where_it_runs`). The program's run
+    loop is unchanged ([execution.md](execution.md), "The checked run
+    loop").
+  - **What it may write.** A store is judged by its target, never by the
+    value stored: an instruction's (`InitializeSlot`,
+    `InitializeSlotProvisionally`, `StoreVector`), a setter's or a slot
+    handler's passes only for an object made since; a lazy slot's first
+    value is judged by the object holding the slot and a nested class's
+    object by the enclosing object it would be cached in, whatever was
+    made since, so a hover of an unfilled lazy slot, or of a nested class
+    the program has not made yet, is refused, as V8 refuses it, and
+    answers once the program made it. A `StoreOuterLocal` into another
+    activation's registers passes only for an activation above the
+    evaluation's base -- found by walking down from the top to the base --
+    or a returned frame made since: a program activation's frame object
+    reified during the evaluation is made since, yet the activation is
+    the program's. So a hover's own temporaries, and its blocks'
+    assignments to them, pass, and an assignment to the stopped frame's
+    variable is refused. A store into the running activation's own
+    registers needs no check.
+  - **Which leaves run.** A leaf is judged by its row's effect class
+    (`builtins/effect.rs`; [core-library.md](core-library.md), "The VM
+    mirror is the whole Rust boundary") before it runs, at a `SendMirror`,
+    at a kernel method whose fast path is a leaf and at a primitive entry:
+    a pure, heap-read, control or input row runs; a heap-write row runs
+    when it writes only what it allocates, or its subject made since --
+    seen through a resolved future -- and an output, reflective or
+    resource row is refused, a heap-write row without its written kind
+    refused too.
+  - **Identity hashes.** Reading an object's identity hash draws nothing
+    and passes. Drawing one is a write: it passes only for an object the
+    evaluation made, which draws from a counter of the evaluations' own,
+    counting down from the top of the hash range
+    (`Heap::object_ensure_evaluation_identity_hash`), so that the
+    program's counter is never touched and the program draws afterwards
+    the hashes it draws without the hover; a hover's object may share a
+    hash with a program's, which hashes never promise against. A first
+    draw for a program object is refused. Only the leaf's first draw for
+    an object reads whether a checked evaluation runs
+    (`object_class::draw_identity_hash`).
+  - **Collections.** No object moves while it runs, since a move carries
+    objects across the marks both ways -- a program object compacted or
+    promoted past the old mark would then be written. A safepoint that
+    would collect or scavenge ends it refused instead
+    (`SafepointOutcome::Refused`, `checked::refused_to_collect`), the
+    request left standing, and the collection is served as it would have
+    been: after the evaluation ends, and before the next checked
+    evaluation takes its marks, which serves every pending collection
+    first, in at most three rounds
+    (`serve_collections_before_checked_evaluation`). The stress modes that
+    move objects -- the move, collect and scavenge modes -- leave a checked
+    evaluation's safepoints out of their schedules and come back at the
+    first safepoint after it, so a hover answers under every stress mode
+    as it does plainly.
+  - **A refusal.** A refusal ends the evaluation before anything is
+    written, as an abort does: the termination's signal, which no handler
+    takes, runs every `ensure:` block above the base and ends at it, and
+    the evaluation answers `Evaluation::Error` whose description is
+    `SIDE_EFFECT`, "the evaluation would change the program: ", and what
+    it would change -- "`at:put:` writes an object made before it",
+    "`show:` writes output", "an assignment writes a variable of a frame
+    made before it", "a slot's initialization writes an object made
+    before it", "`hash` draws an identity hash for an object made before
+    it", "it allocates too much" -- naming the selector the program sent,
+    the kernel's selector where a row is reached inside `Kernel.ns`
+    (`MirrorEntry::reported`), so that the hover shows why it answered
+    nothing. The stop serves on, the program as the hover found it.
+  A checked evaluation is otherwise every evaluation: its errors, depth
+  reserve, abort and the agent's hover bound are the same. The other
+  evaluations -- the console's, a watch's, the clipboard's, a condition's,
+  `setVariable`'s, a forced return's and the MCP server's
+  `debug_evaluate` -- are unchecked and may change the program, as the
+  user asked them to.
 
 ### Assigning a captured variable
 
@@ -5525,8 +5641,11 @@ Evaluation (`evaluation.rs`): `evaluate` runs its expression in the frame
 its `frameId` names, the top frame without one, as `Command::Evaluate`,
 and answers its value as a variable shows one; an exception that ended it
 is a failed response whose message describes it, an abort one of the
-message "evaluation aborted". Every `context` is evaluated alike, but a
-hover's, asked unbidden as the pointer rests on a name, is aborted when it
+message "evaluation aborted". A hover's, asked unbidden as the pointer
+rests on a name, is evaluated checked (`Command::Evaluate`'s `checked`,
+"Evaluation", "Checked"), refused, its message the VM's reason, where it
+would change the program (`a_hover_evaluate_is_checked`); every other
+`context` is evaluated unchecked. A hover's is also aborted when it
 has not answered within `HOVER_BOUND`, two seconds, which the agent's loop
 keeps beside the attach deadline, by `Command::AbortEvaluation`, never a
 pause: the command is served in sequence with the evaluation, so one that
@@ -6435,11 +6554,19 @@ each stop and the editor's hover send `evaluate` with the frame's id,
 and the answer is shown as a `NewspeakValue`, its children paged as a
 variable's; an exception that ended it, or the agent's refusal -- "the
 expression does not compile: …" -- is the error shown in the value's
-place. A hover takes the identifier under the pointer only when it names
-one of the frame's variables, read from its `Locals` once a stop: reading
-a variable runs no code, while any other name may be a send of the
-receiver's, which a hover would run unasked; so a hover cannot hang and
-needs none of the agent's hover bound. A frame's own variable has a
+place. The editor's value hint -- a hover, or a quick evaluation of the
+expression under the pointer -- asks the platform's `evaluate` with the text alone,
+which the plugin sends with the context `hover`, so that the agent
+evaluates it checked; the Evaluate dialog, the watches and the inline
+watches ask with an `XExpression`, sent without a context and evaluated
+unchecked (`testAHoverAsksWithTheHoverContext`). The platform's own
+origin of an evaluation, which would tell them apart otherwise, is
+internal API. A hover takes the identifier under the pointer, whether
+side effects are allowed or not, a name that is no variable included:
+such a name is a send of the receiver's, which a hover runs unasked, and
+its checked evaluation is refused where it would change the program, its
+reason the hint's text; one that does not end is aborted by the agent's
+hover bound. A frame's own variable has a
 `NewspeakValueModifier` (`XValue.getModifier`), Set Value, which sends
 `setVariable` to the frame's `Locals` reference and has the platform read
 the frame again; a withheld value -- the agent's `readOnly` -- a value's

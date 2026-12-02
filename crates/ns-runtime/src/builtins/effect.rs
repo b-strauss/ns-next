@@ -1,10 +1,11 @@
 //! The effect class of every leaf: what running it may do to the program's
 //! state and to the world outside the VM, decided from the leaf's code
-//! (`docs/runtime-comparison/effect-classes-on-mirror-rows.md`). The
-//! optimizing tier asks it of a row before it folds, commons or moves a
-//! send of it, and an evaluation that must change nothing asks it before
-//! it runs one; `tests/mirror_effects.rs` pins it for every row of
-//! `MIRROR`.
+//! (`r[vm.mirror.effect-classified]`; `docs/design/core-library.md`, "The
+//! VM mirror is the whole Rust boundary"). A checked evaluation, which
+//! must change nothing, asks it of a row before it runs one
+//! (`interpreter::checked`), and an optimizer may ask it before it folds,
+//! commons or moves a send of one; `tests/mirror_effects.rs` pins it for
+//! every row of `MIRROR`.
 //!
 //! A class covers what the leaf itself does to the program's state and
 //! to the world outside, on any of its paths. It does not cover what its

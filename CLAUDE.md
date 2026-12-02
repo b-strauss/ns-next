@@ -117,7 +117,10 @@ Rust 1.100.0, edition 2024, seven crates:
   the send machinery it calls
   (`interpreter/`: inline caches in `inline_cache.rs` in front of the lookups
   in `resolve.rs`, the one unwinder in `unwind.rs`, the VM mirror in
-  `mirror.rs` and its leaves in `builtins/`, the edits of several
+  `mirror.rs` and its leaves in `builtins/`, each row of an effect class
+  -- pure, heap read, heap write, control, reflective, input, output or
+  resource -- that says the most its leaf may do (`builtins/effect.rs`;
+  `core-library.md`, "The VM mirror is the whole Rust boundary"), the edits of several
   MirrorBuilders, a module declared from source among them, prepared
   from their modules' current texts in `edit.rs` and installed as one in
   `install.rs` through three mirror rows -- prepare, evaluate a changed
@@ -170,7 +173,12 @@ Rust 1.100.0, edition 2024, seven crates:
   above it as program code, every breakpoint gone past, its base ending
   every unwind and handler search from within it, with a depth reserve
   of its own and aborted by a sequenced command
-  (`debugger/evaluation.rs`); a variable set as such an assignment,
+  (`debugger/evaluation.rs`), the editor's hover's checked -- run
+  interpreted in the run loop's checked instantiation
+  (`vm::run_checked`), writing only what it made since its allocation
+  marks, running a leaf by its effect class, moving no object, and
+  refused where it would change the program (`interpreter/checked.rs`;
+  `debugger.md`, "Evaluation", "Checked") --; a variable set as such an assignment,
   refused where a block may already hold a copy
   (`VariableEntry::copied_by`); a breakpoint's condition and a
   logpoint's message evaluated where the hit is counted

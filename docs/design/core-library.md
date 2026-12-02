@@ -2980,6 +2980,36 @@ declares no accessor for it, a program reaches one only through a kernel
 method's local, and an image names its class only as the header of an
 activation record ("Exceptions" below).
 
+**Every row has an effect class** (`r[vm.mirror.effect-classified]`;
+`builtins/effect.rs`, `Primitive::effect` and `Primitive::written`; tests
+`crates/ns-runtime/tests/mirror_effects.rs`): the most its leaf may do on
+any of its paths, so that a tool deciding what a send may do reads one
+answer per row instead of the leaf. The classes are `Pure` -- a function
+of its arguments, allocating at most an immutable answer, a `String`'s
+or a `Fraction`'s among them -- `HeapRead`, which reads state the program
+can change, `HeapWrite`, `Control` -- activates a block, unwinds, signals
+or writes the activations it names and the run's own bookkeeping --
+`Reflective`, which reaches or changes the program as a structure
+(the edits, the install, a module by name), `Input`, a value from outside
+the VM (the host's clock, whether the operating system grants memory),
+`Output`, a value sent out of it (the transcript), and `Resource`, which
+changes the VM's resources (a full collection). A `HeapWrite` row says
+what it writes (`Written`): only the objects it allocates -- new mutable
+objects, or a canonical object recorded in a table, a `Symbol`, a
+reified mixin -- its subject, or an identity hash, `Object>>hash`'s first
+draw being the only such row. A send to the mirror object that names a
+row, `Primitive::Mirror(row)`, takes that row's class, so the reference
+lowering and a dynamic send are classified as the kernel method's
+`SendMirror` is. One private exhaustive match over every family and
+variant decides both answers, with no wildcard, so a new leaf does not
+compile until it is classified, and the test pins every row's class
+against a table written apart from the code. A hover's checked
+evaluation runs a row by its class ([debugger.md](debugger.md),
+"Evaluation", "Checked"); an optimizer may read the same classes to
+common or drop a leaf, bearing in mind that `==` on a `String` or a
+`LargeInteger` compares handles, so commoning two `Pure` allocations
+can change its answer.
+
 The platform keeps its separate role: §8.3 distinguishes the platform object,
 which is the environment, from the VM mirror, which is the virtual machine.
 Loading a module belongs on the mirror, as it does in SOMns, not on the
