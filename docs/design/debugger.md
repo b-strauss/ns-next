@@ -4462,7 +4462,14 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
     object by the enclosing object it would be cached in, whatever was
     made since, so a hover of an unfilled lazy slot, or of a nested class
     the program has not made yet, is refused, as V8 refuses it, and
-    answers once the program made it. A `StoreOuterLocal` into another
+    answers once the program made it -- a class the kernel or a platform
+    module makes on first demand among them: `map at: #missing` makes
+    `NotFound`, `platform collections Set new` the `Set` class. An object
+    made since that a canonical table of the heap keeps -- a mixin the
+    evaluation reified first (`Heap::mixin_objects`), a Symbol it made --
+    is the program's all the same (`Heap::is_canonical`): the table hands
+    the program that same object at its next request, so writing it is
+    refused as writing an object made before. A `StoreOuterLocal` into another
     activation's registers passes only for an activation above the
     evaluation's base -- found by walking down from the top to the base --
     or a returned frame made since: a program activation's frame object
@@ -4477,9 +4484,19 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
     at a kernel method whose fast path is a leaf and at a primitive entry:
     a pure, heap-read, control or input row runs; a heap-write row runs
     when it writes only what it allocates, or its subject made since --
-    seen through a resolved future -- and an output, reflective or
-    resource row is refused, a heap-write row without its written kind
-    refused too.
+    seen through a resolved future, but for a future's own rows, which
+    write the future, a mirror row judged by its leaf
+    (`MirrorEntry::primitive`) -- and an output, reflective or resource
+    row is refused, a heap-write row without its written kind refused too.
+    A future the hover made resolves -- `Pair new first` of a class with a
+    simultaneous slot clause answers -- and one the program made and has
+    not resolved, a stop inside a simultaneous clause holds, is refused at
+    the first write of its `resolve`, `state:`, before its computation
+    ran, so that it stays unresolved and the program forces it once
+    (`a_hover_forces_its_own_futures_and_never_the_programs`). The rows
+    that write a resolved future -- `futureTakeOver:`,
+    `future:resolveTo:`, `futureAbandon:` -- a hover cannot reach on one:
+    `resolve` returns its value before any of them runs.
   - **Identity hashes.** Reading an object's identity hash draws nothing
     and passes. Drawing one is a write: it passes only for an object the
     evaluation made, which draws from a counter of the evaluations' own,
@@ -4488,9 +4505,22 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
     program's counter is never touched and the program draws afterwards
     the hashes it draws without the hover; a hover's object may share a
     hash with a program's, which hashes never promise against. A first
-    draw for a program object is refused. Only the leaf's first draw for
-    an object reads whether a checked evaluation runs
-    (`object_class::draw_identity_hash`).
+    draw for a program object is refused, and so is one for an object the
+    evaluation made that a canonical table keeps: a mixin reified first by
+    the hover would otherwise reach the program, at its next request for
+    the mixin, with the hash the evaluations' counter drew -- `classMirror
+    mixin hash` in a hover would make the program's own `mixin hash`
+    answer 4194303 and every later hash it draws one smaller than without
+    the hover (`a_hover_drawing_the_hash_of_a_mixin_it_reified_is_refused`).
+    A Symbol, the other canonical object, hashes as a value and draws
+    nothing. A hash leaf hashes its subject itself, a future included, and
+    is judged by it. Only the leaf's first draw for an object reads
+    whether a checked evaluation runs (`object_class::draw_identity_hash`).
+    One route stays open, since the agent asks for it: a hover's answer
+    kept by a mark ("Marking objects") and then stored into the program by
+    an unchecked evaluation carries the hash the evaluations' counter drew
+    for it into the program, which may share it with a hash the program
+    draws later.
   - **Collections.** No object moves while it runs, since a move carries
     objects across the marks both ways -- a program object compacted or
     promoted past the old mark would then be written. A safepoint that
@@ -4500,7 +4530,14 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
     been: after the evaluation ends, and before the next checked
     evaluation takes its marks, which serves every pending collection
     first, in at most three rounds
-    (`serve_collections_before_checked_evaluation`). The stress modes that
+    (`serve_collections_before_checked_evaluation`). A hover whose few
+    allocations happened to cross eden's threshold, the program's own
+    filling it before, is not refused for it: the run that was refused for
+    a collection changed nothing, so the stop serves the collection and
+    runs the hover once more, from an emptied eden, without answering the
+    first run (`Interpreter::evaluate_again`); only a hover the second run
+    refuses for a collection too answers the refusal
+    (`a_hover_refused_for_a_scavenge_is_run_again_once`). The stress modes that
     move objects -- the move, collect and scavenge modes -- leave a checked
     evaluation's safepoints out of their schedules and come back at the
     first safepoint after it, so a hover answers under every stress mode
@@ -4514,12 +4551,21 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
     "`show:` writes output", "an assignment writes a variable of a frame
     made before it", "a slot's initialization writes an object made
     before it", "`hash` draws an identity hash for an object made before
-    it", "`<selector>` changes the program by reflection", "`<selector>`
+    it", "`hash` draws an identity hash for an object the program gets
+    again", "`<selector>` writes an object the program gets again", "it
+    makes the class `NotFound`, which the program has not made yet",
+    "`<selector>` changes the program by reflection", "`<selector>`
     changes the VM's resources", "it allocates too much" -- naming the
     selector the program sent,
     the kernel's selector where a row is reached inside `Kernel.ns`
     (`MirrorEntry::reported`), so that the hover shows why it answered
-    nothing. The stop serves on, the program as the hover found it.
+    nothing. The first refusal is the answer, alone, whatever the unwind
+    it starts meets on the way to the base -- an unhandled exception whose
+    `terminate:` ran before it, a second refusal in an `ensure:` block --
+    since it says what the hover would have changed
+    (`RunningEvaluation::refusal`;
+    `a_refusal_in_an_ensure_block_after_an_unhandled_error_answers_alone`).
+    The stop serves on, the program as the hover found it.
   A checked evaluation is otherwise every evaluation: its errors, depth
   reserve, abort and the agent's hover bound are the same. The other
   evaluations -- the console's, a watch's, the clipboard's, a condition's,

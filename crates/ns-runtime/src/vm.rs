@@ -15,7 +15,7 @@ use crate::interpreter::Arguments;
 use std::rc::Rc;
 
 use crate::Symbol;
-use crate::builtins::primitive::{MirrorPrimitive, Primitive, mirror_entry};
+use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal};
 use crate::heap::{ActivationReference, ArgumentSlots, RegisterBase, register_number};
 use crate::interpreter::breakpoint::{self, BreakpointDecision};
@@ -2500,14 +2500,7 @@ fn send_mirror<const CHECKED: bool>(
     let subject = mutator.heap.register(register_base, subject_register);
     // A checked evaluation runs only the rows that change nothing the
     // program can see (`interpreter::checked`).
-    if CHECKED
-        && let Err(signal) = checked::allows_row(
-            mutator,
-            Primitive::Mirror(primitive),
-            subject,
-            mirror_entry(primitive).reported,
-        )
-    {
+    if CHECKED && let Err(signal) = checked::allows_mirror_send(mutator, primitive, subject) {
         return Some(raise(mutator, program_counter, signal, floor, handoff));
     }
     let window = argument_window(mutator, register_base, argument_base, argument_sources);

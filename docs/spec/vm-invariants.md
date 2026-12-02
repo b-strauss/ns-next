@@ -1433,25 +1433,29 @@ a send `Message>>sendTo:` or a VM error's `signal` decides too; and
 it writes no object made before it, the objects it made told apart by
 the allocation marks taken as it was pushed: a store into an object,
 by an instruction, a setter or a leaf, passes only for a target made
-since the marks -- never for the object a lazy slot's first value or a
-nested class's object would be stored into, whatever was made since --
-and a store into another activation's registers only for one above the
+since the marks that no canonical table of the heap keeps -- a mixin the
+evaluation reified first or a Symbol it made is the program's, since the
+table hands the program that object at its next request -- never for
+the object a lazy slot's first value or a nested class's object would
+be stored into, whatever was made since -- and a store into another activation's registers only for one above the
 evaluation's base, a program activation's frame object reified since
 the marks not making the activation its own. A leaf runs only when its
 effect class is `Pure`, `HeapRead`, `Control` or `Input`, or `HeapWrite`
-writing only what it allocates or a subject made since the marks; an
-`Output`, `Reflective` or `Resource` leaf is refused. An identity hash
-is read where its object has one; drawing one is a write, passing only
-for an object the evaluation made, which draws from a counter of the
+writing only what it allocates or a subject made since the marks, a
+mirror row judged by its leaf; an `Output`, `Reflective` or `Resource`
+leaf is refused. An identity hash is read where its object has one;
+drawing one is a write, passing only for an object the evaluation made
+and no canonical table keeps, which draws from a counter of the
 evaluations' own, so that the program draws afterwards the hashes it
 draws without the evaluation. No object moves while it runs, since a
 move carries objects across the marks both ways: a safepoint that would
 collect or scavenge ends it refused instead and serves the collection
 after its end, at the latest before the next checked evaluation takes
-its marks, and the stress modes that move objects leave its safepoints
-out. A refused write ends the evaluation as an abort does, before
-anything is written, its answer the error that names what it would
-change. The program's instantiation pays nothing for it: the loop
+its marks, and runs it once more then, the refused run having changed
+nothing; the stress modes that move objects leave its safepoints out. A
+refused write ends the evaluation as an abort does, before anything is
+written, its answer the error that names what it would change, alone,
+whatever the unwind to its base meets. The program's instantiation pays nothing for it: the loop
 chooses between the two only at a safepoint, where an evaluation begins
 and ends, and a draw of an identity hash reads whether one runs only at
 an object's first draw.

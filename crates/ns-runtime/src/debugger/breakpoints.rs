@@ -754,6 +754,11 @@ impl Breakpoints {
         self.refresh_follows_unwinds();
     }
 
+    /// The expression the debugger evaluates, while it runs, read only.
+    pub(super) fn evaluation(&self) -> Option<&super::evaluation::RunningEvaluation> {
+        self.evaluation.as_ref()
+    }
+
     /// The expression the debugger evaluates, while it runs.
     pub(super) fn evaluation_mut(&mut self) -> Option<&mut super::evaluation::RunningEvaluation> {
         self.evaluation.as_mut()

@@ -13,6 +13,11 @@
 //! provenance, so it decides alone only for an object that only the
 //! evaluation's own code can have made. So:
 //!
+//! - an object one of the heap's canonical tables keeps -- a mixin the
+//!   evaluation reified first, a Symbol it made -- is the program's
+//!   though made since the marks, since the table hands the program that
+//!   same object at its next request (`Heap::is_canonical`): writing it,
+//!   its identity hash's first draw included, is refused;
 //! - a store into another activation's registers passes only when that
 //!   activation lies above the evaluation's base -- one the evaluation
 //!   pushed. A program activation's frame object reified during the
@@ -30,7 +35,9 @@
 //! - a leaf is judged by its row's effect class (`builtins::effect`): a
 //!   row that writes its subject, by the subject -- seen through a resolved
 //!   future, whose value is what a leaf that declined for the future writes
-//!   once its caller sees through it (`future::after_a_failed_leaf`).
+//!   once its caller sees through it (`future::after_a_failed_leaf`), but
+//!   for a future's own rows, which write the future -- and a row that
+//!   draws an identity hash by the subject itself, which the leaf hashes.
 //!
 //! A store into the running activation's own registers (`StoreLocal`,
 //! `Move`, a send's destination) needs no check: every activation that
@@ -45,7 +52,7 @@
 use std::rc::Rc;
 
 use crate::builtins::effect::{Effect, Written};
-use crate::builtins::primitive::Primitive;
+use crate::builtins::primitive::{MirrorPrimitive, Primitive, mirror_entry};
 use crate::debugger::evaluation::SIDE_EFFECT;
 use crate::heap::{ActivationReference, AllocationMarks, FrameReference, ObjectReference};
 use crate::interpreter::future::FutureState;
@@ -86,11 +93,53 @@ impl Writer<'_> {
             }
         }
     }
+
+    /// The refusal's text after `SIDE_EFFECT`, for a write into an object
+    /// the evaluation made that a canonical table keeps for the program.
+    fn writes_a_canonical_object(self) -> String {
+        let what = match self {
+            Writer::Send(selector) => format!("`{selector}` writes"),
+            Writer::Assignment => String::from("an assignment writes"),
+            Writer::SlotInitialization => String::from("a slot's initialization writes"),
+        };
+        format!("{what} {GETS_AGAIN}")
+    }
 }
 
-/// Whether a checked evaluation may store into `target`: only when it was
-/// made since the evaluation's marks. `writer` names the write in the
-/// refusal.
+/// How a refusal names an object a canonical table keeps, which the
+/// program gets at its next request for what the object stands for.
+const GETS_AGAIN: &str = "an object the program gets again";
+
+/// Whose an object is, to a checked evaluation.
+enum Owner {
+    /// Made since the marks, and kept by no canonical table.
+    Evaluation,
+    /// Made before the marks.
+    Program,
+    /// Made since the marks and kept by a canonical table, which hands it
+    /// to the program at its next request (`Heap::is_canonical`).
+    Canonical,
+}
+
+/// Whose `target` is, the evaluation's marks being `marks`.
+fn owner<'gc>(
+    mutator: &Mutator<'gc>,
+    marks: AllocationMarks,
+    target: ObjectReference<'gc>,
+) -> Owner {
+    let heap = &mutator.heap;
+    if !heap.made_since(marks, target) {
+        Owner::Program
+    } else if heap.is_canonical(target) {
+        Owner::Canonical
+    } else {
+        Owner::Evaluation
+    }
+}
+
+/// Whether a checked evaluation may store into `target`: only when it is
+/// the evaluation's own -- made since its marks and kept by no canonical
+/// table. `writer` names the write in the refusal.
 #[inline(never)]
 pub(crate) fn allows_store<'gc>(
     mutator: &Mutator<'gc>,
@@ -100,10 +149,10 @@ pub(crate) fn allows_store<'gc>(
     let Some(marks) = mutator.breakpoints.checked_marks() else {
         return Ok(());
     };
-    if mutator.heap.made_since(marks, target) {
-        Ok(())
-    } else {
-        Err(refused(mutator, writer.writes_an_old_object()))
+    match owner(mutator, marks, target) {
+        Owner::Evaluation => Ok(()),
+        Owner::Program => Err(refused(mutator, writer.writes_an_old_object())),
+        Owner::Canonical => Err(refused(mutator, writer.writes_a_canonical_object())),
     }
 }
 
@@ -235,16 +284,17 @@ pub(crate) fn allows_row<'gc>(
     match primitive.effect() {
         Effect::Pure | Effect::HeapRead | Effect::Control | Effect::Input => Ok(()),
         Effect::HeapWrite => match primitive.written() {
-            Some(Written::Subject) => match written_subject(mutator, primitive, subject) {
-                Some(target) => allows_store(mutator, target, Writer::Send(reported)),
-                // An immediate subject: the leaf declines, writing nothing.
-                None => Ok(()),
-            },
-            Some(Written::IdentityHash) => match written_subject(mutator, primitive, subject) {
-                Some(target) => allows_identity_hash(mutator, marks, target, reported),
-                // An immediate hashes as a value and draws nothing.
-                None => Ok(()),
-            },
+            Some(written @ (Written::Subject | Written::IdentityHash)) => {
+                match written_target(mutator, primitive, written, subject) {
+                    Some(target) if written == Written::Subject => {
+                        allows_store(mutator, target, Writer::Send(reported))
+                    }
+                    Some(target) => allows_identity_hash(mutator, marks, target, reported),
+                    // An immediate subject: a writing leaf declines, writing
+                    // nothing, and a hash is a value's, drawing nothing.
+                    None => Ok(()),
+                }
+            }
             Some(Written::NewObjects) => Ok(()),
             // `Primitive::written` answers `Some` for every `HeapWrite`
             // leaf; were one ever without it, what it writes is unknown, and
@@ -272,16 +322,34 @@ pub(crate) fn allows_row<'gc>(
     }
 }
 
+/// `allows_row` for a `SendMirror` of `row` on `subject`, the refusal
+/// naming the row's reported selector, the kernel's.
+#[inline(never)]
+pub(crate) fn allows_mirror_send<'gc>(
+    mutator: &Mutator<'gc>,
+    row: MirrorPrimitive,
+    subject: Value<'gc>,
+) -> Result<(), Signal<'gc>> {
+    allows_row(
+        mutator,
+        Primitive::Mirror(row),
+        subject,
+        mirror_entry(row).reported,
+    )
+}
+
 /// Whether a checked evaluation may ask `target` for its identity hash.
 /// One it has already is read, and so is a boxed float's, which hashes as
 /// a value. A first request draws the next number of a counter, so a draw
 /// for an object the program can reach is a write the program sees: every
 /// hash it draws later would be one past the one it draws without the
 /// hover. So a draw passes only for an object the evaluation made itself
-/// -- made since `marks`, or, for a frame object, whose activation is the
-/// evaluation's (`frame_is_the_evaluations`), since a program activation
-/// reified during the evaluation is made since the marks too -- and draws
-/// from the evaluations' own counter (`builtins::object_class`'s
+/// and keeps -- made since `marks` and kept by no canonical table, whose
+/// object the program gets again with the hash drawn, or, for a frame
+/// object, whose activation is the evaluation's
+/// (`frame_is_the_evaluations`), since a program activation reified
+/// during the evaluation is made since the marks too -- and draws from the
+/// evaluations' own counter (`builtins::object_class`'s
 /// `draw_identity_hash`).
 fn allows_identity_hash<'gc>(
     mutator: &Mutator<'gc>,
@@ -298,17 +366,21 @@ fn allows_identity_hash<'gc>(
     // the VM mirror, and its handler search ends at the evaluation's base --
     // but `made_since` alone would take one reified during the evaluation
     // for the evaluation's, as `allows_outer_store` says.
-    let the_evaluations = match heap.object_frame(target) {
-        Some(frame) => frame_is_the_evaluations(mutator, marks, frame),
-        None => heap.made_since(marks, target),
+    let owner = match heap.object_frame(target) {
+        Some(frame) if frame_is_the_evaluations(mutator, marks, frame) => Owner::Evaluation,
+        Some(_) => Owner::Program,
+        None => owner(mutator, marks, target),
     };
-    if the_evaluations {
-        Ok(())
-    } else {
-        Err(refused(
+    match owner {
+        Owner::Evaluation => Ok(()),
+        Owner::Program => Err(refused(
             mutator,
             format!("`{reported}` draws an identity hash for an object made before it"),
-        ))
+        )),
+        Owner::Canonical => Err(refused(
+            mutator,
+            format!("`{reported}` draws an identity hash for {GETS_AGAIN}"),
+        )),
     }
 }
 
@@ -323,22 +395,37 @@ fn allows_identity_hash<'gc>(
 /// its growth limit (the symbols, the dispatch ids), the remembered set
 /// past its own -- which an evaluation's allocations or stores raise as
 /// well.
+///
+/// The refusal is recorded as one for a collection, which the stop runs
+/// once more once the collection was served: the refused run changed
+/// nothing, so a second run is the first one, from an emptied eden
+/// (`docs/design/debugger.md`, "Evaluation", "Collections").
 #[cold]
 pub(crate) fn refused_to_collect<'gc>(mutator: &Mutator<'gc>) -> Signal<'gc> {
-    refused(mutator, String::from("it allocates too much"))
+    refusal(mutator, String::from("it allocates too much"), true)
 }
 
-/// The object a `Subject` row writes when run on `subject`: the subject
-/// itself, or, for a resolved future, the value a leaf that declined for
-/// it writes once its caller sees through it -- but for a future's own
-/// rows, which write the future. A future not resolved yet is forced
-/// first and the send run again, checked again with its value.
-fn written_subject<'gc>(
+/// The object a `primitive` that writes `written` -- its subject or an
+/// identity hash -- writes when run on `subject`. A row is judged by its
+/// leaf (`MirrorEntry::primitive`). A hash is drawn for the subject
+/// itself, a future included, which the leaf hashes as it is. A subject
+/// row writes the subject itself, or, for a resolved future, the value a
+/// leaf that declined for it writes once its caller sees through it --
+/// but for a future's own rows, which write the future. A future not
+/// resolved yet is forced first and the send run again, checked again
+/// with its value.
+fn written_target<'gc>(
     mutator: &Mutator<'gc>,
     primitive: Primitive,
+    written: Written,
     subject: Value<'gc>,
 ) -> Option<ObjectReference<'gc>> {
-    if !matches!(primitive, Primitive::Future(_))
+    let leaf = match primitive {
+        Primitive::Mirror(row) => mirror_entry(row).primitive,
+        other => other,
+    };
+    if written == Written::Subject
+        && !matches!(leaf, Primitive::Future(_))
         && let Some(future) = mutator.as_future(subject)
         && let FutureState::Resolved(value) = mutator.future_state(future)
     {
@@ -350,17 +437,31 @@ fn written_subject<'gc>(
 /// Whether a checked evaluation may send the implicit accessor of the
 /// nested class `nested` to `receiver`: a send that only reads the class
 /// object cached in the receiver passes, and one that would make it and
-/// cache it there -- a store into the receiver -- only for a receiver made
-/// since the marks.
+/// cache it there -- a store into the receiver -- only for a receiver that
+/// is the evaluation's own. The refusal says that the class would be made,
+/// which is what the program would see: the class object it later gets
+/// would be the one the hover made.
 #[inline(never)]
 pub(crate) fn allows_nested_class<'gc>(
     mutator: &Mutator<'gc>,
     receiver: Value<'gc>,
     nested: &Rc<Mixin>,
 ) -> Result<(), Signal<'gc>> {
+    let Some(marks) = mutator.breakpoints.checked_marks() else {
+        return Ok(());
+    };
     match receiver.as_object() {
-        Some(enclosing) if would_make(mutator, receiver, nested) => {
-            allows_store(mutator, enclosing, Writer::Send(nested.name.as_str()))
+        Some(enclosing)
+            if would_make(mutator, receiver, nested)
+                && !matches!(owner(mutator, marks, enclosing), Owner::Evaluation) =>
+        {
+            Err(refused(
+                mutator,
+                format!(
+                    "it makes the class `{}`, which the program has not made yet",
+                    nested.name
+                ),
+            ))
         }
         _ => Ok(()),
     }
@@ -371,6 +472,16 @@ pub(crate) fn allows_nested_class<'gc>(
 /// text `SIDE_EFFECT` followed by `what`.
 #[cold]
 fn refused<'gc>(mutator: &Mutator<'gc>, what: String) -> Signal<'gc> {
+    refusal(mutator, what, false)
+}
+
+/// `refused`, recorded on the running evaluation as the refusal it
+/// answers alone (`debugger::evaluation::refused`) -- one for a collection
+/// when `for_a_collection` is set.
+#[cold]
+fn refusal<'gc>(mutator: &Mutator<'gc>, what: String, for_a_collection: bool) -> Signal<'gc> {
+    let description = format!("{SIDE_EFFECT}{what}");
+    crate::debugger::evaluation::refused(mutator, &description, for_a_collection);
     let receiver = mutator
         .heap
         .top_activation()
@@ -378,6 +489,57 @@ fn refused<'gc>(mutator: &Mutator<'gc>, what: String) -> Signal<'gc> {
     Signal::Terminate(Box::new(NewspeakError::error(
         Symbol::intern("terminate"),
         receiver,
-        format!("{SIDE_EFFECT}{what}"),
+        description,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::written_target;
+    use crate::builtins::effect::Written;
+    use crate::builtins::primitive::{Primitive, mirror_primitive_named};
+    use crate::interpreter::future::{COMPUTATION_FIELD, RESOLVED, STATE_FIELD};
+    use crate::{BuiltinClass, Interpreter, Value};
+
+    /// A row is judged by its leaf, the mirror row unwrapped: of a resolved
+    /// future, a future's own subject rows write the future, every other
+    /// subject row the value it resolved to, and a hash row hashes the
+    /// future itself.
+    // spec: vm.activation.evaluation-checked
+    #[test]
+    fn a_resolved_future_is_seen_through_only_by_another_rows_write() {
+        let mut interpreter = Interpreter::bootstrap();
+        interpreter.enter(|mutator| {
+            let array_class = mutator.builtin_class(BuiltinClass::Array);
+            let value = mutator.heap.allocate_instance(array_class, 0);
+            let future_class = mutator.builtin_class(BuiltinClass::FutureImplementation);
+            let future = mutator.heap.allocate_instance(future_class, 2);
+            assert!(mutator.heap.instance_set_field(
+                future,
+                COMPUTATION_FIELD,
+                Value::object(value)
+            ));
+            assert!(mutator.heap.instance_set_field(
+                future,
+                STATE_FIELD,
+                Value::small_integer(RESOLVED)
+            ));
+            let row = |selector: &str| {
+                Primitive::Mirror(mirror_primitive_named(selector).expect("a mirror row"))
+            };
+            let target = |selector: &str, written: Written| {
+                written_target(mutator, row(selector), written, Value::object(future))
+                    .expect("an object")
+            };
+            for own in [
+                "futureTakeOver:ifFail:",
+                "future:resolveTo:ifFail:",
+                "futureAbandon:ifFail:",
+            ] {
+                assert!(target(own, Written::Subject).same(future), "{own}");
+            }
+            assert!(target("collection:at:put:ifFail:", Written::Subject).same(value));
+            assert!(target("objectHash:ifFail:", Written::IdentityHash).same(future));
+        });
+    }
 }

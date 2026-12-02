@@ -5245,6 +5245,16 @@ impl<'gc> Heap<'gc> {
             .map(|_| id)
     }
 
+    /// Whether one of the heap's canonical tables keeps `object` and hands
+    /// it out again at every later request for what it stands for: a
+    /// reified mixin (`mixin_objects`) or a Symbol, canonical or
+    /// program-made (`canonical_symbols`, `program_symbols`). An object
+    /// such a table keeps is the program's from the moment it is made,
+    /// whoever made it (`interpreter::checked`).
+    pub(crate) fn is_canonical(&self, object: ObjectReference<'gc>) -> bool {
+        self.mixin_object_id(object).is_some() || self.is_symbol(object)
+    }
+
     /// The object recorded as the mixin `id` names; `None` until
     /// `Mutator::reified_mixin` reifies it.
     pub(crate) fn mixin_object(&self, id: MixinId) -> Option<ObjectReference<'gc>> {

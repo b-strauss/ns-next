@@ -737,7 +737,7 @@ fn a_hover_making_a_nested_class_the_program_keeps_is_refused() {
             assert_refused(
                 remote,
                 "Inner new",
-                "`Inner` writes an object made before it",
+                "it makes the class `Inner`, which the program has not made yet",
             );
             evaluate(remote, "Made new", true)
         });
@@ -1103,5 +1103,248 @@ fn a_hover_needing_a_scavenge_is_refused() {
             element, "nil",
             "{lowering:?}: no program object was written"
         );
+    }
+}
+
+/// An instance of `source`'s module class, named `name`, under
+/// `lowering`, handed the platform, its interpreter's scavenge threshold
+/// set to `threshold` when one is given.
+fn module_instance(
+    source: &'static str,
+    name: &str,
+    lowering: Lowering,
+    threshold: Option<usize>,
+) -> (Interpreter, Root) {
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = ns_runtime::resolve(
+        module,
+        source.into(),
+        ns_runtime::SourceOrigin::File(format!("{name}.ns").into()),
+    )
+    .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap_with(lowering);
+    #[cfg(debug_assertions)]
+    if let Some(bytes) = threshold {
+        interpreter.set_scavenge_threshold(bytes);
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = threshold;
+    let class = interpreter.load_module(&resolved);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "usingPlatform:",
+    );
+    (interpreter, instance)
+}
+
+/// Runs `stopping` on `instance`, an instance of the module `module`
+/// whose text is `source`, stopped at the line holding `stop_at`; has
+/// `agent` serve the stop and answers what it answered and the small
+/// integer the run answered.
+fn at_a_module_stop<T: Send + 'static>(
+    interpreter: &mut Interpreter,
+    instance: &Root,
+    stop: &Stop<'_>,
+    agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+) -> (T, i64) {
+    let (answer, _, result) = served_at_a_stop_in(interpreter, instance, stop, agent, true);
+    let result = expect_ok(result, stop.selector);
+    (answer, small_integer(interpreter, &result))
+}
+
+/// A module whose stop is followed by the program's first request for
+/// the reified mixin of `Inner`, through a class mirror it holds, and of
+/// the identity hashes of that mixin and of `fresh`: the run answers the
+/// mixin's hash less `fresh`'s. The mixin of `Other` it reified before,
+/// so that the mirrors' module made its classes.
+const MIRRORED: &str = indoc! {"
+    class Mirrored usingPlatform: platform = Object new (
+      |
+        mirrors = platform mirrors.
+        public classMirror = mirrors ClassMirror reflecting: Inner.
+        other = (mirrors ClassMirror reflecting: Other) mixin.
+        public fresh = Object new.
+      |
+    ) (
+      class Inner = Object new () ()
+      class Other = Object new () ()
+      public stopping = (
+        | x ::= 1. |
+        x:: x + 1.
+        ^classMirror mixin hash - fresh hash
+      )
+    ) : ()
+"};
+
+/// The stop in `MIRRORED`'s `stopping`.
+const MIRRORED_STOP: Stop<'static> = Stop {
+    module: "Mirrored",
+    source: MIRRORED,
+    selector: "stopping",
+    stop_at: "x:: x + 1.",
+};
+
+/// A mixin reified first by a hover is made by the hover, yet the heap's
+/// table of reified mixins keeps it and hands the program that same object
+/// when it asks for the mixin later: drawing its identity hash in the
+/// hover that reified it is refused, as for an object the program made, and the program
+/// draws, once the stop goes on, the hashes it draws without the hover.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_drawing_the_hash_of_a_mixin_it_reified_is_refused() {
+    for lowering in LOWERINGS {
+        let undisturbed = {
+            let (mut interpreter, instance) = module_instance(MIRRORED, "mirrored", lowering, None);
+            at_a_module_stop(&mut interpreter, &instance, &MIRRORED_STOP, |_| ()).1
+        };
+        let (mut interpreter, instance) = module_instance(MIRRORED, "mirrored", lowering, None);
+        let (refused, answer) =
+            at_a_module_stop(&mut interpreter, &instance, &MIRRORED_STOP, |remote| {
+                refusal(evaluate(remote, "classMirror mixin hash", true))
+            });
+        assert_eq!(
+            refused,
+            format!(
+                "{SIDE_EFFECT}`hash` draws an identity hash for an object the program gets again"
+            ),
+            "{lowering:?}"
+        );
+        assert_eq!(answer, undisturbed, "{lowering:?}");
+        assert_eq!(undisturbed, -1, "{lowering:?}: the mixin draws first");
+    }
+}
+
+/// A module whose stop stands inside a simultaneous slot clause of its
+/// method, after `first`'s future was made and before the clause's end
+/// resolves it; `first`'s computation counts its runs in `runs`. Its
+/// nested `Pair`, which the program made already, initializes two slots
+/// simultaneously.
+const FUTURES: &str = indoc! {"
+    class Futures usingPlatform: platform = Object new (
+      |
+        public runs ::= 0.
+        made = Pair new.
+      |
+    ) (
+      class Pair = Object new (
+        ||
+          public first = second + 1.
+          public second = 41.
+        ||
+      ) ()
+      public counting = (
+        runs:: runs + 1.
+        ^41
+      )
+      public stopping = (
+        ||
+          first = self counting.
+          second = 1.
+        ||
+        ^first + (runs * 100)
+      )
+    ) : ()
+"};
+
+/// The stop in `FUTURES`'s `stopping`, inside its simultaneous clause.
+const FUTURES_STOP: Stop<'static> = Stop {
+    module: "Futures",
+    source: FUTURES,
+    selector: "stopping",
+    stop_at: "second = 1.",
+};
+
+/// A hover that makes an instance of `Pair` forces the instance's own
+/// futures, which it made: it answers. A hover that forces the program's
+/// `first`, a future not resolved yet, is refused at the first write of
+/// the future's `resolve`, its state, before the computation ran, and the future stays unresolved:
+/// `runs` stays 0, and the program forces it once itself.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_forces_its_own_futures_and_never_the_programs() {
+    for lowering in LOWERINGS {
+        let (mut interpreter, instance) = module_instance(FUTURES, "futures", lowering, None);
+        let ((own, refused, runs), answer) =
+            at_a_module_stop(&mut interpreter, &instance, &FUTURES_STOP, |remote| {
+                let answers = (
+                    label(evaluate(remote, "Pair new first", true)),
+                    refusal(evaluate(remote, "first + 1", true)),
+                    label(evaluate(remote, "runs", true)),
+                );
+                // The clause's end, which resolves `second` again, stands
+                // on the same line: cleared, so that the run stops once.
+                remote.send(Command::SetBreakpoints {
+                    module: ModuleName::named("Futures"),
+                    breakpoints: Vec::new(),
+                });
+                assert!(matches!(next(remote), Event::Breakpoints { .. }));
+                answers
+            });
+        assert_eq!(own, "42", "{lowering:?}");
+        assert_eq!(
+            refused,
+            format!("{SIDE_EFFECT}`state:` writes an object made before it"),
+            "{lowering:?}"
+        );
+        assert_eq!(runs, "0", "{lowering:?}: the computation never ran");
+        assert_eq!(
+            answer, 141,
+            "{lowering:?}: the program resolved its future once"
+        );
+    }
+}
+
+/// An unhandled error ends a hover, and an `ensure:` block the end runs
+/// writes an object the program made: the hover answers the refusal of
+/// that write alone, as a refused write ends any evaluation, never the
+/// error mixed with it.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_refusal_in_an_ensure_block_after_an_unhandled_error_answers_alone() {
+    for lowering in LOWERINGS {
+        let (refused, element) = at_the_writes_stop(lowering, |remote| {
+            (
+                refusal(evaluate(
+                    remote,
+                    "[kernel Error new signal: 'boom'] ensure: [array at: 1 put: 0]",
+                    true,
+                )),
+                label(evaluate(remote, "array at: 1", true)),
+            )
+        });
+        assert_eq!(
+            refused,
+            format!("{SIDE_EFFECT}`at:put:` writes an object made before it"),
+            "{lowering:?}"
+        );
+        assert_eq!(element, "nil", "{lowering:?}");
+    }
+}
+
+/// A hover that allocates three quarters of eden's threshold, made small
+/// here: begun where the program's or an earlier hover's allocations fill
+/// more than the last quarter, it reaches the threshold, and the
+/// scavenge it asks for refuses it -- the run changed nothing -- so it is
+/// run again once that scavenge was served, from an empty eden, and
+/// answers. The second of two such hovers in a row always begins so, the
+/// first's allocations in eden.
+#[cfg(debug_assertions)]
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_refused_for_a_scavenge_is_run_again_once() {
+    let hover = "| sum | sum:: 0. 1 to: 48 do: [:each | sum:: sum + (Array new: 125) size]. sum";
+    for lowering in LOWERINGS {
+        let (mut interpreter, instance) =
+            module_instance(HOVERS, "hovers", lowering, Some(64 * 1024));
+        let ((first, second), _) = to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
+            (evaluate(remote, hover, true), evaluate(remote, hover, true))
+        });
+        for answered in [first, second] {
+            assert!(
+                matches!(&answered, Evaluation::Value(value) if value.label == "6000"),
+                "{lowering:?}: the hover answers, not {answered:?}"
+            );
+        }
     }
 }

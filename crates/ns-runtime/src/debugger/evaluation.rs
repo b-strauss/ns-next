@@ -14,6 +14,7 @@
 //! remote's departure, aborts it (`abort`): the debugger's termination
 //! signal, unwound from the top, which its base ends.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::PoisonError;
@@ -98,6 +99,22 @@ pub(crate) struct RunningEvaluation {
     /// its checked instantiation (`vm::run`; `docs/design/debugger.md`,
     /// "Evaluation").
     marks: Option<AllocationMarks>,
+    /// The first refusal that ended a checked evaluation
+    /// (`interpreter::checked`), recorded where it is raised -- which reads
+    /// the evaluation through a shared borrow, hence the cell -- and
+    /// answered alone, whatever the unwind it starts meets on the way to
+    /// the base: an exception's `terminate:` before it, a second refusal in
+    /// an `ensure:` block after it.
+    refusal: RefCell<Option<Refusal>>,
+}
+
+/// Why a checked evaluation was refused.
+pub(crate) struct Refusal {
+    /// What it would change, after `SIDE_EFFECT`.
+    description: String,
+    /// Whether a collection refused it, which a run of it again once the
+    /// collection was served may not need.
+    for_a_collection: bool,
 }
 
 impl RunningEvaluation {
@@ -108,12 +125,30 @@ impl RunningEvaluation {
     }
 }
 
+/// Records that the running checked evaluation is refused, the refusal's
+/// text `description`, for a collection when `for_a_collection` is set:
+/// kept only when it is the first.
+pub(crate) fn refused(mutator: &Mutator<'_>, description: &str, for_a_collection: bool) {
+    if let Some(evaluation) = mutator.breakpoints.evaluation() {
+        let mut refusal = evaluation.refusal.borrow_mut();
+        if refusal.is_none() {
+            *refusal = Some(Refusal {
+                description: String::from(description),
+                for_a_collection,
+            });
+        }
+    }
+}
+
 /// What an evaluation answered, held until the stop takes it.
 pub(crate) enum Outcome {
     Value(Root),
     Error {
         description: String,
         exception: Option<Root>,
+        /// Whether a checked evaluation was refused for a collection, which
+        /// the stop runs once more once the collection was served.
+        for_a_collection: bool,
     },
     Aborted,
 }
@@ -522,6 +557,7 @@ pub(crate) fn begin_in<'gc>(
             exception: None,
             aborted: false,
             marks,
+            refusal: RefCell::new(None),
         }),
         raise,
     );
@@ -607,16 +643,34 @@ pub(crate) fn ended_by<'gc>(
 
 /// The answer of the running evaluation `error` ended: the error,
 /// described with the exception whose default action ended it, when one
-/// did -- or that the debugger aborted it.
+/// did -- or that the debugger aborted it, or the refusal that ended a
+/// checked one alone, which says what the evaluation would have changed
+/// whatever else ended on the way to its base.
 fn ending<'gc>(mutator: &mut Mutator<'gc>, error: &NewspeakError<'gc>) -> Outcome {
-    let (exception, aborted) = mutator
-        .breakpoints
-        .evaluation_mut()
-        .map_or((None, false), |evaluation| {
-            (evaluation.exception.take(), evaluation.aborted)
-        });
+    let (exception, aborted, refusal) =
+        mutator
+            .breakpoints
+            .evaluation_mut()
+            .map_or((None, false, None), |evaluation| {
+                (
+                    evaluation.exception.take(),
+                    evaluation.aborted,
+                    evaluation.refusal.get_mut().take(),
+                )
+            });
     if aborted {
         return Outcome::Aborted;
+    }
+    if let Some(Refusal {
+        description,
+        for_a_collection,
+    }) = refusal
+    {
+        return Outcome::Error {
+            description,
+            exception: None,
+            for_a_collection,
+        };
     }
     let description = match &exception {
         Some(exception) => {
@@ -628,6 +682,7 @@ fn ending<'gc>(mutator: &mut Mutator<'gc>, error: &NewspeakError<'gc>) -> Outcom
     Outcome::Error {
         description,
         exception,
+        for_a_collection: false,
     }
 }
 
@@ -681,6 +736,18 @@ pub(crate) fn abort(mutator: &mut Mutator<'_>) {
 /// The evaluation's answer, taken by the stop that re-enters.
 pub(crate) fn take_outcome(mutator: &mut Mutator<'_>) -> Option<Outcome> {
     mutator.breakpoints.evaluated.take()
+}
+
+/// Whether the evaluation that ended was refused for a collection
+/// (`interpreter::checked::refused_to_collect`).
+pub(crate) fn ended_for_a_collection(mutator: &Mutator<'_>) -> bool {
+    matches!(
+        mutator.breakpoints.evaluated,
+        Some(Outcome::Error {
+            for_a_collection: true,
+            ..
+        })
+    )
 }
 
 /// Whether an evaluation ended and its answer waits for the stop.
