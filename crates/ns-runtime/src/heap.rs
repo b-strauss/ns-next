@@ -3249,7 +3249,11 @@ impl<'gc> Heap<'gc> {
     /// Whether `object` was allocated after `marks` were taken: in eden at
     /// or above eden's mark, or in the old space at or above its mark. A
     /// survivor space holds only what a scavenge moved there, older than
-    /// any mark. Every collection moves objects across the marks, so they
+    /// any mark. A test of allocation order, not of provenance: an object
+    /// made since the marks is not thereby the evaluation's own -- a
+    /// program activation reified meanwhile, a class object made lazily, a
+    /// lazy slot's first value are the program's -- and what a checked
+    /// evaluation may write is decided by its checks, not by this alone. Every collection moves objects across the marks, so they
     /// mean nothing past one: a checked evaluation that collects ends
     /// refused.
     #[cfg_attr(

@@ -11,8 +11,11 @@ use indoc::indoc;
 use ns_runtime::debugger::{Evaluation, LineBreakpoint, ModuleName};
 use ns_runtime::{
     Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Lowering,
-    Root, StopReason, Symbol,
+    Root, StopReason, Symbol, ValueKind,
 };
+
+/// The allocator every integration test binary declares.
+mod support;
 
 /// How long the agent waits for an event before it fails the test: long
 /// enough for a debug build under a loaded machine.
@@ -20,7 +23,8 @@ const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `twice:` is warmed into machine code by `warm`; `checked` and
 /// `unchecked` each hold the statement a breakpoint stops at, and each is
-/// run once, so that neither is compiled by its own entries.
+/// run once, so that neither is compiled by its own entries; `summing`
+/// calls the compiled `twice:` in a loop a breakpoint stops in.
 const TWICE: &str = indoc! {"
     class Twice = Object new () (
       public twice: number = (
@@ -36,6 +40,13 @@ const TWICE: &str = indoc! {"
       )
       public unchecked = (
         ^1
+      )
+      public summing = (
+        | total ::= 0. |
+        1 to: 1000 do: [:each |
+          total:: total + (self twice: each)
+        ].
+        ^total
       )
     ) : ()
 "};
@@ -103,15 +114,15 @@ fn next(remote: &DebugRemote) -> Event {
 
 /// Runs `selector` on `instance` with a breakpoint at the line holding
 /// `stop_at`, has `agent` serve the stop -- the remote's thread continues
-/// it once `agent` returned -- and answers what `agent` answered and the
-/// entries into machine code the run made.
+/// it once `agent` returned -- and answers what `agent` answered, the
+/// entries into machine code the run made and the run's answer.
 fn at_a_stop<T: Send + 'static>(
     interpreter: &mut Interpreter,
     instance: &Root,
     selector: &str,
     stop_at: &str,
     agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
-) -> (T, u64) {
+) -> (T, u64, Root) {
     let remote = interpreter.attach_debugger();
     remote.send(Command::SetBreakpoints {
         module: ModuleName::named("Twice"),
@@ -138,9 +149,9 @@ fn at_a_stop<T: Send + 'static>(
     let result = interpreter.send(instance, Symbol::intern(selector), &[]);
     let after = entries(&interpreter.jit_statistics());
     drop(agent.join().expect("the agent's thread"));
-    expect_ok(result, selector);
+    let result = expect_ok(result, selector);
     let answer = answered.recv().expect("the agent answered");
-    (answer, after - before)
+    (answer, after - before, result)
 }
 
 /// What evaluating `expression` in the stopped frame answers, `checked`
@@ -178,11 +189,11 @@ fn a_checked_evaluation_runs_interpreted_and_answers() {
         interpreter.send(&instance, Symbol::intern("warm"), &[]),
         "warm",
     );
-    let (checked, checked_entries) =
+    let (checked, checked_entries, _) =
         at_a_stop(&mut interpreter, &instance, "checked", "^0", |remote| {
             label(evaluate(remote, "self twice: 21", true))
         });
-    let (unchecked, unchecked_entries) =
+    let (unchecked, unchecked_entries, _) =
         at_a_stop(&mut interpreter, &instance, "unchecked", "^1", |remote| {
             label(evaluate(remote, "self twice: 21", false))
         });
@@ -212,7 +223,7 @@ fn a_checked_evaluation_runs_interpreted_and_answers() {
 #[test]
 fn an_aborted_checked_evaluation_leaves_its_stop_serving() {
     let (mut interpreter, instance) = instance(Lowering::Optimized);
-    let ((taken, aborted, again), entered) =
+    let ((taken, aborted, again), entered, _) =
         at_a_stop(&mut interpreter, &instance, "checked", "^0", |remote| {
             remote.send(Command::Evaluate {
                 frame: 0,
@@ -240,4 +251,55 @@ fn an_aborted_checked_evaluation_leaves_its_stop_serving() {
     }
 }
 
-mod support;
+/// The small integer `root` holds.
+fn small_integer(interpreter: &mut Interpreter, root: &Root) -> i64 {
+    interpreter.enter(|mutator| match mutator.fetch(root).kind() {
+        ValueKind::SmallInteger(value) => value,
+        _ => panic!("a small integer was expected"),
+    })
+}
+
+/// The stop a checked evaluation was asked at resumes as it would have
+/// without it, whether the evaluation ended by an error or answered: a
+/// stop in a loop that calls the compiled `twice:` -- at its first turn,
+/// before any call -- takes a checked evaluation that nothing understands
+/// and one that answers, and once continued, the loop calls `twice:`'s
+/// machine code again and the program answers what it answers undebugged.
+// spec: vm.activation.evaluation-checked
+// spec: vm.activation.evaluation-returns-to-its-stop
+#[test]
+fn the_stop_resumes_after_checked_evaluations_as_it_was() {
+    let (mut interpreter, instance) = instance(Lowering::Optimized);
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("warm"), &[]),
+        "warm",
+    );
+    let stop_at = "total:: total + (self twice: each)";
+    let ((failed, answered), entered, total) =
+        at_a_stop(&mut interpreter, &instance, "summing", stop_at, |remote| {
+            let failed = evaluate(remote, "self frobnicate", true);
+            let answered = label(evaluate(remote, "self twice: each", true));
+            // Cleared, so that the loop runs to its end once continued.
+            remote.send(Command::SetBreakpoints {
+                module: ModuleName::named("Twice"),
+                breakpoints: Vec::new(),
+            });
+            assert!(matches!(next(remote), Event::Breakpoints { .. }));
+            (failed, answered)
+        });
+    match failed {
+        Evaluation::Error { description, .. } => assert!(
+            description.contains("frobnicate"),
+            "the error names the send nothing understands, not {description}"
+        ),
+        other => panic!("an error was expected, not {other:?}"),
+    }
+    assert_eq!(answered, "2");
+    assert_eq!(small_integer(&mut interpreter, &total), 1_001_000);
+    if counters_are_exact() {
+        assert!(
+            entered > 0,
+            "the loop calls `twice:`'s machine code once the stop resumed"
+        );
+    }
+}
