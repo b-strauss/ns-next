@@ -44,9 +44,9 @@ pub struct Analysis {
     /// The module's id and version, as the loader gives them
     /// (`method_names.rs`); `None` where it refuses them.
     pub module_identity: Option<crate::method_names::ModuleIdentity>,
-    /// Every token the debugger's value hint evaluates something at, and
-    /// what (`expression_at.rs`).
-    pub expression_targets: Vec<crate::expression_at::Target>,
+    /// Every token the debugger's value hint evaluates something at, what,
+    /// and in which scope (`expression_at.rs`).
+    pub expression_index: crate::expression_at::ExpressionIndex,
     pub hints: Vec<crate::hints::Hint>,
     /// Every negative radix number written with a leading `-`, a warning
     /// with its fix (`radix_sign.rs`).
@@ -94,7 +94,7 @@ pub(crate) fn guarded(text: &str, analyzer: impl FnOnce(&str) -> Analysis) -> An
                 symbols: Vec::new(),
                 method_names: Vec::new(),
                 module_identity: None,
-                expression_targets: Vec::new(),
+                expression_index: crate::expression_at::ExpressionIndex::default(),
                 hints: Vec::new(),
                 radix_signs: Vec::new(),
             }
@@ -139,7 +139,7 @@ fn analyze_unguarded(text: &str, path: Option<&Path>) -> Analysis {
     let module_identity = crate::method_names::module_identity(&resolution.module, text);
     let method_names =
         crate::method_names::method_names(&resolution.module, module_identity.as_ref());
-    let expression_targets = crate::expression_at::targets(&resolution.module);
+    let expression_index = crate::expression_at::index(&resolution.module);
     // Only a source that parses without error gets hints: their fixes are
     // made against the tree `parse` answers.
     let hints = crate::hints::hints_of(text);
@@ -165,7 +165,7 @@ fn analyze_unguarded(text: &str, path: Option<&Path>) -> Analysis {
         symbols,
         method_names,
         module_identity,
-        expression_targets,
+        expression_index,
         hints,
         radix_signs,
     }

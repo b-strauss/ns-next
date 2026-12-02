@@ -1318,13 +1318,16 @@ what the code computes there rather than the word under the pointer:
 `printString` in `point printString` alone would be a send to the
 frame's receiver, answering `an Object` where the code computes
 `Point(1, 2)`. Its params are `{ "textDocument": { "uri" }, "position" }`;
-its answer is `{ "range", "expression", "version" }` -- the range the
-editor marks, the text evaluated and the version of the document they
-were computed for, `null` for a document read from disk -- or `null`
-where nothing is evaluated. It answers from the analysis of the current
-text, a recovered module included, the targets collected once per
-version (`Analysis::expression_targets`), a chain of messages walked
-link by link.
+its answer is `{ "range", "expression", "scope", "shadows", "version" }`
+-- the range the editor marks, the text evaluated, the code body a frame
+must stand in to evaluate it, the bodies inside that one it must not
+stand in, and the version of the document they were computed for,
+`null` for a document read from disk -- or `null` where nothing is
+evaluated. It answers from the analysis of the current text, a
+recovered module included, the targets, the code bodies and the names
+read collected once per version (`Analysis::expression_index`), a chain
+of messages walked link by link, and an answer's scope decided when it
+is asked.
 
 The rule is the one IntelliJ's Java and Kotlin debuggers follow for
 their value hints: the smallest expression of the source that holds
@@ -1339,25 +1342,50 @@ receiver.
 | a keyword of a send | the whole keyword send, every part and argument, an implicit receiver's too |
 | a binary operator | the binary send: `*` in `a + b * c` is `a + b * c`, `+` is `a + b` |
 | the first message of a cascade | its send with the cascade's receiver |
-| a later message of a cascade | the message after the cascade's receiver, in parentheses where it is a binary send, the range the message alone: `newLine` in `s print: x; newLine` is `s newLine` |
+| a later message of a cascade whose receiver reads a variable -- a temporary, a parameter or a slot of the class | the message after the variable, the range the message alone: `newLine` in `s print: x; newLine` is `s newLine` |
+| a later message of a cascade on anything else | nothing: the receiver evaluated alone again answers another object, `Set new yourself` an empty set where `Set new add: x; yourself` answers the one holding `x` |
 | `outer N` | `outer N` over `N`, an outer send with its message |
 | the target of an assignment, a slot's, a temporary's or a parameter's name in its declaration | the name, a read of what it declares |
 | a cascade on `self`, `super`, `outer N` or the implicit receiver | nothing: alone, its message would be a self, super or outer send, which reaches members the cascade's ordinary send does not (`r[semantics.send.cascade]`) |
 | `super` or `outer` alone, a literal, a comment, a string, a symbol, a pattern's selector, a class's name, a superclass clause, punctuation | nothing |
 
 A literal needs no evaluation: the editor shows its value already. A
-superclass clause runs in its class's factory scope, which no frame the
-debugger stops in is. A cascade's later message re-evaluates the
-cascade's receiver, as a hover is evaluated checked and changes nothing
-the program can see ([debugger.md](debugger.md), "Evaluation").
+superclass clause runs before the instance it would read exists, in no
+frame the debugger stops in.
+
+**The scope.** An expression means what its text means only in a frame
+that reads its names as the text does. Its scope is the innermost code
+body -- a method, a class's initializer (the header: the factory's
+parameters, the slots, the initializer expressions), a lazy slot's
+initializer, or a block -- that declares a name the expression reads,
+its own blocks' parameters left out; where it reads no body's name --
+only slots, members, `self` -- the method, initializer or lazy slot it
+stands in, since a frame of another may have another receiver's class.
+Its shadows are the bodies inside the scope that declare one of its
+names again: a frame in a block whose parameter is `local` reads that
+`local`, not the method's. A block's span for this begins past its `[`,
+so that a statement beginning with a block literal stands in the
+block's home. The plugin shows a hint only for a frame that stands, by
+the line and column the agent places it at, in the same file, inside
+the scope and in none of its shadows: a hover over a block's parameter
+while the frame runs its home, over another method's temporary, over a
+factory's parameter from a method, or anywhere in another class shows
+none, where it would have evaluated the name as a send to the frame's
+receiver.
+
 The plugin asks the request off the event dispatch thread, refuses an
-answer for another version of the document than its client holds or
-made before an edit since, and shows no hint without an answer: with no
-server running yet, a guess from the text would evaluate a selector
-without its receiver, or a word in a comment ([debugger.md](debugger.md),
-"The JetBrains plugin"). Tested in `expression_at.rs` (every row of the
-table, a broken source, a chain of 20,000 links) and `tests/protocol.rs`
-(`expression_at_answers_the_send_a_selector_belongs_to`).
+answer for another version of the document than its client holds, one
+without a version where the client holds one, or one made before an
+edit since, and shows no hint without an answer: with no server running
+yet, a guess from the text would evaluate a selector without its
+receiver, or a word in a comment ([debugger.md](debugger.md), "The
+JetBrains plugin"). Tested in `expression_at.rs` (every row of the
+table, the scopes and shadows of a block's parameter, a shadowed
+temporary, a slot and a factory's parameter, a broken source, a chain
+of 20,000 links), `tests/protocol.rs`
+(`expression_at_answers_the_send_a_selector_belongs_to`) and the
+plugin's `testEvaluateAnswersALocalsValue` (a frame outside the scope,
+in a shadow and in another file shown nothing).
 
 ### Robustness
 

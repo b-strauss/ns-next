@@ -411,8 +411,11 @@ Rust 1.100.0, edition 2024, seven crates:
   "Method names"); and `newspeak/expressionAt` (`expression_at.rs`) the
   expression the debugger's value hint evaluates at a position, a
   selector's send with its receiver, a name read, a cascade's later
-  message after its receiver, `null` where nothing is
-  (`editor-support.md`, "The hover's expression"). It never runs a program: `disasm` compiles a module or
+  message after the variable it goes to, `null` where nothing is, with
+  the code body a frame must stand in to read its names as its text
+  does and the bodies inside it that declare one again, by which the
+  plugin shows no hint for a frame elsewhere (`editor-support.md`, "The
+  hover's expression"). It never runs a program: `disasm` compiles a module or
   decodes an image, `inspect` reads an image without loading it, and neither runs
   the program's code (the interpreters `disasm` and the breakable lines
   bootstrap instantiate only the shipped core library). Its server dependencies

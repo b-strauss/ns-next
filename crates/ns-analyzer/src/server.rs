@@ -334,10 +334,12 @@ fn module_identity_of(documents: &HashMap<String, Document>, request: Request) -
 }
 
 /// The expression the debugger's value hint evaluates at a position of a
-/// document (`expression_at.rs`): `{"range", "expression", "version"}`,
-/// the range the editor marks, the text evaluated and the version of the
-/// document they were computed for, `null` for one read from disk, which
-/// has none; `null` where nothing is evaluated, for a position outside the
+/// document (`expression_at.rs`): `{"range", "expression", "scope",
+/// "shadows", "version"}`, the range the editor marks, the text evaluated,
+/// the code body a frame must stand in to evaluate it, the bodies inside
+/// that one it must not stand in, and the version of the document they
+/// were computed for, `null` for one read from disk, which has none;
+/// `null` where nothing is evaluated, for a position outside the
 /// document and for a URI that names no readable file. A document never
 /// opened is read from disk, as a library's file the debugger stopped in
 /// may be one the client did not open.
@@ -358,21 +360,22 @@ fn expression_at_of(documents: &HashMap<String, Document>, request: Request) -> 
             .line_index
             .offset(&document.text, params.position)?;
         let found = expression_at::expression_at(
-            &document.analysis.expression_targets,
+            &document.analysis.expression_index,
             &document.text,
             offset,
         )?;
-        let range = Range::new(
-            document
-                .line_index
-                .position(&document.text, found.range.start),
-            document
-                .line_index
-                .position(&document.text, found.range.end),
-        );
+        let range = |span: Span| {
+            Range::new(
+                document.line_index.position(&document.text, span.start),
+                document.line_index.position(&document.text, span.end),
+            )
+        };
+        let shadows: Vec<Range> = found.shadows.iter().map(|span| range(*span)).collect();
         Some(serde_json::json!({
-            "range": range,
+            "range": range(found.range),
             "expression": found.expression,
+            "scope": range(found.scope),
+            "shadows": shadows,
             "version": version,
         }))
     };

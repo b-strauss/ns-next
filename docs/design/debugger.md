@@ -6621,8 +6621,12 @@ internal API. A hover takes the expression the language server's
 hover's expression"): over a selector the send it belongs to, its
 receiver with it -- `point printString` over `printString`, never
 `printString` alone, a send to the frame's receiver -- over a name the
-name, and nothing over a comment, a string or a literal; without the
-server's answer there is no hint, never a guess from the text
+name, and nothing over a comment, a string or a literal; nor for a
+frame that stands outside the answer's scope, the body whose names the
+expression reads, or in one of its shadows, which declare one of them
+again, where the names would be other variables or another receiver's
+members; without the server's answer there is no hint, never a guess
+from the text
 (`testEvaluateAnswersALocalsValue`, `testAHoverOverASelectorAsksForItsSend`).
 Whether side effects are allowed changes nothing, since a hover runs
 its sends unasked and its checked evaluation is refused where it would

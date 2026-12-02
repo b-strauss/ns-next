@@ -58,7 +58,8 @@ class NewspeakEvaluator(private val client: DapClient, private val frame: Newspe
     /**
      * The expression at [offset], as the language server answers it from
      * its parse ([HoverExpressions]): a selector's send with its receiver,
-     * a name read; none where nothing is evaluated. Whether side effects
+     * a name read; none where nothing is evaluated, or where this frame
+     * reads the expression's names as other variables. Whether side effects
      * are allowed changes nothing: a hover's evaluation is checked, so one
      * that would change the program is refused and changes nothing.
      */
@@ -67,5 +68,5 @@ class NewspeakEvaluator(private val client: DapClient, private val frame: Newspe
         document: Document,
         offset: Int,
         sideEffectsAllowed: Boolean,
-    ): Promise<ExpressionInfo?> = HoverExpressions.getInstance(project).at(document, offset)
+    ): Promise<ExpressionInfo?> = HoverExpressions.getInstance(project).at(document, offset, frame.sourcePosition, frame.column)
 }

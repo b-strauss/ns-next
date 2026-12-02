@@ -1538,8 +1538,10 @@ fn expression_at(client: &Connection, id: i32, uri: &str, line: u32, character: 
 /// The expression the debugger's value hint evaluates at a position: a
 /// selector's send with its receiver, a name read, a cascade's later
 /// message with the cascade's receiver written before it, each with the
-/// range the editor marks and the document's version; `null` in a
-/// comment, past the text and for a URI that names no readable file.
+/// range the editor marks, the body a frame must stand in -- the method
+/// here -- the bodies in it that declare a name it reads again, and the
+/// document's version; `null` in a comment, past the text and for a URI
+/// that names no readable file.
 #[test]
 fn expression_at_answers_the_send_a_selector_belongs_to() {
     let (client, server_thread) = initialized_server();
@@ -1564,11 +1566,17 @@ fn expression_at_answers_the_send_a_selector_belongs_to() {
             "end": { "line": line, "character": end },
         })
     };
+    let method = json!({
+        "start": { "line": 1, "character": 2 },
+        "end": { "line": 6, "character": 3 },
+    });
     assert_eq!(
         expression_at(&client, 2, uri, 4, 24),
         json!({
             "range": range(4, 18, 35),
             "expression": "point printString",
+            "scope": method,
+            "shadows": [],
             "version": 1,
         })
     );
@@ -1577,12 +1585,20 @@ fn expression_at_answers_the_send_a_selector_belongs_to() {
         json!({
             "range": range(4, 37, 44),
             "expression": "stream newLine",
+            "scope": method,
+            "shadows": [],
             "version": 1,
         })
     );
     assert_eq!(
         expression_at(&client, 4, uri, 5, 6),
-        json!({ "range": range(5, 5, 10), "expression": "point", "version": 1 })
+        json!({
+            "range": range(5, 5, 10),
+            "expression": "point",
+            "scope": method,
+            "shadows": [],
+            "version": 1,
+        })
     );
     assert_eq!(expression_at(&client, 5, uri, 3, 13), Value::Null);
     assert_eq!(expression_at(&client, 6, uri, 40, 0), Value::Null);

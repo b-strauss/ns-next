@@ -11,12 +11,14 @@ import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
 import com.intellij.platform.lsp.api.LspClientManager
+import com.intellij.xdebugger.XSourcePosition
 import com.intellij.xdebugger.evaluation.ExpressionInfo
 import io.github.bstrauss.newspeak.lsp.ExpressionAtAnswer
 import io.github.bstrauss.newspeak.lsp.ExpressionAtParameters
 import io.github.bstrauss.newspeak.lsp.NewspeakLanguageServer
 import io.github.bstrauss.newspeak.lsp.NewspeakLspIntegrationProvider
 import org.eclipse.lsp4j.Position
+import org.eclipse.lsp4j.Range
 import org.jetbrains.concurrency.AsyncPromise
 import org.jetbrains.concurrency.Promise
 import org.jetbrains.concurrency.resolvedPromise
@@ -31,7 +33,10 @@ import org.jetbrains.concurrency.resolvedPromise
  * code computes there. Without the server's answer -- no server running
  * yet, no answer in time, an answer for another version of the document
  * -- there is no hint: a guess from the text would evaluate a selector
- * without its receiver, or a word in a comment.
+ * without its receiver, or a word in a comment. Nor is there one where
+ * the frame evaluating it does not stand in the answer's scope, or stands
+ * in one of its shadows: there the names it reads are other variables,
+ * or members of another receiver.
  */
 @Service(Service.Level.PROJECT)
 class HoverExpressions(private val project: Project) {
@@ -39,12 +44,21 @@ class HoverExpressions(private val project: Project) {
     @Volatile
     internal var server: ((Document, Position) -> ExpressionAtAnswer?)? = null
 
-    /** The expression at [offset] of [document], asked off the calling thread, which may be the event dispatch thread. */
-    fun at(document: Document, offset: Int): Promise<ExpressionInfo?> {
+    /**
+     * The expression at [offset] of [document] for a frame standing at
+     * [frame], in [frameColumn] of its line, counted from 0, asked off the
+     * calling thread, which may be the event dispatch thread; none for a
+     * frame placed nowhere or in another file.
+     */
+    fun at(document: Document, offset: Int, frame: XSourcePosition?, frameColumn: Int): Promise<ExpressionInfo?> {
         val asked = ReadAction.compute<Asked?, RuntimeException> {
-            if (offset < 0 || offset > document.textLength) return@compute null
+            if (frame == null || offset < 0 || offset > document.textLength) return@compute null
+            if (FileDocumentManager.getInstance().getFile(document) != frame.file) return@compute null
+            if (frame.line < 0 || frame.line >= document.lineCount) return@compute null
+            // A position made of a line and a column need not carry its offset.
+            val frameOffset = minOf(document.getLineStartOffset(frame.line) + frameColumn, document.getLineEndOffset(frame.line))
             val line = document.getLineNumber(offset)
-            Asked(Position(line, offset - document.getLineStartOffset(line)), document.modificationStamp)
+            Asked(Position(line, offset - document.getLineStartOffset(line)), document.modificationStamp, frameOffset)
         } ?: return resolvedPromise(null)
         val answered = AsyncPromise<ExpressionInfo?>()
         ApplicationManager.getApplication().executeOnPooledThread {
@@ -68,6 +82,7 @@ class HoverExpressions(private val project: Project) {
         return ReadAction.computeBlocking<ExpressionInfo?, RuntimeException> {
             // An edit since the question makes the answer's range name other text.
             if (document.modificationStamp != asked.stamp) return@computeBlocking null
+            if (!seenFrom(document, answer, asked.frameOffset)) return@computeBlocking null
             infoOf(document, answer)
         }
     }
@@ -87,13 +102,14 @@ class HoverExpressions(private val project: Project) {
         val answer = client.sendRequestSync(REQUEST_TIMEOUT_MILLISECONDS) { server ->
             (server as NewspeakLanguageServer).expressionAt(parameters)
         } ?: return null
-        // The server not yet told of an edit answers for the text before it.
-        if (answer.version != null && expectedVersion != null && answer.version != expectedVersion) return null
+        // The server not yet told of an edit answers for the text before
+        // it; one that read the file from disk, a version of no edit.
+        if (expectedVersion != null && answer.version != expectedVersion) return null
         return answer
     }
 
-    /** A question: the position asked and the document's stamp when it was asked. */
-    private class Asked(val position: Position, val stamp: Long)
+    /** A question: the position asked, the document's stamp when it was asked and the frame's offset in it. */
+    private class Asked(val position: Position, val stamp: Long, val frameOffset: Int)
 
     companion object {
         private val LOG = logger<HoverExpressions>()
@@ -121,6 +137,24 @@ class HoverExpressions(private val project: Project) {
             } else {
                 ExpressionInfo(textRange, expression, expression)
             }
+        }
+
+        /**
+         * Whether a frame at [frameOffset] of [document] reads the names of
+         * [answer]'s expression as its text does: it stands in the
+         * answer's scope and in none of its shadows. An answer without a
+         * scope, or one outside the document, is seen from nowhere.
+         */
+        internal fun seenFrom(document: Document, answer: ExpressionAtAnswer, frameOffset: Int): Boolean {
+            val scope = answer.scope ?: return false
+            val shadows = answer.shadows ?: return false
+            fun holds(range: Range): Boolean? {
+                val start = offsetOf(document, range.start) ?: return null
+                val end = offsetOf(document, range.end) ?: return null
+                return frameOffset in start until end
+            }
+            if (holds(scope) != true) return false
+            return shadows.all { shadow -> holds(shadow) == false }
         }
 
         /** An LSP position's offset: its line's start plus its UTF-16 code units, which are the document's characters. */

@@ -15,6 +15,11 @@
 //! it declares. Nothing else answers: a literal shows its value already,
 //! and a comment, a string, a symbol, a pattern's selector, a class's name
 //! or a `super` or `outer` alone is no expression to evaluate.
+//!
+//! An expression means that only in a frame that sees the names it reads
+//! as its text does: each answer names its scope, the code body a frame
+//! must stand in, and the bodies inside it that declare one of its names
+//! again, in which a frame must not stand.
 
 use ns_syntax::Span;
 use ns_syntax::ast;
@@ -22,118 +27,313 @@ use ns_syntax::ast;
 /// The method of the request.
 pub const METHOD: &str = "newspeak/expressionAt";
 
-/// What a position over one token of the source evaluates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Target {
-    /// The token a position must stand in: a name or a selector token.
-    pub token: Span,
-    /// The source the editor marks, and evaluates unless `cascade_receiver`
-    /// says otherwise.
-    pub range: Span,
-    /// For a cascade's message after the first, which the source spells
-    /// without its receiver: the receiver the message goes to, written
-    /// before the message's own text to make the expression evaluated.
-    pub cascade_receiver: Option<CascadeReceiver>,
+/// Every token of a module a position evaluates something at, with the
+/// code bodies and the name reads that decide each expression's scope.
+#[derive(Debug, Clone, Default)]
+pub struct ExpressionIndex {
+    /// Ordered by the token's start; no two tokens overlap.
+    targets: Vec<Target>,
+    scopes: Vec<Scope>,
+    reads: Vec<Read>,
 }
 
-/// A cascade's receiver, as a later message of the cascade is evaluated
-/// with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CascadeReceiver {
-    pub span: Span,
-    /// The receiver is a binary send without parentheses, which a message
-    /// written after it would bind into: `a + b` before `printString` is
-    /// `a + (b printString)`, so it is written `(a + b)`.
-    pub parenthesized: bool,
+/// What a position over one token of the source evaluates.
+#[derive(Debug, Clone)]
+struct Target {
+    /// The token a position must stand in: a name or a selector token.
+    token: Span,
+    /// The source the editor marks, and evaluates unless `cascade_receiver`
+    /// says otherwise.
+    range: Span,
+    /// For a cascade's message after the first, which the source spells
+    /// without its receiver: the name of the variable the message goes to,
+    /// written before the message's own text to make the expression.
+    cascade_receiver: Option<Span>,
+    /// The innermost code body the token stands in.
+    location: usize,
+}
+
+/// A code body a frame runs: a method, a class's initializer -- its
+/// header, the factory's parameters, the slots and the initializer
+/// expressions -- a lazy slot's initializer, or a block.
+#[derive(Debug, Clone)]
+struct Scope {
+    /// Where a frame of the body stands: a block's past its `[`, since a
+    /// statement that begins with a block literal is its home's.
+    frame_span: Span,
+    /// The source the body spans.
+    span: Span,
+    /// The body whose names a block sees; `None` for every other body,
+    /// which sees no other body's.
+    parent: Option<usize>,
+    depth: u32,
+    /// The names the body declares: its parameters and temporaries.
+    declared: Vec<String>,
+}
+
+/// A name the source reads, or declares, and the innermost body it stands in.
+#[derive(Debug, Clone)]
+struct Read {
+    name: String,
+    span: Span,
+    scope: usize,
 }
 
 /// The expression a position evaluates: the range of the document the
-/// editor marks and the text evaluated, the range's own text but for a
-/// cascade's later message.
+/// editor marks, the text evaluated, the range's own text but for a
+/// cascade's later message, and where a frame must stand to evaluate it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpressionAt {
     pub range: Span,
     pub expression: String,
+    /// The code body whose names the expression reads -- the innermost
+    /// declaring one of them, else the method, initializer or lazy slot
+    /// the expression stands in: a frame outside it sees other names, or
+    /// another receiver's class.
+    pub scope: Span,
+    /// The bodies inside `scope` that declare a name the expression reads
+    /// again: a frame in one of them reads its own.
+    pub shadows: Vec<Span>,
 }
 
-/// Every token of `module` a position evaluates something at, ordered by
-/// the token's start.
-pub fn targets(module: &ast::Module) -> Vec<Target> {
+/// The index of `module`.
+pub fn index(module: &ast::Module) -> ExpressionIndex {
     let mut collector = Collector {
-        targets: Vec::new(),
+        index: ExpressionIndex::default(),
+        stack: Vec::new(),
+        class_slots: Vec::new(),
     };
     collector.class(&module.root_class);
-    collector.targets.sort_by_key(|target| target.token.start);
-    collector.targets
+    collector
+        .index
+        .targets
+        .sort_by_key(|target| target.token.start);
+    collector.index
 }
 
-/// The expression at `offset` of `text`, the source `targets` were
-/// collected from: the target whose token holds the offset's character;
-/// `None` where no token does.
-pub fn expression_at(targets: &[Target], text: &str, offset: u32) -> Option<ExpressionAt> {
-    let after = targets.partition_point(|target| target.token.start <= offset);
-    let target = targets[..after]
-        .iter()
-        .rev()
-        .find(|target| offset < target.token.end)?;
+/// The expression at `offset` of `text`, the source `index` was made of:
+/// the target whose token holds the offset's character; `None` where no
+/// token does.
+pub fn expression_at(index: &ExpressionIndex, text: &str, offset: u32) -> Option<ExpressionAt> {
+    // Tokens never overlap, so only the last one starting at or before
+    // the offset can hold it.
+    let after = index
+        .targets
+        .partition_point(|target| target.token.start <= offset);
+    let target = index.targets[..after]
+        .last()
+        .filter(|target| offset < target.token.end)?;
     let own = text.get(target.range.start as usize..target.range.end as usize)?;
     let expression = match target.cascade_receiver {
         None => own.to_string(),
         Some(receiver) => {
-            let receiver_text =
-                text.get(receiver.span.start as usize..receiver.span.end as usize)?;
-            if receiver.parenthesized {
-                format!("({receiver_text}) {own}")
-            } else {
-                format!("{receiver_text} {own}")
-            }
+            let receiver_text = text.get(receiver.start as usize..receiver.end as usize)?;
+            format!("{receiver_text} {own}")
         }
     };
+    let (scope, shadows) = index.scope_of(target);
     Some(ExpressionAt {
         range: target.range,
         expression,
+        scope,
+        shadows,
     })
 }
 
+impl ExpressionIndex {
+    /// The body `target`'s expression must be evaluated in and the
+    /// bodies inside it a frame must not stand in.
+    fn scope_of(&self, target: &Target) -> (Span, Vec<Span>) {
+        let spans = std::iter::once(target.range).chain(target.cascade_receiver);
+        let spans: Vec<Span> = spans.collect();
+        let mut names: Vec<&str> = Vec::new();
+        let mut deepest: Option<usize> = None;
+        for read in self
+            .reads
+            .iter()
+            .filter(|read| spans.iter().any(|span| within(read.span, *span)))
+        {
+            if let Some(declaring) = self.declaring(read) {
+                // A name the expression declares itself -- a block's
+                // parameter inside it -- is the expression's own.
+                if within(self.scopes[declaring].span, target.range) {
+                    continue;
+                }
+                if deepest
+                    .is_none_or(|current| self.scopes[declaring].depth > self.scopes[current].depth)
+                {
+                    deepest = Some(declaring);
+                }
+            }
+            names.push(&read.name);
+        }
+        let scope = deepest.unwrap_or_else(|| self.root_of(target.location));
+        let shadows = self
+            .scopes
+            .iter()
+            .enumerate()
+            .filter(|(candidate, body)| {
+                *candidate != scope
+                    && self.descends_from(*candidate, scope)
+                    && body
+                        .declared
+                        .iter()
+                        .any(|name| names.contains(&name.as_str()))
+            })
+            .map(|(_, body)| body.frame_span)
+            .collect();
+        (self.scopes[scope].frame_span, shadows)
+    }
+
+    /// The body that declares `read`'s name as the read sees it; `None`
+    /// for a slot, a member or a name of an enclosing class.
+    fn declaring(&self, read: &Read) -> Option<usize> {
+        let mut scope = Some(read.scope);
+        while let Some(index) = scope {
+            if self.scopes[index].declared.contains(&read.name) {
+                return Some(index);
+            }
+            scope = self.scopes[index].parent;
+        }
+        None
+    }
+
+    /// The method, initializer or lazy slot `scope` stands in.
+    fn root_of(&self, mut scope: usize) -> usize {
+        while let Some(parent) = self.scopes[scope].parent {
+            scope = parent;
+        }
+        scope
+    }
+
+    fn descends_from(&self, mut scope: usize, ancestor: usize) -> bool {
+        loop {
+            if scope == ancestor {
+                return true;
+            }
+            match self.scopes[scope].parent {
+                Some(parent) => scope = parent,
+                None => return false,
+            }
+        }
+    }
+}
+
+/// Whether `inner` lies within `outer`.
+fn within(inner: Span, outer: Span) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
 struct Collector {
-    targets: Vec<Target>,
+    index: ExpressionIndex,
+    /// The bodies the walk stands in, innermost last.
+    stack: Vec<usize>,
+    /// The slots of each class the walk stands in, innermost last: the
+    /// names a cascade's receiver may read as a variable.
+    class_slots: Vec<Vec<String>>,
 }
 
 impl Collector {
+    fn open(&mut self, frame_span: Span, span: Span, sees_its_home: bool) {
+        let parent = if sees_its_home {
+            self.stack.last().copied()
+        } else {
+            None
+        };
+        let depth = parent.map_or(0, |parent| self.index.scopes[parent].depth + 1);
+        self.index.scopes.push(Scope {
+            frame_span,
+            span,
+            parent,
+            depth,
+            declared: Vec::new(),
+        });
+        self.stack.push(self.index.scopes.len() - 1);
+    }
+
+    fn close(&mut self) {
+        self.stack.pop();
+    }
+
+    fn declare(&mut self, name: &ast::Identifier) {
+        if let Some(&scope) = self.stack.last() {
+            self.index.scopes[scope].declared.push(name.name.clone());
+        }
+    }
+
     fn push(&mut self, token: Span, range: Span) {
         self.push_cascaded(token, range, None);
     }
 
-    fn push_cascaded(&mut self, token: Span, range: Span, receiver: Option<CascadeReceiver>) {
-        // A token recovery made up spells nothing to point at.
-        if token.start < token.end {
-            self.targets.push(Target {
+    fn push_cascaded(&mut self, token: Span, range: Span, receiver: Option<Span>) {
+        // A token recovery made up spells nothing to point at, and one
+        // outside every body runs in no frame.
+        if let Some(&location) = self.stack.last()
+            && token.start < token.end
+        {
+            self.index.targets.push(Target {
                 token,
                 range,
                 cascade_receiver: receiver,
+                location,
             });
         }
     }
 
-    /// A declared name, which a position evaluates as a read of it.
+    /// A name read, which a position evaluates as itself.
     fn name(&mut self, name: &ast::Identifier) {
+        if let Some(&scope) = self.stack.last() {
+            self.index.reads.push(Read {
+                name: name.name.clone(),
+                span: name.span,
+                scope,
+            });
+        }
         self.push(name.span, name.span);
     }
 
-    /// A class's slots, initializer, methods and nested classes. Neither
-    /// its name nor its superclass clause is evaluated: the clause runs in
-    /// the scope of the class's factory, not of a frame the debugger stops
-    /// in.
+    /// A declared name, which a position evaluates as a read of it.
+    fn declared(&mut self, name: &ast::Identifier) {
+        self.declare(name);
+        self.name(name);
+    }
+
+    /// A class's initializer, lazy slots, methods and nested classes.
+    /// Neither its name nor its superclass clause is evaluated: the clause
+    /// runs before the instance it would read exists.
     fn class(&mut self, class: &ast::ClassDeclaration) {
+        let instance = &class.instance_side;
+        self.class_slots.push(
+            instance
+                .slots()
+                .map(|slot| slot.name.name.clone())
+                .collect(),
+        );
+        let members_start = instance
+            .members_delimiters
+            .map_or(class.span.end, |members| members.open.start);
+        let header = Span::new(class.span.start, members_start.max(class.span.start));
+        self.open(header, header, false);
         if let Some(factory) = &class.factory {
             self.pattern(factory);
         }
-        let instance = &class.instance_side;
-        for slot in instance.slots() {
-            self.slot(slot);
+        for slot in &instance.header_slots {
+            self.name(&slot.name);
+            if let Some(initializer) = &slot.initializer {
+                self.expression(initializer);
+            }
         }
         for statement in &instance.initializer_expressions {
             self.statement(statement);
+        }
+        self.close();
+        for slot in instance.lazy_slots() {
+            self.open(slot.span, slot.span, false);
+            self.name(&slot.name);
+            if let Some(initializer) = &slot.initializer {
+                self.expression(initializer);
+            }
+            self.close();
         }
         for method in instance.methods() {
             self.method(method);
@@ -142,17 +342,14 @@ impl Collector {
             self.class(nested);
         }
         if let Some(class_side) = &class.class_side {
+            // The class side has no slots of its own.
+            self.class_slots.push(Vec::new());
             for method in class_side.methods() {
                 self.method(method);
             }
+            self.class_slots.pop();
         }
-    }
-
-    fn slot(&mut self, slot: &ast::SlotDeclaration) {
-        self.name(&slot.name);
-        if let Some(initializer) = &slot.initializer {
-            self.expression(initializer);
-        }
+        self.class_slots.pop();
     }
 
     /// A pattern's parameters, each a read of its argument; its selector
@@ -160,23 +357,33 @@ impl Collector {
     fn pattern(&mut self, pattern: &ast::MessagePattern) {
         match pattern {
             ast::MessagePattern::Unary { .. } => {}
-            ast::MessagePattern::Binary { parameter, .. } => self.name(&parameter.name),
+            ast::MessagePattern::Binary { parameter, .. } => self.declared(&parameter.name),
             ast::MessagePattern::Keyword { parts } => {
                 for part in parts {
-                    self.name(&part.parameter.name);
+                    self.declared(&part.parameter.name);
                 }
             }
         }
     }
 
     fn method(&mut self, method: &ast::MethodDeclaration) {
+        self.open(method.span, method.span, false);
         self.pattern(&method.pattern);
         self.body(&method.body);
+        self.close();
     }
 
     fn body(&mut self, body: &ast::CodeBody) {
+        // Every temporary is declared before any initializer is walked, so
+        // that a cascade in one sees them all.
         for temporary in &body.temporaries {
-            self.slot(temporary);
+            self.declare(&temporary.name);
+        }
+        for temporary in &body.temporaries {
+            self.name(&temporary.name);
+            if let Some(initializer) = &temporary.initializer {
+                self.expression(initializer);
+            }
         }
         for statement in &body.statements {
             self.statement(statement);
@@ -224,10 +431,16 @@ impl Collector {
                 self.expression(value);
             }
             ast::ExpressionKind::Block(block) => {
+                let inside = Span::new(
+                    block.span.start.saturating_add(1).min(block.span.end),
+                    block.span.end,
+                );
+                self.open(inside, block.span, true);
                 for parameter in &block.parameters {
-                    self.name(&parameter.name);
+                    self.declared(&parameter.name);
                 }
                 self.body(&block.body);
+                self.close();
             }
             ast::ExpressionKind::DynamicArray { elements, .. } => {
                 for element in elements {
@@ -238,36 +451,28 @@ impl Collector {
     }
 
     /// A cascade's first message is the send the source spells with its
-    /// receiver; each later one is evaluated as its message sent to that
-    /// receiver, the receiver evaluated again, as Bracha §5.4.4 has every
-    /// message of the cascade go to the one object. A cascade on `self`,
-    /// on `super`, on `outer N` or on the implicit receiver evaluates no
-    /// message: written as a send of its own, the message would be a self,
-    /// super or outer send, which reaches members an ordinary send of the
-    /// cascade does not (`r[semantics.send.cascade]`).
+    /// receiver. A later one is evaluated as its message sent to the
+    /// receiver's text only where that text reads a variable -- a
+    /// temporary, a parameter or a slot of the class -- which answers the
+    /// object every message of the cascade went to (Bracha §5.4.4); a
+    /// send would be evaluated anew, another object than the cascade's. A
+    /// cascade on `self`, on `super`, on `outer N` or on the implicit
+    /// receiver evaluates no message: written as a send of its own, the
+    /// message would be a self, super or outer send, which reaches members
+    /// an ordinary send of the cascade does not (`r[semantics.send.cascade]`).
     fn cascade(&mut self, cascade: &ast::Cascade) {
         self.expression(&cascade.receiver);
-        let messages = std::iter::once(&cascade.first).chain(&cascade.rest);
-        if receives_as_a_reserved_word(&cascade.receiver) {
-            for message in messages {
-                message
-                    .arguments
-                    .iter()
-                    .for_each(|argument| self.expression(argument));
+        if !receives_as_a_reserved_word(&cascade.receiver) {
+            let first_range = cascade.receiver.span.merge(cascade.first.span);
+            for token in &cascade.first.selector_spans {
+                self.push(*token, first_range);
             }
-            return;
-        }
-        let first_range = cascade.receiver.span.merge(cascade.first.span);
-        for token in &cascade.first.selector_spans {
-            self.push(*token, first_range);
-        }
-        let receiver = CascadeReceiver {
-            span: cascade.receiver.span,
-            parenthesized: binds_a_following_message(&cascade.receiver),
-        };
-        for message in &cascade.rest {
-            for token in &message.selector_spans {
-                self.push_cascaded(*token, message.span, Some(receiver));
+            if self.reads_a_variable(&cascade.receiver) {
+                for message in &cascade.rest {
+                    for token in &message.selector_spans {
+                        self.push_cascaded(*token, message.span, Some(cascade.receiver.span));
+                    }
+                }
             }
         }
         for message in std::iter::once(&cascade.first).chain(&cascade.rest) {
@@ -276,6 +481,25 @@ impl Collector {
                 .iter()
                 .for_each(|argument| self.expression(argument));
         }
+    }
+
+    /// Whether `receiver` is a name that reads a variable: a temporary or
+    /// a parameter of the bodies the walk stands in, or a slot the class
+    /// declares. Any other name may be a send, which answers anew.
+    fn reads_a_variable(&self, receiver: &ast::Expression) -> bool {
+        let ast::ExpressionKind::Identifier(identifier) = &receiver.kind else {
+            return false;
+        };
+        let mut scope = self.stack.last().copied();
+        while let Some(index) = scope {
+            if self.index.scopes[index].declared.contains(&identifier.name) {
+                return true;
+            }
+            scope = self.index.scopes[index].parent;
+        }
+        self.class_slots
+            .last()
+            .is_some_and(|slots| slots.contains(&identifier.name))
     }
 }
 
@@ -296,17 +520,6 @@ fn receives_as_a_reserved_word(receiver: &ast::Expression) -> bool {
         ),
         _ => false,
     }
-}
-
-/// Whether a message written after `receiver` would bind into it rather
-/// than to it: a binary or keyword send not in parentheses.
-fn binds_a_following_message(receiver: &ast::Expression) -> bool {
-    receiver.parentheses.is_empty()
-        && matches!(
-            &receiver.kind,
-            ast::ExpressionKind::Send(send)
-                if !matches!(send.message.selector, ast::Selector::Unary(_))
-        )
 }
 
 #[cfg(test)]
@@ -342,6 +555,10 @@ mod tests {
             super foo.
             ^outer Module slot
           )
+          collect = (
+            Set new add: 1; yourself.
+            ^Set new add: 2; yourself
+          )
           implicit = (
             ^at: 1 put: [:each | each foo]
           )
@@ -357,7 +574,7 @@ mod tests {
             .unwrap_or_else(|| panic!("`{needle}` appears {} times", occurrence + 1))
             .0;
         let analysis = crate::analysis::analyze(text);
-        expression_at(&analysis.expression_targets, text, start as u32)
+        expression_at(&analysis.expression_index, text, start as u32)
             .map(|expression| expression.expression)
     }
 
@@ -436,11 +653,20 @@ mod tests {
             hovered_in_module("yourself", 0).as_deref(),
             Some("stream yourself")
         );
-        // The receiver of `- third`, a binary send, is written in
-        // parentheses before a later message, which would bind into it.
+        // A receiver that is a send is evaluated anew alone, another
+        // object than the one the cascade's messages went to.
+        assert_eq!(hovered_in_module("printString.", 0), None);
         assert_eq!(
-            hovered_in_module("printString.", 0).as_deref(),
-            Some("(first + second) printString")
+            hovered_in_module(
+                "yourself.
+    ^Set",
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            hovered_in_module("add: 1", 0).as_deref(),
+            Some("Set new add: 1")
         );
         assert_eq!(
             hovered_in_module("- third", 0).as_deref(),
@@ -455,7 +681,7 @@ mod tests {
         let analysis = crate::analysis::analyze(MODULE);
         let offset = MODULE.find("yourself").expect("the message") as u32;
         let expression =
-            expression_at(&analysis.expression_targets, MODULE, offset).expect("an expression");
+            expression_at(&analysis.expression_index, MODULE, offset).expect("an expression");
         assert_eq!(
             &MODULE[expression.range.start as usize..expression.range.end as usize],
             "yourself"
@@ -529,6 +755,168 @@ mod tests {
         assert_eq!(hovered_in_module(". |", 0), None, "punctuation");
     }
 
+    /// A module of nested bodies, for the scopes: a factory's parameter
+    /// read in the initializer, a method's temporary read in a block and
+    /// declared again by a sibling block's parameter, a slot read in a
+    /// nested class's method, and another method's temporary.
+    const SCOPES: &str = indoc! {"
+        class Scopes x: factoryArgument = (
+          | slot = factoryArgument. |
+        ) (
+          run: argument = (
+            | local |
+            local:: argument.
+            {1} do: [:each | local foo: each].
+            [:local | local bar] value: 1.
+            ^slot
+          )
+          other = (
+            | local |
+            ^local
+          )
+          class Inner = () (
+            inner = ( ^slot )
+          )
+        ) : ()
+    "};
+
+    /// The expression at the start of the first `needle` in `SCOPES`, with
+    /// the text of its scope and of each of its shadows.
+    fn scoped(needle: &str) -> (String, String, Vec<String>) {
+        let start = SCOPES.find(needle).expect("the needle") as u32;
+        let analysis = crate::analysis::analyze(SCOPES);
+        let found =
+            expression_at(&analysis.expression_index, SCOPES, start).expect("an expression");
+        let text = |span: Span| SCOPES[span.start as usize..span.end as usize].to_string();
+        (
+            found.expression,
+            text(found.scope),
+            found.shadows.into_iter().map(text).collect(),
+        )
+    }
+
+    fn method_text(selector: &str) -> String {
+        let start = SCOPES.find(selector).expect("the method");
+        let end = start
+            + SCOPES[start..]
+                .find(
+                    "
+  )",
+                )
+                .expect("its end")
+            + "
+  )"
+            .len();
+        SCOPES[start..end].to_string()
+    }
+
+    const FIRST_BLOCK: &str = ":each | local foo: each]";
+    const SECOND_BLOCK: &str = ":local | local bar]";
+
+    /// A block's parameter is read only in a frame of that block.
+    #[test]
+    fn a_block_s_parameter_is_scoped_to_its_block() {
+        assert_eq!(
+            scoped("each]"),
+            ("each".to_string(), FIRST_BLOCK.to_string(), Vec::new())
+        );
+        assert_eq!(
+            scoped("each |"),
+            ("each".to_string(), FIRST_BLOCK.to_string(), Vec::new())
+        );
+        // A send reading a block's parameter and a method's temporary is
+        // the block's.
+        assert_eq!(
+            scoped("foo: each"),
+            (
+                "local foo: each".to_string(),
+                FIRST_BLOCK.to_string(),
+                Vec::new()
+            )
+        );
+    }
+
+    /// A method's temporary is read in the method's frame and its blocks'
+    /// but in a block that declares the name again.
+    #[test]
+    fn a_temporary_is_scoped_to_its_method_but_where_shadowed() {
+        let run = method_text("run: argument");
+        for needle in [
+            "local foo:",
+            "local::",
+            "local |
+",
+        ] {
+            assert_eq!(
+                scoped(needle),
+                (
+                    "local".to_string(),
+                    run.clone(),
+                    vec![SECOND_BLOCK.to_string()]
+                ),
+                "{needle}"
+            );
+        }
+        assert_eq!(
+            scoped("local bar"),
+            ("local".to_string(), SECOND_BLOCK.to_string(), Vec::new())
+        );
+        // A block the expression holds declares its own names.
+        let (expression, scope, shadows) = scoped("do:");
+        assert_eq!(expression, "{1} do: [:each | local foo: each]");
+        assert_eq!(scope, run);
+        assert_eq!(shadows, vec![SECOND_BLOCK.to_string()]);
+        assert_eq!(
+            scoped(
+                "local
+  )"
+            ),
+            ("local".to_string(), method_text("other ="), Vec::new())
+        );
+    }
+
+    /// A name no body declares -- a slot, a member -- is read in the
+    /// method, initializer or lazy slot it stands in: elsewhere `self`
+    /// may be another class's.
+    #[test]
+    fn a_slot_is_scoped_to_the_body_it_stands_in() {
+        assert_eq!(
+            scoped(
+                "slot
+  )"
+            ),
+            ("slot".to_string(), method_text("run: argument"), Vec::new())
+        );
+        assert_eq!(
+            scoped("slot )"),
+            (
+                "slot".to_string(),
+                "inner = ( ^slot )".to_string(),
+                Vec::new()
+            )
+        );
+    }
+
+    /// A factory's parameters are the initializer's: the class's header.
+    #[test]
+    fn a_factory_parameter_is_scoped_to_the_header() {
+        let header = SCOPES[..SCOPES
+            .find(
+                "(
+  run:",
+            )
+            .expect("the members")]
+            .to_string();
+        assert_eq!(
+            scoped("factoryArgument."),
+            ("factoryArgument".to_string(), header.clone(), Vec::new())
+        );
+        assert_eq!(
+            scoped("factoryArgument ="),
+            ("factoryArgument".to_string(), header, Vec::new())
+        );
+    }
+
     /// The editor's text is often broken: whatever recovery made of it is
     /// answered, and nothing panics.
     #[test]
@@ -547,7 +935,7 @@ mod tests {
         );
         let analysis = crate::analysis::analyze(text);
         for offset in 0..=text.len() as u32 + 1 {
-            let _ = expression_at(&analysis.expression_targets, text, offset);
+            let _ = expression_at(&analysis.expression_index, text, offset);
         }
     }
 
@@ -562,7 +950,13 @@ mod tests {
         }
         text.push_str(" ) ) : ()\n");
         let parse = ns_syntax::parse_for_editor(&text);
-        let collected = targets(&parse.module);
-        assert_eq!(collected.len(), LINKS);
+        let collected = index(&parse.module);
+        assert_eq!(collected.targets.len(), LINKS);
+        let last = text.rfind('+').expect("the last link") as u32;
+        let whole = expression_at(&collected, &text, last).expect("the whole chain");
+        assert_eq!(
+            whole.range.end as usize,
+            text.rfind(" 1").expect("the last argument") + 2
+        );
     }
 }

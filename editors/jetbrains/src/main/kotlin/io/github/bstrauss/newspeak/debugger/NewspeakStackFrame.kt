@@ -42,6 +42,9 @@ class NewspeakStackFrame(
 
     override fun getSourcePosition(): XSourcePosition? = position
 
+    /** The column of its line the frame stands in, counted from 0: its position, made of a line and a column, need not carry its offset. */
+    val column: Int get() = maxOf(frame.column - 1, 0)
+
     /** Evaluates in this frame: the Evaluate dialog, watches and the editor's hovers. */
     override fun getEvaluator(): XDebuggerEvaluator = NewspeakEvaluator(client, this)
 

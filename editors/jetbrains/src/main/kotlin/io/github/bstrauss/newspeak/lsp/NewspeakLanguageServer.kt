@@ -53,11 +53,19 @@ class ExpressionAtParameters(val textDocument: TextDocumentIdentifier, val posit
 /**
  * The expression at a position: the [range] the editor marks, the
  * [expression] evaluated -- the range's text but for a cascade's later
- * message -- and the document's [version] it was computed for, absent for
- * a document read from disk. Read by Gson, which sets the fields whatever
+ * message -- the [scope], the code body a frame must stand in to read the
+ * expression's names as its text does, the [shadows], the bodies inside
+ * it that declare one of those names again, and the document's [version]
+ * it was computed for, absent for a document read from disk. Read by Gson, which sets the fields whatever
  * the server left out.
  */
-class ExpressionAtAnswer(val range: Range? = null, val expression: String? = null, val version: Int? = null)
+class ExpressionAtAnswer(
+    val range: Range? = null,
+    val expression: String? = null,
+    val version: Int? = null,
+    val scope: Range? = null,
+    val shadows: List<Range>? = null,
+)
 
 /** The module identity request's parameters: the document asked about. */
 class ModuleIdentityParameters(val textDocument: TextDocumentIdentifier)
