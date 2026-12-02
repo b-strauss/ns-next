@@ -2770,8 +2770,8 @@ constructs not built yet, each a rule whose identifier holds the segment
   toward resetting the slot, a decoded `Map` or `Set` would reach the
   program unfilled, and a hover's first lookup in it, which fills the
   slot of an object made before the hover, would be refused
-  ([debugger.md](design/debugger.md), "Evaluation"); today an image
-  carries the filled table, which `createTable:` stores at the factory.
+  ([debugger.md](design/debugger.md), "Evaluation"); an image written
+  today would carry the filled table, which `createTable:` stores at the factory.
   Noted with
   the user on 2026-10-01, while planning the Are We Fast Yet benchmarks'
   stage 3.

@@ -4526,8 +4526,11 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
     promoted past the old mark would then be written. A safepoint that
     would collect or scavenge ends it refused instead
     (`SafepointOutcome::Refused`, `checked::refused_to_collect`), the
-    request left standing, and the collection is served as it would have
-    been: after the evaluation ends, and before the next checked
+    request left standing, and the collection is served after the
+    evaluation ends -- earlier than the program alone would have run it,
+    which a collection's unspecified timing allows, and which moves only
+    when a `WeakArray`'s slots clear and an `Ephemeron` is mourned -- and
+    before the next checked
     evaluation takes its marks, which serves every pending collection
     first, in at most three rounds
     (`serve_collections_before_checked_evaluation`). A hover whose few
