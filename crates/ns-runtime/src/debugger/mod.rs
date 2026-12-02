@@ -2090,6 +2090,14 @@ impl Interpreter {
             self.stress_compilations = compilations;
         }
         let (frame, checked, compiled) = compiled?;
+        // A checked evaluation's marks mean nothing past a collection, which
+        // ends it refused: one still pending -- an earlier one's, refused
+        // for it, or the stopped stretch's -- is served before they are
+        // taken. The stop names its frames by roots and activations, which
+        // a collection keeps, as an unchecked evaluation's collections do.
+        if checked {
+            self.serve_pending_collection();
+        }
         self.enter(|mutator| {
             let marked: Vec<Value<'_>> = compiled
                 .marked

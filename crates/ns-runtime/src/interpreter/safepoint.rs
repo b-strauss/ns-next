@@ -51,6 +51,14 @@ pub(crate) enum SafepointOutcome {
     /// (`Interpreter::take_started_unwind`), as for `Terminate`, and the
     /// unwind ends at that frame.
     Unwind,
+    /// A checked evaluation runs and the safepoint would collect, which
+    /// moves objects across the evaluation's marks: the loop ends the
+    /// evaluation as a refused write does (`checked::refused_to_collect`),
+    /// unwinding from the top activation as for `Terminate`, the
+    /// collection left requested for the safepoint after its end.
+    /// `rebuilt` as `Rebuilt` says: whether the top activation is another
+    /// stack frame than the one the stretch left.
+    Refused { rebuilt: bool },
 }
 
 impl Interpreter {
@@ -91,6 +99,18 @@ impl Interpreter {
     /// this is the one place that request is served. A pending scavenge is
     /// served here too, for the same reason, unless a collection is pending
     /// as well: the collection empties the nursery, which serves both.
+    ///
+    /// While a checked evaluation runs, nothing here moves an object: the
+    /// evaluation tells its own objects from the program's by where they
+    /// were allocated (`Heap::made_since`), which a move changes. A pending
+    /// collection or scavenge ends the evaluation refused instead
+    /// (`SafepointOutcome::Refused`), and is served at the safepoint after
+    /// its end or before the next checked evaluation takes its marks
+    /// (`serve_pending_collection`); and the stress modes that move
+    /// objects -- the move, the collect and the scavenge stress modes --
+    /// leave the evaluation's safepoints out of their schedules, since no
+    /// collection ever runs there, and come back at the first safepoint
+    /// after it.
     ///
     /// The request is then cleared, in the same call, unless serving it
     /// raised another, and the safepoint that took no request clears it
@@ -153,6 +173,9 @@ impl Interpreter {
         if served == crate::debugger::Served::Unwind {
             return SafepointOutcome::Unwind;
         }
+        // Whether a checked evaluation runs once the debugger was served,
+        // which may have pushed one: nothing below moves an object then.
+        let checked = self.enter(|mutator| mutator.breakpoints.checked_marks().is_some());
         #[cfg(not(debug_assertions))]
         let _ = floor;
         #[cfg(debug_assertions)]
@@ -250,19 +273,19 @@ impl Interpreter {
                 stressed = true;
             }
             if let Some(stress) = &mut self.stress {
-                if stress.due(self.world.traced_size()) {
+                if !checked && stress.due(self.world.traced_size()) {
                     self.world.move_everything();
                 }
                 stressed = true;
             }
             if let Some(stress) = &mut self.stress_collect {
-                if stress.due(self.world.traced_size()) {
+                if !checked && stress.due(self.world.traced_size()) {
                     self.world.collect();
                 }
                 stressed = true;
             }
             if let Some(stress) = &mut self.stress_scavenge {
-                if stress.due(self.world.traced_size()) {
+                if !checked && stress.due(self.world.traced_size()) {
                     self.world.verify_remembered_set();
                     self.world.verify_cells();
                     self.world.scavenge(false);
@@ -331,14 +354,10 @@ impl Interpreter {
         if self.world.code_zone_compaction_requested() {
             self.enter(|mutator| mutator.compact_code_zone());
         }
-        if self.world.collection_requested() {
-            self.world.collect();
-        } else if self.world.scavenge_requested() {
-            // Only without a collection: a full collection empties the
-            // nursery as well, and clears a pending scavenge's flags with it.
-            let tenure_all = self.world.tenure_all_requested();
-            self.world.scavenge(tenure_all);
+        if checked && (self.world.collection_requested() || self.world.scavenge_requested()) {
+            return SafepointOutcome::Refused { rebuilt };
         }
+        self.serve_pending_collection();
         // What was served leaves the request standing only if serving it
         // raised another -- a collection that freed a quarter of the code
         // zone asks for its compaction, a scavenge that left the old space
@@ -365,6 +384,24 @@ impl Interpreter {
             self.world.set_safepoint_requested(true);
         }
         rebuilt.into()
+    }
+}
+
+impl Interpreter {
+    /// Serves a pending collection, or a pending scavenge without one: a
+    /// full collection empties the nursery as well, and clears a pending
+    /// scavenge's flags with it. Only where the run loop's safepoint is
+    /// taken (`safepoint`), and before a checked evaluation takes its
+    /// marks there (`debugger`'s `begin_evaluation`), so that the
+    /// collection an earlier one was refused for, which nothing served
+    /// while the stop was kept, does not refuse the next one too.
+    pub(crate) fn serve_pending_collection(&mut self) {
+        if self.world.collection_requested() {
+            self.world.collect();
+        } else if self.world.scavenge_requested() {
+            let tenure_all = self.world.tenure_all_requested();
+            self.world.scavenge(tenure_all);
+        }
     }
 }
 

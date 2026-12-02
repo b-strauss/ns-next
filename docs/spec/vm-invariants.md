@@ -1439,12 +1439,22 @@ and a store into another activation's registers only for one above the
 evaluation's base, a program activation's frame object reified since
 the marks not making the activation its own. A leaf runs only when its
 effect class is `Pure`, `HeapRead`, `Control` or `Input`, or `HeapWrite`
-writing only what it allocates, an identity hash or a subject made since
-the marks; an `Output`, `Reflective` or `Resource` leaf is refused. A
-refused write ends the evaluation as an abort does, before anything is
-written, its answer the error that names what it would change. The
-program's instantiation pays nothing for it: the loop chooses between
-the two only at a safepoint, where an evaluation begins and ends.
+writing only what it allocates or a subject made since the marks; an
+`Output`, `Reflective` or `Resource` leaf is refused. An identity hash
+is read where its object has one; drawing one is a write, passing only
+for an object the evaluation made, which draws from a counter of the
+evaluations' own, so that the program draws afterwards the hashes it
+draws without the evaluation. No object moves while it runs, since a
+move carries objects across the marks both ways: a safepoint that would
+collect or scavenge ends it refused instead and serves the collection
+after its end, at the latest before the next checked evaluation takes
+its marks, and the stress modes that move objects leave its safepoints
+out. A refused write ends the evaluation as an abort does, before
+anything is written, its answer the error that names what it would
+change. The program's instantiation pays nothing for it: the loop
+chooses between the two only at a safepoint, where an evaluation begins
+and ends, and a draw of an identity hash reads whether one runs only at
+an object's first draw.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.slot.write`](runtime.md#r-runtime.slot.write),

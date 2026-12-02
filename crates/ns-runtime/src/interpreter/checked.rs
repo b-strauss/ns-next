@@ -216,11 +216,12 @@ fn lies_above_the_base<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) 
 /// Whether a checked evaluation may run the leaf of `primitive` on
 /// `subject`, the leaf's receiver -- a mirror send's subject, a primitive
 /// method's receiver: a row that reads, controls or takes input passes; a
-/// row that writes passes when it writes only what it allocates, an
-/// identity hash (whose draw `Heap` judges itself), or a subject made
-/// since the marks; a row that sends output, changes the program by
-/// reflection or changes the VM's resources is refused. `reported` is the
-/// selector the refusal names, the program's.
+/// row that writes passes when it writes only what it allocates or a
+/// subject made since the marks, and a row that draws an identity hash
+/// when the subject has one already or is the evaluation's own
+/// (`allows_identity_hash`); a row that sends output, changes the program
+/// by reflection or changes the VM's resources is refused. `reported` is
+/// the selector the refusal names, the program's.
 #[inline(never)]
 pub(crate) fn allows_row<'gc>(
     mutator: &Mutator<'gc>,
@@ -228,9 +229,9 @@ pub(crate) fn allows_row<'gc>(
     subject: Value<'gc>,
     reported: &str,
 ) -> Result<(), Signal<'gc>> {
-    if mutator.breakpoints.checked_marks().is_none() {
+    let Some(marks) = mutator.breakpoints.checked_marks() else {
         return Ok(());
-    }
+    };
     match primitive.effect() {
         Effect::Pure | Effect::HeapRead | Effect::Control | Effect::Input => Ok(()),
         Effect::HeapWrite => match primitive.written() {
@@ -239,7 +240,12 @@ pub(crate) fn allows_row<'gc>(
                 // An immediate subject: the leaf declines, writing nothing.
                 None => Ok(()),
             },
-            Some(Written::NewObjects | Written::IdentityHash) => Ok(()),
+            Some(Written::IdentityHash) => match written_subject(mutator, primitive, subject) {
+                Some(target) => allows_identity_hash(mutator, marks, target, reported),
+                // An immediate hashes as a value and draws nothing.
+                None => Ok(()),
+            },
+            Some(Written::NewObjects) => Ok(()),
             // `Primitive::written` answers `Some` for every `HeapWrite`
             // leaf; were one ever without it, what it writes is unknown, and
             // it is refused rather than let through.
@@ -264,6 +270,52 @@ pub(crate) fn allows_row<'gc>(
             format!("`{reported}` changes the VM's resources"),
         )),
     }
+}
+
+/// Whether a checked evaluation may ask `target` for its identity hash.
+/// One it has already is read, and so is a boxed float's, which hashes as
+/// a value. A first request draws the next number of a counter, so a draw
+/// for an object the program can reach is a write the program sees: every
+/// hash it draws later would be one past the one it draws without the
+/// hover. So a draw passes only for an object the evaluation made itself
+/// -- made since `marks`, or, for a frame object, whose activation is the
+/// evaluation's (`frame_is_the_evaluations`), since a program activation
+/// reified during the evaluation is made since the marks too -- and draws
+/// from the evaluations' own counter (`builtins::object_class`'s
+/// `draw_identity_hash`).
+fn allows_identity_hash<'gc>(
+    mutator: &Mutator<'gc>,
+    marks: AllocationMarks,
+    target: ObjectReference<'gc>,
+    reported: &str,
+) -> Result<(), Signal<'gc>> {
+    let heap = &mutator.heap;
+    if heap.object_identity_hash(target) != 0 || heap.is_boxed_float(target) {
+        return Ok(());
+    }
+    let the_evaluations = match heap.object_frame(target) {
+        Some(frame) => frame_is_the_evaluations(mutator, marks, frame),
+        None => heap.made_since(marks, target),
+    };
+    if the_evaluations {
+        Ok(())
+    } else {
+        Err(refused(
+            mutator,
+            format!("`{reported}` draws an identity hash for an object made before it"),
+        ))
+    }
+}
+
+/// The signal a checked evaluation ends with at a safepoint that would
+/// collect (`Interpreter::safepoint`): a collection moves objects across
+/// the evaluation's marks -- one it made below them, one the program made
+/// above them, where `Heap::made_since` would take it for the
+/// evaluation's and let it be written -- so the evaluation ends before
+/// it, refused as a write is.
+#[cold]
+pub(crate) fn refused_to_collect<'gc>(mutator: &Mutator<'gc>) -> Signal<'gc> {
+    refused(mutator, String::from("it allocates too much"))
 }
 
 /// The object a `Subject` row writes when run on `subject`: the subject

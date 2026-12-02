@@ -784,3 +784,270 @@ fn an_unchecked_evaluation_still_writes() {
         assert_eq!(small_integer(&mut interpreter, &result), 4, "{lowering:?}");
     }
 }
+
+/// A module whose stop holds a local, `x`, and whose instance holds what
+/// the hovers of temporaries, identity hashes and collections reach: the
+/// classes a getter builds a text with, taken before any hover so that
+/// none of them is made by one; an `Array`; a lazy slot whose
+/// initializer counts its runs in `runs`; an object whose identity hash
+/// the program drew, `kept`, and one without, `fresh`, whose hash the run
+/// draws after the stop and answers with `x`.
+const HOVERS: &str = indoc! {"
+    class Hovers usingPlatform: platform = Object new (
+      |
+        builder = platform kernel StringBuilder.
+        listing = platform collections List.
+        public array = Array new: 3.
+        public runs ::= 0.
+        public kept = Object new.
+        public keptHash = kept hash.
+        public fresh = Object new.
+      |
+    ) (
+      public lazy counted = self countedRun.
+      public countedRun = (
+        runs:: runs + 1.
+        ^Array new: 2
+      )
+      public described = (
+        | text = builder new. list = listing new. |
+        list add: 1; add: 2; add: 3.
+        list do: [:each | text add: each printString].
+        ^text asString
+      )
+      public stopping = (
+        | x ::= 1. |
+        x:: x + 1.
+        ^x + fresh hash
+      )
+    ) : ()
+"};
+
+/// Runs `stopping` on a fresh instance of `HOVERS` under `lowering`,
+/// stopped before its assignment of `x`, has `agent` serve the stop and
+/// answers what `agent` answered and what the run answered.
+fn at_the_hovers_stop<T: Send + 'static>(
+    lowering: Lowering,
+    agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+) -> (T, i64) {
+    let (mut interpreter, instance) = hovers_instance(lowering);
+    to_the_hovers_stop(&mut interpreter, &instance, agent)
+}
+
+/// An instance of `HOVERS`'s module class under `lowering`, handed the
+/// platform.
+fn hovers_instance(lowering: Lowering) -> (Interpreter, Root) {
+    let module = ns_syntax::parse(HOVERS).expect("parse");
+    let resolved = ns_runtime::resolve(
+        module,
+        HOVERS.into(),
+        ns_runtime::SourceOrigin::File("hovers.ns".into()),
+    )
+    .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap_with(lowering);
+    let class = interpreter.load_module(&resolved);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "usingPlatform:",
+    );
+    (interpreter, instance)
+}
+
+/// `at_the_hovers_stop` on `instance`, an instance of `HOVERS` that
+/// `interpreter` holds.
+fn to_the_hovers_stop<T: Send + 'static>(
+    interpreter: &mut Interpreter,
+    instance: &Root,
+    agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+) -> (T, i64) {
+    let stop = Stop {
+        module: "Hovers",
+        source: HOVERS,
+        selector: "stopping",
+        stop_at: "x:: x + 1.",
+    };
+    let (answer, _, result) = served_at_a_stop_in(interpreter, instance, &stop, agent, true);
+    let result = expect_ok(result, "stopping");
+    (answer, small_integer(interpreter, &result))
+}
+
+/// What `stopping` answers when its stop evaluates nothing: 2 and the
+/// identity hash `fresh` draws then.
+fn undisturbed(lowering: Lowering) -> i64 {
+    at_the_hovers_stop(lowering, |_| ()).1
+}
+
+/// A getter that builds a `StringBuilder` and a `List` of three elements
+/// and answers their text writes only the objects it made: a hover
+/// answers it.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_getter_filling_a_builder_answers_in_a_hover() {
+    for lowering in LOWERINGS {
+        let (text, answer) = at_the_hovers_stop(lowering, |remote| {
+            label(evaluate(remote, "self described", true))
+        });
+        assert_eq!(text, "the String \"123\"", "{lowering:?}");
+        assert_eq!(answer, undisturbed(lowering), "{lowering:?}");
+    }
+}
+
+/// A lazy slot's first read in a hover is refused before its initializer
+/// wrote anything, and the slot stays empty: a later unchecked read runs
+/// the initializer once, which a hover then reads filled.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_lazy_slot_first_read_in_a_hover_is_refused_and_stays_empty() {
+    for lowering in LOWERINGS {
+        let ((runs_after_the_hover, size, runs), _) = at_the_hovers_stop(lowering, |remote| {
+            assert_eq!(
+                refusal(evaluate(remote, "counted", true)),
+                format!("{SIDE_EFFECT}`runs:` writes an object made before it")
+            );
+            let runs_after_the_hover = label(evaluate(remote, "runs", true));
+            label(evaluate(remote, "counted", false));
+            let size = label(evaluate(remote, "counted size", true));
+            (
+                runs_after_the_hover,
+                size,
+                label(evaluate(remote, "runs", true)),
+            )
+        });
+        assert_eq!(runs_after_the_hover, "0", "{lowering:?}");
+        assert_eq!(size, "2", "{lowering:?}");
+        assert_eq!(runs, "1", "{lowering:?}: the initializer ran once");
+    }
+}
+
+/// A hover that allocates far past what a collection is asked for is
+/// refused at the safepoint that would collect, before the collection:
+/// every collection moves objects across the evaluation's marks, and a
+/// program object young before the hover -- `array` -- would be compacted
+/// into the old space past the old mark, made since by the marks' test,
+/// and written. So the write after the allocations never happens, the
+/// `ensure:` block, which allocates as much, ends the same way, the stop
+/// serves on -- a hover after it answers, the collection it was refused
+/// for served before it began -- and the program runs to its end as it
+/// would have without the hovers.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_needing_a_collection_is_refused_and_the_program_goes_on() {
+    let allocating = "| arrays | arrays:: Array new: 100. \
+        1 to: 100 do: [:each | arrays at: each put: (Array new: 131072)]. \
+        array at: 1 put: 0. arrays size";
+    let ensuring = "[1 to: 100 do: [:each | Array new: 131072]] \
+        ensure: [1 to: 100 do: [:each | Array new: 131072]]. array at: 2 put: 0";
+    for lowering in LOWERINGS {
+        let ((first, second, elements, after), answer) =
+            at_the_hovers_stop(lowering, move |remote| {
+                let first = refusal(evaluate(remote, allocating, true));
+                let second = refusal(evaluate(remote, ensuring, true));
+                let elements = label(evaluate(
+                    remote,
+                    "(array at: 1) printString, (array at: 2) printString",
+                    true,
+                ));
+                let after = label(evaluate(remote, "self described", true));
+                (first, second, elements, after)
+            });
+        let too_much = format!("{SIDE_EFFECT}it allocates too much");
+        assert_eq!(first, too_much, "{lowering:?}");
+        assert_eq!(second, too_much, "{lowering:?}");
+        assert_eq!(
+            elements, "the String \"nilnil\"",
+            "{lowering:?}: no program object was written"
+        );
+        assert_eq!(after, "the String \"123\"", "{lowering:?}");
+        assert_eq!(answer, undisturbed(lowering), "{lowering:?}");
+    }
+}
+
+/// Drawing the identity hash of an object the program made, which has
+/// none yet, is refused: the draw takes the next number of the program's
+/// counter. An object the hover made draws one, from a counter of the
+/// evaluations' own. Either way the program draws, once the stop goes
+/// on, the hash it draws without the hovers.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn an_identity_hash_drawn_in_a_hover_is_refused() {
+    for lowering in LOWERINGS {
+        let ((refused, own), answer) = at_the_hovers_stop(lowering, |remote| {
+            let refused = refusal(evaluate(remote, "fresh hash", true));
+            let own = evaluate(remote, "Object new hash + Object new identityHash", true);
+            (refused, own)
+        });
+        assert_eq!(
+            refused,
+            format!("{SIDE_EFFECT}`hash` draws an identity hash for an object made before it"),
+            "{lowering:?}"
+        );
+        assert!(
+            matches!(own, Evaluation::Value(_)),
+            "{lowering:?}: the hover's own objects draw, not {own:?}"
+        );
+        assert_eq!(answer, undisturbed(lowering), "{lowering:?}");
+    }
+}
+
+/// An object whose identity hash the program drew already answers it in
+/// a hover: reading it draws nothing.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn an_identity_hash_already_drawn_answers_in_a_hover() {
+    for lowering in LOWERINGS {
+        let ((hash, drawn), answer) = at_the_hovers_stop(lowering, |remote| {
+            (
+                label(evaluate(remote, "kept hash", true)),
+                label(evaluate(remote, "keptHash", true)),
+            )
+        });
+        assert_eq!(hash, drawn, "{lowering:?}");
+        assert_eq!(answer, undisturbed(lowering), "{lowering:?}");
+    }
+}
+
+/// The stress modes that move objects -- the move, the collect and the
+/// scavenge stress modes, each turned on here whatever the environment
+/// says -- leave a checked evaluation's safepoints out, since no
+/// collection runs there: the hovers answer as they do without the modes,
+/// and the move stress mode's schedule counts as many safepoints as in a
+/// twin run whose stop evaluates nothing, at least one.
+#[cfg(debug_assertions)]
+// spec: vm.activation.evaluation-checked
+#[test]
+fn the_moving_stress_modes_leave_a_checked_evaluation_alone() {
+    for lowering in LOWERINGS {
+        let stressed_run = |hover: bool| {
+            let (mut interpreter, instance) = hovers_instance(lowering);
+            interpreter.set_stress_moves(true);
+            interpreter.set_stress_collect(true);
+            interpreter.set_stress_scavenge(true);
+            let (answers, answer) =
+                to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
+                    hover.then(|| {
+                        (
+                            label(evaluate(remote, "self described", true)),
+                            label(evaluate(
+                                remote,
+                                "| t | t:: 0. 1 to: 3 do: [:each | t:: t + each]. t",
+                                true,
+                            )),
+                        )
+                    })
+                });
+            (answers, answer, interpreter.stress_safepoints())
+        };
+        let (answers, answer, safepoints) = stressed_run(true);
+        let (_, twin_answer, twin_safepoints) = stressed_run(false);
+        let (text, own) = answers.expect("the hovers evaluated");
+        assert_eq!(text, "the String \"123\"", "{lowering:?}");
+        assert_eq!(own, "6", "{lowering:?}");
+        assert_eq!(answer, twin_answer, "{lowering:?}");
+        assert_eq!(
+            safepoints, twin_safepoints,
+            "{lowering:?}: the hovers' safepoints are left out"
+        );
+        assert!(safepoints > 0, "{lowering:?}: the modes ran");
+    }
+}

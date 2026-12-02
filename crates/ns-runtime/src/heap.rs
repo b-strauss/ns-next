@@ -2202,6 +2202,12 @@ pub struct Heap<'gc> {
     /// collector and a snapshot (`docs/design/memory.md`) and allocation
     /// order stays unobservable (`docs/design/object-model.md`).
     next_identity_hash: u32,
+    /// The next identity hash a checked evaluation hands an object it made
+    /// itself (`object_ensure_evaluation_identity_hash`): a counter of the
+    /// evaluations' own, which counts down from the widest hash, so that a
+    /// hover drawing one leaves `next_identity_hash` -- and with it every
+    /// hash the program draws later -- as it was.
+    next_evaluation_identity_hash: u32,
     /// The next class object's creation stamp (`class_field::CREATION_STAMP`):
     /// every class object draws one when it is made, so that the stamps
     /// order class objects by their creation whatever moved them since.
@@ -2438,6 +2444,10 @@ impl std::fmt::Debug for Heap<'_> {
         };
         f.debug_struct("Heap")
             .field("next_identity_hash", &self.next_identity_hash)
+            .field(
+                "next_evaluation_identity_hash",
+                &self.next_evaluation_identity_hash,
+            )
             .field("activations", &self.stack.live)
             .field("objects", &(self.object_count + self.machine_allocations()))
             .field("occupied bytes", &self.space.occupied_bytes())
@@ -2821,6 +2831,7 @@ impl<'gc> Heap<'gc> {
         );
         let mut heap = Heap {
             next_identity_hash: 1,
+            next_evaluation_identity_hash: IDENTITY_HASH_LIMIT - 1,
             next_class_stamp: 1,
             stack: ActivationStack::new(&machine_words),
             suspensions: Suspensions::default(),
@@ -2904,6 +2915,21 @@ impl<'gc> Heap<'gc> {
         } else {
             hash + 1
         }
+    }
+
+    /// Draws the next number from the checked evaluations' own counter,
+    /// which counts down from the widest hash the header word holds and
+    /// wraps from 1 back to it. A hash it draws may equal one the program
+    /// draws, as hashes may once the program's counter wrapped
+    /// (`allocate_identity_hash`). Never answers 0.
+    fn allocate_evaluation_identity_hash(&mut self) -> u32 {
+        let hash = self.next_evaluation_identity_hash;
+        self.next_evaluation_identity_hash = if hash == 1 {
+            IDENTITY_HASH_LIMIT - 1
+        } else {
+            hash - 1
+        };
+        hash
     }
 
     /// Moves the counter past everything an image brought with it, so that
@@ -4591,6 +4617,27 @@ impl<'gc> Heap<'gc> {
             return stored;
         }
         let hash = self.allocate_identity_hash();
+        self.set_header(object, header.with_identity_hash(hash));
+        hash
+    }
+
+    /// `object_ensure_identity_hash` for a checked evaluation, which draws
+    /// only for an object it made itself (`interpreter::checked`'s
+    /// `allows_row`): drawn from the evaluations' own counter
+    /// (`allocate_evaluation_identity_hash`), never the program's, since a
+    /// draw from the program's would hand every object the program asks
+    /// later a hash one past the one it gets without the hover. The object
+    /// keeps the hash for its lifetime, as any object does.
+    pub(crate) fn object_ensure_evaluation_identity_hash(
+        &mut self,
+        object: ObjectReference<'gc>,
+    ) -> u32 {
+        let header = self.header(object);
+        let stored = header.identity_hash();
+        if stored != 0 {
+            return stored;
+        }
+        let hash = self.allocate_evaluation_identity_hash();
         self.set_header(object, header.with_identity_hash(hash));
         hash
     }
@@ -13768,6 +13815,30 @@ mod tests {
         // allocated ones would then collide.
         heap.advance_identity_hash_past(3);
         assert_eq!(heap.allocate_identity_hash(), 12);
+    }
+
+    /// A checked evaluation's draws count down from the widest hash and
+    /// wrap past 1, and leave the program's counter where it stood.
+    // spec: vm.activation.evaluation-checked
+    #[test]
+    fn an_evaluation_draws_from_its_own_counter_and_leaves_the_programs() {
+        let mut heap = Heap::new();
+        assert_eq!(
+            heap.allocate_evaluation_identity_hash(),
+            IDENTITY_HASH_LIMIT - 1
+        );
+        assert_eq!(
+            heap.allocate_evaluation_identity_hash(),
+            IDENTITY_HASH_LIMIT - 2
+        );
+        assert_eq!(heap.allocate_identity_hash(), 1);
+        heap.next_evaluation_identity_hash = 1;
+        assert_eq!(heap.allocate_evaluation_identity_hash(), 1);
+        assert_eq!(
+            heap.allocate_evaluation_identity_hash(),
+            IDENTITY_HASH_LIMIT - 1
+        );
+        assert_eq!(heap.allocate_identity_hash(), 2);
     }
 
     #[test]

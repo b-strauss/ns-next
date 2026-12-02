@@ -386,17 +386,7 @@ fn safepoint_once(
         // state the stretch wrote back before it left; it goes on
         // interpreted, as a frame resumed does.
         SafepointOutcome::Rebuilt => {
-            *frame = interpreter.enter(|mutator| {
-                let top = mutator
-                    .heap
-                    .top_activation()
-                    .expect("internal: the safepoint resumed the running activation");
-                FrameRegisters::of_activation(
-                    mutator,
-                    top,
-                    mutator.heap.activation_program_counter(top),
-                )
-            });
+            read_top_frame(interpreter, frame);
             AfterSafepoint::Run(None)
         }
         SafepointOutcome::Unchanged => {
@@ -405,9 +395,21 @@ fn safepoint_once(
                 interpreter.enter(|mutator| after_safepoint(mutator, frame, at_loop_head, checked)),
             )
         }
-        SafepointOutcome::Terminate => {
+        // The debugger's termination or abort, or a checked evaluation
+        // the safepoint would have collected under, which ends as a
+        // refused write ends it: unwound from the top frame, and the
+        // stop of an evaluation that ended taken next.
+        outcome @ (SafepointOutcome::Terminate | SafepointOutcome::Refused { .. }) => {
+            let refused = matches!(outcome, SafepointOutcome::Refused { .. });
+            if outcome == (SafepointOutcome::Refused { rebuilt: true }) {
+                read_top_frame(interpreter, frame);
+            }
             match interpreter.enter(|mutator| {
-                let signal = crate::debugger::termination(mutator);
+                let signal = if refused {
+                    crate::interpreter::checked::refused_to_collect(mutator)
+                } else {
+                    crate::debugger::termination(mutator)
+                };
                 unwind_at_safepoint(mutator, frame, floor, signal)
             }) {
                 Some(result) => AfterSafepoint::Exit(result),
@@ -431,6 +433,18 @@ fn safepoint_once(
         }
     };
     Some(after)
+}
+
+/// Reads the top activation into `frame`, the safepoint having rebuilt
+/// the stack: the stretch wrote its frame's state back before it left.
+fn read_top_frame(interpreter: &mut Interpreter, frame: &mut FrameRegisters) {
+    *frame = interpreter.enter(|mutator| {
+        let top = mutator
+            .heap
+            .top_activation()
+            .expect("internal: the safepoint resumed the running activation");
+        FrameRegisters::of_activation(mutator, top, mutator.heap.activation_program_counter(top))
+    });
 }
 
 /// Whether a checked evaluation runs, which `run_checked` runs.
