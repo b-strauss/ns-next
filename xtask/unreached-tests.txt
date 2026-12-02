@@ -120,6 +120,10 @@ ns-analyzer module_metadata::tests::an_edited_copy_at_its_place_in_the_core_libr
 ns-analyzer module_metadata::tests::another_tag_is_not_checked
 ns-analyzer module_metadata::tests::the_binary_s_own_text_is_not_refused
 ns-analyzer module_metadata::tests::two_declarations_are_refused_at_the_second
+ns-analyzer radix_sign::tests::a_keyword_argument_is_a_literal_position
+ns-analyzer radix_sign::tests::a_leading_minus_on_a_radix_number_is_written_after_the_r
+ns-analyzer radix_sign::tests::a_minus_after_an_operand_is_a_binary_selector_and_gets_a_space
+ns-analyzer radix_sign::tests::what_is_no_radix_number_after_the_fix_gets_no_warning
 ns-analyzer semantic_tokens::tests::a_bare_outer_receiver_with_no_further_message_is_not_classified
 ns-analyzer semantic_tokens::tests::a_keyword_send_that_writes_a_local_colours_the_keyword_as_the_local
 ns-analyzer semantic_tokens::tests::a_message_to_an_object_colours_its_selector_as_a_method
@@ -1966,6 +1970,7 @@ xtask::bin/xtask archive::tests::a_corpus_run_takes_the_archived_binary
 xtask::bin/xtask archive::tests::a_nextest_run_takes_the_archives_metadata
 xtask::bin/xtask archive::tests::a_package_selection_becomes_one_filter_with_the_runs_own
 xtask::bin/xtask archive::tests::a_step_that_builds_is_refused
+xtask::bin/xtask archive::tests::an_archive_is_extracted_once_within_a_job_only
 xtask::bin/xtask codegen::tests::a_call_names_its_callee
 xtask::bin/xtask codegen::tests::a_read_of_the_stack_is_no_store
 xtask::bin/xtask codegen::tests::a_stack_operand_reads_its_width_base_and_offset
@@ -1982,6 +1987,7 @@ xtask::bin/xtask references::tests::every_paper_is_ignored_and_listed_with_its_c
 xtask::bin/xtask references::tests::the_hash_is_fips_180s
 xtask::bin/xtask runtime_paths::tests::comments_and_blank_lines_are_skipped
 xtask::bin/xtask runtime_paths::tests::every_crate_ns_next_is_built_from_is_listed
+xtask::bin/xtask runtime_paths::tests::every_line_is_its_own_trimmed_form
 xtask::bin/xtask runtime_paths::tests::the_analyzer_and_the_plugin_are_not_listed
 xtask::bin/xtask runtime_paths::tests::what_the_gates_run_is_listed
 xtask::bin/xtask spec::invariants::tests::a_detector_naming_no_rule_is_refused
@@ -2112,6 +2118,7 @@ ns-runtime bytecode::tests::outer_reach_counts_a_nested_blocks_reach_one_level_l
 ns-runtime bytecode::tests::patching_keeps_the_body_s_identity
 ns-runtime bytecode::tests::restoring_a_slot_gives_back_its_instruction
 ns-runtime bytecode::tests::slots_patched_and_restored_at_once_are_as_one_by_one
+ns-runtime compiler::evaluation::tests::a_block_in_an_evaluation_writes_its_temporary_by_reference_or_through_a_vector
 ns-runtime compiler::evaluation::tests::a_block_in_the_expression_reaches_the_frame_one_hop_further
 ns-runtime compiler::evaluation::tests::a_caret_in_a_nested_block_is_refused
 ns-runtime compiler::evaluation::tests::a_caret_is_refused
@@ -2496,6 +2503,7 @@ ns-analyzer::parse parse_ok_file
 ns-analyzer::protocol a_document_that_does_not_parse_answers_null_lines
 ns-analyzer::protocol a_file_never_opened_answers_its_symbols_from_disk
 ns-analyzer::protocol a_hint_is_published_with_its_quick_fix_and_the_fix_for_the_file
+ns-analyzer::protocol a_leading_minus_on_a_radix_number_is_a_warning_with_its_fix
 ns-analyzer::protocol a_malformed_expectation_is_a_warning_and_a_shipped_one_is_none
 ns-analyzer::protocol a_malformed_version_is_reported
 ns-analyzer::protocol a_module_id_not_ending_in_its_class_is_reported
@@ -2702,6 +2710,7 @@ ns-runtime heap::tests::an_ephemeron_whose_key_the_last_scan_reaches_after_it_is
 ns-runtime heap::tests::an_ephemeron_with_a_dead_key_is_mourned
 ns-runtime heap::tests::an_ephemeron_with_a_live_key_keeps_its_value
 ns-runtime heap::tests::an_ephemeron_with_an_immediate_or_nil_key_holds_its_value
+ns-runtime heap::tests::an_evaluation_draws_from_its_own_counter_and_leaves_the_programs
 ns-runtime heap::tests::an_identity_hash_is_assigned_on_first_request_not_at_allocation
 ns-runtime heap::tests::an_instance_field_past_its_word_count_answers_none
 ns-runtime heap::tests::an_instance_with_a_template_is_the_instance_without
@@ -2742,6 +2751,7 @@ ns-runtime heap::tests::reading_a_handle_through_a_foreign_heap_panics
 ns-runtime heap::tests::reading_an_object_handle_kept_across_a_collection_panics
 ns-runtime heap::tests::reading_an_object_handle_minted_before_a_move_panics
 ns-runtime heap::tests::serving_the_vm_s_request_keeps_the_debugger_s_bits
+ns-runtime heap::tests::the_allocation_marks_tell_what_was_made_since
 ns-runtime heap::tests::the_decoder_s_allocations_go_old_and_are_not_remembered
 ns-runtime heap::tests::the_float_header_word_is_the_header_of_an_allocated_float
 ns-runtime heap::tests::the_forward_rewrites_every_holder_of_an_old_object
