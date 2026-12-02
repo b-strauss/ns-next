@@ -293,6 +293,11 @@ fn allows_identity_hash<'gc>(
     if heap.object_identity_hash(target) != 0 || heap.is_boxed_float(target) {
         return Ok(());
     }
+    // Defensive: no value a hover can name is a program activation's frame
+    // object -- only the kernel's exception machinery holds frames, through
+    // the VM mirror, and its handler search ends at the evaluation's base --
+    // but `made_since` alone would take one reified during the evaluation
+    // for the evaluation's, as `allows_outer_store` says.
     let the_evaluations = match heap.object_frame(target) {
         Some(frame) => frame_is_the_evaluations(mutator, marks, frame),
         None => heap.made_since(marks, target),
@@ -308,11 +313,16 @@ fn allows_identity_hash<'gc>(
 }
 
 /// The signal a checked evaluation ends with at a safepoint that would
-/// collect (`Interpreter::safepoint`): a collection moves objects across
-/// the evaluation's marks -- one it made below them, one the program made
-/// above them, where `Heap::made_since` would take it for the
-/// evaluation's and let it be written -- so the evaluation ends before
-/// it, refused as a write is.
+/// collect or scavenge (`Interpreter::safepoint`): a collection moves
+/// objects across the evaluation's marks -- one it made below them, one
+/// the program made above them, where `Heap::made_since` would take it
+/// for the evaluation's and let it be written -- so the evaluation ends
+/// before it, refused as a write is. The text names the usual cause, the
+/// evaluation's own allocation past eden's threshold or the old space's
+/// limit; it covers the other requests too -- a table beside the space at
+/// its growth limit (the symbols, the dispatch ids), the remembered set
+/// past its own -- which an evaluation's allocations or stores raise as
+/// well.
 #[cold]
 pub(crate) fn refused_to_collect<'gc>(mutator: &Mutator<'gc>) -> Signal<'gc> {
     refused(mutator, String::from("it allocates too much"))

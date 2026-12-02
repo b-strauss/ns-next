@@ -89,7 +89,11 @@ impl Interpreter {
     /// A compaction of the code zone a compile that found it full asked
     /// for (`jit::after_compile_trigger`) is served next, before a pending
     /// collection: here, between two stretches, no return address into the
-    /// zone exists (`jit::zone`).
+    /// zone exists (`jit::zone`). The one exception: before a checked
+    /// evaluation takes its marks, the debugger serves every pending
+    /// collection and scavenge at once, ahead of a pending compaction,
+    /// which moves no object and waits for the end of this safepoint
+    /// (`serve_collections_before_checked_evaluation`).
     ///
     /// A pending collection is served after the stress modes have had their
     /// turn: `World::collect` is sound only where nothing outside the heap
@@ -284,6 +288,11 @@ impl Interpreter {
                 }
                 stressed = true;
             }
+            // At a checked evaluation's safepoint the scavenge stress mode
+            // neither scavenges nor verifies the remembered set and the
+            // cells: a store of the evaluation's that missed the barrier is
+            // found at the first unchecked safepoint after it, which the
+            // evaluation's end comes back to.
             if let Some(stress) = &mut self.stress_scavenge {
                 if !checked && stress.due(self.world.traced_size()) {
                     self.world.verify_remembered_set();
@@ -392,9 +401,7 @@ impl Interpreter {
     /// full collection empties the nursery as well, and clears a pending
     /// scavenge's flags with it. Only where the run loop's safepoint is
     /// taken (`safepoint`), and before a checked evaluation takes its
-    /// marks there (`debugger`'s `begin_evaluation`), so that the
-    /// collection an earlier one was refused for, which nothing served
-    /// while the stop was kept, does not refuse the next one too.
+    /// marks there (`serve_collections_before_checked_evaluation`).
     pub(crate) fn serve_pending_collection(&mut self) {
         if self.world.collection_requested() {
             self.world.collect();
@@ -403,7 +410,34 @@ impl Interpreter {
             self.world.scavenge(tenure_all);
         }
     }
+
+    /// Serves every pending collection and scavenge before a checked
+    /// evaluation takes its marks (`debugger`'s `begin_evaluation`), so
+    /// that the collection an earlier one was refused for, or one the
+    /// stopped stretch asked for, which nothing served while the stop was
+    /// kept, does not refuse the next one before it ran. One round is not
+    /// enough: a scavenge that leaves the old space past its limit, or the
+    /// remembered set past its own, asks for a collection or another
+    /// scavenge. Bounded by `PENDING_COLLECTION_ROUNDS`: a scavenge's
+    /// request is served by a collection at the latest in the round after
+    /// it, and a collection empties the nursery and the remembered set and
+    /// sets the next limit past what survived, so nothing is left after
+    /// the third; were anything left, the evaluation would be refused for
+    /// it, never run with its marks moved.
+    pub(crate) fn serve_collections_before_checked_evaluation(&mut self) {
+        for _ in 0..PENDING_COLLECTION_ROUNDS {
+            if !self.world.collection_requested() && !self.world.scavenge_requested() {
+                return;
+            }
+            self.serve_pending_collection();
+        }
+    }
 }
+
+/// The rounds `serve_collections_before_checked_evaluation` serves at most:
+/// a scavenge, the collection it asks for, and one more for good measure
+/// (its documentation says why none is left by then).
+const PENDING_COLLECTION_ROUNDS: usize = 3;
 
 impl From<bool> for SafepointOutcome {
     /// Whether the stack was rebuilt -- by the debugger's undoing of an
@@ -934,6 +968,38 @@ impl Interpreter {
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
+
+    /// A scavenge that leaves the old space past its limit asks for a
+    /// collection, which one round of `serve_pending_collection` leaves
+    /// pending; before a checked evaluation takes its marks, every round
+    /// is served, so that nothing pending refuses it before it ran.
+    // spec: vm.activation.evaluation-checked
+    #[test]
+    fn a_checked_evaluation_begins_with_nothing_pending() {
+        let mut interpreter = crate::Interpreter::bootstrap();
+        // The shipped world old, so that the old space is past any limit.
+        interpreter.tenure_now();
+        interpreter.set_scavenge_threshold(4096);
+        for _ in 0..4096 {
+            if interpreter.world.scavenge_requested() {
+                break;
+            }
+            interpreter.enter(|mutator| {
+                mutator.new_string(String::from("past the threshold"));
+            });
+        }
+        assert!(interpreter.world.scavenge_requested());
+        assert!(!interpreter.world.collection_requested());
+        // Past the limit only now, so that the scavenge, not the
+        // allocation, asks for the collection.
+        interpreter.set_collection_floor(1);
+        interpreter.serve_collections_before_checked_evaluation();
+        assert!(!interpreter.world.scavenge_requested());
+        assert!(
+            !interpreter.world.collection_requested(),
+            "the collection the scavenge asked for was served too"
+        );
+    }
 
     #[test]
     fn a_heap_within_the_floor_moves_at_every_safepoint() {

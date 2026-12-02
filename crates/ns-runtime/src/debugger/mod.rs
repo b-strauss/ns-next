@@ -2091,12 +2091,14 @@ impl Interpreter {
         }
         let (frame, checked, compiled) = compiled?;
         // A checked evaluation's marks mean nothing past a collection, which
-        // ends it refused: one still pending -- an earlier one's, refused
-        // for it, or the stopped stretch's -- is served before they are
-        // taken. The stop names its frames by roots and activations, which
-        // a collection keeps, as an unchecked evaluation's collections do.
+        // ends it refused: every one still pending -- an earlier one's,
+        // refused for it, or the stopped stretch's -- is served before they
+        // are taken, before a pending compaction of the code zone, which
+        // moves no object. The stop names its frames by roots and
+        // activations, which a collection keeps, as an unchecked
+        // evaluation's collections do.
         if checked {
-            self.serve_pending_collection();
+            self.serve_collections_before_checked_evaluation();
         }
         self.enter(|mutator| {
             let marked: Vec<Value<'_>> = compiled

@@ -1051,3 +1051,57 @@ fn the_moving_stress_modes_leave_a_checked_evaluation_alone() {
         assert!(safepoints > 0, "{lowering:?}: the modes ran");
     }
 }
+
+/// A hover whose small allocations reach eden's threshold is refused at
+/// the safepoint that would scavenge, before the scavenge: a scavenge
+/// copies the hover's own objects into a survivor space, below its marks,
+/// and promotes a program object old enough into the old space, above
+/// them, where `made_since` would take it for the hover's. With a small
+/// threshold, the program's own allocations before the stop scavenge
+/// often enough that `array` has aged in the survivor spaces; the hover
+/// then writes it after allocating past the threshold, and is refused for
+/// the scavenge, not let through and not refused for the write, `array`
+/// unchanged. A later hover at the stop answers: the scavenge was served
+/// before it took its marks.
+#[cfg(debug_assertions)]
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_needing_a_scavenge_is_refused() {
+    let hover = "| own | own:: Array new: 1.         1 to: 400 do: [:each | Array new: 1000].         array at: 1 put: 0. own at: 1 put: 0. 7";
+    for lowering in LOWERINGS {
+        let (mut interpreter, instance) = {
+            let module = ns_syntax::parse(HOVERS).expect("parse");
+            let resolved = ns_runtime::resolve(
+                module,
+                HOVERS.into(),
+                ns_runtime::SourceOrigin::File("hovers.ns".into()),
+            )
+            .expect("resolve");
+            let mut interpreter = Interpreter::bootstrap_with(lowering);
+            interpreter.set_scavenge_threshold(64 * 1024);
+            let class = interpreter.load_module(&resolved);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                "usingPlatform:",
+            );
+            (interpreter, instance)
+        };
+        let ((refused, element), _) =
+            to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
+                (
+                    refusal(evaluate(remote, hover, true)),
+                    label(evaluate(remote, "array at: 1", true)),
+                )
+            });
+        assert_eq!(
+            refused,
+            format!("{SIDE_EFFECT}it allocates too much"),
+            "{lowering:?}"
+        );
+        assert_eq!(
+            element, "nil",
+            "{lowering:?}: no program object was written"
+        );
+    }
+}
