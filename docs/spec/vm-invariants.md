@@ -3018,6 +3018,19 @@ Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`semantics.module.identity`](language/semantics.md#r-semantics.module.identity),
 [`image.verify.module-identity`](image-format.md#r-image.verify.module-identity)
 
+r[vm.mirror.effect-classified]
+Every mirror row has one effect class -- pure, heap read, heap write,
+control, reflective, input, output or resource -- which says the most
+its leaf may do, and a heap-write row says whether it writes only the
+objects it allocates, its subject or an identity hash. Only an input
+row answers a value taken from outside the virtual machine, and only a
+resource row one that depends on the virtual machine's resources -- the
+room left for an allocation; every other row answers a function of the
+program's state. Only an output row sends a value out of the virtual
+machine.
+
+Protects: [`vm.machine.stub-acts-as-interpreter`](#r-vm.machine.stub-acts-as-interpreter)
+
 ## The image loader
 
 r[vm.image.nothing-collects-while-placeholders]
