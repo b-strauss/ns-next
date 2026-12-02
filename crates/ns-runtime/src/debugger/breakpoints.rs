@@ -708,6 +708,16 @@ impl Breakpoints {
         self.evaluation.is_some()
     }
 
+    /// The allocation marks of the checked evaluation that runs; `None`
+    /// while none runs or the one that runs is unchecked. The run loop
+    /// asks at each safepoint, where an evaluation begins and ends, which
+    /// of its instantiations runs (`vm::run`).
+    pub(crate) fn checked_marks(&self) -> Option<crate::heap::AllocationMarks> {
+        self.evaluation
+            .as_ref()
+            .and_then(super::evaluation::RunningEvaluation::marks)
+    }
+
     /// Whether a token or a reach whose stop was not made waits for its
     /// frame's fetch of the slot again. The pause stress mode evaluates
     /// nothing then: the suspend stress mode follows the token only to the
@@ -742,6 +752,11 @@ impl Breakpoints {
     ) {
         self.evaluation = evaluation;
         self.refresh_follows_unwinds();
+    }
+
+    /// The expression the debugger evaluates, while it runs, read only.
+    pub(super) fn evaluation(&self) -> Option<&super::evaluation::RunningEvaluation> {
+        self.evaluation.as_ref()
     }
 
     /// The expression the debugger evaluates, while it runs.
@@ -2046,6 +2061,12 @@ impl Breakpoints {
     /// stress mode patched.
     pub(crate) fn stress_hits(&self) -> usize {
         self.stress_hits
+    }
+
+    /// Counts the breakpoint stress mode's hits from 0 again, its patches
+    /// kept: at the boot's end (`Interpreter::restart_stress_schedules`).
+    pub(crate) fn restart_stress_hits(&mut self) {
+        self.stress_hits = 0;
     }
 
     /// A step went on from a suspended frame.

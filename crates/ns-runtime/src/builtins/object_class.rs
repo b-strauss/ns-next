@@ -27,10 +27,9 @@ pub(crate) fn execute<'gc>(
             )
             .map(|answer| Ok(Value::boolean(answer)))
         }
-        ObjectPrimitive::Hash => Some(Ok(Value::small_integer(identity_hash_of(
-            &mut mutator.heap,
-            receiver,
-        ) as i64))),
+        ObjectPrimitive::Hash => Some(Ok(Value::small_integer(
+            identity_hash_of(mutator, receiver) as i64,
+        ))),
         ObjectPrimitive::PrintString => Some(Ok(Value::object(
             mutator.new_string("an Object".to_string()),
         ))),
@@ -61,13 +60,33 @@ pub(crate) fn identical<'gc>(heap: &Heap<'gc>, first: Value<'gc>, second: Value<
     }
 }
 
-fn identity_hash_of<'gc>(heap: &mut Heap<'gc>, value: Value<'gc>) -> u32 {
+fn identity_hash_of<'gc>(mutator: &mut Mutator<'gc>, value: Value<'gc>) -> u32 {
     match value.kind() {
         // A boxed float hashes as an immediate one does, since `identical`
         // makes it the same float as every other allocation of its bits.
-        ValueKind::Object(object) if heap.is_boxed_float(object) => 0,
-        ValueKind::Object(object) => heap.object_ensure_identity_hash(object),
+        ValueKind::Object(object) if mutator.heap.is_boxed_float(object) => 0,
+        ValueKind::Object(object) => match mutator.heap.object_identity_hash(object) {
+            0 => draw_identity_hash(mutator, object),
+            stored => stored,
+        },
         // Immediates are values and get no distinct identity hash.
         _ => 0,
+    }
+}
+
+/// The first identity hash `object` is asked for, drawn: from the
+/// program's counter, or, in a checked evaluation, which draws only for an
+/// object it made itself (`interpreter::checked`'s `allows_row` refuses
+/// the others before this leaf runs), from the evaluations' own, so that
+/// the program's next hash is the one it draws without the hover. Out of
+/// line: only an object's first request reads whether an evaluation is
+/// checked.
+#[cold]
+#[inline(never)]
+fn draw_identity_hash<'gc>(mutator: &mut Mutator<'gc>, object: ObjectReference<'gc>) -> u32 {
+    if mutator.breakpoints.checked_marks().is_some() {
+        mutator.heap.object_ensure_evaluation_identity_hash(object)
+    } else {
+        mutator.heap.object_ensure_identity_hash(object)
     }
 }

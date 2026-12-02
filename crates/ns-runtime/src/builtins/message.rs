@@ -3,7 +3,11 @@
 //! decided by `Mutator::decide_send` -- §5.5's lookupPublic, then
 //! `doesNotUnderstand:` -- so that a message a program built reaches no
 //! protected or private method. It answers the step the send decided,
-//! which the run loop runs as any send's; it runs nothing itself.
+//! which the run loop runs as any send's; it runs nothing itself. Within
+//! a checked evaluation the send is decided by that evaluation's own copy
+//! of the send path (`Mutator::decide_send_where_it_runs`), so that a
+//! leaf or a setter the message reaches is checked as a send the
+//! evaluation made itself (`interpreter::checked`).
 //!
 //! A message whose arguments are not as many as its selector takes is not
 //! understood, whatever its receiver has: no method takes that selector
@@ -35,7 +39,7 @@ pub(crate) fn execute<'gc>(
             let delivered = Arguments::Values(&message_arguments.as_slice());
             let decided = match mutator.heap.symbol_value(selector) {
                 Some(interned) if interned.arity() == message_arguments.len() => {
-                    mutator.decide_send(receiver, interned, delivered)
+                    mutator.decide_send_where_it_runs(receiver, interned, delivered)
                 }
                 // An interned selector given another number of arguments
                 // than it takes: no method takes it with that many.

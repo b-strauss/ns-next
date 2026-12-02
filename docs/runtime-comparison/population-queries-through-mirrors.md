@@ -80,8 +80,8 @@ optimized frames hold virtually (`:208-219`).
 
 ## How ns-next could build it
 
-1. Mirror rows, reflective by class
-   ([effect-classes-on-mirror-rows.md](effect-classes-on-mirror-rows.md)),
+1. Mirror rows of the reflective effect class
+   (`r[vm.mirror.effect-classified]`; `crates/ns-runtime/src/builtins/effect.rs`),
    that run as exits: the run loop serves them at a safepoint, where
    every frame is the interpreter's (`r[vm.machine.observers-after-exit]`).
 2. The walk: the collector's strong trace (`strong_pointer_ranges`),

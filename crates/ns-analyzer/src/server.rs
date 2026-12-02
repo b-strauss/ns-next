@@ -33,6 +33,7 @@ use crate::breakable::{self, Breakable};
 use crate::code_actions;
 use crate::document_symbols;
 use crate::documents::LineIndex;
+use crate::expression_at;
 use crate::file_uri::file_path_of;
 use crate::folding;
 use crate::hover;
@@ -150,6 +151,7 @@ fn answer(
         breakable::METHOD => breakable_lines_of(documents, breakable, request),
         method_names::METHOD => method_names_of(documents, request),
         method_names::IDENTITY_METHOD => module_identity_of(documents, request),
+        expression_at::METHOD => expression_at_of(documents, request),
         _ => Response::new_err(
             request.id,
             ErrorCode::MethodNotFound as i32,
@@ -329,6 +331,60 @@ fn module_identity_of(documents: &HashMap<String, Document>, request: Request) -
         encode,
         serde_json::Value::Null,
     )
+}
+
+/// The expression the debugger's value hint evaluates at a position of a
+/// document (`expression_at.rs`): `{"range", "expression", "scope",
+/// "shadows", "version"}`, the range the editor marks, the text evaluated,
+/// the code body a frame must stand in to evaluate it, the bodies inside
+/// that one it must not stand in, and the version of the document they
+/// were computed for, `null` for one read from disk, which has none;
+/// `null` where nothing is evaluated, for a position outside the
+/// document and for a URI that names no readable file. A document never
+/// opened is read from disk, as a library's file the debugger stopped in
+/// may be one the client did not open.
+fn expression_at_of(documents: &HashMap<String, Document>, request: Request) -> Response {
+    let params: lsp_types::TextDocumentPositionParams = match serde_json::from_value(request.params)
+    {
+        Ok(params) => params,
+        Err(error) => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                format!("malformed {} request: {error}", expression_at::METHOD),
+            );
+        }
+    };
+    let encode = |document: &Document, version: Option<i32>| -> Option<serde_json::Value> {
+        let offset = document
+            .line_index
+            .offset(&document.text, params.position)?;
+        let found = expression_at::expression_at(
+            &document.analysis.expression_index,
+            &document.text,
+            offset,
+        )?;
+        let range = |span: Span| {
+            Range::new(
+                document.line_index.position(&document.text, span.start),
+                document.line_index.position(&document.text, span.end),
+            )
+        };
+        let shadows: Vec<Range> = found.shadows.iter().map(|span| range(*span)).collect();
+        Some(serde_json::json!({
+            "range": range(found.range),
+            "expression": found.expression,
+            "scope": range(found.scope),
+            "shadows": shadows,
+            "version": version,
+        }))
+    };
+    let uri = &params.text_document.uri;
+    let answer = match documents.get(uri.as_str()) {
+        Some(document) => encode(document, Some(document.version)),
+        None => document_on_disk(uri).and_then(|document| encode(&document, None)),
+    };
+    Response::new_ok(request.id, answer.unwrap_or(serde_json::Value::Null))
 }
 
 /// The answer `encode` makes of the document a request's `textDocument`

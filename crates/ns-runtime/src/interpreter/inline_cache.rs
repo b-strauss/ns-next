@@ -2133,9 +2133,10 @@ fn public_key<'send, 'gc>(heap: &Heap<'gc>, receiver: &'send Value<'gc>) -> Send
 }
 
 /// An explicit-receiver send (§5.5), cached (`docs/design/dispatch.md`, "A
-/// send, step by step").
+/// send, step by step"), in the run loop's instantiation `CHECKED`
+/// (`Mutator::act`), as every send kind's path below is.
 #[inline(always)]
-pub(crate) fn send_public<'gc>(
+pub(crate) fn send_public<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     feedback_base: FeedbackBase,
     family_size: u32,
@@ -2145,10 +2146,10 @@ pub(crate) fn send_public<'gc>(
     arguments: Arguments<'_, 'gc>,
 ) -> Result<Step<'gc>, Signal<'gc>> {
     let Some(index) = site_index(feedback_base, family_size, site) else {
-        return mutator.decide_send(receiver, selector, arguments);
+        return mutator.decide_send_in::<CHECKED>(receiver, selector, arguments);
     };
     let key = public_key(&mutator.heap, &receiver);
-    cached(
+    cached::<CHECKED>(
         mutator,
         index,
         key,
@@ -2278,7 +2279,7 @@ fn resolve_lexical_send<'send, 'gc>(
     reason = "the site, its guard and the closures that decide a miss are passed separately so the hit path builds nothing"
 )]
 #[inline(always)]
-pub(crate) fn send_lexical<'gc>(
+pub(crate) fn send_lexical<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     feedback_base: FeedbackBase,
@@ -2296,7 +2297,7 @@ pub(crate) fn send_lexical<'gc>(
         site,
         declaration_code,
     ) else {
-        return decide_lexical_send(
+        return decide_lexical_send::<CHECKED>(
             mutator,
             activation,
             depth,
@@ -2307,12 +2308,12 @@ pub(crate) fn send_lexical<'gc>(
     };
     let (enclosing, origin) = lexical_receiver(&mutator.heap, activation, depth);
     let Some(private) = privacy else {
-        return send_lexical_first(
+        return send_lexical_first::<CHECKED>(
             mutator, index, enclosing, origin, depth, selector, arguments,
         );
     };
     let key = lexical_key(&mutator.heap, &enclosing, origin, depth, private);
-    cached(
+    cached::<CHECKED>(
         mutator,
         index,
         key,
@@ -2339,7 +2340,7 @@ fn lexical_dispatch_id<'gc>(
 /// A vacant lexical site's first send: `decided_lexical_first`'s
 /// decision, acted on.
 #[inline(never)]
-fn send_lexical_first<'gc>(
+fn send_lexical_first<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     index: usize,
     enclosing: Value<'gc>,
@@ -2350,7 +2351,7 @@ fn send_lexical_first<'gc>(
 ) -> Result<Step<'gc>, Signal<'gc>> {
     let (resolved, base, _) =
         decided_lexical_first(mutator, index, enclosing, origin, depth, selector);
-    mutator.act_with_base(resolved, base, enclosing, selector, arguments)
+    mutator.act_with_base::<CHECKED>(resolved, base, enclosing, selector, arguments)
 }
 
 /// A vacant lexical site's first decision, for `send_lexical_first` and
@@ -2492,7 +2493,7 @@ fn super_key<'send, 'gc>(
 /// two errors are raised by the uncached path, which is where a send
 /// without a `current_class` or a superclass goes.
 #[inline(always)]
-pub(crate) fn send_super<'gc>(
+pub(crate) fn send_super<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     feedback_base: FeedbackBase,
@@ -2504,11 +2505,11 @@ pub(crate) fn send_super<'gc>(
     let Some((index, current_class, superclass)) =
         super_site(mutator, activation, feedback_base, family_size, site)
     else {
-        return decide_super_send(mutator, activation, selector, arguments);
+        return decide_super_send::<CHECKED>(mutator, activation, selector, arguments);
     };
     let self_value = mutator.heap.activation_receiver(activation);
     let key = super_key(&mutator.heap, &self_value, current_class, superclass);
-    cached(
+    cached::<CHECKED>(
         mutator,
         index,
         key,
@@ -2549,7 +2550,7 @@ fn site_target(mutator: &Mutator<'_>, index: usize, guard: DispatchId) -> Option
 /// N, for the `Lexical` rule's payload; it is never called here, only handed
 /// to `miss`, so a hit costs nothing for it.
 #[inline(always)]
-fn cached<'gc>(
+fn cached<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     index: usize,
     key: SendKey<'_, 'gc>,
@@ -2561,9 +2562,15 @@ fn cached<'gc>(
     if let Some(target) = site_target(mutator, index, key.guard)
         && let Some((resolved, base)) = materialize(mutator, target, key)
     {
-        return mutator.act_with_base(resolved, base, *key.receiver, selector, arguments);
+        return mutator.act_with_base::<CHECKED>(
+            resolved,
+            base,
+            *key.receiver,
+            selector,
+            arguments,
+        );
     }
-    miss(
+    miss::<CHECKED>(
         mutator,
         index,
         key.guard,
@@ -2592,7 +2599,7 @@ fn cached<'gc>(
     reason = "the key's parts are passed one by one so that the hit path builds no key in memory"
 )]
 #[inline(never)]
-fn miss<'gc>(
+fn miss<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     index: usize,
     guard: DispatchId,
@@ -2623,11 +2630,11 @@ fn miss<'gc>(
         resolve,
         #[inline(always)]
         |mutator, resolved, base| {
-            mutator.act_with_base(resolved, base, receiver, selector, arguments)
+            mutator.act_with_base::<CHECKED>(resolved, base, receiver, selector, arguments)
         },
         |mutator, resolved| {
             mutator.check_super_handler_slot(&resolved, receiver)?;
-            mutator.act(resolved, receiver, selector, arguments)
+            mutator.act::<CHECKED>(resolved, receiver, selector, arguments)
         },
     )
 }
@@ -5002,7 +5009,7 @@ mod tests {
             };
             assert!(Rc::ptr_eq(recorded, &found_code));
             let (hit, _) = materialize(mutator, target, key).expect("a hit");
-            match mutator.act(hit, receiver, Symbol::NEW, Arguments::NONE) {
+            match mutator.act::<false>(hit, receiver, Symbol::NEW, Arguments::NONE) {
                 Ok(crate::interpreter::Step::Factory { code, .. }) => {
                     assert!(
                         Rc::ptr_eq(&code, &found_code),

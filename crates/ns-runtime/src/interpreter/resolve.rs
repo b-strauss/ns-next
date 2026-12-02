@@ -339,15 +339,23 @@ impl<'gc> Mutator<'gc> {
     /// 1.9%/2.6% faster than a decision behind a function boundary
     /// (`docs/design/execution.md`, "What primitives as method-table entries
     /// moved").
+    ///
+    /// `CHECKED` is the run loop's instantiation that sends it (`vm::run`):
+    /// the send path of a checked evaluation reaches what a send runs, a
+    /// fast path's leaf or a slot's accessor, through its own copy of this,
+    /// so that what that copy checks of a checked evaluation's effects
+    /// costs every other send nothing (`docs/design/debugger.md`,
+    /// "Evaluation"). Every caller outside the run loop's send path is the
+    /// program's, `false`.
     #[inline(always)]
-    pub(crate) fn act(
+    pub(crate) fn act<const CHECKED: bool>(
         &mut self,
         resolved: Resolved<'gc>,
         receiver: Value<'gc>,
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
-        self.act_with_base(
+        self.act_with_base::<CHECKED>(
             resolved,
             FeedbackBase::NOT_ASSIGNED,
             receiver,
@@ -360,7 +368,7 @@ impl<'gc> Mutator<'gc> {
     /// knows its target's family, so the push need not ask the map. The one
     /// executor both paths share; `act` is this with `NOT_ASSIGNED`.
     #[inline(always)]
-    pub(crate) fn act_with_base(
+    pub(crate) fn act_with_base<const CHECKED: bool>(
         &mut self,
         resolved: Resolved<'gc>,
         feedback_base: FeedbackBase,
@@ -386,6 +394,16 @@ impl<'gc> Mutator<'gc> {
                             return Ok(Step::Value(Value::object(self.builtin_class(kind))));
                         }
                         Some(MethodFastPath::Mirror(primitive)) => {
+                            // The leaf's receiver is the send's; the row's
+                            // reported selector is the method's own.
+                            if CHECKED {
+                                crate::interpreter::checked::allows_row(
+                                    self,
+                                    Primitive::Mirror(primitive),
+                                    receiver,
+                                    selector.as_str(),
+                                )?;
+                            }
                             if let Some(result) = crate::interpreter::mirror::execute_method(
                                 self, primitive, receiver, selector, arguments,
                             ) {
@@ -482,7 +500,7 @@ impl<'gc> Mutator<'gc> {
                 recorded_guard,
             } => match chain {
                 Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand => {
-                    self.act_handler_slot(kind, field, receiver, selector, arguments)
+                    self.act_handler_slot::<CHECKED>(kind, field, receiver, selector, arguments)
                 }
                 // §6.3.2: a slot's accessors answer a send exactly when a
                 // method with the slot's accessibility would; `super x`
@@ -502,7 +520,7 @@ impl<'gc> Mutator<'gc> {
                     {
                         return Err(self.no_longer_has_the_slots(receiver, level, selector));
                     }
-                    self.decide_slot_accessor(receiver, kind, selector, field, arguments)
+                    self.decide_slot_accessor::<CHECKED>(receiver, kind, selector, field, arguments)
                 }
             },
             // §6: the implicit accessor a nested declaration defines is
@@ -521,7 +539,12 @@ impl<'gc> Mutator<'gc> {
                 declaring_class,
                 field,
                 ..
-            } => nested::nested_class(self, receiver, &mixin, declaring_class, field),
+            } => {
+                if CHECKED {
+                    crate::interpreter::checked::allows_nested_class(self, receiver, &mixin)?;
+                }
+                nested::nested_class(self, receiver, &mixin, declaring_class, field)
+            }
             // A primitive entry is a mirror row, and a mirror row's failure
             // path is its block: `builtins::execute` answers `Some` for every
             // one, so no primitive passes its level over any more. The
@@ -537,8 +560,13 @@ impl<'gc> Mutator<'gc> {
                 Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand => {
                     Err(unhandled_error(receiver, selector))
                 }
-                _ => crate::builtins::execute(self, primitive, receiver, selector, arguments)
-                    .unwrap_or_else(|| Err(unhandled_error(receiver, selector))),
+                _ => {
+                    if CHECKED {
+                        self.allows_primitive_entry(primitive, receiver, selector, arguments)?;
+                    }
+                    crate::builtins::execute(self, primitive, receiver, selector, arguments)
+                        .unwrap_or_else(|| Err(unhandled_error(receiver, selector)))
+                }
             },
             // §6.3's factory entry, its body activated on the receiver with
             // no re-check: the lookup found it on the receiver's own
@@ -610,7 +638,7 @@ impl<'gc> Mutator<'gc> {
             }
             _ => return None,
         }
-        match self.act_with_base(
+        match self.act_with_base::<false>(
             resolved,
             FeedbackBase::NOT_ASSIGNED,
             receiver,
@@ -620,6 +648,30 @@ impl<'gc> Mutator<'gc> {
             Ok(Step::Value(value)) => Some(value),
             _ => None,
         }
+    }
+
+    /// `checked::allows_row` for a primitive entry of a method table, which
+    /// a checked evaluation's `act` runs: a send to the VM mirror object,
+    /// whose leaf's subject is the send's first argument and whose refusal
+    /// names the row's reported selector, or another leaf, whose subject
+    /// is the receiver and whose selector is the send's.
+    #[cold]
+    #[inline(never)]
+    fn allows_primitive_entry(
+        &self,
+        primitive: Primitive,
+        receiver: Value<'gc>,
+        selector: Symbol,
+        arguments: Arguments<'_, 'gc>,
+    ) -> Result<(), Signal<'gc>> {
+        let (subject, reported) = match primitive {
+            Primitive::Mirror(row) => (
+                arguments.try_get(&self.heap, 0).unwrap_or(Value::nil()),
+                crate::builtins::primitive::mirror_entry(row).reported,
+            ),
+            _ => (receiver, selector.as_str()),
+        };
+        crate::interpreter::checked::allows_row(self, primitive, subject, reported)
     }
 
     /// A `doesNotUnderstand:` handler that is a method: activated on the
@@ -657,7 +709,7 @@ impl<'gc> Mutator<'gc> {
     /// handler, and stores the message.
     #[cold]
     #[inline(never)]
-    fn act_handler_slot(
+    fn act_handler_slot<const CHECKED: bool>(
         &mut self,
         kind: AccessorKind,
         field: usize,
@@ -666,7 +718,7 @@ impl<'gc> Mutator<'gc> {
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let message = self.handler_message(selector, arguments);
-        self.decide_slot_accessor(
+        self.decide_slot_accessor::<CHECKED>(
             receiver,
             kind,
             Symbol::DOES_NOT_UNDERSTAND,
@@ -709,13 +761,28 @@ impl<'gc> Mutator<'gc> {
             }
             Resolved::Slot { kind, field, .. } => {
                 let message = self.message_of(Value::object(selector), arguments);
-                self.decide_slot_accessor(
-                    receiver,
-                    kind,
-                    Symbol::DOES_NOT_UNDERSTAND,
-                    field,
-                    Arguments::Values(&[message].as_slice()),
-                )
+                let messages = [message];
+                let arguments = Arguments::Values(&messages.as_slice());
+                // A checked evaluation's `sendTo:` writes the setter's
+                // slot through its own copy, which checks the write
+                // (`interpreter::checked`).
+                if self.breakpoints.checked_marks().is_some() {
+                    self.decide_slot_accessor::<true>(
+                        receiver,
+                        kind,
+                        Symbol::DOES_NOT_UNDERSTAND,
+                        field,
+                        arguments,
+                    )
+                } else {
+                    self.decide_slot_accessor::<false>(
+                        receiver,
+                        kind,
+                        Symbol::DOES_NOT_UNDERSTAND,
+                        field,
+                        arguments,
+                    )
+                }
             }
             // The error names the selector by its text; its `Symbol` is
             // `doesNotUnderstand:`'s, since the text has none and a run
@@ -859,7 +926,7 @@ mod tests {
                 Some(MethodFastPath::BuiltinClass(BuiltinClass::String))
             );
             let string = mutator.builtin_class(BuiltinClass::String);
-            match mutator.act_with_base(
+            match mutator.act_with_base::<false>(
                 resolved,
                 FeedbackBase::NOT_ASSIGNED,
                 receiver,
@@ -1006,7 +1073,7 @@ mod tests {
         let mut interpreter = Interpreter::bootstrap();
         interpreter.enter(|mutator| {
             let resolved = mutator.resolve_public(Value::small_integer(3), Symbol::intern("+"));
-            match mutator.act(
+            match mutator.act::<false>(
                 resolved,
                 Value::small_integer(3),
                 Symbol::intern("+"),

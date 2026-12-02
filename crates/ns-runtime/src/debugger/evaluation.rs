@@ -14,6 +14,7 @@
 //! remote's departure, aborts it (`abort`): the debugger's termination
 //! signal, unwound from the top, which its base ends.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::PoisonError;
@@ -29,7 +30,7 @@ use super::{
     Stop,
 };
 use crate::bytecode::{CompiledCode, may_have_run};
-use crate::heap::{ActivationReference, FrameReference, NewClosure};
+use crate::heap::{ActivationReference, AllocationMarks, FrameReference, NewClosure};
 use crate::interpreter::{
     Arguments, EVALUATION_DEPTH_RESERVE, FeedbackBase, MAX_ACTIVATION_DEPTH, Mutator, Step,
     StepArguments,
@@ -66,6 +67,12 @@ pub(crate) const NO_SOURCE: &str = "the frame's source is not known";
 /// activation.
 pub(crate) const NO_ROOM: &str = "the stack has no room for the evaluation";
 
+/// What precedes what a checked evaluation would change in the error that
+/// ends it -- "`at:put:` writes an object made before it", "`show:`
+/// writes output" -- so that the hover shows why it answered nothing
+/// (`docs/design/debugger.md`, "Evaluation"; `interpreter::checked`).
+pub(crate) const SIDE_EFFECT: &str = "the evaluation would change the program: ";
+
 /// An expression compiled for an evaluation, and the marked objects it
 /// names, in the order its block takes them as arguments
 /// (`docs/design/debugger.md`, "Marking objects").
@@ -86,6 +93,51 @@ pub(crate) struct RunningEvaluation {
     /// its base, the termination's signal, answers that it was aborted,
     /// whatever an `ensure:` block it ran raised on the way.
     aborted: bool,
+    /// For a checked evaluation, where the next allocation went when it
+    /// was pushed, which tells the objects it made from the program's;
+    /// `None` for an unchecked one. While it is `Some` the run loop runs
+    /// its checked instantiation (`vm::run`; `docs/design/debugger.md`,
+    /// "Evaluation").
+    marks: Option<AllocationMarks>,
+    /// The first refusal that ended a checked evaluation
+    /// (`interpreter::checked`), recorded where it is raised -- which reads
+    /// the evaluation through a shared borrow, hence the cell -- and
+    /// answered alone, whatever the unwind it starts meets on the way to
+    /// the base: an exception's `terminate:` before it, a second refusal in
+    /// an `ensure:` block after it.
+    refusal: RefCell<Option<Refusal>>,
+}
+
+/// Why a checked evaluation was refused.
+pub(crate) struct Refusal {
+    /// What it would change, after `SIDE_EFFECT`.
+    description: String,
+    /// Whether a collection refused it, which a run of it again once the
+    /// collection was served may not need.
+    for_a_collection: bool,
+}
+
+impl RunningEvaluation {
+    /// The allocation marks of a checked evaluation; `None` for an
+    /// unchecked one.
+    pub(crate) fn marks(&self) -> Option<AllocationMarks> {
+        self.marks
+    }
+}
+
+/// Records that the running checked evaluation is refused, the refusal's
+/// text `description`, for a collection when `for_a_collection` is set:
+/// kept only when it is the first.
+pub(crate) fn refused(mutator: &Mutator<'_>, description: &str, for_a_collection: bool) {
+    if let Some(evaluation) = mutator.breakpoints.evaluation() {
+        let mut refusal = evaluation.refusal.borrow_mut();
+        if refusal.is_none() {
+            *refusal = Some(Refusal {
+                description: String::from(description),
+                for_a_collection,
+            });
+        }
+    }
 }
 
 /// What an evaluation answered, held until the stop takes it.
@@ -94,6 +146,9 @@ pub(crate) enum Outcome {
     Error {
         description: String,
         exception: Option<Root>,
+        /// Whether a checked evaluation was refused for a collection, which
+        /// the stop runs once more once the collection was served.
+        for_a_collection: bool,
     },
     Aborted,
 }
@@ -424,7 +479,9 @@ fn assignabilities(
 }
 
 /// Begins evaluating `code`, compiled by `compile` for the frame at index
-/// `frame` of `stop`'s stack, with `arguments`, its parameters: the frame
+/// `frame` of `stop`'s stack, with `arguments`, its parameters -- checked,
+/// interpreted in the run loop's checked instantiation, when `checked` is
+/// set, with the allocation marks taken as it is pushed: the frame
 /// loses the registers the leftover analysis finds tainted at the program
 /// counter it stores, which a block reading it by reference would read
 /// otherwise, is reified, as a `MakeClosure` in it would reify it, and goes
@@ -448,6 +505,7 @@ pub(crate) fn begin<'gc>(
     frame: usize,
     code: Rc<CompiledCode>,
     arguments: &[Value<'gc>],
+    checked: bool,
 ) -> Result<(), &'static str> {
     let frames = stop.frames(mutator);
     let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
@@ -457,19 +515,22 @@ pub(crate) fn begin<'gc>(
         code,
         arguments,
         Continuation::Evaluated,
+        checked,
     )
 }
 
 /// `begin` in `stack_frame`, the frame `code` was compiled for, its base
 /// going on with `then` once it returns: `Continuation::Evaluated`, or,
 /// for a method breakpoint's condition at an exit by an unwind,
-/// `Continuation::ExitEvaluated` with the unwind it interrupted.
+/// `Continuation::ExitEvaluated` with the unwind it interrupted; checked
+/// when `checked` is set.
 pub(crate) fn begin_in<'gc>(
     mutator: &mut Mutator<'gc>,
     stack_frame: &StackFrame,
     code: Rc<CompiledCode>,
     arguments: &[Value<'gc>],
     then: Continuation<'gc>,
+    checked: bool,
 ) -> Result<(), &'static str> {
     if let StackFrame::Running(activation) = stack_frame {
         mutator.heap.nil_tainted_registers(*activation);
@@ -477,6 +538,10 @@ pub(crate) fn begin_in<'gc>(
     }
     let captured_frame = stack::reified(&mut mutator.heap, stack_frame);
     retain_reached_frames(mutator, captured_frame, farthest_reach(&code));
+    // Taken before the expression's closure is made, so that the closure,
+    // the evaluation's own, counts among what it made; the stopped frame's
+    // object, reified above, is the program's.
+    let marks = checked.then(|| mutator.heap.allocation_marks());
     let closure = mutator.new_closure(NewClosure {
         code,
         captured_frame,
@@ -491,6 +556,8 @@ pub(crate) fn begin_in<'gc>(
         Some(RunningEvaluation {
             exception: None,
             aborted: false,
+            marks,
+            refusal: RefCell::new(None),
         }),
         raise,
     );
@@ -576,16 +643,34 @@ pub(crate) fn ended_by<'gc>(
 
 /// The answer of the running evaluation `error` ended: the error,
 /// described with the exception whose default action ended it, when one
-/// did -- or that the debugger aborted it.
+/// did -- or that the debugger aborted it, or the refusal that ended a
+/// checked one alone, which says what the evaluation would have changed
+/// whatever else ended on the way to its base.
 fn ending<'gc>(mutator: &mut Mutator<'gc>, error: &NewspeakError<'gc>) -> Outcome {
-    let (exception, aborted) = mutator
-        .breakpoints
-        .evaluation_mut()
-        .map_or((None, false), |evaluation| {
-            (evaluation.exception.take(), evaluation.aborted)
-        });
+    let (exception, aborted, refusal) =
+        mutator
+            .breakpoints
+            .evaluation_mut()
+            .map_or((None, false, None), |evaluation| {
+                (
+                    evaluation.exception.take(),
+                    evaluation.aborted,
+                    evaluation.refusal.get_mut().take(),
+                )
+            });
     if aborted {
         return Outcome::Aborted;
+    }
+    if let Some(Refusal {
+        description,
+        for_a_collection,
+    }) = refusal
+    {
+        return Outcome::Error {
+            description,
+            exception: None,
+            for_a_collection,
+        };
     }
     let description = match &exception {
         Some(exception) => {
@@ -597,6 +682,7 @@ fn ending<'gc>(mutator: &mut Mutator<'gc>, error: &NewspeakError<'gc>) -> Outcom
     Outcome::Error {
         description,
         exception,
+        for_a_collection: false,
     }
 }
 
@@ -650,6 +736,18 @@ pub(crate) fn abort(mutator: &mut Mutator<'_>) {
 /// The evaluation's answer, taken by the stop that re-enters.
 pub(crate) fn take_outcome(mutator: &mut Mutator<'_>) -> Option<Outcome> {
     mutator.breakpoints.evaluated.take()
+}
+
+/// Whether the evaluation that ended was refused for a collection
+/// (`interpreter::checked::refused_to_collect`).
+pub(crate) fn ended_for_a_collection(mutator: &Mutator<'_>) -> bool {
+    matches!(
+        mutator.breakpoints.evaluated,
+        Some(Outcome::Error {
+            for_a_collection: true,
+            ..
+        })
+    )
 }
 
 /// Whether an evaluation ended and its answer waits for the stop.

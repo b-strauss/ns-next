@@ -178,6 +178,10 @@ pub(crate) struct Stop {
     /// The name of the variable the running evaluation sets
     /// (`Command::SetVariable`), whose value it answers as the variable.
     setting: Option<String>,
+    /// The checked `Command::Evaluate` the running evaluation runs, until
+    /// it ended or ran once more: one a collection refused is begun again
+    /// once the collection was served (`Interpreter::serve_evaluation`).
+    again: Option<Command>,
     /// The targets of a smart step into, computed at the first command
     /// that names them and kept until the program goes on, so that an id
     /// `StepInTargets` answered names the same target at
@@ -476,6 +480,7 @@ impl StressReader {
                             .extend(evaluated.iter().map(|(name, _)| Command::Evaluate {
                                 frame: 0,
                                 expression: name.clone(),
+                                checked: false,
                             }));
                         self.expected.extend(evaluated);
                     }
@@ -1051,9 +1056,45 @@ impl Interpreter {
             .as_mut()
             .and_then(|debugger| debugger.stop.take())
             .expect("internal: the stop is kept");
+        if let Some(command) = stop.again.take()
+            && self.enter(|mutator| evaluation::ended_for_a_collection(mutator))
+        {
+            return Some(self.evaluate_again(stop, &command));
+        }
         let answer = self.evaluation_answer(&mut stop);
         self.answer(&mut stop.source, answer);
         Some(self.serve_stop(stop))
+    }
+
+    /// Begins `command`, the checked evaluation `stop` is kept for, once
+    /// more: its first run was refused for a collection, which changed
+    /// nothing, so that a hover whose few allocations happened to cross
+    /// eden's threshold answers rather than be refused for it. Its answer
+    /// goes; `begin_evaluation` serves the pending collections before the
+    /// marks are taken again, and the stop is kept for the second run, which
+    /// answers whatever it ends with, refused for a collection too. Should
+    /// it not begin, the stop answers the reason and serves on.
+    fn evaluate_again(&mut self, mut stop: Stop, command: &Command) -> Served {
+        self.enter(|mutator| drop(evaluation::take_outcome(mutator)));
+        // The first run may have moved the frames its begin walked: walked
+        // again for the second.
+        stop.frames = None;
+        stop.values.forget_cached();
+        match self.begin_evaluation(&mut stop, command) {
+            Ok(()) => {
+                // As after the first begin: the second run may move them too.
+                stop.frames = None;
+                stop.values.forget_cached();
+                if let Some(debugger) = &mut self.debugger {
+                    debugger.stop = Some(stop);
+                }
+                Served::Evaluate
+            }
+            Err(reason) => {
+                self.refuse(&mut stop.source, command, &reason);
+                self.serve_stop(stop)
+            }
+        }
     }
 
     /// What `stop`, kept for an evaluation that ended, answers its agent:
@@ -1080,6 +1121,7 @@ impl Interpreter {
                 evaluation::Outcome::Error {
                     description,
                     exception,
+                    ..
                 } => {
                     let exception = exception
                         .map_or_else(Value::nil, |exception| mutator.heap.fetch(&exception));
@@ -1713,6 +1755,7 @@ impl Interpreter {
             after,
             evaluated: false,
             setting: None,
+            again: None,
             targets: None,
         };
         self.answer(
@@ -1968,6 +2011,8 @@ impl Interpreter {
                             stop.evaluated = true;
                             stop.frames = None;
                             stop.values.forget_cached();
+                            stop.again = matches!(command, Command::Evaluate { checked: true, .. })
+                                .then(|| command.clone());
                             stop.setting = match command {
                                 Command::SetVariable { name, .. } => Some(name),
                                 _ => None,
@@ -2057,7 +2102,11 @@ impl Interpreter {
         #[cfg(debug_assertions)]
         let mut compilations = std::mem::take(&mut self.stress_compilations);
         let compiled = self.enter(|mutator| match command {
-            Command::Evaluate { frame, expression } => {
+            Command::Evaluate {
+                frame,
+                expression,
+                checked,
+            } => {
                 #[cfg(debug_assertions)]
                 if matches!(stop.source, CommandSource::Reader(_)) {
                     return evaluation::compile_for_stress(
@@ -2067,30 +2116,41 @@ impl Interpreter {
                         expression,
                         &mut compilations,
                     )
-                    .map(|code| (*frame, code));
+                    .map(|code| (*frame, *checked, code));
                 }
-                evaluation::compile(mutator, stop, *frame, expression).map(|code| (*frame, code))
+                evaluation::compile(mutator, stop, *frame, expression)
+                    .map(|code| (*frame, *checked, code))
             }
             Command::SetVariable {
                 frame,
                 name,
                 expression,
             } => evaluation::compile_assignment(mutator, stop, *frame, name, expression)
-                .map(|code| (*frame, code)),
+                .map(|code| (*frame, false, code)),
             _ => unreachable!("internal: only an `Evaluate` and a `SetVariable` evaluate"),
         });
         #[cfg(debug_assertions)]
         {
             self.stress_compilations = compilations;
         }
-        let (frame, compiled) = compiled?;
+        let (frame, checked, compiled) = compiled?;
+        // A checked evaluation's marks mean nothing past a collection, which
+        // ends it refused: every one still pending -- an earlier one's,
+        // refused for it, or the stopped stretch's -- is served before they
+        // are taken, before a pending compaction of the code zone, which
+        // moves no object. The stop names its frames by roots and
+        // activations, which a collection keeps, as an unchecked
+        // evaluation's collections do.
+        if checked {
+            self.serve_collections_before_checked_evaluation();
+        }
         self.enter(|mutator| {
             let marked: Vec<Value<'_>> = compiled
                 .marked
                 .iter()
                 .map(|root| mutator.heap.fetch(root))
                 .collect();
-            evaluation::begin(mutator, stop, frame, compiled.code, &marked)
+            evaluation::begin(mutator, stop, frame, compiled.code, &marked, checked)
         })
         .map_err(String::from)
     }

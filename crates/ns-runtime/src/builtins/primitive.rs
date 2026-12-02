@@ -3380,6 +3380,12 @@ fn mirror_row(index: usize) -> MirrorPrimitive {
     )
 }
 
+/// The selector and the leaf of every row of `MIRROR`, in the table's
+/// order: what a test holds the rows' classes to (`Primitive::effect`).
+pub fn mirror_rows() -> impl Iterator<Item = (&'static str, Primitive)> {
+    MIRROR.iter().map(|entry| (entry.selector, entry.primitive))
+}
+
 /// The row `primitive` names.
 pub fn mirror_entry(primitive: MirrorPrimitive) -> &'static MirrorEntry {
     &MIRROR[primitive.index()]

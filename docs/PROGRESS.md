@@ -88,6 +88,7 @@ first.
 | Faster stress runs, round 2 -- the golden harness finding its goldens in one walk and building only the trials a filter selects, vacating the caches writing only the entries that hold something, a stop's tables hashing with the identity hasher, the optimizer's liveness iterating set bits and reaching its fixed point a word at a time with its intervals found once per compile, the resolver finding duplicate names in one pass, the remembered set's and the cells' verifications at a fraction of their cost, a mixin keeping only its declaration's header, and the unreached list measured afresh | Complete | 2026-11-30 | [faster-stress-runs-2](superpowers/plans/2026-11-30-1000-faster-stress-runs-2.md) |
 | The gates in the pull request's CI -- the end-of-batch gates moved from the development machine to the pull request, the suites built once per platform into a nextest archive every stress, image, cache and benchmark job runs from, the stress modes under the optimized lowering at a pull request and under both nightly on Linux, macOS and Windows, one runtime path filter, line tables only in the CI's debug builds, and the plugin's tests building the binaries as the suite does | Complete | 2026-11-30 | [ci-gates](superpowers/plans/2026-11-30-1341-ci-gates.md) |
 | `Message` to Primordial Soup's protocol, from a trial run of its test suites -- `Message` immutable with the primary factory `selector:arguments:`, a String selector its Symbol, arguments in a Collection a new Array and nil `{}`, `Message selector:`; `MessageNotUnderstood receiver:message:`; a message sent with the wrong number of arguments not understood, where a leaf or a slot accessor read or dropped one at exit status 0 (`runtime.message-send`); `IndexedCollection` handed out by `platform kernel` and `platform collections`; no class over a metaclass (`semantics.class.metaclass-not-subclassed`) | Complete | 2026-12-01 | -- |
+| An effect class on every row of the VM mirror, and the editor's hover evaluated checked -- each of the 278 rows pure, heap read, heap write (of what it allocates, its subject or an identity hash), control, reflective, input, output or resource, by one exhaustive match (`builtins/effect.rs`, `vm.mirror.effect-classified`); a checked evaluation, interpreted in the run loop's second instantiation, writing only what it made since its allocation marks, running a leaf by its class, drawing identity hashes from a counter of its own, moving no object, and refused with the change it would make (`interpreter/checked.rs`, `vm.activation.evaluation-checked`); the DAP agent checking an `evaluate` of the context `hover`, the plugin's value hint sending it and offering every name | Complete | 2026-12-02 | [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9438,3 +9439,43 @@ listed with their decisions ([core-library.md](design/core-library.md),
 "Where Primordial Soup's own tests see a difference"); running the suites
 as a gate was dropped with `docs/RUNTIME-COMPARISON.md`'s entry for it
 (decided with the user on 2026-12-01).
+
+## Effect classes and the checked hover (2026-12-02)
+
+Plan: [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md).
+Branch `feature/mirror-effect-classes`. The topic came from
+`docs/RUNTIME-COMPARISON.md`, whose entry it closes; the user decided its
+scope on 2026-12-02: the effect classes and the hover, every other
+evaluation unchecked.
+
+- **The effect classes** ([core-library.md](design/core-library.md), "The
+  VM mirror is the whole Rust boundary"; `r[vm.mirror.effect-classified]`):
+  every row of the VM mirror carries the most its leaf may do, decided
+  from the leaf's code by one exhaustive match over every primitive
+  family and variant (`builtins/effect.rs`), a send to the mirror object
+  taking its row's class; 122 rows pure, 68 heap read, 57 heap write, 18
+  control, 8 reflective, 2 input, 2 output, 1 resource, pinned row by row
+  against a table written apart from the code
+  (`tests/mirror_effects.rs`).
+- **The checked run loop** ([execution.md](design/execution.md), "The
+  checked run loop"): `run_stretch`, `run_wide` and the send path take a
+  `const CHECKED`, the checked copy entering no machine code; the
+  program's `vm::run` holds no test of the mode, which the cold
+  safepoint reads, and the codegen budgets hold unchanged.
+- **What a checked evaluation refuses** ([debugger.md](design/debugger.md),
+  "Evaluation", "Checked"; `r[vm.activation.evaluation-checked]`): a
+  write to an object made before its allocation marks -- by an
+  instruction, a setter, a leaf, a lazy slot's first value or a nested
+  class's first object -- or to a program activation's registers; an
+  output, reflective or resource row; a first identity hash for a
+  program object, its own objects drawing from a descending counter of
+  the evaluations' own; and a collection or scavenge, which no checked
+  evaluation lets run, the moving stress modes leaving its safepoints
+  out. A refusal ends it as an abort does, its error `the evaluation
+  would change the program: ` and what, the program's selector named.
+- **The hover**: the DAP agent evaluates an `evaluate` of the context
+  `hover` checked and every other context, and the MCP server's
+  `debug_evaluate`, unchecked; the plugin's value hint sends the context
+  `hover`, the Evaluate dialog and the watches none, and a hover offers
+  every name, a send's included ([debugger.md](design/debugger.md),
+  "Launching, the start and the end", "The JetBrains plugin").

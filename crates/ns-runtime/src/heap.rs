@@ -664,6 +664,18 @@ impl<'gc> StackExhausted<'gc> {
 #[derive(Debug)]
 pub(crate) struct PushRefused;
 
+/// Where eden's bump cursor and the old space's top stood when a checked
+/// evaluation was pushed (`Heap::allocation_marks`): every object at or
+/// above them is one the evaluation made, which it may write, since the
+/// program cannot reach it (`docs/design/debugger.md`, "Evaluation").
+/// Byte offsets in the object space, which no collection keeps meaning
+/// what they meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AllocationMarks {
+    eden: usize,
+    old: usize,
+}
+
 /// Names the refusal and nothing of the header, which holds a value.
 impl std::fmt::Debug for StackExhausted<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -2190,6 +2202,12 @@ pub struct Heap<'gc> {
     /// collector and a snapshot (`docs/design/memory.md`) and allocation
     /// order stays unobservable (`docs/design/object-model.md`).
     next_identity_hash: u32,
+    /// The next identity hash a checked evaluation hands an object it made
+    /// itself (`object_ensure_evaluation_identity_hash`): a counter of the
+    /// evaluations' own, which counts down from the widest hash, so that a
+    /// hover drawing one leaves `next_identity_hash` -- and with it every
+    /// hash the program draws later -- as it was.
+    next_evaluation_identity_hash: u32,
     /// The next class object's creation stamp (`class_field::CREATION_STAMP`):
     /// every class object draws one when it is made, so that the stamps
     /// order class objects by their creation whatever moved them since.
@@ -2426,6 +2444,10 @@ impl std::fmt::Debug for Heap<'_> {
         };
         f.debug_struct("Heap")
             .field("next_identity_hash", &self.next_identity_hash)
+            .field(
+                "next_evaluation_identity_hash",
+                &self.next_evaluation_identity_hash,
+            )
             .field("activations", &self.stack.live)
             .field("objects", &(self.object_count + self.machine_allocations()))
             .field("occupied bytes", &self.space.occupied_bytes())
@@ -2809,6 +2831,7 @@ impl<'gc> Heap<'gc> {
         );
         let mut heap = Heap {
             next_identity_hash: 1,
+            next_evaluation_identity_hash: IDENTITY_HASH_LIMIT - 1,
             next_class_stamp: 1,
             stack: ActivationStack::new(&machine_words),
             suspensions: Suspensions::default(),
@@ -2892,6 +2915,21 @@ impl<'gc> Heap<'gc> {
         } else {
             hash + 1
         }
+    }
+
+    /// Draws the next number from the checked evaluations' own counter,
+    /// which counts down from the widest hash the header word holds and
+    /// wraps from 1 back to it. A hash it draws may equal one the program
+    /// draws, as hashes may once the program's counter wrapped
+    /// (`allocate_identity_hash`). Never answers 0.
+    fn allocate_evaluation_identity_hash(&mut self) -> u32 {
+        let hash = self.next_evaluation_identity_hash;
+        self.next_evaluation_identity_hash = if hash == 1 {
+            IDENTITY_HASH_LIMIT - 1
+        } else {
+            hash - 1
+        };
+        hash
     }
 
     /// Moves the counter past everything an image brought with it, so that
@@ -3221,6 +3259,39 @@ impl<'gc> Heap<'gc> {
             .checked_mul(8)
             .is_some_and(|bytes| bytes <= old.end - old.base);
         inside_the_reservation && Vec::<u64>::new().try_reserve_exact(field_count).is_ok()
+    }
+
+    /// Where the next allocation goes now, young and old: what a checked
+    /// evaluation takes as it is pushed, so that it can tell the objects
+    /// it made from the program's (`made_since`;
+    /// `docs/design/debugger.md`, "Evaluation").
+    pub(crate) fn allocation_marks(&self) -> AllocationMarks {
+        AllocationMarks {
+            eden: self.space.region(RegionName::Eden).top,
+            old: self.space.region(RegionName::Old).top,
+        }
+    }
+
+    /// Whether `object` was allocated after `marks` were taken: in eden at
+    /// or above eden's mark, or in the old space at or above its mark. A
+    /// survivor space holds only what a scavenge moved there, older than
+    /// any mark. A test of allocation order, not of provenance: an object
+    /// made since the marks is not thereby the evaluation's own -- a
+    /// program activation reified meanwhile, a class object made lazily, a
+    /// lazy slot's first value are the program's -- and what a checked
+    /// evaluation may write is decided by its checks, not by this alone.
+    /// Every collection moves objects across the marks, so they mean
+    /// nothing past one: a checked evaluation that collects ends refused.
+    pub(crate) fn made_since(&self, marks: AllocationMarks, object: ObjectReference<'gc>) -> bool {
+        self.check_object_origin(object);
+        let Ok(offset) = usize::try_from(object.offset.get()) else {
+            return false;
+        };
+        if offset >= NURSERY_END {
+            offset >= marks.old
+        } else {
+            offset >= marks.eden
+        }
     }
 
     /// A `ByteArray` of `class` holding `bytes`, in order. Crate-private: a
@@ -4550,6 +4621,27 @@ impl<'gc> Heap<'gc> {
         hash
     }
 
+    /// `object_ensure_identity_hash` for a checked evaluation, which draws
+    /// only for an object it made itself (`interpreter::checked`'s
+    /// `allows_row`): drawn from the evaluations' own counter
+    /// (`allocate_evaluation_identity_hash`), never the program's, since a
+    /// draw from the program's would hand every object the program asks
+    /// later a hash one past the one it gets without the hover. The object
+    /// keeps the hash for its lifetime, as any object does.
+    pub(crate) fn object_ensure_evaluation_identity_hash(
+        &mut self,
+        object: ObjectReference<'gc>,
+    ) -> u32 {
+        let header = self.header(object);
+        let stored = header.identity_hash();
+        if stored != 0 {
+            return stored;
+        }
+        let hash = self.allocate_evaluation_identity_hash();
+        self.set_header(object, header.with_identity_hash(hash));
+        hash
+    }
+
     /// An opaque, hashable key unique to `object`, for code that needs an
     /// `ObjectReference` as a `HashMap`/`HashSet` key rather than a comparison
     /// -- `image::encode::GraphTable`'s object-id map and
@@ -5151,6 +5243,16 @@ impl<'gc> Heap<'gc> {
         self.mixin_object(id)
             .filter(|recorded| recorded.same(object))
             .map(|_| id)
+    }
+
+    /// Whether one of the heap's canonical tables keeps `object` and hands
+    /// it out again at every later request for what it stands for: a
+    /// reified mixin (`mixin_objects`) or a Symbol, canonical or
+    /// program-made (`canonical_symbols`, `program_symbols`). An object
+    /// such a table keeps is the program's from the moment it is made,
+    /// whoever made it (`interpreter::checked`).
+    pub(crate) fn is_canonical(&self, object: ObjectReference<'gc>) -> bool {
+        self.mixin_object_id(object).is_some() || self.is_symbol(object)
     }
 
     /// The object recorded as the mixin `id` names; `None` until
@@ -12370,9 +12472,21 @@ impl<'gc> Heap<'gc> {
     }
 
     /// How much a move has to rewrite: the objects, the activation stack's
-    /// words, the suspended activations, the continuations, the reified-mixin,
-    /// canonical symbol and program-made symbol tables, and the host roots. The stress mode paces
-    /// its moves by it.
+    /// words, the suspended activations, the continuations, the reified
+    /// mixins, the canonical and the program-made symbols, and the host
+    /// roots. The stress modes pace their schedules by it.
+    ///
+    /// The canonical symbols are counted by their live entries, the
+    /// inverse map's length, never by their table's: that table is indexed
+    /// by a symbol's number, the thread's interning order, which whatever
+    /// ran before in the thread decides -- another interpreter, or the
+    /// boot's compiling the shipped source where another boot decodes it.
+    /// Paced by that length, a schedule would fire at other safepoints of
+    /// the same program after another history
+    /// (`docs/design/core-library.md`, "The embedded shipped code"). The
+    /// reified mixins' table is indexed by a mixin's id, which the heap
+    /// numbers itself and both boot paths number alike, so its length is
+    /// counted, in constant time.
     #[cfg(debug_assertions)]
     pub(crate) fn traced_size(&self) -> usize {
         self.object_count
@@ -12381,9 +12495,72 @@ impl<'gc> Heap<'gc> {
             + self.suspensions.rows.len()
             + self.continuations.rows.len()
             + self.mixin_objects.len()
-            + self.canonical_symbols.len()
+            + self.symbol_of.len()
             + self.program_symbols.len()
             + self.host_roots.borrow().slots.len()
+    }
+
+    /// What a program or a stress schedule could observe of this heap, by
+    /// name: the counters it draws from, its objects and their regions'
+    /// fill, the collections and moves made, and its tables' rows. Leaves
+    /// out what the process or the thread decides rather than the heap's
+    /// own history -- the code-table epoch, a process-wide counter, and
+    /// the canonical symbols' table length, which the thread's interning
+    /// order decides. For the test that a boot decoding the embedded
+    /// shipped code and one compiling the source are alike to a run.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn history_independent_state(&self) -> Vec<(&'static str, usize)> {
+        let [survivor, eden, old] = self.space.occupied();
+        let counters = [
+            ("next identity hash", self.next_identity_hash as usize),
+            (
+                "next evaluation identity hash",
+                self.next_evaluation_identity_hash as usize,
+            ),
+            (
+                "next class stamp",
+                usize::try_from(self.next_class_stamp).unwrap_or(usize::MAX),
+            ),
+        ];
+        let objects = [
+            ("objects", self.object_count),
+            ("young objects", self.young_objects),
+            ("machine allocations", self.machine_allocations()),
+            ("activation stack top", self.stack.frames.top()),
+            ("suspensions", self.suspensions.rows.len()),
+            ("continuations", self.continuations.rows.len()),
+            ("reified mixin rows", self.mixin_objects.len()),
+            ("canonical symbols", self.symbol_of.len()),
+            ("program symbols", self.program_symbols.len()),
+            ("host roots", self.host_roots.borrow().slots.len()),
+            ("traced size", self.traced_size()),
+            ("survivor bytes", survivor.len()),
+            ("eden bytes", eden.len()),
+            ("old bytes", old.len()),
+            ("remembered", self.remembered.len()),
+        ];
+        let collections = [
+            ("scavenges", self.scavenges),
+            ("collections", self.collections),
+            ("move epoch", self.epoch as usize),
+            ("next collection", self.next_collection),
+            ("scavenge threshold", self.scavenge_threshold),
+        ];
+        let tables = [
+            ("mixin rows", self.tables.mixins.len()),
+            ("application rows", self.tables.applications.len()),
+            ("code rows", self.tables.codes.len()),
+            (
+                "dispatch id rows",
+                self.tables.dispatch_id_applications.len(),
+            ),
+        ];
+        counters
+            .into_iter()
+            .chain(objects)
+            .chain(collections)
+            .chain(tables)
+            .collect()
     }
 
     // ---------- Moving everything (debug builds only) ----------
@@ -13540,6 +13717,30 @@ mod tests {
         heap
     }
 
+    /// The marks tell an object made after them, young or old, from one
+    /// made before, young or old.
+    // spec: vm.activation.evaluation-checked
+    #[test]
+    fn the_allocation_marks_tell_what_was_made_since() {
+        let mut heap = Heap::new();
+        let class = heap.allocate_self_referential(0);
+        let young_before = heap.allocate_array(class, &[Value::small_integer(1)]);
+        heap.set_allocating_old(true);
+        let old_before = heap.allocate_array(class, &[Value::small_integer(2)]);
+        heap.set_allocating_old(false);
+        let marks = heap.allocation_marks();
+        let young_after = heap.allocate_array(class, &[Value::small_integer(3)]);
+        heap.set_allocating_old(true);
+        let old_after = heap.allocate_array(class, &[Value::small_integer(4)]);
+        heap.set_allocating_old(false);
+        assert!(space::is_young(young_before.offset) && space::is_young(young_after.offset));
+        assert!(!space::is_young(old_before.offset) && !space::is_young(old_after.offset));
+        assert!(!heap.made_since(marks, young_before));
+        assert!(!heap.made_since(marks, old_before));
+        assert!(heap.made_since(marks, young_after));
+        assert!(heap.made_since(marks, old_after));
+    }
+
     /// Reading a handle through a heap that did not allocate it is the one
     /// failure offsets introduce and the one they cannot answer correctly:
     /// the offset names a different, perfectly valid object. Debug builds
@@ -13699,6 +13900,30 @@ mod tests {
         // allocated ones would then collide.
         heap.advance_identity_hash_past(3);
         assert_eq!(heap.allocate_identity_hash(), 12);
+    }
+
+    /// A checked evaluation's draws count down from the widest hash and
+    /// wrap past 1, and leave the program's counter where it stood.
+    // spec: vm.activation.evaluation-checked
+    #[test]
+    fn an_evaluation_draws_from_its_own_counter_and_leaves_the_programs() {
+        let mut heap = Heap::new();
+        assert_eq!(
+            heap.allocate_evaluation_identity_hash(),
+            IDENTITY_HASH_LIMIT - 1
+        );
+        assert_eq!(
+            heap.allocate_evaluation_identity_hash(),
+            IDENTITY_HASH_LIMIT - 2
+        );
+        assert_eq!(heap.allocate_identity_hash(), 1);
+        heap.next_evaluation_identity_hash = 1;
+        assert_eq!(heap.allocate_evaluation_identity_hash(), 1);
+        assert_eq!(
+            heap.allocate_evaluation_identity_hash(),
+            IDENTITY_HASH_LIMIT - 1
+        );
+        assert_eq!(heap.allocate_identity_hash(), 2);
     }
 
     #[test]

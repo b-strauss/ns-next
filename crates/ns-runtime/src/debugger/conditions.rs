@@ -255,6 +255,7 @@ impl Deciding {
                 compiled.code,
                 &marked,
                 Continuation::Evaluated,
+                false,
             )
             .map_err(String::from)
         });
@@ -528,7 +529,7 @@ impl UnwoundExit {
         let begun = compiled(mutator, top, index, id, number, text).and_then(|compiled| {
             let then = Continuation::ExitEvaluated(Box::new(PendingUnwind::clone(pending)));
             let marked = marked_values(mutator, &compiled);
-            evaluation::begin_in(mutator, &frame, compiled.code, &marked, then)
+            evaluation::begin_in(mutator, &frame, compiled.code, &marked, then, false)
                 .map_err(String::from)
         });
         match begun {

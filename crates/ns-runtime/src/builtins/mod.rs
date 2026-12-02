@@ -10,7 +10,8 @@
 //! forcing of §6.3.2's pull future, `weak` for `WeakArray`, the
 //! full collection a program asks for and `Ephemeron`'s check of a key,
 //! and `reflection` for what the shipped mirrors module reads.
-//! `primitive` names every
+//! `effect` says what each leaf may do, for whoever must know before it
+//! runs one. `primitive` names every
 //! one of them as a `Primitive` and lists them as the rows of the VM
 //! mirror, the one builtin
 //! whose method table holds primitive entries (`dispatch::Lookup::Primitive`);
@@ -21,6 +22,7 @@ pub mod behavior;
 pub mod block;
 pub mod bytes;
 pub mod collections;
+pub mod effect;
 pub mod elements;
 pub mod future;
 pub mod message;

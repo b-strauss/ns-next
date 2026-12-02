@@ -368,6 +368,28 @@ fn disconnecting_while_stopped_lets_the_program_finish_in_the_listening_mode() {
     disconnect_while_stopped(DapClient::listen_mode(&path));
 }
 
+/// The variable a debug build of `ns-next` reads a delay from, which its
+/// connection's writer waits before each message: the response to a
+/// `disconnect` that lets a short program go on is then written long after
+/// the program ended, and reaches the client only if the process's end
+/// waits for the writer the session's end let go.
+#[cfg(debug_assertions)]
+const WRITE_DELAY: (&str, &str) = ("NS_NEXT_DEBUG_WRITE_DELAY_MILLISECONDS", "200");
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_disconnect_s_response_outlasts_the_program_s_end_in_the_connecting_mode() {
+    let (_directory, path) = program("Hello", HELLO);
+    disconnect_while_stopped(DapClient::connect_mode_with("run", &path, &[WRITE_DELAY]));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_disconnect_s_response_outlasts_the_program_s_end_in_the_listening_mode() {
+    let (_directory, path) = program("Hello", HELLO);
+    disconnect_while_stopped(DapClient::listen_mode_with("run", &path, &[WRITE_DELAY]));
+}
+
 #[test]
 fn a_second_client_connects_after_the_first_disconnected() {
     let (_directory, path) = program("Hello", HELLO);
@@ -3422,6 +3444,43 @@ fn an_evaluate_error_is_a_failed_response() {
     client.succeed("continue", json!({ "threadId": 1 }));
     assert_eq!(exit_code_reported(&mut client), 0);
     assert_eq!(client.finish().stdout, "3\n");
+}
+
+/// A hover's evaluation is checked: it is refused, with the change it
+/// would make, where it would write an object the program made, and
+/// the program's array is unchanged; the console's writes it.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_evaluate_is_checked() {
+    let (_directory, path) = program("Stops", STOPS);
+    let mut client = DapClient::connect_mode(&path);
+    breakpoints_before_the_start(&mut client, &path, &[6]);
+    client.stopped("breakpoint");
+    let hover = evaluate(&mut client, "elements at: 1 put: 0", Some(1), "hover");
+    assert_eq!(hover["success"], false, "{hover}");
+    let message = hover["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("the evaluation would change the program: "),
+        "{hover}"
+    );
+    assert!(message.contains("`at:put:`"), "{hover}");
+    assert_eq!(
+        evaluated(&mut client, "elements at: 1", Some(1))["result"],
+        "10"
+    );
+    // A hover that changes nothing answers.
+    let read = evaluate(&mut client, "(elements at: 2) + count", Some(1), "hover");
+    assert_eq!(read["body"]["result"], "23", "{read}");
+    // The console's evaluation writes.
+    assert_eq!(
+        evaluated(&mut client, "elements at: 1 put: 0", Some(1))["result"],
+        "0"
+    );
+    assert_eq!(
+        evaluated(&mut client, "elements at: 1", Some(1))["result"],
+        "0"
+    );
+    continue_to_the_end(client);
 }
 
 /// A hover's evaluation that has not answered within the agent's bound is

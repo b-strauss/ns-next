@@ -37,7 +37,35 @@ interface NewspeakLanguageServer : LanguageServer {
      */
     @JsonRequest("newspeak/moduleIdentity")
     fun moduleIdentity(parameters: ModuleIdentityParameters): CompletableFuture<ModuleIdentityAnswer?>
+
+    /**
+     * The expression the debugger's value hint evaluates at a position:
+     * null where nothing is (`docs/design/editor-support.md`, "The hover's
+     * expression"). A document never opened is read from disk.
+     */
+    @JsonRequest("newspeak/expressionAt")
+    fun expressionAt(parameters: ExpressionAtParameters): CompletableFuture<ExpressionAtAnswer?>
 }
+
+/** The expression request's parameters: the document and the position asked about. */
+class ExpressionAtParameters(val textDocument: TextDocumentIdentifier, val position: Position)
+
+/**
+ * The expression at a position: the [range] the editor marks, the
+ * [expression] evaluated -- the range's text but for a cascade's later
+ * message -- the [scope], the code body a frame must stand in to read the
+ * expression's names as its text does, the [shadows], the bodies inside
+ * it that declare one of those names again, and the document's [version]
+ * it was computed for, absent for a document read from disk. Read by Gson, which sets the fields whatever
+ * the server left out.
+ */
+class ExpressionAtAnswer(
+    val range: Range? = null,
+    val expression: String? = null,
+    val version: Int? = null,
+    val scope: Range? = null,
+    val shadows: List<Range>? = null,
+)
 
 /** The module identity request's parameters: the document asked about. */
 class ModuleIdentityParameters(val textDocument: TextDocumentIdentifier)

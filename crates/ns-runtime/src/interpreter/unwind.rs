@@ -794,7 +794,10 @@ impl<'gc> Mutator<'gc> {
             other if subject_slot == Some(other) => subject,
             other => panic!("internal: Kernel.ns's {other} slot is one the VM does not fill"),
         });
-        self.decide_send(Value::object(exception), Symbol::SIGNAL, Arguments::NONE)
+        // In the instantiation the run loop runs, so that a checked
+        // evaluation's `signal` is decided by its own `act`, which checks
+        // what the send runs (`interpreter::checked`).
+        self.decide_send_where_it_runs(Value::object(exception), Symbol::SIGNAL, Arguments::NONE)
     }
 
     /// What the run ends with when a push overruns the depth limit's

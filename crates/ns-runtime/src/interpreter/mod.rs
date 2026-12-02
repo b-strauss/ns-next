@@ -4,7 +4,10 @@
 //! `locals.rs`, the errors a deferred literal raises in `literals.rs`; the
 //! bootstrap and class instantiation are in `instantiate.rs`.
 
+#[cfg(all(test, debug_assertions))]
+mod boot_path_tests;
 pub(crate) mod breakpoint;
+pub(crate) mod checked;
 pub(crate) mod core_library;
 pub(crate) mod edit;
 pub mod future;
@@ -781,10 +784,15 @@ impl Interpreter {
     /// reference lowering is for checking the optimized one against it; an
     /// artifact decoded into either runs the code it carries.
     pub fn bootstrap_with(lowering: Lowering) -> Interpreter {
+        let embedded = if crate::shipped_code::compiling_requested() {
+            &[]
+        } else {
+            crate::shipped_code::embedded()
+        };
         let path = crate::shipped_code::path_for(
             lowering,
             crate::compiler::primitive_method::disabled(),
-            crate::shipped_code::embedded(),
+            embedded,
         );
         Interpreter::bootstrap_on(lowering, path)
     }
@@ -794,6 +802,10 @@ impl Interpreter {
     pub(crate) fn bootstrap_on(lowering: Lowering, path: ShippedCodePath) -> Interpreter {
         let mut interpreter = Interpreter::with_kernel(lowering, path);
         interpreter.install_shipped_modules();
+        // The boot ends here: a program's run, whose stress schedules
+        // count from its own first safepoint, begins.
+        #[cfg(debug_assertions)]
+        interpreter.restart_stress_schedules();
         interpreter
     }
 
@@ -861,7 +873,11 @@ impl Interpreter {
         }
         // Last, after the stress modes are set up: the kernel's own
         // instantiation is a run like any other, and they should see it, as
-        // they see the shipped modules' that `bootstrap_with` boots next.
+        // they see the shipped modules' that `bootstrap_with` boots next;
+        // their schedules start afresh once the boot ends (`bootstrap_on`).
+        // An interpreter a test stops here gets no restart, which is
+        // harmless: the kernel phase runs the same code through the same
+        // safepoints on either boot path, so its schedules stand alike.
         interpreter.install_kernel();
         interpreter
     }
@@ -1005,7 +1021,7 @@ impl Interpreter {
                 .collect();
             let class = mutator.builtin_class(lexical_class);
             let resolved = mutator.resolve_lexical(receiver, Some(class), selector);
-            let decided = mutator.act(
+            let decided = mutator.act::<false>(
                 resolved,
                 receiver,
                 selector,
@@ -1849,7 +1865,7 @@ impl Interpreter {
     }
 
     /// How many times the cache stress mode has invalidated the caches since
-    /// it was turned on; 0 while it is off.
+    /// it was turned on or the boot ended; 0 while it is off.
     pub fn cache_invalidations(&self) -> usize {
         self.cache_invalidations
     }
@@ -2061,8 +2077,42 @@ impl<'gc> Mutator<'gc> {
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
+        self.decide_send_in::<false>(receiver, selector, arguments)
+    }
+
+    /// `decide_send` in the run loop's instantiation `CHECKED`
+    /// (`Mutator::act`). Left to the inliner, as `decide_send` is: the
+    /// reference lowering's sends and an uncached site's come here, and
+    /// forced inline it would put two more copies of `act` into the run
+    /// loop (`cargo xtask gates codegen`).
+    pub(crate) fn decide_send_in<const CHECKED: bool>(
+        &mut self,
+        receiver: Value<'gc>,
+        selector: Symbol,
+        arguments: Arguments<'_, 'gc>,
+    ) -> Result<Step<'gc>, Signal<'gc>> {
         let resolved = self.resolve_public(receiver, selector);
-        self.act(resolved, receiver, selector, arguments)
+        self.act::<CHECKED>(resolved, receiver, selector, arguments)
+    }
+
+    /// `decide_send` for a send decided outside the run loop's send path
+    /// but within its run -- `Message>>sendTo:`'s leaf, the `signal` a VM
+    /// error becomes -- in the instantiation the run loop runs: a checked
+    /// evaluation's, whose `act` checks what the send runs
+    /// (`interpreter::checked`), while one runs, and the program's
+    /// otherwise. Both callers are cold, so the one test of the mode is
+    /// paid only there.
+    pub(crate) fn decide_send_where_it_runs(
+        &mut self,
+        receiver: Value<'gc>,
+        selector: Symbol,
+        arguments: Arguments<'_, 'gc>,
+    ) -> Result<Step<'gc>, Signal<'gc>> {
+        if self.breakpoints.checked_marks().is_some() {
+            self.decide_send_in::<true>(receiver, selector, arguments)
+        } else {
+            self.decide_send(receiver, selector, arguments)
+        }
     }
 
     /// Pushes an activation, refusing one that would take the counted depth
@@ -2946,8 +2996,12 @@ impl<'gc> Mutator<'gc> {
     /// first copied into a place of its own, reading the decision's
     /// narrow stores back wide -- a store-forwarding stall on every
     /// interpreted push.
+    ///
+    /// The run loop's checked instantiation (`CHECKED`) calls no machine
+    /// code: a checked evaluation runs interpreted, every callee pushed
+    /// (`docs/design/debugger.md`, "Evaluation").
     #[inline(always)]
-    pub(crate) fn enter_sent(
+    pub(crate) fn enter_sent<const CHECKED: bool>(
         &mut self,
         step: Step<'gc>,
         send_arguments: Arguments<'_, 'gc>,
@@ -2956,6 +3010,11 @@ impl<'gc> Mutator<'gc> {
         slots: Option<u16>,
     ) -> Result<Sent<'gc>, Signal<'gc>> {
         let mut arguments = send_arguments;
+        if CHECKED {
+            return self
+                .push_sent(step, arguments, sender, inlinable, slots)
+                .map(|(activation, program_counter)| Sent::Pushed(activation, program_counter));
+        }
         match &step {
             Step::Method {
                 receiver,

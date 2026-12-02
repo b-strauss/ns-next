@@ -117,7 +117,10 @@ Rust 1.100.0, edition 2024, seven crates:
   the send machinery it calls
   (`interpreter/`: inline caches in `inline_cache.rs` in front of the lookups
   in `resolve.rs`, the one unwinder in `unwind.rs`, the VM mirror in
-  `mirror.rs` and its leaves in `builtins/`, the edits of several
+  `mirror.rs` and its leaves in `builtins/`, each row of an effect class
+  -- pure, heap read, heap write, control, reflective, input, output or
+  resource -- that says the most its leaf may do (`builtins/effect.rs`;
+  `core-library.md`, "The VM mirror is the whole Rust boundary"), the edits of several
   MirrorBuilders, a module declared from source among them, prepared
   from their modules' current texts in `edit.rs` and installed as one in
   `install.rs` through three mirror rows -- prepare, evaluate a changed
@@ -170,7 +173,12 @@ Rust 1.100.0, edition 2024, seven crates:
   above it as program code, every breakpoint gone past, its base ending
   every unwind and handler search from within it, with a depth reserve
   of its own and aborted by a sequenced command
-  (`debugger/evaluation.rs`); a variable set as such an assignment,
+  (`debugger/evaluation.rs`), the editor's hover's checked -- run
+  interpreted in the run loop's checked instantiation
+  (`vm::run_checked`), writing only what it made since its allocation
+  marks, running a leaf by its effect class, moving no object, and
+  refused where it would change the program (`interpreter/checked.rs`;
+  `debugger.md`, "Evaluation", "Checked") --; a variable set as such an assignment,
   refused where a block may already hold a copy
   (`VariableEntry::copied_by`); a breakpoint's condition and a
   logpoint's message evaluated where the hit is counted
@@ -400,7 +408,14 @@ Rust 1.100.0, edition 2024, seven crates:
   (`method_names.rs`) answer a document's methods by the tools' names,
   with their ranges, and its module's id and version as the loader gives
   them, by which the plugin watches methods (`editor-support.md`,
-  "Method names"). It never runs a program: `disasm` compiles a module or
+  "Method names"); and `newspeak/expressionAt` (`expression_at.rs`) the
+  expression the debugger's value hint evaluates at a position, a
+  selector's send with its receiver, a name read, a cascade's later
+  message after the variable it goes to, `null` where nothing is, with
+  the code body a frame must stand in to read its names as its text
+  does and the bodies inside it that declare one again, by which the
+  plugin shows no hint for a frame elsewhere (`editor-support.md`, "The
+  hover's expression"). It never runs a program: `disasm` compiles a module or
   decodes an image, `inspect` reads an image without loading it, and neither runs
   the program's code (the interpreters `disasm` and the breakable lines
   bootstrap instantiate only the shipped core library). Its server dependencies
@@ -990,7 +1005,16 @@ the fingerprint of the sources as they are, which the call computes with
 built, and it refuses, failing the call, under
 `NS_NEXT_NO_PRIMITIVE_METHODS=1` either way. It runs right after
 `cargo fmt --all` in the `commit` group, which is the only step that
-rewrites sources, and otherwise before the first group. "Every commit" is
+rewrites sources, and otherwise before the first group. A plain
+`cargo nextest run` after a Rust edit finds the artifact stale and
+compiles the shipped source, and a test that boots through `bootstrap`
+runs as under the CI's decoded boot, a stress mode's included -- but
+the artifact's own tests and the global cache's group placement and
+miss count, which a symbol's number decides -- because the boot path is
+invisible to a run (`r[vm.compiler.boot-path-invisible]`;
+`core-library.md`, "The embedded shipped code"; a debug build's
+`NS_NEXT_COMPILE_SHIPPED=1` takes that boot with a current artifact).
+"Every commit" is
 every commit that changes more than Markdown (check `git diff --stat`): a
 change to Rust, a test, a fixture, a golden, a `.ns` or a `Cargo.toml` runs
 its gates however small. The nextest profiles are `.config/nextest.toml`'s;

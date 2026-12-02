@@ -194,7 +194,16 @@ pub enum Command {
     /// - any expression at a stop the debugger's termination makes, in an
     ///   `ensure:` block the termination runs (`"the program is
     ///   terminating"`; "Continuing and terminating").
-    Evaluate { frame: usize, expression: String },
+    ///
+    /// `checked`, the editor's hover, runs the expression interpreted in a
+    /// run loop of its own, which never enters machine code
+    /// (`docs/design/debugger.md`, "Evaluation"); an unchecked one runs as
+    /// the program does.
+    Evaluate {
+        frame: usize,
+        expression: String,
+        checked: bool,
+    },
     /// Sets the variable `name` of the frame at index `frame` of the stack
     /// trace to what `expression`, one expression, answers, evaluated as
     /// `Evaluate` evaluates the assignment `name:: expression`, built

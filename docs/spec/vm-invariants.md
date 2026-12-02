@@ -1424,6 +1424,46 @@ run.
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`semantics.depth-limit`](language/semantics.md#r-semantics.depth-limit)
 
+r[vm.activation.evaluation-checked]
+A checked evaluation -- the editor's hover -- runs in the run loop's
+checked instantiation, interpreted: no push, send, return, backward jump
+or safepoint within it enters or resumes machine code, so that every
+send it makes passes that instantiation's own copy of the send path --
+a send `Message>>sendTo:` or a VM error's `signal` decides too; and
+it writes no object made before it, the objects it made told apart by
+the allocation marks taken as it was pushed: a store into an object,
+by an instruction, a setter or a leaf, passes only for a target made
+since the marks that no canonical table of the heap keeps -- a mixin the
+evaluation reified first or a Symbol it made is the program's, since the
+table hands the program that object at its next request -- never for
+the object a lazy slot's first value or a nested class's object would
+be stored into, whatever was made since -- and a store into another activation's registers only for one above the
+evaluation's base, a program activation's frame object reified since
+the marks not making the activation its own. A leaf runs only when its
+effect class is `Pure`, `HeapRead`, `Control` or `Input`, or `HeapWrite`
+writing only what it allocates or a subject made since the marks, a
+mirror row judged by its leaf; an `Output`, `Reflective` or `Resource`
+leaf is refused. An identity hash is read where its object has one;
+drawing one is a write, passing only for an object the evaluation made
+and no canonical table keeps, which draws from a counter of the
+evaluations' own, so that the program draws afterwards the hashes it
+draws without the evaluation. No object moves while it runs, since a
+move carries objects across the marks both ways: a safepoint that would
+collect or scavenge ends it refused instead and serves the collection
+after its end, at the latest before the next checked evaluation takes
+its marks, and runs it once more then, the refused run having changed
+nothing; the stress modes that move objects leave its safepoints out. A
+refused write ends the evaluation as an abort does, before anything is
+written, its answer the error that names what it would change, alone,
+whatever the unwind to its base meets. The program's instantiation pays nothing for it: the loop
+chooses between the two only at a safepoint, where an evaluation begins
+and ends, and a draw of an identity hash reads whether one runs only at
+an object's first draw.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.slot.write`](runtime.md#r-runtime.slot.write),
+[`semantics.object`](language/semantics.md#r-semantics.object)
+
 r[vm.activation.debugger-unwinds-through-the-unwinder]
 A restart and a forced return name their target by its frame object and
 are carried by the one unwinder, every `ensure:` and `ifCurtailed:`
@@ -1689,6 +1729,23 @@ Protects:
 [`image.header.fingerprint`](image-format.md#r-image.header.fingerprint),
 [`image.load.shipped-world`](image-format.md#r-image.load.shipped-world),
 [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror)
+
+r[vm.compiler.boot-path-invisible]
+A boot that decodes the embedded code and one that compiles the shipped
+source leave a program the same world and the same run, whatever ran on
+the thread before: the same heap, identity-hash and class-stamp counters
+and tables, every stress mode's schedule started afresh at the boot's end
+and paced by nothing a thread's interning order decides. The one
+exception is the global cache's group placement, a hash of the guard, the
+selector's number and the rule, and with it its evictions and the miss
+leaf's count: a megamorphic program may miss at other sends after another
+history, never with another result, since a miss looks up what a hit
+would have answered, and a placement by a history-independent hash would
+add a load to the megamorphic stub's hot path.
+
+Protects:
+[`image.load.shipped-world`](image-format.md#r-image.load.shipped-world),
+[`runtime.memory.identity-hash`](runtime.md#r-runtime.memory.identity-hash)
 
 r[vm.compiler.edit-recompiles-from-current-text]
 An edit that adds or removes a method or slot compiles the edited
@@ -3017,6 +3074,21 @@ runs.
 Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`semantics.module.identity`](language/semantics.md#r-semantics.module.identity),
 [`image.verify.module-identity`](image-format.md#r-image.verify.module-identity)
+
+r[vm.mirror.effect-classified]
+Every mirror row has one effect class -- pure, heap read, heap write,
+control, reflective, input, output or resource -- which says the most
+its leaf may do, and a heap-write row says whether it writes only the
+objects it allocates, its subject or an identity hash; a send to the
+mirror object that names a row has that row's class. Only an input row
+answers a value taken from outside the virtual machine -- the host's
+clock, whether the operating system grants memory; every other row
+answers a function of the program's state or, for the two rows through
+which the handler search reports to an attached debugger, what that
+debugger decides. Only an output row sends a value out of the virtual
+machine.
+
+Protects: [`vm.machine.stub-acts-as-interpreter`](#r-vm.machine.stub-acts-as-interpreter)
 
 ## The image loader
 

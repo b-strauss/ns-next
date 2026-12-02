@@ -42,6 +42,9 @@ class NewspeakStackFrame(
 
     override fun getSourcePosition(): XSourcePosition? = position
 
+    /** The column of its line the frame stands in, counted from 0: its position, made of a line and a column, need not carry its offset. */
+    val column: Int get() = maxOf(frame.column - 1, 0)
+
     /** Evaluates in this frame: the Evaluate dialog, watches and the editor's hovers. */
     override fun getEvaluator(): XDebuggerEvaluator = NewspeakEvaluator(client, this)
 
@@ -106,39 +109,6 @@ class NewspeakStackFrame(
                 }
                 if (locals != null) addVariablePage(client, locals.variablesReference, 0, null, node, locals = true)
             }
-        }
-    }
-
-    /**
-     * The names of the frame's variables, asked once for the stop: a hover
-     * evaluates only these, since reading a variable runs no code, where
-     * any other name may be a send.
-     */
-    internal val variableNames: CompletableFuture<Set<String>> by lazy {
-        client.request("scopes", JsonObject().apply { addProperty("frameId", frame.id) })
-            .thenCompose { body ->
-                val locals = body.get("scopes")
-                    ?.takeIf { element -> element.isJsonArray }
-                    ?.asJsonArray
-                    ?.filter { element -> element.isJsonObject }
-                    ?.map { element -> DapScope.from(element.asJsonObject) }
-                    ?.firstOrNull { scope -> scope.presentationHint == "locals" }
-                    ?: return@thenCompose CompletableFuture.completedFuture(emptySet())
-                namesFrom(locals.variablesReference, 0, emptySet())
-            }
-    }
-
-    /** The names of the variables of [reference] from [start] on, every page of them, added to [found]. */
-    private fun namesFrom(reference: Int, start: Int, found: Set<String>): CompletableFuture<Set<String>> {
-        val arguments = JsonObject().apply {
-            addProperty("variablesReference", reference)
-            addProperty("start", start)
-            addProperty("count", VARIABLES_PAGE)
-        }
-        return client.request("variables", arguments).thenCompose { body ->
-            val page = variablesOf(body)
-            val names = found + page.map(DapVariable::name)
-            if (page.size < VARIABLES_PAGE) CompletableFuture.completedFuture(names) else namesFrom(reference, start + page.size, names)
         }
     }
 

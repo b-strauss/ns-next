@@ -51,6 +51,14 @@ pub(crate) enum SafepointOutcome {
     /// (`Interpreter::take_started_unwind`), as for `Terminate`, and the
     /// unwind ends at that frame.
     Unwind,
+    /// A checked evaluation runs and the safepoint would collect, which
+    /// moves objects across the evaluation's marks: the loop ends the
+    /// evaluation as a refused write does (`checked::refused_to_collect`),
+    /// unwinding from the top activation as for `Terminate`, the
+    /// collection left requested for the safepoint after its end.
+    /// `rebuilt` as `Rebuilt` says: whether the top activation is another
+    /// stack frame than the one the stretch left.
+    Refused { rebuilt: bool },
 }
 
 impl Interpreter {
@@ -81,7 +89,11 @@ impl Interpreter {
     /// A compaction of the code zone a compile that found it full asked
     /// for (`jit::after_compile_trigger`) is served next, before a pending
     /// collection: here, between two stretches, no return address into the
-    /// zone exists (`jit::zone`).
+    /// zone exists (`jit::zone`). The one exception: before a checked
+    /// evaluation takes its marks, the debugger serves every pending
+    /// collection and scavenge at once, ahead of a pending compaction,
+    /// which moves no object and waits for the end of this safepoint
+    /// (`serve_collections_before_checked_evaluation`).
     ///
     /// A pending collection is served after the stress modes have had their
     /// turn: `World::collect` is sound only where nothing outside the heap
@@ -91,6 +103,18 @@ impl Interpreter {
     /// this is the one place that request is served. A pending scavenge is
     /// served here too, for the same reason, unless a collection is pending
     /// as well: the collection empties the nursery, which serves both.
+    ///
+    /// While a checked evaluation runs, nothing here moves an object: the
+    /// evaluation tells its own objects from the program's by where they
+    /// were allocated (`Heap::made_since`), which a move changes. A pending
+    /// collection or scavenge ends the evaluation refused instead
+    /// (`SafepointOutcome::Refused`), and is served at the safepoint after
+    /// its end or before the next checked evaluation takes its marks
+    /// (`serve_pending_collection`); and the stress modes that move
+    /// objects -- the move, the collect and the scavenge stress modes --
+    /// leave the evaluation's safepoints out of their schedules, since no
+    /// collection ever runs there, and come back at the first safepoint
+    /// after it.
     ///
     /// The request is then cleared, in the same call, unless serving it
     /// raised another, and the safepoint that took no request clears it
@@ -153,6 +177,9 @@ impl Interpreter {
         if served == crate::debugger::Served::Unwind {
             return SafepointOutcome::Unwind;
         }
+        // Whether a checked evaluation runs once the debugger was served,
+        // which may have pushed one: nothing below moves an object then.
+        let checked = self.enter(|mutator| mutator.breakpoints.checked_marks().is_some());
         #[cfg(not(debug_assertions))]
         let _ = floor;
         #[cfg(debug_assertions)]
@@ -250,19 +277,24 @@ impl Interpreter {
                 stressed = true;
             }
             if let Some(stress) = &mut self.stress {
-                if stress.due(self.world.traced_size()) {
+                if !checked && stress.due(self.world.traced_size()) {
                     self.world.move_everything();
                 }
                 stressed = true;
             }
             if let Some(stress) = &mut self.stress_collect {
-                if stress.due(self.world.traced_size()) {
+                if !checked && stress.due(self.world.traced_size()) {
                     self.world.collect();
                 }
                 stressed = true;
             }
+            // At a checked evaluation's safepoint the scavenge stress mode
+            // neither scavenges nor verifies the remembered set and the
+            // cells: a store of the evaluation's that missed the barrier is
+            // found at the first unchecked safepoint after it, which the
+            // evaluation's end comes back to.
             if let Some(stress) = &mut self.stress_scavenge {
-                if stress.due(self.world.traced_size()) {
+                if !checked && stress.due(self.world.traced_size()) {
                     self.world.verify_remembered_set();
                     self.world.verify_cells();
                     self.world.scavenge(false);
@@ -331,14 +363,10 @@ impl Interpreter {
         if self.world.code_zone_compaction_requested() {
             self.enter(|mutator| mutator.compact_code_zone());
         }
-        if self.world.collection_requested() {
-            self.world.collect();
-        } else if self.world.scavenge_requested() {
-            // Only without a collection: a full collection empties the
-            // nursery as well, and clears a pending scavenge's flags with it.
-            let tenure_all = self.world.tenure_all_requested();
-            self.world.scavenge(tenure_all);
+        if checked && (self.world.collection_requested() || self.world.scavenge_requested()) {
+            return SafepointOutcome::Refused { rebuilt };
         }
+        self.serve_pending_collection();
         // What was served leaves the request standing only if serving it
         // raised another -- a collection that freed a quarter of the code
         // zone asks for its compaction, a scavenge that left the old space
@@ -367,6 +395,53 @@ impl Interpreter {
         rebuilt.into()
     }
 }
+
+impl Interpreter {
+    /// Serves a pending collection, or a pending scavenge without one: a
+    /// full collection empties the nursery as well, and clears a pending
+    /// scavenge's flags with it. Only where the run loop's safepoint is
+    /// taken (`safepoint`), and before a checked evaluation takes its
+    /// marks there (`serve_collections_before_checked_evaluation`).
+    pub(crate) fn serve_pending_collection(&mut self) {
+        if self.world.collection_requested() {
+            self.world.collect();
+        } else if self.world.scavenge_requested() {
+            let tenure_all = self.world.tenure_all_requested();
+            self.world.scavenge(tenure_all);
+        }
+    }
+
+    /// Serves every pending collection and scavenge before a checked
+    /// evaluation takes its marks (`debugger`'s `begin_evaluation`), so
+    /// that the collection an earlier one was refused for, or one the
+    /// stopped stretch asked for, which nothing served while the stop was
+    /// kept, does not refuse the next one before it ran. One round is not
+    /// enough: a scavenge that leaves the old space past its limit, or the
+    /// remembered set past its own, asks for a collection or another
+    /// scavenge. Bounded by `PENDING_COLLECTION_ROUNDS`: a scavenge's
+    /// request is served by a collection at the latest in the round after
+    /// it, and a collection empties the nursery and the remembered set and
+    /// sets the next limit past what survived, so nothing is left after
+    /// the third; were anything left, the evaluation would be refused for
+    /// it, never run with its marks moved.
+    pub(crate) fn serve_collections_before_checked_evaluation(&mut self) {
+        for _ in 0..PENDING_COLLECTION_ROUNDS {
+            if !self.world.collection_requested() && !self.world.scavenge_requested() {
+                return;
+            }
+            self.serve_pending_collection();
+        }
+        debug_assert!(
+            !self.world.collection_requested() && !self.world.scavenge_requested(),
+            "internal: a collection or scavenge is still requested after {PENDING_COLLECTION_ROUNDS} rounds before a checked evaluation"
+        );
+    }
+}
+
+/// The rounds `serve_collections_before_checked_evaluation` serves at most:
+/// a scavenge, the collection it asks for, and one more for good measure
+/// (its documentation says why none is left by then).
+const PENDING_COLLECTION_ROUNDS: usize = 3;
 
 impl From<bool> for SafepointOutcome {
     /// Whether the stack was rebuilt -- by the debugger's undoing of an
@@ -673,6 +748,48 @@ impl Interpreter {
         self.world.set_safepoint_requested(enabled);
     }
 
+    /// Starts every stress mode's schedule afresh at the boot's end
+    /// (`bootstrap_on`), each mode left on or off as it is: the moves',
+    /// the collect, scavenge, suspend, zone and pause stress modes'
+    /// safepoints since they last fired and their counts, the step stress
+    /// mode's burst and rotation, a step it left in progress ended, the
+    /// cache and the breakpoint stress modes' counts, the patches kept,
+    /// and the deopt and invalidate stress modes' countdowns. The modes
+    /// act during the boot, which runs the shipped modules' code like any
+    /// other; but where a mode acts in a program's run is counted from the
+    /// program's first safepoint, never from the boot's, so that a program
+    /// runs the same whether the boot decoded the embedded shipped code or
+    /// compiled the source (`docs/design/core-library.md`, "The embedded
+    /// shipped code").
+    pub(super) fn restart_stress_schedules(&mut self) {
+        if let Some(stress) = &mut self.stress {
+            *stress = StressMoves::default();
+        }
+        for schedule in [
+            &mut self.stress_collect,
+            &mut self.stress_scavenge,
+            &mut self.stress_suspend,
+            &mut self.stress_zone,
+            &mut self.stress_pause,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *schedule = StressSchedule::paced(schedule.pacing);
+        }
+        if self.stress_step.is_some() {
+            if self.debugger.is_none() {
+                self.enter(crate::debugger::stepping::end);
+            }
+            self.stress_step = Some(crate::debugger::StepStress::default());
+        }
+        self.cache_invalidations = 0;
+        self.enter(|mutator| {
+            mutator.breakpoints.restart_stress_hits();
+            mutator.jit.restart_stress_countdowns();
+        });
+    }
+
     /// Turns the stress mode on or off for this interpreter, whatever
     /// `NS_NEXT_STRESS_MOVES` says. For tests. Keeps the safepoint request
     /// set while any other stress mode is on (`hold_safepoints_for_stress`).
@@ -792,7 +909,7 @@ impl Interpreter {
     }
 
     /// How many of the step stress mode's steps have stopped since it was
-    /// switched on; 0 while it is off.
+    /// switched on or the boot ended; 0 while it is off.
     pub fn stress_steps(&self) -> usize {
         self.stress_step.as_ref().map_or(0, |stress| stress.stopped)
     }
@@ -806,14 +923,14 @@ impl Interpreter {
 
     /// How many of the step stress mode's steps it ended itself, still in
     /// progress several periods of its schedule after a burst fell due,
-    /// since it was switched on; 0 while it is off.
+    /// since it was switched on or the boot ended; 0 while it is off.
     pub fn stress_steps_ended(&self) -> usize {
         self.stress_step.as_ref().map_or(0, |stress| stress.ended)
     }
 
     /// How many times a `Breakpoint` arm went past a slot the breakpoint
-    /// stress mode patched since the mode was switched on; 0 while it is
-    /// off.
+    /// stress mode patched since the mode was switched on or the boot
+    /// ended; 0 while it is off.
     pub fn stress_breakpoint_hits(&mut self) -> usize {
         self.enter(|mutator| mutator.breakpoints.stress_hits())
     }
@@ -826,14 +943,14 @@ impl Interpreter {
     }
 
     /// How many times the pause stress mode has stopped the run since it
-    /// was turned on; 0 while it is off.
+    /// was turned on or the boot ended; 0 while it is off.
     pub fn stress_pauses(&self) -> usize {
         self.stress_pause.as_ref().map_or(0, |stress| stress.fired)
     }
 
     /// How many compactions the zone stress mode has made since it was
-    /// turned on; 0 while it is off. A compaction a full zone asked for
-    /// never advances this.
+    /// turned on or the boot ended; 0 while it is off. A compaction a full
+    /// zone asked for never advances this.
     pub fn stress_zone_compactions(&self) -> usize {
         self.stress_zone.as_ref().map_or(0, |stress| stress.fired)
     }
@@ -857,18 +974,18 @@ impl Interpreter {
     }
 
     /// How many safepoints the stress mode has taken since it was turned
-    /// on, whether or not each moved; 0 while it is off. For tests: with
-    /// `moves`, it pins that a heap within the budget moves at every
-    /// safepoint.
+    /// on or the boot ended, whether or not each moved; 0 while it is off.
+    /// For tests: with `moves`, it pins that a heap within the budget moves
+    /// at every safepoint.
     pub fn stress_safepoints(&self) -> usize {
         self.stress.as_ref().map_or(0, |stress| stress.safepoints)
     }
 
     /// How many collections the collect stress mode has actually caused
-    /// since it was turned on; 0 while it is off. Unlike `moves`, an
-    /// ordinary collection never advances this, so it is what a test pins
-    /// against to show the mode did something, rather than merely being a
-    /// schedule that never fires.
+    /// since it was turned on or the boot ended; 0 while it is off. Unlike
+    /// `moves`, an ordinary collection never advances this, so it is what a
+    /// test pins against to show the mode did something, rather than
+    /// merely being a schedule that never fires.
     pub fn stress_collections(&self) -> usize {
         self.stress_collect
             .as_ref()
@@ -876,8 +993,9 @@ impl Interpreter {
     }
 
     /// How many scavenges the scavenge stress mode has actually caused
-    /// since it was turned on, each after verifying the remembered set; 0
-    /// while it is off. An ordinary scavenge never advances this.
+    /// since it was turned on or the boot ended, each after verifying the
+    /// remembered set; 0 while it is off. An ordinary scavenge never
+    /// advances this.
     pub fn stress_scavenges(&self) -> usize {
         self.stress_scavenge
             .as_ref()
@@ -886,7 +1004,7 @@ impl Interpreter {
 
     /// How many times the suspend stress mode has suspended every
     /// activation of the run and resumed the top one since it was turned
-    /// on; 0 while it is off.
+    /// on or the boot ended; 0 while it is off.
     pub fn stress_suspensions(&self) -> usize {
         self.stress_suspend
             .as_ref()
@@ -897,6 +1015,38 @@ impl Interpreter {
 #[cfg(all(test, debug_assertions))]
 mod tests {
     use super::*;
+
+    /// A scavenge that leaves the old space past its limit asks for a
+    /// collection, which one round of `serve_pending_collection` leaves
+    /// pending; before a checked evaluation takes its marks, every round
+    /// is served, so that nothing pending refuses it before it ran.
+    // spec: vm.activation.evaluation-checked
+    #[test]
+    fn a_checked_evaluation_begins_with_nothing_pending() {
+        let mut interpreter = crate::Interpreter::bootstrap();
+        // The shipped world old, so that the old space is past any limit.
+        interpreter.tenure_now();
+        interpreter.set_scavenge_threshold(4096);
+        for _ in 0..4096 {
+            if interpreter.world.scavenge_requested() {
+                break;
+            }
+            interpreter.enter(|mutator| {
+                mutator.new_string(String::from("past the threshold"));
+            });
+        }
+        assert!(interpreter.world.scavenge_requested());
+        assert!(!interpreter.world.collection_requested());
+        // Past the limit only now, so that the scavenge, not the
+        // allocation, asks for the collection.
+        interpreter.set_collection_floor(1);
+        interpreter.serve_collections_before_checked_evaluation();
+        assert!(!interpreter.world.scavenge_requested());
+        assert!(
+            !interpreter.world.collection_requested(),
+            "the collection the scavenge asked for was served too"
+        );
+    }
 
     #[test]
     fn a_heap_within_the_floor_moves_at_every_safepoint() {

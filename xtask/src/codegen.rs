@@ -81,42 +81,44 @@ struct Budget {
 /// (`push_refused`, `push_past_the_limit`) are not on the path and are not
 /// held.
 const BUDGETS: &[Budget] = &[
-    // Measured 8,471 instructions and 49 wide loads.
+    // Measured 9,192 instructions and 47 wide loads.
     Budget {
         function: "ns_runtime::vm::run",
         instructions: 9_320,
         wide_loads: 54,
         never_calls: &[],
     },
-    // Measured 1,087 and 8.
+    // Measured 1,139 and 6. The program's instantiation: the checked
+    // one, `run_wide::<true>`, runs only a checked evaluation, and like
+    // `run_checked` is held to no budget.
     Budget {
-        function: "ns_runtime::vm::run_wide",
+        function: "ns_runtime::vm::run_wide::<false>",
         instructions: 1_200,
         wide_loads: 10,
         never_calls: &[],
     },
-    // Measured 4,898 and 12.
+    // Measured 4,633 and 11.
     Budget {
         function: "<ns_runtime::interpreter::Mutator>::push_sent",
         instructions: 5_390,
         wide_loads: 14,
         never_calls: &[],
     },
-    // Measured 3,071 and 8.
+    // Measured 2,815 and 8.
     Budget {
         function: "<ns_runtime::interpreter::Mutator>::push_step",
         instructions: 3_380,
         wide_loads: 10,
         never_calls: &[],
     },
-    // Measured 1,007 and 0, once a push stopped filling its scratch.
+    // Measured 1,068 and 0, once a push stopped filling its scratch.
     Budget {
         function: "<ns_runtime::interpreter::Mutator>::push_initializer_placed",
         instructions: 1_110,
         wide_loads: 2,
         never_calls: &[],
     },
-    // Measured 386 and 0, once a pop stopped filling the registers it
+    // Measured 362 and 0, once a pop stopped filling the registers it
     // gives back.
     Budget {
         function: "<ns_runtime::heap::Heap>::pop_activation",
@@ -124,21 +126,21 @@ const BUDGETS: &[Budget] = &[
         wide_loads: 2,
         never_calls: &[],
     },
-    // Measured 519 and 0.
+    // Measured 381 and 0.
     Budget {
         function: "ns_runtime::vm::finish",
         instructions: 580,
         wide_loads: 2,
         never_calls: &[],
     },
-    // Measured 271 and 0.
+    // Measured 286 and 0.
     Budget {
         function: "ns_runtime::vm::resume_caller",
         instructions: 300,
         wide_loads: 2,
         never_calls: &[],
     },
-    // A native loop's return: measured 312 and 1.
+    // A native loop's return: measured 200 and 0.
     Budget {
         function: "<ns_runtime::interpreter::Mutator>::resume",
         instructions: 350,
@@ -152,21 +154,21 @@ const BUDGETS: &[Budget] = &[
         wide_loads: 2,
         never_calls: &[],
     },
-    // Measured 1,685 and 3.
+    // Measured 852 and 5.
     Budget {
         function: "ns_runtime::vm::unwind",
         instructions: 1_860,
         wide_loads: 5,
         never_calls: &[],
     },
-    // Measured 157 and 0.
+    // Measured 160 and 0.
     Budget {
         function: "core::ptr::drop_glue::<ns_runtime::interpreter::Step>",
         instructions: 180,
         wide_loads: 2,
         never_calls: &[],
     },
-    // Measured 16,985 and 96.
+    // Measured 13,899 and 92.
     Budget {
         function: "ns_runtime::builtins::execute",
         instructions: 18_690,
@@ -174,7 +176,7 @@ const BUDGETS: &[Budget] = &[
         never_calls: &[],
     },
     // Every leaf called from a frame machine code pushed finds the frame
-    // here. Measured 350 and 0, with `body_of` inline:
+    // here. Measured 303 and 0, with `body_of` inline:
     // called, its `Option<Installed>`, written field by field, was read
     // back as one word, a tenth of `bench_new2`'s samples
     // (`docs/design/execution.md`, "What the optimizing tier's foundation

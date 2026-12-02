@@ -2247,9 +2247,7 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
       from until `target/mcp/` is deleted and the task run again
       ([debugger.md](design/debugger.md), "The MCP server", "Starting
       it").
-    - *The plugin*: its hovers send no `context: "hover"` -- they
-      evaluate only a frame's variable names -- so the agent's hover
-      bound and its abort never apply to them; the memory view's panel
+    - *The plugin*: the memory view's panel
       is tested through its model only; and Force Return, Step Into
       Shipped, Mark Object…, Smart Step Into, Reset Frame and the memory
       panel under the split debugger were checked by hand on 2026-11-17
@@ -2768,7 +2766,13 @@ constructs not built yet, each a rule whose identifier holds the segment
   `hashtable_` runs when the slot is nil, therefore runs today only when
   the data array is full, where it is the growth that drops removed
   entries and their tombstones; the path that rebuilds a table after a
-  load has no test, and gets one when this item is settled. Noted with
+  load has no test, and gets one when this item is settled. Settled
+  toward resetting the slot, a decoded `Map` or `Set` would reach the
+  program unfilled, and a hover's first lookup in it, which fills the
+  slot of an object made before the hover, would be refused
+  ([debugger.md](design/debugger.md), "Evaluation"); an image written
+  today would carry the filled table, which `createTable:` stores at the factory.
+  Noted with
   the user on 2026-10-01, while planning the Are We Fast Yet benchmarks'
   stage 3.
 

@@ -32,8 +32,12 @@ impl<'gc> Mutator<'gc> {
     /// `#[inline(always)]`: with the guard check `act` makes ahead of it
     /// for a private or super accessor, LLVM called it out of line from
     /// every sender, public and protected accessors included.
+    ///
+    /// `CHECKED` is the run loop's instantiation that runs it
+    /// (`Mutator::act`): a checked evaluation's accessors are its own
+    /// copy.
     #[inline(always)]
-    pub(crate) fn decide_slot_accessor(
+    pub(crate) fn decide_slot_accessor<const CHECKED: bool>(
         &mut self,
         receiver: Value<'gc>,
         kind: AccessorKind,
@@ -49,6 +53,15 @@ impl<'gc> Mutator<'gc> {
                     }
                 }
                 AccessorKind::Setter => {
+                    // A checked evaluation writes no slot of an object
+                    // made before it (`interpreter::checked`).
+                    if CHECKED {
+                        crate::interpreter::checked::allows_store(
+                            self,
+                            object,
+                            crate::interpreter::checked::Writer::Send(selector.as_str()),
+                        )?;
+                    }
                     if let Some(value) = arguments.first(&self.heap)
                         && self.heap.instance_set_field(object, field, value)
                     {

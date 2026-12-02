@@ -11441,7 +11441,8 @@ Four rules keep the path in registers, and a gate holds them.
 - **The codegen gate holds the result.** `cargo xtask gates codegen`
   (`xtask/src/codegen.rs`; [README.md](README.md), "Gates") reads the
   release listing of `ns-runtime` and holds each out-of-line function of
-  the path -- `vm::run`, `vm::run_wide`, `push_sent`, `push_step`,
+  the path -- `vm::run`, `vm::run_wide::<false>` (the program's copy;
+  "The checked run loop" below), `push_sent`, `push_step`,
   `push_initializer_placed`, `Heap::pop_activation`, `vm::finish`,
   `vm::resume_caller`, `Mutator::resume`, `vm::place_arguments`,
   `vm::unwind`, `Step`'s drop glue and `builtins::execute` -- to a budget
@@ -11460,6 +11461,54 @@ Four rules keep the path in registers, and a gate holds them.
   `Option<Installed>` -- written field by field, read back as one word
   -- stalled a tenth of `bench_new2`'s samples ("What the optimizing
   tier's foundation moved").
+
+### The checked run loop
+
+A debugger's checked evaluation -- the editor's hover, which must change
+nothing the program can see ([debugger.md](debugger.md), "Evaluation",
+"Checked") -- checks every write and every leaf it runs, and runs no
+machine code, which checks nothing. Its checks cost the program's run
+nothing, because they live in a second instantiation of the loop rather
+than behind a test in the first. `run_stretch` and `run_wide` take a
+`const CHECKED: bool`, and so does every function of the send path
+between them and the push that reaches `deliver` or
+`Mutator::enter_sent` -- `send`, `deliver`, `send_mirror`, the
+initializers' instructions, `resolve_future`, `inline_cache`'s sends,
+the lexical and super decisions, `Mutator::act` and `act_with_base`,
+`decide_slot_accessor`, `enter_sent`. In `CHECKED`'s `false` copy every
+check is an `if CHECKED` the compiler removes; in its `true` copy the
+machine-code entries are compiled out -- the stretch's arrival
+(`jit::entered`, `jit::resumed`, `jit::at_back_edge`,
+`jit::entered_at_poll`), the backward jump's armed exit, the push into a
+compiled callee (`jit::called`, `jit::called_closure`) -- and the checks
+of `interpreter/checked.rs` stand at the stores, the mirror sends and the
+act path.
+
+`vm::run` drives `run_stretch::<false>` and holds no test of the
+mode. The switch is inside
+the cold `take_safepoint`: once the safepoint was served, it reads
+whether a checked evaluation runs (`Breakpoints::checked_marks`, set by
+the command that pushed one), and if so calls the cold, out-of-line
+`vm::run_checked`, the same loop over `run_stretch::<true>`, which takes
+each of its safepoints itself (`served_safepoint`, never
+`take_safepoint`, so it never recurses) and returns to `run` the
+`AfterSafepoint` of the first safepoint that finds the evaluation ended,
+`run` going on as after any safepoint. `after_safepoint` in the checked
+mode resumes no frame in machine code. `decide_send_in::<CHECKED>` is
+left to the inliner, as `decide_send` is: forced inline, it puts two
+more copies of `act` into `vm::run`, over its budget. The two cold sites
+outside the run loop that decide a send -- `Message>>sendTo:`'s leaf and a
+VM error's `signal` -- and the first draw of an identity hash read the
+mode at run time, off the hot path.
+
+The `codegen` gate holds the program's copies only: `vm::run` (9,192
+instructions and 47 wide loads, where a build without the checked copy
+has 9,175, the difference layout alone) and `run_wide::<false>` (1,139
+and 6, against 1,135 without it); `run_checked` and `run_wide::<true>` run only a hover and have
+no budget (`xtask/src/codegen.rs`). A checked evaluation is slower than
+an unchecked one, interpreted throughout, which a hover's expression,
+a name or a short send, never notices; the agent's hover bound still
+aborts one that does not end.
 
 ## Planned: tail calls, skipped but kept
 

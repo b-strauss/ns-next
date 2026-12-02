@@ -7,7 +7,7 @@
 use std::io::{BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -145,15 +145,24 @@ const DROPPABLE_LIMIT: usize = WRITE_QUEUE * 3 / 4;
 /// the message's start once it has, so that a client that reads a few
 /// bytes at a time cannot stretch one message's write without end. A
 /// write that runs out of its bound, or fails, ends the connection and
-/// tells the agent the client left. Dropping this end lets the thread
-/// write what is queued and then shut the connection down; `finish`
-/// bounds that wait as a whole.
+/// tells the agent the client left. `let_go` lets the thread write what is
+/// queued and then shut the connection down without anyone waiting;
+/// `finish` bounds that wait as a whole.
 pub(crate) struct Writer {
     queue: SyncSender<serde_json::Value>,
     /// How many messages wait in `queue`, shared with the thread, which
     /// counts each off as it takes it.
     queued: Arc<AtomicUsize>,
     attached: Arc<AtomicBool>,
+    departing: Departing,
+}
+
+/// A writer thread nothing queues for any more, which writes what is
+/// queued and then shuts its connection down. The process's end waits for
+/// it (`finish`): a thread the process's end tears down mid-queue loses
+/// the messages the agent sent last -- the response to the `disconnect`
+/// that ended the session among them.
+pub(crate) struct Departing {
     /// The deadline `finish` set, which every write meets as well.
     finish_by: Arc<Mutex<Option<Instant>>>,
     /// Ends the connection, which ends a write that is waiting.
@@ -188,26 +197,47 @@ impl Writer {
         self.attached.store(true, Ordering::SeqCst);
     }
 
-    /// Writes what is queued within `total` from now, then shuts the
-    /// connection down; what is left when `total` passed is dropped. One
-    /// deadline for the whole rest rather than each message's own, since
-    /// the process's end waits for this: a client that reads a little now
-    /// and then would otherwise hold it for as many write bounds as
-    /// messages are queued.
-    pub(crate) fn finish(self, total: Duration) {
-        let deadline = Instant::now() + total;
-        *self
+    /// Ends the queue: the thread writes what is in it, each message
+    /// within its own bound, then shuts the connection down, and nobody
+    /// waits for it until the process's end does (`finish`).
+    pub(crate) fn let_go(self) -> Departing {
+        drop(self.queue);
+        self.departing
+    }
+}
+
+impl Departing {
+    /// Whether the thread is done, its connection shut down: nothing is
+    /// left to wait for.
+    pub(crate) fn is_done(&self) -> bool {
+        !matches!(self.done.try_recv(), Err(TryRecvError::Empty))
+    }
+}
+
+/// Writes what is queued for every one of `writers` within `total` from
+/// now, then shuts their connections down; what is left when `total`
+/// passed is dropped. One deadline for the whole rest rather than each
+/// message's own, since the process's end waits for this: a client that
+/// reads a little now and then would otherwise hold it for as many write
+/// bounds as messages are queued, and one deadline for every writer
+/// rather than one each, so that writers let go by earlier sessions add
+/// nothing to that wait.
+pub(crate) fn finish(writers: Vec<Departing>, total: Duration) {
+    let deadline = Instant::now() + total;
+    for writer in &writers {
+        *writer
             .finish_by
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
-        drop(self.queue);
-        if let Err(RecvTimeoutError::Timeout) = self
+    }
+    for writer in writers {
+        if let Err(RecvTimeoutError::Timeout) = writer
             .done
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         {
-            (self.close)();
+            (writer.close)();
         }
-        let _ = self.thread.join();
+        let _ = writer.thread.join();
     }
 }
 
@@ -219,6 +249,7 @@ pub(crate) fn spawn_writer(
     inputs: Sender<Input>,
     attach_by: Option<Instant>,
     bound: Duration,
+    delay: Duration,
     attached: Arc<AtomicBool>,
 ) -> std::io::Result<Writer> {
     let closing = stream.try_clone()?;
@@ -232,6 +263,7 @@ pub(crate) fn spawn_writer(
             connection,
             attach_by,
             bound,
+            delay,
         },
         inputs,
         attached,
@@ -243,6 +275,10 @@ struct WriterBounds {
     connection: u64,
     attach_by: Option<Instant>,
     bound: Duration,
+    /// How long the thread waits before each message's write: zero but
+    /// in a debug build's test, which holds every message back so that
+    /// whatever ends the process before the writer wrote shows at once.
+    delay: Duration,
 }
 
 /// The writer thread over `sink`, which `close` ends.
@@ -267,6 +303,9 @@ fn start_writer(
             let mut failed = false;
             for message in taken {
                 queued_here.fetch_sub(1, Ordering::SeqCst);
+                if !bounds.delay.is_zero() {
+                    std::thread::sleep(bounds.delay);
+                }
                 let own = match bounds.attach_by {
                     Some(attach_by) if !attached_here.load(Ordering::SeqCst) => attach_by,
                     _ => Instant::now() + bounds.bound,
@@ -294,10 +333,12 @@ fn start_writer(
         queue,
         queued,
         attached,
-        finish_by,
-        close,
-        done,
-        thread,
+        departing: Departing {
+            finish_by,
+            close,
+            done,
+            thread,
+        },
     })
 }
 
@@ -401,6 +442,7 @@ mod tests {
                 connection: 1,
                 attach_by: None,
                 bound: Duration::from_secs(10),
+                delay: Duration::ZERO,
             },
             inputs,
             Arc::new(AtomicBool::new(true)),
@@ -414,7 +456,7 @@ mod tests {
         }
         let writing_the_queue = pause * u32::try_from(queued_bytes).expect("a few kilobytes");
         let started = Instant::now();
-        writer.finish(Duration::from_millis(100));
+        finish(vec![writer.let_go()], Duration::from_millis(100));
         let elapsed = started.elapsed();
         assert!(
             elapsed < writing_the_queue,
@@ -458,6 +500,7 @@ mod tests {
                 connection: 1,
                 attach_by: None,
                 bound: Duration::from_secs(60),
+                delay: Duration::ZERO,
             },
             inputs,
             Arc::new(AtomicBool::new(true)),
@@ -480,7 +523,7 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(30), "never drained");
             std::thread::sleep(Duration::from_millis(1));
         }
-        writer.finish(Duration::from_secs(30));
+        finish(vec![writer.let_go()], Duration::from_secs(30));
     }
 
     #[test]

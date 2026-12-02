@@ -102,6 +102,21 @@ pub(crate) fn path_for(
     }
 }
 
+/// Whether `NS_NEXT_COMPILE_SHIPPED` asks every boot to compile the
+/// shipped source as a missing or stale artifact makes it: set, and
+/// neither empty nor `0`. Debug builds only, read once per process. The
+/// boot path is invisible to a run (`docs/design/core-library.md`, "The
+/// embedded shipped code"), and this is how a test or a stress run checks
+/// that with a current artifact embedded.
+pub(crate) fn compiling_requested() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(debug_assertions)
+        && *REQUESTED.get_or_init(|| {
+            std::env::var_os("NS_NEXT_COMPILE_SHIPPED")
+                .is_some_and(|value| !value.is_empty() && value != "0")
+        })
+}
+
 /// The shipped modules' names, in the artifact's order: `Kernel`, then
 /// every `SHIPPED_MODULES` name.
 pub(crate) fn module_names() -> impl Iterator<Item = &'static str> {
@@ -263,7 +278,14 @@ mod tests {
         );
         let mut interpreter = Interpreter::bootstrap();
         let path = interpreter.enter(|mutator| mutator.shipped_code_path);
-        assert_eq!(path, ShippedCodePath::Embedded);
+        // `NS_NEXT_COMPILE_SHIPPED` makes every boot compile the source,
+        // as a stale artifact does.
+        let expected = if compiling_requested() {
+            ShippedCodePath::Source
+        } else {
+            ShippedCodePath::Embedded
+        };
+        assert_eq!(path, expected);
     }
 
     /// Counts the factories of `mixin`, every mixin nested in it and every
@@ -329,7 +351,11 @@ mod tests {
         );
         let mut interpreter = Interpreter::bootstrap();
         let path = interpreter.enter(|mutator| mutator.shipped_code_path);
-        assert_eq!(path, ShippedCodePath::Embedded);
+        // Under `NS_NEXT_COMPILE_SHIPPED` every boot compiles the source,
+        // which `the_optimized_boot_decodes_the_embedded_code` checks.
+        if !compiling_requested() {
+            assert_eq!(path, ShippedCodePath::Embedded);
+        }
         let factories: usize = decoded_modules(embedded())
             .iter()
             .map(|(_, root)| count_synthesized_factories(root))
