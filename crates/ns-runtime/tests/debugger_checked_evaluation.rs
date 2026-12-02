@@ -96,12 +96,12 @@ fn entries(statistics: &JitStatistics) -> u64 {
     statistics.machine_entries + statistics.called_entries
 }
 
-/// The offset of the start of the line of `TWICE` that holds `text`.
-fn line_start(text: &str) -> u32 {
-    let found = TWICE
+/// The offset of the start of the line of `source` that holds `text`.
+fn line_start(source: &str, text: &str) -> u32 {
+    let found = source
         .find(text)
         .unwrap_or_else(|| panic!("the source holds {text}"));
-    let start = TWICE[..found].rfind('\n').map_or(0, |newline| newline + 1);
+    let start = source[..found].rfind('\n').map_or(0, |newline| newline + 1);
     u32::try_from(start).expect("a test's source is small")
 }
 
@@ -138,10 +138,40 @@ fn served_at_a_stop<T: Send + 'static>(
     agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
     continued: bool,
 ) -> (T, u64, HostResult) {
+    let stop = Stop {
+        module: "Twice",
+        source: TWICE,
+        selector,
+        stop_at,
+    };
+    served_at_a_stop_in(interpreter, instance, &stop, agent, continued)
+}
+
+/// Where a run stops: at the line of `source`, the text of the module
+/// named `module`, that holds `stop_at`, in the run of `selector`.
+struct Stop<'a> {
+    module: &'static str,
+    source: &'static str,
+    selector: &'a str,
+    stop_at: &'a str,
+}
+
+/// `served_at_a_stop` at `stop`.
+fn served_at_a_stop_in<T: Send + 'static>(
+    interpreter: &mut Interpreter,
+    instance: &Root,
+    stop: &Stop<'_>,
+    agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+    continued: bool,
+) -> (T, u64, HostResult) {
+    let selector = stop.selector;
     let remote = interpreter.attach_debugger();
     remote.send(Command::SetBreakpoints {
-        module: ModuleName::named("Twice"),
-        breakpoints: vec![LineBreakpoint::at_offset(line_start(stop_at))],
+        module: ModuleName::named(stop.module),
+        breakpoints: vec![LineBreakpoint::at_offset(line_start(
+            stop.source,
+            stop.stop_at,
+        ))],
     });
     let (answers, answered) = mpsc::channel();
     let agent = thread::spawn(move || {
@@ -362,5 +392,313 @@ fn the_stop_resumes_after_checked_evaluations_as_it_was() {
             through_the_end > until_the_continue,
             "the loop calls `twice:`'s machine code once the stop resumed"
         );
+    }
+}
+
+/// A module whose stop holds a local, `x`, and whose instance holds
+/// objects made before any hover: an `Array`, a mutable slot, a lazy slot
+/// no one has read, a nested class no one has asked for and one the
+/// initializer made; and the transcript and the kernel, through which a
+/// hover prints and builds a `Message`.
+const WRITES: &str = indoc! {"
+    class Writes usingPlatform: platform = Object new (
+      |
+        transcript = platform transcript.
+        kernel = platform kernel.
+        public array = Array new: 3.
+        public count ::= 0.
+        made = Made new.
+      |
+    ) (
+      class Inner = Object new () ()
+      class Made = Object new () ()
+      public lazy table = Array new: 2.
+      public stopping = (
+        | x ::= 1. |
+        x:: x + 1.
+        ^x
+      )
+    ) : ()
+"};
+
+/// The text that precedes what a refused write would change in the error
+/// a checked evaluation answers.
+const SIDE_EFFECT: &str = "the evaluation would change the program: ";
+
+/// The lowerings each behaviour is held under.
+const LOWERINGS: [Lowering; 2] = [Lowering::Optimized, Lowering::Reference];
+
+/// An instance of `WRITES`'s module class under `lowering`, handed the
+/// platform.
+fn writes_instance(lowering: Lowering) -> (Interpreter, Root) {
+    let module = ns_syntax::parse(WRITES).expect("parse");
+    let resolved = ns_runtime::resolve(
+        module,
+        WRITES.into(),
+        ns_runtime::SourceOrigin::File("writes.ns".into()),
+    )
+    .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap_with(lowering);
+    let class = interpreter.load_module(&resolved);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "usingPlatform:",
+    );
+    (interpreter, instance)
+}
+
+/// Runs `stopping` on a fresh instance of `WRITES` under `lowering`,
+/// stopped before its assignment of `x`, has `agent` serve the stop and
+/// answers what `agent` answered, asserting that the run answered the `x`
+/// the program computed undisturbed.
+fn at_the_writes_stop<T: Send + 'static>(
+    lowering: Lowering,
+    agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+) -> T {
+    let (mut interpreter, instance) = writes_instance(lowering);
+    let stop = Stop {
+        module: "Writes",
+        source: WRITES,
+        selector: "stopping",
+        stop_at: "x:: x + 1.",
+    };
+    let (answer, _, result) = served_at_a_stop_in(&mut interpreter, &instance, &stop, agent, true);
+    let result = expect_ok(result, "stopping");
+    let local = small_integer(&mut interpreter, &result);
+    assert_eq!(
+        local, 2,
+        "{lowering:?}: the run's `x` is as the program left it"
+    );
+    answer
+}
+
+/// The description of the error `evaluation` answered, which must be one.
+fn refusal(evaluation: Evaluation) -> String {
+    match evaluation {
+        Evaluation::Error { description, .. } => description,
+        other => panic!("an error was expected, not {other:?}"),
+    }
+}
+
+/// Asserts that the checked evaluation of `expression` at `remote`'s stop
+/// was refused for changing `what`.
+fn assert_refused(remote: &DebugRemote, expression: &str, what: &str) {
+    assert_eq!(
+        refusal(evaluate(remote, expression, true)),
+        format!("{SIDE_EFFECT}{what}"),
+        "the refusal of {expression}"
+    );
+}
+
+/// An assignment the hover makes to the stopped frame's own local is
+/// refused, and the local keeps its value: a later hover reads it as it
+/// was, and the run goes on with it.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_assigning_the_stopped_frames_local_is_refused() {
+    for lowering in LOWERINGS {
+        let read = at_the_writes_stop(lowering, |remote| {
+            assert_refused(
+                remote,
+                "x:: 3",
+                "an assignment writes a variable of a frame made before it",
+            );
+            label(evaluate(remote, "x", true))
+        });
+        assert_eq!(read, "1", "{lowering:?}");
+    }
+}
+
+/// A block the hover makes writes its own local, and the hover's own
+/// temporary from a block within it: the frames the evaluation pushed are
+/// its own.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_block_in_the_hover_assigning_its_own_local_passes() {
+    for lowering in LOWERINGS {
+        let (own, temporary) = at_the_writes_stop(lowering, |remote| {
+            (
+                label(evaluate(remote, "[:y | | z | z:: y. z] value: 4", true)),
+                label(evaluate(
+                    remote,
+                    "| t | t:: 0. 1 to: 3 do: [:each | t:: t + each]. t",
+                    true,
+                )),
+            )
+        });
+        assert_eq!(own, "4", "{lowering:?}");
+        assert_eq!(temporary, "6", "{lowering:?}");
+    }
+}
+
+/// `at:put:` into an `Array` the program made is refused, the element
+/// unchanged; into one the hover made, it passes.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_writing_an_old_array_is_refused() {
+    for lowering in LOWERINGS {
+        let (element, fresh) = at_the_writes_stop(lowering, |remote| {
+            assert_refused(
+                remote,
+                "array at: 1 put: 0",
+                "`at:put:` writes an object made before it",
+            );
+            (
+                label(evaluate(remote, "array at: 1", true)),
+                label(evaluate(
+                    remote,
+                    "| fresh | fresh:: Array new: 2. fresh at: 1 put: 5. fresh at: 1",
+                    true,
+                )),
+            )
+        });
+        assert_eq!(element, "nil", "{lowering:?}");
+        assert_eq!(fresh, "5", "{lowering:?}");
+    }
+}
+
+/// A hover that prints is refused at the print, before the expression's
+/// next statement answers.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_printing_is_refused() {
+    for lowering in LOWERINGS {
+        at_the_writes_stop(lowering, |remote| {
+            assert_refused(
+                remote,
+                "transcript show: 'hovered'. 7",
+                "`show:` writes output",
+            );
+        });
+    }
+}
+
+/// A setter send to an object the program made is refused, the slot
+/// unchanged.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_setting_a_slot_of_an_old_object_is_refused() {
+    for lowering in LOWERINGS {
+        let count = at_the_writes_stop(lowering, |remote| {
+            assert_refused(
+                remote,
+                "self count: 5",
+                "`count:` writes an object made before it",
+            );
+            label(evaluate(remote, "count", true))
+        });
+        assert_eq!(count, "0", "{lowering:?}");
+    }
+}
+
+/// A message a hover sends with `sendTo:` reads as any send does, and its
+/// writes are refused as any send's are: `sendTo:` decides its send in
+/// the checked evaluation's own copy of the send path.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_message_a_hover_sends_with_send_to_is_checked() {
+    for lowering in LOWERINGS {
+        let (size, count) = at_the_writes_stop(lowering, |remote| {
+            let size = label(evaluate(
+                remote,
+                "(kernel Message selector: #size arguments: {}) sendTo: array",
+                true,
+            ));
+            assert_refused(
+                remote,
+                "(kernel Message selector: #at:put: arguments: {1. 0}) sendTo: array",
+                "`at:put:` writes an object made before it",
+            );
+            assert_refused(
+                remote,
+                "(kernel Message selector: #count: arguments: {5}) sendTo: self",
+                "`count:` writes an object made before it",
+            );
+            (size, label(evaluate(remote, "count", true)))
+        });
+        assert_eq!(size, "3", "{lowering:?}");
+        assert_eq!(count, "0", "{lowering:?}");
+    }
+}
+
+/// A lazy slot no one has read is filled by its first read, which writes
+/// the object that holds it: refused in a hover, though the value it
+/// would store was made by the hover. Read by an unchecked evaluation
+/// first, a hover reads it.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_filling_a_lazy_slot_of_an_old_object_is_refused() {
+    for lowering in LOWERINGS {
+        let size = at_the_writes_stop(lowering, |remote| {
+            assert_refused(
+                remote,
+                "table",
+                "a slot's initialization writes an object made before it",
+            );
+            label(evaluate(remote, "table", false));
+            label(evaluate(remote, "table size", true))
+        });
+        assert_eq!(size, "2", "{lowering:?}");
+    }
+}
+
+/// A nested class no one has asked for is made by its accessor's first
+/// send and kept in the enclosing object: refused in a hover, though the
+/// class object would be the hover's. One the program made already, a
+/// hover reads.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_making_a_nested_class_the_program_keeps_is_refused() {
+    for lowering in LOWERINGS {
+        let made = at_the_writes_stop(lowering, |remote| {
+            assert_refused(
+                remote,
+                "Inner new",
+                "`Inner` writes an object made before it",
+            );
+            evaluate(remote, "Made new", true)
+        });
+        assert!(
+            matches!(made, Evaluation::Value(_)),
+            "{lowering:?}: a class the program made is read, not {made:?}"
+        );
+    }
+}
+
+/// The same writes, evaluated unchecked, change the program as they
+/// always did: a later hover reads what they wrote, and the run goes on
+/// with the local they assigned.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn an_unchecked_evaluation_still_writes() {
+    for lowering in LOWERINGS {
+        let (mut interpreter, instance) = writes_instance(lowering);
+        let stop = Stop {
+            module: "Writes",
+            source: WRITES,
+            selector: "stopping",
+            stop_at: "x:: x + 1.",
+        };
+        let (read, _, result) = served_at_a_stop_in(
+            &mut interpreter,
+            &instance,
+            &stop,
+            |remote| {
+                for expression in ["x:: 3", "array at: 1 put: 0", "self count: 5"] {
+                    let written = evaluate(remote, expression, false);
+                    assert!(
+                        matches!(written, Evaluation::Value(_)),
+                        "{expression} answered {written:?}"
+                    );
+                }
+                ["x", "array at: 1", "count"]
+                    .map(|expression| label(evaluate(remote, expression, true)))
+            },
+            true,
+        );
+        assert_eq!(read, ["3", "0", "5"], "{lowering:?}");
+        let result = expect_ok(result, "stopping");
+        assert_eq!(small_integer(&mut interpreter, &result), 4, "{lowering:?}");
     }
 }

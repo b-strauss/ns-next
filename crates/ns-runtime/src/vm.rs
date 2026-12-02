@@ -15,10 +15,11 @@ use crate::interpreter::Arguments;
 use std::rc::Rc;
 
 use crate::Symbol;
-use crate::builtins::primitive::MirrorPrimitive;
+use crate::builtins::primitive::{MirrorPrimitive, Primitive, mirror_entry};
 use crate::bytecode::{CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal};
 use crate::heap::{ActivationReference, ArgumentSlots, RegisterBase, register_number};
 use crate::interpreter::breakpoint::{self, BreakpointDecision};
+use crate::interpreter::checked;
 use crate::interpreter::future::{Resolution, not_a_closure, value_for_a_value_slot};
 use crate::interpreter::inline_cache::{send_lexical, send_public, send_super};
 use crate::interpreter::instantiate::check_value_slot;
@@ -969,6 +970,20 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         index,
                                         depth,
                                     } => {
+                                        // A checked evaluation writes only
+                                        // its own frames' variables.
+                                        if CHECKED
+                                            && let Err(signal) =
+                                                checked::allows_outer_store(mutator, activation, depth)
+                                        {
+                                            break 'decided raise(
+                                                mutator,
+                                                program_counter,
+                                                signal,
+                                                floor,
+                                                &mut handoff,
+                                            );
+                                        }
                                         store_outer_local_from(
                                             mutator,
                                             activation,
@@ -1296,26 +1311,61 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         vector,
                                         source,
                                         index,
-                                    } => match store_vector(
-                                        &mut mutator.heap,
-                                        register_base,
-                                        u16::from(vector),
-                                        index,
-                                        u16::from(source),
-                                    ) {
-                                        Ok(()) => next!(),
-                                        Err(signal) => {
+                                    } => {
+                                        // A checked evaluation writes only
+                                        // its own frames' shared variables.
+                                        if CHECKED
+                                            && let Err(signal) = checked::allows_vector_store(
+                                                mutator,
+                                                mutator.heap.register(
+                                                    register_base,
+                                                    u16::from(vector),
+                                                ),
+                                            )
+                                        {
                                             break 'decided raise(
                                                 mutator,
                                                 program_counter,
                                                 signal,
                                                 floor,
                                                 &mut handoff,
-                                            )
+                                            );
                                         }
-                                    },
+                                        match store_vector(
+                                            &mut mutator.heap,
+                                            register_base,
+                                            u16::from(vector),
+                                            index,
+                                            u16::from(source),
+                                        ) {
+                                            Ok(()) => next!(),
+                                            Err(signal) => {
+                                                break 'decided raise(
+                                                    mutator,
+                                                    program_counter,
+                                                    signal,
+                                                    floor,
+                                                    &mut handoff,
+                                                )
+                                            }
+                                        }
+                                    }
                                     CompactInstruction::InitializeSlot { source, own_index } => {
                                         let source = u16::from(source);
+                                        // A checked evaluation initializes
+                                        // only the slots of objects it made.
+                                        if CHECKED
+                                            && let Err(signal) =
+                                                checked::allows_own_slot_store(mutator, activation)
+                                        {
+                                            break 'decided raise(
+                                                mutator,
+                                                program_counter,
+                                                signal,
+                                                floor,
+                                                &mut handoff,
+                                            );
+                                        }
                                         match initialize_slot(
                                             mutator,
                                             activation,
@@ -2007,8 +2057,13 @@ fn run_wide<'gc, const CHECKED: bool>(
             depth,
             index,
         } => {
-            store_outer_local_from(mutator, activation, register_base, *source, *depth, *index);
-            return WideOutcome::Next;
+            if CHECKED && let Err(signal) = checked::allows_outer_store(mutator, activation, *depth)
+            {
+                raise(mutator, program_counter, signal, floor, handoff)
+            } else {
+                store_outer_local_from(mutator, activation, register_base, *source, *depth, *index);
+                return WideOutcome::Next;
+            }
         }
         Instruction::SendPublic { .. }
         | Instruction::SendInlinable { .. }
@@ -2082,11 +2137,31 @@ fn run_wide<'gc, const CHECKED: bool>(
             vector,
             index,
             source,
-        } => match store_vector(&mut mutator.heap, register_base, *vector, *index, *source) {
-            Ok(()) => return WideOutcome::Next,
-            Err(signal) => raise(mutator, program_counter, signal, floor, handoff),
-        },
+        } => {
+            let checked = if CHECKED {
+                checked::allows_vector_store(mutator, mutator.heap.register(register_base, *vector))
+            } else {
+                Ok(())
+            };
+            match checked.and_then(|()| {
+                store_vector(&mut mutator.heap, register_base, *vector, *index, *source)
+            }) {
+                Ok(()) => return WideOutcome::Next,
+                Err(signal) => raise(mutator, program_counter, signal, floor, handoff),
+            }
+        }
         Instruction::InitializeSlot { source, own_index } => {
+            // Raised as it is: `initialize_slot_refused` takes only the
+            // instruction's own refusal, which a future's value may undo.
+            if CHECKED && let Err(signal) = checked::allows_own_slot_store(mutator, activation) {
+                return WideOutcome::Transfer(raise(
+                    mutator,
+                    program_counter,
+                    signal,
+                    floor,
+                    handoff,
+                ));
+            }
             match initialize_slot(mutator, activation, register_base, *source, *own_index) {
                 Ok(()) => return WideOutcome::Next,
                 Err(signal) => initialize_slot_refused(
@@ -2145,7 +2220,7 @@ fn run_wide<'gc, const CHECKED: bool>(
             handoff,
         ),
         Instruction::InitializeSlotProvisionally { source, own_index } => {
-            initialize_slot_provisionally(
+            initialize_slot_provisionally::<CHECKED>(
                 mutator,
                 activation,
                 program_counter,
@@ -2409,6 +2484,18 @@ fn send_mirror<const CHECKED: bool>(
 ) -> Option<Transfer> {
     let mirror = mutator.heap.register(register_base, mirror_register);
     let subject = mutator.heap.register(register_base, subject_register);
+    // A checked evaluation runs only the rows that change nothing the
+    // program can see (`interpreter::checked`).
+    if CHECKED
+        && let Err(signal) = checked::allows_row(
+            mutator,
+            Primitive::Mirror(primitive),
+            subject,
+            mirror_entry(primitive).reported,
+        )
+    {
+        return Some(raise(mutator, program_counter, signal, floor, handoff));
+    }
     let window = argument_window(mutator, register_base, argument_base, argument_sources);
     let arguments = Arguments::Slots(ArgumentSlots::new(
         register_base,
@@ -3392,7 +3479,7 @@ fn simultaneous_clause_instruction<'gc, const CHECKED: bool>(
             handoff,
         ),
         CompactInstruction::InitializeSlotProvisionally { source, own_index } => {
-            initialize_slot_provisionally(
+            initialize_slot_provisionally::<CHECKED>(
                 mutator,
                 activation,
                 program_counter,
@@ -3523,8 +3610,10 @@ fn load_own_slot_into<'gc>(
     }
 }
 
-/// `InitializeSlotProvisionally`: `InitializeSlot` without §3.1.1's check.
-fn initialize_slot_provisionally<'gc>(
+/// `InitializeSlotProvisionally`: `InitializeSlot` without §3.1.1's check,
+/// and, in a checked evaluation, with `InitializeSlot`'s check of its
+/// receiver (`checked::allows_own_slot_store`).
+fn initialize_slot_provisionally<'gc, const CHECKED: bool>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     program_counter: usize,
@@ -3533,6 +3622,9 @@ fn initialize_slot_provisionally<'gc>(
     floor: usize,
     handoff: &mut Handoff,
 ) -> Transfer {
+    if CHECKED && let Err(signal) = checked::allows_own_slot_store(mutator, activation) {
+        return raise(mutator, program_counter, signal, floor, handoff);
+    }
     if let Err(signal) = check_own_slots(mutator, activation) {
         return raise(mutator, program_counter, signal, floor, handoff);
     }

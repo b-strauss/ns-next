@@ -1,0 +1,285 @@
+//! The writes a checked evaluation refuses (`r[vm.activation.evaluation-checked]`;
+//! `docs/design/debugger.md`, "Evaluation"). The editor's hover evaluates
+//! an expression that must change nothing the program can see, and does so
+//! by V8's rule: it writes only what it made itself. Each check is called
+//! from the run loop's checked instantiation alone (`vm::run_stretch`'s
+//! `CHECKED`) and from that instantiation's copy of the send path
+//! (`Mutator::act`, `Mutator::decide_slot_accessor`), so that the
+//! program's own run pays nothing for them.
+//!
+//! What is judged is always the target of the write, never the value it
+//! stores, and never whether the target was merely allocated since the
+//! evaluation began: `Heap::made_since` tests allocation order, not
+//! provenance, so it decides alone only for an object that only the
+//! evaluation's own code can have made. So:
+//!
+//! - a store into another activation's registers passes only when that
+//!   activation lies above the evaluation's base -- one the evaluation
+//!   pushed. A program activation's frame object reified during the
+//!   evaluation is made since the marks, yet the activation is the
+//!   program's, so a frame that is married to a running activation or
+//!   suspended is judged by where its activation stands, never by its
+//!   frame object; only a frame whose activation has returned is judged by
+//!   its object, which, made since the marks, was reified for an
+//!   activation that ran and returned within the evaluation, since no
+//!   program activation below the base returns while it runs;
+//! - a lazy slot's first value, made since the marks, is stored into the
+//!   object that holds the slot, which is judged; and a nested class's
+//!   object, made lazily by its accessor's first send, is cached in the
+//!   enclosing object, which is judged;
+//! - a leaf is judged by its row's effect class (`builtins::effect`): a
+//!   row that writes its subject, by the subject -- seen through a resolved
+//!   future, whose value is what a leaf that declined for the future writes
+//!   once its caller sees through it (`future::after_a_failed_leaf`).
+//!
+//! A store into the running activation's own registers (`StoreLocal`,
+//! `Move`, a send's destination) needs no check: every activation that
+//! runs within the evaluation lies above its base.
+//!
+//! A refusal ends the evaluation as an abort does: the termination's
+//! signal, which no handler takes, runs every `ensure:` block above the
+//! base and ends at it (`interpreter::unwind`'s `at_evaluation_base`), and
+//! the evaluation answers the error, `SIDE_EFFECT` followed by what it
+//! would change.
+
+use crate::builtins::effect::{Effect, Written};
+use crate::builtins::primitive::Primitive;
+use crate::debugger::evaluation::SIDE_EFFECT;
+use crate::heap::{ActivationReference, AllocationMarks, FrameReference, ObjectReference};
+use crate::interpreter::future::FutureState;
+use crate::interpreter::unwind::WalkedActivation;
+use crate::interpreter::{Mutator, Signal};
+use crate::types::*;
+use crate::{Symbol, Value};
+
+/// What a checked evaluation's refusal says would have written: built
+/// into the refusal's text only once a write is refused, so that a write
+/// that passes formats nothing.
+#[derive(Clone, Copy)]
+pub(crate) enum Writer<'a> {
+    /// A send of the selector the program sent.
+    Send(&'a str),
+    /// An assignment to a variable.
+    Assignment,
+    /// An own-slot instruction's store into its receiver, which only a
+    /// lazy slot's first read makes into an object made before the
+    /// evaluation.
+    SlotInitialization,
+}
+
+impl Writer<'_> {
+    /// The refusal's text after `SIDE_EFFECT`, for a write into an object
+    /// made before the evaluation.
+    fn writes_an_old_object(self) -> String {
+        match self {
+            Writer::Send(selector) => format!("`{selector}` writes an object made before it"),
+            Writer::Assignment => {
+                String::from("an assignment writes a variable of a frame made before it")
+            }
+            Writer::SlotInitialization => {
+                String::from("a slot's initialization writes an object made before it")
+            }
+        }
+    }
+}
+
+/// Whether a checked evaluation may store into `target`: only when it was
+/// made since the evaluation's marks. `writer` names the write in the
+/// refusal.
+#[inline(never)]
+pub(crate) fn allows_store<'gc>(
+    mutator: &Mutator<'gc>,
+    target: ObjectReference<'gc>,
+    writer: Writer<'_>,
+) -> Result<(), Signal<'gc>> {
+    let Some(marks) = mutator.breakpoints.checked_marks() else {
+        return Ok(());
+    };
+    if mutator.heap.made_since(marks, target) {
+        Ok(())
+    } else {
+        Err(refused(mutator, writer.writes_an_old_object()))
+    }
+}
+
+/// `allows_store` for an own-slot instruction of `activation` --
+/// `InitializeSlot`, `InitializeSlotProvisionally` -- which writes its
+/// receiver. An initializer's receiver is the instance the evaluation is
+/// making; a lazy slot's getter's is the object holding the slot.
+#[inline(never)]
+pub(crate) fn allows_own_slot_store<'gc>(
+    mutator: &Mutator<'gc>,
+    activation: ActivationReference,
+) -> Result<(), Signal<'gc>> {
+    match mutator.heap.activation_receiver(activation).as_object() {
+        Some(receiver) => allows_store(mutator, receiver, Writer::SlotInitialization),
+        // An immediate has no slots, and the instruction raises its own
+        // error.
+        None => Ok(()),
+    }
+}
+
+/// `allows_store` for `StoreVector`'s indirection vector in `vector`,
+/// which holds the variables blocks share: one a frame the evaluation
+/// pushed made is its own.
+#[inline(never)]
+pub(crate) fn allows_vector_store<'gc>(
+    mutator: &Mutator<'gc>,
+    vector: Value<'gc>,
+) -> Result<(), Signal<'gc>> {
+    match vector.as_object() {
+        Some(vector) => allows_store(mutator, vector, Writer::Assignment),
+        // A vector not made yet: the instruction raises its own error.
+        None => Ok(()),
+    }
+}
+
+/// Whether a checked evaluation may run `StoreOuterLocal` of `depth` in
+/// `activation`: a store into the running activation's own registers
+/// passes, and one into another frame's only when that frame's activation
+/// lies above the evaluation's base, or -- returned -- its frame object
+/// was made since the marks (the module's documentation says why).
+#[inline(never)]
+pub(crate) fn allows_outer_store<'gc>(
+    mutator: &Mutator<'gc>,
+    activation: ActivationReference,
+    depth: u16,
+) -> Result<(), Signal<'gc>> {
+    let Some(marks) = mutator.breakpoints.checked_marks() else {
+        return Ok(());
+    };
+    let Some(frame) =
+        crate::interpreter::locals::outer_frame_written(&mutator.heap, activation, depth)
+    else {
+        return Ok(());
+    };
+    if frame_is_the_evaluations(mutator, marks, frame) {
+        Ok(())
+    } else {
+        Err(refused(mutator, Writer::Assignment.writes_an_old_object()))
+    }
+}
+
+/// Whether `frame` belongs to the evaluation: its activation, running or
+/// suspended, lies above the evaluation's base, or it returned and its
+/// object was made since `marks`.
+fn frame_is_the_evaluations<'gc>(
+    mutator: &Mutator<'gc>,
+    marks: AllocationMarks,
+    frame: FrameReference<'gc>,
+) -> bool {
+    let heap = &mutator.heap;
+    let walked = match heap.frame_activation(frame) {
+        Some(married) => WalkedActivation::Live(married),
+        None if heap.frame_is_suspended(frame) => WalkedActivation::Suspended(frame),
+        None => return heap.made_since(marks, heap.frame_object(frame)),
+    };
+    lies_above_the_base(mutator, walked)
+}
+
+/// Whether `start` is the evaluation's base or one of the activations
+/// above it: whether its senders reach the base.
+fn lies_above_the_base<'gc>(mutator: &Mutator<'gc>, start: WalkedActivation<'gc>) -> bool {
+    let mut walked = Some(start);
+    while let Some(activation) = walked {
+        if activation.is_evaluation_base(&mutator.heap) {
+            return true;
+        }
+        walked = activation.sender(&mutator.heap);
+    }
+    false
+}
+
+/// Whether a checked evaluation may run the leaf of `primitive` on
+/// `subject`, the leaf's receiver -- a mirror send's subject, a primitive
+/// method's receiver: a row that reads, controls or takes input passes; a
+/// row that writes passes when it writes only what it allocates, an
+/// identity hash (whose draw `Heap` judges itself), or a subject made
+/// since the marks; a row that sends output, changes the program by
+/// reflection or changes the VM's resources is refused. `reported` is the
+/// selector the refusal names, the program's.
+#[inline(never)]
+pub(crate) fn allows_row<'gc>(
+    mutator: &Mutator<'gc>,
+    primitive: Primitive,
+    subject: Value<'gc>,
+    reported: &str,
+) -> Result<(), Signal<'gc>> {
+    if mutator.breakpoints.checked_marks().is_none() {
+        return Ok(());
+    }
+    match primitive.effect() {
+        Effect::Pure | Effect::HeapRead | Effect::Control | Effect::Input => Ok(()),
+        Effect::HeapWrite => match primitive.written() {
+            Some(Written::Subject) => match written_subject(mutator, primitive, subject) {
+                Some(target) => allows_store(mutator, target, Writer::Send(reported)),
+                // An immediate subject: the leaf declines, writing nothing.
+                None => Ok(()),
+            },
+            Some(Written::NewObjects | Written::IdentityHash) | None => Ok(()),
+        },
+        Effect::Output => Err(refused(mutator, format!("`{reported}` writes output"))),
+        Effect::Reflective => Err(refused(
+            mutator,
+            format!("`{reported}` changes the program by reflection"),
+        )),
+        Effect::Resource => Err(refused(
+            mutator,
+            format!("`{reported}` changes the VM's resources"),
+        )),
+    }
+}
+
+/// The object a `Subject` row writes when run on `subject`: the subject
+/// itself, or, for a resolved future, the value a leaf that declined for
+/// it writes once its caller sees through it -- but for a future's own
+/// rows, which write the future. A future not resolved yet is forced
+/// first and the send run again, checked again with its value.
+fn written_subject<'gc>(
+    mutator: &Mutator<'gc>,
+    primitive: Primitive,
+    subject: Value<'gc>,
+) -> Option<ObjectReference<'gc>> {
+    if !matches!(primitive, Primitive::Future(_))
+        && let Some(future) = mutator.as_future(subject)
+        && let FutureState::Resolved(value) = mutator.future_state(future)
+    {
+        return value.as_object();
+    }
+    subject.as_object()
+}
+
+/// Whether a checked evaluation may send the implicit accessor of the
+/// nested class `nested` to `receiver`: a send that only reads the class
+/// object cached in the receiver passes, and one that would make it and
+/// cache it there -- a store into the receiver -- only for a receiver made
+/// since the marks.
+#[inline(never)]
+pub(crate) fn allows_nested_class<'gc>(
+    mutator: &Mutator<'gc>,
+    receiver: Value<'gc>,
+    nested: &std::rc::Rc<crate::mixin::Mixin>,
+) -> Result<(), Signal<'gc>> {
+    match receiver.as_object() {
+        Some(enclosing) if crate::interpreter::nested::would_make(mutator, receiver, nested) => {
+            allows_store(mutator, enclosing, Writer::Send(nested.name.as_str()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The signal a refused write ends the evaluation with: the termination's,
+/// raised in the top activation, which the evaluation's base ends, its
+/// text `SIDE_EFFECT` followed by `what`.
+#[cold]
+fn refused<'gc>(mutator: &Mutator<'gc>, what: String) -> Signal<'gc> {
+    let receiver = mutator
+        .heap
+        .top_activation()
+        .map_or_else(Value::nil, |top| mutator.heap.activation_receiver(top));
+    Signal::Terminate(Box::new(NewspeakError::error(
+        Symbol::intern("terminate"),
+        receiver,
+        format!("{SIDE_EFFECT}{what}"),
+    )))
+}

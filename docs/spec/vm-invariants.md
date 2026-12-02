@@ -1428,11 +1428,23 @@ r[vm.activation.evaluation-checked]
 A checked evaluation -- the editor's hover -- runs in the run loop's
 checked instantiation, interpreted: no push, send, return, backward jump
 or safepoint within it enters or resumes machine code, so that every
-send it makes passes that instantiation's own copy of the send path; and
+send it makes passes that instantiation's own copy of the send path --
+a send `Message>>sendTo:` or a VM error's `signal` decides too; and
 it writes no object made before it, the objects it made told apart by
-the allocation marks taken as it was pushed. The program's instantiation
-pays nothing for it: the loop chooses between the two only at a
-safepoint, where an evaluation begins and ends.
+the allocation marks taken as it was pushed: a store into an object,
+by an instruction, a setter or a leaf, passes only for a target made
+since the marks -- never for the object a lazy slot's first value or a
+nested class's object would be stored into, whatever was made since --
+and a store into another activation's registers only for one above the
+evaluation's base, a program activation's frame object reified since
+the marks not making the activation its own. A leaf runs only when its
+effect class is `Pure`, `HeapRead`, `Control` or `Input`, or `HeapWrite`
+writing only what it allocates, an identity hash or a subject made since
+the marks; an `Output`, `Reflective` or `Resource` leaf is refused. A
+refused write ends the evaluation as an abort does, before anything is
+written, its answer the error that names what it would change. The
+program's instantiation pays nothing for it: the loop chooses between
+the two only at a safepoint, where an evaluation begins and ends.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.slot.write`](runtime.md#r-runtime.slot.write),

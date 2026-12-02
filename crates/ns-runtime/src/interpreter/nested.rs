@@ -617,6 +617,19 @@ fn cache_slot<'gc>(
     }
 }
 
+/// Whether the accessor of `nested` sent to `receiver` would make the
+/// class object and cache it in `receiver` (`nested_class`'s step 2): its
+/// hidden slot is `Nil`. A filled slot answers the class, a creation
+/// underway answers an error, and a receiver without the slot answers
+/// one too, none of them writing anything (`checked::allows_nested_class`).
+pub(crate) fn would_make<'gc>(
+    mutator: &Mutator<'gc>,
+    receiver: Value<'gc>,
+    nested: &Rc<Mixin>,
+) -> bool {
+    cache_slot(mutator, receiver, nested).is_some_and(|(_, _, cached)| cached.is_nil())
+}
+
 /// The absolute index of `nested`'s hidden slot in the layout of `class`'s
 /// application, or `None` when that application reserves none for it: the
 /// one place the index is decided, for the accessor's lookup and for the

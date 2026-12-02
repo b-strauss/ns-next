@@ -5,6 +5,7 @@
 //! bootstrap and class instantiation are in `instantiate.rs`.
 
 pub(crate) mod breakpoint;
+pub(crate) mod checked;
 pub(crate) mod core_library;
 pub(crate) mod edit;
 pub mod future;
@@ -2077,6 +2078,26 @@ impl<'gc> Mutator<'gc> {
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let resolved = self.resolve_public(receiver, selector);
         self.act::<CHECKED>(resolved, receiver, selector, arguments)
+    }
+
+    /// `decide_send` for a send decided outside the run loop's send path
+    /// but within its run -- `Message>>sendTo:`'s leaf, the `signal` a VM
+    /// error becomes -- in the instantiation the run loop runs: a checked
+    /// evaluation's, whose `act` checks what the send runs
+    /// (`interpreter::checked`), while one runs, and the program's
+    /// otherwise. Both callers are cold, so the one test of the mode is
+    /// paid only there.
+    pub(crate) fn decide_send_where_it_runs(
+        &mut self,
+        receiver: Value<'gc>,
+        selector: Symbol,
+        arguments: Arguments<'_, 'gc>,
+    ) -> Result<Step<'gc>, Signal<'gc>> {
+        if self.breakpoints.checked_marks().is_some() {
+            self.decide_send_in::<true>(receiver, selector, arguments)
+        } else {
+            self.decide_send(receiver, selector, arguments)
+        }
     }
 
     /// Pushes an activation, refusing one that would take the counted depth

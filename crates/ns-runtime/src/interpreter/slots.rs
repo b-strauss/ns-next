@@ -53,6 +53,15 @@ impl<'gc> Mutator<'gc> {
                     }
                 }
                 AccessorKind::Setter => {
+                    // A checked evaluation writes no slot of an object
+                    // made before it (`interpreter::checked`).
+                    if CHECKED {
+                        crate::interpreter::checked::allows_store(
+                            self,
+                            object,
+                            crate::interpreter::checked::Writer::Send(selector.as_str()),
+                        )?;
+                    }
                     if let Some(value) = arguments.first(&self.heap)
                         && self.heap.instance_set_field(object, field, value)
                     {

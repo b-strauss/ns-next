@@ -57,6 +57,20 @@ fn frame_at_depth<'gc>(
     OuterFrame::Captured(frame)
 }
 
+/// The frame `StoreOuterLocal` of `depth` in `activation` writes, found as
+/// the store finds it (`frame_at_depth`); `None` when it writes the
+/// running activation's own registers.
+pub(crate) fn outer_frame_written<'gc>(
+    heap: &Heap<'gc>,
+    activation: ActivationReference,
+    depth: u16,
+) -> Option<FrameReference<'gc>> {
+    match frame_at_depth(heap, activation, depth) {
+        OuterFrame::Own(_) => None,
+        OuterFrame::Captured(frame) => Some(frame),
+    }
+}
+
 /// The VM's `LoadOuterLocal`.
 pub(crate) fn read_outer_local<'gc>(
     heap: &Heap<'gc>,

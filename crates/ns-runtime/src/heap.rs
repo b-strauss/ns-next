@@ -3256,13 +3256,6 @@ impl<'gc> Heap<'gc> {
     /// evaluation may write is decided by its checks, not by this alone.
     /// Every collection moves objects across the marks, so they mean
     /// nothing past one: a checked evaluation that collects ends refused.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the checks of a checked evaluation's writes are its readers"
-        )
-    )]
     pub(crate) fn made_since(&self, marks: AllocationMarks, object: ObjectReference<'gc>) -> bool {
         self.check_object_origin(object);
         let Ok(offset) = usize::try_from(object.offset.get()) else {

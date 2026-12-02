@@ -69,11 +69,7 @@ pub(crate) const NO_ROOM: &str = "the stack has no room for the evaluation";
 /// What precedes what a checked evaluation would change in the error that
 /// ends it -- "`at:put:` writes an object made before it", "`show:`
 /// writes output" -- so that the hover shows why it answered nothing
-/// (`docs/design/debugger.md`, "Evaluation").
-#[expect(
-    dead_code,
-    reason = "the checks of a checked evaluation's effects raise it"
-)]
+/// (`docs/design/debugger.md`, "Evaluation"; `interpreter::checked`).
 pub(crate) const SIDE_EFFECT: &str = "the evaluation would change the program: ";
 
 /// An expression compiled for an evaluation, and the marked objects it
