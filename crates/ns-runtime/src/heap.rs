@@ -3253,9 +3253,9 @@ impl<'gc> Heap<'gc> {
     /// made since the marks is not thereby the evaluation's own -- a
     /// program activation reified meanwhile, a class object made lazily, a
     /// lazy slot's first value are the program's -- and what a checked
-    /// evaluation may write is decided by its checks, not by this alone. Every collection moves objects across the marks, so they
-    /// mean nothing past one: a checked evaluation that collects ends
-    /// refused.
+    /// evaluation may write is decided by its checks, not by this alone.
+    /// Every collection moves objects across the marks, so they mean
+    /// nothing past one: a checked evaluation that collects ends refused.
     #[cfg_attr(
         not(test),
         expect(

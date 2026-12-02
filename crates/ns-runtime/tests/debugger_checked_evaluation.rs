@@ -123,6 +123,21 @@ fn at_a_stop<T: Send + 'static>(
     stop_at: &str,
     agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
 ) -> (T, u64, Root) {
+    let (answer, entered, result) =
+        served_at_a_stop(interpreter, instance, selector, stop_at, agent, true);
+    (answer, entered, expect_ok(result, selector))
+}
+
+/// `at_a_stop`, the stop continued when `continued` is set and the run
+/// terminated otherwise, answering the run's result as it is.
+fn served_at_a_stop<T: Send + 'static>(
+    interpreter: &mut Interpreter,
+    instance: &Root,
+    selector: &str,
+    stop_at: &str,
+    agent: impl FnOnce(&DebugRemote) -> T + Send + 'static,
+    continued: bool,
+) -> (T, u64, HostResult) {
     let remote = interpreter.attach_debugger();
     remote.send(Command::SetBreakpoints {
         module: ModuleName::named("Twice"),
@@ -139,8 +154,12 @@ fn at_a_stop<T: Send + 'static>(
             }
         ));
         answers.send(agent(&remote)).expect("the test waits");
-        remote.send(Command::Continue);
-        assert!(matches!(next(&remote), Event::Continued));
+        if continued {
+            remote.send(Command::Continue);
+            assert!(matches!(next(&remote), Event::Continued));
+        } else {
+            remote.send(Command::Terminate);
+        }
         // Held until the run ended, so that the run does not take the
         // remote's departure for a detach.
         remote
@@ -149,7 +168,6 @@ fn at_a_stop<T: Send + 'static>(
     let result = interpreter.send(instance, Symbol::intern(selector), &[]);
     let after = entries(&interpreter.jit_statistics());
     drop(agent.join().expect("the agent's thread"));
-    let result = expect_ok(result, selector);
     let answer = answered.recv().expect("the agent answered");
     (answer, after - before, result)
 }
@@ -259,46 +277,89 @@ fn small_integer(interpreter: &mut Interpreter, root: &Root) -> i64 {
     })
 }
 
+/// At the stop `summing` makes at the first turn of its loop, before any
+/// call of `twice:`: a checked evaluation that nothing understands and one
+/// that answers, then the breakpoint cleared, so that the loop runs to its
+/// end once continued. Answers what the two answered.
+fn two_checked_evaluations(remote: &DebugRemote) -> (Evaluation, String) {
+    let failed = evaluate(remote, "self frobnicate", true);
+    let answered = label(evaluate(remote, "self twice: each", true));
+    remote.send(Command::SetBreakpoints {
+        module: ModuleName::named("Twice"),
+        breakpoints: Vec::new(),
+    });
+    assert!(matches!(next(remote), Event::Breakpoints { .. }));
+    (failed, answered)
+}
+
 /// The stop a checked evaluation was asked at resumes as it would have
 /// without it, whether the evaluation ended by an error or answered: a
-/// stop in a loop that calls the compiled `twice:` -- at its first turn,
-/// before any call -- takes a checked evaluation that nothing understands
-/// and one that answers, and once continued, the loop calls `twice:`'s
-/// machine code again and the program answers what it answers undebugged.
+/// stop in a loop that calls the compiled `twice:` takes the two checked
+/// evaluations of `two_checked_evaluations`, and once continued the loop
+/// calls `twice:`'s machine code again and the program answers what it
+/// answers undebugged.
+///
+/// The statistics cannot be read while the run holds the interpreter, so
+/// the moment just before the continue is measured by twins, each a
+/// second interpreter warmed alike that runs to the same stop and is
+/// terminated there: one after the same evaluations, one after none. The
+/// program enters machine code before the stop -- the loop is
+/// `to:do:`'s, compiled by `warm` -- so the twins' counts are not 0, but
+/// they are equal, the evaluations entering nothing, and the continued
+/// run's count past theirs is what it entered after its continue.
 // spec: vm.activation.evaluation-checked
 // spec: vm.activation.evaluation-returns-to-its-stop
 #[test]
 fn the_stop_resumes_after_checked_evaluations_as_it_was() {
-    let (mut interpreter, instance) = instance(Lowering::Optimized);
-    expect_ok(
-        interpreter.send(&instance, Symbol::intern("warm"), &[]),
-        "warm",
-    );
     let stop_at = "total:: total + (self twice: each)";
-    let ((failed, answered), entered, total) =
-        at_a_stop(&mut interpreter, &instance, "summing", stop_at, |remote| {
-            let failed = evaluate(remote, "self frobnicate", true);
-            let answered = label(evaluate(remote, "self twice: each", true));
-            // Cleared, so that the loop runs to its end once continued.
-            remote.send(Command::SetBreakpoints {
-                module: ModuleName::named("Twice"),
-                breakpoints: Vec::new(),
-            });
-            assert!(matches!(next(remote), Event::Breakpoints { .. }));
-            (failed, answered)
-        });
-    match failed {
-        Evaluation::Error { description, .. } => assert!(
-            description.contains("frobnicate"),
-            "the error names the send nothing understands, not {description}"
-        ),
-        other => panic!("an error was expected, not {other:?}"),
+    let warmed = || {
+        let (mut interpreter, instance) = instance(Lowering::Optimized);
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("warm"), &[]),
+            "warm",
+        );
+        (interpreter, instance)
+    };
+    let terminated_at_the_stop = |agent: fn(&DebugRemote) -> Option<(Evaluation, String)>| {
+        let (mut twin, instance) = warmed();
+        let (answers, entered, result) =
+            served_at_a_stop(&mut twin, &instance, "summing", stop_at, agent, false);
+        assert!(
+            matches!(result, Err(HostSignal::Error(_))),
+            "the twin's run was terminated"
+        );
+        (answers, entered)
+    };
+    let (twin_answers, until_the_continue) =
+        terminated_at_the_stop(|remote| Some(two_checked_evaluations(remote)));
+    let (_, without_evaluations) = terminated_at_the_stop(|_| None);
+    let (mut interpreter, instance) = warmed();
+    let (answers, through_the_end, total) = at_a_stop(
+        &mut interpreter,
+        &instance,
+        "summing",
+        stop_at,
+        two_checked_evaluations,
+    );
+    let twin_answers = twin_answers.expect("the twin evaluated");
+    for (failed, answered) in [answers, twin_answers] {
+        match failed {
+            Evaluation::Error { description, .. } => assert!(
+                description.contains("frobnicate"),
+                "the error names the send nothing understands, not {description}"
+            ),
+            other => panic!("an error was expected, not {other:?}"),
+        }
+        assert_eq!(answered, "2");
     }
-    assert_eq!(answered, "2");
     assert_eq!(small_integer(&mut interpreter, &total), 1_001_000);
     if counters_are_exact() {
+        assert_eq!(
+            until_the_continue, without_evaluations,
+            "the checked evaluations entered no machine code before the continue"
+        );
         assert!(
-            entered > 0,
+            through_the_end > until_the_continue,
             "the loop calls `twice:`'s machine code once the stop resumed"
         );
     }
