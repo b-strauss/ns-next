@@ -3440,7 +3440,7 @@ change every golden's `stderr`, and the gates regenerate the artifact
 before they test. Each interpreter decodes its own mixins, as the source
 path compiles its own: no interpreter shares a mixin with another.
 
-**The boot path is invisible to a run** (`r[vm.compiler.embedded-code-current]`).
+**The boot path is invisible to a run** (`r[vm.compiler.boot-path-invisible]`).
 A program runs the same after either boot -- its output, the identity
 hashes and class stamps it draws, the heap and the tables its run leaves,
 the JIT's work, and every place a stress mode acts in it -- whatever ran
@@ -3453,18 +3453,28 @@ heap. What the paths leave differently is outside the heap: the
 compiling boot interns several hundred symbols the decoding one does
 not, and a symbol's number is the thread's interning order, which every
 interpreter booted on the thread before adds to as well. Nothing a run
-observes may depend on that number: the canonical symbols' table is
-indexed by it, so `Heap::traced_size`, which paces the stress modes'
-schedules, counts the table's live entries (and the reified mixins'),
-never its length -- paced by the length, the suspend stress mode fired
-at every safepoint of a test after a decoding boot and at every other
-after a compiling one. Each stress mode also counts from the boot's end:
+observes may depend on that number but one thing: the canonical
+symbols' table is indexed by it, so `Heap::traced_size`, which paces the
+stress modes' schedules, counts the table's live entries, never its
+length -- paced by the length, the suspend stress mode fired at every
+safepoint of a test after a decoding boot and at every other after a
+compiling one. The one exception is the global cache: its group is a
+hash of the guard, the selector's number and the rule
+(`GlobalCache::group`, and the megamorphic stub's copy in
+`jit::targets`), so which keys collide in a group, what a collision
+evicts, `JitStatistics::miss_leaf_calls` and when the miss leaf compiles
+a callee may differ by boot path and thread history in a megamorphic
+program. It is accepted: a miss looks up what a hit would have answered,
+so a program's result never differs, and placing by a hash no history
+decides -- the selector's text hash, read from the interner -- would add
+a load to the megamorphic stub's hot path. Each stress mode also counts from the boot's end:
 the modes act during the boot, which runs the shipped modules' code like
 any other, and `Interpreter::restart_stress_schedules` then starts every
 schedule, count and countdown afresh, so where a mode acts in a program
 never depends on what the boot passed (`docs/design/README.md`, "Gates").
 `a_run_is_the_same_after_either_boot_path`
-(`interpreter/boot_path_tests.rs`) holds a program's run to it under
+(`interpreter/boot_path_tests.rs`, a program that is not megamorphic)
+holds a program's run to it under
 every stress mode a test can switch on, each boot first on its thread
 and after the other's, and the stress gates run it under each mode the
 environment asks for. A debug build's `NS_NEXT_COMPILE_SHIPPED=1` makes

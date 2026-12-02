@@ -1723,15 +1723,29 @@ The embedded compiled code of the shipped modules is decoded only when
 its header carries the magic, the format version and the fingerprint of
 the sources the binary was built with; a stale or missing artifact makes
 the boot compile the source instead, and code compiled without primitive
-methods is never embedded. Either boot leaves a program the same world
-and the same run: the same heap, counters and tables, and every stress
-mode's schedule started afresh at the boot's end and paced by nothing a
-thread's interning order decides.
+methods is never embedded.
 
 Protects:
 [`image.header.fingerprint`](image-format.md#r-image.header.fingerprint),
 [`image.load.shipped-world`](image-format.md#r-image.load.shipped-world),
 [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror)
+
+r[vm.compiler.boot-path-invisible]
+A boot that decodes the embedded code and one that compiles the shipped
+source leave a program the same world and the same run, whatever ran on
+the thread before: the same heap, identity-hash and class-stamp counters
+and tables, every stress mode's schedule started afresh at the boot's end
+and paced by nothing a thread's interning order decides. The one
+exception is the global cache's group placement, a hash of the guard, the
+selector's number and the rule, and with it its evictions and the miss
+leaf's count: a megamorphic program may miss at other sends after another
+history, never with another result, since a miss looks up what a hit
+would have answered, and a placement by a history-independent hash would
+add a load to the megamorphic stub's hot path.
+
+Protects:
+[`image.load.shipped-world`](image-format.md#r-image.load.shipped-world),
+[`runtime.memory.identity-hash`](runtime.md#r-runtime.memory.identity-hash)
 
 r[vm.compiler.edit-recompiles-from-current-text]
 An edit that adds or removes a method or slot compiles the edited

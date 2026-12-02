@@ -949,8 +949,8 @@ impl Interpreter {
     }
 
     /// How many compactions the zone stress mode has made since it was
-    /// turned on or the boot ended; 0 while it is off. A compaction a full zone asked for
-    /// never advances this.
+    /// turned on or the boot ended; 0 while it is off. A compaction a full
+    /// zone asked for never advances this.
     pub fn stress_zone_compactions(&self) -> usize {
         self.stress_zone.as_ref().map_or(0, |stress| stress.fired)
     }
@@ -974,18 +974,18 @@ impl Interpreter {
     }
 
     /// How many safepoints the stress mode has taken since it was turned
-    /// on or the boot ended, whether or not each moved; 0 while it is off. For tests: with
-    /// `moves`, it pins that a heap within the budget moves at every
-    /// safepoint.
+    /// on or the boot ended, whether or not each moved; 0 while it is off.
+    /// For tests: with `moves`, it pins that a heap within the budget moves
+    /// at every safepoint.
     pub fn stress_safepoints(&self) -> usize {
         self.stress.as_ref().map_or(0, |stress| stress.safepoints)
     }
 
     /// How many collections the collect stress mode has actually caused
-    /// since it was turned on or the boot ended; 0 while it is off. Unlike `moves`, an
-    /// ordinary collection never advances this, so it is what a test pins
-    /// against to show the mode did something, rather than merely being a
-    /// schedule that never fires.
+    /// since it was turned on or the boot ended; 0 while it is off. Unlike
+    /// `moves`, an ordinary collection never advances this, so it is what a
+    /// test pins against to show the mode did something, rather than
+    /// merely being a schedule that never fires.
     pub fn stress_collections(&self) -> usize {
         self.stress_collect
             .as_ref()
@@ -993,8 +993,9 @@ impl Interpreter {
     }
 
     /// How many scavenges the scavenge stress mode has actually caused
-    /// since it was turned on or the boot ended, each after verifying the remembered set; 0
-    /// while it is off. An ordinary scavenge never advances this.
+    /// since it was turned on or the boot ended, each after verifying the
+    /// remembered set; 0 while it is off. An ordinary scavenge never
+    /// advances this.
     pub fn stress_scavenges(&self) -> usize {
         self.stress_scavenge
             .as_ref()

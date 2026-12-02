@@ -12476,15 +12476,17 @@ impl<'gc> Heap<'gc> {
     /// mixins, the canonical and the program-made symbols, and the host
     /// roots. The stress modes pace their schedules by it.
     ///
-    /// The reified mixins and the canonical symbols are counted by their
-    /// live entries, never by their tables' lengths: those tables are
-    /// indexed by a mixin's id and by a symbol's number, and a symbol's
-    /// number is the thread's interning order, which whatever ran before
-    /// in the thread decides -- another interpreter, or the boot's
-    /// compiling the shipped source where another boot decodes it. Paced
-    /// by a length, a schedule would fire at other safepoints of the same
-    /// program after another history (`docs/design/core-library.md`, "The
-    /// embedded shipped code").
+    /// The canonical symbols are counted by their live entries, the
+    /// inverse map's length, never by their table's: that table is indexed
+    /// by a symbol's number, the thread's interning order, which whatever
+    /// ran before in the thread decides -- another interpreter, or the
+    /// boot's compiling the shipped source where another boot decodes it.
+    /// Paced by that length, a schedule would fire at other safepoints of
+    /// the same program after another history
+    /// (`docs/design/core-library.md`, "The embedded shipped code"). The
+    /// reified mixins' table is indexed by a mixin's id, which the heap
+    /// numbers itself and both boot paths number alike, so its length is
+    /// counted, in constant time.
     #[cfg(debug_assertions)]
     pub(crate) fn traced_size(&self) -> usize {
         self.object_count
@@ -12492,7 +12494,7 @@ impl<'gc> Heap<'gc> {
             + self.stack.frames.top()
             + self.suspensions.rows.len()
             + self.continuations.rows.len()
-            + self.mixin_objects.iter().flatten().count()
+            + self.mixin_objects.len()
             + self.symbol_of.len()
             + self.program_symbols.len()
             + self.host_roots.borrow().slots.len()
@@ -12527,10 +12529,7 @@ impl<'gc> Heap<'gc> {
             ("activation stack top", self.stack.frames.top()),
             ("suspensions", self.suspensions.rows.len()),
             ("continuations", self.continuations.rows.len()),
-            (
-                "reified mixins",
-                self.mixin_objects.iter().flatten().count(),
-            ),
+            ("reified mixin rows", self.mixin_objects.len()),
             ("canonical symbols", self.symbol_of.len()),
             ("program symbols", self.program_symbols.len()),
             ("host roots", self.host_roots.borrow().slots.len()),

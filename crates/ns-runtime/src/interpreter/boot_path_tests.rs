@@ -228,14 +228,20 @@ fn observe_on_a_new_thread(paths: [ShippedCodePath; 2], mode: Mode) -> Vec<Obser
 /// after either boot, each first on its thread and each after the other
 /// boot's run on the same thread: the second boot's symbols are numbered
 /// after everything the first interned, the compiling boot interning
-/// far more than the decoding one.
-// spec: vm.compiler.embedded-code-current
+/// far more than the decoding one. The program is not megamorphic, so the
+/// global cache's group placement, the rule's one exception, is compared
+/// only as far as the JIT's statistics show it. It needs a current
+/// artifact, which every `cargo xtask gates` call, and so every stress
+/// gate, regenerates first; with a stale one it says so and compares
+/// nothing.
+// spec: vm.compiler.boot-path-invisible
 #[test]
 fn a_run_is_the_same_after_either_boot_path() {
     if !crate::shipped_code::usable(crate::shipped_code::embedded()) {
         eprintln!(
-            "skipped: the embedded shipped code is missing or stale, which \
-             `the_optimized_boot_decodes_the_embedded_code` reports"
+            "a_run_is_the_same_after_either_boot_path compared nothing: the embedded \
+             shipped code is missing or stale, so no boot can decode it; run \
+             `cargo xtask shipped-code`"
         );
         return;
     }

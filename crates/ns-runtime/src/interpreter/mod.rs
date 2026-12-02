@@ -875,6 +875,9 @@ impl Interpreter {
         // instantiation is a run like any other, and they should see it, as
         // they see the shipped modules' that `bootstrap_with` boots next;
         // their schedules start afresh once the boot ends (`bootstrap_on`).
+        // An interpreter a test stops here gets no restart, which is
+        // harmless: the kernel phase runs the same code through the same
+        // safepoints on either boot path, so its schedules stand alike.
         interpreter.install_kernel();
         interpreter
     }
