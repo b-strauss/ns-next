@@ -723,6 +723,22 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
             hoverExpressions.server = null
         }
 
+        // Without a server -- none running, and none to start, the
+        // settings naming a binary that does not exist -- there is no
+        // hint, never a guess from the text.
+        val settings = NewspeakSettings.getInstance().state
+        val serverPath = settings.serverPath
+        settings.serverPath = directory.resolve("no-such-analyzer").toString()
+        try {
+            assertNull(
+                "no hint without the server",
+                checkNotNull(frame.evaluator).getExpressionInfoAtOffsetAsync(project, document, line + 38, false)
+                    .blockingGet(WAIT_SECONDS.toInt() * 1000),
+            )
+        } finally {
+            settings.serverPath = serverPath
+        }
+
         val refused = evaluationError(frame, "elements at: 1 put: 0", hover = true)
         assertTrue(refused, refused.startsWith("the evaluation would change the program: "))
         assertEquals("10", presentationOf(evaluated(frame, "elements at: 1", hover = true)).value)

@@ -1342,8 +1342,8 @@ receiver.
 | a keyword of a send | the whole keyword send, every part and argument, an implicit receiver's too |
 | a binary operator | the binary send: `*` in `a + b * c` is `a + b * c`, `+` is `a + b` |
 | the first message of a cascade | its send with the cascade's receiver |
-| a later message of a cascade whose receiver reads a variable -- a temporary, a parameter or a slot of the class | the message after the variable, the range the message alone: `newLine` in `s print: x; newLine` is `s newLine` |
-| a later message of a cascade on anything else | nothing: the receiver evaluated alone again answers another object, `Set new yourself` an empty set where `Set new add: x; yourself` answers the one holding `x` |
+| a later message of a cascade whose receiver reads a variable -- a temporary, a parameter or a private slot of the class | the message after the variable, the range the message alone: `newLine` in `s print: x; newLine` is `s newLine` |
+| a later message of a cascade on anything else | nothing: the receiver evaluated alone again answers another object, `Set new yourself` an empty set where `Set new add: x; yourself` answers the one holding `x`; a slot that is not private too, since a subclass may override its getter (`r[semantics.slot.accessors]`) to answer a new object at each read |
 | `outer N` | `outer N` over `N`, an outer send with its message |
 | the target of an assignment, a slot's, a temporary's or a parameter's name in its declaration | the name, a read of what it declares |
 | a cascade on `self`, `super`, `outer N` or the implicit receiver | nothing: alone, its message would be a self, super or outer send, which reaches members the cascade's ordinary send does not (`r[semantics.send.cascade]`) |
@@ -1355,8 +1355,11 @@ frame the debugger stops in.
 
 **The scope.** An expression means what its text means only in a frame
 that reads its names as the text does. Its scope is the innermost code
-body -- a method, a class's initializer (the header: the factory's
-parameters, the slots, the initializer expressions), a lazy slot's
+body -- a method, a class's initializer (the header from its `(`: the
+slots and the initializer expressions, which see the factory's
+parameters; the factory's pattern and the superclass clause before it
+run in frames of other receivers, the class object and the enclosing
+object, and lie outside), a lazy slot's
 initializer, or a block -- that declares a name the expression reads,
 its own blocks' parameters left out; where it reads no body's name --
 only slots, members, `self` -- the method, initializer or lazy slot it
@@ -1385,7 +1388,8 @@ temporary, a slot and a factory's parameter, a broken source, a chain
 of 20,000 links), `tests/protocol.rs`
 (`expression_at_answers_the_send_a_selector_belongs_to`) and the
 plugin's `testEvaluateAnswersALocalsValue` (a frame outside the scope,
-in a shadow and in another file shown nothing).
+in a shadow and in another file shown nothing, and no hint where no
+server runs and none can start).
 
 ### Robustness
 

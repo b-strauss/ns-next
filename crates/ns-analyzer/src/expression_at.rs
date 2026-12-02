@@ -228,8 +228,8 @@ struct Collector {
     index: ExpressionIndex,
     /// The bodies the walk stands in, innermost last.
     stack: Vec<usize>,
-    /// The slots of each class the walk stands in, innermost last: the
-    /// names a cascade's receiver may read as a variable.
+    /// The private slots of each class the walk stands in, innermost last:
+    /// the names a cascade's receiver may read as a variable.
     class_slots: Vec<Vec<String>>,
 }
 
@@ -303,16 +303,27 @@ impl Collector {
     /// runs before the instance it would read exists.
     fn class(&mut self, class: &ast::ClassDeclaration) {
         let instance = &class.instance_side;
+        // Only a private slot's name reads the slot itself: any other
+        // slot's getter a subclass may override (`r[semantics.slot.accessors]`).
         self.class_slots.push(
             instance
                 .slots()
+                .filter(|slot| slot.access == Some(ast::AccessModifier::Private))
                 .map(|slot| slot.name.name.clone())
                 .collect(),
         );
         let members_start = instance
             .members_delimiters
             .map_or(class.span.end, |members| members.open.start);
-        let header = Span::new(class.span.start, members_start.max(class.span.start));
+        // The initializer's frames stand in the header, from its `(`: the
+        // factory's pattern and the superclass clause before it are
+        // frames of other receivers -- the class object's, the enclosing
+        // object's. A class without a header has no frame there.
+        let header_start = instance
+            .delimiters
+            .map_or(members_start, |header| header.open.start)
+            .min(members_start);
+        let header = Span::new(header_start, members_start);
         self.open(header, header, false);
         if let Some(factory) = &class.factory {
             self.pattern(factory);
@@ -453,7 +464,7 @@ impl Collector {
     /// A cascade's first message is the send the source spells with its
     /// receiver. A later one is evaluated as its message sent to the
     /// receiver's text only where that text reads a variable -- a
-    /// temporary, a parameter or a slot of the class -- which answers the
+    /// temporary, a parameter or a private slot of the class -- which answers the
     /// object every message of the cascade went to (Bracha §5.4.4); a
     /// send would be evaluated anew, another object than the cascade's. A
     /// cascade on `self`, on `super`, on `outer N` or on the implicit
@@ -484,8 +495,9 @@ impl Collector {
     }
 
     /// Whether `receiver` is a name that reads a variable: a temporary or
-    /// a parameter of the bodies the walk stands in, or a slot the class
-    /// declares. Any other name may be a send, which answers anew.
+    /// a parameter of the bodies the walk stands in, or a private slot the
+    /// class declares. Any other name may be a send, which answers anew --
+    /// another slot's too, whose getter a subclass may override.
     fn reads_a_variable(&self, receiver: &ast::Expression) -> bool {
         let ast::ExpressionKind::Identifier(identifier) = &receiver.kind else {
             return false;
@@ -897,16 +909,15 @@ mod tests {
         );
     }
 
-    /// A factory's parameters are the initializer's: the class's header.
+    /// A factory's parameters are the initializer's: the class's header,
+    /// from its `(`, which leaves out the factory's pattern and the
+    /// superclass clause, whose frames have other receivers -- the class
+    /// object, the enclosing object.
     #[test]
     fn a_factory_parameter_is_scoped_to_the_header() {
-        let header = SCOPES[..SCOPES
-            .find(
-                "(
-  run:",
-            )
-            .expect("the members")]
-            .to_string();
+        let header_start = SCOPES.find("(\n  | slot").expect("the header");
+        let header =
+            SCOPES[header_start..SCOPES.find("(\n  run:").expect("the members")].to_string();
         assert_eq!(
             scoped("factoryArgument."),
             ("factoryArgument".to_string(), header.clone(), Vec::new())
@@ -915,6 +926,44 @@ mod tests {
             scoped("factoryArgument ="),
             ("factoryArgument".to_string(), header, Vec::new())
         );
+        let text = indoc! {"
+            class Sub x: argument = Base with: argument (
+              | slot = argument. |
+            ) () : ()
+        "};
+        let analysis = crate::analysis::analyze(text);
+        let offset = text.find("argument.").expect("the read") as u32;
+        let found = expression_at(&analysis.expression_index, text, offset).expect("the read");
+        assert_eq!(
+            &text[found.scope.start as usize..found.scope.end as usize],
+            "(\n  | slot = argument. |\n) "
+        );
+    }
+
+    /// A cascade on a slot is evaluated as a later message sent to the
+    /// slot's name only where the slot is private: a subclass may override
+    /// another slot's getter, which the name, an implicit-receiver send,
+    /// reaches and which may answer another object each time.
+    // spec: semantics.slot.accessors
+    // spec: semantics.access.private
+    #[test]
+    fn a_cascade_on_a_slot_is_evaluated_only_on_a_private_one() {
+        let text = indoc! {"
+            class Holder = (
+              | private kept = Set new. shared = Set new. |
+            ) (
+              fill = (
+                kept add: 1; yourself.
+                ^shared add: 2; yourself
+              )
+            ) : ()
+        "};
+        assert_eq!(
+            hovered(text, "yourself.", 0).as_deref(),
+            Some("kept yourself")
+        );
+        assert_eq!(hovered(text, "yourself\n", 0), None);
+        assert_eq!(hovered(text, "add: 2", 0).as_deref(), Some("shared add: 2"));
     }
 
     /// The editor's text is often broken: whatever recovery made of it is
