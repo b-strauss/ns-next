@@ -2497,6 +2497,7 @@ impl JitState {
     /// the boot's end, so that a program's forced exits and rounds are
     /// counted from its own first safepoint, whatever the boot passed
     /// (`Interpreter::restart_stress_schedules`).
+    #[cfg(debug_assertions)]
     pub(crate) fn restart_stress_countdowns(&mut self) {
         self.deoptimization_draw = DEOPTIMIZATION_SEED;
         self.rotate_deoptimization_countdown();
