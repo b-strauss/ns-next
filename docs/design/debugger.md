@@ -5888,13 +5888,22 @@ attached, by 30 s from the message's start after -- and its queue holds
 ends -- at the program's end, or before `terminateDebuggee`'s kill -- is
 bounded by one 30 s deadline as a whole, past which what is left is
 dropped and the connection shut down, since the process's end waits for it
-(`finish_ends_within_its_deadline_whatever_is_queued`); a write past its
+(`finish_ends_within_its_deadline_whatever_is_queued`). A session that
+ends earlier -- a `disconnect`, a refusal, a full queue -- lets its writer
+go on writing what it was queued without the agent waiting, and the
+program's end and `terminateDebuggee`'s kill wait for those writers too,
+under the same one deadline, so that the response to a `disconnect` that
+let a short program end is not lost to the process's end
+(`a_disconnect_s_response_outlasts_the_program_s_end_in_the_connecting_mode`
+and its listening twin); a write past its
 bound, or a full queue, ends the session as a disconnect does: the
 connecting mode detaches, the listening mode resets the VM and accepts the
 next client (`a_peer_that_never_reads_is_closed_at_the_deadline`,
 `an_attached_client_that_stops_reading_is_dropped`). A debug build reads
 both bounds and the 2 s after `terminated` from variables, so that their
-tests take a fraction of a second. The agent refuses a connection it
+tests take a fraction of a second, and a delay before each of the
+writer's writes, `NS_NEXT_DEBUG_WRITE_DELAY_MILLISECONDS`, by which those
+two tests hold the response back until the program has ended. The agent refuses a connection it
 cannot start a reader or a writer for, which ends its session as a client
 that left before it attached: the connecting mode's program starts without
 its debugger. A client of the connecting mode that leaves by `disconnect`

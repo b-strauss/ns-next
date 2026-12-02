@@ -151,6 +151,23 @@ fn write_bound() -> Duration {
     WRITE_BOUND
 }
 
+/// The variable a debug build reads a delay from, in milliseconds, which
+/// the connection's writer waits before each message's write: a test holds
+/// every message back with it, so that a message lost to the process's
+/// end, rather than written before it, is lost every time; a release build
+/// never reads it and never waits.
+#[cfg(debug_assertions)]
+const WRITE_DELAY_VARIABLE: &str = "NS_NEXT_DEBUG_WRITE_DELAY_MILLISECONDS";
+
+/// The delay before each of a writer's writes: none but in a test.
+fn write_delay() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(delay) = debug_override(WRITE_DELAY_VARIABLE) {
+        return delay;
+    }
+    Duration::ZERO
+}
+
 /// A duration a debug build's test sets in milliseconds through
 /// `variable`.
 #[cfg(debug_assertions)]
@@ -313,6 +330,9 @@ pub(crate) struct Agent {
     /// The program, as the `process` event names it.
     process_name: String,
     client: Option<Client>,
+    /// The writers of the sessions that ended, still writing what they
+    /// were queued, for the process's end to wait for (`finish_writers`).
+    departed: Vec<connection::Departing>,
     connections: u64,
     /// The current client's `attach` asked to stop at `main:args:`.
     stop_on_entry: bool,
@@ -397,6 +417,7 @@ impl Agent {
             host,
             process_name,
             client: None,
+            departed: Vec::new(),
             connections: 0,
             stop_on_entry: false,
             entry_pending: false,
@@ -642,6 +663,7 @@ impl Agent {
                     self.inputs.clone(),
                     attach_by,
                     write_bound(),
+                    write_delay(),
                     attached,
                 )
             });
@@ -1289,9 +1311,7 @@ impl Agent {
             // At once, from this thread, for a program that reaches no
             // safepoint: no `ensure:` block runs. The response is written
             // first, within the writer's bound.
-            if let Some(client) = self.client.take() {
-                client.writer.finish(write_bound());
-            }
+            self.finish_writers();
             report_line!("{TERMINATED_LINE}");
             std::process::exit(1);
         }
@@ -1343,8 +1363,12 @@ impl Agent {
             return;
         };
         // The writer writes what is queued, within its bound, then shuts
-        // the connection down; the agent waits for none of it.
-        drop(client.writer);
+        // the connection down; the agent waits for none of it, but the
+        // process's end does (`finish_writers`), or the response to the
+        // `disconnect` that ended the session is lost to a program that
+        // ends before the writer wrote it.
+        self.departed.retain(|writer| !writer.is_done());
+        self.departed.push(client.writer.let_go());
         let was_attached = client.attached;
         self.waiting.clear();
         self.hovers.clear();
@@ -1894,12 +1918,22 @@ impl Agent {
                 }
                 // Written before the host goes on to end the process,
                 // within the writer's bound.
-                if let Some(client) = self.client.take() {
-                    client.writer.finish(write_bound());
-                }
+                self.finish_writers();
                 let _ = done.send(());
             }
         }
+    }
+
+    /// Writes what every writer still holds -- the client's and those of
+    /// the sessions that ended -- within one write bound as a whole, then
+    /// shuts their connections down: called only as the process ends,
+    /// which would otherwise tear the writers down mid-queue.
+    fn finish_writers(&mut self) {
+        let mut writers = std::mem::take(&mut self.departed);
+        if let Some(client) = self.client.take() {
+            writers.push(client.writer.let_go());
+        }
+        connection::finish(writers, write_bound());
     }
 
     /// After `terminated`, every request the client sends is still

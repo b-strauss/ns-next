@@ -368,6 +368,28 @@ fn disconnecting_while_stopped_lets_the_program_finish_in_the_listening_mode() {
     disconnect_while_stopped(DapClient::listen_mode(&path));
 }
 
+/// The variable a debug build of `ns-next` reads a delay from, which its
+/// connection's writer waits before each message: the response to a
+/// `disconnect` that lets a short program go on is then written long after
+/// the program ended, and reaches the client only if the process's end
+/// waits for the writer the session's end let go.
+#[cfg(debug_assertions)]
+const WRITE_DELAY: (&str, &str) = ("NS_NEXT_DEBUG_WRITE_DELAY_MILLISECONDS", "200");
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_disconnect_s_response_outlasts_the_program_s_end_in_the_connecting_mode() {
+    let (_directory, path) = program("Hello", HELLO);
+    disconnect_while_stopped(DapClient::connect_mode_with("run", &path, &[WRITE_DELAY]));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_disconnect_s_response_outlasts_the_program_s_end_in_the_listening_mode() {
+    let (_directory, path) = program("Hello", HELLO);
+    disconnect_while_stopped(DapClient::listen_mode_with("run", &path, &[WRITE_DELAY]));
+}
+
 #[test]
 fn a_second_client_connects_after_the_first_disconnected() {
     let (_directory, path) = program("Hello", HELLO);
