@@ -1426,14 +1426,10 @@ impl EventTracer {
     /// is printed, whose bodies a flush finds by looking for the mixins
     /// made since the last one. The test of every flush point but a
     /// compile trigger's -- the safepoint's and a host's -- so that a
-    /// mixin made mid-run is listed at the next of them (decision 10) --
-    /// or a body was numbered to be described, which the profile numbers
-    /// when it first counts at it: described there, so that the
-    /// description's hold on it ends before the safepoint's collection or
-    /// compaction.
+    /// mixin made mid-run is listed at the next of them (decision 10).
     #[inline]
     pub(crate) fn flush_due(&self) -> bool {
-        self.has_pending() || self.printing.bytecode || self.names.has_minted()
+        self.has_pending() || self.printing.bytecode
     }
 
     /// Installs `sink` for `settings`, replacing any sink and dropping
@@ -1453,9 +1449,6 @@ impl EventTracer {
         }
         if describe_bodies {
             self.names.describe_bodies();
-        }
-        if printing.bytecode {
-            self.names.list_bytecode();
         }
         self.categories = categories;
         self.filter = Some(filter);
@@ -1489,55 +1482,27 @@ pub(crate) fn flush(mutator: &mut Mutator<'_>) {
     let mut deliveries: Vec<(Delivery, usize)> = Vec::with_capacity(pending.len());
     if mutator.jit.tracer.printing.bytecode {
         // Indexed before any event is named: naming indexes the same
-        // sides, which would then be listed by no flush -- but for a name
-        // looked up since the last flush, whose roots wait in `unlisted`.
-        let mut made = names.take_unlisted();
-        made.extend(names.index_new_sides(mutator));
+        // sides, which would then be listed by no flush.
+        let made = names.index_new_sides(mutator);
         if let Some(filter) = &mutator.jit.tracer.print_filter {
             for listing in listings::bytecode_listings(mutator, &mut names, made, filter) {
                 deliveries.push((Delivery::Listing(listing), names.minted_count()));
             }
         }
     }
-    for Pending {
-        category,
-        body,
-        kind,
-        named_body,
-        named_key,
-    } in pending
-    {
-        if let PendingKind::Listing(listing) = kind {
-            if let Some(listing) = listing_delivered(mutator, &mut names, body, listing, named_key)
-            {
-                deliveries.push((Delivery::Listing(listing), names.minted_count()));
-            }
-            continue;
-        }
-        // Filtered by the name alone, so that a body only refused events
-        // name takes no number.
-        let passes = match (&mutator.jit.tracer.filter, &body, &named_body) {
-            (Some(filter), Some(code), _) => filter.matches(&names.text(mutator, code)),
-            (Some(filter), None, Some(named)) => filter.matches(&named.name),
-            _ => true,
-        };
-        if passes {
-            let body = match (body, named_body) {
-                (Some(code), _) => Some(names.name(mutator, &code)),
-                (None, Some(named)) => Some(named),
-                (None, None) => None,
-            };
-            let kind = event_kind(mutator, &mut names, kind, named_key);
-            deliveries.push((
-                Delivery::Event(TraceEvent {
-                    category,
-                    body,
-                    kind,
-                }),
-                names.minted_count(),
-            ));
+    for pending in pending {
+        delivered(mutator, &mut names, pending, &mut deliveries);
+    }
+    // The profile names here what it counted at since the last flush, as
+    // every other category's events are named, and delivers its counts
+    // when a run's end or a stop asked for them (`profile::deliver`).
+    let mut profile = mutator.jit.profile.take();
+    if let Some(table) = profile.as_mut() {
+        for pending in profile::at_flush(mutator, &mut names, table) {
+            delivered(mutator, &mut names, pending, &mut deliveries);
         }
     }
+    mutator.jit.profile = profile;
     let minted = names.take_minted();
     mutator.jit.tracer.names = names;
     let deliveries = with_descriptions(mutator, deliveries, minted);
@@ -1551,6 +1516,66 @@ pub(crate) fn flush(mutator: &mut Mutator<'_>) {
         }
         sink.flushed();
     }
+}
+
+/// Adds what `pending` delivers to `deliveries`: its listing, or its event
+/// with its bodies named, unless the filter refuses its body.
+fn delivered(
+    mutator: &Mutator<'_>,
+    names: &mut BodyNames,
+    pending: Pending,
+    deliveries: &mut Vec<(Delivery, usize)>,
+) {
+    let Pending {
+        category,
+        body,
+        kind,
+        named_body,
+        named_key,
+    } = pending;
+    if let PendingKind::Listing(listing) = kind {
+        if let Some(listing) = listing_delivered(mutator, names, body, listing, named_key) {
+            deliveries.push((Delivery::Listing(listing), names.minted_count()));
+        }
+        return;
+    }
+    // Filtered by the name alone, so that a body only refused events
+    // name takes no number.
+    let passes = match (&mutator.jit.tracer.filter, &body, &named_body) {
+        (Some(filter), Some(code), _) => filter.matches(&names.text(mutator, code)),
+        (Some(filter), None, Some(named)) => filter.matches(&named.name),
+        _ => true,
+    };
+    if passes {
+        let body = match (body, named_body) {
+            (Some(code), _) => Some(names.name(mutator, &code)),
+            (None, Some(named)) => Some(named),
+            (None, None) => None,
+        };
+        let kind = event_kind(mutator, names, kind, named_key);
+        deliveries.push((
+            Delivery::Event(TraceEvent {
+                category,
+                body,
+                kind,
+            }),
+            names.minted_count(),
+        ));
+    }
+}
+
+/// Whether a flush may deliver something (`EventTracer::flush_due`), or
+/// the profile has bodies to name or counts to deliver: the test of the
+/// safepoint's flush, which so names every body counted at before the
+/// safepoint's collection could let one die.
+#[inline]
+pub(crate) fn flush_due(mutator: &Mutator<'_>) -> bool {
+    mutator.jit.tracer.flush_due()
+        || mutator
+            .jit
+            .profile
+            .as_ref()
+            .is_some_and(profile::ProfileTable::flush_due)
 }
 
 /// `deliveries` in order, each preceded by the description of every body
@@ -1578,8 +1603,9 @@ fn with_descriptions(
         described.push(delivery);
     }
     // A body numbered for no delivery of this flush -- the profile numbers
-    // the bodies it counts at when it first counts them -- is described
-    // all the same, before any later flush delivers an event naming it.
+    // the bodies it counted at at each flush, and delivers their counts
+    // later -- is described all the same, before any later flush delivers
+    // an event naming it.
     for body in minted {
         if let Some(origin) = &body.origin
             && let Some(description) =

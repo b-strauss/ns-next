@@ -1132,8 +1132,8 @@ impl Interpreter {
                     // before the host reads its result, so that no event
                     // waits for a run that may never come; the profile's
                     // counts of the run with them, as one batch.
-                    let _ = crate::trace_events::profile::deliver(mutator);
-                    if mutator.jit.tracer.flush_due() {
+                    crate::trace_events::profile::deliver(mutator);
+                    if crate::trace_events::flush_due(mutator) {
                         crate::trace_events::flush(mutator);
                     }
                 });
@@ -1311,6 +1311,20 @@ impl Interpreter {
     #[doc(hidden)]
     pub fn trace_events_recorded(&mut self) -> u64 {
         self.enter(|mutator| mutator.jit.tracer.recorded())
+    }
+
+    /// The names of the bodies the profile delivered counts about by
+    /// their names, each having died after a flush named it: a test hook,
+    /// by which a test sees that path taken.
+    #[doc(hidden)]
+    pub fn profile_delivered_by_name(&mut self) -> Vec<String> {
+        self.enter(|mutator| {
+            mutator
+                .jit
+                .profile
+                .as_ref()
+                .map_or_else(Vec::new, |profile| profile.delivered_by_name.clone())
+        })
     }
 
     /// How many trace events wait for their delivery: a test hook, by

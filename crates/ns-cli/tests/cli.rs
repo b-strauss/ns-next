@@ -1319,9 +1319,9 @@ fn a_dead_body_s_counts_reach_the_trace_file_with_its_name() {
 }
 
 /// The profile changes no other output: a run with a mid-run install and
-/// a factory built on first demand (`platform mirrors`) lists the same
-/// bodies' bytecode with `--trace=profile` as without it, though the
-/// profile names the bodies it counts at mid-run.
+/// a factory built on first demand (`platform mirrors`) writes the same
+/// bytecode listings, in the same order, byte for byte, with
+/// `--trace=profile` as without it.
 // spec: vm.machine.tracing-changes-nothing
 #[test]
 fn the_profile_loses_no_bytecode_listing() {
@@ -1371,24 +1371,20 @@ fn the_profile_loses_no_bytecode_listing() {
         }
         let run = command.output().unwrap();
         assert!(run.status.success(), "{run:?}");
-        let mut names: Vec<String> = String::from_utf8_lossy(&run.stderr)
-            .lines()
-            .filter_map(|line| line.strip_prefix("--- bytecode {"))
-            .filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_string()))
-            .collect();
-        names.sort();
-        names
+        // Every line but the profile's own, in order, byte for byte.
+        String::from_utf8_lossy(&run.stderr)
+            .split_inclusive('\n')
+            .filter(|line| !line.starts_with("[profile] "))
+            .collect::<String>()
     };
     let plain = listed(false);
-    assert!(
-        plain
-            .iter()
-            .filter(|name| *name == "Lost/Subject>>hot")
-            .count()
-            == 2,
-        "both versions of `hot` are listed: {plain:?}"
+    assert_eq!(
+        plain.matches("--- bytecode {Lost/Subject>>hot}").count(),
+        2,
+        "both versions of `hot` are listed: {plain}"
     );
-    assert_eq!(plain, listed(true));
+    let profiled = listed(true);
+    assert!(plain == profiled, "the listings differ with the profile");
 }
 
 /// With `--trace-file` the file replaces standard error for the trace and

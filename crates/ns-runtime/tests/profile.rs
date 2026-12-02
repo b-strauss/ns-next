@@ -51,6 +51,9 @@ struct Profiled {
     events: Vec<TraceEvent>,
     listings: Vec<Listing>,
     statistics: JitStatistics,
+    /// The bodies whose counts were delivered by their names, having died
+    /// (`Interpreter::profile_delivered_by_name`).
+    delivered_by_name: Vec<String>,
 }
 
 /// `source`'s class loaded, instantiated with `usingPlatform:` when
@@ -154,6 +157,7 @@ fn profiled_through(
         events: events.take(),
         listings: listings.take(),
         statistics,
+        delivered_by_name: interpreter.profile_delivered_by_name(),
     }
 }
 
@@ -685,4 +689,73 @@ fn a_filtered_total_sums_what_was_delivered() {
         "{counted:?}"
     );
     assert_eq!(totals(&profile.events), summed(&profile.events));
+}
+
+/// A method whose body an install replaces mid-run, after the profile
+/// counted at a site of its block, and which a full collection then lets
+/// die before the run's end delivers the counts.
+const DYING: &str = indoc! {"
+    class Dying usingPlatform: platform = Object new (
+      |
+        platform = platform.
+      |
+    ) (
+      class Subject = Object new () (
+        class Refusing = () (
+          protected doesNotUnderstand: message = (
+            ^1.
+          )
+        )
+
+        public hot = (
+          |
+            refusing = Refusing new.
+            sum ::= 0.
+          |
+          1 to: 2000 do: [:index | sum:: sum + refusing frobnicate].
+          ^sum.
+        )
+      )
+
+      public run = (
+        |
+          ClassMirror = platform mirrors ClassMirror.
+          instance = Subject new.
+          builder = (ClassMirror reflecting: Subject) mixin declaration asBuilder.
+        |
+        instance hot.
+        builder instanceSide methods addFromSource: 'public hot = (^0)'.
+        builder install.
+        platform kernel garbageCollect.
+        ^instance hot.
+      )
+    ) : ()
+"};
+
+/// The counted block's body dies after the flush that named it and
+/// before the run's end delivers its counts: they are delivered by the
+/// name the flush gave it, the event about it as about the living one.
+// spec: vm.handle.trace-holds-no-handle
+#[test]
+fn a_dead_body_s_counts_are_delivered_by_its_name() {
+    let profile = profiled(
+        DYING,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        true,
+        |_| {},
+    );
+    let block = "[] in Dying/Subject>>hot";
+    assert!(
+        profile.delivered_by_name.iter().any(|name| name == block),
+        "the block was delivered by name: {:?}",
+        profile.delivered_by_name
+    );
+    let counted = counted(&profile.events);
+    assert!(
+        counted.iter().any(|counted| counted.body == Some(block)
+            && counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing)
+            && counted.count > 0),
+        "{counted:?}"
+    );
 }

@@ -145,7 +145,10 @@ impl Interpreter {
         // stop or a collection, so that the sink hears of them in the order
         // they happened; and again last, whichever way the safepoint ends,
         // so that what it recorded -- an optimization, a compaction, a
-        // collection's frees and invalidations -- never outlives it.
+        // collection's frees and invalidations -- never outlives it. The
+        // first also names the bodies the profile counted at since the
+        // last flush, before the collection could let one die
+        // (`trace_events::profile::at_flush`).
         self.flush_trace();
         let outcome = self.serve_safepoint(floor);
         self.flush_trace();
@@ -155,7 +158,7 @@ impl Interpreter {
     /// Delivers every trace event waiting for a flush.
     fn flush_trace(&mut self) {
         self.enter(|mutator| {
-            if mutator.jit.tracer.flush_due() {
+            if crate::trace_events::flush_due(mutator) {
                 crate::trace_events::flush(mutator);
             }
         });

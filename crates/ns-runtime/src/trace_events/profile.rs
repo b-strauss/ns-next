@@ -14,13 +14,14 @@
 //! weakly -- so that the table keeps no body alive and the run's liveness
 //! decisions are the same with and without it, while the allocation the
 //! `Weak` keeps lets no other body take its address -- named and numbered
-//! the first time it is counted (`count`), so that a body that dies
-//! before the delivery keeps its counts, its name and its description;
-//! and an instruction index. A receiver is its application's dispatch
+//! at the first flush after it is first counted at, where every category
+//! names its bodies (`at_flush`), so that a leaf changes nothing another
+//! category delivers and a body that dies before the delivery keeps its
+//! counts, its name and its description; and an instruction index. A receiver is its application's dispatch
 //! id, named before a full collection reclaims the id (`name_receivers`).
-//! The
-//! table is taken, emptied and delivered at a host run's end and at every
-//! debugger stop (`deliver`), never at the other flushes.
+//! The table is taken, emptied and delivered at the flush of a host
+//! run's end and of every debugger stop (`deliver`), never at the other
+//! flushes.
 
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -31,6 +32,7 @@ use crate::hash::IdentityMap;
 use crate::interpreter::Mutator;
 use crate::mixin::DispatchId;
 
+use super::names::BodyNames;
 use super::{BodyName, Pending, PendingKind, TraceCategory};
 
 /// What left machine code, as the profile counts it.
@@ -335,16 +337,24 @@ fn address(code: &Rc<CompiledCode>) -> usize {
     Rc::as_ptr(code) as usize
 }
 
+/// How far the trace has looked at a body a site of the table names.
+enum Naming {
+    /// Counted at since the last flush, not looked at yet.
+    Unnamed,
+    /// Admitted by the trace's filter, and named and numbered at a flush
+    /// while it lived.
+    Admitted(BodyName),
+    /// Refused by the filter: counted nowhere.
+    Refused,
+}
+
 /// A body a site of the table names: held weakly, so that the table keeps
-/// no body alive, and named the first time it was counted, while it
-/// lived, so that its counts are delivered by its name and number when it
-/// died since.
+/// no body alive, and named at the first flush after it was first counted
+/// at, while it lives (`at_flush`), so that its counts are delivered by
+/// its name and number when it died since.
 struct SiteBody {
     code: Weak<CompiledCode>,
-    /// Its name and number when the trace's filter lets its events
-    /// through; `None` for a body the filter refuses, which is counted
-    /// nowhere.
-    name: Option<BodyName>,
+    naming: Naming,
 }
 
 /// A counted site's body as `ProfileTable::take` answers it: the body
@@ -381,41 +391,28 @@ pub(crate) struct ProfileTable {
     counts: HashMap<ProfileKey, u64>,
     /// Every body a key's site names, by its address.
     bodies: HashMap<usize, SiteBody>,
+    /// How many of `bodies` are `Naming::Unnamed`: what makes the next
+    /// safepoint flush.
+    unnamed: usize,
+    /// Whether a run's end or a stop asked for the counts, which the
+    /// flush right after it delivers (`deliver`).
+    delivery_requested: bool,
     /// What a leaf noted of the last send it decided, at which site --
     /// the body held weakly; taken by the next exit.
     noted: Option<((Weak<CompiledCode>, usize), Noted)>,
+    /// The name of every body whose counts were delivered by its name,
+    /// having died since the flush that named it: a test's view of the
+    /// path (`Interpreter::profile_delivered_by_name`).
+    pub(crate) delivered_by_name: Vec<String>,
 }
 
 impl ProfileTable {
-    /// Whether `code` was counted at before, and if so, whether the filter
-    /// admits it.
-    pub(crate) fn admits(&self, code: &Rc<CompiledCode>) -> Option<bool> {
-        self.bodies
-            .get(&address(code))
-            .map(|body| body.name.is_some())
-    }
-
-    /// Records `code`, named `name` where the filter admits it, `None`
-    /// where it refuses it.
-    pub(crate) fn know(&mut self, code: &Rc<CompiledCode>, name: Option<BodyName>) {
-        self.bodies.insert(
-            address(code),
-            SiteBody {
-                code: Rc::downgrade(code),
-                name,
-            },
-        );
-    }
-
     /// Counts one occurrence of `kind`, at `site` where it has one, of a
     /// send to a receiver of the application `receiver` where it has one.
-    /// A site whose body the filter refuses is not counted.
-    ///
-    /// # Panics
-    ///
-    /// On a site whose body was not looked at first (`profile::count`
-    /// looks at every one), which only a defect does: a body counted
-    /// unnamed would have no name to be delivered by once it died.
+    /// A site whose body the filter refused is not counted; one counted at
+    /// for the first time waits for the next flush to be named. Names
+    /// nothing itself, so that a leaf changes nothing the trace's other
+    /// categories deliver.
     pub(crate) fn count(
         &mut self,
         kind: ProfileKind,
@@ -424,14 +421,25 @@ impl ProfileTable {
     ) {
         let site = match site {
             Some((code, index)) => {
-                match self.admits(code) {
-                    Some(false) => return,
-                    Some(true) => {}
+                let body = address(code);
+                match self.bodies.get(&body) {
+                    Some(SiteBody {
+                        naming: Naming::Refused,
+                        ..
+                    }) => return,
+                    Some(_) => {}
                     None => {
-                        unreachable!("internal: a site's body is looked at before it is counted")
+                        self.bodies.insert(
+                            body,
+                            SiteBody {
+                                code: Rc::downgrade(code),
+                                naming: Naming::Unnamed,
+                            },
+                        );
+                        self.unnamed += 1;
                     }
                 }
-                Some((address(code), index))
+                Some((body, index))
             }
             None => None,
         };
@@ -441,6 +449,71 @@ impl ProfileTable {
             receiver: receiver.map(ProfileReceiver::Application),
         };
         *self.counts.entry(key).or_insert(0) += 1;
+    }
+
+    /// Whether the next flush has something of the profile's to do: name
+    /// a body counted at since the last, or deliver the counts.
+    pub(crate) fn flush_due(&self) -> bool {
+        self.unnamed > 0 || self.delivery_requested
+    }
+
+    /// The bodies counted at since the last flush, each by its address,
+    /// alive. A body that died unnamed is dropped with its counts, which
+    /// no name could be delivered by: the safepoint's flush names every
+    /// counted body before anything that could let one die
+    /// (`at_flush`), so a debug build holds it to never happening.
+    fn unnamed_bodies(&mut self) -> Vec<(usize, Rc<CompiledCode>)> {
+        let mut alive = Vec::new();
+        let mut dead = Vec::new();
+        for (address, body) in &self.bodies {
+            if matches!(body.naming, Naming::Unnamed) {
+                match body.code.upgrade() {
+                    Some(code) => alive.push((*address, code)),
+                    None => dead.push(*address),
+                }
+            }
+        }
+        debug_assert!(
+            dead.is_empty(),
+            "internal: a body the profile counted at died before a flush named it"
+        );
+        for address in dead {
+            self.forget(address);
+        }
+        // In the order of the bodies' addresses, so that a run numbers
+        // them alike every time.
+        alive.sort_by_key(|(address, _)| *address);
+        alive
+    }
+
+    /// Records what the flush found of the body at `address`: its name,
+    /// or `None` for a body the filter refuses, whose counts go.
+    fn name(&mut self, address: usize, name: Option<BodyName>) {
+        let Some(body) = self.bodies.get_mut(&address) else {
+            return;
+        };
+        if matches!(body.naming, Naming::Unnamed) {
+            self.unnamed -= 1;
+        }
+        match name {
+            Some(name) => body.naming = Naming::Admitted(name),
+            None => {
+                body.naming = Naming::Refused;
+                self.counts
+                    .retain(|key, _| key.site.is_none_or(|(body, _)| body != address));
+            }
+        }
+    }
+
+    /// Forgets the body at `address` and its counts.
+    fn forget(&mut self, address: usize) {
+        if let Some(body) = self.bodies.remove(&address)
+            && matches!(body.naming, Naming::Unnamed)
+        {
+            self.unnamed -= 1;
+        }
+        self.counts
+            .retain(|key, _| key.site.is_none_or(|(body, _)| body != address));
     }
 
     /// Notes what the miss leaf answered at `site`, replacing any note.
@@ -463,27 +536,31 @@ impl ProfileTable {
     }
 
     /// Every count, the table emptied.
+    ///
+    /// # Panics
+    ///
+    /// On a body not named yet, which only a defect leaves: the flush
+    /// that delivers the counts names every body first (`at_flush`).
     pub(crate) fn take(&mut self) -> Vec<ProfileEntry> {
         self.noted = None;
+        self.delivery_requested = false;
+        self.unnamed = 0;
         let bodies = std::mem::take(&mut self.bodies);
         self.counts
             .drain()
             .map(|(key, count)| ProfileEntry {
                 kind: key.kind,
                 site: key.site.map(|(body, index)| {
-                    let Some(body) = bodies.get(&body) else {
-                        unreachable!("internal: a counted site's body is known");
+                    let Some(SiteBody {
+                        code,
+                        naming: Naming::Admitted(name),
+                    }) = bodies.get(&body)
+                    else {
+                        unreachable!("internal: a counted site's body is named before delivery");
                     };
-                    let counted = match body.code.upgrade() {
+                    let counted = match code.upgrade() {
                         Some(code) => CountedBody::Alive(code),
-                        None => {
-                            let Some(name) = body.name.clone() else {
-                                unreachable!(
-                                    "internal: a body the filter refuses is never counted"
-                                );
-                            };
-                            CountedBody::Dead(name)
-                        }
+                        None => CountedBody::Dead(name.clone()),
                     };
                     (counted, index)
                 }),
@@ -518,19 +595,25 @@ impl ProfileTable {
     pub(crate) fn len(&self) -> usize {
         self.counts.len()
     }
+
+    /// Records `code` as a flush would have named it: `name`, or refused
+    /// for `None`. A test's way in.
+    #[cfg(test)]
+    pub(crate) fn know(&mut self, code: &Rc<CompiledCode>, name: Option<BodyName>) {
+        self.bodies.insert(
+            address(code),
+            SiteBody {
+                code: Rc::downgrade(code),
+                naming: name.map_or(Naming::Refused, Naming::Admitted),
+            },
+        );
+    }
 }
 
 /// Counts one occurrence of `kind` in the profile, at `site` where it has
 /// one, of a send to a receiver of the application `receiver` where it
-/// has one: the counting point of every leaf and of the exit handler. A
-/// body counted at for the first time since the last delivery is looked
-/// at first: the trace's filter decides whether it is counted at all, so
-/// that every total sums the events delivered, and an admitted one is
-/// named and numbered now, while it lives (`BodyNames::name`), so that
-/// its counts reach the sink by its name and its description even when
-/// it dies before the delivery. Naming reads the heap's mixins and writes
-/// only the trace's own index: it runs no Newspeak code and collects
-/// nothing.
+/// has one: the counting point of every leaf and of the exit handler,
+/// which names nothing (`ProfileTable::count`).
 #[cold]
 #[inline(never)]
 pub(crate) fn count(
@@ -539,11 +622,6 @@ pub(crate) fn count(
     site: Option<ProfileSite>,
     receiver: Option<DispatchId>,
 ) {
-    if let Some((code, _)) = &site
-        && !admits(mutator, code)
-    {
-        return;
-    }
     if let Some(table) = mutator.jit.profile.as_mut() {
         table.count(
             kind,
@@ -553,49 +631,60 @@ pub(crate) fn count(
     }
 }
 
-/// Whether the filter admits `code`'s counts, looked at and, if admitted,
-/// numbered the first time.
-fn admits(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
-    let Some(table) = mutator.jit.profile.as_ref() else {
-        return false;
-    };
-    if let Some(admitted) = table.admits(code) {
-        return admitted;
-    }
-    let mut names = std::mem::take(&mut mutator.jit.tracer.names);
-    let text = names.text(mutator, code);
-    let admitted = mutator
-        .jit
-        .tracer
-        .filter
-        .as_ref()
-        .is_none_or(|filter| filter.matches(&text));
-    let name = admitted.then(|| names.name(mutator, code));
-    mutator.jit.tracer.names = names;
-    if let Some(table) = mutator.jit.profile.as_mut() {
-        table.know(code, name);
-    }
-    admitted
-}
-
-/// Queues the profile's counts since its last delivery as events, the
-/// table emptied: one `counted` per key, about the site's body where it
-/// has one, then one `profile-total` per kind, about no body, each run of
-/// them sorted by count, the largest first. Called where a host's run
-/// ends and where the debugger stops, before the flush there, so that a
-/// stop's reader sees what was counted up to it and the queue never holds
-/// more than one batch. Receivers are named here, from the heap, as the
-/// flush names bodies. Answers whether it queued anything.
-#[cold]
-#[inline(never)]
+/// Asks the next flush, which the caller makes at once, to deliver the
+/// profile's counts since its last delivery (`at_flush`). Called where a
+/// host's run ends and where the debugger stops, so that a stop's reader
+/// sees what was counted up to it and the queue never holds more than one
+/// batch. Answers whether there is anything to deliver.
 pub(crate) fn deliver(mutator: &mut Mutator<'_>) -> bool {
     let Some(table) = mutator.jit.profile.as_mut() else {
         return false;
     };
-    let entries = table.take();
-    if entries.is_empty() {
-        return false;
+    table.delivery_requested = !table.counts.is_empty();
+    table.delivery_requested
+}
+
+/// The profile's part of a flush (`trace_events::flush`), after the
+/// bytecode step and the events of the other categories, as theirs are
+/// named: the bodies counted at since the last flush named -- the filter
+/// deciding whether each is counted at all, so that every total sums the
+/// events delivered -- and, where a delivery was asked for, the counts as
+/// events, the table emptied: one `counted` per key, about the site's
+/// body -- by its name where it died since -- then one `profile-total`
+/// per kind, about no body, each run sorted by count, the largest first.
+///
+/// Every flush names the bodies counted at since the last, and the
+/// safepoint flushes first whenever there is one (`flush_due`). That is
+/// what keeps a counted body from dying unnamed: a body dies only when
+/// its last `Rc` drops, and every body a frame ran is held by its row of
+/// the heap's code table -- and a method's by its mixin, a superseded
+/// version of which an install keeps among the tables' superseded ones
+/// -- until a full collection reclaims it (`Mutator::reclaim_ids`), which
+/// runs only at the run loop's safepoint, after its first flush, or
+/// between runs, after the run's end delivered the table, or before a
+/// checked evaluation at a stop, which delivered it too. A code-zone
+/// compaction, `free_dead_bodies` and a moved feedback base free machine
+/// code, never a body; an install's commit supersedes a mixin without
+/// dropping it.
+pub(crate) fn at_flush(
+    mutator: &Mutator<'_>,
+    names: &mut BodyNames,
+    table: &mut ProfileTable,
+) -> Vec<Pending> {
+    for (address, code) in table.unnamed_bodies() {
+        let text = names.text(mutator, &code);
+        let admitted = mutator
+            .jit
+            .tracer
+            .filter
+            .as_ref()
+            .is_none_or(|filter| filter.matches(&text));
+        table.name(address, admitted.then(|| names.name(mutator, &code)));
     }
+    if !table.delivery_requested {
+        return Vec::new();
+    }
+    let entries = table.take();
     let mut totals: HashMap<ProfileKind, u64> = HashMap::new();
     let mut named: Vec<(ProfileEntry, Option<String>)> = entries
         .into_iter()
@@ -627,7 +716,7 @@ pub(crate) fn deliver(mutator: &mut Mutator<'_>) -> bool {
             .cmp(first_count)
             .then_with(|| first.name().cmp(&second.name()))
     });
-    let tracer = &mut mutator.jit.tracer;
+    let mut pending = Vec::with_capacity(named.len() + totals.len());
     for (entry, receiver) in named {
         let program_counter = entry.site.as_ref().map(|(_, index)| {
             u32::try_from(*index).expect("internal: an instruction index fits 32 bits")
@@ -638,24 +727,25 @@ pub(crate) fn deliver(mutator: &mut Mutator<'_>) -> bool {
             receiver,
             count: entry.count,
         };
-        tracer.record(match entry.site {
+        pending.push(match entry.site {
             Some((CountedBody::Alive(code), _)) => {
                 Pending::about_body(TraceCategory::Profile, Some(code), kind)
             }
             Some((CountedBody::Dead(name), _)) => {
+                table.delivered_by_name.push(name.name.clone());
                 Pending::about_named(TraceCategory::Profile, name, kind)
             }
             None => Pending::about_body(TraceCategory::Profile, None, kind),
         });
     }
     for (kind, count) in totals {
-        tracer.record(Pending::about_body(
+        pending.push(Pending::about_body(
             TraceCategory::Profile,
             None,
             PendingKind::ProfileTotal { kind, count },
         ));
     }
-    true
+    pending
 }
 
 #[cfg(test)]

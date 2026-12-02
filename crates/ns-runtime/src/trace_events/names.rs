@@ -60,14 +60,6 @@ pub(crate) struct BodyNames {
     /// Each body numbered since a flush last took them, in the order of
     /// its number, held strongly until that flush describes it.
     minted: Vec<Minted>,
-    /// Whether bytecode is listed (`Printing::bytecode`), so that
-    /// `unlisted` is kept.
-    listing_bytecode: bool,
-    /// The roots of the sides a name looked up outside a flush's bytecode
-    /// step indexed first -- the profile names the bodies it counts at in
-    /// a leaf -- held until the next flush lists them with the sides it
-    /// indexes itself, so that turning on a category loses no listing.
-    unlisted: Vec<NamedRoot>,
     /// How many sides were walked: what a test reads to see that a miss
     /// walks only the sides it has not indexed.
     #[cfg(test)]
@@ -124,27 +116,10 @@ impl BodyNames {
         self.describing = true;
     }
 
-    /// Keeps, from here on, the roots a name's lookup indexes for the
-    /// next flush to list (`take_unlisted`).
-    pub(crate) fn list_bytecode(&mut self) {
-        self.listing_bytecode = true;
-    }
-
-    /// The roots indexed outside a flush's bytecode step since the last
-    /// call, which that step lists before the sides it indexes itself.
-    pub(crate) fn take_unlisted(&mut self) -> Vec<NamedRoot> {
-        std::mem::take(&mut self.unlisted)
-    }
-
     /// The bodies numbered since the last call, in the order of their
     /// numbers; empty unless the bodies are described.
     pub(crate) fn take_minted(&mut self) -> Vec<Minted> {
         std::mem::take(&mut self.minted)
-    }
-
-    /// Whether a body was numbered since `take_minted` last took them.
-    pub(crate) fn has_minted(&self) -> bool {
-        !self.minted.is_empty()
     }
 
     /// How many bodies were numbered since `take_minted` last took them:
@@ -245,10 +220,7 @@ impl BodyNames {
         if let Some(named) = self.cached(code) {
             return named.name.clone();
         }
-        let made = self.index_new_sides(mutator);
-        if self.listing_bytecode {
-            self.unlisted.extend(made);
-        }
+        self.index_new_sides(mutator);
         if let Some(named) = self.cached(code) {
             return named.name.clone();
         }
