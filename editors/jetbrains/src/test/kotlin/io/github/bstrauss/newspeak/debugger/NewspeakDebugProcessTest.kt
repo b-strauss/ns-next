@@ -661,7 +661,8 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
      * The Evaluate dialog's evaluator, the frame's: an expression over a
      * local answers its value, with children where it has some; one that
      * does not compile answers the agent's reason as its error. A hover
-     * offers a local's name, and no other, since any other may be a send.
+     * offers every name, a send's too, since its evaluation is checked: one
+     * that would change the program is refused, and the dialog's writes.
      */
     fun testEvaluateAnswersALocalsValue() {
         val program = program("Stops", STOPS)
@@ -682,9 +683,16 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
             evaluator.getExpressionInfoAtOffsetAsync(project, document, offset, false).blockingGet(WAIT_SECONDS.toInt() * 1000)
                 ?.let { info -> info.textRange.subSequence(document.charsSequence).toString() }
         assertEquals("count", hovered(2))
-        assertNull("a send's name is not hovered", hovered(8))
-        assertEquals("a parameter is a variable", "platform", hovered(22))
-        assertNull("nor a name no variable has", hovered(30))
+        assertEquals("a send's name is hovered", "printString", hovered(8))
+        assertEquals("platform", hovered(22))
+        assertEquals("nothing", hovered(30))
+        assertNull("nor the room between names", hovered(18))
+
+        val refused = evaluationError(frame, "elements at: 1 put: 0", hover = true)
+        assertTrue(refused, refused.startsWith("the evaluation would change the program: "))
+        assertEquals("10", presentationOf(evaluated(frame, "elements at: 1", hover = true)).value)
+        assertEquals("0", presentationOf(evaluated(frame, "elements at: 1 put: 0")).value)
+        assertEquals("0", presentationOf(evaluated(frame, "elements at: 1")).value)
 
         onEdt { debugging.session.resume() }
         debugging.stopped.get(WAIT_SECONDS, TimeUnit.SECONDS)
@@ -1143,6 +1151,28 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
     }
 
     /**
+     * The editor's value hint, which evaluates the text alone, asks the
+     * agent with the context `hover`, which the agent evaluates checked;
+     * the Evaluate dialog and the watches, which evaluate an `XExpression`,
+     * ask without one.
+     */
+    fun testAHoverAsksWithTheHoverContext() {
+        val faked = fakeSession()
+        val agent = identifiedAgent(faked, ::loggingAgentAnswer)
+        agent.configured.get(WAIT_SECONDS, TimeUnit.SECONDS)
+        agent.event("stopped", JsonObject().apply { addProperty("reason", "pause") })
+        faked.debugging.nextPause()
+        val frame = checkNotNull(faked.debugging.session.currentStackFrame)
+
+        evaluated(frame, "count", hover = true)
+        evaluated(frame, "count")
+        assertEquals(
+            listOf("""{"expression":"count","frameId":1,"context":"hover"}""", """{"expression":"count","frameId":1}"""),
+            agent.requests("evaluate").map(JsonObject::toString),
+        )
+    }
+
+    /**
      * A log expression of a breakpoint that stops is evaluated by the
      * session at the stop, once, in the top frame; a stop whose condition
      * or log message failed evaluates nothing.
@@ -1250,34 +1280,42 @@ class NewspeakDebugProcessTest : BasePlatformTestCase() {
             SimpleDataContext.builder().add(CommonDataKeys.PROJECT, project).add(XDebugSession.DATA_KEY, session).build(),
         )
 
-    /** The value [expression] answers in [frame], through its evaluator. */
-    private fun evaluated(frame: XStackFrame, expression: String): XValue = evaluation(frame, expression).get(WAIT_SECONDS, TimeUnit.SECONDS)
+    /** The value [expression] answers in [frame], through its evaluator, as the Evaluate dialog asks or as a [hover] does. */
+    private fun evaluated(frame: XStackFrame, expression: String, hover: Boolean = false): XValue =
+        evaluation(frame, expression, hover).get(WAIT_SECONDS, TimeUnit.SECONDS)
 
-    /** The error [expression] answers in [frame]. */
-    private fun evaluationError(frame: XStackFrame, expression: String): String {
+    /** The error [expression] answers in [frame], as the Evaluate dialog asks or as a [hover] does. */
+    private fun evaluationError(frame: XStackFrame, expression: String, hover: Boolean = false): String {
         try {
-            evaluation(frame, expression).get(WAIT_SECONDS, TimeUnit.SECONDS)
+            evaluation(frame, expression, hover).get(WAIT_SECONDS, TimeUnit.SECONDS)
         } catch (failure: ExecutionException) {
             return failure.cause?.message.orEmpty()
         }
         throw AssertionError("`$expression` answered a value")
     }
 
-    private fun evaluation(frame: XStackFrame, expression: String): CompletableFuture<XValue> {
+    /**
+     * [expression] evaluated in [frame]: as the Evaluate dialog and the
+     * watches ask, an `XExpression`, or as the editor's value hint asks, a
+     * [hover], the text alone.
+     */
+    private fun evaluation(frame: XStackFrame, expression: String, hover: Boolean = false): CompletableFuture<XValue> {
         val answer = CompletableFuture<XValue>()
-        checkNotNull(frame.evaluator).evaluate(
-            expression,
-            object : XDebuggerEvaluator.XEvaluationCallback {
-                override fun evaluated(result: XValue) {
-                    answer.complete(result)
-                }
+        val callback = object : XDebuggerEvaluator.XEvaluationCallback {
+            override fun evaluated(result: XValue) {
+                answer.complete(result)
+            }
 
-                override fun errorOccurred(errorMessage: String) {
-                    answer.completeExceptionally(AssertionError(errorMessage))
-                }
-            },
-            null,
-        )
+            override fun errorOccurred(errorMessage: String) {
+                answer.completeExceptionally(AssertionError(errorMessage))
+            }
+        }
+        val evaluator = checkNotNull(frame.evaluator)
+        if (hover) {
+            evaluator.evaluate(expression, callback, null)
+        } else {
+            evaluator.evaluate(XDebuggerUtil.getInstance().createExpression(expression, null, null, EvaluationMode.EXPRESSION), callback, null)
+        }
         return answer
     }
 

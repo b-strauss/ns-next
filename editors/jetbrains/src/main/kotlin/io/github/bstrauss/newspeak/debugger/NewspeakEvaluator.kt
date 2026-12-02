@@ -4,12 +4,12 @@ import com.google.gson.JsonObject
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.TextRange
+import com.intellij.xdebugger.XExpression
 import com.intellij.xdebugger.XSourcePosition
 import com.intellij.xdebugger.evaluation.ExpressionInfo
 import com.intellij.xdebugger.evaluation.XDebuggerEvaluator
 import io.github.bstrauss.newspeak.debugger.dap.DapClient
 import io.github.bstrauss.newspeak.debugger.dap.DapVariable
-import org.jetbrains.concurrency.AsyncPromise
 import org.jetbrains.concurrency.Promise
 import org.jetbrains.concurrency.resolvedPromise
 
@@ -22,10 +22,31 @@ import org.jetbrains.concurrency.resolvedPromise
  * error the platform shows in the value's place.
  */
 class NewspeakEvaluator(private val client: DapClient, private val frame: NewspeakStackFrame) : XDebuggerEvaluator() {
+    /**
+     * The editor's value hint -- a hover, or a quick evaluation of the
+     * name under the caret -- which the platform asks with the text alone:
+     * asked with the context `hover`, which the agent evaluates checked,
+     * refused where it would change the program, since the editor
+     * evaluates it unasked (`debugger.md`, "Evaluation").
+     */
     override fun evaluate(expression: String, callback: XEvaluationCallback, expressionPosition: XSourcePosition?) {
+        request(expression, hover = true, callback)
+    }
+
+    /**
+     * The Evaluate dialog, the watches and the inline watches, which the
+     * platform asks with an [XExpression]: asked without a context, which
+     * the agent evaluates as the console's, free to change the program.
+     */
+    override fun evaluate(expression: XExpression, callback: XEvaluationCallback, expressionPosition: XSourcePosition?) {
+        request(expression.expression, hover = false, callback)
+    }
+
+    private fun request(expression: String, hover: Boolean, callback: XEvaluationCallback) {
         val arguments = JsonObject().apply {
             addProperty("expression", expression)
             addProperty("frameId", frame.id)
+            if (hover) addProperty("context", "hover")
         }
         client.request("evaluate", arguments).whenComplete { body, failure ->
             if (failure != null) {
@@ -37,26 +58,17 @@ class NewspeakEvaluator(private val client: DapClient, private val frame: Newspe
     }
 
     /**
-     * The expression at [offset]: the identifier around it. A hover, which
-     * must have no side effect, takes it only when it names one of the
-     * frame's variables, which reading runs no code; any other name may be
-     * a send of the receiver's, which an evaluation would run.
+     * The expression at [offset]: the identifier around it, whether side
+     * effects are allowed or not. A name that is no variable is a send of
+     * the receiver's, which a hover may run: its evaluation is checked, so
+     * one that would change the program is refused and changes nothing.
      */
     override fun getExpressionInfoAtOffsetAsync(
         project: Project,
         document: Document,
         offset: Int,
         sideEffectsAllowed: Boolean,
-    ): Promise<ExpressionInfo?> {
-        val range = identifierAt(document.charsSequence, offset) ?: return resolvedPromise(null)
-        if (sideEffectsAllowed) return resolvedPromise(ExpressionInfo(range))
-        val name = range.subSequence(document.charsSequence).toString()
-        val answer = AsyncPromise<ExpressionInfo?>()
-        frame.variableNames.whenComplete { names, failure ->
-            answer.setResult(if (failure == null && name in names) ExpressionInfo(range) else null)
-        }
-        return answer
-    }
+    ): Promise<ExpressionInfo?> = resolvedPromise(identifierAt(document.charsSequence, offset)?.let(::ExpressionInfo))
 
     internal companion object {
         /** The range of the identifier [offset] stands in or just after, a letter or `_` and then letters, digits and `_`. */

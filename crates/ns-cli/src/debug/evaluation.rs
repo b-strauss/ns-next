@@ -27,8 +27,11 @@ const NO_SUCH_VALUE: &str = "no value of this stop has that reference";
 impl Agent {
     /// `evaluate`: the expression in the frame its `frameId` names, the
     /// top frame without one, whatever its `context`; a hover's is
-    /// aborted past `HOVER_BOUND`. An exception that ended it is a failed
-    /// response whose message describes it, as is the VM's refusal.
+    /// checked, refused where it would change the program, since the
+    /// editor evaluates it unasked, and aborted past `HOVER_BOUND`
+    /// (`docs/design/debugger.md`, "Evaluation"). An exception that ended
+    /// it is a failed response whose message describes it, as is the VM's
+    /// refusal and a checked evaluation's.
     pub(super) fn evaluate(&mut self, connection: u64, request: &protocol::Request) {
         let Some(arguments) = self.arguments::<protocol::EvaluateArguments>(connection, request)
         else {
@@ -51,17 +54,16 @@ impl Agent {
             self.queue_evaluation(connection, request);
             return;
         }
+        let hover = arguments.context.as_deref() == Some("hover");
         let command = Command::Evaluate {
             frame,
             expression: arguments.expression,
-            checked: false,
+            checked: hover,
         };
         let conversion = Conversion::Evaluated {
             generation: self.stop.generation(),
         };
-        if self.forward_converted(connection, request, command, conversion)
-            && arguments.context.as_deref() == Some("hover")
-        {
+        if self.forward_converted(connection, request, command, conversion) && hover {
             self.bound_hover(connection, request);
         }
     }

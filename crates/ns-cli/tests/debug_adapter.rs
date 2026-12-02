@@ -3424,6 +3424,43 @@ fn an_evaluate_error_is_a_failed_response() {
     assert_eq!(client.finish().stdout, "3\n");
 }
 
+/// A hover's evaluation is checked: it is refused, with the change it
+/// would make, where it would write an object the program made, and
+/// the program's array is unchanged; the console's writes it.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_hover_evaluate_is_checked() {
+    let (_directory, path) = program("Stops", STOPS);
+    let mut client = DapClient::connect_mode(&path);
+    breakpoints_before_the_start(&mut client, &path, &[6]);
+    client.stopped("breakpoint");
+    let hover = evaluate(&mut client, "elements at: 1 put: 0", Some(1), "hover");
+    assert_eq!(hover["success"], false, "{hover}");
+    let message = hover["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("the evaluation would change the program: "),
+        "{hover}"
+    );
+    assert!(message.contains("`at:put:`"), "{hover}");
+    assert_eq!(
+        evaluated(&mut client, "elements at: 1", Some(1))["result"],
+        "10"
+    );
+    // A hover that changes nothing answers.
+    let read = evaluate(&mut client, "(elements at: 2) + count", Some(1), "hover");
+    assert_eq!(read["body"]["result"], "23", "{read}");
+    // The console's evaluation writes.
+    assert_eq!(
+        evaluated(&mut client, "elements at: 1 put: 0", Some(1))["result"],
+        "0"
+    );
+    assert_eq!(
+        evaluated(&mut client, "elements at: 1", Some(1))["result"],
+        "0"
+    );
+    continue_to_the_end(client);
+}
+
 /// A hover's evaluation that has not answered within the agent's bound is
 /// aborted, the program still stopped and its stop served; a continue
 /// then runs the program to its end, stopping nowhere.
