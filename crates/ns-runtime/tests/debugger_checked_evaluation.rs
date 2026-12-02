@@ -1322,27 +1322,31 @@ fn a_refusal_in_an_ensure_block_after_an_unhandled_error_answers_alone() {
     }
 }
 
-/// A hover that allocates three quarters of eden's threshold, made small
-/// here: begun where the program's or an earlier hover's allocations fill
-/// more than the last quarter, it reaches the threshold, and the
+/// A hover whose `Array`s fill a little more than half of eden's
+/// threshold, made small here: begun where the program's or an earlier
+/// hover's allocations fill the rest, it reaches the threshold, and the
 /// scavenge it asks for refuses it -- the run changed nothing -- so it is
 /// run again once that scavenge was served, from an empty eden, and
 /// answers. The second of two such hovers in a row always begins so, the
-/// first's allocations in eden.
+/// first's allocations in eden. The rest of the threshold is the room the
+/// hover's other allocations take: under the suspend stress mode, the
+/// frame objects of every activation it suspends at the safepoints its
+/// schedule picks, which under the reference lowering came to a third of
+/// the `Array`s' bytes.
 #[cfg(debug_assertions)]
 // spec: vm.activation.evaluation-checked
 #[test]
 fn a_hover_refused_for_a_scavenge_is_run_again_once() {
-    let hover = "| sum | sum:: 0. 1 to: 48 do: [:each | sum:: sum + (Array new: 125) size]. sum";
+    let hover = "| sum | sum:: 0. 1 to: 72 do: [:each | sum:: sum + (Array new: 125) size]. sum";
     for lowering in LOWERINGS {
         let (mut interpreter, instance) =
-            module_instance(HOVERS, "hovers", lowering, Some(64 * 1024));
+            module_instance(HOVERS, "hovers", lowering, Some(128 * 1024));
         let ((first, second), _) = to_the_hovers_stop(&mut interpreter, &instance, move |remote| {
             (evaluate(remote, hover, true), evaluate(remote, hover, true))
         });
         for answered in [first, second] {
             assert!(
-                matches!(&answered, Evaluation::Value(value) if value.label == "6000"),
+                matches!(&answered, Evaluation::Value(value) if value.label == "9000"),
                 "{lowering:?}: the hover answers, not {answered:?}"
             );
         }
