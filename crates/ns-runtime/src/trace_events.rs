@@ -1454,6 +1454,9 @@ impl EventTracer {
         if describe_bodies {
             self.names.describe_bodies();
         }
+        if printing.bytecode {
+            self.names.list_bytecode();
+        }
         self.categories = categories;
         self.filter = Some(filter);
         self.printing = printing;
@@ -1486,8 +1489,10 @@ pub(crate) fn flush(mutator: &mut Mutator<'_>) {
     let mut deliveries: Vec<(Delivery, usize)> = Vec::with_capacity(pending.len());
     if mutator.jit.tracer.printing.bytecode {
         // Indexed before any event is named: naming indexes the same
-        // sides, which would then be listed by no flush.
-        let made = names.index_new_sides(mutator);
+        // sides, which would then be listed by no flush -- but for a name
+        // looked up since the last flush, whose roots wait in `unlisted`.
+        let mut made = names.take_unlisted();
+        made.extend(names.index_new_sides(mutator));
         if let Some(filter) = &mutator.jit.tracer.print_filter {
             for listing in listings::bytecode_listings(mutator, &mut names, made, filter) {
                 deliveries.push((Delivery::Listing(listing), names.minted_count()));

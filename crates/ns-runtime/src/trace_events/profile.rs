@@ -341,11 +341,9 @@ fn address(code: &Rc<CompiledCode>) -> usize {
 /// died since.
 struct SiteBody {
     code: Weak<CompiledCode>,
-    /// Whether the trace's filter lets the body's events through: a body
-    /// it refuses is counted nowhere.
-    admitted: bool,
-    /// Its name and number, `None` but for an admitted body the trace
-    /// numbered.
+    /// Its name and number when the trace's filter lets its events
+    /// through; `None` for a body the filter refuses, which is counted
+    /// nowhere.
     name: Option<BodyName>,
 }
 
@@ -353,7 +351,7 @@ struct SiteBody {
 /// while it lives, its name and number once it died.
 pub(crate) enum CountedBody {
     Alive(Rc<CompiledCode>),
-    Dead(Option<BodyName>),
+    Dead(BodyName),
 }
 
 /// One count, as `ProfileTable::take` answers it.
@@ -392,16 +390,18 @@ impl ProfileTable {
     /// Whether `code` was counted at before, and if so, whether the filter
     /// admits it.
     pub(crate) fn admits(&self, code: &Rc<CompiledCode>) -> Option<bool> {
-        self.bodies.get(&address(code)).map(|body| body.admitted)
+        self.bodies
+            .get(&address(code))
+            .map(|body| body.name.is_some())
     }
 
-    /// Records `code`, admitted or not by the filter, named `name`.
-    pub(crate) fn know(&mut self, code: &Rc<CompiledCode>, admitted: bool, name: Option<BodyName>) {
+    /// Records `code`, named `name` where the filter admits it, `None`
+    /// where it refuses it.
+    pub(crate) fn know(&mut self, code: &Rc<CompiledCode>, name: Option<BodyName>) {
         self.bodies.insert(
             address(code),
             SiteBody {
                 code: Rc::downgrade(code),
-                admitted,
                 name,
             },
         );
@@ -409,8 +409,13 @@ impl ProfileTable {
 
     /// Counts one occurrence of `kind`, at `site` where it has one, of a
     /// send to a receiver of the application `receiver` where it has one.
-    /// A site whose body the filter refuses is not counted; one not known
-    /// yet is known from here on, admitted and unnamed.
+    /// A site whose body the filter refuses is not counted.
+    ///
+    /// # Panics
+    ///
+    /// On a site whose body was not looked at first (`profile::count`
+    /// looks at every one), which only a defect does: a body counted
+    /// unnamed would have no name to be delivered by once it died.
     pub(crate) fn count(
         &mut self,
         kind: ProfileKind,
@@ -422,7 +427,9 @@ impl ProfileTable {
                 match self.admits(code) {
                     Some(false) => return,
                     Some(true) => {}
-                    None => self.know(code, true, None),
+                    None => {
+                        unreachable!("internal: a site's body is looked at before it is counted")
+                    }
                 }
                 Some((address(code), index))
             }
@@ -469,7 +476,14 @@ impl ProfileTable {
                     };
                     let counted = match body.code.upgrade() {
                         Some(code) => CountedBody::Alive(code),
-                        None => CountedBody::Dead(body.name.clone()),
+                        None => {
+                            let Some(name) = body.name.clone() else {
+                                unreachable!(
+                                    "internal: a body the filter refuses is never counted"
+                                );
+                            };
+                            CountedBody::Dead(name)
+                        }
                     };
                     (counted, index)
                 }),
@@ -559,7 +573,7 @@ fn admits(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) -> bool {
     let name = admitted.then(|| names.name(mutator, code));
     mutator.jit.tracer.names = names;
     if let Some(table) = mutator.jit.profile.as_mut() {
-        table.know(code, admitted, name);
+        table.know(code, name);
     }
     admitted
 }
@@ -628,12 +642,10 @@ pub(crate) fn deliver(mutator: &mut Mutator<'_>) -> bool {
             Some((CountedBody::Alive(code), _)) => {
                 Pending::about_body(TraceCategory::Profile, Some(code), kind)
             }
-            Some((CountedBody::Dead(Some(name)), _)) => {
+            Some((CountedBody::Dead(name), _)) => {
                 Pending::about_named(TraceCategory::Profile, name, kind)
             }
-            Some((CountedBody::Dead(None), _)) | None => {
-                Pending::about_body(TraceCategory::Profile, None, kind)
-            }
+            None => Pending::about_body(TraceCategory::Profile, None, kind),
         });
     }
     for (kind, count) in totals {
@@ -654,6 +666,14 @@ mod tests {
         Rc::new(crate::compiler::factory_body(3))
     }
 
+    /// A body's name as the trace numbers it.
+    fn named(number: u32) -> Option<BodyName> {
+        Some(BodyName {
+            number,
+            name: format!("Demo>>body{number}"),
+        })
+    }
+
     /// A key's site is its body's identity and its index: two bodies alike
     /// count apart, and one body's counts add up.
     // spec: vm.handle.trace-holds-no-handle
@@ -661,6 +681,8 @@ mod tests {
     fn a_site_is_its_body_and_its_index() {
         let (first, second) = (body(), body());
         let mut table = ProfileTable::default();
+        table.know(&first, named(1));
+        table.know(&second, named(2));
         table.count(ProfileKind::Step, Some((&first, 4)), None);
         table.count(ProfileKind::Step, Some((&first, 4)), None);
         table.count(ProfileKind::Step, Some((&second, 4)), None);
@@ -690,7 +712,7 @@ mod tests {
             number: 3,
             name: "Demo>>gone".to_string(),
         };
-        table.know(&code, true, Some(name.clone()));
+        table.know(&code, Some(name.clone()));
         table.count(ProfileKind::Step, Some((&code, 1)), None);
         let weak = Rc::downgrade(&code);
         drop(code);
@@ -698,7 +720,7 @@ mod tests {
         let entries = table.take();
         assert_eq!(entries.len(), 1, "its counts are kept");
         assert!(
-            matches!(&entries[0].site, Some((CountedBody::Dead(Some(dead)), 1)) if *dead == name),
+            matches!(&entries[0].site, Some((CountedBody::Dead(dead), 1)) if *dead == name),
             "delivered by the name it had"
         );
     }
@@ -708,7 +730,7 @@ mod tests {
     fn a_refused_body_is_not_counted() {
         let code = body();
         let mut table = ProfileTable::default();
-        table.know(&code, false, None);
+        table.know(&code, None);
         table.count(ProfileKind::Step, Some((&code, 1)), None);
         table.count(ProfileKind::Allocate, None, None);
         assert_eq!(table.len(), 1);
@@ -726,6 +748,7 @@ mod tests {
             DispatchId::from_bits(9),
         );
         let mut table = ProfileTable::default();
+        table.know(&site, named(1));
         for receiver in [kept, reclaimed, reclaimed, other] {
             table.count(ProfileKind::Act, Some((&site, 2)), Some(receiver));
         }

@@ -1278,7 +1278,7 @@ fn a_dead_body_s_counts_reach_the_trace_file_with_its_name() {
     .unwrap();
     let file = directory.join("trace.jsonl");
     let run = plain_run(&program)
-        .arg("--trace=profile")
+        .arg("--trace=profile,code-zone")
         .arg(format!("--trace-file={}", file.display()))
         .output()
         .unwrap();
@@ -1286,6 +1286,7 @@ fn a_dead_body_s_counts_reach_the_trace_file_with_its_name() {
     let text = std::fs::read_to_string(&file).unwrap();
     let mut names = std::collections::BTreeMap::new();
     let mut counted = Vec::new();
+    let mut died = false;
     for line in text.lines().skip(1) {
         let record: serde_json::Value =
             serde_json::from_str(line).unwrap_or_else(|error| panic!("{error}: {line}"));
@@ -1294,6 +1295,10 @@ fn a_dead_body_s_counts_reach_the_trace_file_with_its_name() {
                 record["body"].as_u64().unwrap(),
                 record["name"].as_str().unwrap().to_string(),
             );
+        } else if record["event"] == "freed" && record["cause"] == "dead-body" {
+            // A body whose code died, which no mixin holds any longer, is
+            // freed about no body: the profile held it no longer.
+            died |= record["body"].is_null();
         } else if record["event"] == "counted" && !record["body"].is_null() {
             let body = record["body"].as_u64().unwrap();
             let name = names
@@ -1310,6 +1315,80 @@ fn a_dead_body_s_counts_reach_the_trace_file_with_its_name() {
                 && count.as_u64().is_some_and(|count| count > 0)),
         "{counted:?}"
     );
+    assert!(died, "the replaced body died before the delivery: {text}");
+}
+
+/// The profile changes no other output: a run with a mid-run install and
+/// a factory built on first demand (`platform mirrors`) lists the same
+/// bodies' bytecode with `--trace=profile` as without it, though the
+/// profile names the bodies it counts at mid-run.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn the_profile_loses_no_bytecode_listing() {
+    let directory = ScratchDirectory::new("profile-bytecode");
+    let program = directory.join("Lost.ns");
+    std::fs::write(
+        &program,
+        indoc::indoc! {"
+            class Lost = Object new () (
+              class Subject = Object new () (
+                class Refusing = () (
+                  protected doesNotUnderstand: message = (
+                    ^1.
+                  )
+                )
+
+                public hot = (
+                  |
+                    refusing = Refusing new.
+                    sum ::= 0.
+                  |
+                  1 to: 2000 do: [:index | sum:: sum + refusing frobnicate].
+                  ^sum.
+                )
+              )
+
+              public main: platform args: arguments = (
+                |
+                  ClassMirror = platform mirrors ClassMirror.
+                  instance = Subject new.
+                  builder = (ClassMirror reflecting: Subject) mixin declaration asBuilder.
+                |
+                instance hot.
+                builder instanceSide methods addFromSource: 'public hot = (| refusing = Refusing new. sum ::= 0. | 1 to: 2000 do: [:index | sum:: sum + refusing frobnicate + 1]. ^sum)'.
+                builder install.
+                ^instance hot.
+              )
+            )
+        "},
+    )
+    .unwrap();
+    let listed = |profile: bool| {
+        let mut command = plain_run(&program);
+        command.arg("--print-bytecode");
+        if profile {
+            command.arg("--trace=profile");
+        }
+        let run = command.output().unwrap();
+        assert!(run.status.success(), "{run:?}");
+        let mut names: Vec<String> = String::from_utf8_lossy(&run.stderr)
+            .lines()
+            .filter_map(|line| line.strip_prefix("--- bytecode {"))
+            .filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_string()))
+            .collect();
+        names.sort();
+        names
+    };
+    let plain = listed(false);
+    assert!(
+        plain
+            .iter()
+            .filter(|name| *name == "Lost/Subject>>hot")
+            .count()
+            == 2,
+        "both versions of `hot` are listed: {plain:?}"
+    );
+    assert_eq!(plain, listed(true));
 }
 
 /// With `--trace-file` the file replaces standard error for the trace and
