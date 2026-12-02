@@ -81,7 +81,7 @@ struct Budget {
 /// (`push_refused`, `push_past_the_limit`) are not on the path and are not
 /// held.
 const BUDGETS: &[Budget] = &[
-    // Measured 8,471 instructions and 49 wide loads.
+    // Measured 9,192 instructions and 47 wide loads.
     Budget {
         function: "ns_runtime::vm::run",
         instructions: 9_320,
