@@ -2766,7 +2766,13 @@ constructs not built yet, each a rule whose identifier holds the segment
   `hashtable_` runs when the slot is nil, therefore runs today only when
   the data array is full, where it is the growth that drops removed
   entries and their tombstones; the path that rebuilds a table after a
-  load has no test, and gets one when this item is settled. Noted with
+  load has no test, and gets one when this item is settled. Settled
+  toward resetting the slot, a decoded `Map` or `Set` would reach the
+  program unfilled, and a hover's first lookup in it, which fills the
+  slot of an object made before the hover, would be refused
+  ([debugger.md](design/debugger.md), "Evaluation"); today an image
+  carries the filled table, which `createTable:` stores at the factory.
+  Noted with
   the user on 2026-10-01, while planning the Are We Fast Yet benchmarks'
   stage 3.
 

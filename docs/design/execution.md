@@ -11502,9 +11502,9 @@ VM error's `signal` -- and the first draw of an identity hash read the
 mode at run time, off the hot path.
 
 The `codegen` gate holds the program's copies only: `vm::run` (9,192
-instructions, 47 wide loads, against 9,175 before the checked copy, the
-difference layout alone) and `run_wide::<false>` (1,139 and 6, against
-1,135); `run_checked` and `run_wide::<true>` run only a hover and have
+instructions and 47 wide loads, where a build without the checked copy
+has 9,175, the difference layout alone) and `run_wide::<false>` (1,139
+and 6, against 1,135 without it); `run_checked` and `run_wide::<true>` run only a hover and have
 no budget (`xtask/src/codegen.rs`). A checked evaluation is slower than
 an unchecked one, interpreted throughout, which a hover's expression,
 a name or a short send, never notices; the agent's hover bound still
