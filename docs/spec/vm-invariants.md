@@ -2897,12 +2897,16 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 
 r[vm.machine.tracing-changes-nothing]
 Recording a trace event or a listing inside a leaf only queues it, and
-counting the profile inside a leaf or at an exit only adds to a table
-Rust alone writes; neither requests a safepoint, polls, compiles,
-writes a cache or calls host code; delivery to the host's sink happens
-only outside machine code, and annotating a compile for a listing emits
-no byte, so machine code and the run are the same with and without
-tracing, the profile and printing.
+counting the profile inside a leaf, at an exit or in the interpreter's
+counting run loop only adds to a table Rust alone writes, reading the
+run's state without changing it; none of them requests a safepoint,
+polls, compiles, writes a cache or calls host code; delivery to the
+host's sink happens only outside machine code, and annotating a compile
+for a listing emits no byte, so machine code and the run are the same
+with and without tracing, the profile and printing. The counting run
+loop is the program's own loop instantiated a second time, chosen once
+a host run, and a checked evaluation inside it runs in the checked loop,
+which counts nothing.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),

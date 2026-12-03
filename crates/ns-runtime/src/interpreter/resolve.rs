@@ -11,8 +11,10 @@ use std::rc::Rc;
 use crate::builtins::primitive::Primitive;
 use crate::dispatch::{self, Lookup};
 use crate::heap::ApplicationIndex;
+use crate::interpreter::counting;
 use crate::mixin::{AccessorKind, DispatchId, MethodFastPath, Mixin, MixinMethod};
 use crate::types::*;
+use crate::vm::{Checked, Plain, RunMode};
 use crate::{Heap, Symbol};
 
 use super::{FeedbackBase, Mutator, Signal, Step, StepArguments, nested};
@@ -340,22 +342,24 @@ impl<'gc> Mutator<'gc> {
     /// (`docs/design/execution.md`, "What primitives as method-table entries
     /// moved").
     ///
-    /// `CHECKED` is the run loop's instantiation that sends it (`vm::run`):
-    /// the send path of a checked evaluation reaches what a send runs, a
-    /// fast path's leaf or a slot's accessor, through its own copy of this,
-    /// so that what that copy checks of a checked evaluation's effects
-    /// costs every other send nothing (`docs/design/debugger.md`,
-    /// "Evaluation"). Every caller outside the run loop's send path is the
-    /// program's, `false`.
+    /// `Mode` is the run loop's instantiation that sends it (`vm::run`,
+    /// `vm::RunMode`): the send path of a checked evaluation reaches what
+    /// a send runs, a fast path's leaf or a slot's accessor, through its
+    /// own copy of this, so that what that copy checks of a checked
+    /// evaluation's effects costs every other send nothing
+    /// (`docs/design/debugger.md`, "Evaluation"), and the counting one
+    /// notes the receiver and a primitive's answer
+    /// (`interpreter::counting::act_counted`). Every caller outside the run loop's send
+    /// path is the program's, `vm::Plain`.
     #[inline(always)]
-    pub(crate) fn act<const CHECKED: bool>(
+    pub(crate) fn act<Mode: RunMode>(
         &mut self,
         resolved: Resolved<'gc>,
         receiver: Value<'gc>,
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
-        self.act_with_base::<CHECKED>(
+        self.act_with_base::<Mode>(
             resolved,
             FeedbackBase::NOT_ASSIGNED,
             receiver,
@@ -368,7 +372,7 @@ impl<'gc> Mutator<'gc> {
     /// knows its target's family, so the push need not ask the map. The one
     /// executor both paths share; `act` is this with `NOT_ASSIGNED`.
     #[inline(always)]
-    pub(crate) fn act_with_base<const CHECKED: bool>(
+    pub(crate) fn act_with_base<Mode: RunMode>(
         &mut self,
         resolved: Resolved<'gc>,
         feedback_base: FeedbackBase,
@@ -376,6 +380,18 @@ impl<'gc> Mutator<'gc> {
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
+        // The counting instantiation notes what it acts on out of line, so
+        // that its notes add nothing to this, inlined into every send.
+        if Mode::COUNTING {
+            return counting::act_counted(
+                self,
+                resolved,
+                feedback_base,
+                receiver,
+                selector,
+                arguments,
+            );
+        }
         match resolved {
             Resolved::Method {
                 method,
@@ -396,7 +412,7 @@ impl<'gc> Mutator<'gc> {
                         Some(MethodFastPath::Mirror(primitive)) => {
                             // The leaf's receiver is the send's; the row's
                             // reported selector is the method's own.
-                            if CHECKED {
+                            if Mode::CHECKED {
                                 crate::interpreter::checked::allows_row(
                                     self,
                                     Primitive::Mirror(primitive),
@@ -500,7 +516,7 @@ impl<'gc> Mutator<'gc> {
                 recorded_guard,
             } => match chain {
                 Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand => {
-                    self.act_handler_slot::<CHECKED>(kind, field, receiver, selector, arguments)
+                    self.act_handler_slot::<Mode>(kind, field, receiver, selector, arguments)
                 }
                 // §6.3.2: a slot's accessors answer a send exactly when a
                 // method with the slot's accessibility would; `super x`
@@ -520,7 +536,7 @@ impl<'gc> Mutator<'gc> {
                     {
                         return Err(self.no_longer_has_the_slots(receiver, level, selector));
                     }
-                    self.decide_slot_accessor::<CHECKED>(receiver, kind, selector, field, arguments)
+                    self.decide_slot_accessor::<Mode>(receiver, kind, selector, field, arguments)
                 }
             },
             // §6: the implicit accessor a nested declaration defines is
@@ -540,7 +556,7 @@ impl<'gc> Mutator<'gc> {
                 field,
                 ..
             } => {
-                if CHECKED {
+                if Mode::CHECKED {
                     crate::interpreter::checked::allows_nested_class(self, receiver, &mixin)?;
                 }
                 nested::nested_class(self, receiver, &mixin, declaring_class, field)
@@ -561,7 +577,7 @@ impl<'gc> Mutator<'gc> {
                     Err(unhandled_error(receiver, selector))
                 }
                 _ => {
-                    if CHECKED {
+                    if Mode::CHECKED {
                         self.allows_primitive_entry(primitive, receiver, selector, arguments)?;
                     }
                     crate::builtins::execute(self, primitive, receiver, selector, arguments)
@@ -638,7 +654,7 @@ impl<'gc> Mutator<'gc> {
             }
             _ => return None,
         }
-        match self.act_with_base::<false>(
+        match self.act_with_base::<Plain>(
             resolved,
             FeedbackBase::NOT_ASSIGNED,
             receiver,
@@ -709,7 +725,7 @@ impl<'gc> Mutator<'gc> {
     /// handler, and stores the message.
     #[cold]
     #[inline(never)]
-    fn act_handler_slot<const CHECKED: bool>(
+    fn act_handler_slot<Mode: RunMode>(
         &mut self,
         kind: AccessorKind,
         field: usize,
@@ -718,7 +734,7 @@ impl<'gc> Mutator<'gc> {
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let message = self.handler_message(selector, arguments);
-        self.decide_slot_accessor::<CHECKED>(
+        self.decide_slot_accessor::<Mode>(
             receiver,
             kind,
             Symbol::DOES_NOT_UNDERSTAND,
@@ -767,7 +783,7 @@ impl<'gc> Mutator<'gc> {
                 // slot through its own copy, which checks the write
                 // (`interpreter::checked`).
                 if self.breakpoints.checked_marks().is_some() {
-                    self.decide_slot_accessor::<true>(
+                    self.decide_slot_accessor::<Checked>(
                         receiver,
                         kind,
                         Symbol::DOES_NOT_UNDERSTAND,
@@ -775,7 +791,7 @@ impl<'gc> Mutator<'gc> {
                         arguments,
                     )
                 } else {
-                    self.decide_slot_accessor::<false>(
+                    self.decide_slot_accessor::<Plain>(
                         receiver,
                         kind,
                         Symbol::DOES_NOT_UNDERSTAND,
@@ -926,7 +942,7 @@ mod tests {
                 Some(MethodFastPath::BuiltinClass(BuiltinClass::String))
             );
             let string = mutator.builtin_class(BuiltinClass::String);
-            match mutator.act_with_base::<false>(
+            match mutator.act_with_base::<Plain>(
                 resolved,
                 FeedbackBase::NOT_ASSIGNED,
                 receiver,
@@ -1073,7 +1089,7 @@ mod tests {
         let mut interpreter = Interpreter::bootstrap();
         interpreter.enter(|mutator| {
             let resolved = mutator.resolve_public(Value::small_integer(3), Symbol::intern("+"));
-            match mutator.act::<false>(
+            match mutator.act::<Plain>(
                 resolved,
                 Value::small_integer(3),
                 Symbol::intern("+"),

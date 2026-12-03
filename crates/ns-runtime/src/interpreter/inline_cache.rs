@@ -27,12 +27,15 @@ use crate::hash::IdentityMap;
 use crate::heap::limits::{GrowthLimit, SITE_FLOOR};
 use crate::heap::reclaim::{FreedIds, StaleIds};
 use crate::heap::{ActivationReference, ApplicationIndex, Heap};
+use crate::interpreter::counting;
 use crate::jit::{self, JitState};
 use crate::mixin::{AccessorKind, DispatchId, Mixin, MixinMethod};
+use crate::trace_events::SendOutcome;
 use crate::trace_events::{
     MissOutcome, Pending, PendingKind, SiteState, TraceCategory, VacateCause,
 };
 use crate::types::*;
+use crate::vm::RunMode;
 
 use super::resolve::{Chain, Resolved};
 use super::sends::{decide_lexical_send, decide_super_send};
@@ -2135,10 +2138,11 @@ fn public_key<'send, 'gc>(heap: &Heap<'gc>, receiver: &'send Value<'gc>) -> Send
 }
 
 /// An explicit-receiver send (§5.5), cached (`docs/design/dispatch.md`, "A
-/// send, step by step"), in the run loop's instantiation `CHECKED`
-/// (`Mutator::act`), as every send kind's path below is.
+/// send, step by step"), in the run loop's instantiation `Mode`
+/// (`Mutator::act`), as every send kind's path below is: the counting
+/// one notes what the cache answered (`interpreter::counting`).
 #[inline(always)]
-pub(crate) fn send_public<'gc, const CHECKED: bool>(
+pub(crate) fn send_public<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     feedback_base: FeedbackBase,
     family_size: u32,
@@ -2148,10 +2152,10 @@ pub(crate) fn send_public<'gc, const CHECKED: bool>(
     arguments: Arguments<'_, 'gc>,
 ) -> Result<Step<'gc>, Signal<'gc>> {
     let Some(index) = site_index(feedback_base, family_size, site) else {
-        return mutator.decide_send_in::<CHECKED>(receiver, selector, arguments);
+        return mutator.decide_send_in::<Mode>(receiver, selector, arguments);
     };
     let key = public_key(&mutator.heap, &receiver);
-    cached::<CHECKED>(
+    cached::<Mode>(
         mutator,
         index,
         key,
@@ -2281,7 +2285,7 @@ fn resolve_lexical_send<'send, 'gc>(
     reason = "the site, its guard and the closures that decide a miss are passed separately so the hit path builds nothing"
 )]
 #[inline(always)]
-pub(crate) fn send_lexical<'gc, const CHECKED: bool>(
+pub(crate) fn send_lexical<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     feedback_base: FeedbackBase,
@@ -2299,7 +2303,7 @@ pub(crate) fn send_lexical<'gc, const CHECKED: bool>(
         site,
         declaration_code,
     ) else {
-        return decide_lexical_send::<CHECKED>(
+        return decide_lexical_send::<Mode>(
             mutator,
             activation,
             depth,
@@ -2310,12 +2314,12 @@ pub(crate) fn send_lexical<'gc, const CHECKED: bool>(
     };
     let (enclosing, origin) = lexical_receiver(&mutator.heap, activation, depth);
     let Some(private) = privacy else {
-        return send_lexical_first::<CHECKED>(
+        return send_lexical_first::<Mode>(
             mutator, index, enclosing, origin, depth, selector, arguments,
         );
     };
     let key = lexical_key(&mutator.heap, &enclosing, origin, depth, private);
-    cached::<CHECKED>(
+    cached::<Mode>(
         mutator,
         index,
         key,
@@ -2342,7 +2346,7 @@ fn lexical_dispatch_id<'gc>(
 /// A vacant lexical site's first send: `decided_lexical_first`'s
 /// decision, acted on.
 #[inline(never)]
-fn send_lexical_first<'gc, const CHECKED: bool>(
+fn send_lexical_first<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     index: usize,
     enclosing: Value<'gc>,
@@ -2351,14 +2355,23 @@ fn send_lexical_first<'gc, const CHECKED: bool>(
     selector: Symbol,
     arguments: Arguments<'_, 'gc>,
 ) -> Result<Step<'gc>, Signal<'gc>> {
-    let (resolved, base, _) =
+    let (resolved, base, _, looked_up) =
         decided_lexical_first(mutator, index, enclosing, origin, depth, selector);
-    mutator.act_with_base::<CHECKED>(resolved, base, enclosing, selector, arguments)
+    if Mode::COUNTING {
+        let outcome = if looked_up {
+            SendOutcome::Miss
+        } else {
+            SendOutcome::PolymorphicHit
+        };
+        counting::note_send_outcome(mutator, outcome);
+    }
+    mutator.act_with_base::<Mode>(resolved, base, enclosing, selector, arguments)
 }
 
 /// A vacant lexical site's first decision, for `send_lexical_first` and
 /// the miss leaf's `decide_at`, with the guard the site's entry is found
-/// under. Whether §5.9's private rule applies is not known until N is:
+/// under and whether the lookup decided it, which the profile tells from
+/// a global cache's answer (`interpreter::counting`). Whether §5.9's private rule applies is not known until N is:
 /// §5.9's private rule depends only on N and the selector, never on `o`,
 /// so once N's application is the `Lexical` rule's payload, a match there
 /// is right regardless of which site left it -- and the two rows this
@@ -2373,7 +2386,7 @@ fn decided_lexical_first<'gc>(
     origin: LexicalOrigin<'gc>,
     depth: u16,
     selector: Symbol,
-) -> (Resolved<'gc>, FeedbackBase, DispatchId) {
+) -> (Resolved<'gc>, FeedbackBase, DispatchId, bool) {
     let lexical_class = dispatch::kth_lexical_class(&mutator.heap, origin, depth);
     let lexical_id = lexical_dispatch_id(&mutator.heap, lexical_class);
     if lexical_id != DispatchId::NONE {
@@ -2386,7 +2399,7 @@ fn decided_lexical_first<'gc>(
             current_class: None,
         };
         if let Some((resolved, base)) = global_found(mutator, index, private_key, selector) {
-            return (resolved, base, lexical_id);
+            return (resolved, base, lexical_id, false);
         }
     }
     let guard = mutator.heap.dispatch_id(enclosing);
@@ -2400,7 +2413,7 @@ fn decided_lexical_first<'gc>(
             current_class: None,
         };
         if let Some((resolved, base)) = global_found(mutator, index, public_key, selector) {
-            return (resolved, base, guard);
+            return (resolved, base, guard, false);
         }
     }
     let resolved = mutator.resolve_lexical(enclosing, lexical_class, selector);
@@ -2419,7 +2432,7 @@ fn decided_lexical_first<'gc>(
         current_class: None,
     };
     fill(mutator, index, key, selector, &resolved);
-    (resolved, FeedbackBase::NOT_ASSIGNED, guard)
+    (resolved, FeedbackBase::NOT_ASSIGNED, guard, true)
 }
 
 /// `key`'s global-cache row materialized, the still-vacant site `index`
@@ -2495,7 +2508,7 @@ fn super_key<'send, 'gc>(
 /// two errors are raised by the uncached path, which is where a send
 /// without a `current_class` or a superclass goes.
 #[inline(always)]
-pub(crate) fn send_super<'gc, const CHECKED: bool>(
+pub(crate) fn send_super<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     feedback_base: FeedbackBase,
@@ -2507,11 +2520,11 @@ pub(crate) fn send_super<'gc, const CHECKED: bool>(
     let Some((index, current_class, superclass)) =
         super_site(mutator, activation, feedback_base, family_size, site)
     else {
-        return decide_super_send::<CHECKED>(mutator, activation, selector, arguments);
+        return decide_super_send::<Mode>(mutator, activation, selector, arguments);
     };
     let self_value = mutator.heap.activation_receiver(activation);
     let key = super_key(&mutator.heap, &self_value, current_class, superclass);
-    cached::<CHECKED>(
+    cached::<Mode>(
         mutator,
         index,
         key,
@@ -2552,7 +2565,7 @@ fn site_target(mutator: &Mutator<'_>, index: usize, guard: DispatchId) -> Option
 /// N, for the `Lexical` rule's payload; it is never called here, only handed
 /// to `miss`, so a hit costs nothing for it.
 #[inline(always)]
-fn cached<'gc, const CHECKED: bool>(
+fn cached<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     index: usize,
     key: SendKey<'_, 'gc>,
@@ -2564,15 +2577,12 @@ fn cached<'gc, const CHECKED: bool>(
     if let Some(target) = site_target(mutator, index, key.guard)
         && let Some((resolved, base)) = materialize(mutator, target, key)
     {
-        return mutator.act_with_base::<CHECKED>(
-            resolved,
-            base,
-            *key.receiver,
-            selector,
-            arguments,
-        );
+        if Mode::COUNTING {
+            counting::note_send_outcome(mutator, SendOutcome::Hit);
+        }
+        return mutator.act_with_base::<Mode>(resolved, base, *key.receiver, selector, arguments);
     }
-    miss::<CHECKED>(
+    miss::<Mode>(
         mutator,
         index,
         key.guard,
@@ -2601,7 +2611,7 @@ fn cached<'gc, const CHECKED: bool>(
     reason = "the key's parts are passed one by one so that the hit path builds no key in memory"
 )]
 #[inline(never)]
-fn miss<'gc, const CHECKED: bool>(
+fn miss<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     index: usize,
     guard: DispatchId,
@@ -2632,11 +2642,17 @@ fn miss<'gc, const CHECKED: bool>(
         resolve,
         #[inline(always)]
         |mutator, resolved, base| {
-            mutator.act_with_base::<CHECKED>(resolved, base, receiver, selector, arguments)
+            if Mode::COUNTING {
+                counting::note_send_outcome(mutator, SendOutcome::PolymorphicHit);
+            }
+            mutator.act_with_base::<Mode>(resolved, base, receiver, selector, arguments)
         },
         |mutator, resolved| {
+            if Mode::COUNTING {
+                counting::note_send_outcome(mutator, SendOutcome::Miss);
+            }
             mutator.check_super_handler_slot(&resolved, receiver)?;
-            mutator.act::<CHECKED>(resolved, receiver, selector, arguments)
+            mutator.act::<Mode>(resolved, receiver, selector, arguments)
         },
     )
 }
@@ -3020,7 +3036,7 @@ fn decision_at<'gc>(
                 None => {
                     // The site's own cell is the only one its first send
                     // could have reached.
-                    let (resolved, base, guard) =
+                    let (resolved, base, guard, _) =
                         decided_lexical_first(mutator, index, enclosing, origin, depth, selector);
                     (resolved, base, enclosing, guard, index, None)
                 }
@@ -5204,7 +5220,7 @@ mod tests {
             };
             assert!(Rc::ptr_eq(recorded, &found_code));
             let (hit, _) = materialize(mutator, target, key).expect("a hit");
-            match mutator.act::<false>(hit, receiver, Symbol::NEW, Arguments::NONE) {
+            match mutator.act::<crate::vm::Plain>(hit, receiver, Symbol::NEW, Arguments::NONE) {
                 Ok(crate::interpreter::Step::Factory { code, .. }) => {
                     assert!(
                         Rc::ptr_eq(&code, &found_code),

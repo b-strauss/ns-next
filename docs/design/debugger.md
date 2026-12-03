@@ -4445,13 +4445,13 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   `Heap::allocation_marks`), and an object at or past them is made since
   (`Heap::made_since`), which tests allocation order, not provenance.
   - **Where it runs.** Interpreted only, in the run loop's checked
-    instantiation (`vm::run_stretch::<true>`, driven by the cold
+    instantiation (`vm::run_stretch::<Checked>`, driven by the cold
     `vm::run_checked`, which the cold `take_safepoint` enters when the
     safepoint that served the command pushed the evaluation, and leaves
     once a safepoint finds it ended): no push, send, return, backward jump
     or safepoint within it enters or resumes machine code, so every send
     it makes passes that instantiation's own copy of the send path
-    (`Mutator::act::<true>`, `decide_slot_accessor::<true>`), where the
+    (`Mutator::act::<Checked>`, `decide_slot_accessor::<Checked>`), where the
     checks stand; `Message>>sendTo:`'s leaf and a VM error's `signal`,
     which decide a send outside the run loop, pick the checked copy while
     one runs (`Mutator::decide_send_where_it_runs`). The program's run

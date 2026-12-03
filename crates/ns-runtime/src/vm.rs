@@ -20,6 +20,7 @@ use crate::bytecode::{CompactInstruction, CompiledCode, Instruction, IntegerOper
 use crate::heap::{ActivationReference, ArgumentSlots, RegisterBase, register_number};
 use crate::interpreter::breakpoint::{self, BreakpointDecision};
 use crate::interpreter::checked;
+use crate::interpreter::counting;
 use crate::interpreter::future::{Resolution, not_a_closure, value_for_a_value_slot};
 use crate::interpreter::inline_cache::{send_lexical, send_public, send_super};
 use crate::interpreter::instantiate::check_value_slot;
@@ -37,6 +38,7 @@ use crate::interpreter::{
     EvaluationResult, FeedbackBase, HostResult, Interpreter, Mutator, Sent, Signal, Step,
 };
 use crate::jit::Resumption;
+use crate::trace_events::SendOutcome;
 use crate::types::*;
 
 /// The running frame's state, which the loop holds in locals while it runs
@@ -176,6 +178,49 @@ impl Handoff {
     }
 }
 
+/// An instantiation of the run loop's stretch (`run_stretch`) and of the
+/// send path it inlines: what it does beside running the program's
+/// instructions, decided at compile time, so that an instantiation pays
+/// nothing for another's work. A mode is a type rather than a constant
+/// of an enum, which a const generic parameter cannot be in stable Rust.
+pub(crate) trait RunMode {
+    /// Whether the stretch runs a checked evaluation (`run_checked`):
+    /// interpreted, never coming into machine code, every effect it may
+    /// not have refused (`interpreter/checked.rs`).
+    const CHECKED: bool;
+    /// Whether the stretch counts the interpreter's sends and pushes in
+    /// the trace's profile (`run_counting`).
+    const COUNTING: bool;
+}
+
+/// The program's run loop, which only runs it (`run`).
+pub(crate) struct Plain;
+
+impl RunMode for Plain {
+    const CHECKED: bool = false;
+    const COUNTING: bool = false;
+}
+
+/// A checked evaluation's run loop (`run_checked`), which counts nothing
+/// even inside a run the profile counts: an evaluation the editor's hover
+/// makes is no part of the program's run.
+pub(crate) struct Checked;
+
+impl RunMode for Checked {
+    const CHECKED: bool = true;
+    const COUNTING: bool = false;
+}
+
+/// The program's run loop while the trace's `profile` category is on
+/// (`run_counting`), which counts each send the interpreter makes and
+/// each body it pushes.
+pub(crate) struct Counting;
+
+impl RunMode for Counting {
+    const CHECKED: bool = false;
+    const COUNTING: bool = true;
+}
+
 /// Runs `base` -- the top of the activation stack, pushed by the caller --
 /// and every activation it pushes, until `base` is done, and pops them all,
 /// `base` included, on every path out: a return, an error, or a non-local
@@ -219,19 +264,55 @@ impl Handoff {
 /// and whatever the callee left in them with them. Nothing reads
 /// `program_counter` while a straight-line instruction executes.
 ///
-/// The loop has two instantiations of its stretch (`run_stretch`): the
-/// program's, here, and the checked one, which runs a checked evaluation
-/// the debugger pushed -- interpreted, never entering machine code, its
-/// sends through their own copies of the send path
-/// (`docs/design/debugger.md`, "Evaluation"). An evaluation begins and
-/// ends at a safepoint, so the checked loop is entered from the safepoint
-/// that pushed one and left at the one that ends it (`take_safepoint`,
-/// `run_checked`): this loop pays nothing for it.
+/// The loop has three instantiations of its stretch (`run_stretch`,
+/// `RunMode`): the program's, here; the counting one, which runs the
+/// program as this one does and counts each send it makes and each body
+/// it pushes in the trace's profile (`run_counting`); and the checked
+/// one, which runs a checked evaluation the debugger pushed --
+/// interpreted, never entering machine code, its sends through their own
+/// copies of the send path (`docs/design/debugger.md`, "Evaluation"). An
+/// evaluation begins and ends at a safepoint, so the checked loop is
+/// entered from the safepoint that pushed one and left at the one that
+/// ends it (`take_safepoint`, `run_checked`); whether the run counts is
+/// tested once, before the loop, and the whole run handed to the
+/// counting loop: this loop pays nothing for either.
 pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> HostResult {
-    let (floor, mut frame) = interpreter.enter(|mutator| {
+    let (floor, frame, counting) = interpreter.enter(|mutator| {
         let frame = FrameRegisters::of_activation(mutator, base, 0);
-        (mutator.heap.activation_position(base), frame)
+        (
+            mutator.heap.activation_position(base),
+            frame,
+            mutator.jit.profile.is_some(),
+        )
     });
+    if counting {
+        return run_counting(interpreter, frame, floor);
+    }
+    run_from::<Plain>(interpreter, frame, floor)
+}
+
+/// `run` while the trace's `profile` category is on: the same loop over
+/// the counting instantiation of the stretch, its safepoints -- and the
+/// checked evaluations they enter, which count nothing -- `run`'s. The
+/// category is tested once a host run, when it begins, so that a host
+/// that switches it on during a run -- between two of the debugger's
+/// stops, say -- has the interpreter's sends counted from its next run
+/// on, and one that switches it off has none counted past the run's end.
+/// Out of line and cold: only a profiled run runs it.
+#[cold]
+#[inline(never)]
+fn run_counting(interpreter: &mut Interpreter, frame: FrameRegisters, floor: usize) -> HostResult {
+    run_from::<Counting>(interpreter, frame, floor)
+}
+
+/// `run`'s loop over `Mode`'s instantiation of the stretch, from `frame`,
+/// the run's base activation, to the run's end.
+#[inline(always)]
+fn run_from<Mode: RunMode>(
+    interpreter: &mut Interpreter,
+    mut frame: FrameRegisters,
+    floor: usize,
+) -> HostResult {
     // The base activation is a push too, the host's, so the JIT counts its
     // entry and runs its machine code as the stretch does for a push of
     // its own: a host's entry send would otherwise never run compiled. The
@@ -256,7 +337,7 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
         // lands here.
         let leave = interpreter.enter(
             #[inline(always)]
-            |mutator| run_stretch::<false>(mutator, &mut frame, floor, &mut arrival),
+            |mutator| run_stretch::<Mode>(mutator, &mut frame, floor, &mut arrival),
         );
         match leave {
             leave @ (Leave::Safepoint | Leave::SafepointAtLoopHead) => {
@@ -291,7 +372,7 @@ fn run_checked(
     loop {
         let leave = interpreter.enter(
             #[inline(always)]
-            |mutator| run_stretch::<true>(mutator, frame, floor, &mut arrival),
+            |mutator| run_stretch::<Checked>(mutator, frame, floor, &mut arrival),
         );
         match leave {
             leave @ (Leave::Safepoint | Leave::SafepointAtLoopHead) => {
@@ -576,7 +657,7 @@ fn unwind_at_safepoint<'gc>(
 /// per kind follows that block, so each kind's cache hit path is inlined
 /// here once, not once per form.
 #[inline(always)]
-fn run_stretch<'gc, const CHECKED: bool>(
+fn run_stretch<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     frame: &mut FrameRegisters,
     floor: usize,
@@ -604,10 +685,12 @@ fn run_stretch<'gc, const CHECKED: bool>(
         other => other,
     };
     debug_assert!(
-        !CHECKED || switching.is_none(),
+        !Mode::CHECKED || switching.is_none(),
         "internal: a checked evaluation's run loop comes into no machine code"
     );
-    if !CHECKED && let Some(way) = switching {
+    if !Mode::CHECKED
+        && let Some(way) = switching
+    {
         let switched = machine_code_switch(
             mutator,
             &mut handoff,
@@ -675,7 +758,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                         if mutator.heap.safepoint_requested() {
                             break 'run Leave::SafepointAtLoopHead;
                         }
-                        if !CHECKED && code.jit.back_edge_is_armed() {
+                        if !Mode::CHECKED && code.jit.back_edge_is_armed() {
                             break 'run Leave::BackEdge;
                         }
                     }
@@ -717,7 +800,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                     let family_size = code.family_size;
                     let receiver = mutator.heap.register(register_base, $pending.receiver);
                     let window = ArgumentSlots::new(register_base, $pending.window, $pending.count);
-                    send::<CHECKED>(
+                    send::<Mode>(
                         mutator,
                         Sender {
                             activation,
@@ -731,7 +814,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                         floor,
                         &mut handoff,
                         |mutator, arguments| {
-                            send_public::<CHECKED>(
+                            send_public::<Mode>(
                                 mutator,
                                 feedback_base,
                                 family_size,
@@ -748,7 +831,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                     let selector = site.selector();
                     let receiver = mutator.heap.register(register_base, $pending.receiver);
                     let window = ArgumentSlots::new(register_base, $pending.window, $pending.count);
-                    send::<CHECKED>(
+                    send::<Mode>(
                         mutator,
                         Sender {
                             activation,
@@ -762,7 +845,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                         floor,
                         &mut handoff,
                         |mutator, arguments| {
-                            mutator.decide_send_in::<CHECKED>(receiver, selector, arguments)
+                            mutator.decide_send_in::<Mode>(receiver, selector, arguments)
                         },
                     )
                 }};
@@ -774,7 +857,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                     let declaration_code = code.is_declaration_code();
                     let family_size = code.family_size;
                     let window = ArgumentSlots::new(register_base, $pending.window, $pending.count);
-                    send::<CHECKED>(
+                    send::<Mode>(
                         mutator,
                         Sender {
                             activation,
@@ -788,7 +871,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                         floor,
                         &mut handoff,
                         |mutator, arguments| {
-                            send_lexical::<CHECKED>(
+                            send_lexical::<Mode>(
                                 mutator,
                                 activation,
                                 feedback_base,
@@ -808,7 +891,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                     let call_site = site.call_site();
                     let family_size = code.family_size;
                     let window = ArgumentSlots::new(register_base, $pending.window, $pending.count);
-                    send::<CHECKED>(
+                    send::<Mode>(
                         mutator,
                         Sender {
                             activation,
@@ -822,7 +905,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                         floor,
                         &mut handoff,
                         |mutator, arguments| {
-                            send_super::<CHECKED>(
+                            send_super::<Mode>(
                                 mutator,
                                 activation,
                                 feedback_base,
@@ -986,7 +1069,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                     } => {
                                         // A checked evaluation writes only
                                         // its own frames' variables.
-                                        if CHECKED
+                                        if Mode::CHECKED
                                             && let Err(signal) =
                                                 checked::allows_outer_store(mutator, activation, depth)
                                         {
@@ -1246,7 +1329,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         site,
                                     } => {
                                         let site = code.body().mirror_site(usize::from(site));
-                                        match send_mirror::<CHECKED>(
+                                        match send_mirror::<Mode>(
                                             mutator,
                                             activation,
                                             register_base,
@@ -1328,7 +1411,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                     } => {
                                         // A checked evaluation writes only
                                         // its own frames' shared variables.
-                                        if CHECKED
+                                        if Mode::CHECKED
                                             && let Err(signal) = checked::allows_vector_store(
                                                 mutator,
                                                 mutator.heap.register(
@@ -1368,7 +1451,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         let source = u16::from(source);
                                         // A checked evaluation initializes
                                         // only the slots of objects it made.
-                                        if CHECKED
+                                        if Mode::CHECKED
                                             && let Err(signal) =
                                                 checked::allows_own_slot_store(mutator, activation)
                                         {
@@ -1450,7 +1533,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         ..
                                     }
                                     | CompactInstruction::Breakpoint) => {
-                                        match simultaneous_clause_instruction::<CHECKED>(
+                                        match simultaneous_clause_instruction::<Mode>(
                                             mutator,
                                             activation,
                                             program_counter,
@@ -1491,7 +1574,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         destination,
                                         instance,
                                     } => {
-                                        break 'decided initialize_instance::<CHECKED>(
+                                        break 'decided initialize_instance::<Mode>(
                                             mutator,
                                             Sender {
                                                 activation,
@@ -1535,7 +1618,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         site,
                                     } => {
                                         let site = code.body().superclass_site(usize::from(site));
-                                        break 'decided initialize_superclass::<CHECKED>(
+                                        break 'decided initialize_superclass::<Mode>(
                                             mutator,
                                             Sender {
                                                 activation,
@@ -1558,7 +1641,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         steps,
                                         arguments,
                                     } => {
-                                        break 'decided initialize_applied_level::<CHECKED>(
+                                        break 'decided initialize_applied_level::<Mode>(
                                             mutator,
                                             Sender {
                                                 activation,
@@ -1744,7 +1827,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                                         right,
                                         target
                                     ),
-                                    CompactInstruction::Wide { index } => match run_wide::<CHECKED>(
+                                    CompactInstruction::Wide { index } => match run_wide::<Mode>(
                                         mutator,
                                         code.body().wide(index as usize),
                                         code.is_declaration_code(),
@@ -1790,10 +1873,12 @@ fn run_stretch<'gc, const CHECKED: bool>(
                     // The checked instantiation goes on interpreted in a
                     // frame that stopped in machine code too, as a frame
                     // resumed for a safepoint does.
-                    if CHECKED && resume {
+                    if Mode::CHECKED && resume {
                         mutator.heap.clear_compiled(activation);
                     }
-                    if !CHECKED && (resume || (program_counter == 0 && code.jit.push_is_armed())) {
+                    if !Mode::CHECKED
+                        && (resume || (program_counter == 0 && code.jit.push_is_armed()))
+                    {
                         // A switch is a safepoint: a real request made meanwhile
                         // -- the collection `garbageCollect` asks for before its
                         // method returns -- is taken before machine code runs
@@ -1874,7 +1959,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
                 }
             }
         };
-        if !CHECKED
+        if !Mode::CHECKED
             && matches!(leave, Leave::BackEdge)
             && !crate::jit::back_edge_ready(mutator, activation, &code, program_counter)
         {
@@ -1887,7 +1972,7 @@ fn run_stretch<'gc, const CHECKED: bool>(
     // at, written back for the next one -- its program counter into its
     // stack frame too, where the safepoint finds it when it suspends the
     // activation into its frame.
-    if !CHECKED && matches!(leave, Leave::BackEdge) {
+    if !Mode::CHECKED && matches!(leave, Leave::BackEdge) {
         mutator.jit.note_back_edge_stretch_exit();
     }
     mutator
@@ -2006,7 +2091,7 @@ enum WideOutcome {
     clippy::too_many_arguments,
     reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"
 )]
-fn run_wide<'gc, const CHECKED: bool>(
+fn run_wide<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     instruction: &Instruction,
     declaration_code: bool,
@@ -2071,7 +2156,8 @@ fn run_wide<'gc, const CHECKED: bool>(
             depth,
             index,
         } => {
-            if CHECKED && let Err(signal) = checked::allows_outer_store(mutator, activation, *depth)
+            if Mode::CHECKED
+                && let Err(signal) = checked::allows_outer_store(mutator, activation, *depth)
             {
                 raise(mutator, program_counter, signal, floor, handoff)
             } else {
@@ -2093,7 +2179,7 @@ fn run_wide<'gc, const CHECKED: bool>(
             argument_sources,
             destination,
             failure,
-        } => match send_mirror::<CHECKED>(
+        } => match send_mirror::<Mode>(
             mutator,
             activation,
             register_base,
@@ -2152,7 +2238,7 @@ fn run_wide<'gc, const CHECKED: bool>(
             index,
             source,
         } => {
-            let checked = if CHECKED {
+            let checked = if Mode::CHECKED {
                 checked::allows_vector_store(mutator, mutator.heap.register(register_base, *vector))
             } else {
                 Ok(())
@@ -2167,7 +2253,9 @@ fn run_wide<'gc, const CHECKED: bool>(
         Instruction::InitializeSlot { source, own_index } => {
             // Raised as it is: `initialize_slot_refused` takes only the
             // instruction's own refusal, which a future's value may undo.
-            if CHECKED && let Err(signal) = checked::allows_own_slot_store(mutator, activation) {
+            if Mode::CHECKED
+                && let Err(signal) = checked::allows_own_slot_store(mutator, activation)
+            {
                 return WideOutcome::Transfer(raise(
                     mutator,
                     program_counter,
@@ -2212,7 +2300,7 @@ fn run_wide<'gc, const CHECKED: bool>(
         Instruction::ResolveFuture {
             destination,
             source,
-        } => resolve_future::<CHECKED>(
+        } => resolve_future::<Mode>(
             mutator,
             activation,
             program_counter,
@@ -2234,7 +2322,7 @@ fn run_wide<'gc, const CHECKED: bool>(
             handoff,
         ),
         Instruction::InitializeSlotProvisionally { source, own_index } => {
-            initialize_slot_provisionally::<CHECKED>(
+            initialize_slot_provisionally::<Mode>(
                 mutator,
                 activation,
                 program_counter,
@@ -2322,7 +2410,7 @@ fn run_wide<'gc, const CHECKED: bool>(
             destination,
         } => {
             let argument_count = mutator.heap.activation_code(activation).argument_count;
-            initialize_instance::<CHECKED>(
+            initialize_instance::<Mode>(
                 mutator,
                 Sender {
                     activation,
@@ -2353,7 +2441,7 @@ fn run_wide<'gc, const CHECKED: bool>(
             argument_base,
             argument_sources,
             destination,
-        } => initialize_superclass::<CHECKED>(
+        } => initialize_superclass::<Mode>(
             mutator,
             Sender {
                 activation,
@@ -2374,7 +2462,7 @@ fn run_wide<'gc, const CHECKED: bool>(
             argument_base,
             argument_sources,
             destination,
-        } => initialize_applied_level::<CHECKED>(
+        } => initialize_applied_level::<Mode>(
             mutator,
             Sender {
                 activation,
@@ -2482,7 +2570,7 @@ fn store_outer_local_from(
     clippy::too_many_arguments,
     reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"
 )]
-fn send_mirror<const CHECKED: bool>(
+fn send_mirror<Mode: RunMode>(
     mutator: &mut Mutator<'_>,
     activation: ActivationReference,
     register_base: RegisterBase,
@@ -2500,7 +2588,9 @@ fn send_mirror<const CHECKED: bool>(
     let subject = mutator.heap.register(register_base, subject_register);
     // A checked evaluation runs only the rows that change nothing the
     // program can see (`interpreter::checked`).
-    if CHECKED && let Err(signal) = checked::allows_mirror_send(mutator, primitive, subject) {
+    if Mode::CHECKED
+        && let Err(signal) = checked::allows_mirror_send(mutator, primitive, subject)
+    {
         return Some(raise(mutator, program_counter, signal, floor, handoff));
     }
     let window = argument_window(mutator, register_base, argument_base, argument_sources);
@@ -2512,32 +2602,48 @@ fn send_mirror<const CHECKED: bool>(
     mutator
         .heap
         .activation_set_program_counter(activation, program_counter);
+    // Counted as the row's leaf whatever its decision runs, the push of a
+    // body it decides counted by the subject's application.
+    let counted_at = if Mode::COUNTING {
+        counting::begin_send(mutator);
+        counting::note_send_receiver(mutator, subject);
+        Some(mutator.heap.activation_code(activation))
+    } else {
+        None
+    };
     // `None`, the leaf declined, and the caller jumps to the failure
     // target. The closure is forced inline: once the arm moved into this
     // function, LLVM left it out of line, a call on every mirror send that
     // the arm written in `vm::run` did not pay.
-    crate::interpreter::mirror::send_inlined(mutator, primitive, mirror, subject, arguments).map(
-        #[inline(always)]
-        |decided| {
-            deliver::<CHECKED>(
-                mutator,
-                Sender {
-                    activation,
-                    register_base,
-                    destination,
-                    inlinable: false,
+    let transfer =
+        crate::interpreter::mirror::send_inlined(mutator, primitive, mirror, subject, arguments)
+            .map(
+                #[inline(always)]
+                |decided| {
+                    deliver::<Mode>(
+                        mutator,
+                        Sender {
+                            activation,
+                            register_base,
+                            destination,
+                            inlinable: false,
+                        },
+                        decided,
+                        arguments,
+                        // A leaf's step takes the leaf's arguments, not the mirror
+                        // send's, which carry the subject and the failure block
+                        // too: its activation lands above the sender's window.
+                        None,
+                        floor,
+                        handoff,
+                    )
                 },
-                decided,
-                arguments,
-                // A leaf's step takes the leaf's arguments, not the mirror
-                // send's, which carry the subject and the failure block
-                // too: its activation lands above the sender's window.
-                None,
-                floor,
-                handoff,
-            )
-        },
-    )
+            );
+    if let Some(code) = counted_at {
+        counting::note_send_outcome(mutator, SendOutcome::MirrorLeaf);
+        counting::count_send(mutator, (code, program_counter));
+    }
+    transfer
 }
 
 #[inline(always)]
@@ -2818,20 +2924,58 @@ fn place_arguments(
     argument_base
 }
 
-/// A send: its arguments read where `window` names them
+/// A send of one of the four send instructions -- public, inlinable,
+/// lexical, `super` -- invoked (`invoke`), and counted, in the counting
+/// instantiation, at its instruction (`interpreter::counting`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"
+)]
+fn send<'gc, Mode: RunMode>(
+    mutator: &mut Mutator<'gc>,
+    sender: Sender,
+    program_counter: usize,
+    window: ArgumentSlots,
+    slots: Option<u16>,
+    floor: usize,
+    handoff: &mut Handoff,
+    decide: impl FnOnce(&mut Mutator<'gc>, Arguments<'_, 'gc>) -> Result<Step<'gc>, Signal<'gc>>,
+) -> Transfer {
+    // The sender's body, read before the send runs: an unwind may pop the
+    // sender before the send is counted.
+    let counted_at = Mode::COUNTING.then(|| mutator.heap.activation_code(sender.activation));
+    let transfer = invoke::<Mode>(
+        mutator,
+        sender,
+        program_counter,
+        window,
+        slots,
+        floor,
+        handoff,
+        decide,
+    );
+    if let Some(code) = counted_at {
+        counting::count_send(mutator, (code, program_counter));
+    }
+    transfer
+}
+
+/// A send's invocation: its arguments read where `window` names them
 /// (`argument_window`), `program_counter` stored, the decision asked for,
 /// and what was decided run -- a value written to the sender's
 /// `destination`, or an activation pushed and switched to, its window
 /// filled straight from the sender's registers. Nothing is gathered in
 /// between (`interpreter::Arguments`). The instructions that invoke a
-/// factory's or an initializer's initializer go the same way: their
-/// decision is the body to run on the instance, or the instance itself
-/// when nothing runs.
+/// factory's or an initializer's initializer, and a future's forcing, go
+/// the same way, uncounted -- their decision is the body to run on the
+/// instance, or the instance itself when nothing runs -- since the
+/// profile counts the sends a program writes, and a host's own factory
+/// body, which no text holds, makes them too.
 #[expect(
     clippy::too_many_arguments,
     reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"
 )]
-fn send<'gc, const CHECKED: bool>(
+fn invoke<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     sender: Sender,
     program_counter: usize,
@@ -2845,8 +2989,13 @@ fn send<'gc, const CHECKED: bool>(
     mutator
         .heap
         .activation_set_program_counter(sender.activation, program_counter);
+    // What an earlier send noted is no part of this one, nor of the push
+    // it may make.
+    if Mode::COUNTING {
+        counting::begin_send(mutator);
+    }
     let decided = decide(mutator, arguments);
-    deliver::<CHECKED>(mutator, sender, decided, arguments, slots, floor, handoff)
+    deliver::<Mode>(mutator, sender, decided, arguments, slots, floor, handoff)
 }
 
 /// What a send decided, run: a value written to the sender's `destination`,
@@ -2856,7 +3005,7 @@ fn send<'gc, const CHECKED: bool>(
 /// window (`Mutator::push_sent`). Shared by `send` and `SendMirror`, so a
 /// mirror leaf's decision is delivered exactly as any send's is.
 #[inline(always)]
-fn deliver<'gc, const CHECKED: bool>(
+fn deliver<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     sender: Sender,
     decided: Result<Step<'gc>, Signal<'gc>>,
@@ -2878,7 +3027,7 @@ fn deliver<'gc, const CHECKED: bool>(
                 .set_register(sender.register_base, sender.destination, value);
             Transfer::Next
         }
-        Ok(step) => match mutator.enter_sent::<CHECKED>(
+        Ok(step) => match mutator.enter_sent::<Mode>(
             step,
             send_arguments,
             Some(sender.activation),
@@ -2886,6 +3035,9 @@ fn deliver<'gc, const CHECKED: bool>(
             slots,
         ) {
             Ok(Sent::Pushed(callee, program_counter)) => {
+                if Mode::COUNTING {
+                    counting::count_interpreted_entry(mutator, callee, program_counter);
+                }
                 handoff.switch_to(mutator, callee, program_counter)
             }
             // A compiled callee's value, delivered as a decided one is.
@@ -3263,7 +3415,7 @@ fn complete_instance(mutator: &mut Mutator<'_>, register_base: RegisterBase, ins
 /// `instance`, with the running body's own arguments, registers
 /// `0..argument_count`.
 #[inline(never)]
-fn initialize_instance<const CHECKED: bool>(
+fn initialize_instance<Mode: RunMode>(
     mutator: &mut Mutator<'_>,
     sender: Sender,
     program_counter: usize,
@@ -3273,7 +3425,7 @@ fn initialize_instance<const CHECKED: bool>(
     handoff: &mut Handoff,
 ) -> Transfer {
     let instance = mutator.heap.register(sender.register_base, instance);
-    send::<CHECKED>(
+    invoke::<Mode>(
         mutator,
         sender,
         program_counter,
@@ -3293,7 +3445,7 @@ fn initialize_instance<const CHECKED: bool>(
     clippy::too_many_arguments,
     reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"
 )]
-fn initialize_superclass<const CHECKED: bool>(
+fn initialize_superclass<Mode: RunMode>(
     mutator: &mut Mutator<'_>,
     sender: Sender,
     program_counter: usize,
@@ -3314,7 +3466,7 @@ fn initialize_superclass<const CHECKED: bool>(
         ),
         argument_count(argument_sources),
     );
-    send::<CHECKED>(
+    invoke::<Mode>(
         mutator,
         sender,
         program_counter,
@@ -3334,7 +3486,7 @@ fn initialize_superclass<const CHECKED: bool>(
     clippy::too_many_arguments,
     reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"
 )]
-fn initialize_applied_level<const CHECKED: bool>(
+fn initialize_applied_level<Mode: RunMode>(
     mutator: &mut Mutator<'_>,
     sender: Sender,
     program_counter: usize,
@@ -3354,7 +3506,7 @@ fn initialize_applied_level<const CHECKED: bool>(
         ),
         argument_count(argument_sources),
     );
-    send::<CHECKED>(
+    invoke::<Mode>(
         mutator,
         sender,
         program_counter,
@@ -3434,7 +3586,7 @@ fn initialize_slot_refused<'gc>(
 /// run loop's arm and this call so that it costs the loop no arm of its
 /// own.
 #[inline(never)]
-fn simultaneous_clause_instruction<'gc, const CHECKED: bool>(
+fn simultaneous_clause_instruction<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     program_counter: usize,
@@ -3464,7 +3616,7 @@ fn simultaneous_clause_instruction<'gc, const CHECKED: bool>(
         CompactInstruction::ResolveFuture {
             destination,
             source,
-        } => resolve_future::<CHECKED>(
+        } => resolve_future::<Mode>(
             mutator,
             activation,
             program_counter,
@@ -3486,7 +3638,7 @@ fn simultaneous_clause_instruction<'gc, const CHECKED: bool>(
             handoff,
         ),
         CompactInstruction::InitializeSlotProvisionally { source, own_index } => {
-            initialize_slot_provisionally::<CHECKED>(
+            initialize_slot_provisionally::<Mode>(
                 mutator,
                 activation,
                 program_counter,
@@ -3566,7 +3718,7 @@ pub(crate) fn make_future_into<'gc>(
 /// frame's window, delivers its value to `destination` as a send's callee
 /// does (`Mutator::forcing`, `send_destination`), or signals the error of
 /// a future being computed or malformed.
-fn resolve_future<'gc, const CHECKED: bool>(
+fn resolve_future<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     program_counter: usize,
@@ -3581,7 +3733,7 @@ fn resolve_future<'gc, const CHECKED: bool>(
         return Transfer::Next;
     };
     let register_base = mutator.heap.activation_register_base(activation);
-    send::<CHECKED>(
+    invoke::<Mode>(
         mutator,
         Sender {
             activation,
@@ -3620,7 +3772,7 @@ fn load_own_slot_into<'gc>(
 /// `InitializeSlotProvisionally`: `InitializeSlot` without §3.1.1's check,
 /// and, in a checked evaluation, with `InitializeSlot`'s check of its
 /// receiver (`checked::allows_own_slot_store`).
-fn initialize_slot_provisionally<'gc, const CHECKED: bool>(
+fn initialize_slot_provisionally<'gc, Mode: RunMode>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     program_counter: usize,
@@ -3629,7 +3781,9 @@ fn initialize_slot_provisionally<'gc, const CHECKED: bool>(
     floor: usize,
     handoff: &mut Handoff,
 ) -> Transfer {
-    if CHECKED && let Err(signal) = checked::allows_own_slot_store(mutator, activation) {
+    if Mode::CHECKED
+        && let Err(signal) = checked::allows_own_slot_store(mutator, activation)
+    {
         return raise(mutator, program_counter, signal, floor, handoff);
     }
     if let Err(signal) = check_own_slots(mutator, activation) {

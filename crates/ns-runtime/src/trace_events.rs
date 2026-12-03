@@ -47,7 +47,7 @@ pub use listings::{
 #[cfg(ns_jit)]
 pub(crate) use listings::{PendingArm, PendingCode, PendingDecline, PendingInlining, PendingScope};
 use names::BodyNames;
-pub use profile::{DeclinedStub, MissOutcome, ProfileExit, ProfileKind};
+pub use profile::{BodyState, DeclinedStub, MissOutcome, ProfileExit, ProfileKind, SendOutcome};
 
 /// What a trace event is about, each switched on by its own flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

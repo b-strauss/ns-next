@@ -48,6 +48,8 @@ fn main() {
             format!("golden::optimized::{name}"),
             format!("golden::reference::{name}"),
             format!("golden_with_a_two_entry_global_cache::{name}"),
+            format!("golden_with_the_profile::optimized::{name}"),
+            format!("golden_with_the_profile::reference::{name}"),
         ];
         if let Some(optimizer_name) = name.strip_prefix("runtime/optimizer/") {
             names.push(format!("golden::optimizer::{optimizer_name}"));
@@ -68,6 +70,15 @@ fn main() {
                 Trial::test(format!("golden::{lowering}::{name}"), move || {
                     matches_under_one_lowering(&checked, lowering)
                 })
+                .with_ignored_flag(skipped),
+            );
+            let profiled = source.clone();
+            let trial_name = name.clone();
+            trials.push(
+                Trial::test(
+                    format!("golden_with_the_profile::{lowering}::{name}"),
+                    move || matches_with_the_profile(&profiled, &trial_name, lowering),
+                )
                 .with_ignored_flag(skipped),
             );
         }
@@ -125,6 +136,37 @@ fn matches_under_one_lowering(source: &Path, lowering: &str) -> Result<(), Faile
         common::no_program_reaches_a_table_limit(&statistics, &expectation)?;
     }
     Ok(())
+}
+
+/// A golden's exit status, stdout and stderr are its recorded
+/// `Expectation` with the trace's `profile` category on, written into a
+/// trace file of its own, under `lowering`: counting what leaves machine
+/// code and every send the interpreter makes changes nothing the program
+/// does (`r[vm.machine.tracing-changes-nothing]`), under every stress mode
+/// the suite runs in.
+fn matches_with_the_profile(source: &Path, name: &str, lowering: &str) -> Result<(), Failed> {
+    let expectation = common::expectation_of(source);
+    let directory =
+        common::ScratchDirectory::new(&format!("profile-{lowering}-{}", name.replace('/', "-")));
+    let output = common::target_command(env!("CARGO_BIN_EXE_ns-next"))
+        .arg("run")
+        .arg(source)
+        .arg("--lowering")
+        .arg(lowering)
+        .arg("--trace=profile")
+        .arg(format!(
+            "--trace-file={}",
+            directory.join("profile.trace").display()
+        ))
+        .args(common::program_arguments(source))
+        .output()
+        .map_err(|error| format!("run ns-next: {error}"))?;
+    common::compare(
+        &output,
+        &expectation,
+        &format!("with the profile, under the {lowering} lowering"),
+    )
+    .map_err(Failed::from)
 }
 
 /// A golden under `goldens/runtime/optimizer/` answers alike when the

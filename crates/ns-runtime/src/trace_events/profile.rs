@@ -102,6 +102,13 @@ pub enum ProfileKind {
     /// interpreter ran the send again (`push-refused:<stub>`), by what
     /// refused it.
     PushRefused(DeclinedStub),
+    /// The interpreter made a send, counted at its site by how it was
+    /// decided and run (`interpreted-send:<outcome>`).
+    InterpretedSend(SendOutcome),
+    /// The interpreter pushed a body a send decided, counted at the
+    /// instruction it is entered at by the body's state in the JIT
+    /// (`interpreted-entry:<state>`).
+    InterpretedEntry(BodyState),
 }
 
 impl ProfileKind {
@@ -130,12 +137,15 @@ impl ProfileKind {
             ProfileKind::Budget => "budget",
             ProfileKind::Exit(_) => "exit",
             ProfileKind::PushRefused(_) => "push-refused",
+            ProfileKind::InterpretedSend(_) => "interpreted-send",
+            ProfileKind::InterpretedEntry(_) => "interpreted-entry",
         }
     }
 
     /// What tells apart the kinds of one group, `None` for a group of one
     /// kind: a miss's outcome, a mirror row's selector, an exit's kind, a
-    /// refused push's stub.
+    /// refused push's stub, an interpreted send's outcome, an interpreted
+    /// entry's state.
     pub fn detail(self) -> Option<&'static str> {
         match self {
             ProfileKind::Miss(outcome) => Some(outcome.name()),
@@ -144,6 +154,8 @@ impl ProfileKind {
             }
             ProfileKind::Exit(exit) => Some(exit.name()),
             ProfileKind::PushRefused(stub) => Some(stub.name()),
+            ProfileKind::InterpretedSend(outcome) => Some(outcome.name()),
+            ProfileKind::InterpretedEntry(state) => Some(state.name()),
             ProfileKind::Step
             | ProfileKind::MaterializeFrame
             | ProfileKind::MaterializeInnermost
@@ -310,6 +322,79 @@ impl DeclinedStub {
     }
 }
 
+/// How the interpreter decided and ran a send it made -- one of the four
+/// send instructions', or a `SendMirror` -- (`ProfileKind::InterpretedSend`):
+/// one outcome a send, the last of its
+/// path that applies -- a call into machine code over a primitive's
+/// answer, both over what the send's inline cache answered -- so that
+/// the outcomes of a site sum to the sends it made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SendOutcome {
+    /// The site's own entry held the receiver's (`hit`).
+    Hit,
+    /// Past the site's own entry, its polymorphic block or the global
+    /// cache held the receiver's (`polymorphic-hit`).
+    PolymorphicHit,
+    /// No cache held the receiver's, and the lookup decided the send
+    /// (`miss`).
+    Miss,
+    /// The send has no cache: an inlinable send's fallback, a site of an
+    /// activation with no caches yet or past its family's, the reference
+    /// lowering's every send (`uncached`).
+    Uncached,
+    /// A primitive answered it in Rust: a primitive entry or a method
+    /// whose fast path is a mirror row (`primitive`).
+    Primitive,
+    /// A `SendMirror` ran its row's leaf (`mirror-leaf`).
+    MirrorLeaf,
+    /// The callee's machine code was called (`machine-code`).
+    MachineCode,
+}
+
+impl SendOutcome {
+    /// The outcome's name, as a kind's detail spells it: kebab case.
+    pub fn name(self) -> &'static str {
+        match self {
+            SendOutcome::Hit => "hit",
+            SendOutcome::PolymorphicHit => "polymorphic-hit",
+            SendOutcome::Miss => "miss",
+            SendOutcome::Uncached => "uncached",
+            SendOutcome::Primitive => "primitive",
+            SendOutcome::MirrorLeaf => "mirror-leaf",
+            SendOutcome::MachineCode => "machine-code",
+        }
+    }
+}
+
+/// A body's state in the JIT when the interpreter pushed it
+/// (`ProfileKind::InterpretedEntry`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BodyState {
+    /// Counting its entries towards a compile, with no machine code
+    /// (`never-compiled`).
+    NeverCompiled,
+    /// Compiled: pushed rather than called, its machine code entered at
+    /// the push where the push says so (`compiled`).
+    Compiled,
+    /// Abandoned for its exits, waiting for a revival (`abandoned`).
+    Abandoned,
+    /// Never to be compiled, or compiled into code that would leave at
+    /// once and so is never entered (`refused`).
+    Refused,
+}
+
+impl BodyState {
+    /// The state's name, as a kind's detail spells it: kebab case.
+    pub fn name(self) -> &'static str {
+        match self {
+            BodyState::NeverCompiled => "never-compiled",
+            BodyState::Compiled => "compiled",
+            BodyState::Abandoned => "abandoned",
+            BodyState::Refused => "refused",
+        }
+    }
+}
+
 /// A call site: a body and the index of the instruction in it.
 pub(crate) type ProfileSite = (Rc<CompiledCode>, usize);
 
@@ -388,6 +473,15 @@ pub(crate) enum Noted {
     Declined(DeclinedStub),
 }
 
+/// What the send the interpreter is making has been decided so far: the
+/// last outcome its path noted, `None` while nothing cached it, and its
+/// receiver's application once the send acted on a resolution.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct InterpretedSend {
+    pub(crate) outcome: Option<SendOutcome>,
+    pub(crate) receiver: Option<DispatchId>,
+}
+
 /// The profile's counts since its last delivery.
 #[derive(Default)]
 pub(crate) struct ProfileTable {
@@ -406,6 +500,10 @@ pub(crate) struct ProfileTable {
     /// How many bodies the table has first counted at: the next one's
     /// `first_counted`.
     bodies_counted: u64,
+    /// What the send the interpreter is making has been decided so far
+    /// (`interpreter::counting`): begun afresh at each send, noted along
+    /// its path and taken where it is counted.
+    send: InterpretedSend,
     /// The name of every body whose counts the last delivery made by its
     /// name, having died since the flush that named it: a test's view of
     /// the path (`Interpreter::profile_delivered_by_name`), one delivery's
@@ -602,6 +700,28 @@ impl ProfileTable {
             }
             *self.counts.entry(key).or_insert(0) += count;
         }
+    }
+
+    /// The send the interpreter is making, begun afresh: nothing decided.
+    pub(crate) fn begin_send(&mut self) {
+        self.send = InterpretedSend::default();
+    }
+
+    /// The send the interpreter is making, its outcome so far `outcome`:
+    /// a later part of its path overrides an earlier one's.
+    pub(crate) fn note_send_outcome(&mut self, outcome: SendOutcome) {
+        self.send.outcome = Some(outcome);
+    }
+
+    /// The send the interpreter is making acts on a receiver of the
+    /// application `receiver`.
+    pub(crate) fn note_send_receiver(&mut self, receiver: DispatchId) {
+        self.send.receiver = Some(receiver);
+    }
+
+    /// What the send the interpreter is making has been decided so far.
+    pub(crate) fn interpreted_send(&self) -> InterpretedSend {
+        self.send
     }
 
     /// How many counts the table holds: a test's view.

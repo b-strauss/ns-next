@@ -11441,7 +11441,7 @@ Four rules keep the path in registers, and a gate holds them.
 - **The codegen gate holds the result.** `cargo xtask gates codegen`
   (`xtask/src/codegen.rs`; [README.md](README.md), "Gates") reads the
   release listing of `ns-runtime` and holds each out-of-line function of
-  the path -- `vm::run`, `vm::run_wide::<false>` (the program's copy;
+  the path -- `vm::run`, `vm::run_wide::<Plain>` (the program's copy;
   "The checked run loop" below), `push_sent`, `push_step`,
   `push_initializer_placed`, `Heap::pop_activation`, `vm::finish`,
   `vm::resume_caller`, `Mutator::resume`, `vm::place_arguments`,
@@ -11468,44 +11468,63 @@ A debugger's checked evaluation -- the editor's hover, which must change
 nothing the program can see ([debugger.md](debugger.md), "Evaluation",
 "Checked") -- checks every write and every leaf it runs, and runs no
 machine code, which checks nothing. Its checks cost the program's run
-nothing, because they live in a second instantiation of the loop rather
-than behind a test in the first. `run_stretch` and `run_wide` take a
-`const CHECKED: bool`, and so does every function of the send path
+nothing, because they live in another instantiation of the loop rather
+than behind a test in the program's. `run_stretch` and `run_wide` take a
+mode, a type of the trait `vm::RunMode` with the constants `CHECKED` and
+`COUNTING` -- `Plain`, the program's; `Checked`, the hover's; and
+`Counting`, the program's while the trace's `profile` category counts
+the interpreter's sends -- since a const generic parameter cannot be an
+enum in stable Rust; and so does every function of the send path
 between them and the push that reaches `deliver` or
-`Mutator::enter_sent` -- `send`, `deliver`, `send_mirror`, the
+`Mutator::enter_sent` -- `send`, `invoke`, `deliver`, `send_mirror`, the
 initializers' instructions, `resolve_future`, `inline_cache`'s sends,
 the lexical and super decisions, `Mutator::act` and `act_with_base`,
-`decide_slot_accessor`, `enter_sent`. In `CHECKED`'s `false` copy every
-check is an `if CHECKED` the compiler removes; in its `true` copy the
-machine-code entries are compiled out -- the stretch's arrival
-(`jit::entered`, `jit::resumed`, `jit::at_back_edge`,
-`jit::entered_at_poll`), the backward jump's armed exit, the push into a
-compiled callee (`jit::called`, `jit::called_closure`) -- and the checks
-of `interpreter/checked.rs` stand at the stores, the mirror sends and the
-act path.
+`decide_slot_accessor`, `enter_sent`. In `Plain`'s copy every check is
+an `if Mode::CHECKED` and every count an `if Mode::COUNTING` the
+compiler removes; in `Checked`'s the machine-code entries are compiled
+out -- the stretch's arrival (`jit::entered`, `jit::resumed`,
+`jit::at_back_edge`, `jit::entered_at_poll`), the backward jump's armed
+exit, the push into a compiled callee (`jit::called`,
+`jit::called_closure`) -- and the checks of `interpreter/checked.rs`
+stand at the stores, the mirror sends and the act path; in `Counting`'s
+the send path notes what it decided -- the cache's answer, a
+primitive's, a call into machine code -- and each send of the four send
+instructions and each `SendMirror` is counted where the loop ran it,
+each push a send delivers by its body's state in the JIT
+(`interpreter/counting.rs`). Its act goes out of line
+(`counting::act_counted`) rather than noting inline: the notes inline in
+`act_with_base`, folded away in `Plain`'s copy all the same, grew
+`vm::run` by 366 instructions.
 
-`vm::run` drives `run_stretch::<false>` and holds no test of the
-mode. The switch is inside
+`vm::run` drives `run_stretch::<Plain>` and holds one test of the
+mode, made once a host run before its loop: while the profile is on it
+hands the whole run to the cold, out-of-line `vm::run_counting`, the
+same loop over `run_stretch::<Counting>`, so that a category switched
+on during a run counts from the host's next run on. The switch to the
+checked loop is inside
 the cold `take_safepoint`: once the safepoint was served, it reads
 whether a checked evaluation runs (`Breakpoints::checked_marks`, set by
 the command that pushed one), and if so calls the cold, out-of-line
-`vm::run_checked`, the same loop over `run_stretch::<true>`, which takes
+`vm::run_checked`, the same loop over `run_stretch::<Checked>`, which takes
 each of its safepoints itself (`served_safepoint`, never
 `take_safepoint`, so it never recurses) and returns to `run` the
 `AfterSafepoint` of the first safepoint that finds the evaluation ended,
 `run` going on as after any safepoint. `after_safepoint` in the checked
-mode resumes no frame in machine code. `decide_send_in::<CHECKED>` is
+mode resumes no frame in machine code; a checked evaluation inside a
+counting run runs there too, and counts nothing. `decide_send_in::<Mode>` is
 left to the inliner, as `decide_send` is: forced inline, it puts two
 more copies of `act` into `vm::run`, over its budget. The two cold sites
 outside the run loop that decide a send -- `Message>>sendTo:`'s leaf and a
 VM error's `signal` -- and the first draw of an identity hash read the
 mode at run time, off the hot path.
 
-The `codegen` gate holds the program's copies only: `vm::run` (9,192
-instructions and 47 wide loads, where a build without the checked copy
-has 9,175, the difference layout alone) and `run_wide::<false>` (1,139
-and 6, against 1,135 without it); `run_checked` and `run_wide::<true>` run only a hover and have
-no budget (`xtask/src/codegen.rs`). A checked evaluation is slower than
+The `codegen` gate holds the program's copies only: `vm::run` (9,234
+instructions and 47 wide loads, 9,192 before the counting copy; a build
+without the checked copy has 9,175, the difference layout alone)
+and `run_wide::<Plain>` (1,139 and 6, against 1,135 without the checked
+copy); `run_checked`, `run_counting` and the other copies of
+`run_wide` run only a hover or a profiled run and have no budget
+(`xtask/src/codegen.rs`). A checked evaluation is slower than
 an unchecked one, interpreted throughout, which a hover's expression,
 a name or a short send, never notices; the agent's hover bound still
 aborts one that does not end.

@@ -875,6 +875,19 @@ impl JitSlot {
         true
     }
 
+    /// The body's state as the profile counts an interpreted push of it
+    /// (`interpreter::counting`): read, never changed, so that counting
+    /// decides nothing the JIT does.
+    pub(crate) fn profiled_state(&self) -> crate::trace_events::BodyState {
+        use crate::trace_events::BodyState;
+        match self.state.get() {
+            COMPILED => BodyState::Compiled,
+            FIRST_ABANDONED..=LAST_ABANDONED => BodyState::Abandoned,
+            EXITS_AT_ONCE | REFUSED => BodyState::Refused,
+            _ => BodyState::NeverCompiled,
+        }
+    }
+
     /// Whether the JIT abandoned the body and has not revived it yet.
     fn is_abandoned(&self) -> bool {
         (FIRST_ABANDONED..=LAST_ABANDONED).contains(&self.state.get())

@@ -8,15 +8,18 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use indoc::indoc;
+
+use ns_runtime::debugger::{Evaluation, LineBreakpoint, ModuleName};
 use ns_runtime::trace_events::{
-    CodeTier, DeclinedStub, FreeCause, Listing, MissOutcome, ProfileKind,
+    BodyState, CodeTier, DeclinedStub, FreeCause, Listing, MissOutcome, ProfileKind, SendOutcome,
 };
 use ns_runtime::{
-    HostResult, HostSignal, Interpreter, JitStatistics, Printing, Root, SourceOrigin, Symbol,
-    TraceCategories, TraceCategory, TraceEvent, TraceEventKind, TraceFilter, TraceSettings,
-    TraceSink,
+    Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Printing,
+    Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent, TraceEventKind,
+    TraceFilter, TraceSettings, TraceSink,
 };
 
 /// A sink that keeps every event and listing it receives where the test
@@ -88,37 +91,7 @@ fn profiled_through(
     let resolved = ns_runtime::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .expect("resolve");
     let mut interpreter = Interpreter::bootstrap();
-    // On whatever the environment says: what is counted is machine code's,
-    // and the stress gate runs the suite once with `NS_NEXT_NO_JIT=1`.
-    interpreter.set_jit_enabled(true);
-    // Off whatever the environment says: the JIT stress mode compiles at
-    // the first entry, and a body the breakpoint, step or zone stress mode
-    // patches or frees leaves its machine code where these tests count.
-    interpreter.set_jit_stress(false);
-    // Off whatever the environment says: the optimize stress mode inlines
-    // the sites these tests count at, so that their leaves are never
-    // called, and the deopt and invalidate stress modes free the copies
-    // over and over, each exit and miss of the baseline code they go back
-    // to counted beside the ones a test pins.
-    interpreter.set_optimize_stress(false);
-    interpreter.set_deopt_stress(false);
-    interpreter.set_invalidate_stress(false);
-    #[cfg(debug_assertions)]
-    {
-        // The cache stress mode vacates every cache at each safepoint, so
-        // that a site misses again where a test pins the stub its cell
-        // names.
-        interpreter.set_stress_caches(false);
-        interpreter.set_stress_breakpoints(false);
-        interpreter.set_stress_step(false);
-        interpreter.set_stress_zone(false);
-        interpreter.set_stress_scavenge(false);
-        interpreter.set_stress_collect(false);
-        // A stop of the pause stress mode delivers the counts made so far,
-        // and so a body's before an install lets it die: the dead-body
-        // test would see it delivered alive.
-        interpreter.set_stress_pause(false);
-    }
+    deterministic(&mut interpreter);
     prepare(&mut interpreter);
     let events = Rc::new(RefCell::new(Vec::new()));
     let listings = Rc::new(RefCell::new(Vec::new()));
@@ -174,6 +147,42 @@ fn profiled_through(
         listings: listings.take(),
         statistics,
         delivered_by_name: interpreter.profile_delivered_by_name(),
+    }
+}
+
+/// `interpreter` with the JIT on and every stress mode off, whatever the
+/// environment says, so that what the profile counts is the program's.
+fn deterministic(interpreter: &mut Interpreter) {
+    // On whatever the environment says: what is counted is machine code's,
+    // and the stress gate runs the suite once with `NS_NEXT_NO_JIT=1`.
+    interpreter.set_jit_enabled(true);
+    // Off whatever the environment says: the JIT stress mode compiles at
+    // the first entry, and a body the breakpoint, step or zone stress mode
+    // patches or frees leaves its machine code where these tests count.
+    interpreter.set_jit_stress(false);
+    // Off whatever the environment says: the optimize stress mode inlines
+    // the sites these tests count at, so that their leaves are never
+    // called, and the deopt and invalidate stress modes free the copies
+    // over and over, each exit and miss of the baseline code they go back
+    // to counted beside the ones a test pins.
+    interpreter.set_optimize_stress(false);
+    interpreter.set_deopt_stress(false);
+    interpreter.set_invalidate_stress(false);
+    #[cfg(debug_assertions)]
+    {
+        // The cache stress mode vacates every cache at each safepoint, so
+        // that a site misses again where a test pins the stub its cell
+        // names.
+        interpreter.set_stress_caches(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        interpreter.set_stress_zone(false);
+        interpreter.set_stress_scavenge(false);
+        interpreter.set_stress_collect(false);
+        // A stop of the pause stress mode delivers the counts made so far,
+        // and so a body's before an install lets it die: the dead-body
+        // test would see it delivered alive.
+        interpreter.set_stress_pause(false);
     }
 }
 
@@ -327,7 +336,11 @@ fn every_leaf_call_and_exit_is_counted() {
             "{sums:?}"
         );
         assert_eq!(
-            sum_of(&|name| !name.starts_with("push-refused") && !name.starts_with("exit:")),
+            sum_of(&|name| {
+                !name.starts_with("push-refused")
+                    && !name.starts_with("exit:")
+                    && !name.starts_with("interpreted-")
+            }),
             statistics.leaf_calls,
             "{sums:?}"
         );
@@ -773,5 +786,268 @@ fn a_dead_body_s_counts_are_delivered_by_its_name() {
             && counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing)
             && counted.count > 0),
         "{counted:?}"
+    );
+}
+
+/// A loop whose turns each send `once` to the receiver, in a run without
+/// machine code: every send the interpreter makes is counted.
+const INTERPRETED: &str = indoc! {"
+    class Interpreted = Object new () (
+      public run = (
+        | sum ::= 0. |
+        1 to: 300 do: [:index | sum:: sum + self once].
+        ^sum.
+      )
+
+      once = (
+        ^1.
+      )
+    )
+"};
+
+/// The `counted` events of `counted` about `body` whose kind's group is
+/// `group`.
+fn of_group<'counted, 'event>(
+    counted: &'counted [Counted<'event>],
+    body: &str,
+    group: &str,
+) -> Vec<&'counted Counted<'event>> {
+    counted
+        .iter()
+        .filter(|counted| counted.body == Some(body) && counted.kind.group() == group)
+        .collect()
+}
+
+/// A run the interpreter makes alone counts each of its sends at its site
+/// by what the inline cache answered -- the loop's send of `once` a miss
+/// at its first turn and a hit at every other -- and each push of the
+/// callee's body by its state: never compiled at the first, and refused
+/// from then on, since the JIT, off, refuses every body it is asked to
+/// count.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn an_interpreted_body_s_sends_are_counted_with_its_state() {
+    let profile = profile_of(INTERPRETED, |interpreter| {
+        interpreter.set_jit_enabled(false);
+    });
+    let counted = counted(&profile.events);
+    let sends = of_group(&counted, "[] in Interpreted>>run", "interpreted-send");
+    let at_once: Vec<&&Counted<'_>> = sends
+        .iter()
+        .filter(|counted| counted.receiver == Some("Interpreted"))
+        .collect();
+    let sites: std::collections::BTreeSet<Option<u32>> = at_once
+        .iter()
+        .map(|counted| counted.program_counter)
+        .collect();
+    assert_eq!(sites.len(), 1, "one site: {at_once:?}");
+    let by_outcome: BTreeMap<String, u64> = at_once
+        .iter()
+        .map(|counted| (counted.kind.name(), counted.count))
+        .collect();
+    assert_eq!(
+        by_outcome,
+        BTreeMap::from([
+            (String::from("interpreted-send:hit"), 299),
+            (String::from("interpreted-send:miss"), 1),
+        ]),
+        "{counted:?}"
+    );
+    let entries: BTreeMap<String, u64> =
+        of_group(&counted, "Interpreted>>once", "interpreted-entry")
+            .iter()
+            .map(|counted| (counted.kind.name(), counted.count))
+            .collect();
+    assert_eq!(
+        entries,
+        BTreeMap::from([
+            (
+                ProfileKind::InterpretedEntry(BodyState::NeverCompiled).name(),
+                1
+            ),
+            (
+                ProfileKind::InterpretedEntry(BodyState::Refused).name(),
+                299
+            ),
+        ]),
+        "{counted:?}"
+    );
+    assert_eq!(
+        ProfileKind::InterpretedEntry(BodyState::NeverCompiled).name(),
+        "interpreted-entry:never-compiled"
+    );
+    assert!(
+        counted.iter().all(|counted| matches!(
+            counted.kind.group(),
+            "interpreted-send" | "interpreted-entry"
+        )),
+        "nothing ran in machine code: {counted:?}"
+    );
+    assert_eq!(totals(&profile.events), summed(&profile.events));
+}
+
+/// `twice:` warmed into machine code by `warm`, then sent once from
+/// `once`, which runs once and so stays interpreted.
+const INTO_MACHINE_CODE: &str = indoc! {"
+    class IntoMachineCode = Object new () (
+      public run = (
+        self warm.
+        ^self once.
+      )
+
+      warm = (
+        | sum ::= 0. |
+        1 to: 1000 do: [:index | sum:: sum + (self twice: index)].
+        ^sum.
+      )
+
+      once = (
+        ^self twice: 21.
+      )
+
+      twice: number = (
+        ^number + number
+      )
+    )
+"};
+
+/// An interpreted send whose callee has machine code is counted once, as
+/// a call into machine code: neither by its cache's answer beside it nor
+/// as an interpreted entry of the callee.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_send_into_machine_code_is_counted_once() {
+    let profile = profile_of(INTO_MACHINE_CODE, |_| {});
+    let counted = counted(&profile.events);
+    let sends = of_group(&counted, "IntoMachineCode>>once", "interpreted-send");
+    assert_eq!(sends.len(), 1, "{counted:?}");
+    assert_eq!(
+        sends[0].kind,
+        ProfileKind::InterpretedSend(SendOutcome::MachineCode),
+        "{counted:?}"
+    );
+    assert_eq!(sends[0].kind.name(), "interpreted-send:machine-code");
+    assert_eq!(sends[0].count, 1, "{counted:?}");
+    assert_eq!(sends[0].receiver, Some("IntoMachineCode"), "{counted:?}");
+    assert!(
+        of_group(&counted, "IntoMachineCode>>twice:", "interpreted-entry")
+            .iter()
+            .all(|entry| entry.kind == ProfileKind::InterpretedEntry(BodyState::NeverCompiled)),
+        "a compiled `twice:` is called, never pushed: {counted:?}"
+    );
+    assert_eq!(totals(&profile.events), summed(&profile.events));
+}
+
+/// `twice:` is sent only by the evaluations at the breakpoint in `run`.
+const HOVERED: &str = indoc! {"
+    class Hovered = Object new () (
+      public run = (
+        ^0
+      )
+
+      public twice: number = (
+        ^number + number
+      )
+    )
+"};
+
+/// What evaluating `expression` in the stopped frame answers, `checked`
+/// as asked, which must be a value: its label.
+fn evaluated(remote: &DebugRemote, expression: &str, checked: bool) -> String {
+    remote.send(Command::Evaluate {
+        frame: 0,
+        expression: String::from(expression),
+        checked,
+    });
+    match remote.next_event(Duration::from_secs(10)) {
+        Some(Event::Evaluated(Evaluation::Value(value))) => value.label,
+        other => panic!("the value of {expression} was expected, not {other:?}"),
+    }
+}
+
+/// A checked evaluation -- the editor's hover -- at a stop of a run the
+/// profile counts runs in the checked run loop, which counts nothing:
+/// of the two evaluations of `self twice:` there, only the unchecked one's
+/// send and push are counted.
+// spec: vm.machine.tracing-changes-nothing
+// spec: vm.activation.evaluation-checked
+#[test]
+fn the_profile_s_run_loop_is_left_for_a_checked_evaluation() {
+    let module = ns_syntax::parse(HOVERED).expect("parse");
+    let resolved =
+        ns_runtime::resolve(module, HOVERED.into(), SourceOrigin::File("test.ns".into()))
+            .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    deterministic(&mut interpreter);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default().with(TraceCategory::Profile),
+            filter: TraceFilter::everything(),
+            printing: Printing::default(),
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Collector {
+            events: Rc::clone(&events),
+            listings: Rc::new(RefCell::new(Vec::new())),
+        }),
+    );
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let remote = interpreter.attach_debugger();
+    let stop_at = HOVERED.find("^0").expect("the stop's statement");
+    let line = HOVERED[..stop_at]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    remote.send(Command::SetBreakpoints {
+        module: ModuleName::named("Hovered"),
+        breakpoints: vec![LineBreakpoint::at_offset(
+            u32::try_from(line).expect("a small source"),
+        )],
+    });
+    let agent = std::thread::spawn(move || {
+        let next = || {
+            remote
+                .next_event(Duration::from_secs(10))
+                .expect("an event")
+        };
+        assert!(matches!(next(), Event::Breakpoints { .. }));
+        assert!(matches!(next(), Event::Stopped { .. }));
+        let checked = evaluated(&remote, "self twice: 21", true);
+        let unchecked = evaluated(&remote, "self twice: 4", false);
+        remote.send(Command::Continue);
+        assert!(matches!(next(), Event::Continued));
+        // Held until the run ended, so that the run does not take the
+        // remote's departure for a detach.
+        (remote, checked, unchecked)
+    });
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let (remote, checked, unchecked) = agent.join().expect("the agent's thread");
+    drop(remote);
+    assert_eq!((checked.as_str(), unchecked.as_str()), ("42", "8"));
+    let events = events.take();
+    let counted = counted(&events);
+    let entries: u64 = of_group(&counted, "Hovered>>twice:", "interpreted-entry")
+        .iter()
+        .map(|entry| entry.count)
+        .sum();
+    assert_eq!(
+        entries, 1,
+        "the unchecked evaluation's push alone: {counted:?}"
+    );
+    let sends: u64 = counted
+        .iter()
+        .filter(|counted| {
+            counted.kind.group() == "interpreted-send" && counted.receiver == Some("Hovered")
+        })
+        .map(|counted| counted.count)
+        .sum();
+    assert_eq!(
+        sends, 1,
+        "the unchecked evaluation's send alone: {counted:?}"
     );
 }

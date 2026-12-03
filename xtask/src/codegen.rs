@@ -81,7 +81,10 @@ struct Budget {
 /// (`push_refused`, `push_past_the_limit`) are not on the path and are not
 /// held.
 const BUDGETS: &[Budget] = &[
-    // Measured 9,192 instructions and 47 wide loads.
+    // Measured 9,234 instructions and 47 wide loads: 9,192 before the
+    // counting instantiation's tests of `RunMode::COUNTING` joined the
+    // send path, each folded away here, the act's moved out of line
+    // (`interpreter::counting::act_counted`), where inline they cost 366.
     Budget {
         function: "ns_runtime::vm::run",
         instructions: 9_320,
@@ -89,10 +92,12 @@ const BUDGETS: &[Budget] = &[
         never_calls: &[],
     },
     // Measured 1,139 and 6. The program's instantiation: the checked
-    // one, `run_wide::<true>`, runs only a checked evaluation, and like
-    // `run_checked` is held to no budget.
+    // one, `run_wide::<Checked>`, runs only a checked evaluation, and
+    // the counting one, `run_wide::<Counting>`, only a run the trace's
+    // profile counts; like `run_checked` and `run_counting`, they are
+    // held to no budget.
     Budget {
-        function: "ns_runtime::vm::run_wide::<false>",
+        function: "ns_runtime::vm::run_wide::<ns_runtime::vm::Plain>",
         instructions: 1_200,
         wide_loads: 10,
         never_calls: &[],
