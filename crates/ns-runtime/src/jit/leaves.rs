@@ -716,18 +716,27 @@ fn initializer_in(
             // its level, a frame object the initializer reified -- the
             // pre-pass may trace until a later statement writes them, as it
             // traces the arguments the interpreter's push leaves there.
+            // A body machine code never enters this way -- arguments it
+            // does not place, or another count -- is refused for what the
+            // callee is, and so is one without machine code: neither
+            // spends a budget of the invoking frame's (`exit_counts`).
             let taken = match &arguments {
                 StepArguments::Send => placed,
                 StepArguments::Owned(values) if values.is_empty() => 0,
-                StepArguments::Owned(_) | StepArguments::ControlFlow => return 0,
+                StepArguments::Owned(_) | StepArguments::ControlFlow => {
+                    mutator.jit.declined_for_its_callee = true;
+                    return 0;
+                }
             };
             if taken != code.argument_count {
+                mutator.jit.declined_for_its_callee = true;
                 return 0;
             }
             let base = mutator.feedback_base_for(&code);
             jit::note_entry_by_call(&mut mutator.jit, &code, base, None);
             jit::after_compile_trigger_in_leaf(mutator);
             let Some(address) = jit::machine_entry_address(&mutator.jit, &code, base, None) else {
+                jit::note_leaf_declined_for(&mut mutator.jit, &code);
                 return 0;
             };
             mutator.heap.hand_machine_initializer(receiver, level, body);
@@ -795,6 +804,7 @@ fn forcing_in(
             let key = jit::entry_key(&mutator.heap, &method.code, receiver, Some(defining_class));
             let Some(address) = jit::machine_entry_address(&mutator.jit, &method.code, base, key)
             else {
+                jit::note_leaf_declined_for(&mut mutator.jit, &method.code);
                 return 0;
             };
             mutator.heap.hand_machine_callee(receiver, defining_class);

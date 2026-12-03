@@ -660,7 +660,7 @@ impl<'gc> Mutator<'gc> {
             // (`jit::refused_for_its_callee`).
             Resolved::NestedClass { mixin, field, .. } => {
                 let made = nested::made_class(self, receiver, mixin, *field);
-                self.jit.declined_for_a_class_not_made = made.is_none();
+                self.jit.declined_for_its_callee = made.is_none();
                 return made;
             }
             _ => return None,

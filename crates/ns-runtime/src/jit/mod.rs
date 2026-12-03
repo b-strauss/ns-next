@@ -492,10 +492,12 @@ const REFUSED: u32 = u32::MAX;
 ///
 /// A call refused for what its callee is -- the refusing stub, named for
 /// a callee abandoned, refused or exiting at once and for a target
-/// machine code never runs, and a nested class's accessor while the class
-/// is not made yet -- spends none of the caller's budget
-/// (`refused_for_its_callee`): the caller stays compiled and exits only
-/// at that send. Counted, a callee abandoned for its own exits abandoned
+/// machine code never runs, a nested class's accessor while the class is
+/// not made yet, a closure stub's block without machine code, and an
+/// initializer invocation or a forcing whose callee has none -- spends
+/// none of the caller's budget (`refused_for_its_callee`,
+/// `note_leaf_declined_for`): the caller stays compiled and exits only at
+/// that send. Counted, a callee abandoned for its own exits abandoned
 /// its callers in turn, and theirs, so that whole call trees ran
 /// interpreted for one body's exits -- Havlak's 147 abandonments, all
 /// started by a nested class made afresh for each new
@@ -1732,12 +1734,13 @@ pub(crate) struct JitState {
     /// says nothing of the caller's code (`resumption_after_exit`).
     /// Cleared with `walked` before every entry.
     pub(crate) refused_for_an_uncompiled_callee: bool,
-    /// Whether the leaf stub declined the last call for a nested class's
-    /// accessor whose class is not made yet for its receiver: the
-    /// accessor's own state, never the caller's code
-    /// (`resumption_after_exit`, `refused_for_its_callee`). Cleared with
-    /// `walked` before every entry.
-    pub(crate) declined_for_a_class_not_made: bool,
+    /// Whether a leaf declined the last call for what its callee is --
+    /// the leaf stub a nested class's accessor whose class is not made
+    /// yet for its receiver, the initializer and the forcing leaves a
+    /// callee without machine code (`note_leaf_declined_for`) -- never
+    /// for the caller's code (`resumption_after_exit`, `exit_counts`).
+    /// Cleared with `walked` before every entry.
+    pub(crate) declined_for_its_callee: bool,
     /// Whether the cut declined the last non-local return because a
     /// frame it would pop runs a method a method breakpoint names
     /// (`cut::cut_frame`): the debugger's exit, not the code's, which
@@ -2163,7 +2166,7 @@ impl JitState {
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
-            declined_for_a_class_not_made: false,
+            declined_for_its_callee: false,
             cut_declined_for_a_method_exit: false,
             block: EntryBlock::new(),
             block_stale: true,
@@ -2932,6 +2935,33 @@ impl JitState {
             || zone.accessors.guarded_nested_classes.contains(&offset)
     }
 
+    /// Which of a send's values the closure stub at `address`, which a
+    /// cell names, activates: the receiver, for a block row's, or the
+    /// argument at a position, for `^<parameter> value`'s and
+    /// `^<parameter> cull: self`'s (`targets::ClosureStub`); `None` for an
+    /// address no closure stub begins at.
+    #[cfg(ns_jit)]
+    fn closure_activated_at(&self, address: u64) -> Option<ClosureOperand> {
+        let zone = self.zone.as_ref()?;
+        let base = zone.writer.zone().executable_address(CodeOffset(0)) as u64;
+        let offset = CodeOffset(u32::try_from(address.checked_sub(base)?).ok()?);
+        let accessors = &zone.accessors;
+        if accessors.closure_values.contains(&offset) {
+            return Some(ClosureOperand::Receiver);
+        }
+        let index = accessors
+            .values_of_parameters
+            .iter()
+            .chain(&accessors.culls)
+            .position(|stub| *stub == offset)?
+            % accessors.values_of_parameters.len().max(1);
+        (1..=usize::from(SHIFTED_SLOTS))
+            .flat_map(|slots| (0..slots).map(move |position| (slots, position)))
+            .find(|(slots, position)| parameter_stub_index(*slots, *position) == Some(index))
+            .and_then(|(_, position)| u16::try_from(position).ok())
+            .map(ClosureOperand::Argument)
+    }
+
     /// The send whose call returns to `return_address`, as `returns`
     /// records it.
     pub(crate) fn call_site(&self, return_address: u64) -> Option<CallSiteOperands> {
@@ -3424,7 +3454,7 @@ impl JitState {
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
-            declined_for_a_class_not_made: false,
+            declined_for_its_callee: false,
             cut_declined_for_a_method_exit: false,
             block: EntryBlock::new(),
             block_stale: true,
@@ -5058,6 +5088,25 @@ pub(crate) fn note_call_refused(state: &mut JitState, code: &CompiledCode) {
     };
     state.refused_for_an_uncompiled_callee =
         state.enabled && counting && state.may_compile_now(slot);
+}
+
+/// Notes that the initializer or the forcing leaf answers 0 for `code`, a
+/// callee it found no machine code of to enter: a refusal for what the
+/// callee is -- abandoned, refused, exiting at once, or counting its
+/// entries while the zone has room to compile it -- which counts against
+/// no budget of the frame that invoked it (`exit_counts`), as the
+/// refusing stub's and the miss leaf's refusals of such callees do not.
+/// A callee compiled here against another feedback base, or one whose
+/// compile the exhausted zone holds, counts, as the miss leaf's refusal
+/// of it does (`note_call_refused`).
+pub(crate) fn note_leaf_declined_for(state: &mut JitState, code: &CompiledCode) {
+    let slot = &code.jit;
+    state.declined_for_its_callee = state.enabled
+        && match slot.state.get() {
+            REFUSED | EXITS_AT_ONCE | FIRST_ABANDONED..=LAST_ABANDONED => true,
+            COMPILED => slot.zone.get() != state.zone_identity() && state.may_compile_now(slot),
+            _ => state.may_compile_now(slot),
+        };
 }
 
 /// Compiles `code` into the zone and records the outcome in its slot and
@@ -8283,7 +8332,7 @@ fn enter_machine_code(
     mutator.jit.walked_optimized = false;
     mutator.jit.exited_physical = None;
     mutator.jit.refused_for_an_uncompiled_callee = false;
-    mutator.jit.declined_for_a_class_not_made = false;
+    mutator.jit.declined_for_its_callee = false;
     mutator.jit.cut_declined_for_a_method_exit = false;
     let kind = enter_block(mutator, &code, entry_stub, &block);
     // A return first: the frame the run loop entered returned, so no frame
@@ -8497,7 +8546,7 @@ fn call_through(
     mutator.jit.walked_optimized = false;
     mutator.jit.exited_physical = None;
     mutator.jit.refused_for_an_uncompiled_callee = false;
-    mutator.jit.declined_for_a_class_not_made = false;
+    mutator.jit.declined_for_its_callee = false;
     mutator.jit.cut_declined_for_a_method_exit = false;
     let kind = enter_block(mutator, &zone_code, call_stub, &block);
     if kind == ExitKind::Returned as u64 {
@@ -8758,15 +8807,14 @@ fn resumption_after_exit(
         at_a_breakpoint || std::mem::take(&mut mutator.jit.cut_declined_for_a_method_exit);
     // Read whether the profile counts or not, so that what is abandoned
     // is the same either way.
-    let declined_for_a_class_not_made =
-        std::mem::take(&mut mutator.jit.declined_for_a_class_not_made);
+    let declined_for_its_callee = std::mem::take(&mut mutator.jit.declined_for_its_callee);
     let refused_for_its_callee = matches!(
         exit,
         MachineExit::PushRefused {
             at_the_bound: false,
             for_its_inlining: false,
         }
-    ) && (declined_for_a_class_not_made || {
+    ) && (declined_for_its_callee || {
         let program_counter = u32::try_from(mutator.heap.activation_program_counter(innermost))
             .expect("internal: a program counter fits 32 bits");
         refused_for_its_callee(mutator, innermost, program_counter)
@@ -8779,6 +8827,8 @@ fn resumption_after_exit(
             &mut mutator.jit.refused_for_an_uncompiled_callee,
         ),
         refused_for_its_callee,
+        declined_for_its_callee: declined_for_its_callee
+            && matches!(exit, MachineExit::Reexecute { .. }),
         installed_whatever_it_exits_at: mutator.jit.install_bodies_exiting_at_once,
     };
     if exit_counts(exit, circumstances) {
@@ -9051,7 +9101,46 @@ fn refused_for_its_callee(
 ) -> bool {
     let (reached, _) =
         crate::interpreter::inline_cache::entry_called_at(mutator, activation, program_counter);
-    reached.is_some_and(|address| mutator.jit.refuses_for_its_callee(address))
+    let Some(address) = reached else {
+        return false;
+    };
+    if mutator.jit.refuses_for_its_callee(address) {
+        return true;
+    }
+    // A closure stub declines a closure whose block has no machine code
+    // for what the block is; its other declines -- no closure, an arity
+    // the interpreter refuses -- are the send's own.
+    let Some(operand) = mutator.jit.closure_activated_at(address) else {
+        return false;
+    };
+    let heap = &mutator.heap;
+    let code = heap.activation_code(activation);
+    let Some(send) = code.cached_send(program_counter as usize) else {
+        return false;
+    };
+    let register_base = heap.activation_register_base(activation);
+    let closure = match (operand, send.kind) {
+        (ClosureOperand::Receiver, crate::bytecode::CachedSendKind::Public { receiver }) => {
+            heap.register(register_base, receiver)
+        }
+        (ClosureOperand::Argument(position), _) => {
+            heap.register(register_base, send.argument_base + position)
+        }
+        (ClosureOperand::Receiver, _) => return false,
+    };
+    closure.as_object().is_some_and(|object| {
+        heap.closure_code(object).is_some() && !heap.closure_has_machine_entry(object)
+    })
+}
+
+/// The value a closure stub activates (`JitState::closure_activated_at`).
+#[cfg(ns_jit)]
+#[derive(Clone, Copy)]
+enum ClosureOperand {
+    /// The send's receiver, a block row's closure.
+    Receiver,
+    /// The send's argument at this position.
+    Argument(u16),
 }
 
 /// What beside an exit itself decides whether it counts against an exit
@@ -9060,8 +9149,10 @@ fn refused_for_its_callee(
 /// method breakpoint's exit -- whether a real safepoint request stands, whether the deopt
 /// stress mode forced it, whether the miss leaf refused the call for a
 /// callee with no machine code yet, whether a stub refused it for what
-/// its callee is (`refused_for_its_callee`), and whether the JIT stress
-/// mode installs every body whatever it exits at.
+/// its callee is (`refused_for_its_callee`), whether a leaf declined an
+/// initializer invocation or a forcing for what its callee is
+/// (`note_leaf_declined_for`), and whether the JIT stress mode installs
+/// every body whatever it exits at.
 #[cfg(ns_jit)]
 #[derive(Clone, Copy, Default)]
 struct ExitCircumstances {
@@ -9070,6 +9161,7 @@ struct ExitCircumstances {
     forced: bool,
     refused_for_an_uncompiled_callee: bool,
     refused_for_its_callee: bool,
+    declined_for_its_callee: bool,
     installed_whatever_it_exits_at: bool,
 }
 
@@ -9130,6 +9222,11 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
     // exits only at that send; an exit at its own instruction still
     // counts.
     let refused_for_its_callee = circumstances.refused_for_its_callee && plainly_refused;
+    // Nor does the exit after an initializer invocation or a future's
+    // forcing whose leaf found the callee without machine code of its own
+    // (`note_leaf_declined_for`): the same refusal, answered by a leaf.
+    let declined_for_its_callee =
+        circumstances.declined_for_its_callee && matches!(exit, MachineExit::Reexecute { .. });
     // The stress mode enters every body at every push, however often it
     // leaves. An exit at a breakpoint's patch, or at a non-local return the
     // cut declined for a method breakpoint, is the debugger's, not the
@@ -9145,6 +9242,7 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
         && !refused_for_its_inlining
         && !refused_for_an_uncompiled_callee
         && !refused_for_its_callee
+        && !declined_for_its_callee
 }
 
 /// The words of the entry block that name what lasts from one entry to
@@ -11150,6 +11248,15 @@ mod tests {
                 exit_counts(at_the_bound, for_its_callee),
                 "the depth limit is the program's"
             );
+            let declined_for_its_callee = ExitCircumstances {
+                declined_for_its_callee: true,
+                ..plain
+            };
+            assert!(
+                !exit_counts(reexecute, declined_for_its_callee),
+                "an initializer or a forcing a leaf declined for what its callee is"
+            );
+            assert!(exit_counts(at_the_bound, declined_for_its_callee));
             let forced = ExitCircumstances {
                 forced: true,
                 ..plain
@@ -11647,6 +11754,33 @@ mod tests {
                         "held: {held}"
                     );
                 }
+            });
+        }
+
+        /// The initializer and forcing leaves' answer of 0 for a callee
+        /// without machine code is a decline for what the callee is while
+        /// it counts its entries and once it is abandoned, but not for a
+        /// callee compiled here whose machine code the leaf could not
+        /// enter -- compiled against another feedback base -- which counts
+        /// as the miss leaf's refusal of it does.
+        #[test]
+        fn a_leaf_declines_for_its_callee_unless_it_is_compiled_here() {
+            let mut interpreter = Interpreter::bootstrap_with(crate::Lowering::Optimized);
+            interpreter.set_jit_enabled(true);
+            interpreter.enter(|mutator| {
+                let code = body_with_a_loop();
+                crate::jit::note_leaf_declined_for(&mut mutator.jit, &code);
+                assert!(mutator.jit.declined_for_its_callee, "counting its entries");
+                enter_twice(&mut mutator.jit, &code);
+                crate::jit::after_compile_trigger(mutator);
+                crate::jit::note_leaf_declined_for(&mut mutator.jit, &code);
+                assert!(!mutator.jit.declined_for_its_callee, "compiled here");
+                for _ in 0..crate::jit::EXIT_BUDGET {
+                    crate::jit::count_exit(mutator, &code, false, None);
+                }
+                assert!(code.jit.is_abandoned());
+                crate::jit::note_leaf_declined_for(&mut mutator.jit, &code);
+                assert!(mutator.jit.declined_for_its_callee, "abandoned");
             });
         }
 
