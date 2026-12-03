@@ -772,36 +772,133 @@ fn ranked_sites<'index>(
     sites
 }
 
-/// Where a site of the body `number` stands, as the journal writes it: a
-/// send's line and column and its selector, as the sends part writes
-/// them; for an instruction that is no send, the line its body begins
-/// at, `(not a send; body line 16)`; `None` for a body the file never
-/// described.
-fn site_place(index: &TraceIndex, number: u32, instruction: u32) -> Option<String> {
+/// Where a profile's site stands in its body's text, lines and columns
+/// from 1.
+enum SitePlace<'index> {
+    /// A send, by its call's line and column and its selector.
+    Send {
+        line: u32,
+        column: u32,
+        name: &'index str,
+        edited: bool,
+    },
+    /// A send the file gives no place.
+    UnplacedSend { name: &'index str },
+    /// The body's entry, an `interpreted-entry` count's site, by the line
+    /// its body begins on.
+    Entry { line: Option<u32>, edited: bool },
+    /// An instruction that is no send -- an exit's, a leaf's --, by its
+    /// statement's line, or by its body's where no statement places it.
+    Instruction {
+        statement_line: Option<u32>,
+        body_line: Option<u32>,
+        edited: bool,
+    },
+}
+
+impl SitePlace<'_> {
+    /// The place as every answer writes it after the instruction, in
+    /// one pair of parentheses: `(15:9 x:)`, `(line 17)`, `(entry, line
+    /// 6)`, each line of a body an edit compiled said to be its current
+    /// text's.
+    fn text(&self) -> String {
+        let of_current = |edited: bool| {
+            if edited { " of its current text" } else { "" }
+        };
+        let inner = match self {
+            SitePlace::Send {
+                line,
+                column,
+                name,
+                edited,
+            } => {
+                let qualifier = if *edited { ", in its current text" } else { "" };
+                format!("{line}:{column} {name}{qualifier}")
+            }
+            SitePlace::UnplacedSend { name } => format!("{name}, unplaced"),
+            SitePlace::Entry {
+                line: Some(line),
+                edited,
+            } => format!("entry, line {line}{}", of_current(*edited)),
+            SitePlace::Entry { line: None, .. } => "entry".to_string(),
+            SitePlace::Instruction {
+                statement_line: Some(line),
+                edited,
+                ..
+            } => format!("line {line}{}", of_current(*edited)),
+            SitePlace::Instruction {
+                body_line: Some(line),
+                edited,
+                ..
+            } => format!("body line {line}{}", of_current(*edited)),
+            SitePlace::Instruction { .. } => "no line".to_string(),
+        };
+        format!("({inner})")
+    }
+}
+
+/// Where the site at `instruction` of the body `number` stands, for a
+/// count of `way`: a send by its call, as the sends part places it; the
+/// body's entry, for an `interpreted-entry` count, by the body's line;
+/// any other instruction by the line of the statement it lowers; `None`
+/// for a body the file never described.
+fn site_place<'index>(
+    index: &'index TraceIndex,
+    number: u32,
+    instruction: u32,
+    way: &str,
+) -> Option<SitePlace<'index>> {
     let described = index.body(number)?.description.as_ref()?;
     let edited = described.placed == Placed::Current;
+    let placed = described.placed != Placed::Nowhere;
+    let body_line = described.range.filter(|_| placed).map(|range| range[0] + 1);
+    if way.starts_with("interpreted-entry:") {
+        return Some(SitePlace::Entry {
+            line: body_line,
+            edited,
+        });
+    }
     let Some(send) = described
         .sends
         .iter()
         .find(|send| send.instruction == instruction)
     else {
-        let line = match (described.range, described.placed) {
-            (Some(range), Placed::Source) => format!("; body line {}", range[0] + 1),
-            (Some(range), Placed::Current) => {
-                format!("; body line {} of its current text", range[0] + 1)
-            }
-            _ => String::new(),
-        };
-        return Some(format!("(not a send{line})"));
+        let statement_line = described
+            .statements
+            .iter()
+            .find(|statement| {
+                (statement.instructions[0]..statement.instructions[1]).contains(&instruction)
+            })
+            .filter(|_| placed)
+            .map(|statement| statement.line + 1);
+        return Some(SitePlace::Instruction {
+            statement_line,
+            body_line,
+            edited,
+        });
     };
     let name = send.name.as_deref().unwrap_or("send");
     Some(match send.call {
-        Some(call) if described.placed != Placed::Nowhere => {
-            let qualifier = if edited { " (in its current text)" } else { "" };
-            format!("{}:{} {name}{qualifier}", call[0] + 1, call[1] + 1)
-        }
-        _ => format!("(unplaced) {name}"),
+        Some(call) if placed => SitePlace::Send {
+            line: call[0] + 1,
+            column: call[1] + 1,
+            name,
+            edited,
+        },
+        _ => SitePlace::UnplacedSend { name },
     })
+}
+
+/// ` @<instruction> (<place>)` of a site of the body `number`, as the
+/// overview and the journal write it alike.
+fn site_at(index: &TraceIndex, number: u32, site: &ProfileSite) -> String {
+    let Some(instruction) = site.instruction else {
+        return String::new();
+    };
+    match site_place(index, number, instruction, index.text(site.way)) {
+        Some(place) => format!(" @{instruction} {}", place.text()),
+        None => format!(" @{instruction}"),
+    }
 }
 
 /// `<way> <count>`, and `, receiver {<application>}` where the site's
@@ -857,17 +954,7 @@ fn profile_lists(index: &TraceIndex, session_number: u32) -> (Vec<String>, Vec<S
                     way_call(session_number, index.text(site.way))
                 );
             };
-            let mut entry = format!("  {}", named(index, number));
-            if let Some(instruction) = site.instruction {
-                entry.push_str(&format!(" @{instruction}"));
-                match site_place(index, number, instruction) {
-                    Some(place) if place.starts_with("(not a send") => {
-                        entry.push_str(&format!(" {place}"));
-                    }
-                    Some(place) => entry.push_str(&format!(" ({place})")),
-                    None => {}
-                }
-            }
+            let entry = format!("  {}{}", named(index, number), site_at(index, number, site));
             let call = call_text(
                 "debug_trace_method",
                 &json!({
@@ -1182,7 +1269,7 @@ pub(crate) fn journal(
     // early, as the whole journal's head does.
     let first = first_line(index, session, method, &bodies);
     if part == Part::Profile && !profiled {
-        return Ok(format!("{first}\nprofile: not traced"));
+        return Ok(format!("{first}\nprofile: not traced (profile)"));
     }
     if entries.is_empty() && start == 0 {
         return Ok(format!("{first}\n{}: none", part.name()));
@@ -2009,16 +2096,11 @@ fn journal_profile(index: &TraceIndex, bodies: &[u32]) -> (Vec<Entry>, u64) {
         .into_iter()
         .map(|(site, count)| {
             let number = site.body.expect("a site of a body");
-            let mut text = format!("  #{number}");
-            if let Some(instruction) = site.instruction {
-                text.push_str(&format!(" @{instruction}"));
-                if let Some(place) = site_place(index, number, instruction) {
-                    text.push(' ');
-                    text.push_str(&place);
-                }
-            }
-            text.push(' ');
-            text.push_str(&site_count(index, site, count));
+            let text = format!(
+                "  #{number}{} {}",
+                site_at(index, number, site),
+                site_count(index, site, count)
+            );
             Entry { group: None, text }
         })
         .collect();
@@ -3694,7 +3776,8 @@ mod tests {
     /// `Bounce/Ball>>bounce`, #12, and its block, #13, profiled in two
     /// batches -- a stop's and the run's end's --: a send counted for two
     /// receivers, a refused push, a trap at an instruction that is no
-    /// send, and an allocation counted at no site.
+    /// send, placed by its statement, the block's entries, and an
+    /// allocation counted at no site.
     fn profiled() -> Scratch {
         let mut scratch = Scratch::new("profiled");
         scratch.header(&["compile", "profile"], &[]);
@@ -3710,13 +3793,12 @@ mod tests {
                   "name": "do:" },
             ]),
         ));
-        scratch.record(&bounce_body(
-            13,
-            "[] in Bounce/Ball>>bounce",
-            Some(12),
-            15,
-            json!([]),
-        ));
+        let mut block = bounce_body(13, "[] in Bounce/Ball>>bounce", Some(12), 15, json!([]));
+        block["statements"] = json!([
+            { "instructions": [0, 1], "range": null },
+            { "instructions": [1, 4], "range": [16, 4, 16, 20] },
+        ]);
+        scratch.record(&block);
         scratch.record(&counted_event(
             Some(12),
             Some(0),
@@ -3732,11 +3814,19 @@ mod tests {
             5,
         ));
         scratch.record(&counted_event(Some(13), Some(2), "exit:trap", None, 3));
+        scratch.record(&counted_event(
+            Some(13),
+            Some(0),
+            "interpreted-entry:never-compiled",
+            Some("Bounce/Ball"),
+            2,
+        ));
         scratch.record(&counted_event(None, None, "allocate", Some("Point"), 7));
         scratch.record(&total_event("act", 40));
         scratch.record(&total_event("allocate", 7));
         scratch.record(&total_event("push-refused:refusing", 5));
         scratch.record(&total_event("exit:trap", 3));
+        scratch.record(&total_event("interpreted-entry:never-compiled", 2));
         scratch.record(&counted_event(
             Some(12),
             Some(0),
@@ -3757,9 +3847,11 @@ mod tests {
 
     /// The overview ranks the ways out of machine code and the sites by
     /// their counts summed over every batch, each site named by its
-    /// method and placed by its send's line and column, or by its body's
-    /// line where the instruction is no send; the journal lists a
-    /// method's sites the same way.
+    /// method and placed by its send's line and column, by its
+    /// statement's line where the instruction is no send, and by its
+    /// body's line where it is the body's entry; the journal lists a
+    /// method's sites the same way, its profile part paged by the call
+    /// its `Showing` line names.
     #[test]
     fn the_overview_and_the_journal_sum_the_profile() {
         let scratch = profiled();
@@ -3770,7 +3862,7 @@ mod tests {
         let lines: Vec<&str> = answer.lines().collect();
         let profile = lines
             .iter()
-            .position(|line| *line == "profile (4 of 4)")
+            .position(|line| *line == "profile (5 of 5)")
             .unwrap_or_else(|| panic!("no profile list:\n{answer}"));
         let events_call = |way: &str| {
             format!(r#"debug_trace_events {{"session":1,"category":"profile","reason":"{way}"}}"#)
@@ -3778,8 +3870,9 @@ mod tests {
         let method_call = |number: u32| {
             format!(r##"debug_trace_method {{"session":1,"method":"#{number}","part":"profile"}}"##)
         };
+        let entry_way = "interpreted-entry:never-compiled";
         let expected = [
-            "profile (4 of 4)".to_string(),
+            "profile (5 of 5)".to_string(),
             format!("  act: 101 (1 site) → {}", events_call("act")),
             format!("  allocate: 7 (no site) → {}", events_call("allocate")),
             format!(
@@ -3787,7 +3880,8 @@ mod tests {
                 events_call("push-refused:refusing")
             ),
             format!("  exit:trap: 3 (1 site) → {}", events_call("exit:trap")),
-            "profile-sites (5 of 5)".to_string(),
+            format!("  {entry_way}: 2 (1 site) → {}", events_call(entry_way)),
+            "profile-sites (6 of 6)".to_string(),
             format!(
                 "  Bounce/Ball>>bounce #12 @0 (15:9 x:): act 100, receiver {{Bounce/Ball}} → {}",
                 method_call(12)
@@ -3801,7 +3895,11 @@ mod tests {
                 method_call(12)
             ),
             format!(
-                "  [] in Bounce/Ball>>bounce #13 @2 (not a send; body line 16): exit:trap 3 → {}",
+                "  [] in Bounce/Ball>>bounce #13 @2 (line 17): exit:trap 3 → {}",
+                method_call(13)
+            ),
+            format!(
+                "  [] in Bounce/Ball>>bounce #13 @0 (entry, line 16): {entry_way} 2, receiver {{Bounce/Ball}} → {}",
                 method_call(13)
             ),
             format!(
@@ -3820,11 +3918,12 @@ mod tests {
         assert_eq!(
             lines[profile..],
             [
-                "profile (4 of 4; 109 counted)",
-                "  #12 @0 15:9 x: act 100, receiver {Bounce/Ball}",
-                "  #12 @4 16:5 do: push-refused:refusing 5",
-                "  #13 @2 (not a send; body line 16) exit:trap 3",
-                "  #12 @0 15:9 x: act 1, receiver {Bounce/Sub}",
+                "profile (5 of 5; 111 counted)",
+                "  #12 @0 (15:9 x:) act 100, receiver {Bounce/Ball}",
+                "  #12 @4 (16:5 do:) push-refused:refusing 5",
+                "  #13 @2 (line 17) exit:trap 3",
+                "  #13 @0 (entry, line 16) interpreted-entry:never-compiled 2, receiver {Bounce/Ball}",
+                "  #12 @0 (15:9 x:) act 1, receiver {Bounce/Sub}",
             ],
             "{journal_answer}"
         );
@@ -3833,11 +3932,29 @@ mod tests {
         assert_eq!(
             page.lines().skip(1).collect::<Vec<_>>(),
             [
-                "profile (1 entry; 3 counted)",
-                "  #13 @2 (not a send; body line 16) exit:trap 3",
-                "Showing 1–1 of 1",
+                "profile (2 entries; 5 counted)",
+                "  #13 @2 (line 17) exit:trap 3",
+                r##"Showing 1–1 of 2 — next: debug_trace_method {"session":1,"method":"#13","part":"profile","start":1,"count":1}"##,
             ],
             "{page}"
+        );
+        let next = journal(
+            &index,
+            &handle,
+            "#13",
+            Some(Part::Profile),
+            Some(1),
+            Some(1),
+        )
+        .expect("a page");
+        assert_eq!(
+            next.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "profile (2 entries; 5 counted)",
+                "  #13 @0 (entry, line 16) interpreted-entry:never-compiled 2, receiver {Bounce/Ball}",
+                "Showing 2–2 of 2",
+            ],
+            "{next}"
         );
         // The way an entry names selects its events.
         let query =
@@ -3849,8 +3966,64 @@ mod tests {
         );
     }
 
+    /// A site of a body an edit compiled says it stands in its module's
+    /// current text, and one of a send the file does not place says so,
+    /// each in one pair of parentheses, in the overview and the journal
+    /// alike.
+    #[test]
+    fn an_edited_site_and_an_unplaced_one_read_alike_everywhere() {
+        let mut scratch = Scratch::new("profile-edited");
+        scratch.header(&["profile"], &[]);
+        let mut edited = bounce_body(
+            20,
+            "Bounce>>edited",
+            None,
+            30,
+            json!([
+                { "at": 0, "site": 0, "call": [31, 4, 31, 8], "selector": [], "name": "x:" },
+                { "at": 1, "site": 1, "call": null, "selector": [], "name": "y" },
+            ]),
+        );
+        edited["placed"] = json!("current");
+        edited["statements"] = json!([{ "instructions": [0, 4], "range": [32, 4, 32, 9] }]);
+        scratch.record(&edited);
+        scratch.record(&counted_event(Some(20), Some(0), "act", None, 3));
+        scratch.record(&counted_event(Some(20), Some(1), "act", None, 2));
+        scratch.record(&counted_event(Some(20), Some(2), "exit:trap", None, 1));
+        let (_registry, handle) = stopped_session();
+        let index = scratch.caught_up();
+        let sites = overview(&index, &handle, Some("profile-sites"), None, None).expect("a list");
+        let entries: Vec<&str> = sites
+            .lines()
+            .filter(|line| line.starts_with("  "))
+            .map(|line| line.split(" → ").next().unwrap())
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                "  Bounce>>edited #20 @0 (32:5 x:, in its current text): act 3",
+                "  Bounce>>edited #20 @1 (y, unplaced): act 2",
+                "  Bounce>>edited #20 @2 (line 33 of its current text): exit:trap 1",
+            ],
+            "{sites}"
+        );
+        let part =
+            journal(&index, &handle, "#20", Some(Part::Profile), None, None).expect("a part");
+        let entries: Vec<&str> = part.lines().filter(|line| line.starts_with("  ")).collect();
+        assert_eq!(
+            entries,
+            [
+                "  #20 @0 (32:5 x:, in its current text) act 3",
+                "  #20 @1 (y, unplaced) act 2",
+                "  #20 @2 (line 33 of its current text) exit:trap 1",
+            ],
+            "{part}"
+        );
+    }
+
     /// A trace that does not trace the profile says so in the overview
-    /// and has no profile part in a journal.
+    /// and in the journal's profile part asked alone, in the same words,
+    /// and has no profile part in a whole journal.
     #[test]
     fn a_trace_without_the_profile_says_so() {
         let scratch = bounce_journal();
@@ -3874,7 +4047,7 @@ mod tests {
             None,
         )
         .expect("a page");
-        assert!(page.ends_with("\nprofile: not traced"), "{page}");
+        assert!(page.ends_with("\nprofile: not traced (profile)"), "{page}");
     }
 
     /// However many sites a long run counts at, the overview, the journal

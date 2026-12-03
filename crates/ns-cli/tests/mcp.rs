@@ -1979,12 +1979,33 @@ fn the_trace_tools_sum_the_profile_batches() {
     );
     assert!(journal.chars().count() <= 20_000, "{journal}");
     let entry = format!(
-        "  #{main} @{instruction} {place} interpreted-send:primitive 6, receiver {{{receiver}}}"
+        "  #{main} @{instruction} ({place}) interpreted-send:primitive 6, receiver {{{receiver}}}"
     );
     assert!(
         journal.lines().any(|line| line == entry),
         "no {entry:?} in\n{journal}"
     );
+    // The part paged two entries at a time, each page's `next:` call
+    // followed, gives every entry the one page gives.
+    let entries = |lines: &[&str]| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|line| line.starts_with("  #"))
+            .map(|line| line.to_string())
+            .collect()
+    };
+    let first = server.succeed(
+        "debug_trace_method",
+        json!({ "session": 1, "method": "Demo>>main:args:", "part": "profile", "count": 2 }),
+    );
+    assert!(
+        first.contains(r#""part":"profile","start":2,"count":2}"#),
+        "{first}"
+    );
+    let paged = every_page(&mut server, first);
+    let paged: Vec<&str> = paged.iter().map(String::as_str).collect();
+    let whole: Vec<&str> = journal.lines().collect();
+    assert_eq!(entries(&paged), entries(&whole));
 }
 
 /// A method called again and again whose block is hot, so that both

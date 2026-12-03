@@ -4,7 +4,8 @@
 //! own handle as it grows, as the plugin's reader does
 //! (`docs/design/developer-tool.md`, "The plugin's half"), and keeps of
 //! each record what the answers decide by -- the header, each body's
-//! description but its statements, each event compact, its texts
+//! description, its statements only as the lines their instructions
+//! stand on, each event compact, its texts
 //! interned, each listing's place in the file and the fields its answers
 //! choose by, per body the counts the overview ranks by, and the
 //! profile's counts summed over its batches by site and by way -- never a
@@ -100,7 +101,17 @@ pub(crate) struct DescribedSend {
     pub(crate) name: Option<String>,
 }
 
-/// A `body` record but its statements.
+/// A statement of a body as the index keeps it: the instructions it
+/// lowers to, `[first, end)`, and the line it begins on, from 0, in the
+/// text the body's `placed` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StatementLine {
+    pub(crate) instructions: [u32; 2],
+    pub(crate) line: u32,
+}
+
+/// A `body` record, its statements but the lines their instructions
+/// stand on left out.
 pub(crate) struct BodyRecord {
     pub(crate) name: String,
     /// A block's family root.
@@ -112,6 +123,9 @@ pub(crate) struct BodyRecord {
     pub(crate) range: Option<[u32; 4]>,
     pub(crate) placed: Placed,
     pub(crate) sends: Vec<DescribedSend>,
+    /// Its statements that have a place, which place a profile's count
+    /// at an instruction that is no send.
+    pub(crate) statements: Vec<StatementLine>,
 }
 
 /// The text a body's ranges count in, as its record's `placed` names it.
@@ -1239,10 +1253,16 @@ struct OutcomeHead<'line> {
     refused: Option<Cow<'line, str>>,
 }
 
+/// A `body` record's statement.
+#[derive(Deserialize)]
+struct StatementHead {
+    instructions: [u32; 2],
+    range: Option<[u32; 4]>,
+}
+
 /// The fields of a record the index keeps, of every kind at once: a field
 /// a record does not have stays `None`, and every field the index does
-/// not keep -- a listing's instructions, a body's statements -- is
-/// skipped unbuilt.
+/// not keep -- a listing's instructions -- is skipped unbuilt.
 #[derive(Deserialize)]
 struct RecordHead<'line> {
     kind: Cow<'line, str>,
@@ -1264,6 +1284,7 @@ struct RecordHead<'line> {
     #[serde(default, deserialize_with = "present")]
     placed: Option<Option<String>>,
     sends: Option<Vec<SendHead>>,
+    statements: Option<Vec<StatementHead>>,
     // A bytecode listing's.
     bodies: Option<Vec<ListedBodyHead>>,
     // A code listing's, beside `body`, `key`, `entered` and `bytes`.
@@ -1568,6 +1589,17 @@ impl Contents {
                 Some(_) => Placed::Nowhere,
             },
             sends,
+            statements: head
+                .statements
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|statement| {
+                    Some(StatementLine {
+                        instructions: statement.instructions,
+                        line: statement.range?[0],
+                    })
+                })
+                .collect(),
         };
         if let Some(family) = description.family {
             self.tally(family);

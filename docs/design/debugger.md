@@ -6148,8 +6148,11 @@ the way not taken: every question would run the program from its start.
     instruction, way and receiver, `Demo>>main:args: #1 @16 (16:14
     printString): interpreted-send:primitive 6, receiver
     {newspeak.core.Kernel/Integer}`, a site placed by the send its
-    instruction is in the body record's `sends` or, where it is none, by
-    its body's line, `(not a send; body line 6)`, and a count at no
+    instruction is in the body record's `sends`, an
+    `interpreted-entry` count by its body's line, `(entry, line 6)`, any
+    other instruction by the line of the statement it lowers, `(line
+    17)`, a body an edit compiled said to stand in its current text,
+    `(16:14 printString, in its current text)`, and a count at no
     site, an allocation's, written `no site: allocate 7` --, each entry
     the body's name and number and the call that goes on from it (`→
     debug_trace_method {"session":1,"method":"#12"}`, a site's with
@@ -6167,10 +6170,13 @@ the way not taken: every question would run the program from its start.
     file's order; then its `sends`, each with its line and column, its
     selector as the trace file names it, the inlining decision of the
     copy installed last and its cache's state; then, in a trace that
-    counts the profile, its `profile`, each site of its bodies as the
-    overview's `profile-sites` writes it, the most counted first, its
-    head the counts' sum, `profile (9 entries; 17 counted)` -- a trace
-    without it has no such part --; `part` pages one alone. A
+    counts the profile, its `profile`, each site of its bodies placed as
+    the overview's `profile-sites` places it, `#1 @16 (16:14
+    printString) interpreted-send:primitive 6, receiver {…}`, the most
+    counted first, its head the counts' sum, `profile (9 entries; 17
+    counted)` -- a whole journal of a trace without it has no such part,
+    and the part asked alone says `profile: not traced (profile)`, as
+    the overview's list does --; `part` pages one alone. A
     body's events are folded in two passes: a run of one shape -- its
     category and event word -- becomes one step, `×k`, and the shortest
     cycle of up to eight steps that repeats at least twice in a row one
@@ -6256,12 +6262,16 @@ the way not taken: every question would run the program from its start.
     application, bytes or outcome and the offset and length of its line,
     which a window reads again; of an event its category, its body and
     the bodies its fields name, its reason, its line's word and its
-    entry text, interned -- 32 bytes an event --; of a body its
-    description without its statements and checksum, `placed` among
-    it, and its
-    tallies, which the overview and the journal count from; the
-    profile's counts summed over its batches, by site -- body,
-    instruction, way and receiver -- and by way; and the
+    entry text, interned -- 32 bytes an event, a profile's `counted` and
+    `profile-total` events among them, one a counted site and way a
+    delivery, so that they grow with the number of stops --; of a body
+    its description without its checksum, `placed` among it, its
+    statements only as the instructions each lowers and the line it
+    begins on, which place a profile's count at an instruction that is
+    no send, and its tallies, which the overview and the journal count
+    from; the profile's counts summed over its batches, by site --
+    body, instruction, way and receiver -- and by way, bounded by the
+    program's sites rather than by the stops; and the
     caches' and the inlining decisions' latest state per send, by the
     plugin's rule ("Stage 3", "The plugin's half" there). A first line
     that is no header of `ns-next-trace` version 1, or a later line that
