@@ -2139,12 +2139,14 @@ fn materialize<'gc>(
     })
 }
 
-/// `materialize`'s nested-class arm, out of line: a nested class's
-/// accessor runs the hidden slot's read or the class's creation, which
-/// dwarf a call, and inlined into every cached send the arm's reference
-/// counting grew the run loop past its instruction budget
-/// (`xtask/src/codegen.rs`).
-#[cold]
+/// `materialize`'s nested-class arm, out of line: inlined into every
+/// cached send, its reference counting grew `vm::run` past its
+/// instruction budget (`xtask/src/codegen.rs`). Out of line, with the
+/// record's reference, an interpreted nested-class send measured 1-4%
+/// slower, within one build's spread, while machine code runs the send
+/// in a stub (`docs/design/execution.md`, "Sends, returns and the exit
+/// that materializes"). Not `#[cold]`: every interpreted hit of a
+/// nested-class entry runs it.
 #[inline(never)]
 fn materialize_nested_class<'gc>(
     mutator: &mut Mutator<'gc>,

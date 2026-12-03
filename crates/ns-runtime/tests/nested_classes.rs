@@ -1136,7 +1136,6 @@ fn forwarded_enclosing_run(jit: bool) -> i64 {
 /// recorded. And a class first reached in machine code is made by the
 /// interpreter, once: two accesses answer one class object.
 // spec: vm.dispatch.slot-guard-checked
-// spec: vm.dispatch.nested-cache-slot-relooked
 #[test]
 fn a_private_nested_class_after_a_forward_is_the_interpreter_s() {
     let interpreted = forwarded_enclosing_run(false);

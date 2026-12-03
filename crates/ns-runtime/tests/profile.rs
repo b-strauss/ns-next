@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use ns_runtime::debugger::{Evaluation, LineBreakpoint, LogPart, ModuleName};
 use ns_runtime::trace_events::{
@@ -1441,4 +1441,146 @@ fn a_super_chain_nested_class_runs_in_machine_code() {
     let (refused, abandoned) = refused_and_abandoned(SUPER_NESTED_CLASS);
     assert!(refused.is_empty(), "refused: {refused:?}");
     assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+}
+
+/// `source`'s `run` answered with the JIT on or off, every stress mode
+/// off as `deterministic` leaves them, as a `SmallInteger`.
+fn run_answer(source: &str, jit: bool) -> i64 {
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = ns_runtime::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    deterministic(&mut interpreter);
+    interpreter.set_jit_enabled(jit);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let answer = expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        ns_runtime::ValueKind::SmallInteger(value) => value,
+        _ => panic!("expected a SmallInteger from `run`"),
+    })
+}
+
+/// The leaf stub's `act` calls of `profile`, summed.
+fn act_calls(profile: &Profiled) -> u64 {
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::Act)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// `Derived>>values:`'s `super Inner` warmed on a `Derived`, then run on a
+/// `MoreDerived`, whose guard is not the running class's instances' the
+/// entry recorded.
+const SUPER_NESTED_CLASS_ON_A_SUBCLASS: &str = indoc! {"
+    class SuperNestedOnASubclass = Object new () (
+      class Base = Object new () (
+        class Inner = Object new () (
+          public value = (
+            ^2.
+          )
+        )
+      )
+
+      class Derived = Base new () (
+        public values: count = (
+          | sum ::= 0. |
+          1 to: count do: [:index | sum:: sum + super Inner new value].
+          ^sum.
+        )
+      )
+
+      class MoreDerived = Derived new () ()
+
+      public run = (
+        |
+          derived = Derived new.
+          moreDerived = MoreDerived new.
+        |
+        ^(derived values: 2000) + (moreDerived values: 2000) + (moreDerived values: 2000).
+      )
+    )
+"};
+
+/// A receiver the recorded guard does not admit -- a subclass's instance
+/// at a `super` site whose entry recorded the running class's instances
+/// -- is sent by the guarded stub through the leaf stub, whose `act`
+/// answers the class the interpreter's lookup finds, never the cached
+/// field: the run answers what it answers interpreted, nothing is
+/// refused through the refusing stub, and `act` is called.
+// spec: vm.machine.stub-acts-as-interpreter
+// spec: vm.dispatch.slot-guard-checked
+#[test]
+fn a_receiver_the_recorded_guard_does_not_admit_goes_through_act() {
+    let profile = profiled(
+        SUPER_NESTED_CLASS_ON_A_SUBCLASS,
+        &[TraceCategory::Profile, TraceCategory::Compile],
+        Printing::default(),
+        false,
+        |_| {},
+    );
+    let (refused, abandoned) = refused_and_abandoned(SUPER_NESTED_CLASS_ON_A_SUBCLASS);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+    assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+    assert!(
+        act_calls(&profile) > 1000,
+        "the subclass's sends go through act: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(SUPER_NESTED_CLASS_ON_A_SUBCLASS, false);
+    assert_eq!(interpreted, 12000);
+    assert_eq!(
+        run_answer(SUPER_NESTED_CLASS_ON_A_SUBCLASS, true),
+        interpreted
+    );
+}
+
+/// `Holder` with seventy slots before its public nested class, whose
+/// hidden slot lies past the `NESTED_CLASS_STUBS` stubs.
+fn many_slots_source() -> String {
+    let slots: String = (0..70)
+        .map(|index| format!("    public slot{index} ::= {index}.\n"))
+        .collect();
+    formatdoc! {"
+        class ManySlots = Object new () (
+          public class Holder = Object new (
+            |
+        {slots}    |
+          ) (
+            public class Inner = Object new () (
+              public value = (
+                ^3.
+              )
+            )
+          )
+
+          public run = (
+            |
+              holder = Holder new.
+              sum ::= 0.
+            |
+            1 to: 2000 do: [:index | sum:: sum + holder Inner new value].
+            ^sum.
+          )
+        )
+    "}
+}
+
+/// A public nested class's accessor whose hidden slot lies past the
+/// stubs' runs through the leaf stub, as a private one's does, rather
+/// than refusing every call.
+// spec: vm.machine.stub-acts-as-interpreter
+#[test]
+fn a_public_nested_class_past_the_stubs_runs_through_act() {
+    let source = many_slots_source();
+    let (refused, abandoned) = refused_and_abandoned(&source);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+    assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+    let interpreted = run_answer(&source, false);
+    assert_eq!(interpreted, 6000);
+    assert_eq!(run_answer(&source, true), interpreted);
 }

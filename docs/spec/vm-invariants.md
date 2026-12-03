@@ -2040,7 +2040,10 @@ to have the level, against the level the activation was entered at by
 full-width index or that level's recorded successor, then the verified
 pair, then a walk of the receiver's chain; the slot base comes from that
 same entered level, and a failed check raises an ordinary error rather
-than writing another layout.
+than writing another layout. The nested-class stub's check is the one
+compare of the receiver's guard with the guard its entry recorded, and a
+receiver that fails it is decided by the lookup the interpreter's send
+makes, which reads the receiver's own hidden slot, never by an error.
 
 Protects: [`runtime.slot.guard`](runtime.md#r-runtime.slot.guard),
 [`runtime.slot.read`](runtime.md#r-runtime.slot.read),

@@ -14415,7 +14415,8 @@ sends and the inline caches in machine code.
   a slot that holds no class yet; the leaf stub (`Leaf::Act`) for every
   other target machine code runs this way -- a private or `super` slot
   accessor or nested class accessor whose guard differs from the recorded
-  one, whose hidden slot lies past the stubs' or was not recorded, or that
+  one, any nested class accessor whose hidden slot lies past the stubs', a
+  private or `super` one whose slot was not recorded, or that
   came from the miss leaf, whose guard check runs as `act` runs it,
   straight from the site's entry when the send hit its site's own cell
   directly, answering a nested class already made and declining one to
@@ -14449,7 +14450,13 @@ sends and the inline caches in machine code.
   `--iterations 3` 2,549 to 2,598 ms on `master` against 889 to 893 ms;
   the seven micro sources at `--iterations 15` within the rounds' spread
   but `bench_while.ns`, 4% faster on the branch in every round, which no
-  send of a nested class reaches and the build spread covers.
+  send of a nested class reaches and the build spread covers. A program
+  of 400,000 nested-class sends, half private at depth 1 and half through
+  `super`, at `--iterations 15`: interpreted (`NS_NEXT_NO_JIT=1`) 25.3 to
+  25.7 ms on `master` against 26.0 to 26.6 ms, 1-4% slower -- the entry's
+  mixin and guard behind one `Rc` and `materialize`'s nested-class arm
+  out of line, which `vm::run`'s instruction budget asks -- and with the
+  JIT 26.0 to 26.9 ms against 2.0 to 2.1 ms.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
@@ -15175,10 +15182,9 @@ Strongtalk, V8 and HotSpot again for it.
   chain loads its hidden slot, and on a private or `super` chain compares
   the guard its entry recorded first, as a private slot accessor does
   ("Stage 4" below, "Sends, returns and the exit that materializes"
-  above); every other target -- a nested class's accessor on a public or
-  protected chain whose hidden slot lies past the stubs', a
-  `doesNotUnderstand:` handler, an unsafe row -- takes an exit, and the
-  interpreter runs the send. The stub is chosen
+  above), and one whose hidden slot lies past the stubs' takes the leaf
+  stub; every other target -- a `doesNotUnderstand:` handler, an unsafe
+  row -- takes an exit, and the interpreter runs the send. The stub is chosen
   from the target because the target is immutable
   (`r[vm.dispatch.method-never-changed-in-place]`).
 - **`SendMirror` runs a leaf-safe row through the leaf shim** and exits

@@ -475,9 +475,8 @@ pub(crate) const GETTER_STUBS: u32 = 64;
 pub(crate) const SETTER_STUBS: u32 = 64;
 
 /// How many hidden slots have a nested class accessor's stub of their
-/// own, and a guarded one for a private or `super` chain: a public or
-/// protected accessor whose slot lies past them is the interpreter's, a
-/// private or `super` one runs through the leaf stub.
+/// own, and a guarded one for a private or `super` chain: an accessor
+/// whose slot lies past them runs through the leaf stub.
 pub(crate) const NESTED_CLASS_STUBS: u32 = 64;
 
 /// How many parameter positions have a stub of their own: a quick
@@ -621,8 +620,8 @@ pub(crate) struct AccessorEntries {
 ///   checks and load; any other receiver goes on to the leaf stub;
 /// - the leaf stub, for every other target machine code runs this way --
 ///   a private or `super` slot accessor or nested class accessor whose
-///   guard differs from the recorded one or whose field is past the
-///   stubs', a setter past
+///   guard differs from the recorded one, one whose field is past the
+///   stubs' and any nested class accessor whose slot is, a setter past
 ///   `SETTER_STUBS`, a primitive that is a mirror send of a leaf-safe row,
 ///   a builtin class's accessor: the leaf runs `act`'s arm through the
 ///   shim (`Leaf::Act`) and answers its value, or the word no value is

@@ -661,12 +661,6 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
     `Integer`'s bit operations are the hottest left ("Templates for
     `Integer`'s bit operations" under "Planned: performance and
     representation").
-  - **A public or protected nested class's accessor whose hidden slot
-    lies past the `NESTED_CLASS_STUBS` slots exits machine code**
-    (`jit::stub_entry`), where a private or `super` one past them runs
-    through the leaf stub; no measured program has a class with that
-    many nested classes. Whether the public one should take the leaf
-    stub too is open.
   - **Every initializer invocation calls a leaf.** `Leaf::Initializer`
     decides the invocation afresh each time (`jit::sends::initialize`),
     so an instantiation calls it once per level that runs code, and once
