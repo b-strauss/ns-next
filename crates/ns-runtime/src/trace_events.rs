@@ -1575,7 +1575,7 @@ pub(crate) fn flush_due(mutator: &Mutator<'_>) -> bool {
             .jit
             .profile
             .as_ref()
-            .is_some_and(profile::ProfileTable::flush_due)
+            .is_some_and(|table| table.flush_due())
 }
 
 /// `deliveries` in order, each preceded by the description of every body

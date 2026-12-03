@@ -1300,7 +1300,7 @@ impl Interpreter {
             mutator.jit.profile = settings
                 .categories
                 .contains(crate::trace_events::TraceCategory::Profile)
-                .then(crate::trace_events::profile::ProfileTable::default);
+                .then(Box::default);
             mutator.jit.tracer.install(settings, sink);
             if mutator.jit.tracer.flush_due() {
                 crate::trace_events::flush(mutator);
