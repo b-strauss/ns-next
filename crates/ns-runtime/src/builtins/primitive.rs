@@ -1054,9 +1054,10 @@ impl MachineCall {
 /// operation's operands it takes; a `nil`, `true` or `false` receiver
 /// of `=` and an argument that is no future and no object of the
 /// receiver's application (its dispatch id); `Object>>==` and a Symbol's
-/// `=` with an argument that is no future -- in machine code
-/// (`jit::targets::assemble_accessor_stubs`). Each row marked with one
-/// has a stub of its own (`row_stub_index`).
+/// `=` with an argument that is no future; an Array's size, a String's or
+/// a Symbol's, and a String's code point at an index in range -- in
+/// machine code (`jit::targets::assemble_accessor_stubs`). Each row marked
+/// with one has a stub of its own (`row_stub_index`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowStub {
     /// An Array's `at:` (`collections::element_at`).
@@ -1066,6 +1067,19 @@ pub enum RowStub {
     ArrayAtPut,
     /// A ByteArray's `at:` (`bytes::element_at`).
     ByteArrayAt,
+    /// An Array's `size` (`collections::size`): its element count, read
+    /// from the header (`MacroAssembler::load_array_size`).
+    CollectionSize,
+    /// A String's or a Symbol's `size`, a byte string's or a wide one's
+    /// (`builtins::text`'s `Size` arm): its code points, counted from the
+    /// header (`MacroAssembler::load_string_size`).
+    StringSize,
+    /// A String's or a Symbol's `at:` (`builtins::text`'s `ElementAt`
+    /// arm): the code point a `SmallInteger` index from 1 to its size
+    /// names, as the `SmallInteger` the leaf answers, which allocates
+    /// nothing (`MacroAssembler::load_code_point`); every other index is
+    /// the leaf's, which raises.
+    StringAt,
     /// A ByteArray's `at:put:` (`bytes::element_at_put`).
     ByteArrayAtPut,
     /// The `Float` operation the row's primitive is
@@ -1603,12 +1617,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
-    // every error write nothing (`builtins::text`).
-    leaf(mirror(
-        "stringSize:ifFail:",
-        "size",
-        Primitive::String(StringPrimitive::Size),
-    )),
+    // every error write nothing (`builtins::text`). Its stub answers a
+    // String's and a Symbol's size, `String>>size`'s.
+    stubbed(
+        mirror(
+            "stringSize:ifFail:",
+            "size",
+            Primitive::String(StringPrimitive::Size),
+        ),
+        RowStub::StringSize,
+    ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
     // every error write nothing (`builtins::text`).
@@ -1687,12 +1705,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads or allocates an Array, and stores into one, through the
     // write barrier, only once the index or the range is checked, so that a
-    // decline and every error write nothing (`builtins::collections`).
-    leaf(mirror(
-        "collectionSize:ifFail:",
-        "size",
-        Primitive::Collection(CollectionPrimitive::Size),
-    )),
+    // decline and every error write nothing (`builtins::collections`). Its
+    // stub answers an Array's size, `Array>>size`'s.
+    stubbed(
+        mirror(
+            "collectionSize:ifFail:",
+            "size",
+            Primitive::Collection(CollectionPrimitive::Size),
+        ),
+        RowStub::CollectionSize,
+    ),
     // Leaf: reads or allocates an Array, and stores into one, through the
     // write barrier, only once the index or the range is checked, so that a
     // decline and every error write nothing (`builtins::collections`).
@@ -2148,12 +2170,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
-    // every error write nothing (`builtins::text`).
-    leaf(mirror(
-        "string:at:ifFail:",
-        "at:",
-        Primitive::String(StringPrimitive::ElementAt),
-    )),
+    // every error write nothing (`builtins::text`). Its stub answers the
+    // code point an index in range names, `String>>at:`'s.
+    stubbed(
+        mirror(
+            "string:at:ifFail:",
+            "at:",
+            Primitive::String(StringPrimitive::ElementAt),
+        ),
+        RowStub::StringAt,
+    ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
     // every error write nothing (`builtins::text`).

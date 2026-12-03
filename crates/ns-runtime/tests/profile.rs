@@ -1707,3 +1707,72 @@ fn identity_and_symbol_equality_call_no_leaf() {
     assert_eq!(interpreted, 18000);
     assert_eq!(run_answer(IDENTITY_AND_SYMBOLS_COMPARED, true), interpreted);
 }
+
+/// An Array's, a String's and a Symbol's sizes and a String's elements,
+/// a byte string's and one of code points above 255, two thousand turns:
+/// `Array>>size`'s fast path is the row `collectionSize:ifFail:`,
+/// `String>>size`'s `stringSize:ifFail:` and `String>>at:`'s
+/// `string:at:ifFail:`.
+const SIZES_AND_STRING_ELEMENTS: &str = indoc! {"
+    class SizesAndStringElements = Object new () (
+      sizeOf: collection = (
+        ^collection size.
+      )
+
+      element: index of: text = (
+        ^text at: index.
+      )
+
+      measure: array text: text wide: wide = (
+        ^(sizeOf: array)
+            + (sizeOf: text)
+            + (sizeOf: wide)
+            + (sizeOf: #forward)
+            + (element: 1 of: text)
+            + (element: 7 of: text)
+            + (element: 1 of: wide)
+            + (element: 3 of: wide)
+            + (element: 2 of: #forward).
+      )
+
+      public run = (
+        |
+          array = Array new: 5.
+          text = 'forward'.
+          wide = 'ΩmΣ'.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | sum:: sum + (measure: array text: text wide: wide)].
+        ^sum.
+      )
+    )
+"};
+
+/// An Array's, a String's and a Symbol's sizes and a String's elements
+/// read in a loop run in machine code: the rows' stubs answer for every
+/// receiver of the row's format and every index in range, so that no
+/// mirror method leaf is called after the loop's bodies are compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn sizes_and_string_elements_call_no_leaf() {
+    let profile = profile_of(SIZES_AND_STRING_ELEMENTS, |_| {});
+    for selector in [
+        "collectionSize:ifFail:",
+        "stringSize:ifFail:",
+        "string:at:ifFail:",
+    ] {
+        let calls = mirror_method_calls(&profile, selector);
+        assert!(
+            calls < 50,
+            "the leaf of {selector} was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+    }
+    let interpreted = run_answer(SIZES_AND_STRING_ELEMENTS, false);
+    // 5 + 7 + 3 + 7 + $f + $d + Ω + Σ + $o, two thousand times.
+    assert_eq!(
+        interpreted,
+        2000 * (5 + 7 + 3 + 7 + 102 + 100 + 937 + 931 + 111)
+    );
+    assert_eq!(run_answer(SIZES_AND_STRING_ELEMENTS, true), interpreted);
+}

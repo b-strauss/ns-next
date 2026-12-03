@@ -1411,7 +1411,9 @@ const _: () = assert!(crate::mixin::DispatchId::NONE.bits() == 0);
 /// or a ByteArray's row, the element its index, in the send's slot 0,
 /// names -- read, or written with the value in slot 1 and the value
 /// answered -- once the receiver and the index are checked as the row's
-/// leaf checks them; for a `Float` row, its operation on the receiver
+/// leaf checks them; for an Array's and a String's `size`, its element
+/// count or its code points, and for a String's `at:`, the code point its
+/// index in slot 0 names; for a `Float` row, its operation on the receiver
 /// and, for a binary one, the argument in slot 0 (`floats::emit`); for
 /// `value:sameAs:ifFail:`, whether a `nil`, `true` or `false` receiver
 /// equals the argument in slot 0 (`MacroAssembler::constant_identity`).
@@ -1433,10 +1435,9 @@ fn emit_row_stub(
     let (entry, fallback) = (assembler.label(), assembler.label());
     assembler.bind(entry);
     assembler.enter_called();
-    // A unary operation's send has no slot 0, so its stub reads none.
-    // Only a float stub's row has one (`every_row_with_a_float_operation_has_the_float_stub`).
+    // A unary row's send has no slot 0, so its stub reads none.
     let float_operation = FloatOperation::of_primitive(MIRROR[row].primitive);
-    if float_operation.is_none_or(|operation| operation.argument_count() > 0) {
+    if MIRROR[row].leaf_arity() > 0 {
         assembler.load(Width::Word64, index, argument_slot(roles, 0));
     }
     match (stub, float_operation) {
@@ -1477,6 +1478,15 @@ fn emit_row_stub(
             assembler.move_register(spare, answer);
             assembler.shift_right_logical(spare, layout.tag_bits);
             assembler.store(Width::Byte, word_at(element), spare);
+        }
+        (RowStub::CollectionSize, _) => {
+            macro_assembler.load_array_size(receiver, answer, fallback);
+        }
+        (RowStub::StringSize, _) => {
+            macro_assembler.load_string_size(receiver, answer, fallback);
+        }
+        (RowStub::StringAt, _) => {
+            macro_assembler.load_code_point(receiver, index, (element, answer), fallback);
         }
         (RowStub::Float, None) => {
             unreachable!("internal: a row with a float stub is a float operation's");

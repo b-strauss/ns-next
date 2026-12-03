@@ -12934,3 +12934,157 @@ ns_runtime::for_each_lowering! {
         assert_eq!(run_compared(SYMBOLS_AND_STRINGS, lowering, true), interpreted);
     }
 }
+
+/// A String's elements and sizes probed at every bound after the reading
+/// methods' cells recorded `String>>at:`, `String>>size` and `Array>>size`
+/// for an index in range: index 0, 1, the size, one past it, a negative
+/// one, the largest and the smallest `SmallInteger`, a `LargeInteger`,
+/// indices that are no Integer -- `false` and `true` among them, whose
+/// words shifted as a `SmallInteger`'s would be 1 and 2 -- and a future of
+/// one, on a byte string, a string of code points above 255, an empty one
+/// and a Symbol; an instance of a program's subclass of `String` and of
+/// `Array`, of no
+/// string's and no Array's format, whose `at:` and `size` the leaves
+/// decline and the superclasses refuse; and a byte string and a wide one
+/// long enough that their headers' counts lie in overflow words, and an
+/// Array as long. Each probe answers the code point, the size, or -1 for
+/// an error, folded into one number in order.
+const STRING_ELEMENTS_AT_THE_BOUNDS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      class Text = String () ()
+
+      class Row = Array () ()
+
+      element: index of: text = (
+        ^[text at: index] on: Error do: [:error | -1].
+      )
+
+      sizeOf: collection = (
+        ^[collection size] on: Error do: [:error | -1].
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          text = 'forward'.
+          wide = 'ΩmΣ'.
+          empty = ''.
+          warmed ::= 0.
+          answer ::= 0.
+          long ::= text.
+          wideLong ::= wide.
+        |
+        1 to: 9 do: [:index |
+          long:: long , long.
+          wideLong:: wideLong , wideLong.
+        ].
+        1 to: 100 do: [:index |
+          warmed:: warmed + (element: 2 of: text) + (element: 2 of: wide)
+              + (sizeOf: text) + (sizeOf: wide) + (sizeOf: (Array new: 2)).
+        ].
+        answer:: fold: warmed into: answer.
+        answer:: fold: (element: 0 of: text) into: answer.
+        answer:: fold: (element: 1 of: text) into: answer.
+        answer:: fold: (element: 7 of: text) into: answer.
+        answer:: fold: (element: 8 of: text) into: answer.
+        answer:: fold: (element: -1 of: text) into: answer.
+        answer:: fold: (element: 1152921504606846975 of: text) into: answer.
+        answer:: fold: (element: -1152921504606846976 of: text) into: answer.
+        answer:: fold: (element: 100000000000000000000000 of: text) into: answer.
+        answer:: fold: (element: nil of: text) into: answer.
+        answer:: fold: (element: false of: text) into: answer.
+        answer:: fold: (element: true of: text) into: answer.
+        answer:: fold: (element: 1.0 of: text) into: answer.
+        answer:: fold: (element: (Future computing: [2]) of: text) into: answer.
+        answer:: fold: (element: 0 of: wide) into: answer.
+        answer:: fold: (element: 1 of: wide) into: answer.
+        answer:: fold: (element: 3 of: wide) into: answer.
+        answer:: fold: (element: 4 of: wide) into: answer.
+        answer:: fold: (element: 1 of: empty) into: answer.
+        answer:: fold: (element: 0 of: empty) into: answer.
+        answer:: fold: (element: 2 of: #forward) into: answer.
+        answer:: fold: (element: 8 of: #forward) into: answer.
+        answer:: fold: (sizeOf: empty) into: answer.
+        answer:: fold: (sizeOf: wide) into: answer.
+        answer:: fold: (sizeOf: #forward) into: answer.
+        answer:: fold: (sizeOf: (Array new: 0)) into: answer.
+        answer:: fold: (sizeOf: (Future computing: ['forward'])) into: answer.
+        answer:: fold: (element: 1 of: Text new) into: answer.
+        answer:: fold: (sizeOf: Text new) into: answer.
+        answer:: fold: (sizeOf: Row new) into: answer.
+        answer:: fold: (sizeOf: long) into: answer.
+        answer:: fold: (element: 3584 of: long) into: answer.
+        answer:: fold: (element: 3585 of: long) into: answer.
+        answer:: fold: (sizeOf: wideLong) into: answer.
+        answer:: fold: (element: 1536 of: wideLong) into: answer.
+        answer:: fold: (element: 1537 of: wideLong) into: answer.
+        answer:: fold: (sizeOf: (Array new: 300)) into: answer.
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The row stubs of `string:at:ifFail:`, `stringSize:ifFail:` and
+    /// `collectionSize:ifFail:` answer as the rows' leaves at every bound:
+    /// an index in range of a byte string or a wide one reads its code
+    /// point, and every other index, receiver and argument goes on to the
+    /// leaf, which raises or sees a future through, so that every answer
+    /// is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn string_at_answers_as_the_leaf_at_every_bound(lowering) {
+        let probes: [i64; 37] = [
+            100 * (111 + 109 + 7 + 3 + 2),
+            -1,
+            102,
+            100,
+            -1,
+            -1,
+            -1,
+            -1,
+            -1,
+            -1,
+            -1,
+            -1,
+            -1,
+            111,
+            -1,
+            937,
+            931,
+            -1,
+            -1,
+            -1,
+            111,
+            -1,
+            0,
+            3,
+            7,
+            0,
+            7,
+            -1,
+            -1,
+            -1,
+            3584,
+            100,
+            -1,
+            1536,
+            931,
+            -1,
+            300,
+        ];
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(STRING_ELEMENTS_AT_THE_BOUNDS, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(STRING_ELEMENTS_AT_THE_BOUNDS, lowering, true), interpreted);
+    }
+}

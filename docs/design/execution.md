@@ -14416,13 +14416,17 @@ sends and the inline caches in machine code.
   with a stub of its own (`MachineCall::Stub`) -- an Array's or a ByteArray's
   `at:` and `at:put:`, a `Float` row ("Floats in machine code"),
   `value:sameAs:ifFail:` (`RowStub::ConstantIdentity`),
-  `object:identicalTo:ifFail:` (`RowStub::Identical`) and
-  `symbol:equals:ifFail:` (`RowStub::SymbolEquals`) -- which reads or
+  `object:identicalTo:ifFail:` (`RowStub::Identical`),
+  `symbol:equals:ifFail:` (`RowStub::SymbolEquals`), an Array's `size`
+  (`RowStub::CollectionSize`) and a String's `size` and `at:`
+  (`RowStub::StringSize`, `RowStub::StringAt`) -- which reads or
   writes the element a `SmallInteger`
   index in range names, its bounds the header's count or the overflow word's,
   a ByteArray's data at the first 32-byte offset at or after its field 0, as
   `heap/object.rs` computes it, an Array's store through the inline barrier,
-  or answers whether a `nil`, `true` or `false` receiver equals the
+  a String's code point, a byte or a 32-bit unit by its format,
+  or answers an Array's element count or a String's code points, whether a
+  `nil`, `true` or `false` receiver equals the
   argument, whether two words are identical, or whether a Symbol equals
   the argument, and goes on to the row's mirror method stub for every other case, so that
   the row's failures stay its leaf's (`r[vm.machine.row-stub-as-leaf]`); a nested class's accessor on a public or
@@ -14548,6 +14552,39 @@ sends and the inline caches in machine code.
   133.7 to 140.3 ms with them; CD 2,541 to 2,552 ms, 877.6 to 881.5 ms
   and 855.4 to 858.2 ms. No micro source compares objects by `==` or
   symbols, so none was timed.
+
+  `collectionSize:ifFail:`'s, `stringSize:ifFail:`'s and
+  `string:at:ifFail:`'s stubs took `Array>>size`, `String>>size` and
+  `String>>at:` out of the leaf (the same plan, Task 6). Each takes
+  only the receiver its leaf takes, by the header's format alone, as the
+  leaf asks nothing of the class: `RowStub::CollectionSize`
+  (`MacroAssembler::load_array_size`) an Array's format, answering the
+  header's count or the overflow word's less the class word;
+  `RowStub::StringSize` (`load_string_size`) a byte string's or a wide
+  string's, answering the data words times the units a word holds less
+  the unused units of the last, as `PackedString::new` counts them
+  (`MachineLayout::string_units`); `RowStub::StringAt`
+  (`load_code_point`) the same receivers and a `SmallInteger` index from
+  1 to the size, answering the byte or the 32-bit unit the index names
+  as the `SmallInteger` the leaf answers. Every other receiver -- an
+  instance of a program's subclass of `String` or `Array`, which the
+  leaf declines -- and every other index, `false` and `true` among them,
+  whose words shifted as a `SmallInteger`'s are 1 and 2, goes on to the
+  leaf, which raises or sees a future through. One untimed iteration's
+  profile counted Havlak's 7,532,374 `mirror-method:collectionSize:ifFail:`
+  of 25,378,375 counts, NBody's 1,500,017 of 1,751,503, and Json's
+  26,418 `mirror-method:stringSize:ifFail:` and 25,818
+  `mirror-method:string:at:ifFail:` of 76,166; with the stubs none
+  counts one, Havlak 16,268,397 counts in all, NBody 251,486 -- the
+  250,001 left are `Array>>do:`'s `collectionSize:` sent to the mirror
+  in its body, through the leaf shim -- and Json 20,042. Interim
+  measurement (one pinned build of `master`, of the branch before the
+  stubs and of the branch with them, `bench --iterations 3`, three
+  rounds, the processes pinned to the performance cores): Havlak 776.0
+  to 780.3 ms on `master`, 759.1 to 767.1 ms before the stubs and 701.5
+  to 705.7 ms with them; NBody 263.2 to 265.2 ms, 261.1 to 263.0 ms and
+  247.4 to 249.8 ms. No micro source sends `size` or a String's `at:`,
+  so none was timed.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
@@ -15326,8 +15363,9 @@ or more, and a result to box with eden full. The goldens under
   in `MIRROR` (`builtins/primitive.rs`), and its cell names a stub of
   its own, one per marked row in row order (`row_stub_index`; 30 float
   rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:`,
-  `value:sameAs:ifFail:`, `object:identicalTo:ifFail:` and
-  `symbol:equals:ifFail:`), which
+  `value:sameAs:ifFail:`, `object:identicalTo:ifFail:`,
+  `symbol:equals:ifFail:`, `collectionSize:ifFail:`,
+  `stringSize:ifFail:` and `string:at:ifFail:`), which
   runs the operation and continues at the row's mirror method stub
   wherever it declines, so that the row's failures stay its leaf's
   (`targets::emit_row_stub`). This is Cog's compiled primitive

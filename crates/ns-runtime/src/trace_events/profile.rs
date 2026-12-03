@@ -284,8 +284,9 @@ pub enum DeclinedStub {
     Closure,
     /// A row stub other than a `Float` row's -- an Array's or a
     /// ByteArray's element access, `value:sameAs:ifFail:`'s comparison of
-    /// `nil`, `true` or `false`, `Object>>==`'s identity, a Symbol's `=`
-    /// -- whose fallback, the row's leaf, declined (`row`).
+    /// `nil`, `true` or `false`, `Object>>==`'s identity, a Symbol's `=`,
+    /// an Array's or a String's size, a String's code point -- whose
+    /// fallback, the row's leaf, declined (`row`).
     Row,
     /// A `Float` row's stub, whose fallback, the row's leaf, declined
     /// (`float`).

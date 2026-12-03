@@ -2964,6 +2964,202 @@ impl MacroAssembler {
         assembler.add(address, index);
     }
 
+    /// `size :=` the element count of the `Array` `object` names, as the
+    /// `SmallInteger` `collections::size` answers it: jumps to `failed`,
+    /// nothing written, unless `object` names an object of an `Array`'s
+    /// format (`Format::IndexablePointers`), which is all the leaf asks --
+    /// the header's count, or the overflow word's, less its class word.
+    /// `object` is kept; clobbers the flags and the idiom scratch
+    /// register.
+    pub(crate) fn load_array_size(&mut self, object: Register, size: Register, failed: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let scratch = self.roles.idiom_scratch;
+        debug_assert!(
+            distinct(&[object, size, scratch]),
+            "internal: a size's registers are distinct and none is the idiom scratch register"
+        );
+        self.load_object_header(object, scratch, failed);
+        self.jump_unless_format(scratch, layout.indexable_pointers_format, failed);
+        self.assembler
+            .shift_right_logical(scratch, layout.word_count_shift);
+        self.load_overflow_count(object, scratch);
+        let assembler = &mut self.assembler;
+        assembler.move_register(size, scratch);
+        assembler.add_immediate(size, -1);
+        assembler.shift_left(size, layout.tag_bits);
+        self.tag_small_integer(size);
+    }
+
+    /// `size :=` the code points of the String or Symbol `object` names,
+    /// a byte string or a wide one, as the `SmallInteger`
+    /// `builtins::text`'s `Size` arm answers it: jumps to `failed`,
+    /// having written nothing but `size`, unless `object` names an object
+    /// of a string's format, which is all the leaf asks
+    /// (`Heap::string_size`). `object` is kept; clobbers the flags and
+    /// the idiom scratch register.
+    pub(crate) fn load_string_size(&mut self, object: Register, size: Register, failed: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let scratch = self.roles.idiom_scratch;
+        debug_assert!(
+            distinct(&[object, size, scratch]),
+            "internal: a size's registers are distinct and none is the idiom scratch register"
+        );
+        self.load_object_header(object, scratch, failed);
+        let (wide, counted) = (self.assembler.label(), self.assembler.label());
+        self.branch_on_string_format(scratch, size, wide, failed);
+        let [wide_units, byte_units] = layout.string_units;
+        self.count_code_points(object, scratch, size, byte_units);
+        self.assembler.jump(counted);
+        self.assembler.bind(wide);
+        self.count_code_points(object, scratch, size, wide_units);
+        let assembler = &mut self.assembler;
+        assembler.bind(counted);
+        assembler.move_register(size, scratch);
+        assembler.shift_left(size, layout.tag_bits);
+        self.tag_small_integer(size);
+    }
+
+    /// `code_point :=` the code point the one-based `index` names of the
+    /// String or Symbol `object` names, as the `SmallInteger`
+    /// `builtins::text`'s `ElementAt` arm answers it: jumps to `failed`,
+    /// having written nothing but `index`, `address` and `code_point`,
+    /// unless `object` names an object of a string's format and `index`
+    /// holds a `SmallInteger` from 1 to its size, as the leaf, which
+    /// raises for every other index, finds it. A byte string's unit is its
+    /// byte, a wide one's a 32-bit half of a word, the low half first, as
+    /// `PackedString::code_point_at` reads them, at the addresses a
+    /// little-endian machine -- every target with a JIT -- holds them at.
+    /// `object` is kept; clobbers the flags, `index`, `address` and the
+    /// idiom scratch register.
+    pub(crate) fn load_code_point(
+        &mut self,
+        object: Register,
+        index: Register,
+        (address, code_point): (Register, Register),
+        failed: Label,
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let scratch = self.roles.idiom_scratch;
+        debug_assert!(
+            distinct(&[object, index, address, code_point, scratch]),
+            "internal: a code point's registers are distinct and none is the idiom scratch register"
+        );
+        self.load_object_header(object, scratch, failed);
+        let assembler = &mut self.assembler;
+        assembler.test_immediate(index, layout.small_integer_tag);
+        assembler.jump_if(Condition::Equal, failed);
+        let (wide, read) = (assembler.label(), assembler.label());
+        self.branch_on_string_format(scratch, code_point, wide, failed);
+        let [wide_units, byte_units] = layout.string_units;
+        for (units, width) in [(byte_units, Width::Byte), (wide_units, Width::Word32)] {
+            if width == Width::Word32 {
+                self.assembler.bind(wide);
+            }
+            self.count_code_points(object, scratch, code_point, units);
+            // The index's position, below 0 -- past every size, unsigned --
+            // for an index below 1, and its unit's byte offset: a word's
+            // bytes over the units it holds.
+            let assembler = &mut self.assembler;
+            assembler.shift_right_arithmetic(index, layout.tag_bits);
+            assembler.add_immediate(index, -1);
+            assembler.compare(index, scratch);
+            assembler.jump_if(Condition::AboveOrEqual, failed);
+            let unit_bytes_shift = WORD_SHIFT - units.0;
+            if unit_bytes_shift > 0 {
+                assembler.shift_left(index, unit_bytes_shift);
+            }
+            assembler.move_register(address, object);
+            assembler.add(address, self.roles.object_space);
+            assembler.add(address, index);
+            assembler.load(
+                width,
+                code_point,
+                Memory {
+                    base: address,
+                    displacement: layout.fields_displacement,
+                },
+            );
+            if width == Width::Byte {
+                assembler.jump(read);
+            }
+        }
+        let assembler = &mut self.assembler;
+        assembler.bind(read);
+        assembler.shift_left(code_point, layout.tag_bits);
+        self.tag_small_integer(code_point);
+    }
+
+    /// `header :=` the header word of the object the word in `object`
+    /// names; jumps to `failed`, nothing written, unless `object` holds an
+    /// object's word. `object` is kept; clobbers the flags.
+    fn load_object_header(&mut self, object: Register, header: Register, failed: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let object_space = self.roles.object_space;
+        self.jump_unless_object_word(object, failed);
+        let assembler = &mut self.assembler;
+        assembler.move_register(header, object);
+        assembler.add(header, object_space);
+        assembler.load(
+            Width::Word64,
+            header,
+            Memory {
+                base: header,
+                displacement: layout.header_displacement,
+            },
+        );
+    }
+
+    /// Jumps to `wide` if the header word in `header` is a wide string's
+    /// (`Format::ThirtyTwoBit`), goes on if it is a byte string's
+    /// (`Format::Bytes`), and jumps to `failed` for every other format,
+    /// as `PackedString::new` tells them (`MachineLayout::string_formats`).
+    /// `header` is kept; clobbers the flags and `scratch`.
+    fn branch_on_string_format(
+        &mut self,
+        header: Register,
+        scratch: Register,
+        wide: Label,
+        failed: Label,
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let [(wide_mask, wide_format), (byte_mask, byte_format)] = layout.string_formats;
+        let assembler = &mut self.assembler;
+        assembler.move_register(scratch, header);
+        assembler.and_immediate(scratch, wide_mask);
+        assembler.compare_immediate(scratch, wide_format);
+        assembler.jump_if(Condition::Equal, wide);
+        assembler.move_register(scratch, header);
+        assembler.and_immediate(scratch, byte_mask);
+        assembler.compare_immediate(scratch, byte_format);
+        assembler.jump_if(Condition::NotEqual, failed);
+    }
+
+    /// `header :=` the code points of the string `object` names, its
+    /// header word in `header` when called and `units` its format's
+    /// (`MachineLayout::string_units`): its data words -- the header's
+    /// count, or the overflow word's, less its class word -- times the
+    /// units a word holds, less the unused units of the last, as
+    /// `PackedString::new` counts them. Clobbers the flags and `unused`.
+    fn count_code_points(
+        &mut self,
+        object: Register,
+        header: Register,
+        unused: Register,
+        (units_shift, unused_mask): (u8, i32),
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let assembler = &mut self.assembler;
+        assembler.move_register(unused, header);
+        assembler.shift_right_logical(unused, layout.unused_bytes_shift);
+        assembler.and_immediate(unused, unused_mask);
+        assembler.shift_right_logical(header, layout.word_count_shift);
+        self.load_overflow_count(object, header);
+        let assembler = &mut self.assembler;
+        assembler.add_immediate(header, -1);
+        assembler.shift_left(header, units_shift);
+        assembler.subtract(header, unused);
+    }
+
     /// Jumps to `failed` unless `value` holds the word of an object: an
     /// object's tag, and not the word 0, which `Word::object_offset`
     /// refuses. Clobbers the flags.

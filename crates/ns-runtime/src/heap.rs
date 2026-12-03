@@ -982,6 +982,11 @@ pub(crate) struct MachineLayout {
     /// word and the bits it leaves for that format (`header::STRING_FORMATS`),
     /// the formats `Heap::is_string` takes.
     pub(crate) string_formats: [(i32, i32); 2],
+    /// For each of `string_formats`, in its order, how far 1 is shifted
+    /// to be the code points one data word holds, and the mask of the
+    /// unused units' count, once shifted down by `unused_bytes_shift`
+    /// (`PackedString::new`'s size, `Header::unused`).
+    pub(crate) string_units: [(u8, i32); 2],
     /// The builtin field's word of the class `Symbol` (`Heap::class_builtin`),
     /// which `Heap::is_symbol` asks of an object's class.
     pub(crate) symbol_builtin_word: i32,
@@ -10854,6 +10859,19 @@ impl<'gc> Heap<'gc> {
                 FIELDS + class_field::VALUE_CLASS_REFUSAL,
             ),
             string_formats: header::STRING_FORMATS.map(|(mask, bits)| (small(mask), small(bits))),
+            string_units: header::STRING_FORMAT_KINDS.map(|format| {
+                let Some(units) = object::units_per_word(format) else {
+                    unreachable!("internal: a string's format holds units");
+                };
+                debug_assert!(
+                    units.is_power_of_two(),
+                    "internal: a shift counts a word's units"
+                );
+                (
+                    small_count(units.trailing_zeros()),
+                    small(u64::from(format.unused_limit())),
+                )
+            }),
             symbol_builtin_word: small(count_word(BuiltinClass::Symbol as usize).bits()),
             frame_sender_displacement: displacement(FIELDS + frame_field::SENDER),
             frame_home_displacement: displacement(FIELDS + frame_field::HOME),

@@ -1,0 +1,13 @@
+rules = ["semantics.literal.string", "semantics.literal.symbol", "vm.dispatch.future-seen-through", "vm.machine.row-stub-as-leaf"]
+stdout = '''
+305000
+16000
+538000
+1967000
+538000
+-2000
+99000
+3584
+111
+3
+'''

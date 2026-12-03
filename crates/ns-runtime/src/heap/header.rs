@@ -67,9 +67,13 @@ pub(super) const ALIGNED_BYTES_BITS: u64 = (Format::AlignedBytes as u64) << FORM
 /// as `PackedString::new` takes it -- for machine code's test of a
 /// Symbol.
 pub(super) const STRING_FORMATS: [(u64, u64); 2] = [
-    string_format(Format::ThirtyTwoBit),
-    string_format(Format::Bytes),
+    string_format(STRING_FORMAT_KINDS[0]),
+    string_format(STRING_FORMAT_KINDS[1]),
 ];
+
+/// The formats `STRING_FORMATS` tests for, in its order: a wide string's,
+/// then a byte string's.
+pub(super) const STRING_FORMAT_KINDS: [Format; 2] = [Format::ThirtyTwoBit, Format::Bytes];
 
 const fn string_format(format: Format) -> (u64, u64) {
     (
@@ -159,8 +163,9 @@ impl Format {
         }
     }
 
-    /// The most units the last word of this format can leave unused.
-    const fn unused_limit(self) -> u8 {
+    /// The most units the last word of this format can leave unused, and
+    /// the mask of the format code's bits that count them.
+    pub(super) const fn unused_limit(self) -> u8 {
         match self {
             Format::ThirtyTwoBit => 1,
             Format::Bytes | Format::AlignedBytes => 7,

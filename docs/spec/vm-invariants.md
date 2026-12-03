@@ -2856,10 +2856,19 @@ boxed floats of the same bits, never arises there;
 `symbol:equals:ifFail:`'s only for a receiver that is a Symbol, a
 string's format and the class whose builtin is `Symbol`'s, and an
 argument that is no future, a String of the receiver's text answered
-unequal as the leaf answers it.
+unequal as the leaf answers it; `collectionSize:ifFail:`'s only for a
+receiver of an Array's format, and `stringSize:ifFail:`'s and
+`string:at:ifFail:`'s only for one of a byte string's or a wide
+string's format, which is all those leaves ask of the receiver -- its
+class unread -- and `string:at:ifFail:`'s only for a `SmallInteger`
+index from 1 to the size, answering the code point as the leaf does, a
+`SmallInteger`, so that every index out of range, every other index
+and a future index are the leaf's, which raises or sees the future
+through.
 
 Protects:
 [`semantics.value.identity`](language/semantics.md#r-semantics.value.identity),
+[`semantics.literal.string`](language/semantics.md#r-semantics.literal.string),
 [`semantics.literal.symbol`](language/semantics.md#r-semantics.literal.symbol),
 [`semantics.slot.simultaneous`](language/semantics.md#r-semantics.slot.simultaneous),
 [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror)
