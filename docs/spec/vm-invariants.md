@@ -218,9 +218,8 @@ application, and records at each interrupt point the **write-backs**
 that make the frame the interpreter's; a guard that fails **traps**,
 leaving the copy for the baseline code. A **stretch** is the run of
 compiled frames machine code pushed since it was entered, at its **entry
-frame**. A body whose own exits keep handing its frames to the
-interpreter is **abandoned** -- its code freed -- and **revived** later;
-a call refused for what its callee is counts against no caller. A method body's **dispatching word**, among its
+frame**. A body that keeps exiting is **abandoned** -- its code freed --
+and **revived** later. A method body's **dispatching word**, among its
 data words, names its block of dispatching rows. An optimized copy
 records its **dependencies** -- what it inlined and what it assumed --
 and is **invalidated** when one changes, **retired** when it keeps

@@ -256,9 +256,8 @@ fn summed(events: &[TraceEvent]) -> BTreeMap<String, u64> {
 
 /// A send its receiver's class answers in its own `doesNotUnderstand:`,
 /// whose cell names the refusing stub: every compiled call of it is
-/// refused, for what its target is, which spends no exit budget of the
-/// body that makes it, so that that body is never abandoned and its every
-/// call is refused.
+/// refused, until the body that makes it has spent its exit budget and
+/// is abandoned.
 const DECLINING: &str = indoc! {"
     class Declining = Object new () (
       class Handler = () (
@@ -294,10 +293,7 @@ fn a_declined_send_is_counted_at_its_site() {
     assert_eq!(refused.body, Some("[] in Declining>>run"), "{refused:?}");
     assert!(refused.program_counter.is_some(), "{refused:?}");
     assert_eq!(refused.receiver, Some("Declining/Handler"), "{refused:?}");
-    // Refused for what its target is, the block's calls spend none of its
-    // exit budget: it is never abandoned, and every call it makes in
-    // machine code is refused, far more than the budget's 64.
-    assert!(refused.count > 1_900, "{refused:?}");
+    assert!(refused.count > 0, "{refused:?}");
     let totals = totals(&profile.events);
     assert_eq!(totals.get("push-refused:refusing"), Some(&refused.count));
     assert_eq!(totals, summed(&profile.events), "each total sums its kind");
@@ -443,81 +439,6 @@ fn a_refused_miss_names_its_reason() {
     );
 }
 
-/// Havlak's `IdentityDictionary` in brief: every `IdentityTable` has an
-/// `IdentityEntry` class of its own, made at its first use, whose
-/// accessor's stub declines while the class is not made yet, and 500
-/// tables are made in a loop.
-const NESTED_PER_ENCLOSING_OBJECT: &str = indoc! {"
-    class Nested = Object new () (
-      class Table = Object new () (
-        protected class Entry key: key = Object new (
-          |
-            public key = key.
-          |
-        ) ()
-      )
-
-      class IdentityTable = Table new () (
-        protected class IdentityEntry key: key = Entry key: key () ()
-
-        public make: key = (
-          ^(IdentityEntry key: key) key.
-        )
-      )
-
-      public run = (
-        | sum ::= 0. |
-        1 to: 500 do: [:index | sum:: sum + (IdentityTable new make: index)].
-        ^sum.
-      )
-    )
-"};
-
-/// A call refused because the nested class its accessor answers is not
-/// made yet for this enclosing object is no fault of the caller's code:
-/// no body is abandoned for it, whether the profile counts or not.
-// spec: vm.machine.tracing-changes-nothing
-#[test]
-fn a_nested_class_made_per_enclosing_object_abandons_nothing() {
-    for categories in [
-        &[TraceCategory::Profile, TraceCategory::Compile][..],
-        &[TraceCategory::Compile][..],
-    ] {
-        let profile = profiled(
-            NESTED_PER_ENCLOSING_OBJECT,
-            categories,
-            Printing::default(),
-            false,
-            |_| {},
-        );
-        let abandoned: Vec<&TraceEvent> = profile
-            .events
-            .iter()
-            .filter(|event| matches!(event.kind, TraceEventKind::Abandoned { .. }))
-            .collect();
-        assert!(abandoned.is_empty(), "{categories:?}: {abandoned:?}");
-        assert!(
-            profile.statistics.pushes_refused > 0,
-            "{categories:?}: the accessor's calls were refused"
-        );
-    }
-}
-
-/// A block whose `+` of a future, which neither the row's stub nor its
-/// leaf sees through, refuses every compiled call of it, at the block's
-/// own send, until the block has spent its exit budget and is abandoned.
-const LEAVING: &str = indoc! {"
-    class Leaving usingPlatform: platform = Object new (
-      | one = platform kernel Future computing: [1]. |
-    ) (
-      public run = (
-        | sum ::= 0. |
-        1 to: 2000 do: [:index | sum:: sum + (index + one)].
-        ^sum.
-      )
-    )
-"};
-
 /// A body whose machine code is freed -- abandoned for its exits --
 /// before the profile is delivered keeps its counts and its name: the
 /// count is delivered about the body the code-zone event names freed.
@@ -525,10 +446,10 @@ const LEAVING: &str = indoc! {"
 #[test]
 fn a_freed_bodys_counts_keep_its_name() {
     let profile = profiled(
-        LEAVING,
+        DECLINING,
         &[TraceCategory::Profile, TraceCategory::CodeZone],
         Printing::default(),
-        true,
+        false,
         |_| {},
     );
     let freed = profile
@@ -546,7 +467,7 @@ fn a_freed_bodys_counts_keep_its_name() {
         })
         .unwrap_or_else(|| panic!("the block is abandoned: {:?}", profile.events));
     let freed_body = freed.body.clone().expect("a freed body is named");
-    assert_eq!(freed_body.name, "[] in Leaving>>run");
+    assert_eq!(freed_body.name, "[] in Declining>>run");
     let refused = profile
         .events
         .iter()
@@ -554,7 +475,7 @@ fn a_freed_bodys_counts_keep_its_name() {
             matches!(
                 event.kind,
                 TraceEventKind::Counted {
-                    kind: ProfileKind::PushRefused(DeclinedStub::Float),
+                    kind: ProfileKind::PushRefused(DeclinedStub::Refusing),
                     ..
                 }
             )

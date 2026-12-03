@@ -12636,53 +12636,6 @@ exhausted zone holds still counts, as one for a callee compiled here
 against another feedback base does: neither is compiled at the next
 entries, so a hot caller would exit at every call, and its abandonment
 stops that and gives the exhausted zone room back.
-
-**Only the body's own exits count; a call refused for what its callee
-is does not** (decided with the user on 2026-12-03). A stub's refusal
-of a call, no prologue's, is classified after the exit by the cell the
-call went through, read as the profile reads it
-(`inline_cache::entry_called_at`, `jit::refused_for_its_callee`,
-`JitState::refuses_for_its_callee`): the refusing stub, which a cell
-names for a callee abandoned, refused or exiting at once and for a
-target machine code never runs -- a `doesNotUnderstand:` handler, a row
-whose machine call is an exit, a primitive that is not leaf-safe -- and
-a nested class's accessor stub, public or guarded, whose one decline is
-a class not made yet for the receiver; the leaf stub's decline of a
-nested class's accessor whose slot lies past the stubs is noted by
-`act_for_machine_code` (`JitState::declined_for_a_class_not_made`).
-Such a refusal counts against no budget (`exit_counts`), whether the
-profile counts or not: the caller stays compiled and exits only at that
-send, as the interpreter would run it, and an exit at the caller's own
-instruction, a guard's, a row's or a leaf's decline still counts.
-Counted, a callee abandoned for its own exits abandoned every caller in
-turn, and theirs, up whole call trees: Havlak, whose every new
-`IdentityDictionary` has its own `IdentityEntry` class to make, had 147
-bodies abandoned and 147 revived and 391,640 entries of abandoned bodies
-in one iteration, all started by `push-refused:accessor` at
-`IdentityDictionary>>newEntry:value:hash:` and the `IdentityEntry`
-superclass clause, and CD, before the guarded nested-class stub,
-3,657 abandoned and 3,629 revived. Since, Havlak abandons and revives
-none, enters no abandoned body and makes 4,975 interpreted cached sends
-where it made 1,236,642, its 3,100 `push-refused:accessor` each the
-first use of a class one enclosing object makes; CD abandons none either
-way. An interim measurement against `master`, which has neither this nor
-the guarded nested-class stub (one pinned build a side,
-three rounds, the timed processes on the performance cores) put Havlak
-at 745 to 758 ms against 774 to 780 ms, CD where the guarded
-nested-class stub put it, and `bench_signal.ns` 17% slower, 20.7 to
-21.1 ms against 17.8 to 17.9 ms: its exceptions' `signal` and its
-handler blocks abandon themselves for their own exits, and their four
-calling sites, which ran interpreted once abandoned in turn, now stay in
-machine code and exit at every call, about 19,500 exits a run. The price is a caller of a target
-machine code never runs, which exits at that send on every call for
-good where it was abandoned and ran interpreted before
-(`tests/profile.rs`' `DECLINING`), each call costing an exit and the
-entry back at the loop's next backward jump beside the interpreter's run
-of the target. Still counted: a
-closure stub's decline for a block body without machine code, the
-initializer and forcing leaves' answer of 0 for a callee without
-machine code, and a prologue's refusal at the depth limit or past the
-stack's room with no request standing, which is the program's depth.
 The code zone frees optimized code whenever it frees its baseline body,
 and with it; a compaction moves each copy on its own and judges the pair
 by its more used copy, since the cells and the row raise the optimized
@@ -14183,11 +14136,10 @@ the baseline JIT's foundation moved" that of the first two.
     "A block the interpreter pushes above its sender's window pays the
     bridge");
   - a body whose machine code has handed its frame to the interpreter
-    `EXIT_BUDGET` (64) times for a reason of its own -- an exit at an
-    instruction or a refused call, not a poll, nor a call refused for a
-    callee not compiled yet that the zone has room for, nor one a stub
-    refused for what its callee is ("Exits, abandonment and the code
-    zone"), nor an exit the debugger made -- at a slot a breakpoint patched, or a
+    `EXIT_BUDGET` (64) times -- an exit at an instruction or a refused
+    call, not a poll, nor a call refused for a callee not compiled yet
+    that the zone has room for ("Exits, abandonment and the code zone"),
+    nor an exit the debugger made -- at a slot a breakpoint patched, or a
     non-local return the cut declined for a method breakpoint
     ([debugger.md](debugger.md), "Where the original lives")
     -- is **abandoned** (`jit::abandon`,
@@ -14198,12 +14150,11 @@ the baseline JIT's foundation moved" that of the first two.
     JIT", "The code zone"), and every cell that names its machine entry
     is written afresh from its entry
     (`InlineCaches::refresh_cells_entering`), which names the refusing
-    stub since, so that its callers' calls are refused, for what their
-    callee is, which spends none of their own budgets: they stay
-    compiled and exit only at that send. A loop that exits at its own
-    instruction on every turn otherwise pays an exit and an entry on
-    every turn, and ends up interpreted; one that does not stays in
-    machine code. An abandoned body's state lies
+    stub since, so that its callers' calls are refused and spend their
+    own budgets. A loop whose callee exits at every call otherwise pays
+    an exit and an entry on every turn; a
+    region of bodies that keep leaving ends up interpreted, and one that
+    does not stays in machine code. An abandoned body's state lies
     between `COMPILED` and the states of a body that exits at once or is
     refused, and counts its interpreted entries itself: its abandonment
     settles it its wait short of `EXITS_AT_ONCE`, and the push's test
@@ -14273,8 +14224,8 @@ the baseline JIT's foundation moved" that of the first two.
     the entry that revived it -- a push, a miss, an initializer
     invocation, a future forced -- in the one hook every trigger passes
     through (`jit::after_compile_trigger`). The cells of its callers
-    name the miss stub again, the miss compiles it, and its callers,
-    which kept their machine code, call it there again. A body compiled
+    name the miss stub again, the miss compiles it, and the cascade
+    reverses: its callers call it and stop spending their budgets. A body compiled
     again into a replaced zone (`Interpreter::set_jit_zone_bytes`) counts
     its exits from none, as every compile does (`JitSlot::compiled`): the
     budget is that of its machine code, and the old code's count, which
