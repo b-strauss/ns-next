@@ -1776,3 +1776,95 @@ fn sizes_and_string_elements_call_no_leaf() {
     );
     assert_eq!(run_answer(SIZES_AND_STRING_ELEMENTS, true), interpreted);
 }
+
+/// The `SmallInteger` bit operations, `\` and `abs`, two thousand turns:
+/// `Integer`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and
+/// `abs` each have a mirror row for their fast path, and each call here
+/// takes the case the row's stub answers -- two `SmallInteger`s, a shift
+/// that stays in the range, a divisor that is not zero.
+const INTEGER_ROWS: &str = indoc! {"
+    class IntegerRows = Object new () (
+      and: left with: right = (
+        ^left bitAnd: right.
+      )
+
+      or: left with: right = (
+        ^left bitOr: right.
+      )
+
+      xor: left with: right = (
+        ^left bitXor: right.
+      )
+
+      shift: value left: count = (
+        ^value << count.
+      )
+
+      shift: value right: count = (
+        ^value >> count.
+      )
+
+      modulo: left by: right = (
+        ^left \\\\ right.
+      )
+
+      absolute: value = (
+        ^value abs.
+      )
+
+      combine: index = (
+        ^(and: index with: 12)
+            + (or: index with: 3)
+            + (xor: index with: 5)
+            + (shift: index left: 2)
+            + (shift: index right: 1)
+            + (modulo: index - 1000 by: 7)
+            + (absolute: 1000 - index).
+      )
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + (combine: index)].
+        ^sum.
+      )
+    )
+"};
+
+/// The `SmallInteger` bit operations, `\` and `abs` in a loop run in
+/// machine code: the rows' stubs answer for two `SmallInteger`s, so that
+/// no mirror method leaf is called after the loop's bodies are compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn bit_operations_call_no_leaf() {
+    let profile = profile_of(INTEGER_ROWS, |_| {});
+    for selector in [
+        "integer:bitAnd:ifFail:",
+        "integer:bitOr:ifFail:",
+        "integer:bitXor:ifFail:",
+        "integer:shiftLeft:ifFail:",
+        "integer:shiftRight:ifFail:",
+        "integer:modulo:ifFail:",
+        "integerAbsolute:ifFail:",
+    ] {
+        let calls = mirror_method_calls(&profile, selector);
+        assert!(
+            calls < 50,
+            "the leaf of {selector} was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+    }
+    let expected: i64 = (1..=2000_i64)
+        .map(|index| {
+            (index & 12)
+                + (index | 3)
+                + (index ^ 5)
+                + (index << 2)
+                + (index >> 1)
+                + (index - 1000).rem_euclid(7)
+                + (1000 - index).abs()
+        })
+        .sum();
+    let interpreted = run_answer(INTEGER_ROWS, false);
+    assert_eq!(interpreted, expected);
+    assert_eq!(run_answer(INTEGER_ROWS, true), interpreted);
+}

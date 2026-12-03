@@ -567,7 +567,7 @@ impl BodyAssembler {
             optimized: *optimized,
         };
         let result = macro_assembler.small_integer_operation(
-            operation,
+            operation.into(),
             integer_registers,
             KnownSmallIntegers::default(),
             &mut |macro_assembler, condition| branches.jump_if(macro_assembler, condition, target),

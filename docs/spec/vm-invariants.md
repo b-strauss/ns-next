@@ -2866,9 +2866,23 @@ class unread -- and `string:at:ifFail:`'s only for a `SmallInteger`
 index from 1 to the size, answering the code point as the leaf does, a
 `SmallInteger`, so that every index out of range, every other index
 and a future index are the leaf's, which raises or sees the future
+through; and the stubs of a `SmallInteger`'s rows `integer:bitAnd:ifFail:`,
+`integer:bitOr:ifFail:`, `integer:bitXor:ifFail:`,
+`integer:shiftLeft:ifFail:`, `integer:shiftRight:ifFail:`,
+`integer:modulo:ifFail:` and `integerAbsolute:ifFail:` only for a
+`SmallInteger` receiver and a `SmallInteger` argument -- `abs` for its
+receiver alone -- answering the `SmallInteger` the leaf answers: every
+bit operation; `\` by a divisor that is not zero, the remainder taking
+the divisor's sign; `<<` by a count from 0 to 63 whose result is a
+`SmallInteger`; `>>` by a count of 0 or more, every count past 63
+shifting as 63 does, every bit but the sign out; `abs` of every receiver
+but the smallest `SmallInteger` -- so that a `LargeInteger` operand or
+result, a negative count, a zero divisor, every other argument and a
+future argument are the leaf's, which answers, raises or sees the future
 through.
 
 Protects:
+[`semantics.literal.integer`](language/semantics.md#r-semantics.literal.integer),
 [`semantics.value.identity`](language/semantics.md#r-semantics.value.identity),
 [`semantics.literal.string`](language/semantics.md#r-semantics.literal.string),
 [`semantics.literal.symbol`](language/semantics.md#r-semantics.literal.symbol),

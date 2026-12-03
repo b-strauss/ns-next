@@ -12,13 +12,14 @@ use ns_assembler::aarch64::{
 };
 use ns_assembler::x64::{
     DIVIDEND, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, REMAINDER, RSI,
-    RSP, XMM0, XMM1, XMM2,
+    RSP, SHIFT_COUNT, XMM0, XMM1, XMM2,
 };
 use ns_assembler::{
     Aarch64, Assembled, Assembler, AssemblyError, BranchForm, BranchKind, Condition, Encoder,
     FloatRegister, Label, LabelReference, Memory, Operation, Register, Width, X64,
 };
 
+use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
 use super::stubs::{BlockWord, ExitKind};
 use crate::bytecode::IntegerOperation;
@@ -199,6 +200,10 @@ pub(crate) struct Roles {
     pub(crate) dividend: Register,
     /// The scratch register a division leaves its remainder in.
     pub(crate) remainder: Register,
+    /// The scratch register a shift by a register takes its count in,
+    /// where the encoder fixes it (`Assembler::shift_left_by_register`):
+    /// neither the division's dividend nor its remainder.
+    pub(crate) shift_count: Register,
     /// The registers a send's argument placement holds the moved values
     /// in, every source loaded before any slot is stored; the first is
     /// also the one a placement made move after move goes through. None
@@ -348,6 +353,7 @@ impl Roles {
                 scratch: &[RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R12],
                 dividend: DIVIDEND,
                 remainder: REMAINDER,
+                shift_count: SHIFT_COUNT,
                 placement: [RAX, RDX, R8, R9, R10, R12],
                 send_cells: R8,
                 send_guard: R9,
@@ -385,6 +391,7 @@ impl Roles {
                 scratch: &[X0, X1, X2, X3, X4, X5, X6, X7, X8],
                 dividend: X0,
                 remainder: X2,
+                shift_count: X1,
                 placement: [X0, X2, X5, X6, X7, X8],
                 send_cells: X5,
                 send_guard: X6,
@@ -514,24 +521,22 @@ impl Roles {
     /// The registers optimized code computes a `SmallInteger` fast path in
     /// (`MacroAssembler::small_integer_operation`): the four that no value
     /// is allocated to and no pinned role takes -- the division's two, the
-    /// one scratch register besides them that is not allocatable, and the
-    /// idioms' own -- so that the operands, which stay in their allocated
-    /// registers for the fallback, are copied in and nothing a value is
-    /// held in is written before the fast path is sure to apply.
+    /// shift's count, the one scratch register besides them that is not
+    /// allocatable, and the idioms' own -- so that the operands, which stay
+    /// in their allocated registers for the fallback, are copied in and
+    /// nothing a value is held in is written before the fast path is sure
+    /// to apply.
     pub(crate) fn integer_temporaries(self) -> IntegerRegisters {
-        let third = self
-            .scratch
-            .iter()
-            .copied()
-            .find(|register| {
-                !self.allocatable.contains(register)
-                    && *register != self.dividend
-                    && *register != self.remainder
-            })
-            .expect("internal: a scratch register besides the division's is not allocatable");
+        debug_assert!(
+            self.scratch.contains(&self.shift_count)
+                && !self.allocatable.contains(&self.shift_count)
+                && self.shift_count != self.dividend
+                && self.shift_count != self.remainder,
+            "internal: the shift's count is a scratch register no value is allocated to"
+        );
         IntegerRegisters {
             left: self.dividend,
-            right: third,
+            right: self.shift_count,
             remainder: self.remainder,
             first_spare: self.idiom_scratch,
             second_spare: self.remainder,
@@ -1301,20 +1306,22 @@ impl MacroAssembler {
         }
     }
 
-    /// `IntegerBinary`'s `SmallInteger` fast path, `integer_into`'s, on the
-    /// words in `registers.left` and `registers.right`, answering the
-    /// register the result is left in: every case it does not compute --
-    /// an operand that is no `SmallInteger`, an overflow, a zero divisor --
-    /// calls `decline` with the condition under which the code branches
-    /// away, before any register but `registers`' own is written. The
-    /// baseline and optimized code both emit it, each with its own
-    /// registers and its own way to decline, so the two make the same
-    /// choice of instructions. An operand `known` to be a `SmallInteger`
-    /// is not tested. Clobbers the flags and every register of
-    /// `registers`, the operands' included.
+    /// A `SmallInteger` operation on the words in `registers.left` and
+    /// `registers.right` -- `IntegerBinary`'s fast path, `integer_into`'s,
+    /// or a row's (`IntegerRowOperation`), whose unary `abs` reads no
+    /// `right` -- answering the register the result is left in: every case
+    /// it does not compute -- an operand that is no `SmallInteger`, an
+    /// overflow, a zero divisor, a shift count the row's leaf takes another
+    /// way -- calls `decline` with the condition under which the code
+    /// branches away, before any register but `registers`' own is written.
+    /// The baseline, the row stubs and optimized code all emit it, each
+    /// with its own registers and its own way to decline, so they make the
+    /// same choice of instructions. An operand `known` to be a
+    /// `SmallInteger` is not tested. Clobbers the flags and every register
+    /// of `registers`, the operands' included.
     pub(crate) fn small_integer_operation(
         &mut self,
-        operation: IntegerOperation,
+        operation: SmallIntegerOperation,
         registers: IntegerRegisters,
         known: KnownSmallIntegers,
         decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
@@ -1333,6 +1340,12 @@ impl MacroAssembler {
             ]),
             "internal: a fast path's registers are distinct"
         );
+        let operation = match operation {
+            SmallIntegerOperation::Instruction(operation) => operation,
+            SmallIntegerOperation::Row(operation) => {
+                return self.small_integer_row_operation(operation, registers, known, decline);
+            }
+        };
         self.test_small_integer_tags(registers.left, registers.right, known, decline);
         let tag = small_integer_tag_word();
         let (left, right) = (registers.left, registers.right);
@@ -1379,6 +1392,174 @@ impl MacroAssembler {
             }
             IntegerOperation::Equal => self.small_integer_compare(registers, Condition::Equal),
         }
+    }
+
+    /// A row's `SmallInteger` operation, `small_integer_operation`'s, as
+    /// `builtins::numbers::integer` computes it for two `SmallInteger`s
+    /// -- for `abs`, the receiver alone -- declining every case whose
+    /// answer is no `SmallInteger` or that the leaf decides another way.
+    fn small_integer_row_operation(
+        &mut self,
+        operation: IntegerRowOperation,
+        registers: IntegerRegisters,
+        known: KnownSmallIntegers,
+        decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
+    ) -> Register {
+        // `abs` reads no argument, whose register holds none.
+        let known = match operation {
+            IntegerRowOperation::Absolute => KnownSmallIntegers {
+                right: true,
+                ..known
+            },
+            _ => known,
+        };
+        self.test_small_integer_tags(registers.left, registers.right, known, decline);
+        let tag = small_integer_tag_word();
+        let (left, right) = (registers.left, registers.right);
+        match operation {
+            // `a << 3 | 1` and `b << 3 | 1` and'ed or or'ed are `(a & b) << 3
+            // | 1` and `(a | b) << 3 | 1`, the tag kept; exclusively or'ed,
+            // the tag cancels and is set again. None leaves 61 bits.
+            IntegerRowOperation::BitAnd => {
+                self.assembler.and(left, right);
+                left
+            }
+            IntegerRowOperation::BitOr => {
+                self.assembler.or_register(left, right);
+                left
+            }
+            IntegerRowOperation::BitXor => {
+                self.assembler.xor(left, right);
+                self.tag_small_integer(left);
+                left
+            }
+            IntegerRowOperation::ShiftLeft => self.small_integer_shift_left(registers, decline),
+            IntegerRowOperation::ShiftRight => self.small_integer_shift_right(registers, decline),
+            IntegerRowOperation::Modulo => self.small_integer_modulo(registers, decline),
+            // `abs` of `a << 3`, the tag taken off, is `|a| << 3`; its
+            // negation overflows exactly for the smallest `SmallInteger`,
+            // whose `|a|` leaves 61 bits: `checked_abs` and
+            // `fits_small_integer` together.
+            IntegerRowOperation::Absolute => {
+                let negated = registers.first_spare;
+                let assembler = &mut self.assembler;
+                assembler.add_immediate(left, -tag);
+                assembler.move_immediate(negated, 0);
+                assembler.subtract(negated, left);
+                decline(self, Condition::Overflow);
+                let assembler = &mut self.assembler;
+                assembler.compare_immediate(left, 0);
+                assembler.move_if(Condition::Less, left, negated);
+                self.tag_small_integer(left);
+                left
+            }
+        }
+    }
+
+    /// `<<` of the `SmallInteger` in `registers.left` by the one in
+    /// `registers.right`, tagged, in the register it answers, for a count
+    /// from 0 to 63 whose result stays a `SmallInteger`; every other count
+    /// -- a negative one, which the leaf refuses, and one of 64 or more --
+    /// and a result that leaves 61 bits, which the leaf answers as a
+    /// `LargeInteger`, decline. `registers.right` is the shift's count,
+    /// where the encoder fixes it.
+    fn small_integer_shift_left(
+        &mut self,
+        registers: IntegerRegisters,
+        decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
+    ) -> Register {
+        let (value, count) = (registers.left, registers.right);
+        let (shifted, back) = (registers.first_spare, registers.second_spare);
+        debug_assert_eq!(
+            count, self.roles.shift_count,
+            "internal: a shift's count is in the register the encoder fixes"
+        );
+        self.untag_small_integer(count);
+        // Unsigned, a negative count is above 63 too.
+        self.assembler
+            .compare_immediate(count, i32::from(WIDEST_SHIFT));
+        decline(self, Condition::Above);
+        // `a << 3` shifted by the count and back again is itself exactly
+        // when no bit was lost and the sign kept: when `a << count` fits
+        // 61 bits, as `i64::try_from` and `fits_small_integer` decide it.
+        let assembler = &mut self.assembler;
+        assembler.add_immediate(value, -small_integer_tag_word());
+        assembler.move_register(shifted, value);
+        assembler.shift_left_by_register(shifted, count);
+        assembler.move_register(back, shifted);
+        assembler.shift_right_arithmetic_by_register(back, count);
+        assembler.compare(back, value);
+        decline(self, Condition::NotEqual);
+        self.tag_small_integer(shifted);
+        shifted
+    }
+
+    /// `>>` of the `SmallInteger` in `registers.left` by the one in
+    /// `registers.right`, tagged, in the register it answers: the
+    /// arithmetic shift, a count past 63 shifting as 63 does, every bit
+    /// shifted out as the leaf's `shift_right` shifts it for a count past
+    /// the width; a negative count, which the leaf refuses, declines.
+    /// `registers.right` is the shift's count, where the encoder fixes it.
+    fn small_integer_shift_right(
+        &mut self,
+        registers: IntegerRegisters,
+        decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
+    ) -> Register {
+        let (value, count, widest) = (registers.left, registers.right, registers.first_spare);
+        debug_assert_eq!(
+            count, self.roles.shift_count,
+            "internal: a shift's count is in the register the encoder fixes"
+        );
+        self.untag_small_integer(count);
+        self.assembler.compare_immediate(count, 0);
+        decline(self, Condition::Less);
+        let assembler = &mut self.assembler;
+        assembler.move_immediate(widest, u64::from(WIDEST_SHIFT));
+        assembler.compare(count, widest);
+        assembler.move_if(Condition::Above, count, widest);
+        self.untag_small_integer(value);
+        let assembler = &mut self.assembler;
+        assembler.shift_right_arithmetic_by_register(value, count);
+        assembler.shift_left(value, small_integer_tag_bits());
+        self.tag_small_integer(value);
+        value
+    }
+
+    /// `\\` of the `SmallInteger`s in `registers.left` and
+    /// `registers.right`, tagged, in the register it answers:
+    /// `floor_modulo`, the remainder taking the divisor's sign, which never
+    /// leaves 61 bits; a zero divisor declines. `registers.left` is the
+    /// division's dividend and `registers.remainder` its remainder, where
+    /// the encoder fixes them.
+    fn small_integer_modulo(
+        &mut self,
+        registers: IntegerRegisters,
+        decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
+    ) -> Register {
+        let (dividend, divisor, remainder) = (registers.left, registers.right, registers.remainder);
+        self.untag_small_integer(dividend);
+        self.untag_small_integer(divisor);
+        self.assembler.compare_immediate(divisor, 0);
+        decline(self, Condition::Equal);
+        // Both are 61-bit integers, so the division cannot fault.
+        let assembler = &mut self.assembler;
+        assembler.divide_signed(dividend, remainder, divisor);
+        // A remainder of a sign other than the divisor's -- their exclusive
+        // or negative, which a zero remainder's never is -- takes the
+        // divisor on, as `floor_modulo` corrects it.
+        let signs = registers.first_spare;
+        let corrected = assembler.label();
+        assembler.move_register(signs, remainder);
+        assembler.xor(signs, divisor);
+        assembler.compare_immediate(signs, 0);
+        assembler.jump_if(Condition::GreaterOrEqual, corrected);
+        assembler.compare_immediate(remainder, 0);
+        assembler.jump_if(Condition::Equal, corrected);
+        assembler.add(remainder, divisor);
+        assembler.bind(corrected);
+        assembler.shift_left(remainder, small_integer_tag_bits());
+        self.tag_small_integer(remainder);
+        remainder
     }
 
     /// The Boolean of comparing the `SmallInteger`s in `registers.left`
@@ -4210,6 +4391,11 @@ const WORD_BYTES: i32 = 8;
 /// shift: 0 for a word of zero or more, -1 for a negative one.
 const SIGN_SHIFT: u8 = 63;
 
+/// The widest shift of a 64-bit word: `<<` declines a count past it, and
+/// `>>` shifts by it for every count past it, every bit of a
+/// `SmallInteger` but its sign shifted out.
+const WIDEST_SHIFT: u8 = 63;
+
 /// The `SmallInteger` tag, as an immediate operand.
 fn small_integer_tag_word() -> i32 {
     i32::try_from(crate::heap::value_bits::SMALL_INTEGER_TAG)
@@ -4237,15 +4423,18 @@ pub(crate) struct KnownSmallIntegers {
 /// (`MacroAssembler::small_integer_operation`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct IntegerRegisters {
-    /// The left operand; the result of a sum, a difference or a product;
-    /// a division's dividend, where the encoder fixes it.
+    /// The left operand; the result of a sum, a difference, a product, a
+    /// bit operation, a shift right and `abs`; a division's dividend,
+    /// where the encoder fixes it.
     pub(crate) left: Register,
-    /// The right operand; a division's divisor.
+    /// The right operand; a division's divisor; a shift's count, where the
+    /// encoder fixes it.
     pub(crate) right: Register,
-    /// A division's remainder, where the encoder fixes it.
+    /// A division's remainder, where the encoder fixes it, and the result
+    /// of `\`.
     pub(crate) remainder: Register,
     /// Every operation's first spare register, and the result of a
-    /// comparison and of a division.
+    /// comparison, of a division and of a shift left.
     pub(crate) first_spare: Register,
     /// A comparison's and a division's second spare register, which may
     /// be `remainder`: the division reads its remainder before it writes

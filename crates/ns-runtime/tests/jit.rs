@@ -13088,3 +13088,214 @@ ns_runtime::for_each_lowering! {
         assert_eq!(run_compared(STRING_ELEMENTS_AT_THE_BOUNDS, lowering, true), interpreted);
     }
 }
+
+/// The `SmallInteger` bit operations, `\\` and `abs` probed at every edge
+/// after their methods' cells recorded `Integer`'s methods for two small
+/// operands: each of `bitAnd:`, `bitOr:`, `bitXor:` and `\\` on every pair
+/// of 0, -1, 3 and -3 or 7 and -7, the largest and the smallest
+/// `SmallInteger` and a `LargeInteger`; `<<` and `>>` of each receiver by
+/// 0, 1, 61, 62, 63, 64, 200, -1 and a `LargeInteger` count; `abs` of each
+/// receiver; arguments that are no integer -- `nil`, `true`, whose word
+/// shifted as a `SmallInteger`'s would be 2, and a Float -- and futures of
+/// integers, which the leaves see through. Each probe answers its result,
+/// or -1 for an error, folded into one number in order.
+const INTEGER_ROWS_AT_THE_EDGES: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      and: left with: right = (
+        ^[left bitAnd: right] on: Error do: [:error | -1].
+      )
+
+      or: left with: right = (
+        ^[left bitOr: right] on: Error do: [:error | -1].
+      )
+
+      xor: left with: right = (
+        ^[left bitXor: right] on: Error do: [:error | -1].
+      )
+
+      shift: value left: count = (
+        ^[value << count] on: Error do: [:error | -1].
+      )
+
+      shift: value right: count = (
+        ^[value >> count] on: Error do: [:error | -1].
+      )
+
+      modulo: left by: right = (
+        ^[left \\\\ right] on: Error do: [:error | -1].
+      )
+
+      absolute: value = (
+        ^[value abs] on: Error do: [:error | -1].
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          large = 100000000000000000000000.
+          receivers = {0. -1. 7. -7. 1152921504606846975. -1152921504606846976. large}.
+          arguments = {0. -1. 3. -3. 1152921504606846975. -1152921504606846976. large}.
+          counts = {0. 1. 61. 62. 63. 64. 200. -1. large}.
+          warmed ::= 0.
+          answer ::= 0.
+        |
+        1 to: 100 do: [:index |
+          warmed:: warmed + (and: index with: 6) + (or: index with: 6)
+              + (xor: index with: 6) + (shift: index left: 2)
+              + (shift: index right: 1) + (modulo: index by: 7)
+              + (absolute: 0 - index).
+        ].
+        answer:: fold: warmed into: answer.
+        receivers do: [:receiver |
+          arguments do: [:argument |
+            answer:: fold: (and: receiver with: argument) into: answer.
+            answer:: fold: (or: receiver with: argument) into: answer.
+            answer:: fold: (xor: receiver with: argument) into: answer.
+            answer:: fold: (modulo: receiver by: argument) into: answer.
+          ].
+          counts do: [:count |
+            answer:: fold: (shift: receiver left: count) into: answer.
+            answer:: fold: (shift: receiver right: count) into: answer.
+          ].
+          answer:: fold: (absolute: receiver) into: answer.
+        ].
+        {nil. true. 1.5} do: [:other |
+          answer:: fold: (and: 7 with: other) into: answer.
+          answer:: fold: (or: 7 with: other) into: answer.
+          answer:: fold: (xor: 7 with: other) into: answer.
+          answer:: fold: (shift: 7 left: other) into: answer.
+          answer:: fold: (shift: 7 right: other) into: answer.
+        ].
+        {nil. true} do: [:other |
+          answer:: fold: (modulo: 7 by: other) into: answer.
+        ].
+        answer:: fold: ((modulo: 7 by: 2.5) * 10) asInteger into: answer.
+        answer:: fold: (and: 7 with: (Future computing: [6])) into: answer.
+        answer:: fold: (or: 7 with: (Future computing: [6])) into: answer.
+        answer:: fold: (xor: 7 with: (Future computing: [6])) into: answer.
+        answer:: fold: (shift: 7 left: (Future computing: [3])) into: answer.
+        answer:: fold: (shift: 7 right: (Future computing: [1])) into: answer.
+        answer:: fold: (modulo: 7 by: (Future computing: [-3])) into: answer.
+        answer:: fold: (absolute: (Future computing: [-5])) into: answer.
+        ^answer.
+      )
+    ) : ()
+"};
+
+/// The modulus `INTEGER_ROWS_AT_THE_EDGES` folds its probes by.
+const FOLD_PRIME: i128 = 1_000_000_007;
+
+/// `value << count` reduced by `FOLD_PRIME`, for any count: the fold is
+/// a ring homomorphism, so a result too large for `i128` folds as its
+/// residue does.
+fn shifted_left_residue(value: i128, count: u32) -> i128 {
+    let power = (0..count).fold(1_i128, |power, _| power * 2 % FOLD_PRIME);
+    value.rem_euclid(FOLD_PRIME) * power % FOLD_PRIME
+}
+
+/// `\\`: the remainder that takes the divisor's sign, or the error's -1
+/// for a zero divisor.
+fn floor_modulo(dividend: i128, divisor: i128) -> i128 {
+    if divisor == 0 {
+        return -1;
+    }
+    let remainder = dividend % divisor;
+    if remainder != 0 && (remainder < 0) != (divisor < 0) {
+        remainder + divisor
+    } else {
+        remainder
+    }
+}
+
+/// What `INTEGER_ROWS_AT_THE_EDGES`'s `run` answers, its probes computed
+/// as the rows' leaves answer them.
+fn integer_rows_at_the_edges() -> i64 {
+    let large: i128 = 100_000_000_000_000_000_000_000;
+    let (largest, smallest): (i128, i128) = ((1 << 60) - 1, -(1 << 60));
+    let receivers = [0, -1, 7, -7, largest, smallest, large];
+    let arguments = [0, -1, 3, -3, largest, smallest, large];
+    // `None` for the `LargeInteger` count.
+    let counts: [Option<i32>; 9] = [
+        Some(0),
+        Some(1),
+        Some(61),
+        Some(62),
+        Some(63),
+        Some(64),
+        Some(200),
+        Some(-1),
+        None,
+    ];
+    let warmed: i128 = (1..=100_i128)
+        .map(|index| {
+            (index & 6)
+                + (index | 6)
+                + (index ^ 6)
+                + (index << 2)
+                + (index >> 1)
+                + index % 7
+                + index
+        })
+        .sum();
+    let mut probes = vec![warmed];
+    for receiver in receivers {
+        for argument in arguments {
+            probes.extend([
+                receiver & argument,
+                receiver | argument,
+                receiver ^ argument,
+                floor_modulo(receiver, argument),
+            ]);
+        }
+        for count in counts {
+            probes.push(match count {
+                Some(count) if count < 0 => -1,
+                Some(count) => shifted_left_residue(receiver, count.unsigned_abs()),
+                // A count too large to allocate the result of, but for 0.
+                None if receiver == 0 => 0,
+                None => -1,
+            });
+            probes.push(match count {
+                Some(count) if count < 0 => -1,
+                Some(count) => receiver >> count.min(127),
+                None => receiver >> 127,
+            });
+        }
+        probes.push(receiver.abs());
+    }
+    // `nil`, `true` and 1.5: errors.
+    probes.extend([-1; 15]);
+    // `\\` by `nil` and `true`, then by 2.5, 7 \\ 2.5 being 2.0.
+    probes.extend([-1, -1, 20]);
+    // The futures, of 6, 6, 6, 3, 1, -3 and -5.
+    probes.extend([7 & 6, 7 | 6, 7 ^ 6, 7 << 3, 7 >> 1, floor_modulo(7, -3), 5]);
+    let answer = probes.iter().fold(0_i128, |answer, probe| {
+        (answer * 31 + probe.rem_euclid(FOLD_PRIME)).rem_euclid(FOLD_PRIME)
+    });
+    i64::try_from(answer).expect("a residue fits")
+}
+
+ns_runtime::for_each_lowering! {
+    /// The row stubs of `Integer`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`,
+    /// `>>`, `\\` and `abs` answer as the rows' leaves at every edge: two
+    /// `SmallInteger`s are computed in machine code, and every other
+    /// operand -- a `LargeInteger`, a negative or oversized shift count, a
+    /// shift out of the range, a zero divisor, the smallest
+    /// `SmallInteger`'s `abs`, an argument that is no integer and a future
+    /// -- goes on to the leaf, so that every answer is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn bit_operations_answer_as_the_leaf_at_the_edges(lowering) {
+        let expected = integer_rows_at_the_edges();
+        let interpreted = run_compared(INTEGER_ROWS_AT_THE_EDGES, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(INTEGER_ROWS_AT_THE_EDGES, lowering, true), interpreted);
+    }
+}

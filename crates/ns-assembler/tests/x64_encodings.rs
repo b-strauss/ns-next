@@ -313,6 +313,14 @@ fn register_arithmetic() {
                 format!("and {left},{right}")
             );
             assert_eq!(
+                text(|assembler| assembler.or_register(target, source)),
+                format!("or {left},{right}")
+            );
+            assert_eq!(
+                text(|assembler| assembler.xor(target, source)),
+                format!("xor {left},{right}")
+            );
+            assert_eq!(
                 text(|assembler| assembler.compare(target, source)),
                 format!("cmp {left},{right}")
             );
@@ -397,6 +405,36 @@ fn shifts() {
             );
         }
     }
+}
+
+#[test]
+fn shifts_by_cl() {
+    for target in registers().filter(|register| *register != x64::SHIFT_COUNT) {
+        assert_eq!(
+            text(|assembler| assembler.shift_left_by_register(target, x64::SHIFT_COUNT)),
+            format!("shl {},cl", name(target))
+        );
+        assert_eq!(
+            text(|assembler| {
+                assembler.shift_right_arithmetic_by_register(target, x64::SHIFT_COUNT);
+            }),
+            format!("sar {},cl", name(target))
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "x64 shifts by cl")]
+fn a_shift_by_another_register_is_refused() {
+    let _ = bytes(|assembler| assembler.shift_left_by_register(x64::RAX, x64::RDX));
+}
+
+#[test]
+#[should_panic(expected = "which the shift's target cannot be")]
+fn a_shift_of_the_count_s_register_is_refused() {
+    let _ = bytes(|assembler| {
+        assembler.shift_right_arithmetic_by_register(x64::SHIFT_COUNT, x64::SHIFT_COUNT);
+    });
 }
 
 #[test]

@@ -38,8 +38,11 @@ use ns_assembler::{Assembled, Condition, Label, Memory, Register, Width};
 use super::SHIFTED_SLOTS;
 use super::float_operations::FloatOperation;
 use super::floats::{self, FloatRegisters};
+use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
-use super::macro_assembler::{Abi, MacroAssembler, Operand, Roles};
+use super::macro_assembler::{
+    Abi, IntegerRegisters, KnownSmallIntegers, MacroAssembler, Operand, Roles,
+};
 use super::stubs::{BlockWord, ExitKind, emit_miss, finish_stub};
 use crate::builtins::primitive::{MIRROR, MachineCall, ROW_STUB_COUNT, RowStub};
 use crate::heap::machine_words::MachineWord;
@@ -1416,7 +1419,9 @@ const _: () = assert!(crate::mixin::DispatchId::NONE.bits() == 0);
 /// index in slot 0 names; for a `Float` row, its operation on the receiver
 /// and, for a binary one, the argument in slot 0 (`floats::emit`); for
 /// `value:sameAs:ifFail:`, whether a `nil`, `true` or `false` receiver
-/// equals the argument in slot 0 (`MacroAssembler::constant_identity`).
+/// equals the argument in slot 0 (`MacroAssembler::constant_identity`);
+/// for a `SmallInteger` row, its operation on the receiver and, but for
+/// `abs`, the argument in slot 0 (`MacroAssembler::small_integer_operation`).
 /// Every other case continues at `mirror_method` with the row's number
 /// in the field's role, so that the row's leaf decides it. `registers` are three
 /// registers it may clobber: none is the receiver's, the field's or the
@@ -1521,6 +1526,42 @@ fn emit_row_stub(
         }
         (RowStub::SymbolEquals, _) => {
             macro_assembler.symbol_equality((receiver, index, answer), (element, spare), fallback);
+        }
+        // The receiver is copied into the answer's register, the
+        // division's dividend; the argument is in the index's, the shift's
+        // count, and the element's is the division's remainder. A decline
+        // writes only those, the spare's and the idiom scratch register,
+        // none of which `mirror_method` reads before it writes it: it reads
+        // the argument from its slot.
+        (RowStub::Integer, _) => {
+            let operation = IntegerRowOperation::of_primitive(MIRROR[row].primitive)
+                .expect("internal: a row with an integer stub is an integer operation's");
+            debug_assert_eq!(operation.argument_count(), MIRROR[row].leaf_arity());
+            debug_assert!(
+                answer == roles.dividend
+                    && index == roles.shift_count
+                    && element == roles.remainder,
+                "internal: the integer stub's registers are where the encoder fixes them"
+            );
+            let registers = IntegerRegisters {
+                left: answer,
+                right: index,
+                remainder: element,
+                first_spare: roles.idiom_scratch,
+                second_spare: spare,
+            };
+            macro_assembler.assembler().move_register(answer, receiver);
+            let result = macro_assembler.small_integer_operation(
+                SmallIntegerOperation::Row(operation),
+                registers,
+                KnownSmallIntegers::default(),
+                &mut |macro_assembler, condition| {
+                    macro_assembler.assembler().jump_if(condition, fallback);
+                },
+            );
+            if result != answer {
+                macro_assembler.move_register(answer, result);
+            }
         }
     }
     let assembler = macro_assembler.assembler();

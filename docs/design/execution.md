@@ -14598,6 +14598,43 @@ sends and the inline caches in machine code.
   the stubs' build against the nodes': Havlak 702.5 to 707.8 ms and
   700.3 to 711.3 ms, level; NBody 248.3 to 249.9 ms and 245.5 to 246.3
   ms, within one build's spread.
+
+  A `SmallInteger`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and
+  `abs` have row stubs too (the same plan, Task 7; `\` and `abs` joined
+  by the user's decision), `RowStub::Integer`, one per row, each the
+  row's `IntegerRowOperation` (`jit/integer_operations.rs`) computed by
+  `MacroAssembler::small_integer_operation`, the idiom of the
+  `IntegerBinary` fast path. Each takes two `SmallInteger`s -- `abs` its
+  receiver alone -- and answers what `builtins/numbers/integer.rs`
+  answers for them: the three logical operations on the tagged words,
+  `bitXor:`'s tag set again; `<<` for a count from 0 to 63, the word
+  less its tag shifted by the count and back again, equal to itself
+  exactly when the result stays in the range; `>>` for a count of 0 or
+  more, every count past 63 shifting as 63 does, as the leaf's
+  `shift_right` shifts every bit out; `\` for a divisor that is not
+  zero, `idiv`'s or `sdiv`'s remainder taking the divisor on when its sign
+  differs, as `floor_modulo` does, which never leaves the range; `abs`
+  for every receiver but the smallest `SmallInteger`, whose negation
+  overflows. A `LargeInteger` operand, any other argument, a future, a
+  negative count, a count past 63 for `<<`, a shift out of the range, a
+  zero divisor and the smallest `SmallInteger`'s `abs` go on to the
+  leaf. Four operations came to `ns-assembler` for it: `or_register`,
+  `xor`, `shift_left_by_register` and
+  `shift_right_arithmetic_by_register`, the last two shifting by `cl` on
+  x64, the register the role `shift_count` names, and by any register
+  (`lslv`, `asrv`) on AArch64. One untimed iteration's profile counted
+  Mandelbrot's 563,247 `mirror-method:integer:shiftLeft:ifFail:` and
+  70,498 `mirror-method:integer:bitXor:ifFail:` of 634,430 counts;
+  Havlak's 1,829,412 `bitAnd:`, 1,411,990 `bitXor:` and 1,411,990
+  `shiftRight:`; Richards' 9,997 `bitAnd:` and 4,991 `bitXor:`;
+  RichardsTon80's 12,664 `bitAnd:`, 4,728 `bitOr:` and 496 `bitXor:`;
+  Bounce's 1,426 `integerAbsolute:`, 399 `bitAnd:` and 396 `modulo:`;
+  Storage's 4,095 `bitAnd:` and 4,095 `modulo:`; and the Splay
+  driver's 616,014 `bitAnd:`, 440,010 `bitXor:`, 352,008 `shiftLeft:`
+  and 176,004 `shiftRight:`. With the stubs none counts one: Mandelbrot
+  669 counts in all, Havlak 11,615,005 (16,268,397 after Task 6),
+  Richards 1,679, RichardsTon80 7,417, Bounce 852, Storage 11,496 and
+  the Splay driver 23,904,719, and no stub's decline is counted.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
@@ -15378,7 +15415,12 @@ or more, and a result to box with eden full. The goldens under
   rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:`,
   `value:sameAs:ifFail:`, `object:identicalTo:ifFail:`,
   `symbol:equals:ifFail:`, `collectionSize:ifFail:`,
-  `stringSize:ifFail:` and `string:at:ifFail:`), which
+  `stringSize:ifFail:`, `string:at:ifFail:` and a `SmallInteger`'s
+  seven rows of `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and
+  `abs`, `RowStub::Integer`, classified by
+  `jit/integer_operations.rs` and computed by
+  `MacroAssembler::small_integer_operation`, the `IntegerBinary` fast
+  path's idiom), which
   runs the operation and continues at the row's mirror method stub
   wherever it declines, so that the row's failures stay its leaf's
   (`targets::emit_row_stub`). This is Cog's compiled primitive

@@ -192,6 +192,12 @@ pub const DIVIDEND: Register = RAX;
 /// Intel SDM Vol. 2A, IDIV—Signed Divide.
 pub const REMAINDER: Register = RDX;
 
+/// The register whose low byte, `CL`, `SHL r/m64, CL` and `SAR r/m64, CL`
+/// shift by.
+///
+/// Intel SDM Vol. 2B, SAL/SAR/SHL/SHR—Shift.
+pub const SHIFT_COUNT: Register = RCX;
+
 /// The x64 encoder.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct X64;
@@ -506,6 +512,16 @@ const SIGNED_DIVIDE_EXTENSION: u8 = 7;
 /// Intel SDM Vol. 2A, AND—Logical AND.
 const AND_REGISTER_TO_RM: [u8; 1] = [0x21];
 
+/// `OR r/m64, r64` (`09 /r`) — OR a register into a register.
+///
+/// Intel SDM Vol. 2B, OR—Logical Inclusive OR.
+const OR_REGISTER_TO_RM: [u8; 1] = [0x09];
+
+/// `XOR r/m64, r64` (`31 /r`) — exclusive-OR a register into a register.
+///
+/// Intel SDM Vol. 2C, XOR—Logical Exclusive OR.
+const XOR_REGISTER_TO_RM: [u8; 1] = [0x31];
+
 /// `SUB r/m64, r64` (`29 /r`) — subtract a register from a register.
 ///
 /// Intel SDM Vol. 2B, SUB—Subtract.
@@ -587,6 +603,13 @@ const GROUP_ONE_COMPARE: u8 = 7;
 ///
 /// Intel SDM Vol. 2B, SAL/SAR/SHL/SHR—Shift.
 const SHIFT_BY_IMMEDIATE: u8 = 0xC1;
+
+/// The shift of a register by `CL` (`D3 /digit`), which takes the
+/// extensions [`SHIFT_BY_IMMEDIATE`] does: `/4` `SHL r/m64, CL`, `/7`
+/// `SAR r/m64, CL`. The count is masked to its low six bits.
+///
+/// Intel SDM Vol. 2B, SAL/SAR/SHL/SHR—Shift.
+const SHIFT_BY_COUNT_REGISTER: u8 = 0xD3;
 
 /// The `/0` extension of [`SHIFT_BY_IMMEDIATE`]: `ROL r/m64, imm8`.
 ///
@@ -958,6 +981,24 @@ fn shift(code: &mut Vec<u8>, extension: u8, target: Register, count: u8) {
     code.push(count);
 }
 
+/// A shift by `CL`, `D3 /extension`, of a `target` that is not the
+/// count's register.
+fn shift_by_count_register(code: &mut Vec<u8>, extension: u8, target: Register, count: Register) {
+    assert!(
+        count == SHIFT_COUNT,
+        "x64 shifts by cl, the low byte of rcx, not by register {}",
+        count.0
+    );
+    assert!(
+        target != SHIFT_COUNT,
+        "x64 shifts by rcx, which the shift's target cannot be"
+    );
+    let target = number(target);
+    rex(code, true, 0, target, false);
+    code.push(SHIFT_BY_COUNT_REGISTER);
+    code.push(modrm(MODRM_MODE_REGISTER, extension, target));
+}
+
 /// An instruction whose opcode holds its register, `base + register`.
 fn opcode_register(code: &mut Vec<u8>, base_opcode: u8, register: Register) {
     let register = number(register);
@@ -1171,8 +1212,20 @@ impl Encoder for X64 {
             Operation::AndImmediate { target, value } => {
                 immediate_group(code, GROUP_ONE_AND, target, value);
             }
+            Operation::OrRegister { target, source } => {
+                register_register(code, &OR_REGISTER_TO_RM, source, target);
+            }
             Operation::OrImmediate { target, value } => {
                 immediate_group(code, GROUP_ONE_OR, target, value);
+            }
+            Operation::Xor { target, source } => {
+                register_register(code, &XOR_REGISTER_TO_RM, source, target);
+            }
+            Operation::ShiftLeftByRegister { target, count } => {
+                shift_by_count_register(code, SHIFT_LEFT_EXTENSION, target, count);
+            }
+            Operation::ShiftRightArithmeticByRegister { target, count } => {
+                shift_by_count_register(code, SHIFT_RIGHT_ARITHMETIC_EXTENSION, target, count);
             }
             Operation::ShiftLeft { target, count } => {
                 shift(code, SHIFT_LEFT_EXTENSION, target, count);

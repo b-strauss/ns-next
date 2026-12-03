@@ -772,7 +772,7 @@ impl Emitter<'_> {
                     None => fallback,
                 };
                 let result = macro_assembler.small_integer_operation(
-                    *operation,
+                    (*operation).into(),
                     temporaries,
                     known,
                     &mut |macro_assembler, condition| {

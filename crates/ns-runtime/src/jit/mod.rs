@@ -31,6 +31,7 @@ pub(crate) mod float_operations;
 pub(crate) mod floats;
 #[cfg(all(test, ns_jit))]
 mod inlining_tests;
+pub(crate) mod integer_operations;
 #[cfg(ns_jit)]
 pub(crate) mod leaves;
 #[cfg(ns_jit)]
