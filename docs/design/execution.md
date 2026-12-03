@@ -13155,10 +13155,16 @@ mixed ones only for a `SmallInteger`'s arm (`plan::expressed`) --
 tagged in and out, a result outside the `SmallFloat64` range boxed in
 eden, emitted by the very code the baseline's row stubs run
 (`floats::emit`), declining to a trap where the row's leaf decides --
-stage 5 unboxes it; and `Array`'s and `ByteArray`'s `at:` and `at:put:`
+stage 5 unboxes it; `Array`'s and `ByteArray`'s `at:` and `at:put:`
 (`Node::IndexedLoad`, `Node::IndexedStore`), their bounds and kinds
-checked by traps. A node with a check is laid out only in a copy that
-speculates, at a site that never trapped (`build::Laying::expressed`);
+checked by traps; and a String's `at:` (`IndexedKind::String`) and an
+`Array`'s and a String's `size` (`Node::IndexedSize`), emitted by the
+very idioms the row stubs run (`MacroAssembler::load_code_point`,
+`load_array_size`, `load_string_size`), every receiver of another
+format and every index the leaf refuses a trap (decided with the user
+on 2026-12-03, the profile's findings, Task 6). A node with a check is
+laid out only in a copy that speculates, at a site that never trapped
+(`build::Laying::expressed`);
 each trap runs the send again, whose error the interpreter raises.
 At an `IntegerBinary`'s fallback send, where its test already failed,
 a `SmallInteger` row is its mixed operation alone. Two `NaN`s' sum
@@ -14584,7 +14590,13 @@ sends and the inline caches in machine code.
   to 780.3 ms on `master`, 759.1 to 767.1 ms before the stubs and 701.5
   to 705.7 ms with them; NBody 263.2 to 265.2 ms, 261.1 to 263.0 ms and
   247.4 to 249.8 ms. No micro source sends `size` or a String's `at:`,
-  so none was timed.
+  so none was timed. The optimizing tier expresses the three rows too
+  ("Inlining"), through the stubs' own idioms: one untimed iteration's
+  `--trace=inlining` counted Havlak's `not-expressed` declines 153 ->
+  98, NBody's 4 -> 2 and Json's 2 -> 0; interim measurement as above,
+  the stubs' build against the nodes': Havlak 702.5 to 707.8 ms and
+  700.3 to 711.3 ms, level; NBody 248.3 to 249.9 ms and 245.5 to 246.3
+  ms, within one build's spread.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,

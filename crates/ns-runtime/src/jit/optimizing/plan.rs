@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use crate::Symbol;
 use crate::builtins::primitive::{
     BlockPrimitive, BytePrimitive, CollectionPrimitive, IntegerPrimitive, MIRROR, ObjectPrimitive,
-    Primitive, ValuePrimitive,
+    Primitive, StringPrimitive, ValuePrimitive,
 };
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId};
@@ -360,9 +360,10 @@ impl AlwaysInlined {
                 Primitive::Collection(
                     CollectionPrimitive::ElementAt | CollectionPrimitive::ElementAtPut,
                 )
-                | Primitive::Bytes(BytePrimitive::ElementAt | BytePrimitive::ElementAtPut) => {
-                    "indexed"
-                }
+                | Primitive::Bytes(BytePrimitive::ElementAt | BytePrimitive::ElementAtPut)
+                | Primitive::String(StringPrimitive::ElementAt) => "indexed",
+                Primitive::Collection(CollectionPrimitive::Size)
+                | Primitive::String(StringPrimitive::Size) => "size",
                 Primitive::Integer(_) => "integer",
                 _ if FloatOperation::of_primitive(primitive).is_some() => "float",
                 // No leaf the plan takes (`expressed`) is any other.
@@ -960,6 +961,8 @@ fn expressed(primitive: Primitive, receiver: &ReceiverFacts) -> bool {
                 CollectionPrimitive::ElementAt | CollectionPrimitive::ElementAtPut
             )
             | Primitive::Bytes(BytePrimitive::ElementAt | BytePrimitive::ElementAtPut)
+            | Primitive::String(StringPrimitive::Size | StringPrimitive::ElementAt)
+            | Primitive::Collection(CollectionPrimitive::Size)
     );
     integer_or_other
         || match FloatOperation::of_primitive(primitive) {

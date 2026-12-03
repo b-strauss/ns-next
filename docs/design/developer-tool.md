@@ -1103,7 +1103,7 @@ values, and the host formats it.
   case (`AlwaysInlined::name`: `getter`, `setter`, `lazy-getter`,
   `quick`, `builtin-class`, `value-of-parameter`, `cull-parameter`, and
   for a leaf `identity`, `constant-identity`, `class`, `indexed`,
-  `integer`, `float`, `primitive`) -- and
+  `size`, `integer`, `float`, `primitive`) -- and
   each callee sent instead, with stage 1's reason. An arm or a decline
   in a scope the code does not lay out, and an arm whose inlined scope
   is not laid out, are left out: they have no number, and the graph

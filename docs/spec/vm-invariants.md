@@ -2856,9 +2856,11 @@ boxed floats of the same bits, never arises there;
 `symbol:equals:ifFail:`'s only for a receiver that is a Symbol, a
 string's format and the class whose builtin is `Symbol`'s, and an
 argument that is no future, a String of the receiver's text answered
-unequal as the leaf answers it; `collectionSize:ifFail:`'s only for a
-receiver of an Array's format, and `stringSize:ifFail:`'s and
-`string:at:ifFail:`'s only for one of a byte string's or a wide
+unequal as the leaf answers it; `collectionSize:ifFail:`'s stub and the
+inlined `size` that expresses it only for a receiver of an Array's
+format, and `stringSize:ifFail:`'s and `string:at:ifFail:`'s stubs and
+the inlined `size` and `at:` that express them only for one of a byte
+string's or a wide
 string's format, which is all those leaves ask of the receiver -- its
 class unread -- and `string:at:ifFail:`'s only for a `SmallInteger`
 index from 1 to the size, answering the code point as the leaf does, a

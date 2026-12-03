@@ -1250,11 +1250,15 @@ const CONSTANT_COMPARES: &str = indoc! {"
     )
 "};
 
-/// `CONSTANT_COMPARES`'s subject, the JIT on whatever the environment
-/// says and, under `jit`, every body compiled at its first entry and
-/// optimized at its first spend, with the recorder on; and its class.
+/// `CONSTANT_COMPARES`'s subject, as `subject_of` makes it.
 fn constant_compares(jit: bool) -> (Interpreter, Root, Root) {
-    let source = CONSTANT_COMPARES;
+    subject_of(CONSTANT_COMPARES, jit)
+}
+
+/// `source`'s subject, the JIT on whatever the environment says and,
+/// under `jit`, every body compiled at its first entry and optimized at
+/// its first spend, with the recorder on; and its class.
+fn subject_of(source: &str, jit: bool) -> (Interpreter, Root, Root) {
     let module = ns_syntax::parse(source).expect("parse");
     let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
@@ -1429,6 +1433,183 @@ fn the_constant_compare_goes_to_the_send_for_a_future() {
     assert_eq!(first, expected);
     assert_eq!(
         send_for_integer(&mut interpreter, &instance, "futures"),
+        expected
+    );
+}
+
+/// An Array's and a String's sizes and a String's code points, read by
+/// `arraySize:`, `textSize:` and `element:of:` in loops: `run` reads them
+/// in range, `edges` at the indices the leaf refuses -- 0, one past the
+/// size, `true`, whose word shifted as a `SmallInteger`'s would be 2 --
+/// and through a future index, which the leaf sees through.
+const SIZES_AND_ELEMENTS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      arraySize: array = (
+        ^array size
+      )
+      textSize: text = (
+        ^text size
+      )
+      element: index of: text = (
+        ^text at: index
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          array = Array new: 5.
+          text = 'forward'.
+          wide = 'ΩmΣ'.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (self arraySize: array) + (self textSize: text) + (self textSize: wide)
+              + (self element: 1 + (index \\\\ 7) of: text)
+              + (self element: 1 + (index \\\\ 3) of: wide).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public edges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ([self element: 0 of: 'forward'] on: Error do: [:error | 1])
+              + ([self element: 8 of: 'forward'] on: Error do: [:error | 10])
+              + ([self element: true of: 'forward'] on: Error do: [:error | 100])
+              + (self element: (Future computing: [2]) of: 'forward').
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// What `SIZES_AND_ELEMENTS`'s `run` answers: each turn an Array of 5,
+/// two strings of 7 and 3 code points, and the code points of `forward`
+/// and of `ΩmΣ` its index names.
+fn sizes_and_elements_run() -> i64 {
+    let (text, wide) = ([102, 111, 114, 119, 97, 114, 100], [937, 109, 931]);
+    (0..3000_usize)
+        .map(|index| 5 + 7 + 3 + text[index % 7] + wide[index % 3])
+        .sum()
+}
+
+/// `size` of an Array and of a String and a String's `at:` are expressed
+/// in optimized code: the plan of each of `arraySize:`, `textSize:` and
+/// `element:of:` inlines its row as the size or the element read,
+/// declining nothing as not expressed, and the optimized code answers as
+/// the interpreter.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn sizes_and_a_string_s_element_are_expressed() {
+    use crate::builtins::primitive::{CollectionPrimitive, Primitive, StringPrimitive};
+    use crate::jit::optimizing::plan::{AlwaysInlined, ArmPlan, Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+    use crate::trace_events::InlineDecline;
+
+    let expected = sizes_and_elements_run();
+    let (mut interpreted, _, subject) = subject_of(SIZES_AND_ELEMENTS, false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "run"),
+        expected
+    );
+    let (mut interpreter, class, instance) = subject_of(SIZES_AND_ELEMENTS, true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        expected
+    );
+    for (selector, primitive) in [
+        (
+            "arraySize:",
+            Primitive::Collection(CollectionPrimitive::Size),
+        ),
+        ("textSize:", Primitive::String(StringPrimitive::Size)),
+        ("element:of:", Primitive::String(StringPrimitive::ElementAt)),
+    ] {
+        let (declined, expressed) = interpreter.enter(|mutator| {
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                MethodSide::Instance,
+                Symbol::intern(selector),
+            )
+            .expect("the method");
+            let base = mutator.caches.known_base(&code).expect("it ran");
+            let tree = SnapshotTree::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &Limits::STANDARD,
+            );
+            let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
+            let declined: Vec<InlineDecline> = planned
+                .declined
+                .iter()
+                .map(|declined| declined.reason)
+                .collect();
+            let expressed = planned
+                .sites
+                .values()
+                .flat_map(|site| site.arms.iter())
+                .filter(|(_, _, arm)| *arm == ArmPlan::Always(AlwaysInlined::Primitive(primitive)))
+                .count();
+            (declined, expressed)
+        });
+        assert!(
+            !declined.contains(&InlineDecline::NotExpressed),
+            "{selector}: nothing declined as not expressed: {declined:?}"
+        );
+        assert_eq!(expressed, 1, "{selector}: the row is expressed");
+    }
+}
+
+/// A String's `at:` in optimized code, where it is expressed, goes to the
+/// send for every index the leaf refuses and for a future index, which
+/// the leaf sees through: every answer is the interpreter's.
+// spec: vm.machine.row-stub-as-leaf
+// spec: vm.dispatch.future-seen-through
+#[test]
+fn a_string_s_element_goes_to_the_send_at_its_bounds() {
+    let expected = 3000 * (1 + 10 + 100 + 111);
+    let (mut interpreted, _, subject) = subject_of(SIZES_AND_ELEMENTS, false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "edges"),
+        expected
+    );
+    let (mut interpreter, _, instance) = subject_of(SIZES_AND_ELEMENTS, true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        sizes_and_elements_run()
+    );
+    interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+    let first = send_for_integer(&mut interpreter, &instance, "edges");
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+    });
+    if !a_stress_mode_is_on {
+        let trapped = interpreter.enter(|mutator| {
+            let recorder = mutator.jit.recorder.as_ref().expect("recording");
+            recorder.exits.iter().any(|exit| {
+                exit.trapped
+                    && exit
+                        .frames
+                        .first()
+                        .is_some_and(|frame| frame.selector == Some(Symbol::intern("element:of:")))
+            })
+        });
+        assert!(trapped, "an index out of range trapped at `at:`");
+    }
+    assert_eq!(first, expected);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "edges"),
         expected
     );
 }

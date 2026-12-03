@@ -532,6 +532,7 @@ fn replay(
                 | Node::IdentityCompare { .. }
                 | Node::ClassOf { .. }
                 | Node::IndexedLoad { .. }
+                | Node::IndexedSize { .. }
                 | Node::IndexedStore { .. }
                 | Node::TrapIfNil { .. }
                 | Node::EliminatedBlock { .. } => {}

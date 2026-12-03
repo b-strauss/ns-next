@@ -56,7 +56,7 @@ use std::ops::Range;
 
 use crate::builtins::primitive::{
     BytePrimitive, CollectionPrimitive, IntegerPrimitive, ObjectPrimitive, Primitive,
-    ValuePrimitive,
+    StringPrimitive, ValuePrimitive,
 };
 use crate::bytecode::IntegerOperation;
 use crate::heap::{ApplicationIndex, Immediate};
@@ -66,7 +66,7 @@ use crate::mixin::{DispatchId, QuickConstant};
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, Node, Phi, ScopeId, ValueId, ValueKind, tainted_at,
+    IndexedKind, Node, Phi, ScopeId, SizedKind, ValueId, ValueKind, tainted_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -770,6 +770,8 @@ enum Expressed {
     ClassOf,
     /// `at:`.
     IndexedLoad(IndexedKind),
+    /// `size`.
+    IndexedSize(SizedKind),
     /// `at:put:`.
     IndexedStore(IndexedKind),
     /// `SmallInteger` arithmetic or comparison.
@@ -1806,6 +1808,14 @@ fn expressed_primitive(
         }
         (Primitive::Bytes(BytePrimitive::ElementAtPut), 2) => {
             Expressed::IndexedStore(IndexedKind::ByteArray)
+        }
+        (Primitive::Collection(CollectionPrimitive::Size), 0) => {
+            Expressed::IndexedSize(SizedKind::Array)
+        }
+        (Primitive::String(StringPrimitive::Size), 0) => Expressed::IndexedSize(SizedKind::String),
+        // A String is read, never stored into: its `at:put:` is no row.
+        (Primitive::String(StringPrimitive::ElementAt), 1) => {
+            Expressed::IndexedLoad(IndexedKind::String)
         }
         (Primitive::Integer(integer), 1) => Expressed::Integer(match integer {
             IntegerPrimitive::Add => IntegerOperation::Add,
@@ -3398,6 +3408,16 @@ impl<'flat> Builder<'flat> {
                     value,
                     object: receiver,
                     index: argument(0),
+                    program_counter,
+                });
+                value
+            }
+            Expressed::IndexedSize(kind) => {
+                let value = self.new_value(None);
+                self.blocks[block].nodes.push(Node::IndexedSize {
+                    kind,
+                    value,
+                    object: receiver,
                     program_counter,
                 });
                 value

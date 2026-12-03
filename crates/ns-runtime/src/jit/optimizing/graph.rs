@@ -464,8 +464,9 @@ pub(crate) enum Node {
     /// immediate's class from the machine words -- which never needs the
     /// heap's tables, so it is a simple node.
     ClassOf { value: ValueId, object: ValueId },
-    /// `at:` of an `Array` or a `ByteArray` inlined: the element the
-    /// one-based `index` names of the object `object` names. Every check
+    /// `at:` of an `Array`, a `ByteArray` or a String inlined: the element
+    /// the one-based `index` names of the object `object` names, a
+    /// String's its code point. Every check
     /// the row's leaf makes -- the object's kind, the index a
     /// `SmallInteger` within its bounds -- is a trap that runs the send at
     /// `program_counter` again, so that the interpreter decides, and
@@ -477,7 +478,18 @@ pub(crate) enum Node {
         index: ValueId,
         program_counter: u32,
     },
-    /// `at:put:` inlined, as `IndexedLoad` checks it, a `ByteArray`'s
+    /// `size` of an `Array` or a String inlined: the element count of the
+    /// object `object` names, or its code points, as a `SmallInteger`. The
+    /// one check the row's leaf makes, the object's kind, is a trap that
+    /// runs the send at `program_counter` again.
+    IndexedSize {
+        kind: SizedKind,
+        value: ValueId,
+        object: ValueId,
+        program_counter: u32,
+    },
+    /// `at:put:` of an `Array` or a `ByteArray` inlined -- no String is
+    /// ever stored into -- as `IndexedLoad` checks it, a `ByteArray`'s
     /// byte also checked to be a `SmallInteger` from 0 to 255: `source`
     /// stored, into an `Array` through the inline write barrier, only once
     /// every check passed. It answers `source`, which the builder binds
@@ -506,11 +518,21 @@ pub(crate) enum Node {
 }
 
 /// What an inlined indexed access reads or writes (`Node::IndexedLoad`,
-/// `Node::IndexedStore`): an `Array`'s elements, or a `ByteArray`'s bytes.
+/// `Node::IndexedStore`): an `Array`'s elements, a `ByteArray`'s bytes, or
+/// a String's or a Symbol's code points, which are only read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexedKind {
     Array,
     ByteArray,
+    String,
+}
+
+/// What an inlined `size` counts (`Node::IndexedSize`): an `Array`'s
+/// elements, or a String's or a Symbol's code points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SizedKind {
+    Array,
+    String,
 }
 
 /// Where a `Node::CurrentClass` starts its steps.
@@ -604,6 +626,7 @@ impl Node {
             | Node::IdentityCompare { value, .. }
             | Node::ClassOf { value, .. }
             | Node::IndexedLoad { value, .. }
+            | Node::IndexedSize { value, .. }
             | Node::EliminatedBlock { value, .. } => Some(*value),
             Node::Copy { .. }
             | Node::Frame { .. }
@@ -630,9 +653,10 @@ impl Node {
             Node::FloatOperation { operation, .. } => ValueKind::of_float_operation(*operation),
             Node::IdentityCompare { .. } => ValueKind::Boolean,
             Node::IndexedLoad {
-                kind: IndexedKind::ByteArray,
+                kind: IndexedKind::ByteArray | IndexedKind::String,
                 ..
-            } => ValueKind::SmallInteger,
+            }
+            | Node::IndexedSize { .. } => ValueKind::SmallInteger,
             Node::FrameRead { .. }
             | Node::Receiver { .. }
             | Node::Copy { .. }
@@ -676,6 +700,9 @@ impl Node {
             | Node::IndexedLoad {
                 program_counter, ..
             }
+            | Node::IndexedSize {
+                program_counter, ..
+            }
             | Node::IndexedStore {
                 program_counter, ..
             }
@@ -714,8 +741,9 @@ impl Node {
             | Node::IdentityCompare { .. }
             | Node::ClassOf { .. }
             | Node::IndexedLoad { .. }
+            | Node::IndexedSize { .. }
             | Node::IndexedStore {
-                kind: IndexedKind::ByteArray,
+                kind: IndexedKind::ByteArray | IndexedKind::String,
                 ..
             }
             | Node::TrapIfNil { .. }
@@ -736,6 +764,7 @@ impl Node {
             | Node::CurrentClass { from: source, .. }
             | Node::FieldLoad { object: source, .. }
             | Node::ClassOf { object: source, .. }
+            | Node::IndexedSize { object: source, .. }
             | Node::TrapIfNil { value: source, .. } => vec![*source],
             Node::OwnSlotLoad { receiver, .. } => vec![*receiver],
             Node::IntegerBinary { left, right, .. } | Node::IdentityCompare { left, right, .. } => {

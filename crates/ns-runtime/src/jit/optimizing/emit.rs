@@ -45,7 +45,7 @@ use ns_assembler::{Condition, Label, Memory, Register, Width};
 
 use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, Spot};
 use super::graph::{
-    BlockId, ClassStart, End, Graph, IndexedKind, Node, ScopeId, ValueId, ValueKind,
+    BlockId, ClassStart, End, Graph, IndexedKind, Node, ScopeId, SizedKind, ValueId, ValueKind,
 };
 use super::liveness::poll_target;
 use super::metadata::{Metadata, PollSource};
@@ -320,6 +320,9 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::IndexedLoad {
             program_counter, ..
         }
+        | Node::IndexedSize {
+            program_counter, ..
+        }
         | Node::IndexedStore {
             program_counter, ..
         }
@@ -539,8 +542,35 @@ impl Emitter<'_> {
                 let size = macro_assembler.temporary(temporaries.left);
                 macro_assembler.load_byte_address(object, index_copy, address, size, failed);
             }
+            // A String's code point is read by `code_point`, and the graph
+            // stores into no String (`build::expressed_primitive`).
+            IndexedKind::String => {
+                unreachable!("internal: a String's element has no address of its own")
+            }
         }
         address
+    }
+
+    /// The `SmallInteger` code point the one-based `index` names of the
+    /// String `object` names, in a temporary: jumps to `failed` where the
+    /// row's leaf would not answer it, as `IndexedLoad` checks (`index` is
+    /// copied first, and kept).
+    fn code_point(
+        body: &mut BodyAssembler,
+        object: Register,
+        index: Register,
+        failed: Label,
+    ) -> Register {
+        let macro_assembler = &mut body.macro_assembler;
+        let temporaries = macro_assembler.roles().integer_temporaries();
+        let (index_copy, address, code_point) = (
+            macro_assembler.temporary(temporaries.right),
+            macro_assembler.temporary(temporaries.remainder),
+            macro_assembler.temporary(temporaries.left),
+        );
+        macro_assembler.move_register(index_copy, index);
+        macro_assembler.load_code_point(object, index_copy, (address, code_point), failed);
+        code_point
     }
 
     /// The scope `scope` names.
@@ -946,22 +976,53 @@ impl Emitter<'_> {
                 let scope = self.graph.block(block_id).scope;
                 let failed =
                     self.trap_out_of_line(body, use_position, *program_counter, scope, None);
-                let element = Self::indexed_address(body, *kind, object, index, failed);
-                let macro_assembler = &mut body.macro_assembler;
-                let loaded =
-                    macro_assembler.temporary(macro_assembler.roles().integer_temporaries().left);
                 let layout = Heap::machine_layout();
-                let assembler = macro_assembler.assembler();
-                match kind {
-                    IndexedKind::Array => assembler.load(Width::Word64, loaded, word_at(element)),
+                let loaded = match kind {
+                    IndexedKind::Array => {
+                        let element = Self::indexed_address(body, *kind, object, index, failed);
+                        let macro_assembler = &mut body.macro_assembler;
+                        let loaded = macro_assembler
+                            .temporary(macro_assembler.roles().integer_temporaries().left);
+                        let assembler = macro_assembler.assembler();
+                        assembler.load(Width::Word64, loaded, word_at(element));
+                        loaded
+                    }
                     IndexedKind::ByteArray => {
+                        let element = Self::indexed_address(body, *kind, object, index, failed);
+                        let macro_assembler = &mut body.macro_assembler;
+                        let loaded = macro_assembler
+                            .temporary(macro_assembler.roles().integer_temporaries().left);
+                        let assembler = macro_assembler.assembler();
                         assembler.load(Width::Byte, loaded, word_at(element));
                         assembler.shift_left(loaded, layout.tag_bits);
                         assembler.or_immediate(loaded, layout.small_integer_tag);
+                        loaded
                     }
+                    IndexedKind::String => Self::code_point(body, object, index, failed),
+                };
+                if let Some(target) = defined_in(*value) {
+                    body.macro_assembler.move_register(target, loaded);
+                }
+            }
+            Node::IndexedSize {
+                kind,
+                value,
+                object,
+                program_counter,
+            } => {
+                let object = self.register_of(*object, use_position);
+                let scope = self.graph.block(block_id).scope;
+                let failed =
+                    self.trap_out_of_line(body, use_position, *program_counter, scope, None);
+                let macro_assembler = &mut body.macro_assembler;
+                let size =
+                    macro_assembler.temporary(macro_assembler.roles().integer_temporaries().left);
+                match kind {
+                    SizedKind::Array => macro_assembler.load_array_size(object, size, failed),
+                    SizedKind::String => macro_assembler.load_string_size(object, size, failed),
                 }
                 if let Some(target) = defined_in(*value) {
-                    macro_assembler.move_register(target, loaded);
+                    macro_assembler.move_register(target, size);
                 }
             }
             Node::IndexedStore {
@@ -1011,6 +1072,9 @@ impl Emitter<'_> {
                         assembler.move_register(byte, source);
                         assembler.shift_right_logical(byte, layout.tag_bits);
                         assembler.store(Width::Byte, word_at(element), byte);
+                    }
+                    IndexedKind::String => {
+                        unreachable!("internal: no String is stored into (`indexed_address`)")
                     }
                 }
             }

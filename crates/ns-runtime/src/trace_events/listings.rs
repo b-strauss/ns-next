@@ -286,7 +286,8 @@ pub enum ArmKind {
     /// constant, `self` or an argument answered), `builtin-class`,
     /// `value-of-parameter`, `cull-parameter`, and for a leaf `integer`,
     /// `identity`, `constant-identity` (`Value>>=` of `nil`, `true` or
-    /// `false`), `class`, `indexed`, `float` or `primitive`.
+    /// `false`), `class`, `indexed` (`at:` and `at:put:`), `size`,
+    /// `float` or `primitive`.
     Always(&'static str),
 }
 
