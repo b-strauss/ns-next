@@ -12647,21 +12647,9 @@ names for a callee abandoned, refused or exiting at once and for a
 target machine code never runs -- a `doesNotUnderstand:` handler, a row
 whose machine call is an exit, a primitive that is not leaf-safe -- and
 a nested class's accessor stub, public or guarded, whose one decline is
-a class not made yet for the receiver; and a closure stub, when the
-closure it activates -- the send's receiver, or the argument at its
-position -- is a closure whose block has no machine code
-(`JitState::closure_activated_at`, `Heap::closure_has_machine_entry`),
-its other declines, no closure or an arity the interpreter refuses,
-being the send's own. A leaf's decline for the callee is noted where it
-is made (`JitState::declined_for_its_callee`): the leaf stub's of a
-nested class's accessor whose slot lies past the stubs
-(`act_for_machine_code`), and the initializer and forcing leaves'
-answer of 0 for a callee machine code never enters that way or one
-without machine code of its own (`jit::note_leaf_declined_for`), whose
-exit at the invoking instruction, a `Reexecute`, then counts against no
-budget either. A callee compiled here against another feedback base, or
-whose compile the exhausted zone holds, still counts there, as it does
-at the miss leaf.
+a class not made yet for the receiver; the leaf stub's decline of a
+nested class's accessor whose slot lies past the stubs is noted by
+`act_for_machine_code` (`JitState::declined_for_a_class_not_made`).
 Such a refusal counts against no budget (`exit_counts`), whether the
 profile counts or not: the caller stays compiled and exits only at that
 send, as the interpreter would run it, and an exit at the caller's own
@@ -12690,9 +12678,11 @@ machine code never runs, which exits at that send on every call for
 good where it was abandoned and ran interpreted before
 (`tests/profile.rs`' `DECLINING`), each call costing an exit and the
 entry back at the loop's next backward jump beside the interpreter's run
-of the target. Still counted: a prologue's refusal at the depth limit
-or past the stack's room with no request standing, which is the
-program's depth.
+of the target. Still counted: a
+closure stub's decline for a block body without machine code, the
+initializer and forcing leaves' answer of 0 for a callee without
+machine code, and a prologue's refusal at the depth limit or past the
+stack's room with no request standing, which is the program's depth.
 The code zone frees optimized code whenever it frees its baseline body,
 and with it; a compaction moves each copy on its own and judges the pair
 by its more used copy, since the cells and the row raise the optimized

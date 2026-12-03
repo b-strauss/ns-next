@@ -3287,108 +3287,6 @@ fn a_body_that_exits_on_its_own_is_still_abandoned() {
     assert!(done.exits <= 2 * 64, "{done:?}");
 }
 
-/// A block, held in a slot, that adds a future of 1 to 0, which neither
-/// the row's stub nor its leaf sees through, so that it leaves its machine
-/// code at its own send at every call; `run` sends it `value` on every
-/// turn of its loop, a send whose cell names the closure stub.
-const ABANDONED_BLOCK: &str = indoc! {"
-    class Subject usingPlatform: platform = Object new (
-      |
-        one = platform kernel Future computing: [1].
-        block = [0 + one].
-      |
-    ) (
-      public run = (
-        |
-          sum ::= 0.
-          index ::= 0.
-        |
-        [index < 10000] whileTrue: [
-          sum:: sum + block value.
-          index:: index + 1.
-        ].
-        ^sum.
-      )
-    ) : ()
-"};
-
-/// A call the closure stub refuses because the block's body has no
-/// machine code -- abandoned for its own exits -- is refused for what its
-/// callee is and spends no budget of the caller's: the block is abandoned,
-/// and `run` keeps its machine code.
-// spec: vm.machine.stub-acts-as-interpreter
-#[test]
-fn a_caller_of_an_abandoned_block_is_not_abandoned() {
-    let (mut interpreter, class) = load_with(ABANDONED_BLOCK, Lowering::Optimized);
-    let subject = subject_using_platform(&mut interpreter, &class);
-    let before = interpreter.jit_statistics();
-    assert_eq!(send_unary(&mut interpreter, &subject, "run"), 10_000);
-    let done = since(interpreter.jit_statistics(), before);
-    if a_stress_mode_is_on() {
-        return;
-    }
-    assert!(
-        done.abandoned_bodies >= 1,
-        "the block is abandoned: {done:?}"
-    );
-    assert!(
-        interpreter
-            .jit_body_offset(&class, MethodSide::Instance, Symbol::intern("run"))
-            .is_some(),
-        "`run` keeps its machine code: {done:?}"
-    );
-}
-
-/// `Thing`'s initializer adds a future of 1 to 0, which neither the row's
-/// stub nor its leaf sees through, so that it leaves its machine code at
-/// its own send at every instantiation; `run` makes a `Thing` on every
-/// turn of its loop, through the factory, whose initializer invocation
-/// calls the initializer leaf.
-const ABANDONED_INITIALIZER: &str = indoc! {"
-    class Subject usingPlatform: platform = Object new (
-      | one = platform kernel Future computing: [1]. |
-    ) (
-      class Thing = (
-        |
-          public value = 0 + one.
-        |
-      ) () : ()
-      public run = (
-        |
-          sum ::= 0.
-          index ::= 0.
-        |
-        [index < 2000] whileTrue: [
-          sum:: sum + Thing new value.
-          index:: index + 1.
-        ].
-        ^sum.
-      )
-    ) : ()
-"};
-
-/// The initializer leaf's refusal of an initializer without machine code
-/// -- abandoned for its own exits -- is the initializer's, and spends no
-/// budget of the factory that invokes it: the initializer alone is
-/// abandoned, once in the run's 2,000 instantiations, which revive it at
-/// none.
-// spec: vm.machine.stub-acts-as-interpreter
-#[test]
-fn a_factory_of_an_abandoned_initializer_is_not_abandoned() {
-    let (mut interpreter, class) = load_with(ABANDONED_INITIALIZER, Lowering::Optimized);
-    let subject = subject_using_platform(&mut interpreter, &class);
-    let before = interpreter.jit_statistics();
-    assert_eq!(send_unary(&mut interpreter, &subject, "run"), 2_000);
-    let done = since(interpreter.jit_statistics(), before);
-    if a_stress_mode_is_on() {
-        return;
-    }
-    assert_eq!(
-        done.abandoned_bodies, 1,
-        "the initializer alone is abandoned: {done:?}"
-    );
-}
-
 /// Holds `statistics` to some body optimized -- but under a stress mode
 /// that keeps a loop's bodies from spending their budgets
 /// (`spends_no_budget_in_a_loop`).
@@ -9908,75 +9806,47 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `Thing`, a value class whose enclosing object is no value, so that
-/// its factory refuses at its own allocation, an exit at every
-/// instantiation, which the interpreter raises; `make`, which sends
-/// `Thing new` and answers 1 for the error; and `makeAgain:`, which sends
-/// it from a site of its own only when its argument is true.
+/// `Thing`, whose factory makes its instance and runs its initializer,
+/// whose slot adds a future of 1, which neither the row's stub nor its
+/// leaf sees through, so that it leaves its machine code at its own send;
+/// `make`, which sends `Thing new`; and `makeAgain:`, which sends it from
+/// a site of its own only when its argument is true.
 const LEAVING_FACTORY: &str = indoc! {"
-    class Subject = Object new () (
-      class Thing = Value () ()
+    class Subject usingPlatform: platform = Object new (
+      | one = platform kernel Future computing: [1]. |
+    ) (
+      class Thing = (
+        |
+          value = 0 + one.
+        |
+      ) () : ()
       public make = (
-        ^[Thing new. 0] on: Error do: [:error | error return: 1]
+        ^Thing new
       )
       public makeAgain: making = (
-        making ifTrue: [^[Thing new. 0] on: Error do: [:error | error return: 1]].
+        making ifTrue: [^Thing new].
         ^nil
       )
     ) : ()
 "};
-
-/// A sink that keeps every event it receives where the test reads them.
-struct KeptEvents(std::rc::Rc<std::cell::RefCell<Vec<ns_runtime::TraceEvent>>>);
-
-impl ns_runtime::TraceSink for KeptEvents {
-    fn event(&mut self, event: &ns_runtime::TraceEvent) {
-        self.0.borrow_mut().push(event.clone());
-    }
-
-    fn listing(&mut self, _listing: &ns_runtime::trace_events::Listing) {}
-}
-
 ns_runtime::for_each_lowering! {
     /// A body revived by an entry the miss leaf counts -- a factory's,
     /// which only a miss counts -- has every cell that refused its calls
-    /// written afresh, not only the site that missed. The factory leaves
-    /// at its own allocation and is abandoned, its wait lowered to one
-    /// entry, and `make`'s cell names the refusing stub. `makeAgain:`'s
-    /// site, never run before its body is compiled, misses: that entry
-    /// revives the factory, and `make`'s cell must name the miss stub
-    /// again. The exceptions' own bodies abandon and revive too, so the
-    /// factory's are told apart by its name in the compile trace.
+    /// written afresh, not only the site that missed. The initializer
+    /// leaves at its slot's message and is abandoned first; the factory's
+    /// call of it is refused from then on, an exit of the factory's, until
+    /// the factory is abandoned too, its wait lowered to one entry, and
+    /// `make`'s cell names the refusing stub. `makeAgain:`'s site, never
+    /// run before its body is compiled, misses: that entry revives the
+    /// factory, and `make`'s cell must name the miss stub again.
     // spec: vm.machine.cells-follow-entries
     fn a_revival_by_a_miss_writes_every_cell_afresh(lowering) {
-        use ns_runtime::{TraceCategories, TraceCategory, TraceEventKind, TraceFilter, TraceSettings};
         let (mut interpreter, class) = load_with(LEAVING_FACTORY, lowering);
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        interpreter.set_trace(
-            TraceSettings {
-                categories: TraceCategories::default().with(TraceCategory::Compile),
-                filter: TraceFilter::everything(),
-                printing: ns_runtime::Printing::default(),
-                print_filter: TraceFilter::everything(),
-                describe_bodies: false,
-            },
-            Box::new(KeptEvents(std::rc::Rc::clone(&events))),
-        );
-        interpreter.set_jit_revival_entries(1);
-        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
-        let factory_events = |kind: fn(&TraceEventKind) -> bool| {
-            events
-                .borrow()
-                .iter()
-                .filter(|event| {
-                    event.body.as_ref().map(|body| body.name.as_str())
-                        == Some("Subject/Thing class>>new")
-                        && kind(&event.kind)
-                })
-                .count()
+        let subject = subject_using_platform(&mut interpreter, &class);
+        let start = interpreter.jit_statistics();
+        let abandoned = |interpreter: &Interpreter| {
+            since(interpreter.jit_statistics(), start).abandoned_bodies
         };
-        let abandoned = |kind: &TraceEventKind| matches!(kind, TraceEventKind::Abandoned { .. });
-        let revived = |kind: &TraceEventKind| matches!(kind, TraceEventKind::Revived { .. });
         let make_again = |interpreter: &mut Interpreter, making: bool| {
             let argument = interpreter.stash(Value::boolean(making));
             expect_ok(
@@ -9988,7 +9858,12 @@ ns_runtime::for_each_lowering! {
             expect_ok(interpreter.send(&subject, Symbol::intern("make"), &[]), "make");
         };
         let mut sends = 0;
-        while factory_events(abandoned) < 1 && sends < 500 {
+        while abandoned(&interpreter) < 1 && sends < 500 {
+            make(&mut interpreter);
+            sends += 1;
+        }
+        interpreter.set_jit_revival_entries(1);
+        while abandoned(&interpreter) < 2 && sends < 1_000 {
             make(&mut interpreter);
             sends += 1;
         }
@@ -9996,21 +9871,16 @@ ns_runtime::for_each_lowering! {
         for _ in 0..2 {
             make_again(&mut interpreter, false);
         }
-        let revivals_before = factory_events(revived);
         let before = interpreter.jit_statistics();
         make_again(&mut interpreter, true);
-        let done = since(interpreter.jit_statistics(), before);
+        let revived = since(interpreter.jit_statistics(), before);
         if let Err(message) = interpreter.verify_cells() {
             panic!("after the revival: {message}");
         }
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
-            assert_eq!(factory_events(abandoned), 1, "the factory is abandoned");
-            assert_eq!(
-                factory_events(revived),
-                revivals_before + 1,
-                "`makeAgain:`'s miss revived the factory"
-            );
-            assert!(done.miss_leaf_calls >= 1, "counted by the miss leaf");
+            assert_eq!(abandoned(&interpreter), 2, "the initializer, then the factory");
+            assert_eq!(revived.revived_bodies, 1, "`makeAgain:`'s miss revived the factory");
+            assert!(revived.miss_leaf_calls >= 1, "counted by the miss leaf");
         }
     }
 }
