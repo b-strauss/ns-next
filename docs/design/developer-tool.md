@@ -2365,7 +2365,10 @@ of whose sends the interpreter makes, runs 0.171 times a second with
 the profile against 0.391 without it (2.3 times slower), and Richards,
 whose 73 million leaf calls each count, 33.1 against 113.1 (3.4 times).
 The counts are of what ran, not of time; a timed run never traces the
-profile.
+profile. `all` includes `profile` wherever it is taken -- `--trace=all`,
+the MCP server's `trace: "all"`, every category checked in the
+plugin's tab -- so such a run runs the counting loop and leaves and is
+slower by those factors.
 
 ### Tests
 
@@ -2376,7 +2379,8 @@ naming no later refusal, the counts' sums equal to the JIT statistics'
 leaf calls, exits and refused pushes (`every_leaf_call_and_exit_is_counted`),
 a freed body's and a reclaimed receiver's counts keeping their names,
 a dead body delivered by its name, the filter's totals summing what it
-delivered, machine code's listing alike with and without the category,
+delivered, two runs delivering alike, machine code's listing alike
+with and without the category,
 nothing counted with it off, the interpreter's sends with their
 outcomes and their bodies' states, a global-cache answer counted as its
 own, and no debugger evaluation, condition or logpoint counted; the

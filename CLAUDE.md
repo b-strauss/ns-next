@@ -539,7 +539,7 @@ kinds and a project-wide list of watched methods, named by the server's
 print options, their filters and `--trace-file` with a temporary path;
 a reader that follows the file into a `TraceRun` off the event dispatch
 thread; the "Newspeak JIT" tool window, a tab per traced run with
-Methods, Events, Code and Inlining; and in the editor, a state icon at
+Methods, Events, Code, Inlining and Profile; and in the editor, a state icon at
 each method's header and inlay hints at the sends, stale by the
 bodies' checksums, and code listings in editor tabs, linked to the
 source statement by statement (`developer-tool.md`, "Stage 3: the

@@ -945,9 +945,11 @@ r[vm.handle.trace-holds-no-handle]
 A pending trace event or listing holds its bodies as owned references,
 its selectors as symbols, a copy's key as a dispatch id named before a
 full collection can reclaim the id and its receiver class as a computed
-name, and the profile's table holds a site as its body's owned
-reference and an instruction index and a receiver as a dispatch id
-named before a full collection can reclaim the id; neither holds a
+name, and the profile's table holds a site as a weak reference to its
+body and an instruction index -- the body named and numbered at the
+first flush after it is first counted at, so that one dying before
+the delivery is delivered by that name -- and a receiver as a dispatch
+id named before a full collection can reclaim the id; neither holds a
 handle or keeps a program object alive, so a collection or a move
 between recording and delivery changes nothing it names.
 

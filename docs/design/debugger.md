@@ -6126,7 +6126,7 @@ the way not taken: every question would run the program from its start.
 - **The trace tools** (`trace_tools.rs`, `trace_index.rs`,
   `trace_listings.rs`, `pages.rs`) answer a traced session's trace file,
   while its program runs, at a stop, during a wait and after the program
-  ended, as the tool window's four tabs show the plugin's
+  ended, as the tool window's five tabs show the plugin's
   ([developer-tool.md](developer-tool.md), decisions 36 to 39); a
   session that traces nothing is refused, `session 1 traces nothing:
   debug_start with trace or listings writes a trace`, and a traced one

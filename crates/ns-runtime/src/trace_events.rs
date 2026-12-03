@@ -986,8 +986,9 @@ pub(crate) struct Pending {
     pub(crate) body: Option<Rc<CompiledCode>>,
     pub(crate) kind: PendingKind,
     /// The name and number of the body the event is about when the body
-    /// died before the flush: numbered while it lived (`profile::count`),
-    /// and described by the flush after that.
+    /// died before the flush that delivers the event: named and numbered
+    /// while it lived, at the first flush after it was first counted at
+    /// (`profile::at_flush`), and described by that flush.
     named_body: Option<BodyName>,
     /// The names of the kind's customization key, given before the flush
     /// when a full collection reclaimed an id of the key
@@ -1122,8 +1123,8 @@ pub(crate) enum PendingKind {
     CachesVacated {
         cause: VacateCause,
     },
-    /// Its receiver named when the profile was delivered
-    /// (`profile::deliver`), just before the flush.
+    /// Its receiver named by the flush that delivers the profile's counts
+    /// (`profile::at_flush`).
     Counted {
         kind: ProfileKind,
         program_counter: Option<u32>,
