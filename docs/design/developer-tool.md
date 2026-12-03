@@ -569,8 +569,8 @@ and seven ranked lists -- `installs`, a body's installs by tier;
 retirements and invalidations with their reasons; `optimized`, its
 copies by key; `declined`, the callees the plans declined, by reason;
 `profile` and `profile-sites`, the profile's ways and sites ("The
-profile") -- each entry a method's name and body number and the exact call that goes
-on from it. `debug_trace_method` is one method's journal: its bodies
+profile") -- each entry a method's name and body number and the exact
+call that goes on from it. `debug_trace_method` is one method's journal: its bodies
 with their numbers, its copies, its events in order with repetitions
 folded, and its sends with their inlining decision and cache state, as
 Events grouped by method and the editor's hints show them.
@@ -685,12 +685,14 @@ program's loop holds no test for it (`execution.md`, "The checked run
 loop").
 
 **43. Everything is counted in a release build, and the profile off
-costs a run nothing.** Performance is judged on a release build
-(decision 3), so the profile counts there too. A run without the
+costs a run nothing it can avoid.** Performance is judged on a release
+build (decision 3), so the profile counts there too. A run without the
 category calls leaves that hold nothing of the profile, and machine
 code is the same byte for byte either way: an entry hands it the
 counting leaves instead. The cost of the off state is checked by a
-release measurement ("The profile", "What it costs").
+release measurement, within noise but for Json and Richards, within
+about 1% on a spread across layouts that straddles zero ("The
+profile", "What it costs").
 
 **44. Which stub declined is read from the site's cell, and the miss
 leaf's refusals are told apart by their reason.** Machine code refuses
@@ -1945,8 +1947,8 @@ watched, its tooltip the counts, the last deoptimization's reason and,
 for a method shown as its baseline or twin tier because its optimized
 copies' end cannot be heard, the categories missing (`TraceRun.unheardCopies`),
 a click opening Watch or Unwatch, Show Code, Show Inlining, Show in
-Profile and Open in Tool Window -- for a method the run says how it ran; a neutral icon
-with the same menu, "The run listed this method's code but traced
+Profile and Open in Tool Window -- for a method the run says how it
+ran; a neutral icon with the same menu, "The run listed this method's code but traced
 nothing of how it ran", for one the run lists the bytecode, machine
 code or a plan of but says no state of (`TraceRun.isListed`), its
 tooltip naming the categories the run lacks (`TraceRun.missingTierCategories`)
@@ -2207,10 +2209,14 @@ tab. It counts; it measures no time ([OPEN-WORK.md](../OPEN-WORK.md),
   the object it answered. Through the pointer the plain leaf stays the
   one caller of everything inside it, which the compiler therefore
   keeps inline; a counting copy of each leaf, or a test in each, made
-  the leaves' inner functions calls and cost DeltaBlue 1.2% to 2.1%
+  the leaves' inner functions calls and cost DeltaBlue 1.0% to 2.1%
   with the category off. The miss leaf's count needs what its decision
   found, so its counting copy is its own (`counting_miss`), the
-  decision inlined into both copies.
+  decision inlined into both copies. The `codegen` gate holds the plain
+  leaves to calling none of their inner functions
+  (`xtask/src/codegen.rs`). The table itself is boxed
+  (`JitState::profile`), so that the JIT's state every leaf reaches is
+  laid out as it is without the profile but for one word.
 - **The exit handler** counts an exit by its kind at the innermost
   frame's site behind one test of the table
   (`jit::resumption_after_exit`, `profile_exit`), and a push a callee's
@@ -2305,27 +2311,37 @@ push out, and its category box (decision 45).
 
 ### What it costs
 
-**Off: nothing measurable.** The final measurement of the `measuring-performance`
-skill -- three pinned builds a side, the block alignments and zone
-paddings varied, three rotating rounds on the performance cores, `bench
---iterations 3` for CD, Havlak, Mandelbrot, NBody and DeltaBlue and 8
-for the other programs and the micro sources -- against `master`
-(858d834c) measured the geometric mean of the Are We Fast Yet programs
--0.46% and of the micro sources +3.05%, every long program within its
-noise: DeltaBlue +0.16%, NBody -0.21%, Havlak +0.17%, CD +0.54%,
-Mandelbrot -0.12%, none separated across the builds. Separated and
-then timed again at 40 iterations: `bench_send.ns` +0.00% and
-`bench_megamorphic.ns` -0.38%; Richards +0.59%, not separated;
-`bench_recursion.ns`, bimodal on both sides at about 0.46 and 0.62 ms
-with equal minima, its third build landing in the slow mode in nearly
-every run on the branch and level in the other two -- layout; and Json
-+1.46%, separated, though the code its time runs in -- the mirror
-method leaf, the initializer leaf and the rows' leaves -- has the
-instructions `master`'s has, function for function, but for the miss
-leaf's six, and the interpreter makes a few hundred of its sends, so
-that what remains reads as the binary's other functions moving, as
-`execution.md`'s "What frames as words moved" found before. Before the counting leaves were a table of their own, the off
-state cost DeltaBlue +1.2% to +2.1% in every build.
+**Off: within noise of `master`, Json and Richards within about 1% on
+a spread that straddles zero.** The final measurement of the
+`measuring-performance` skill -- three pinned builds a side, the block
+alignments and zone paddings varied, three rotating rounds on the
+performance cores, `bench --iterations 3` for CD, Havlak, Mandelbrot,
+NBody and DeltaBlue and 8 for the other programs and the micro sources
+-- against `master` (858d834c) measured the geometric mean of the Are
+We Fast Yet programs -0.15% and of the micro sources -0.45%, every long
+program within its noise: DeltaBlue -0.66%, NBody +0.02%, Havlak
+-0.02%, CD +0.51%, Mandelbrot -0.02%, none separated across the builds.
+The programs it separated were timed again at 40 iterations over six
+layouts, the three builds' and three more zone paddings:
+`bench_send.ns` +0.00% and Towers +0.03%; Richards +0.24%, -1.85% to
++1.84% by layout; and Json +0.92%, slower in all six layouts but with
+its minimum -0.22%, where the final measurement had it -0.56%.
+
+Json was followed furthest, slower in every sitting while the table
+lay inline in `JitState`: +0.21% to +1.46% in five sittings, +0.95%
+over a sweep of thirteen layouts, slower in eleven, from -1.17% to
++3.87%. The leaves its time runs in -- the mirror method leaf, about
+ten million calls a second, the initializer leaf and the rows' leaves --
+have `master`'s instructions function for function; a run with the
+JIT's statistics makes the same compiles and the same 23 exits on both
+sides; a build without the exit handler's test, the entry's and
+`vm::run`'s measured within the noise of the build with them. Boxing the table
+(`Option<Box<ProfileTable>>`), which lays the JIT's state out as it
+was but for one word, brought the four sittings since to -0.56% to
++0.92%, a sign that flips between sittings of the same binaries, which
+is what this program's layout does. Before the counting leaves were a
+table of their own, the off state cost DeltaBlue 1.0% to 2.1% in every
+build.
 
 **On: what the counting costs.** Each count is a hash-table insert in
 Rust, and the interpreter counts in its cold copy of the loop: CD, most

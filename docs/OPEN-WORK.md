@@ -2822,17 +2822,18 @@ constructs not built yet, each a rule whose identifier holds the segment
   repository: adopting them is a licensing decision of its own. The
   trace's `profile` category counts what leaves machine code, not time
   ([developer-tool.md](design/developer-tool.md), "The profile"); on a
-  release build, Splay's unmodified source (`prior-art/newspeak-benchmarks/Splay.ns`)
-  run through `bench` 1,000 times leaves machine code most often for
-  the initializer leaf, 12.1 million calls, most of them for `Leaf` and
-  `Payload` (2.8 and 2.7 million), the step leaf, 5.6 million, and
-  `String`'s `,` through a mirror method leaf, 5.6 million -- the two
-  concatenations of `Leaf`'s initializer each a `,` and a step --, then `nil = x` through `Value>>=`'s mirror
-  method leaf (`value:sameAs:ifFail:`), 4.8 million, up to 1.2 million
-  at one site of `SplayTree>>splay:`, and the `Integer` bit operations
-  of `nextRandom` through their mirror method leaves, 1.6 million
-  together; the collector's share is not in it. ParserCombinators was
-  not profiled.
+  release build, Splay's unmodified source
+  (`prior-art/newspeak-benchmarks/Splay.ns`) run through `bench` 1,000
+  times leaves machine code most often for the initializer leaf, 12.1
+  million calls, most of them for `Leaf` and `Payload` (2.8 and 2.7
+  million), the step leaf, 5.6 million, and `String`'s `,` through a
+  mirror method leaf, 5.6 million -- the two concatenations of `Leaf`'s
+  initializer each a `,` and a step --, then `nil = x` through
+  `Value>>=`'s mirror method leaf (`value:sameAs:ifFail:`), 4.8 million,
+  up to 1.2 million at one site of `SplayTree>>splay:`, and the
+  `Integer` bit operations of `nextRandom` through their mirror method
+  leaves, 1.6 million together; the collector's share is not in it.
+  ParserCombinators was not profiled.
 - **The interpreter runs at 0.2× to 0.6× Primordial Soup's** (the same
   measurement). With `NS_NEXT_NO_JIT=1`, ns-next made 24.5 against
   psoup's 65.7 on ClosureDefFibonacci (0.37×), 40.3 against 135 on

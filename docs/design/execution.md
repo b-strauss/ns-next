@@ -11445,10 +11445,13 @@ Four rules keep the path in registers, and a gate holds them.
   "The checked run loop" below), `push_sent`, `push_step`,
   `push_initializer_placed`, `Heap::pop_activation`, `vm::finish`,
   `vm::resume_caller`, `Mutator::resume`, `vm::place_arguments`,
-  `vm::unwind`, `Step`'s drop glue and `builtins::execute` -- to a budget
-  of instructions and one of sixteen- or 32-byte stack loads over earlier
-  narrower stores, each the count at the time with a headroom of about
-  10%. At `ff139fb3`, the commit with the header's stall, it fails:
+  `vm::unwind`, `Step`'s drop glue and `builtins::execute`, and of the
+  leaves machine code calls, `materialize::leaf_frame`,
+  `materialize::inlined_leaf_frame` and the twenty plain leaves of
+  `jit::leaves::table`, held together under their one name -- to a
+  budget of instructions and one of sixteen- or 32-byte stack loads over
+  earlier narrower stores, each the count at the time with a headroom of
+  about 10%. At `ff139fb3`, the commit with the header's stall, it fails:
   `push_sent` has 6,588 instructions and 79 such loads against budgets
   of 5,390 and 14, `push_step` and `push_initializer_placed` likewise.
   The count is static, over the listing's order rather than the control
@@ -11540,15 +11543,18 @@ the profile's counting leaves, which machine code calls only while the
 profile counts, from a second table an entry hands it, the leaves of
 the first holding no test of the category -- a test in each leaf, or
 two copies of each sharing its inner functions, which the compiler
-then outlined, cost DeltaBlue 1.2% to 2.1%. Three pinned builds a
-side, three rotating rounds, against `master` at 858d834c: the Are We
-Fast Yet programs' geometric mean -0.46%, every long program within its
-noise -- DeltaBlue +0.16%, NBody -0.21%, Havlak +0.17%, CD +0.54% --,
-Json +1.46% on code that is `master`'s function for function, and the
-micro sources level once timed at 40 iterations but for
-`bench_recursion.ns`'s two modes, equal at their minima
-([developer-tool.md](developer-tool.md), "The profile", "What it
-costs").
+then outlined, cost DeltaBlue 1.0% to 2.1%, and the `codegen` gate
+holds the plain leaves to calling none of those functions. Three
+pinned builds a side, three rotating rounds, against `master` at
+858d834c: the Are We Fast Yet programs' geometric mean -0.15% and the
+micro sources' -0.45%, every long program within its noise --
+DeltaBlue -0.66%, NBody +0.02%, Havlak -0.02%, CD +0.51% --; Json and
+Richards, timed again at 40 iterations over six layouts, +0.92% and
++0.24%, each on a spread across layouts or sittings that straddles
+zero, Json's minimum -0.22%, once the profile's table, inline in
+`JitState`, was boxed: inline, it measured Json +0.95% over thirteen
+layouts ([developer-tool.md](developer-tool.md), "The profile", "What
+it costs").
 
 ## Planned: tail calls, skipped but kept
 
