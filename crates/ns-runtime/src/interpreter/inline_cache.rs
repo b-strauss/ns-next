@@ -3124,9 +3124,9 @@ fn decision_at<'gc>(
 /// receiver handed over. Every other decision refuses the call, and the interpreter,
 /// running the send again, finds the entry the fill made, or raises the
 /// error a `super` send without a current class or a superclass raises.
-/// Answered with the receiver's dispatch id while the profile counts,
-/// which keys the miss's count (`trace_events::profile`).
-pub(crate) fn decide_at<'gc>(
+/// Answered with the receiver's dispatch id in the counting miss leaf
+/// (`COUNTING`), which keys the miss's count (`trace_events::profile`).
+pub(crate) fn decide_at<'gc, const COUNTING: bool>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     program_counter: u32,
@@ -3146,11 +3146,7 @@ pub(crate) fn decide_at<'gc>(
     };
     // The receiver's own application, read only for the profile: a
     // `super` send's or a private lexical send's guard is another's.
-    let receiver_id = mutator
-        .jit
-        .profile
-        .is_some()
-        .then(|| mutator.heap.dispatch_id(receiver));
+    let receiver_id = COUNTING.then(|| mutator.heap.dispatch_id(receiver));
     (
         decided_at(
             mutator,
@@ -3180,6 +3176,10 @@ struct Decided<'gc> {
 }
 
 /// `decide_at`'s answer for a send `decision_at` decided.
+// Inline into both copies of `decide_at`: called from two, it would be
+// outlined, and the plain miss leaf would pay a call the profile's off
+// state must not cost.
+#[inline(always)]
 fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAnswer {
     let Decided {
         resolved,

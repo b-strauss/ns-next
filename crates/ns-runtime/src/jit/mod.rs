@@ -1882,8 +1882,9 @@ pub(crate) struct JitState {
     pub(crate) tracer: crate::trace_events::EventTracer,
     /// The `profile` category's counts of what left machine code
     /// (`trace_events::profile`): `Some` exactly while the category is on,
-    /// which is the one test a leaf and the exit handler make before they
-    /// count. Written by Rust alone, never by machine code.
+    /// which an entry into machine code tests to hand the code the
+    /// counting leaves (`leaves::counting_table`) and the exit handler
+    /// before it counts. Written by Rust alone, never by machine code.
     pub(crate) profile: Option<crate::trace_events::profile::ProfileTable>,
     /// The dispatching rows of the method bodies' optimized copies, by
     /// code id (`heap/optimized_copies.rs`), reserved at the first install
@@ -2742,8 +2743,12 @@ impl JitState {
 
     /// `inlined_at` for `address` in the code of the installed body at
     /// `index` of `bodies` (`Installed::described`), found without a
-    /// second search.
+    /// second search. Inline wherever it is called: a leaf's frame in an
+    /// inlined scope finds its scope through it on every call, and the
+    /// profile's counting leaves calling it too must not make it a call
+    /// there.
     #[cfg(ns_jit)]
+    #[inline(always)]
     pub(crate) fn inlined_in(&self, index: u32, address: usize) -> Option<InlinedAt> {
         let body = self.live_body(index)?;
         let metadata = body.metadata.as_ref()?;
@@ -8591,7 +8596,14 @@ fn enter_block(
     {
         mutator.jit.entries_in_progress += 1;
     }
-    let kind = zone.enter(stub, block, mutator, leaves::table());
+    // The leaves the code calls: the counting copies while the profile
+    // counts, so that a plain leaf tests nothing for it.
+    let leaves = if mutator.jit.profile.is_some() {
+        leaves::counting_table()
+    } else {
+        leaves::table()
+    };
+    let kind = zone.enter(stub, block, mutator, leaves);
     #[cfg(debug_assertions)]
     {
         mutator.jit.entries_in_progress -= 1;

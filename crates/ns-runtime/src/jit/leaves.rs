@@ -25,10 +25,8 @@
 //! and every call through the table is counted once
 //! (`JitStatistics::leaf_calls`).
 
-use std::rc::Rc;
-
 use crate::builtins::primitive::MirrorPrimitive;
-use crate::bytecode::{CompactInstruction, Instruction};
+use crate::bytecode::{CompactInstruction, CompiledCode, Instruction};
 use crate::heap::{ActivationReference, ArgumentSlots, Word, register_number};
 use crate::interpreter::inline_cache::{self, MissAnswer};
 use crate::interpreter::locals::receiver_keeps_entered_level;
@@ -37,7 +35,7 @@ use crate::interpreter::{Arguments, Mutator, Step, StepArguments};
 use crate::jit;
 use crate::mixin::DispatchId;
 use crate::trace_events::ProfileKind;
-use crate::trace_events::profile::{Noted, ProfileSite};
+use crate::trace_events::profile::Noted;
 use crate::types::Value;
 use crate::vm::{
     allocate_instance_into, argument_window, initialize_slot, load_enclosing_object_into,
@@ -223,60 +221,218 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
         counted!(closure_site),
         counted!(outer_local_site),
         counted!(forcing),
-        counted!(profiled_cut),
-        counted!(profiled_cut_frame),
+        counted!(cut),
+        counted!(cut_frame),
         counted!(grow_stack),
         counted!(twin),
         counted!(budget),
     ]
 }
 
-/// Counts `kind` in the profile (`trace_events::profile`) at the site and
-/// of the receiver `key` answers, `key` asked only while the profile
-/// counts: a run without it pays the one test of the table.
-#[inline(always)]
-fn count<'gc>(
-    mutator: &mut Mutator<'gc>,
-    kind: ProfileKind,
-    key: impl FnOnce(&Mutator<'gc>) -> (Option<ProfileSite>, Option<DispatchId>),
+/// The leaves machine code calls while the profile counts
+/// (`trace_events::profile`), in `Leaf` order: handed to an entry in
+/// `table`'s place (`jit::enter_block`), so that the same machine code
+/// calls the one or the other and no byte of it changes with the
+/// category (`r[vm.machine.tracing-changes-nothing]`). Each counts what
+/// its leaf decides around a call of `table`'s own entry, so that the
+/// leaves a run without the profile calls hold nothing of it -- no test,
+/// and no inner function called from a second place, which the compiler
+/// would no longer inline into them. The miss leaf, whose count needs
+/// what its decision found, is a copy of its own instead.
+pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
+    &[
+        counting::<{ Leaf::Step as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counted!(counting_miss),
+        counting::<{ Leaf::MaterializeFrame as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::MaterializeInnermost as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Act as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Mirror as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::MirrorMethod as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Allocate as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Remember as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::OwnSlots as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Initializer as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Divorce as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::ClosureSite as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::OuterLocalSite as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Forcing as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Cut as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::CutFrame as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::GrowStack as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Twin as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::Budget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+    ]
+}
+
+/// The counting leaf of `table`'s entry `LEAF`: counts it in the profile
+/// -- before the call what its arguments name, after it what it answered
+/// -- and calls the entry, which also counts the call
+/// (`JitStatistics::leaf_calls`). The entry is called through a pointer
+/// the compiler cannot see through, so that it is not inlined here and
+/// stays the one caller of everything inside it.
+fn counting<const LEAF: usize>(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    let leaf = Leaf::ALL[LEAF];
+    let receiver = count_before(mutator, leaf, arguments);
+    let plain = std::hint::black_box(table()[LEAF]);
+    let answer = plain(mutator, arguments);
+    count_after(mutator, leaf, arguments, receiver, answer);
+    answer
+}
+
+/// What `counting` counts before the leaf runs: a leaf by the site its
+/// arguments name or by its kind alone; for a leaf a send's stub calls,
+/// the receiver it was handed, read before the target runs, which may
+/// hand over another, answered for `count_after`.
+fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> Option<DispatchId> {
+    // The frame's own body and program counter, for a leaf handed the
+    // frame's register 0, the program counter and an address in the body:
+    // inside optimized code the innermost inlined scope's, whose frame the
+    // leaf runs in.
+    let [_, program_counter, code_address] = arguments;
+    let site = || {
+        mutator
+            .jit
+            .code_at_address(code_address)
+            .zip(usize::try_from(program_counter).ok())
+    };
+    let (kind, site) = match leaf {
+        Leaf::Step => (ProfileKind::Step, site()),
+        Leaf::OwnSlots => (ProfileKind::OwnSlots, site()),
+        Leaf::Initializer => (ProfileKind::Initializer, site()),
+        Leaf::Forcing => (ProfileKind::Forcing, site()),
+        Leaf::Divorce => (ProfileKind::Divorce, site()),
+        Leaf::ClosureSite => (ProfileKind::ClosureSite, site()),
+        Leaf::Mirror => {
+            // A leaf is called from an installed body, so this always
+            // finds one.
+            let (code, program_counter) = site()?;
+            let primitive = send_mirror_primitive(&code, program_counter);
+            (
+                ProfileKind::Mirror(primitive),
+                Some((code, program_counter)),
+            )
+        }
+        Leaf::Act | Leaf::MirrorMethod => return Some(handed_receiver(mutator)),
+        // Handed no program counter: counted by kind alone.
+        Leaf::MaterializeFrame => (ProfileKind::MaterializeFrame, None),
+        Leaf::MaterializeInnermost => (ProfileKind::MaterializeInnermost, None),
+        Leaf::OuterLocalSite => (ProfileKind::OuterLocalSite, None),
+        Leaf::Cut => (ProfileKind::Cut, None),
+        Leaf::CutFrame => (ProfileKind::CutFrame, None),
+        Leaf::GrowStack => (ProfileKind::GrowStack, None),
+        Leaf::Twin => (ProfileKind::Twin, None),
+        Leaf::Budget => (ProfileKind::Budget, None),
+        // Counted after the leaf, by what it answered.
+        Leaf::Allocate | Leaf::Remember => return None,
+        Leaf::Miss => unreachable!("internal: the miss leaf counts in its own copy"),
+    };
+    crate::trace_events::profile::count(mutator, kind, site, None);
+    None
+}
+
+/// What `counting` counts after the leaf ran: a leaf a send's stub
+/// calls at its send, by the receiver `count_before` read, noting a
+/// decline for the exit that follows (`jit::declined_stub`); an
+/// allocation and a remembered holder by the class of the object it
+/// answered, since neither is handed a site.
+fn count_after(
+    mutator: &mut Mutator<'_>,
+    leaf: Leaf,
+    arguments: [u64; 3],
+    receiver: Option<DispatchId>,
+    answer: u64,
 ) {
-    if mutator.jit.profile.is_some() {
-        count_cold(mutator, kind, key);
+    match leaf {
+        Leaf::Act => {
+            let [_, return_address, _] = arguments;
+            note_stub_leaf(mutator, ProfileKind::Act, return_address, receiver, answer);
+        }
+        Leaf::MirrorMethod => {
+            let [_, row, return_address] = arguments;
+            let Ok(row) = u16::try_from(row) else {
+                unreachable!("internal: a mirror row is numbered in 16 bits");
+            };
+            let kind = ProfileKind::MirrorMethod(MirrorPrimitive::from_index(row));
+            note_stub_leaf(mutator, kind, return_address, receiver, answer);
+        }
+        Leaf::Allocate | Leaf::Remember => {
+            let kind = if leaf == Leaf::Allocate {
+                ProfileKind::Allocate
+            } else {
+                ProfileKind::Remember
+            };
+            let value = mutator.heap.machine_value(answer);
+            let class = Some(mutator.heap.dispatch_id(value));
+            crate::trace_events::profile::count(mutator, kind, None, class);
+        }
+        _ => {}
     }
 }
 
-/// `count`'s work, out of the leaf's line.
-#[cold]
-#[inline(never)]
-fn count_cold<'gc>(
-    mutator: &mut Mutator<'gc>,
-    kind: ProfileKind,
-    key: impl FnOnce(&Mutator<'gc>) -> (Option<ProfileSite>, Option<DispatchId>),
-) {
-    let (site, receiver) = key(mutator);
-    crate::trace_events::profile::count(mutator, kind, site, receiver);
-}
-
-/// The site a leaf's frame stands at: its body and `program_counter`.
-fn frame_site(
-    mutator: &Mutator<'_>,
-    activation: ActivationReference,
-    program_counter: u32,
-) -> Option<ProfileSite> {
-    Some((
-        mutator.heap.activation_code(activation),
-        program_counter as usize,
-    ))
+/// The row of the `SendMirror` at `program_counter` of `code`, which the
+/// mirror leaf runs.
+fn send_mirror_primitive(code: &CompiledCode, program_counter: usize) -> MirrorPrimitive {
+    match code.slot(program_counter) {
+        CompactInstruction::SendMirror { primitive, .. } => primitive,
+        CompactInstruction::Wide { index } => match code.body().wide(index as usize) {
+            Instruction::SendMirror { primitive, .. } => *primitive,
+            other => unreachable!("internal: the mirror leaf is handed {other:?}"),
+        },
+        other => unreachable!("internal: the mirror leaf is handed {other:?}"),
+    }
 }
 
 /// The dispatch id of the receiver a send's stub handed over in the
 /// machine words.
-fn handed_receiver(mutator: &Mutator<'_>) -> Option<DispatchId> {
-    Some(
-        mutator
-            .heap
-            .dispatch_id(mutator.heap.machine_callee_receiver()),
-    )
+fn handed_receiver(mutator: &Mutator<'_>) -> DispatchId {
+    mutator
+        .heap
+        .dispatch_id(mutator.heap.machine_callee_receiver())
+}
+
+/// The miss leaf's counting copy: `miss`, counting its answer at its
+/// send by the receiver's application, and noting it there for the exit
+/// of a push its callee or its stub refuses (`jit::declined_stub`).
+fn counting_miss(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    let (answer, receiver) = decide_miss::<true>(mutator, arguments);
+    let [_, return_address, _] = arguments;
+    let site = mutator.jit.sending_site(return_address);
+    if let Some(site) = &site
+        && let Some(profile) = mutator.jit.profile.as_mut()
+    {
+        let noted = match answer {
+            MissAnswer::Enter(address) | MissAnswer::EnterStub(address) => Noted::Entered(address),
+            MissAnswer::Refuse(_) => Noted::Declined(crate::trace_events::DeclinedStub::Miss),
+        };
+        profile.note(site, noted);
+    }
+    crate::trace_events::profile::count(
+        mutator,
+        ProfileKind::Miss(answer.outcome()),
+        site,
+        receiver,
+    );
+    answer.address()
+}
+
+/// Counts a leaf stub's or a mirror method stub's call of its leaf at its
+/// send, and notes a decline there (`answer`, `Word::NO_VALUE_BITS`) for
+/// the exit that follows it (`jit::declined_stub`).
+fn note_stub_leaf(
+    mutator: &mut Mutator<'_>,
+    kind: ProfileKind,
+    return_address: u64,
+    receiver: Option<DispatchId>,
+    answer: u64,
+) {
+    let site = mutator.jit.sending_site(return_address);
+    if answer == Word::NO_VALUE_BITS
+        && let Some(site) = &site
+        && let Some(profile) = mutator.jit.profile.as_mut()
+    {
+        profile.note_leaf_declined(site);
+    }
+    crate::trace_events::profile::count(mutator, kind, site, receiver);
 }
 
 /// What `step` answers when it ran the instruction.
@@ -318,9 +474,6 @@ fn step(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         unreachable!("internal: a program counter fits 32 bits");
     };
     let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    count(mutator, ProfileKind::Step, |mutator| {
-        (frame_site(mutator, frame.activation, program_counter), None)
-    });
     let answer = step_in(mutator, frame.activation, program_counter as usize);
     materialize::release_leaf_frame(mutator, frame);
     answer
@@ -440,9 +593,6 @@ fn own_slots(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         unreachable!("internal: a program counter fits 32 bits");
     };
     let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    count(mutator, ProfileKind::OwnSlots, |mutator| {
-        (frame_site(mutator, frame.activation, program_counter), None)
-    });
     let receiver = mutator.heap.activation_receiver(frame.activation);
     // A receiver whose guard is `NONE` would take the cold check again at
     // the template's second compare, which never holds for it, and again.
@@ -476,9 +626,6 @@ fn initializer(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         unreachable!("internal: a program counter fits 32 bits");
     };
     let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    count(mutator, ProfileKind::Initializer, |mutator| {
-        (frame_site(mutator, frame.activation, program_counter), None)
-    });
     let answer = initializer_in(mutator, frame.activation, program_counter as usize);
     materialize::release_leaf_frame(mutator, frame);
     answer
@@ -610,9 +757,6 @@ fn forcing(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         unreachable!("internal: a program counter fits 32 bits");
     };
     let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    count(mutator, ProfileKind::Forcing, |mutator| {
-        (frame_site(mutator, frame.activation, program_counter), None)
-    });
     let answer = forcing_in(mutator, frame.activation, program_counter as usize);
     materialize::release_leaf_frame(mutator, frame);
     answer
@@ -669,6 +813,17 @@ fn forcing_in(
 /// jump to -- compiling the callee first if it is due -- or 0, at which the
 /// stub refuses the call so that the interpreter runs the send.
 fn miss(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    decide_miss::<false>(mutator, arguments).0.address()
+}
+
+/// The miss leaf's decision, and the receiver's dispatch id in the
+/// counting copy (`counting_miss`). Inline into both, so that the plain
+/// leaf keeps the decision inline as its only copy would.
+#[inline(always)]
+fn decide_miss<const COUNTING: bool>(
+    mutator: &mut Mutator<'_>,
+    arguments: [u64; 3],
+) -> (MissAnswer, Option<DispatchId>) {
     let [callee_address, return_address, _] = arguments;
     mutator.jit.statistics.miss_leaf_calls += 1;
     let Some((sender_address, program_counter)) =
@@ -678,62 +833,9 @@ fn miss(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     };
     let frame =
         materialize::sender_leaf_frame(mutator, sender_address, return_address, program_counter);
-    let (answer, receiver) = inline_cache::decide_at(mutator, frame.activation, program_counter);
+    let decided = inline_cache::decide_at::<COUNTING>(mutator, frame.activation, program_counter);
     materialize::release_leaf_frame(mutator, frame);
-    if mutator.jit.profile.is_some() {
-        note_miss(mutator, &answer, return_address, receiver);
-    }
-    answer.address()
-}
-
-/// Counts the miss leaf's answer at its send, and notes it there for the
-/// exit of a push its callee or its stub refuses (`jit::declined_stub`).
-#[cold]
-#[inline(never)]
-fn note_miss(
-    mutator: &mut Mutator<'_>,
-    answer: &MissAnswer,
-    return_address: u64,
-    receiver: Option<DispatchId>,
-) {
-    let site = mutator.jit.sending_site(return_address);
-    if let Some(site) = &site
-        && let Some(profile) = mutator.jit.profile.as_mut()
-    {
-        let noted = match answer {
-            MissAnswer::Enter(address) | MissAnswer::EnterStub(address) => Noted::Entered(*address),
-            MissAnswer::Refuse(_) => Noted::Declined(crate::trace_events::DeclinedStub::Miss),
-        };
-        profile.note(site, noted);
-    }
-    crate::trace_events::profile::count(
-        mutator,
-        ProfileKind::Miss(answer.outcome()),
-        site,
-        receiver,
-    );
-}
-
-/// Counts a leaf stub's or a mirror method stub's call of its leaf at its
-/// send, and notes a decline there (`answer`, `Word::NO_VALUE_BITS`) for
-/// the exit that follows it (`jit::declined_stub`).
-#[cold]
-#[inline(never)]
-fn note_stub_leaf(
-    mutator: &mut Mutator<'_>,
-    kind: ProfileKind,
-    return_address: u64,
-    receiver: Option<DispatchId>,
-    answer: u64,
-) {
-    let site = mutator.jit.sending_site(return_address);
-    if answer == Word::NO_VALUE_BITS
-        && let Some(site) = &site
-        && let Some(profile) = mutator.jit.profile.as_mut()
-    {
-        profile.note_leaf_declined(site);
-    }
-    crate::trace_events::profile::count(mutator, kind, site, receiver);
+    decided
 }
 
 /// The leaf stub's leaf (`targets::assemble_accessor_stubs`), which a send
@@ -754,27 +856,6 @@ fn note_stub_leaf(
 fn act(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [callee_address, return_address, cell_address] = arguments;
     mutator.jit.statistics.act_leaf_calls += 1;
-    // Read before the target runs, which may hand over another receiver.
-    let receiver = mutator
-        .jit
-        .profile
-        .is_some()
-        .then(|| handed_receiver(mutator))
-        .flatten();
-    let answer = act_on(mutator, callee_address, return_address, cell_address);
-    if mutator.jit.profile.is_some() {
-        note_stub_leaf(mutator, ProfileKind::Act, return_address, receiver, answer);
-    }
-    answer
-}
-
-/// `act`'s run of the target.
-fn act_on(
-    mutator: &mut Mutator<'_>,
-    callee_address: u64,
-    return_address: u64,
-    cell_address: u64,
-) -> u64 {
     if let Some(answer) = act_on_a_site_slot(mutator, callee_address, cell_address) {
         return answer;
     }
@@ -852,30 +933,6 @@ fn act_on_a_site_slot(
 fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [callee_address, row, return_address] = arguments;
     mutator.jit.statistics.act_leaf_calls += 1;
-    let receiver = mutator
-        .jit
-        .profile
-        .is_some()
-        .then(|| handed_receiver(mutator))
-        .flatten();
-    let answer = mirror_method_run(mutator, callee_address, row, return_address);
-    if mutator.jit.profile.is_some() {
-        let Ok(row) = u16::try_from(row) else {
-            unreachable!("internal: a mirror row is numbered in 16 bits");
-        };
-        let kind = ProfileKind::MirrorMethod(MirrorPrimitive::from_index(row));
-        note_stub_leaf(mutator, kind, return_address, receiver, answer);
-    }
-    answer
-}
-
-/// `mirror_method`'s run of the row's leaf.
-fn mirror_method_run(
-    mutator: &mut Mutator<'_>,
-    callee_address: u64,
-    row: u64,
-    return_address: u64,
-) -> u64 {
     let Some(site) = mutator.jit.call_site(return_address) else {
         unreachable!("internal: a send's call returns into an installed body");
     };
@@ -1012,9 +1069,6 @@ fn mirror_in(
             },
             other => unreachable!("internal: the mirror leaf is handed {other:?}"),
         };
-    count(mutator, ProfileKind::Mirror(primitive), |_| {
-        (Some((Rc::clone(&code), program_counter)), None)
-    });
     let mirror = mutator.heap.register(register_base, mirror);
     let subject = mutator.heap.register(register_base, subject);
     let window = argument_window(mutator, register_base, argument_base, sources);
@@ -1045,15 +1099,9 @@ fn mirror_in(
 /// interpreter's runs at its next safepoint.
 fn allocate(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [word_count, header, class_word] = arguments;
-    let object = mutator
+    mutator
         .heap
-        .allocate_for_machine_code(word_count, header, class_word);
-    // Keyed by the class alone: the leaf is handed no site.
-    count(mutator, ProfileKind::Allocate, |mutator| {
-        let value = mutator.heap.machine_value(object);
-        (None, Some(mutator.heap.dispatch_id(value)))
-    });
-    object
+        .allocate_for_machine_code(word_count, header, class_word)
 }
 
 /// The write barrier's leaf (`MacroAssembler::store_with_barrier`),
@@ -1067,11 +1115,6 @@ fn allocate(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 fn remember(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [holder_word, _, _] = arguments;
     mutator.heap.remember_for_machine_code(holder_word);
-    // Keyed by the holder's class alone: the leaf is handed no site.
-    count(mutator, ProfileKind::Remember, |mutator| {
-        let value = mutator.heap.machine_value(holder_word);
-        (None, Some(mutator.heap.dispatch_id(value)))
-    });
     holder_word
 }
 
@@ -1090,7 +1133,6 @@ fn remember(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// machine code compares a push with -- change.
 fn grow_stack(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [end_bytes, _, _] = arguments;
-    count(mutator, ProfileKind::GrowStack, |_| (None, None));
     if mutator.heap.grow_stack_for_machine_push(end_bytes) {
         mutator.jit.statistics.stack_growths += 1;
         DONE
@@ -1116,7 +1158,6 @@ fn twin(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Ok(code_address) = usize::try_from(code_address) else {
         unreachable!("internal: an address fits the pointer width");
     };
-    count(mutator, ProfileKind::Twin, |_| (None, None));
     let compiled = jit::compile_twin_at(&mut mutator.jit, code_address);
     jit::after_compile_trigger_in_leaf(mutator);
     if compiled { DONE } else { REFUSED }
@@ -1146,7 +1187,6 @@ fn budget(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let Ok(code_address) = usize::try_from(code_address) else {
         unreachable!("internal: an address fits the pointer width");
     };
-    count(mutator, ProfileKind::Budget, |_| (None, None));
     if jit::budget_spent(mutator, spent_from, frame_address, code_address) {
         REFUSED
     } else {
@@ -1168,9 +1208,6 @@ fn divorce(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         unreachable!("internal: a program counter fits 32 bits");
     };
     let frame = materialize::leaf_frame(mutator, frame_address, code_address, program_counter);
-    count(mutator, ProfileKind::Divorce, |mutator| {
-        (frame_site(mutator, frame.activation, program_counter), None)
-    });
     mutator.heap.divorce_at_machine_return(frame.activation);
     materialize::release_leaf_frame(mutator, frame);
     DONE
@@ -1186,13 +1223,6 @@ fn divorce(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// writes no frame, and cannot fail: answers 0.
 fn closure_site(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [site_address, program_counter, code_address] = arguments;
-    count(mutator, ProfileKind::ClosureSite, |mutator| {
-        let site = mutator
-            .jit
-            .code_at_address(code_address)
-            .zip(usize::try_from(program_counter).ok());
-        (site, None)
-    });
     jit::closures::refill_site(mutator, site_address, program_counter, code_address);
     DONE
 }
@@ -1208,28 +1238,13 @@ fn closure_site(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// activation, writes no frame, and cannot fail: answers 0.
 fn outer_local_site(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [site_address, frame_word, code_address] = arguments;
-    // Handed no program counter: counted by kind alone.
-    count(mutator, ProfileKind::OuterLocalSite, |_| (None, None));
     jit::closures::refill_outer_site(mutator, site_address, frame_word, code_address);
     DONE
-}
-
-/// `cut::cut`, counted in the profile.
-fn profiled_cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    count(mutator, ProfileKind::Cut, |_| (None, None));
-    cut(mutator, arguments)
-}
-
-/// `cut::cut_frame`, counted in the profile.
-fn profiled_cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    count(mutator, ProfileKind::CutFrame, |_| (None, None));
-    cut_frame(mutator, arguments)
 }
 
 /// The exit stub's call for each return address of a compiled frame,
 /// `arguments[0]`, outermost first (`materialize::materialize_frame`).
 fn materialize_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    count(mutator, ProfileKind::MaterializeFrame, |_| (None, None));
     materialize::materialize_frame(mutator, arguments[0]);
     0
 }
@@ -1238,7 +1253,6 @@ fn materialize_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// and program counter (`materialize::materialize_innermost`).
 fn materialize_innermost(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [code_address, kind, program_counter] = arguments;
-    count(mutator, ProfileKind::MaterializeInnermost, |_| (None, None));
     materialize::materialize_innermost(mutator, code_address, kind, program_counter);
     0
 }

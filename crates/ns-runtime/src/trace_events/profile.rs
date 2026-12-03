@@ -6,10 +6,13 @@
 //! with the run.
 //!
 //! The table lives in the JIT's state (`JitState::profile`), `Some`
-//! exactly while the category is on, and is written by Rust alone: a leaf
-//! and the exit handler count behind one test of it, so that machine code
-//! is the same byte for byte with and without the category
-//! (`r[vm.machine.tracing-changes-nothing]`). A key holds no handle and no
+//! exactly while the category is on, and is written by Rust alone: an
+//! entry into machine code hands it the counting leaves
+//! (`jit::leaves::counting_table`) instead of the plain ones, which hold
+//! nothing of the profile, and the exit handler counts behind one test of
+//! it, so that machine code is the same byte for byte with and without
+//! the category (`r[vm.machine.tracing-changes-nothing]`) and a run
+//! without it pays nothing in its leaves. A key holds no handle and no
 //! name (`r[vm.handle.trace-holds-no-handle]`): a site is its body, held
 //! weakly -- so that the table keeps no body alive and the run's liveness
 //! decisions are the same with and without it, while the allocation the
