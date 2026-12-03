@@ -1593,3 +1593,57 @@ fn a_public_nested_class_past_the_stubs_runs_through_act() {
     assert_eq!(interpreted, 6000);
     assert_eq!(run_answer(&source, true), interpreted);
 }
+
+/// `nil == value` and `nil = value` over `nil`, a `SmallInteger` and an
+/// object, two thousand turns: `Value>>==` sends `=`, and `Value>>=`'s
+/// fast path is the row `value:sameAs:ifFail:`.
+const NIL_COMPARED: &str = indoc! {"
+    class NilCompared = Object new () (
+      class Thing = Object new () ()
+
+      same: value = (
+        | count ::= 0. |
+        (nil == value) ifTrue: [count:: count + 1].
+        (nil = value) ifTrue: [count:: count + 2].
+        ^count.
+      )
+
+      public run = (
+        |
+          thing = Thing new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | sum:: sum + (same: nil) + (same: 3) + (same: thing)].
+        ^sum.
+      )
+    )
+"};
+
+/// The calls of the row `selector`'s mirror method leaf `profile` counted.
+fn mirror_method_calls(profile: &Profiled, selector: &str) -> u64 {
+    let name = format!("mirror-method:{selector}");
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind.name() == name)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// `nil` compared in a loop runs in machine code: the row's stub answers
+/// for a `nil` receiver and an argument that is no future and no instance
+/// of `UndefinedObject` but `nil` itself, so that the mirror method leaf
+/// is called only before the loop's bodies are compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn nil_compared_in_a_loop_calls_no_leaf() {
+    let profile = profile_of(NIL_COMPARED, |_| {});
+    let calls = mirror_method_calls(&profile, "value:sameAs:ifFail:");
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(NIL_COMPARED, false);
+    assert_eq!(interpreted, 6000);
+    assert_eq!(run_answer(NIL_COMPARED, true), interpreted);
+}

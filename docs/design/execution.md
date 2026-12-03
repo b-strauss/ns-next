@@ -14386,12 +14386,15 @@ sends and the inline caches in machine code.
   whose leaf (`Leaf::MirrorMethod`) runs the row's leaf on the receiver and a
   few arguments read off the send's slots; a method whose fast path is a row
   with a stub of its own (`MachineCall::Stub`) -- an Array's or a ByteArray's
-  `at:` and `at:put:` -- which reads or writes the element a `SmallInteger`
+  `at:` and `at:put:`, a `Float` row ("Floats in machine code") and
+  `value:sameAs:ifFail:` (`RowStub::ConstantIdentity`) -- which reads or
+  writes the element a `SmallInteger`
   index in range names, its bounds the header's count or the overflow word's,
   a ByteArray's data at the first 32-byte offset at or after its field 0, as
   `heap/object.rs` computes it, an Array's store through the inline barrier,
-  and goes on to the row's mirror method stub for every other case, so that
-  the row's failures stay its leaf's; a nested class's accessor on a public or
+  or answers whether a `nil`, `true` or `false` receiver equals the
+  argument, and goes on to the row's mirror method stub for every other case, so that
+  the row's failures stay its leaf's (`r[vm.machine.row-stub-as-leaf]`); a nested class's accessor on a public or
   protected chain, whose cell compares the receiver's own guard, so that the
   hidden slot the entry recorded is the receiver's: the getter's checks and
   load of that slot, answering the class it caches (`nested::nested_class`'s
@@ -14460,6 +14463,30 @@ sends and the inline caches in machine code.
   run measured 1-4% slower in every round; the arm is inline again and
   only the record's release is a call (`recorded_mixin`), `vm::run` at
   9,224 instructions of its 9,320.
+
+  `value:sameAs:ifFail:`'s stub took Richards' `nil == x` out of the
+  leaf (decided on 2026-12-03, the same plan, Task 3). `Value>>==` is
+  `^self = other`, and `Value>>=`'s fast path is that row, which had no
+  stub: every comparison of `nil` went through the mirror method stub
+  into the leaf. The stub decides as `builtins/value.rs`'s
+  `constant_identity` and `future::declines_for_a_future` decide
+  together (`MacroAssembler::constant_identity`): a receiver other than
+  `nil`, `true` and `false` goes on to the leaf; the same word answers
+  `true`, any other immediate `false`; an object whose class word is the
+  future's goes on to the leaf, which forces it and compares its value
+  (§6.3.2), and so does one whose header guard is the receiver's dispatch
+  id, an `UndefinedObject new` the leaf's walk finds equal; every other
+  object answers `false`. One untimed iteration's profile counted
+  365,785 `mirror-method:value:sameAs:ifFail:` of Richards' 382,468
+  counts and 4,827,486 of the Splay driver's; with the stub neither
+  counts one, Richards 16,683 counts in all. Interim measurement (one
+  pinned build of `master`, of the branch before the stub and of the
+  branch with it, `bench`, three rounds, the processes pinned to the
+  performance cores): Richards at `--iterations 15` 9.15 to 9.42 ms on
+  `master`, 9.12 to 9.28 ms before the stub and 6.59 to 6.69 ms with
+  it; the Splay driver at `--iterations 3` 2.39 to 2.41 s, 2.43 to
+  2.44 s and 2.39 to 2.40 s, level, its time the initializer's and
+  `string:concatenate:ifFail:`'s.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
@@ -15237,7 +15264,8 @@ or more, and a result to box with eden full. The goldens under
   and `Number`'s `/` -- is marked `MachineCall::Stub(RowStub::Float)`
   in `MIRROR` (`builtins/primitive.rs`), and its cell names a stub of
   its own, one per marked row in row order (`row_stub_index`; 30 float
-  rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:`), which
+  rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:` and
+  `value:sameAs:ifFail:`), which
   runs the operation and continues at the row's mirror method stub
   wherever it declines, so that the row's failures stay its leaf's
   (`targets::emit_row_stub`). This is Cog's compiled primitive

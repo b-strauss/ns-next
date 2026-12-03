@@ -12638,3 +12638,87 @@ ns_runtime::for_each_lowering! {
 }
 
 mod support;
+
+/// `nil`, `true` and `false` compared, by `=` and by `==`, with futures
+/// whose values are `nil`, `true` and `3`, and with instances of the
+/// constants' own classes, after each comparing method's cell has
+/// recorded `Value>>=` for an argument that is neither: each answer sets
+/// its bit when it is `true`.
+const CONSTANTS_AND_FUTURES: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      nilEquals: value = (
+        ^nil = value.
+      )
+
+      nilIdentical: value = (
+        ^nil == value.
+      )
+
+      trueEquals: value = (
+        ^true = value.
+      )
+
+      falseIdentical: value = (
+        ^false == value.
+      )
+
+      bit: boolean at: position = (
+        ^boolean ifTrue: [position] ifFalse: [0].
+      )
+
+      public run = (
+        | answer ::= 0. |
+        1 to: 100 do: [:index |
+          (nilEquals: 3) ifTrue: [answer:: answer + 1000000].
+          (nilIdentical: index) ifTrue: [answer:: answer + 1000000].
+          (trueEquals: false) ifTrue: [answer:: answer + 1000000].
+          (falseIdentical: nil) ifTrue: [answer:: answer + 1000000].
+        ].
+        ^answer
+            + (bit: (nilEquals: (Future computing: [nil])) at: 1)
+            + (bit: (nilIdentical: (Future computing: [nil])) at: 2)
+            + (bit: (trueEquals: (Future computing: [true])) at: 4)
+            + (bit: (falseIdentical: (Future computing: [false])) at: 8)
+            + (bit: (nilEquals: (Future computing: [true])) at: 16)
+            + (bit: (trueEquals: (Future computing: [nil])) at: 32)
+            + (bit: (nilEquals: (Future computing: [3])) at: 64)
+            + (bit: (nilIdentical: (Future computing: [3])) at: 128)
+            + (bit: (nilEquals: UndefinedObject new) at: 256)
+            + (bit: (nilIdentical: UndefinedObject new) at: 512)
+            + (bit: (trueEquals: True new) at: 1024)
+            + (bit: (falseIdentical: True new) at: 2048)
+            + (bit: (nilEquals: nil) at: 4096)
+            + (bit: (trueEquals: true) at: 8192).
+      )
+    ) : ()
+"};
+
+/// `CONSTANTS_AND_FUTURES`'s `run` under `lowering`, every body compiled
+/// at its first entry with the JIT on, or interpreted with it off.
+fn constants_and_futures(lowering: Lowering, jit: bool) -> i64 {
+    let (mut interpreter, class) = load_with(CONSTANTS_AND_FUTURES, lowering);
+    interpreter.set_jit_enabled(jit);
+    interpreter.set_jit_stress(jit);
+    let subject = subject_using_platform(&mut interpreter, &class);
+    send_unary(&mut interpreter, &subject, "run")
+}
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `value:sameAs:ifFail:` never answers `false` for a
+    /// future, which may stand for the very constant it is compared with,
+    /// nor for an instance of the constant's own class, which `=` finds
+    /// equal: it goes on to the row's leaf, which forces the future and
+    /// compares its value, and walks the instance, so that every answer is
+    /// the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn constant_identity_answers_as_the_leaf_for_a_future(lowering) {
+        let interpreted = constants_and_futures(lowering, false);
+        assert_eq!(interpreted, 1 + 2 + 4 + 8 + 256 + 512 + 1024 + 4096 + 8192);
+        assert_eq!(constants_and_futures(lowering, true), interpreted);
+    }
+}

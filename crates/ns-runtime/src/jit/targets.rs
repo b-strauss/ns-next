@@ -1412,7 +1412,9 @@ const _: () = assert!(crate::mixin::DispatchId::NONE.bits() == 0);
 /// names -- read, or written with the value in slot 1 and the value
 /// answered -- once the receiver and the index are checked as the row's
 /// leaf checks them; for a `Float` row, its operation on the receiver
-/// and, for a binary one, the argument in slot 0 (`floats::emit`).
+/// and, for a binary one, the argument in slot 0 (`floats::emit`); for
+/// `value:sameAs:ifFail:`, whether a `nil`, `true` or `false` receiver
+/// equals the argument in slot 0 (`MacroAssembler::constant_identity`).
 /// Every other case continues at `mirror_method` with the row's number
 /// in the field's role, so that the row's leaf decides it. `registers` are three
 /// registers it may clobber: none is the receiver's, the field's or the
@@ -1491,6 +1493,17 @@ fn emit_row_stub(
                 spare: element,
             };
             floats::emit(macro_assembler, operation, registers, fallback);
+        }
+        // The argument is in the index's register; a decline writes only
+        // the answer's, the element's, the spare's and the idiom scratch
+        // register, none of which `mirror_method` reads before it writes
+        // it.
+        (RowStub::ConstantIdentity, _) => {
+            macro_assembler.constant_identity(
+                (receiver, index, answer),
+                (element, spare),
+                fallback,
+            );
         }
     }
     let assembler = macro_assembler.assembler();

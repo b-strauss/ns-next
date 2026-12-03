@@ -1051,7 +1051,8 @@ impl MachineCall {
 /// row through (`MachineCall::Stub`): the row's leaf for the case it
 /// answers most -- a receiver of its format and a `SmallInteger` index
 /// in range, and for `at:put:` on a ByteArray a byte to store; a `Float`
-/// operation's operands it takes -- in machine code
+/// operation's operands it takes; a `nil`, `true` or `false` receiver
+/// of `=` and an argument no future -- in machine code
 /// (`jit::targets::assemble_accessor_stubs`). Each row marked with one
 /// has a stub of its own (`row_stub_index`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1069,6 +1070,11 @@ pub enum RowStub {
     /// (`jit::float_operations::FloatOperation::of_primitive`), its result boxed inline
     /// (`builtins::numbers`' `float`, `integer` and `tower`).
     Float,
+    /// `Value>>=` with a `nil`, `true` or `false` receiver, decided as
+    /// `builtins::value`'s `constant_identity` decides it before the walk
+    /// (`MacroAssembler::constant_identity`); a future and an instance of
+    /// the constant's own class are the leaf's.
+    ConstantIdentity,
 }
 
 /// How many rows have a stub of their own (`MachineCall::Stub`).
@@ -1205,12 +1211,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     // on a work stack of their own, bounded, allocate no object, send
     // nothing, and decline -- for a shape they do not serve, or a future --
     // or refuse an instance under construction, having written nothing
-    // (`builtins::value`).
-    leaf(mirror(
-        "value:sameAs:ifFail:",
-        "=",
-        Primitive::Value(ValuePrimitive::SameAs),
-    )),
+    // (`builtins::value`). Its stub answers a `nil`, `true` or `false`
+    // receiver's comparison, `Value>>==`'s commonest.
+    stubbed(
+        mirror(
+            "value:sameAs:ifFail:",
+            "=",
+            Primitive::Value(ValuePrimitive::SameAs),
+        ),
+        RowStub::ConstantIdentity,
+    ),
     // Leaf: as `value:sameAs:ifFail:`.
     leaf(mirror(
         "valueHash:ifFail:",

@@ -1,0 +1,77 @@
+/// `nil`, `true` and `false` compared by `=` and `==` from compiled
+/// loops, whose sends of `Value>>=` run the row `value:sameAs:ifFail:`
+/// through its stub (`docs/design/execution.md`, "Sends in machine
+/// code"): each is equal and identical to itself and to nothing else
+/// (newspeak-spec.pdf 5.1.3, 3.1.1) but an instance of its own class,
+/// which has no state (`UndefinedObject new`, `True new`), and a future
+/// (6.3.2) is its value, so a future of `nil` is equal and identical to
+/// `nil`.
+///
+/// Each loop runs a thousand times, so that its method is compiled at its
+/// second entry and every send after the first hits its cell; the counts
+/// are of the comparisons that answered `true`, the futures' after the
+/// first turn forced them.
+class ConstantIdentityInMachineCode = Object new () (
+  class Thing = Object new () ()
+
+  count: comparison over: values = (
+    |
+      count ::= 0.
+    |
+    1 to: 1000 do: [:index |
+      values do: [:value | (comparison value: value) ifTrue: [count:: count + 1]].
+    ].
+    ^count.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      Future = platform kernel Future.
+      values = {nil. true. false. 3. Thing new. UndefinedObject new. True new}.
+      futures = {Future computing: [nil]. Future computing: [true]. Future computing: [3]}.
+    |
+    transcript
+        show: (count: [:value | nil = value] over: values) printString;
+        newLine.
+    transcript
+        show: (count: [:value | nil == value] over: values) printString;
+        newLine.
+    transcript
+        show: (count: [:value | true = value] over: values) printString;
+        newLine.
+    transcript
+        show: (count: [:value | false == value] over: values) printString;
+        newLine.
+    transcript
+        show: (count: [:value | nil = value] over: futures) printString;
+        newLine.
+    transcript
+        show: (count: [:value | nil == value] over: futures) printString;
+        newLine.
+    transcript
+        show: (count: [:value | true = value] over: futures) printString;
+        newLine.
+    transcript
+        show: (nil = (futures at: 1)) printString;
+        newLine.
+    transcript
+        show: (nil == (futures at: 1)) printString;
+        newLine.
+    transcript
+        show: (true = (futures at: 2)) printString;
+        newLine.
+    transcript
+        show: (nil = (futures at: 2)) printString;
+        newLine.
+    transcript
+        show: (nil = (futures at: 3)) printString;
+        newLine.
+    transcript
+        show: (true = (Future computing: [nil])) printString;
+        newLine.
+    transcript
+        show: (nil = UndefinedObject new) printString;
+        newLine.
+  )
+)

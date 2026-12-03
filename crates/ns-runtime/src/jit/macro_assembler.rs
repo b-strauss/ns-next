@@ -2565,6 +2565,80 @@ impl MacroAssembler {
         self.assembler.bind(decided);
     }
 
+    /// `answer :=` whether the receiver in `receiver` equals the argument
+    /// in `argument` by `Value>>=`, for a receiver that is `nil`, `true`
+    /// or `false`, as `builtins::value`'s `constant_identity` and
+    /// `future::declines_for_a_future` decide it together: `true` for the
+    /// same word, `false` for any other immediate and for an object of
+    /// another application. Jumps to `undecided` for every other receiver,
+    /// and for an argument the leaf decides otherwise -- a future, which
+    /// may stand for the receiver, and an object whose dispatch id is the
+    /// receiver's, an instance of the constant's own class (`UndefinedObject
+    /// new`), which the leaf's walk compares by its state -- having
+    /// written nothing but `answer`, the flags, `scratch`, `machine_words`
+    /// and the idiom scratch register. `receiver` and `argument` are kept.
+    pub(crate) fn constant_identity(
+        &mut self,
+        (receiver, argument, answer): (Register, Register, Register),
+        (scratch, machine_words): (Register, Register),
+        undecided: Label,
+    ) {
+        debug_assert!(
+            distinct(&[
+                receiver,
+                argument,
+                answer,
+                scratch,
+                machine_words,
+                self.roles.idiom_scratch
+            ]),
+            "internal: a constant identity's registers are distinct"
+        );
+        let layout = crate::heap::Heap::machine_layout();
+        let object_space = self.roles.object_space;
+        let [false_word, true_word] = [false, true].map(|value| {
+            i32::try_from(crate::heap::Immediate::boolean(value).bits())
+                .expect("internal: a Boolean's word is a small immediate")
+        });
+        let assembler = &mut self.assembler;
+        let (constant, done) = (assembler.label(), assembler.label());
+        assembler.compare_immediate(receiver, layout.nil_word);
+        assembler.jump_if(Condition::Equal, constant);
+        assembler.compare_immediate(receiver, false_word);
+        assembler.jump_if(Condition::Equal, constant);
+        assembler.compare_immediate(receiver, true_word);
+        assembler.jump_if(Condition::NotEqual, undecided);
+        assembler.bind(constant);
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(true).bits());
+        assembler.compare(argument, receiver);
+        assembler.jump_if(Condition::Equal, done);
+        // An identical argument is the same word: what is left is unequal
+        // unless it is an object the leaf has to see.
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(false).bits());
+        self.jump_unless_object_word(argument, done);
+        self.load_machine_words(machine_words);
+        let future_class = MacroAssembler::machine_word(machine_words, MachineWord::FutureClass);
+        self.jump_if_future(argument, scratch, future_class, undecided);
+        // The receiver's dispatch id, an immediate's machine word, against
+        // the argument's header guard.
+        self.load_guard(machine_words, receiver);
+        let assembler = &mut self.assembler;
+        assembler.move_register(scratch, argument);
+        assembler.add(scratch, object_space);
+        assembler.load(
+            Width::Word64,
+            scratch,
+            Memory {
+                base: scratch,
+                displacement: layout.header_displacement,
+            },
+        );
+        assembler.and_immediate(scratch, layout.guard_mask);
+        assembler.compare(scratch, machine_words);
+        assembler.jump_if(Condition::Equal, undecided);
+        assembler.bind(done);
+    }
+
     /// Jumps to `future` if the object `object` names is a future: its
     /// class word `FutureImplementation`'s, `future_class`, which no
     /// program can subclass. `object` is kept; clobbers the flags and
