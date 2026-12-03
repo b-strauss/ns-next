@@ -77,15 +77,18 @@ class ProfileTab(private val project: Project, val run: TraceRun, parent: Dispos
     /** The ways, which every batch of the run replaces. */
     val ways = ListTableModel(columnInfos(wayColumns), wayRows())
 
-    val waysTable = TableView(ways).apply { emptyText.text = NewspeakBundle.message("devtool.profile.empty") }
+    val waysTable = TableView(ways)
 
     /** The sites of the ways selected, of every way while none is, which every batch and selection replaces. */
     val sites = ListTableModel(columnInfos(siteColumns), siteRows())
 
-    val sitesTable = TableView(sites).apply { emptyText.text = NewspeakBundle.message("devtool.profile.empty") }
+    val sitesTable = TableView(sites)
 
     /** Whether the ways are being replaced, which clears their selection only until it is restored. */
     private var replacingWays = false
+
+    /** The run's [TraceRun.profileVersion] the tables were made at: a batch that left the sums as they were rebuilds nothing. */
+    private var shownVersion = run.profileVersion
 
     init {
         waysTable.selectionModel.addListSelectionListener { event ->
@@ -103,7 +106,11 @@ class ProfileTab(private val project: Project, val run: TraceRun, parent: Dispos
             secondComponent = JBScrollPane(sitesTable)
         }
         add(splitter, BorderLayout.CENTER)
-        run.onChanged(parent) { refresh() }
+        sayWhyEmpty()
+        run.onChanged(parent) {
+            sayWhyEmpty()
+            if (run.profileVersion != shownVersion) refresh()
+        }
     }
 
     /** Opens [row]'s source; a count of no site and a body the run does not place open nothing. */
@@ -119,9 +126,24 @@ class ProfileTab(private val project: Project, val run: TraceRun, parent: Dispos
         if (index >= 0) sitesTable.scrollRectToVisible(sitesTable.getCellRect(index, 0, true))
     }
 
+    /**
+     * What an empty table says: that the run does not trace the profile,
+     * where its header says so, and otherwise that nothing was delivered
+     * yet -- the runtime delivers its counts at each stop and at the run's
+     * end, so a run between them shows none.
+     */
+    private fun sayWhyEmpty() {
+        val key = if (run.traces(PROFILE) == false && !run.hasProfile) "devtool.profile.untraced" else "devtool.profile.waiting"
+        val text = NewspeakBundle.message(key)
+        waysTable.emptyText.text = text
+        sitesTable.emptyText.text = text
+    }
+
     private fun refresh() {
+        shownVersion = run.profileVersion
         val selectedWays = waysTable.selectedObjects.map { row -> row.way }.toSet()
-        val selectedSites = sitesTable.selectedObjects.map { row -> row.body to row.at }.toSet()
+        // A site is its instruction, way and receiver: another way at the same instruction is another row.
+        val selectedSites = sitesTable.selectedObjects.map(::siteKey).toSet()
         replacingWays = true
         try {
             ways.items = wayRows()
@@ -130,7 +152,7 @@ class ProfileTab(private val project: Project, val run: TraceRun, parent: Dispos
             replacingWays = false
         }
         sites.items = siteRows()
-        sitesTable.selection = sites.items.filter { row -> (row.body to row.at) in selectedSites }
+        sitesTable.selection = sites.items.filter { row -> siteKey(row) in selectedSites }
     }
 
     /** Every way, the most counted first: its total the `profile-total` records' sum, the sum of its sites' counts where none arrived. */
@@ -169,7 +191,11 @@ class ProfileTab(private val project: Project, val run: TraceRun, parent: Dispos
             }
     }
 
+    private fun siteKey(row: SiteRow) = ProfileSite(row.body, row.at, row.way, row.receiver)
+
     private companion object {
+        const val PROFILE = "profile"
+
         /** The share of the tab's height the ways take. */
         const val WAYS_PROPORTION = 0.3f
     }

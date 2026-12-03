@@ -492,6 +492,22 @@ class TraceRunTest {
         assertNull(traceRun.bodies.getValue(4).sends.last().name)
     }
 
+    @Test fun testProfileRecordsLeaveTheEventsInPlace() {
+        val traceRun = run()
+        traceRun.add(records(event(3, "compile", "compiled", ""","trigger":"call","bytes":1216""")))
+        val version = traceRun.profileVersion
+        // A debugging session's batches, one at each stop: more than the events a run keeps.
+        val batch = profileBatch(listOf(3, 1, "interpreted-send:hit", "Demo", 1L))
+        traceRun.add(List(KEPT_EVENTS / 2 + 1) { records(*batch.toTypedArray()) }.flatten())
+        assertEquals("the profile's records are no events of the Events tab", listOf("compiled"), traceRun.events.map { event -> event.event })
+        assertEquals(1L, traceRun.eventCount)
+        assertEquals(KEPT_EVENTS / 2 + 1L, traceRun.profileSites[ProfileSite(3, 1, "interpreted-send:hit", "Demo")])
+        assertTrue("the sums changed", traceRun.profileVersion > version)
+        val summed = traceRun.profileVersion
+        traceRun.add(records(event(3, "compile", "compiled-twin", ""","bytes":1300""")))
+        assertEquals("another category's batch leaves the sums as they were", summed, traceRun.profileVersion)
+    }
+
     @Test fun testListenersHearEachBatch() {
         val traceRun = run()
         val parent = Disposer.newDisposable()

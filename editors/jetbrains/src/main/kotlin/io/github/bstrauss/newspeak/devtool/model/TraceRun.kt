@@ -224,6 +224,17 @@ class TraceRun(
         private set
 
     /**
+     * Raised whenever a profile record changes [profileSites] or
+     * [profileWays], so that a view rebuilt from them rebuilds only when
+     * they changed, never at another category's batch.
+     */
+    var profileVersion = 0L
+        private set
+
+    /** Whether the header says [category] is traced; null before the header and for a header that does not say. */
+    fun traces(category: String): Boolean? = categories?.let { traced -> category in traced }
+
+    /**
      * Every site the profile counted with its count, the `counted` records
      * of every batch summed: the runtime delivers what it counted since its
      * last delivery, at each debugger stop and at the run's end.
@@ -436,15 +447,17 @@ class TraceRun(
     }
 
     private fun take(event: Event) {
-        recordedEvents.addLast(event)
-        if (recordedEvents.size > KEPT_EVENTS) recordedEvents.removeFirst()
-        val order = eventCount++
         if (event.category == PROFILE) {
+            // Summed, never kept one by one: a session's batch at every stop would push the
+            // program's own events out of the last [KEPT_EVENTS]; the Profile tab is their view.
             // A record of no compile's stretch, as every other.
             leaveOpenCompile()
             count(event)
             return
         }
+        recordedEvents.addLast(event)
+        if (recordedEvents.size > KEPT_EVENTS) recordedEvents.removeFirst()
+        val order = eventCount++
         tally(event, order)
         val body = event.body
         if (event.category == INLINING) {
@@ -485,6 +498,7 @@ class TraceRun(
     /** Sums a profile record into the sites' and the ways' counts, which outlive the events [events] drops. */
     private fun count(event: Event) {
         hasProfile = true
+        profileVersion++
         val way = event.text("way") ?: return
         val count = event.long("count") ?: return
         when (event.event) {

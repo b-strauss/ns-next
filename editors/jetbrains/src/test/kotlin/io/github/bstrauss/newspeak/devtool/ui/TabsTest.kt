@@ -196,8 +196,10 @@ class TabsTest : BasePlatformTestCase() {
         val all = tab.visibleRows.size
         assertTrue(tab.visibleRows.any { row -> row.event.category == "caches" })
         assertEquals("Categories: all", tab.categoriesButton.text)
+        // The profile's records are the Profile tab's, summed, never events of their own.
+        assertFalse("profile" in tab.categoryBoxes)
         checkNotNull(tab.categoryBoxes["caches"]).isSelected = false
-        assertEquals("the button says how many are shown", "Categories: 7 of 8", tab.categoriesButton.text)
+        assertEquals("the button says how many are shown", "Categories: 6 of 7", tab.categoriesButton.text)
         assertTrue(tab.visibleRows.none { row -> row.event.category == "caches" })
         assertTrue(tab.visibleRows.size < all)
         checkNotNull(tab.categoryBoxes["caches"]).isSelected = true
@@ -555,6 +557,40 @@ class TabsTest : BasePlatformTestCase() {
         assertEquals(4, tab.sites.items.size)
     }
 
+    fun testABatchKeepsTheSelectedSiteAloneSelected() {
+        val run = profiledRun()
+        run.add(records(listOf(counted(4, 3, "push-refused:row", null, 1), total("push-refused:row", 1))))
+        val tab = ProfileTab(project, run, testRootDisposable)
+        val hit = tab.sites.items.single { row -> row.way == "interpreted-send:hit" }
+        tab.sitesTable.selection = listOf(hit)
+        run.add(records(listOf(counted(4, 3, "interpreted-send:hit", "Demo", 1), total("interpreted-send:hit", 1))))
+        // Another way at the same instruction is another site.
+        assertEquals(listOf("interpreted-send:hit"), tab.sitesTable.selectedObjects.map { row -> row.way })
+    }
+
+    fun testTheProfileTabRebuildsOnlyWhenTheSumsChange() {
+        val run = profiledRun()
+        val tab = ProfileTab(project, run, testRootDisposable)
+        var rebuilt = 0
+        tab.sites.addTableModelListener { rebuilt++ }
+        tab.ways.addTableModelListener { rebuilt++ }
+        run.add(records(listOf(eventLine(4, "compile", "compiled", ""","trigger":"call","bytes":64"""))))
+        assertEquals("a batch of another category", 0, rebuilt)
+        run.add(records(listOf(counted(4, 3, "interpreted-send:hit", "Demo", 1), total("interpreted-send:hit", 1))))
+        assertTrue(rebuilt > 0)
+    }
+
+    fun testTheProfileTabSaysWhyItIsEmpty() {
+        fun header(categories: String) =
+            """{"kind":"header","format":"ns-next-trace","version":1,"architecture":"x64","categories":[$categories],"listings":[]}"""
+        val untraced = trace.run().also { run -> run.add(records(listOf(header(""""compile"""")))) }
+        assertEquals(NewspeakBundle.message("devtool.profile.untraced"), ProfileTab(project, untraced, testRootDisposable).sitesTable.emptyText.text)
+        val waiting = trace.run().also { run -> run.add(records(listOf(header(""""profile"""")))) }
+        val tab = ProfileTab(project, waiting, testRootDisposable)
+        assertEquals("counts arrive at the next stop or the run's end", NewspeakBundle.message("devtool.profile.waiting"), tab.sitesTable.emptyText.text)
+        assertEquals(NewspeakBundle.message("devtool.profile.waiting"), tab.waysTable.emptyText.text)
+    }
+
     fun testAProfileSiteIsPlacedByItsSendItsStatementOrItsEntry() {
         val run = profiledRun()
         val body = run.bodies.getValue(4)
@@ -569,6 +605,8 @@ class TabsTest : BasePlatformTestCase() {
         assertEquals(listOf("Methods", "Events", "Code", "Inlining", "Profile"), (0 until panel.views.tabCount).map { index -> panel.views.getTitleAt(index) })
         panel.show(RunPanel.View.PROFILE, 4)
         assertEquals(RunPanel.View.PROFILE.ordinal, panel.views.selectedIndex)
+        // The gutter's Show in Profile: the method's sites selected, the count of no site not.
+        assertEquals(listOf(4, 4, 4), panel.profile.sitesTable.selectedObjects.map { row -> row.body })
     }
 
     fun testARunsTabNamesTheCategoriesTheTierIconsNeed() {

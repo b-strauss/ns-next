@@ -542,7 +542,7 @@ class DecorationsTest : BasePlatformTestCase() {
         assertTrue(renderer.listed)
         assertEquals("The run listed this method's code but traced nothing of how it ran", renderer.tooltipText)
         assertNotSame(StateGutterRenderer(null, stale = false, watched = true, "", renderer.popupMenuActions).icon, renderer.icon)
-        assertEquals(listOf("Watch Method", "Show Code", "Show Inlining", "Open in Tool Window"), menu(renderer))
+        assertEquals(listOf("Watch Method", "Show Code", "Show Inlining", "Show in Profile", "Open in Tool Window"), menu(renderer))
     }
 
     fun testAnOptimizedMethodWhoseCopiesCannotBeHeardSaysWhichCategoriesItNeeds() {
@@ -631,7 +631,7 @@ class DecorationsTest : BasePlatformTestCase() {
         assertEquals(listOf("Demo initializer", "Demo initializer, own part"), menu(shared))
         for (submenu in (shared.popupMenuActions as DefaultActionGroup).childActionsOrStubs) {
             val actions = (submenu as DefaultActionGroup).childActionsOrStubs.map { action -> action.templateText }
-            assertEquals(listOf("Watch Method", "Show Code", "Show Inlining", "Open in Tool Window"), actions)
+            assertEquals(listOf("Watch Method", "Show Code", "Show Inlining", "Show in Profile", "Open in Tool Window"), actions)
         }
         // A method alone at its offset keeps its own icon, unnamed.
         assertEquals("baseline · 0 copies · 0 deoptimizations", icons[1].second.tooltipText)

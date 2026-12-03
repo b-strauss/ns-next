@@ -33,6 +33,13 @@ import javax.swing.SwingConstants
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
 
+/**
+ * The categories whose records the Events tab shows: every one but
+ * `profile`, whose records a run sums for the Profile tab and keeps none
+ * of as an event (`TraceRun.profileSites`).
+ */
+private val EVENT_CATEGORIES = TRACE_CATEGORIES - "profile"
+
 /** The fields whose value is a body's number, which the text trace writes as its name. */
 private val BODY_FIELDS = setOf("in-body", "callee", "spent-by")
 
@@ -118,7 +125,7 @@ class EventsTab(private val project: Project, private val run: TraceRun, parent:
      * category unchecked is hidden. The boxes are shown in the popup
      * [categoriesButton] opens.
      */
-    val categoryBoxes: Map<String, JBCheckBox> = TRACE_CATEGORIES.associateWith { name ->
+    val categoryBoxes: Map<String, JBCheckBox> = EVENT_CATEGORIES.associateWith { name ->
         JBCheckBox(NewspeakBundle.message("devtool.category.$name"), true).apply {
             toolTipText = NewspeakBundle.message("devtool.category.$name.tooltip")
             addItemListener {

@@ -33,7 +33,8 @@ class RunPanel(project: Project, val run: TraceRun) : JPanel(BorderLayout()), Di
     private val methods = MethodsTab(project, run, this)
     private val inlining = InliningTab(project, run, this)
     private val code = CodeTab(project, run, this)
-    private val profile = ProfileTab(project, run, this)
+    /** The Profile view, whose sites the gutter's Show in Profile selects. */
+    val profile = ProfileTab(project, run, this)
 
     /** The views, in decision 29's order and the profile's last, which [View] follows. */
     val views = JBTabbedPane().apply {

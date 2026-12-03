@@ -504,11 +504,12 @@ class DecorationsService internal constructor(
         }
     }
 
-    /** The menu of decision 28: watch or unwatch, show the code, show the inlining, open the tool window at the method. */
+    /** The menu of decision 28: watch or unwatch, show the code, show the inlining, show the method's sites in the profile, open the tool window at the method. */
     private fun methodActions(traced: TraceRun, root: Body): ActionGroup = DefaultActionGroup(
         toggleAction(root.name),
         DumbAwareAction.create(NewspeakBundle.message("devtool.gutter.show.code")) { show(traced, root.number, RunPanel.View.CODE) },
         DumbAwareAction.create(NewspeakBundle.message("devtool.gutter.show.inlining")) { show(traced, root.number, RunPanel.View.INLINING) },
+        DumbAwareAction.create(NewspeakBundle.message("devtool.gutter.show.profile")) { show(traced, root.number, RunPanel.View.PROFILE) },
         DumbAwareAction.create(NewspeakBundle.message("devtool.gutter.open")) { show(traced, root.number, RunPanel.View.METHODS) },
     )
 
