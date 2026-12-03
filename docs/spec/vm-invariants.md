@@ -2866,7 +2866,8 @@ class unread -- and `string:at:ifFail:`'s only for a `SmallInteger`
 index from 1 to the size, answering the code point as the leaf does, a
 `SmallInteger`, so that every index out of range, every other index
 and a future index are the leaf's, which raises or sees the future
-through; and the stubs of a `SmallInteger`'s rows `integer:bitAnd:ifFail:`,
+through; and the stubs of a `SmallInteger`'s rows, and the inlined
+integer operations that express them, `integer:bitAnd:ifFail:`,
 `integer:bitOr:ifFail:`, `integer:bitXor:ifFail:`,
 `integer:shiftLeft:ifFail:`, `integer:shiftRight:ifFail:`,
 `integer:modulo:ifFail:` and `integerAbsolute:ifFail:` only for a

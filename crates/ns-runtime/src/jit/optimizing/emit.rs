@@ -727,14 +727,16 @@ impl Emitter<'_> {
                 mixed,
                 ..
             } => {
-                // A known `SmallInteger` operand is not tested again.
+                // A known `SmallInteger` operand is not tested again, nor
+                // the argument a unary row's operation, `abs`, has not.
                 let known = KnownSmallIntegers {
                     left: self.graph.kind(*left) == ValueKind::SmallInteger,
-                    right: self.graph.kind(*right) == ValueKind::SmallInteger,
+                    right: right
+                        .is_none_or(|right| self.graph.kind(right) == ValueKind::SmallInteger),
                 };
                 let (left, right) = (
                     self.register_of(*left, use_position),
-                    self.register_of(*right, use_position),
+                    right.map(|right| self.register_of(right, use_position)),
                 );
                 // The fast path's failure goes to its fallback, entered
                 // with the frame register at the physical register 0, or
@@ -764,7 +766,9 @@ impl Emitter<'_> {
                 // The operands stay where they are, which the fallback's
                 // block is entered with.
                 macro_assembler.move_register(temporaries.left, left);
-                macro_assembler.move_register(temporaries.right, right);
+                if let Some(right) = right {
+                    macro_assembler.move_register(temporaries.right, right);
+                }
                 // A mixed operation is tried out of line, so that two
                 // `SmallInteger`s run what they run without one.
                 let failed = match mixed {
@@ -772,7 +776,7 @@ impl Emitter<'_> {
                     None => fallback,
                 };
                 let result = macro_assembler.small_integer_operation(
-                    (*operation).into(),
+                    *operation,
                     temporaries,
                     known,
                     &mut |macro_assembler, condition| {
@@ -792,7 +796,7 @@ impl Emitter<'_> {
                         position: use_position,
                         operation: *operation,
                         receiver: left,
-                        argument: right,
+                        argument: right.expect("internal: a mixed operation is a binary one's"),
                         target,
                         declined: fallback,
                         done,

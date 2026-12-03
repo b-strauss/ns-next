@@ -31,12 +31,13 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use crate::Symbol;
 use crate::builtins::primitive::{
-    BlockPrimitive, BytePrimitive, CollectionPrimitive, IntegerPrimitive, MIRROR, ObjectPrimitive,
-    Primitive, StringPrimitive, ValuePrimitive,
+    AnyIntegerPrimitive, BlockPrimitive, BytePrimitive, CollectionPrimitive, IntegerPrimitive,
+    MIRROR, ObjectPrimitive, Primitive, StringPrimitive, ValuePrimitive,
 };
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
+use crate::jit::integer_operations::IntegerRowOperation;
 use crate::mixin::{AccessorKind, DispatchId, MethodFastPath, QuickConstant};
 use crate::trace_events::InlineDecline;
 use crate::types::BuiltinClass;
@@ -364,7 +365,9 @@ impl AlwaysInlined {
                 | Primitive::String(StringPrimitive::ElementAt) => "indexed",
                 Primitive::Collection(CollectionPrimitive::Size)
                 | Primitive::String(StringPrimitive::Size) => "size",
-                Primitive::Integer(_) => "integer",
+                Primitive::Integer(_) | Primitive::AnyInteger(AnyIntegerPrimitive::ShiftRight) => {
+                    "integer"
+                }
                 _ if FloatOperation::of_primitive(primitive).is_some() => "float",
                 // No leaf the plan takes (`expressed`) is any other.
                 _ => "primitive",
@@ -939,10 +942,17 @@ fn returns_otherwise(snapshot: &Snapshot) -> bool {
 /// for a `SmallInteger`, since `Number`'s `/` is every number's whose
 /// class does not override it, whose operation would always decline --
 /// and `Value>>=` only for `nil`, `true` and `false`, the receivers whose
-/// `=` is decided by identity without the leaf's walk.
+/// `=` is decided by identity without the leaf's walk; and a
+/// `SmallInteger` row's bit operation, `\` or `abs`
+/// (`IntegerRowOperation::of_primitive`) only for a `SmallInteger`, since
+/// `>>`'s row is a `LargeInteger`'s too, whose operation would always
+/// trap.
 fn expressed(primitive: Primitive, receiver: &ReceiverFacts) -> bool {
     if primitive == Primitive::Value(ValuePrimitive::SameAs) {
         return receiver.constant;
+    }
+    if IntegerRowOperation::of_primitive(primitive).is_some() {
+        return receiver.small_integer;
     }
     let integer_or_other = matches!(
         primitive,

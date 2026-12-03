@@ -61,6 +61,7 @@ use crate::builtins::primitive::{
 use crate::bytecode::IntegerOperation;
 use crate::heap::{ApplicationIndex, Immediate};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
+use crate::jit::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use crate::mixin::{DispatchId, QuickConstant};
 
 use super::Speculation;
@@ -776,6 +777,8 @@ enum Expressed {
     IndexedStore(IndexedKind),
     /// `SmallInteger` arithmetic or comparison.
     Integer(IntegerOperation),
+    /// A `SmallInteger` row's bit operation, `\` or `abs`.
+    IntegerRow(IntegerRowOperation),
     /// A `Float` row's operation, or a `SmallInteger` receiver's mixed
     /// one that has no `SmallInteger` fast path: `Number`'s `/` and
     /// `Integer`'s `asFloat`.
@@ -1793,6 +1796,8 @@ fn expressed_primitive(
 ) -> Option<Expressed> {
     let float = FloatOperation::of_primitive(primitive)
         .filter(|operation| operation.argument_count() == argument_count);
+    let row = IntegerRowOperation::of_primitive(primitive)
+        .filter(|operation| operation.argument_count() == argument_count);
     let expressed = match (primitive, argument_count) {
         (Primitive::Object(ObjectPrimitive::Class), 0) => return Some(Expressed::ClassOf),
         (Primitive::Object(ObjectPrimitive::Identical), 1) => Expressed::Identity,
@@ -1817,6 +1822,7 @@ fn expressed_primitive(
         (Primitive::String(StringPrimitive::ElementAt), 1) => {
             Expressed::IndexedLoad(LoadKind::CodePoint)
         }
+        _ if let Some(operation) = row => Expressed::IntegerRow(operation),
         (Primitive::Integer(integer), 1) => Expressed::Integer(match integer {
             IntegerPrimitive::Add => IntegerOperation::Add,
             IntegerPrimitive::Subtract => IntegerOperation::Subtract,
@@ -3123,12 +3129,12 @@ impl<'flat> Builder<'flat> {
                 };
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IntegerBinary {
-                    operation,
+                    operation: operation.into(),
                     program_counter,
                     destination_register: destination,
                     value,
                     left,
-                    right,
+                    right: Some(right),
                     fallback,
                     mixed: None,
                 });
@@ -3435,12 +3441,26 @@ impl<'flat> Builder<'flat> {
             Expressed::Integer(operation) => {
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IntegerBinary {
-                    operation,
+                    operation: operation.into(),
                     program_counter,
                     destination_register: always.destination,
                     value,
                     left: receiver,
-                    right: argument(0),
+                    right: Some(argument(0)),
+                    fallback: None,
+                    mixed: None,
+                });
+                value
+            }
+            Expressed::IntegerRow(operation) => {
+                let value = self.new_value(None);
+                self.blocks[block].nodes.push(Node::IntegerBinary {
+                    operation: SmallIntegerOperation::Row(operation),
+                    program_counter,
+                    destination_register: always.destination,
+                    value,
+                    left: receiver,
+                    right: (operation.argument_count() == 1).then(|| argument(0)),
                     fallback: None,
                     mixed: None,
                 });
@@ -3449,12 +3469,12 @@ impl<'flat> Builder<'flat> {
             Expressed::IntegerOrMixedFloat { integer, float } => {
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IntegerBinary {
-                    operation: integer,
+                    operation: integer.into(),
                     program_counter,
                     destination_register: always.destination,
                     value,
                     left: receiver,
-                    right: argument(0),
+                    right: Some(argument(0)),
                     fallback: None,
                     mixed: Some(float),
                 });

@@ -1669,6 +1669,274 @@ fn a_string_s_element_goes_to_the_send_at_its_bounds() {
     }
 }
 
+/// A `SmallInteger`'s bit operations, `\\` and `abs`, each in a method of
+/// its own, called by `run` with two `SmallInteger`s; the edges' methods
+/// call them with operands the rows' leaves decide: a shift out of the
+/// range, a negative count, a zero divisor, a `LargeInteger`, an argument
+/// that is no integer and a future.
+const INTEGER_ROWS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      and: left with: right = (
+        ^left bitAnd: right
+      )
+      or: left with: right = (
+        ^left bitOr: right
+      )
+      xor: left with: right = (
+        ^left bitXor: right
+      )
+      shift: value left: count = (
+        ^value << count
+      )
+      shift: value right: count = (
+        ^value >> count
+      )
+      modulo: left by: right = (
+        ^left \\\\ right
+      )
+      absolute: value = (
+        ^value abs
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (self and: index with: 12) + (self or: index with: 3)
+              + (self xor: index with: 5) + (self shift: index left: 2)
+              + (self shift: index right: 1) + (self modulo: index - 1000 by: 7)
+              + (self absolute: 1000 - index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public shiftEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ((self shift: 1 left: 61) \\\\ 7)
+              + ([self shift: 1 left: -1] on: Error do: [:error | 10])
+              + (self shift: 5 right: 200)
+              + ([self shift: 5 right: -1] on: Error do: [:error | 100])
+              + (self shift: 7 left: (Future computing: [1])).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public moduloEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ([self modulo: 7 by: 0] on: Error do: [:error | 1])
+              + (self modulo: -7 by: 2)
+              + (self modulo: 7 by: (Future computing: [-2]))
+              + (self modulo: 100000000000000000000 by: 7).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public bitEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (self xor: 7 with: (Future computing: [6]))
+              + ([self and: 7 with: nil] on: Error do: [:error | 10])
+              + ((self or: 1152921504606846975 with: 100000000000000000000) \\\\ 1000).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public absoluteEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ((self absolute: -1152921504606846976) \\\\ 1000).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// What `INTEGER_ROWS`'s `run` answers.
+fn integer_rows_run() -> i64 {
+    (0..3000_i64)
+        .map(|index| {
+            (index & 12)
+                + (index | 3)
+                + (index ^ 5)
+                + (index << 2)
+                + (index >> 1)
+                + (index - 1000).rem_euclid(7)
+                + (1000 - index).abs()
+        })
+        .sum()
+}
+
+/// A `SmallInteger`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\`
+/// and `abs` are expressed in optimized code: the plan of each method
+/// that sends one inlines its row as an integer node, declining nothing
+/// as not expressed, and the optimized code answers as the interpreter.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn integer_rows_are_expressed() {
+    use crate::builtins::primitive::{AnyIntegerPrimitive, IntegerPrimitive, Primitive};
+    use crate::jit::integer_operations::SmallIntegerOperation;
+    use crate::jit::optimizing::plan::{AlwaysInlined, ArmPlan, Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+    use crate::trace_events::InlineDecline;
+
+    let expected = integer_rows_run();
+    let (mut interpreted, _, subject) = subject_of(INTEGER_ROWS, false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "run"),
+        expected
+    );
+    let (mut interpreter, class, instance) = subject_of(INTEGER_ROWS, true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        expected
+    );
+    for (selector, primitive) in [
+        ("and:with:", Primitive::Integer(IntegerPrimitive::BitAnd)),
+        ("or:with:", Primitive::Integer(IntegerPrimitive::BitOr)),
+        ("xor:with:", Primitive::Integer(IntegerPrimitive::BitXor)),
+        (
+            "shift:left:",
+            Primitive::Integer(IntegerPrimitive::ShiftLeft),
+        ),
+        (
+            "shift:right:",
+            Primitive::AnyInteger(AnyIntegerPrimitive::ShiftRight),
+        ),
+        ("modulo:by:", Primitive::Integer(IntegerPrimitive::Modulo)),
+        ("absolute:", Primitive::Integer(IntegerPrimitive::Absolute)),
+    ] {
+        let (declined, expressed) = interpreter.enter(|mutator| {
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                MethodSide::Instance,
+                Symbol::intern(selector),
+            )
+            .expect("the method");
+            let base = mutator.caches.known_base(&code).expect("it ran");
+            let tree = SnapshotTree::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &Limits::STANDARD,
+            );
+            let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
+            let declined: Vec<InlineDecline> = planned
+                .declined
+                .iter()
+                .map(|declined| declined.reason)
+                .collect();
+            let expressed = planned
+                .sites
+                .values()
+                .flat_map(|site| site.arms.iter())
+                .filter(|(_, _, arm)| *arm == ArmPlan::Always(AlwaysInlined::Primitive(primitive)))
+                .count();
+            // The arm is laid out as the row's node, not as its send.
+            let graph = crate::jit::optimizing::build::build_inlined(
+                &tree,
+                &planned,
+                crate::jit::optimizing::Speculation::Traps,
+            );
+            let nodes = graph
+                .blocks
+                .iter()
+                .flat_map(|block| &block.nodes)
+                .filter(|node| {
+                    matches!(
+                        node,
+                        crate::jit::optimizing::graph::Node::IntegerBinary {
+                            operation: SmallIntegerOperation::Row(_),
+                            ..
+                        }
+                    )
+                })
+                .count();
+            (declined, expressed.min(nodes))
+        });
+        assert!(
+            !declined.contains(&InlineDecline::NotExpressed),
+            "{selector}: nothing declined as not expressed: {declined:?}"
+        );
+        assert_eq!(expressed, 1, "{selector}: the row is expressed as its node");
+    }
+}
+
+/// A `SmallInteger` row's node in optimized code goes to the send for
+/// every case the row's leaf decides -- a shift out of the range, a
+/// negative count, a zero divisor, a `LargeInteger`, an argument that is
+/// no integer, a future, the smallest `SmallInteger`'s `abs` -- by a trap
+/// that runs the send again: every answer is the interpreter's.
+// spec: vm.machine.row-stub-as-leaf
+// spec: vm.dispatch.future-seen-through
+#[test]
+fn integer_rows_go_to_the_send_at_their_edges() {
+    let (mut interpreted, _, subject) = subject_of(INTEGER_ROWS, false);
+    // Each probe in a subject of its own, whose copies `run` made: a site
+    // that trapped is sent, never expressed, in every later compile.
+    for (selector, expected, trapped) in [
+        (
+            "shiftEdges",
+            3000 * (2 + 10 + 100 + 14),
+            &["shift:left:", "shift:right:"][..],
+        ),
+        ("moduloEdges", 3000 * (1 + 1 - 1 + 2), &["modulo:by:"][..]),
+        (
+            "bitEdges",
+            3000 * (1 + 10 + 911),
+            &["xor:with:", "and:with:", "or:with:"][..],
+        ),
+        ("absoluteEdges", 3000 * 976, &["absolute:"][..]),
+    ] {
+        assert_eq!(
+            send_for_integer(&mut interpreted, &subject, selector),
+            expected,
+            "{selector} interpreted"
+        );
+        let (mut interpreter, _, instance) = subject_of(INTEGER_ROWS, true);
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, "run"),
+            integer_rows_run()
+        );
+        interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+        let first = send_for_integer(&mut interpreter, &instance, selector);
+        for scope in trapped {
+            assert!(
+                trapped_in(&mut interpreter, scope),
+                "{selector}: a refused case trapped in `{scope}`"
+            );
+        }
+        assert_eq!(first, expected, "{selector}");
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, selector),
+            expected,
+            "{selector} again"
+        );
+    }
+}
+
 /// `store:` stores a young `Array` into the `item` slot of `holder`
 /// through the setter its optimized copy inlines, which `run` compiles;
 /// `storeLast` stores one more, and `check` reads it back.

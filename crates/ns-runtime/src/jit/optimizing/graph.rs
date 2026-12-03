@@ -16,6 +16,7 @@ use std::ops::Range;
 use crate::bytecode::{HEADER_REGISTERS, IntegerOperation};
 use crate::heap::{ApplicationIndex, CodeId, Immediate};
 use crate::jit::float_operations::FloatOperation;
+use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
 
 pub(crate) use super::plan::{EliminatedId, ScopeId};
@@ -186,9 +187,13 @@ pub(crate) enum ValueKind {
 
 impl ValueKind {
     /// The kind of an `IntegerBinary` fast path's result: a
-    /// `SmallInteger` for arithmetic, which declines what leaves 61 bits,
-    /// and a Boolean for a comparison.
-    pub(crate) fn of_operation(operation: IntegerOperation) -> ValueKind {
+    /// `SmallInteger` for arithmetic and a row's operation, which decline
+    /// what leaves 61 bits, and a Boolean for a comparison.
+    pub(crate) fn of_operation(operation: SmallIntegerOperation) -> ValueKind {
+        let operation = match operation {
+            SmallIntegerOperation::Instruction(operation) => operation,
+            SmallIntegerOperation::Row(_) => return ValueKind::SmallInteger,
+        };
         match operation {
             IntegerOperation::Add
             | IntegerOperation::Subtract
@@ -317,7 +322,11 @@ pub(crate) enum Node {
     /// writes the frame back and exits to run the instruction again
     /// (`docs/design/execution.md`, "Speculation", "Guards and traps"), so
     /// that past the node the result is certain and no merge with the
-    /// fallback's way costs a phi. `mixed` is, for an arm of a
+    /// fallback's way costs a phi. An arm always inlined whose callee is a
+    /// `SmallInteger` row machine code computes
+    /// (`integer_operations::IntegerRowOperation`) is the node too, its
+    /// `operation` the row's, `right` its argument -- none for `abs` --
+    /// and its failure always a trap. `mixed` is, for an arm of a
     /// `SmallInteger` receiver always inlined, its row's mixed operation
     /// on the same operands -- a `Float` argument's -- which the fast
     /// path's failure runs out of line before the fallback or the trap,
@@ -325,12 +334,12 @@ pub(crate) enum Node {
     /// run the fast path alone, and a `Float` argument stays in machine
     /// code.
     IntegerBinary {
-        operation: IntegerOperation,
+        operation: SmallIntegerOperation,
         program_counter: u32,
         destination_register: u16,
         value: ValueId,
         left: ValueId,
-        right: ValueId,
+        right: Option<ValueId>,
         fallback: Option<BlockId>,
         mixed: Option<FloatOperation>,
     },
@@ -775,9 +784,10 @@ impl Node {
             | Node::IndexedSize { object: source, .. }
             | Node::TrapIfNil { value: source, .. } => vec![*source],
             Node::OwnSlotLoad { receiver, .. } => vec![*receiver],
-            Node::IntegerBinary { left, right, .. } | Node::IdentityCompare { left, right, .. } => {
-                vec![*left, *right]
+            Node::IntegerBinary { left, right, .. } => {
+                [Some(*left), *right].into_iter().flatten().collect()
             }
+            Node::IdentityCompare { left, right, .. } => vec![*left, *right],
             Node::FloatOperation {
                 receiver, argument, ..
             } => [Some(*receiver), *argument].into_iter().flatten().collect(),

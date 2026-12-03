@@ -13163,7 +13163,14 @@ no store can name) and an `Array`'s and a String's `size`
 very idioms the row stubs run (`MacroAssembler::load_code_point`,
 `load_array_size`, `load_string_size`), every receiver of another
 format and every index the leaf refuses a trap (decided with the user
-on 2026-12-03, the profile's findings, Task 6). A node with a check is
+on 2026-12-03, the profile's findings, Task 6); and a `SmallInteger`'s
+`bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and `abs`, each an
+`IntegerBinary` whose operation is the row's
+(`SmallIntegerOperation::Row`; `abs` without a `right`), taken only for
+a `SmallInteger`'s arm (`plan::expressed`), since `>>`'s row is a
+`LargeInteger`'s too, emitted by the idiom the row stubs and the
+`IntegerBinary` instruction run (`MacroAssembler::small_integer_operation`),
+every case the stub leaves to the leaf a trap (Task 7). A node with a check is
 laid out only in a copy that speculates, at a site that never trapped
 (`build::Laying::expressed`);
 each trap runs the send again, whose error the interpreter raises.
@@ -14634,7 +14641,9 @@ sends and the inline caches in machine code.
   and 176,004 `shiftRight:`. With the stubs none counts one: Mandelbrot
   669 counts in all, Havlak 11,615,005 (16,268,397 after Task 6),
   Richards 1,679, RichardsTon80 7,417, Bounce 852, Storage 11,496 and
-  the Splay driver 23,904,719, and no stub's decline is counted.
+  the Splay driver 23,904,719, and no stub's decline is counted. The
+  optimizing tier expresses the seven rows too ("Inlining"), each an
+  `IntegerBinary` of the row's operation through the same idiom.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
