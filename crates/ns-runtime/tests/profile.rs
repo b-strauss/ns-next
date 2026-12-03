@@ -1777,8 +1777,8 @@ fn sizes_and_string_elements_call_no_leaf() {
     assert_eq!(run_answer(SIZES_AND_STRING_ELEMENTS, true), interpreted);
 }
 
-/// The `SmallInteger` bit operations, `\` and `abs`, two thousand turns:
-/// `Integer`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and
+/// The `SmallInteger` bit operations, `\\` and `abs`, two thousand turns:
+/// `Integer`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and
 /// `abs` each have a mirror row for their fast path, and each call here
 /// takes the case the row's stub answers -- two `SmallInteger`s, a shift
 /// that stays in the range, a divisor that is not zero.
@@ -1830,7 +1830,7 @@ const INTEGER_ROWS: &str = indoc! {"
     )
 "};
 
-/// The `SmallInteger` bit operations, `\` and `abs` in a loop run in
+/// The `SmallInteger` bit operations, `\\` and `abs` in a loop run in
 /// machine code: the rows' stubs answer for two `SmallInteger`s, so that
 /// no mirror method leaf is called after the loop's bodies are compiled.
 // spec: vm.machine.row-stub-as-leaf
