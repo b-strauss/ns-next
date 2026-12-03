@@ -1276,17 +1276,62 @@ fn a_breakpoint_s_condition_and_a_logpoint_s_message_count_nothing() {
 // spec: vm.machine.tracing-changes-nothing
 #[test]
 fn two_runs_deliver_alike() {
-    let delivered = || {
-        profile_of(MEGAMORPHIC, |_| {})
-            .events
-            .into_iter()
-            .filter(|event| event.category == TraceCategory::Profile)
-            .map(|event| format!("{event:?}"))
-            .collect::<Vec<_>>()
-    };
-    let first = delivered();
-    assert!(first.len() > 10, "{first:?}");
-    for _ in 0..3 {
-        assert_eq!(first, delivered());
+    // `TWO_APPLICATIONS` interpreted alone, so that both applications'
+    // sends are counted alike at every site.
+    for (source, jit) in [(MEGAMORPHIC, true), (TWO_APPLICATIONS, false)] {
+        let delivered = || {
+            profile_of(source, |interpreter| interpreter.set_jit_enabled(jit))
+                .events
+                .into_iter()
+                .filter(|event| event.category == TraceCategory::Profile)
+                .map(|event| format!("{event:?}"))
+                .collect::<Vec<_>>()
+        };
+        let first = delivered();
+        assert!(first.len() > 10, "{first:?}");
+        for _ in 0..5 {
+            assert_eq!(first, delivered());
+        }
     }
 }
+
+/// `Cell`, applied over `Narrow` and over `Wide`: two applications of one
+/// class, which a delivery names alike, sent to as often at each of six
+/// sites of one block, so that their counts tie on everything a delivery
+/// names.
+const TWO_APPLICATIONS: &str = indoc! {"
+    class TwoApplications = Object new () (
+      class Narrow = Object new () ()
+
+      class Wide = Object new (
+        |
+          public first ::= 100.
+        |
+      ) ()
+
+      class Box on: base = Object new (
+        |
+          base = base.
+        |
+      ) (
+        public class Cell = base new () (
+          public step = (
+            ^1.
+          )
+        )
+      )
+
+      public run = (
+        |
+          cells = {(Box on: Narrow) Cell new. (Box on: Wide) Cell new}.
+          sum ::= 0.
+        |
+        1 to: 3 do: [:round |
+          cells do: [:cell |
+            sum:: sum + cell step + cell step + cell step + cell step + cell step + cell step
+          ]
+        ].
+        ^sum.
+      )
+    )
+"};

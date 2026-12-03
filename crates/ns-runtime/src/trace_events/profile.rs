@@ -473,6 +473,9 @@ pub(crate) struct ProfileEntry {
     /// The place of the site's body in the order the table first counted
     /// at its bodies, which orders counts tied across bodies.
     pub(crate) first_counted: Option<u64>,
+    /// The key's place in the order the table first counted the keys,
+    /// which no two entries share.
+    pub(crate) place: u64,
     pub(crate) receiver: Option<ProfileReceiver>,
     pub(crate) count: u64,
 }
@@ -502,7 +505,13 @@ pub(crate) struct InterpretedSend {
 /// The profile's counts since its last delivery.
 #[derive(Default)]
 pub(crate) struct ProfileTable {
-    counts: HashMap<ProfileKey, u64>,
+    /// Each key's count, and its place in the order the table first
+    /// counted it: the last thing a delivery orders by, which no two keys
+    /// share, so that the order is total whatever the keys name alike --
+    /// two applications of one class share a name.
+    counts: HashMap<ProfileKey, (u64, u64)>,
+    /// How many keys the table has first counted: the next one's place.
+    keys_counted: u64,
     /// Every body a key's site names, by its address.
     bodies: HashMap<usize, SiteBody>,
     /// How many of `bodies` are `Naming::Unnamed`: what makes the next
@@ -572,7 +581,13 @@ impl ProfileTable {
             site,
             receiver: receiver.map(ProfileReceiver::Application),
         };
-        *self.counts.entry(key).or_insert(0) += 1;
+        let keys_counted = &mut self.keys_counted;
+        let counted = self.counts.entry(key).or_insert_with(|| {
+            let place = *keys_counted;
+            *keys_counted += 1;
+            (0, place)
+        });
+        counted.0 += 1;
     }
 
     /// Whether the next flush has something of the profile's to do: name
@@ -676,8 +691,9 @@ impl ProfileTable {
         let bodies = std::mem::take(&mut self.bodies);
         self.counts
             .drain()
-            .map(|(key, count)| ProfileEntry {
+            .map(|(key, (count, place))| ProfileEntry {
                 kind: key.kind,
+                place,
                 first_counted: key
                     .site
                     .and_then(|(body, _)| bodies.get(&body))
@@ -713,13 +729,16 @@ impl ProfileTable {
             return;
         }
         let counts = std::mem::take(&mut self.counts);
-        for (mut key, count) in counts {
+        for (mut key, (count, place)) in counts {
             if let Some(ProfileReceiver::Application(id)) = key.receiver
                 && let Some(name) = freed.get(&id)
             {
                 key.receiver = Some(ProfileReceiver::Named(name.clone()));
             }
-            *self.counts.entry(key).or_insert(0) += count;
+            // Keys that come to one keep the earlier place.
+            let merged = self.counts.entry(key).or_insert((0, place));
+            merged.0 += count;
+            merged.1 = merged.1.min(place);
         }
     }
 
@@ -868,7 +887,9 @@ pub(crate) fn at_flush(
         .collect();
     // The largest count first; equal counts in an order of their kinds,
     // bodies -- as first counted at, never as a hash table drains them --
-    // sites and receivers, so that a run delivers alike every time.
+    // sites and receivers, and last of the order the keys were first
+    // counted in, which no two share: total, so that a run delivers alike
+    // every time.
     named.sort_by(|(first, first_receiver), (second, second_receiver)| {
         second
             .count
@@ -880,6 +901,7 @@ pub(crate) fn at_flush(
                 index(first).cmp(&index(second))
             })
             .then_with(|| first_receiver.cmp(second_receiver))
+            .then_with(|| first.place.cmp(&second.place))
     });
     let mut totals: Vec<(ProfileKind, u64)> = totals.into_iter().collect();
     totals.sort_by(|(first, first_count), (second, second_count)| {
