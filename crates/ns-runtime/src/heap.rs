@@ -978,6 +978,13 @@ pub(crate) struct MachineLayout {
     /// offset (`Heap::class_has_value_refusal`): nil for a class whose
     /// instantiation nothing refuses there.
     pub(crate) value_class_refusal_displacement: i32,
+    /// A String's and a Symbol's formats, each as a mask of the header
+    /// word and the bits it leaves for that format (`header::STRING_FORMATS`),
+    /// the formats `Heap::is_string` takes.
+    pub(crate) string_formats: [(i32, i32); 2],
+    /// The builtin field's word of the class `Symbol` (`Heap::class_builtin`),
+    /// which `Heap::is_symbol` asks of an object's class.
+    pub(crate) symbol_builtin_word: i32,
     /// A frame object's fixed fields' displacements from its offset
     /// (`object.rs`'s `frame_field`), which `MakeClosure` fills in machine
     /// code as `Heap::reify` fills them (`jit::closures`).
@@ -10846,6 +10853,8 @@ impl<'gc> Heap<'gc> {
             value_class_refusal_displacement: displacement(
                 FIELDS + class_field::VALUE_CLASS_REFUSAL,
             ),
+            string_formats: header::STRING_FORMATS.map(|(mask, bits)| (small(mask), small(bits))),
+            symbol_builtin_word: small(count_word(BuiltinClass::Symbol as usize).bits()),
             frame_sender_displacement: displacement(FIELDS + frame_field::SENDER),
             frame_home_displacement: displacement(FIELDS + frame_field::HOME),
             frame_receiver_displacement: displacement(FIELDS + frame_field::RECEIVER),

@@ -1494,16 +1494,22 @@ fn emit_row_stub(
             };
             floats::emit(macro_assembler, operation, registers, fallback);
         }
-        // The argument is in the index's register; a decline writes only
-        // the answer's, the element's, the spare's and the idiom scratch
-        // register, none of which `mirror_method` reads before it writes
-        // it.
+        // In the three comparisons the argument is in the index's
+        // register; a decline writes only the answer's, the element's, the
+        // spare's and the idiom scratch register, none of which
+        // `mirror_method` reads before it writes it.
         (RowStub::ConstantIdentity, _) => {
             macro_assembler.constant_identity(
                 (receiver, index, answer),
                 (element, spare),
                 fallback,
             );
+        }
+        (RowStub::Identical, _) => {
+            macro_assembler.object_identity((receiver, index, answer), (element, spare), fallback);
+        }
+        (RowStub::SymbolEquals, _) => {
+            macro_assembler.symbol_equality((receiver, index, answer), (element, spare), fallback);
         }
     }
     let assembler = macro_assembler.assembler();

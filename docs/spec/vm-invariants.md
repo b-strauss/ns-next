@@ -2846,10 +2846,16 @@ case the leaf decides by more than the words the stub or the node
 reads -- `value:sameAs:ifFail:`'s stub and node answer only for a
 `nil`, `true` or `false` receiver and an argument that is no future and
 no object of the receiver's application, whose dispatch id is the
-receiver's, as `UndefinedObject new`'s is `nil`'s.
+receiver's, as `UndefinedObject new`'s is `nil`'s; `object:identicalTo:ifFail:`'s
+stub only for two words neither of which names a future;
+`symbol:equals:ifFail:`'s only for a receiver that is a Symbol, a
+string's format and the class whose builtin is `Symbol`'s, and an
+argument that is no future, a String of the receiver's text answered
+unequal as the leaf answers it.
 
 Protects:
 [`semantics.value.identity`](language/semantics.md#r-semantics.value.identity),
+[`semantics.literal.symbol`](language/semantics.md#r-semantics.literal.symbol),
 [`semantics.slot.simultaneous`](language/semantics.md#r-semantics.slot.simultaneous),
 [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror)
 

@@ -1053,7 +1053,8 @@ impl MachineCall {
 /// in range, and for `at:put:` on a ByteArray a byte to store; a `Float`
 /// operation's operands it takes; a `nil`, `true` or `false` receiver
 /// of `=` and an argument that is no future and no object of the
-/// receiver's application (its dispatch id) -- in machine code
+/// receiver's application (its dispatch id); `Object>>==` and a Symbol's
+/// `=` with an argument that is no future -- in machine code
 /// (`jit::targets::assemble_accessor_stubs`). Each row marked with one
 /// has a stub of its own (`row_stub_index`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1077,6 +1078,17 @@ pub enum RowStub {
     /// the receiver's application -- its header guard the receiver's
     /// dispatch id, as `UndefinedObject new`'s is -- are the leaf's.
     ConstantIdentity,
+    /// `Object>>==`, decided as `builtins::object_class`'s `identical`
+    /// decides it (`MacroAssembler::object_identity`): the same word is
+    /// identical, two different words are not; a future on either side is
+    /// the leaf's.
+    Identical,
+    /// `Symbol>>=` with a Symbol receiver, decided as `builtins::text`'s
+    /// `Equal` arm decides it (`MacroAssembler::symbol_equality`): the same
+    /// word is equal, every other word -- a String of the same text
+    /// included -- is not, a Symbol being canonical; a receiver that is
+    /// no Symbol and a future argument are the leaf's.
+    SymbolEquals,
 }
 
 /// How many rows have a stub of their own (`MachineCall::Stub`).
@@ -1179,12 +1191,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: answers the receiver's class, an identity, the identity hash --
     // drawn once and kept -- or a new String, or declines for a future, having
-    // written nothing (`builtins::object_class`).
-    leaf(mirror(
-        "object:identicalTo:ifFail:",
-        "==",
-        Primitive::Object(ObjectPrimitive::Identical),
-    )),
+    // written nothing (`builtins::object_class`). Its stub answers every
+    // identity but a future's, `Object>>==`'s.
+    stubbed(
+        mirror(
+            "object:identicalTo:ifFail:",
+            "==",
+            Primitive::Object(ObjectPrimitive::Identical),
+        ),
+        RowStub::Identical,
+    ),
     // Leaf: answers the receiver's class, an identity, the identity hash --
     // drawn once and kept -- or a new String, or declines for a future, having
     // written nothing (`builtins::object_class`).
@@ -1643,12 +1659,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
-    // every error write nothing (`builtins::text`).
-    leaf(mirror(
-        "symbol:equals:ifFail:",
-        "=",
-        Primitive::Symbol(SymbolPrimitive::Equal),
-    )),
+    // every error write nothing (`builtins::text`). Its stub answers a
+    // Symbol's comparison with every argument but a future, `Symbol>>=`'s.
+    stubbed(
+        mirror(
+            "symbol:equals:ifFail:",
+            "=",
+            Primitive::Symbol(SymbolPrimitive::Equal),
+        ),
+        RowStub::SymbolEquals,
+    ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
     // every error write nothing (`builtins::text`).

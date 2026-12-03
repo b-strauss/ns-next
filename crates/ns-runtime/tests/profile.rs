@@ -1647,3 +1647,63 @@ fn nil_compared_in_a_loop_calls_no_leaf() {
     assert_eq!(interpreted, 6000);
     assert_eq!(run_answer(NIL_COMPARED, true), interpreted);
 }
+
+/// Objects compared by `==` and symbols by `=`, two thousand turns:
+/// `Object>>==`'s fast path is the row `object:identicalTo:ifFail:`, and
+/// `Symbol>>=`'s the row `symbol:equals:ifFail:`.
+const IDENTITY_AND_SYMBOLS_COMPARED: &str = indoc! {"
+    class IdentityAndSymbolsCompared = Object new () (
+      class Thing = Object new () ()
+
+      identical: left to: right = (
+        ^left == right.
+      )
+
+      symbol: left equals: right = (
+        ^left = right.
+      )
+
+      compare: thing with: other = (
+        | count ::= 0. |
+        (identical: thing to: thing) ifTrue: [count:: count + 1].
+        (identical: thing to: other) ifTrue: [count:: count + 2].
+        (identical: thing to: 3) ifTrue: [count:: count + 4].
+        (symbol: #forward equals: #forward) ifTrue: [count:: count + 8].
+        (symbol: #forward equals: #backward) ifTrue: [count:: count + 16].
+        (symbol: #forward equals: 'forward') ifTrue: [count:: count + 32].
+        (symbol: #forward equals: nil) ifTrue: [count:: count + 64].
+        ^count.
+      )
+
+      public run = (
+        |
+          thing = Thing new.
+          other = Thing new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | sum:: sum + (compare: thing with: other)].
+        ^sum.
+      )
+    )
+"};
+
+/// Objects compared by `==` and symbols by `=` in a loop run in machine
+/// code: the rows' stubs answer for every argument that is no future, so
+/// that neither mirror method leaf is called after the loop's bodies are
+/// compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn identity_and_symbol_equality_call_no_leaf() {
+    let profile = profile_of(IDENTITY_AND_SYMBOLS_COMPARED, |_| {});
+    for selector in ["object:identicalTo:ifFail:", "symbol:equals:ifFail:"] {
+        let calls = mirror_method_calls(&profile, selector);
+        assert!(
+            calls < 50,
+            "the leaf of {selector} was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+    }
+    let interpreted = run_answer(IDENTITY_AND_SYMBOLS_COMPARED, false);
+    assert_eq!(interpreted, 18000);
+    assert_eq!(run_answer(IDENTITY_AND_SYMBOLS_COMPARED, true), interpreted);
+}

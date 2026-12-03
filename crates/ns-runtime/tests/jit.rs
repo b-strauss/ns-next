@@ -12784,3 +12784,153 @@ ns_runtime::for_each_lowering! {
         assert_eq!(constants_and_futures(lowering, true), interpreted);
     }
 }
+
+/// Objects compared by `Object>>==` with futures on either side and with
+/// themselves, after the comparing method's cell has recorded `Object>>==`
+/// for a `Thing` and arguments that are no future: each answer sets its
+/// bit when it is `true`. A future stands for its value (§6.3.2), so a
+/// future of the thing is identical to it, from either side, and a future
+/// to itself.
+const IDENTITY_AND_FUTURES: &str = indoc! {"
+    class Subject usingPlatform: platform = (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      class Thing = Object new () ()
+
+      identical: left to: right = (
+        ^left == right.
+      )
+
+      bit: boolean at: position = (
+        ^boolean ifTrue: [position] ifFalse: [0].
+      )
+
+      public run = (
+        |
+          thing = Thing new.
+          other = Thing new.
+          future = Future computing: [thing].
+          forced = Future computing: [thing].
+          answer ::= 0.
+        |
+        1 to: 100 do: [:index |
+          (identical: thing to: other) ifTrue: [answer:: answer + 1000000].
+          (identical: thing to: index) ifTrue: [answer:: answer + 1000000].
+          (identical: thing to: nil) ifTrue: [answer:: answer + 1000000].
+          (identical: thing to: thing) ifFalse: [answer:: answer + 1000000].
+        ].
+        (identical: thing to: forced) ifFalse: [^-1].
+        ^answer
+            + (bit: (identical: thing to: (Future computing: [thing])) at: 1)
+            + (bit: (identical: (Future computing: [thing]) to: thing) at: 2)
+            + (bit: (identical: future to: future) at: 4)
+            + (bit: (identical: thing to: (Future computing: [other])) at: 8)
+            + (bit: (identical: thing to: (Future computing: [nil])) at: 16)
+            + (bit: (identical: thing to: forced) at: 32)
+            + (bit: (identical: forced to: thing) at: 64)
+            + (bit: (identical: other to: forced) at: 128)
+            + (bit: (identical: thing to: other) at: 256)
+            + (bit: (identical: thing to: thing) at: 512).
+      )
+    ) : ()
+"};
+
+/// Symbols compared by `Symbol>>=` with Strings of their text, with
+/// futures, with symbols a program made from text and with objects of
+/// other classes, after the comparing method's cell has recorded
+/// `Symbol>>=` for symbols: each answer sets its bit when it is `true`.
+/// A Symbol is equal only to itself, one per text (§5.1.6), never to a
+/// String, from either side, and a future stands for its value. An
+/// instance of a program's subclass of `Symbol` is no Symbol: the leaf
+/// declines for it, and `Symbol>>=` compares it as `Value>>=` does, by
+/// its state. The subject is a value, so that `Mine`, a value class, may
+/// be nested in it.
+const SYMBOLS_AND_STRINGS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      class Mine = Symbol () ()
+
+      equal: left to: right = (
+        ^left = right.
+      )
+
+      bit: boolean at: position = (
+        ^boolean ifTrue: [position] ifFalse: [0].
+      )
+
+      public run = (
+        |
+          made = ('ab', 'c') asSymbol.
+          fresh = ('zq', 'x') asSymbol.
+          mine = Mine new.
+          answer ::= 0.
+        |
+        1 to: 100 do: [:index |
+          (equal: #abc to: #def) ifTrue: [answer:: answer + 1000000].
+          (equal: #abc to: #abc) ifFalse: [answer:: answer + 1000000].
+          (equal: mine to: Mine new) ifFalse: [answer:: answer + 1000000].
+          (equal: mine to: #abc) ifTrue: [answer:: answer + 1000000].
+        ].
+        ^answer
+            + (bit: (equal: #abc to: 'abc') at: 1)
+            + (bit: (equal: 'abc' to: #abc) at: 2)
+            + (bit: (equal: #abc to: 'abc' asSymbol) at: 4)
+            + (bit: (equal: #abc to: (Future computing: [#abc])) at: 8)
+            + (bit: (equal: #abc to: (Future computing: [#def])) at: 16)
+            + (bit: (equal: #abc to: (Future computing: ['abc'])) at: 32)
+            + (bit: (equal: (Future computing: [#abc]) to: #abc) at: 64)
+            + (bit: (equal: made to: #abc) at: 128)
+            + (bit: (equal: #abc to: made) at: 256)
+            + (bit: (equal: fresh to: ('zq', 'x') asSymbol) at: 512)
+            + (bit: (equal: #abc to: 3) at: 1024)
+            + (bit: (equal: #abc to: nil) at: 2048)
+            + (bit: (equal: #abc to: #abc) at: 4096).
+      )
+    ) : ()
+"};
+
+/// `source`'s `run` under `lowering`, every body compiled at its first
+/// entry with the JIT on, or interpreted with it off.
+fn run_compared(source: &str, lowering: Lowering, jit: bool) -> i64 {
+    let (mut interpreter, class) = load_with(source, lowering);
+    interpreter.set_jit_enabled(jit);
+    interpreter.set_jit_stress(jit);
+    let subject = subject_using_platform(&mut interpreter, &class);
+    send_unary(&mut interpreter, &subject, "run")
+}
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `object:identicalTo:ifFail:` never answers `false`
+    /// for a future, which may stand for the very object it is compared
+    /// with: it goes on to the row's leaf, which forces the future and
+    /// compares its value, so that every answer is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn identity_answers_as_the_leaf_for_a_future(lowering) {
+        // The reference lowering sends every send uncached, so its half
+        // never reaches the stub: it holds the program to the interpreter
+        // under the JIT, and the optimized half holds the stub.
+        let interpreted = run_compared(IDENTITY_AND_FUTURES, lowering, false);
+        assert_eq!(interpreted, 1 + 2 + 4 + 32 + 64 + 512);
+        assert_eq!(run_compared(IDENTITY_AND_FUTURES, lowering, true), interpreted);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `symbol:equals:ifFail:` answers as the row's leaf:
+    /// a Symbol is equal to itself alone, never to a String of its text,
+    /// and a future goes on to the leaf, which forces it and compares its
+    /// value, so that every answer is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn symbol_equals_a_string_as_the_leaf(lowering) {
+        let interpreted = run_compared(SYMBOLS_AND_STRINGS, lowering, false);
+        assert_eq!(interpreted, 4 + 8 + 64 + 128 + 256 + 512 + 4096);
+        assert_eq!(run_compared(SYMBOLS_AND_STRINGS, lowering, true), interpreted);
+    }
+}

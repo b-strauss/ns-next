@@ -2629,6 +2629,116 @@ impl MacroAssembler {
         assembler.bind(done);
     }
 
+    /// `answer :=` whether the receiver in `receiver` is identical to the
+    /// argument in `argument` by `Object>>==`, as `object_class::identical`
+    /// and `future::declines_for_a_future` decide it together: `true` for
+    /// the same word, `false` for two different words neither of which
+    /// names a future (`jump_if_identity_undecided`, which says why two
+    /// boxed floats never reach it). Jumps to `undecided` for a future on
+    /// either side, which may stand for the other, having written nothing
+    /// but `answer`, the flags, `scratch` and `machine_words`. `receiver`
+    /// and `argument` are kept.
+    pub(crate) fn object_identity(
+        &mut self,
+        (receiver, argument, answer): (Register, Register, Register),
+        (scratch, machine_words): (Register, Register),
+        undecided: Label,
+    ) {
+        debug_assert!(
+            distinct(&[receiver, argument, answer, scratch, machine_words]),
+            "internal: an identity's registers are distinct"
+        );
+        let assembler = &mut self.assembler;
+        let done = assembler.label();
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(true).bits());
+        assembler.compare(argument, receiver);
+        assembler.jump_if(Condition::Equal, done);
+        self.jump_if_identity_undecided((receiver, argument), (scratch, machine_words), undecided);
+        let assembler = &mut self.assembler;
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(false).bits());
+        assembler.bind(done);
+    }
+
+    /// `answer :=` whether the receiver in `receiver` equals the argument
+    /// in `argument` by `Symbol>>=`, as `builtins::text`'s `Equal` arm and
+    /// `future::declines_for_a_future` decide it together, for a receiver
+    /// that is a Symbol as `Heap::is_symbol` tells one -- a String's format
+    /// and the class whose builtin field is `Symbol`'s: `true` for the same
+    /// word, `false` for any other word that names no future, a String of
+    /// the same text included, since a Symbol is canonical. Jumps to
+    /// `undecided` for every other receiver, which the leaf declines, and
+    /// for a future argument, which may stand for the receiver, having
+    /// written nothing but `answer`, the flags, `scratch` and
+    /// `machine_words`. `receiver` and `argument` are kept.
+    pub(crate) fn symbol_equality(
+        &mut self,
+        (receiver, argument, answer): (Register, Register, Register),
+        (scratch, machine_words): (Register, Register),
+        undecided: Label,
+    ) {
+        debug_assert!(
+            distinct(&[receiver, argument, answer, scratch, machine_words]),
+            "internal: a symbol equality's registers are distinct"
+        );
+        let layout = crate::heap::Heap::machine_layout();
+        let object_space = self.roles.object_space;
+        self.jump_unless_object_word(receiver, undecided);
+        let assembler = &mut self.assembler;
+        let (string, done) = (assembler.label(), assembler.label());
+        assembler.move_register(scratch, receiver);
+        assembler.add(scratch, object_space);
+        assembler.load(
+            Width::Word64,
+            scratch,
+            Memory {
+                base: scratch,
+                displacement: layout.header_displacement,
+            },
+        );
+        let [(wide_mask, wide_format), (narrow_mask, narrow_format)] = layout.string_formats;
+        assembler.move_register(answer, scratch);
+        assembler.and_immediate(answer, wide_mask);
+        assembler.compare_immediate(answer, wide_format);
+        assembler.jump_if(Condition::Equal, string);
+        assembler.and_immediate(scratch, narrow_mask);
+        assembler.compare_immediate(scratch, narrow_format);
+        assembler.jump_if(Condition::NotEqual, undecided);
+        assembler.bind(string);
+        // The class's builtin field, read afresh as every send reads it.
+        assembler.move_register(scratch, receiver);
+        assembler.add(scratch, object_space);
+        assembler.load(
+            Width::Word64,
+            scratch,
+            Memory {
+                base: scratch,
+                displacement: layout.class_word_displacement,
+            },
+        );
+        assembler.add(scratch, object_space);
+        assembler.load(
+            Width::Word64,
+            scratch,
+            Memory {
+                base: scratch,
+                displacement: layout.builtin_displacement,
+            },
+        );
+        assembler.compare_immediate(scratch, layout.symbol_builtin_word);
+        assembler.jump_if(Condition::NotEqual, undecided);
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(true).bits());
+        assembler.compare(argument, receiver);
+        assembler.jump_if(Condition::Equal, done);
+        // A Symbol is canonical: another word is another Symbol, or no
+        // Symbol, unless it is a future the leaf has to see through.
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(false).bits());
+        self.jump_unless_object_word(argument, done);
+        self.load_machine_words(machine_words);
+        let future_class = MacroAssembler::machine_word(machine_words, MachineWord::FutureClass);
+        self.jump_if_future(argument, scratch, future_class, undecided);
+        self.assembler.bind(done);
+    }
+
     /// Jumps to `otherwise` unless the word in `value` is `nil`, `true` or
     /// `false`. `value` is kept; clobbers the flags.
     pub(crate) fn jump_unless_constant(&mut self, value: Register, otherwise: Label) {

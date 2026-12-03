@@ -1,0 +1,82 @@
+/// Objects compared by `==` and symbols by `=` from compiled loops, whose
+/// sends of `Object>>==` and `Symbol>>=` run the rows
+/// `object:identicalTo:ifFail:` and `symbol:equals:ifFail:` through their
+/// stubs (`docs/design/execution.md`, "Sends in machine code"): an object
+/// is identical to itself alone, a symbol is equal to the one symbol of
+/// its text and never to a String of it (newspeak-spec.pdf 5.1.6), and a
+/// future (6.3.2) is its value, so a future of an object is identical to
+/// it and a future of a symbol equal to it. An instance of a program's
+/// subclass of `Symbol` is no symbol and is compared by its state.
+///
+/// Each loop runs a thousand times, so that its method is compiled at its
+/// second entry and every send after the first hits its cell; the counts
+/// are of the comparisons that answered `true`, the futures' after the
+/// first turn forced them.
+class IdentityAndSymbolEqualityInMachineCode = Value new () (
+  class Thing = Object new () ()
+
+  class Mine = Symbol () ()
+
+  count: comparison over: values = (
+    |
+      count ::= 0.
+    |
+    1 to: 1000 do: [:index |
+      values do: [:value | (comparison value: value) ifTrue: [count:: count + 1]].
+    ].
+    ^count.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      Future = platform kernel Future.
+      thing = Thing new.
+      mine = Mine new.
+      symbol = ('for' , 'ward') asSymbol.
+      objects = {thing. Thing new. nil. 3. #forward}.
+      texts = {#forward. #backward. 'forward'. symbol. 'forward' asSymbol. nil. 3. thing}.
+      futures = {
+        Future computing: [thing].
+        Future computing: [#forward].
+        Future computing: ['forward'].
+      }.
+    |
+    transcript
+        show: (count: [:value | thing == value] over: objects) printString;
+        newLine.
+    transcript
+        show: (count: [:value | thing == value] over: futures) printString;
+        newLine.
+    transcript
+        show: (count: [:value | #forward = value] over: texts) printString;
+        newLine.
+    transcript
+        show: (count: [:value | #forward = value] over: futures) printString;
+        newLine.
+    transcript
+        show: (count: [:value | 'forward' = value] over: texts) printString;
+        newLine.
+    transcript
+        show: (count: [:value | mine = value] over: {mine. Mine new. #forward}) printString;
+        newLine.
+    transcript
+        show: (thing == (futures at: 1)) printString;
+        newLine.
+    transcript
+        show: ((futures at: 1) == thing) printString;
+        newLine.
+    transcript
+        show: (#forward = (futures at: 2)) printString;
+        newLine.
+    transcript
+        show: (#forward = (futures at: 3)) printString;
+        newLine.
+    transcript
+        show: (#forward = 'forward') printString;
+        newLine.
+    transcript
+        show: ('forward' = #forward) printString;
+        newLine.
+  )
+)

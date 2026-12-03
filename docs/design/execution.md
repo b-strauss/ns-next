@@ -14414,14 +14414,17 @@ sends and the inline caches in machine code.
   whose leaf (`Leaf::MirrorMethod`) runs the row's leaf on the receiver and a
   few arguments read off the send's slots; a method whose fast path is a row
   with a stub of its own (`MachineCall::Stub`) -- an Array's or a ByteArray's
-  `at:` and `at:put:`, a `Float` row ("Floats in machine code") and
-  `value:sameAs:ifFail:` (`RowStub::ConstantIdentity`) -- which reads or
+  `at:` and `at:put:`, a `Float` row ("Floats in machine code"),
+  `value:sameAs:ifFail:` (`RowStub::ConstantIdentity`),
+  `object:identicalTo:ifFail:` (`RowStub::Identical`) and
+  `symbol:equals:ifFail:` (`RowStub::SymbolEquals`) -- which reads or
   writes the element a `SmallInteger`
   index in range names, its bounds the header's count or the overflow word's,
   a ByteArray's data at the first 32-byte offset at or after its field 0, as
   `heap/object.rs` computes it, an Array's store through the inline barrier,
   or answers whether a `nil`, `true` or `false` receiver equals the
-  argument, and goes on to the row's mirror method stub for every other case, so that
+  argument, whether two words are identical, or whether a Symbol equals
+  the argument, and goes on to the row's mirror method stub for every other case, so that
   the row's failures stay its leaf's (`r[vm.machine.row-stub-as-leaf]`); a nested class's accessor on a public or
   protected chain, whose cell compares the receiver's own guard, so that the
   hidden slot the entry recorded is the receiver's: the getter's checks and
@@ -14515,6 +14518,36 @@ sends and the inline caches in machine code.
   it; the Splay driver at `--iterations 3` 2.39 to 2.41 s, 2.43 to
   2.44 s and 2.39 to 2.40 s, level, its time the initializer's and
   `string:concatenate:ifFail:`'s.
+
+  `object:identicalTo:ifFail:`'s and `symbol:equals:ifFail:`'s stubs
+  took `Object>>==` and a Symbol's `=` out of the leaf (the same plan,
+  Task 5). `RowStub::Identical` (`MacroAssembler::object_identity`)
+  answers `true` for the same word and `false` for two different words
+  neither of which names a future, as `object_class::identical` and
+  `future::declines_for_a_future` decide together -- two boxed floats of
+  the same bits, which the leaf finds identical, never reach the row,
+  since every number's `==` is `Value`'s -- and a future on either side
+  goes on to the leaf. `RowStub::SymbolEquals`
+  (`MacroAssembler::symbol_equality`) first tests the receiver as
+  `Heap::is_symbol` does -- a string's format and the class whose
+  builtin field is `Symbol`'s, read afresh -- and goes on to the leaf for
+  any other receiver, an instance of a program's subclass of `Symbol`
+  among them, which the leaf declines and `Symbol>>=` compares by its
+  state; then the same word is equal and every other word that names no
+  future unequal, a String of the same text included, since a Symbol is
+  canonical (§5.1.6). One untimed iteration's profile counted
+  DeltaBlue's 2,112,030 `mirror-method:symbol:equals:ifFail:` and
+  566,179 `mirror-method:object:identicalTo:ifFail:` of 6,480,700
+  counts, CD's 721,249 and 480,764 of 11,489,899, and Json's 3,126
+  identities of 79,292; with the stubs none counts one, DeltaBlue
+  3,802,491 counts in all, CD 10,287,886 and Json 76,166. Interim
+  measurement (one pinned build of `master`, of the branch before the
+  stubs and of the branch with them, `bench --iterations 3`, three
+  rounds, the processes pinned to the performance cores): DeltaBlue
+  169.1 to 172.4 ms on `master`, 164.0 to 165.7 ms before the stubs and
+  133.7 to 140.3 ms with them; CD 2,541 to 2,552 ms, 877.6 to 881.5 ms
+  and 855.4 to 858.2 ms. No micro source compares objects by `==` or
+  symbols, so none was timed.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
@@ -15292,8 +15325,9 @@ or more, and a result to box with eden full. The goldens under
   and `Number`'s `/` -- is marked `MachineCall::Stub(RowStub::Float)`
   in `MIRROR` (`builtins/primitive.rs`), and its cell names a stub of
   its own, one per marked row in row order (`row_stub_index`; 30 float
-  rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:` and
-  `value:sameAs:ifFail:`), which
+  rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:`,
+  `value:sameAs:ifFail:`, `object:identicalTo:ifFail:` and
+  `symbol:equals:ifFail:`), which
   runs the operation and continues at the row's mirror method stub
   wherever it declines, so that the row's failures stay its leaf's
   (`targets::emit_row_stub`). This is Cog's compiled primitive
