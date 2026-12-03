@@ -4431,7 +4431,7 @@ pub(crate) struct IntegerRegisters {
     /// encoder fixes it.
     pub(crate) right: Register,
     /// A division's remainder, where the encoder fixes it, and the result
-    /// of `\`.
+    /// of `\\`.
     pub(crate) remainder: Register,
     /// Every operation's first spare register, and the result of a
     /// comparison, of a division and of a shift left.

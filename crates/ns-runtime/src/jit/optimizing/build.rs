@@ -777,7 +777,7 @@ enum Expressed {
     IndexedStore(IndexedKind),
     /// `SmallInteger` arithmetic or comparison.
     Integer(IntegerOperation),
-    /// A `SmallInteger` row's bit operation, `\` or `abs`.
+    /// A `SmallInteger` row's bit operation, `\\` or `abs`.
     IntegerRow(IntegerRowOperation),
     /// A `Float` row's operation, or a `SmallInteger` receiver's mixed
     /// one that has no `SmallInteger` fast path: `Number`'s `/` and

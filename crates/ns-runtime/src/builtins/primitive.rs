@@ -1056,7 +1056,7 @@ impl MachineCall {
 /// receiver's application (its dispatch id); `Object>>==` and a Symbol's
 /// `=` with an argument that is no future; an Array's size, a String's or
 /// a Symbol's, and a String's code point at an index in range; a
-/// `SmallInteger`'s bit operations, `\` and `abs` of `SmallInteger`s
+/// `SmallInteger`'s bit operations, `\\` and `abs` of `SmallInteger`s
 /// whose result is one -- in machine code (`jit::targets::assemble_accessor_stubs`). Each row marked
 /// with one has a stub of its own (`row_stub_index`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1089,7 +1089,7 @@ pub enum RowStub {
     Float,
     /// The `SmallInteger` operation the row's primitive is
     /// (`jit::integer_operations::IntegerRowOperation::of_primitive`): a
-    /// bit operation, `\` or `abs` of `SmallInteger` operands whose
+    /// bit operation, `\\` or `abs` of `SmallInteger` operands whose
     /// result is a `SmallInteger`, as `builtins::numbers::integer` computes
     /// it (`MacroAssembler::small_integer_operation`); a `LargeInteger`, any
     /// other operand, a future, a shift count below 0 or past 63 for `<<`,

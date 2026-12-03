@@ -2873,7 +2873,7 @@ integer operations that express them, `integer:bitAnd:ifFail:`,
 `integer:modulo:ifFail:` and `integerAbsolute:ifFail:` only for a
 `SmallInteger` receiver and a `SmallInteger` argument -- `abs` for its
 receiver alone -- answering the `SmallInteger` the leaf answers: every
-bit operation; `\` by a divisor that is not zero, the remainder taking
+bit operation; `\\` by a divisor that is not zero, the remainder taking
 the divisor's sign; `<<` by a count from 0 to 63 whose result is a
 `SmallInteger`; `>>` by a count of 0 or more, every count past 63
 shifting as 63 does, every bit but the sign out; `abs` of every receiver

@@ -13164,7 +13164,7 @@ very idioms the row stubs run (`MacroAssembler::load_code_point`,
 `load_array_size`, `load_string_size`), every receiver of another
 format and every index the leaf refuses a trap (decided with the user
 on 2026-12-03, the profile's findings, Task 6); and a `SmallInteger`'s
-`bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and `abs`, each an
+`bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and `abs`, each an
 `IntegerBinary` whose operation is the row's
 (`SmallIntegerOperation::Row`; `abs` without a `right`), taken only for
 a `SmallInteger`'s arm (`plan::expressed`), since `>>`'s row is a
@@ -14606,8 +14606,8 @@ sends and the inline caches in machine code.
   700.3 to 711.3 ms, level; NBody 248.3 to 249.9 ms and 245.5 to 246.3
   ms, within one build's spread.
 
-  A `SmallInteger`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and
-  `abs` have row stubs too (the same plan, Task 7; `\` and `abs` joined
+  A `SmallInteger`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and
+  `abs` have row stubs too (the same plan, Task 7; `\\` and `abs` joined
   by the user's decision), `RowStub::Integer`, one per row, each the
   row's `IntegerRowOperation` (`jit/integer_operations.rs`) computed by
   `MacroAssembler::small_integer_operation`, the idiom of the
@@ -14618,7 +14618,7 @@ sends and the inline caches in machine code.
   less its tag shifted by the count and back again, equal to itself
   exactly when the result stays in the range; `>>` for a count of 0 or
   more, every count past 63 shifting as 63 does, as the leaf's
-  `shift_right` shifts every bit out; `\` for a divisor that is not
+  `shift_right` shifts every bit out; `\\` for a divisor that is not
   zero, `idiv`'s or `sdiv`'s remainder taking the divisor on when its sign
   differs, as `floor_modulo` does, which never leaves the range; `abs`
   for every receiver but the smallest `SmallInteger`, whose negation
@@ -14651,7 +14651,7 @@ sends and the inline caches in machine code.
   696.5 ms before the stubs, 612.6 to 618.7 ms with them and 602.3 to
   608.6 ms with the nodes; Mandelbrot 443.2 to 445.4 ms, 444.0 to
   445.4 ms, 434.6 to 436.4 ms and 436.3 to 438.6 ms, its time its
-  `Float` arithmetic's. No micro source sends a bit operation, `\` or
+  `Float` arithmetic's. No micro source sends a bit operation, `\\` or
   `abs`, so none was timed.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
@@ -15434,7 +15434,7 @@ or more, and a result to box with eden full. The goldens under
   `value:sameAs:ifFail:`, `object:identicalTo:ifFail:`,
   `symbol:equals:ifFail:`, `collectionSize:ifFail:`,
   `stringSize:ifFail:`, `string:at:ifFail:` and a `SmallInteger`'s
-  seven rows of `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and
+  seven rows of `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and
   `abs`, `RowStub::Integer`, classified by
   `jit/integer_operations.rs` and computed by
   `MacroAssembler::small_integer_operation`, the `IntegerBinary` fast

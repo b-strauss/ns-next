@@ -943,7 +943,7 @@ fn returns_otherwise(snapshot: &Snapshot) -> bool {
 /// class does not override it, whose operation would always decline --
 /// and `Value>>=` only for `nil`, `true` and `false`, the receivers whose
 /// `=` is decided by identity without the leaf's walk; and a
-/// `SmallInteger` row's bit operation, `\` or `abs`
+/// `SmallInteger` row's bit operation, `\\` or `abs`
 /// (`IntegerRowOperation::of_primitive`) only for a `SmallInteger`, since
 /// `>>`'s row is a `LargeInteger`'s too, whose operation would always
 /// trap.
