@@ -26,7 +26,7 @@ your reply.
 
 **One document per topic**, `docs/runtime-comparison/<topic>.md`, `<topic>` a
 few words in kebab case naming the improvement (`card-marking-barrier.md`,
-`profile-of-what-leaves-machine-code.md`). Its shape:
+`identity-hash-spread-in-hashed-tables.md`). Its shape:
 
 ```markdown
 # <The improvement, as a title>

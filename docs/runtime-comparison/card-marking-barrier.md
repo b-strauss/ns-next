@@ -112,9 +112,10 @@ verification rewritten for cards.
 
 ## Open questions
 
-- Is the barrier's cost worth a measurement before the profile of
-  [profile-of-what-leaves-machine-code.md](profile-of-what-leaves-machine-code.md)
-  says where the store-heavy programs spend their time?
+- Is the barrier's cost worth a measurement before the trace's
+  `profile` category ([developer-tool.md](../design/developer-tool.md),
+  "The profile"), which counts the barrier's `remember` leaf calls by
+  the holder's class, has been read for the store-heavy programs?
 - Card per object header, as Eastasia marks, or per slot written, which
   scans less and needs the slot's address?
 - Would a card table be wanted anyway, to bound a full collection's reference

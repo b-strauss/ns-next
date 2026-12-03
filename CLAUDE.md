@@ -200,8 +200,9 @@ Rust 1.100.0, edition 2024, seven crates:
   the developer tool's trace (`trace_events.rs`, `ns_runtime::trace_events`,
   not `trace`, which is the collector's edge enumeration): a sink the
   host installs (`Interpreter::set_trace`) receives typed events, their
-  reasons enums with kebab-case names, in seven categories -- `compile`,
-  `osr`, `optimize`, `inlining`, `deoptimize`, `code-zone`, `caches` --
+  reasons enums with kebab-case names, in eight categories -- `compile`,
+  `osr`, `optimize`, `inlining`, `deoptimize`, `code-zone`, `caches`,
+  `profile` --
   each site cold and testing its category's bit first, a release build
   tracing too; a site records the event pending, its bodies as
   `Rc<CompiledCode>` and never a handle, and a flush names them as the
@@ -214,7 +215,16 @@ Rust 1.100.0, edition 2024, seven crates:
   returns and before a host method that records outside a run returns,
   never in a leaf, whose events wait for the next of those without a
   safepoint requested, so that tracing changes nothing it observes
-  (`developer-tool.md`, "Stage 1: tracing"); and, in the same queue, the
+  (`developer-tool.md`, "Stage 1: tracing"); the profile
+  (`trace_events/profile.rs`), a table of counts by kind, call site and
+  receiver application of every leaf call, exit and refused push --
+  machine code handed a second table of counting leaves at its entry
+  while the category is on, the plain leaves holding nothing of it --
+  and of every send the interpreter makes, in the counting run loop
+  `vm::run` hands a whole host run to (`run_counting`,
+  `interpreter/counting.rs`), its bodies held weakly and named at a
+  flush, delivered as sums at a host run's end and at every debugger
+  stop (`developer-tool.md`, "The profile"); and, in the same queue, the
   listings (`trace_events/listings.rs`, `TraceSettings::printing` and its
   own `print_filter`): a body's bytecode at the first flush after its
   mixin joined the heap's tables, its machine code -- baseline, twin or

@@ -22,25 +22,24 @@ serves several outranks one that serves a single criterion.
 | 3 | [One program space shared by every actor's heap](runtime-comparison/program-space-shared-by-actors.md) | Many actors run one copy of the program, its machine code and its guards; a heap per actor holds only data. | spec conformance, performance, memory |
 | 4 | [The activation mirror's operations, and what an activation is after its run](runtime-comparison/activation-mirror-operations-and-detached-activations.md) | The reflection gap closed against Bracha's full protocol, with a decided answer for a mirror on a frame whose run has ended. | spec conformance, liveness, tooling |
 | 5 | [Lexical sends past depth 0 inlined by the optimizing tier](runtime-comparison/inlined-lexical-sends-past-depth-zero.md) | A nested class's sends to its enclosing objects inlined behind one guard, as sends to `self` are. | performance |
-| 6 | [A profile by kind of what leaves machine code](runtime-comparison/profile-of-what-leaves-machine-code.md) | A sorted count of every leaf call and exit by kind, selector and receiver, which names the next thing to take in line. | performance, tooling |
-| 7 | [Identity hashes spread before they index a table](runtime-comparison/identity-hash-spread-in-hashed-tables.md) | Identity-keyed tables stop clustering when objects are hashed in a regular rhythm. | performance |
-| 8 | [A program's own number class as the right operand of kernel arithmetic](runtime-comparison/program-defined-numbers-in-mixed-arithmetic.md) | `3 + q` reaches a program's number instead of signalling, as the adopted kernel API has it. | conformance with the adopted kernel API, the principles |
-| 9 | [A digest of the reachable heap, compared between the tiers mid-run](runtime-comparison/heap-digest-oracle-between-tiers.md) | Every field of every live object becomes pinned output, so a value machine code corrupts is found where it happens. | robustness |
-| 10 | [Measurements of warm code, warm-up and pauses](runtime-comparison/warm-code-and-pause-measurements.md) | An event-driven workload, warm-up curves and pause distributions beside the steady-state scores. | performance |
-| 11 | [A full collection that leaves the old space's live prefix alone](runtime-comparison/dense-prefix-in-the-full-collection.md) | A full collection's slide skips the packed long-lived bottom of the old space. | performance |
-| 12 | [A space for large objects that are never moved](runtime-comparison/unmoved-large-object-space.md) | Large arrays are no longer copied by a full collection, and their memory goes back when they die. | performance, memory |
-| 13 | [Type feedback and inlining decisions carried in an image](runtime-comparison/optimization-feedback-in-the-image.md) | A loaded program compiles its hot bodies at once instead of warming up again. | performance |
-| 14 | [A benchmark over a large heap of scattered objects](runtime-comparison/large-scattered-heap-benchmark.md) | The cost of memory itself and of collecting a big live set, which the benchmark set keeps constant, is measured. | performance |
-| 15 | [Recording a run at the host boundary and replaying it](runtime-comparison/record-and-replay-at-the-host-boundary.md) | A failing run is reproduced exactly, and the debugger gains the basis for stepping backwards. | robustness, tooling |
-| 16 | [Transcendental functions that answer the same bits on every platform](runtime-comparison/bit-identical-transcendental-functions.md) | `sin`, `exp` and their kin stop depending on the platform's C library. | robustness |
-| 17 | [Running out of memory as an error a program can handle](runtime-comparison/out-of-memory-as-a-newspeak-error.md) | Exhausting the heap signals a Newspeak error and runs `ensure:` blocks instead of ending the process. | robustness |
-| 18 | [A gate that `ns-next build` writes the same bytes twice](runtime-comparison/build-reproducibility-gate.md) | Every golden built twice in two processes and directories, the images compared byte for byte. | robustness |
-| 19 | [One host interface for every effect of the runtime](runtime-comparison/one-host-interface-for-every-effect.md) | A host supplies, redirects or records the clock, the transcript and every later effect. | robustness, tooling, embedding |
-| 20 | [A card-marking write barrier, measured against the remembered set](runtime-comparison/card-marking-barrier.md) | A measured answer to whether an unconditional byte store is the cheaper barrier for ns-next's programs. | performance |
-| 21 | [Rules for resuming an image of a running world](runtime-comparison/resume-rules-for-a-running-world-image.md) | Host-bound objects, the stack's layout, a report of what was written and a run's lineage, decided with the suspend and resume design. | liveness, robustness |
-| 22 | [Population queries through the mirrors, independent of the collector](runtime-comparison/population-queries-through-mirrors.md) | A program finds its instances, applications and subclasses, with an answer no collection schedule changes. | liveness, tooling |
-| 23 | [A foreign function interface whose callbacks cannot break a turn](runtime-comparison/host-interface-with-synchronous-callbacks.md) | Rules for exceptions, non-local returns, nesting and turns at a callback, set before the interface exists. | robustness, safety |
-| 24 | [An image built without source for a program that uses the mirrors](runtime-comparison/sources-follow-mirrors.md) | A stripped image of a program that needs its source is noticed when it is built. | robustness, tooling |
+| 6 | [Identity hashes spread before they index a table](runtime-comparison/identity-hash-spread-in-hashed-tables.md) | Identity-keyed tables stop clustering when objects are hashed in a regular rhythm. | performance |
+| 7 | [A program's own number class as the right operand of kernel arithmetic](runtime-comparison/program-defined-numbers-in-mixed-arithmetic.md) | `3 + q` reaches a program's number instead of signalling, as the adopted kernel API has it. | conformance with the adopted kernel API, the principles |
+| 8 | [A digest of the reachable heap, compared between the tiers mid-run](runtime-comparison/heap-digest-oracle-between-tiers.md) | Every field of every live object becomes pinned output, so a value machine code corrupts is found where it happens. | robustness |
+| 9 | [Measurements of warm code, warm-up and pauses](runtime-comparison/warm-code-and-pause-measurements.md) | An event-driven workload, warm-up curves and pause distributions beside the steady-state scores. | performance |
+| 10 | [A full collection that leaves the old space's live prefix alone](runtime-comparison/dense-prefix-in-the-full-collection.md) | A full collection's slide skips the packed long-lived bottom of the old space. | performance |
+| 11 | [A space for large objects that are never moved](runtime-comparison/unmoved-large-object-space.md) | Large arrays are no longer copied by a full collection, and their memory goes back when they die. | performance, memory |
+| 12 | [Type feedback and inlining decisions carried in an image](runtime-comparison/optimization-feedback-in-the-image.md) | A loaded program compiles its hot bodies at once instead of warming up again. | performance |
+| 13 | [A benchmark over a large heap of scattered objects](runtime-comparison/large-scattered-heap-benchmark.md) | The cost of memory itself and of collecting a big live set, which the benchmark set keeps constant, is measured. | performance |
+| 14 | [Recording a run at the host boundary and replaying it](runtime-comparison/record-and-replay-at-the-host-boundary.md) | A failing run is reproduced exactly, and the debugger gains the basis for stepping backwards. | robustness, tooling |
+| 15 | [Transcendental functions that answer the same bits on every platform](runtime-comparison/bit-identical-transcendental-functions.md) | `sin`, `exp` and their kin stop depending on the platform's C library. | robustness |
+| 16 | [Running out of memory as an error a program can handle](runtime-comparison/out-of-memory-as-a-newspeak-error.md) | Exhausting the heap signals a Newspeak error and runs `ensure:` blocks instead of ending the process. | robustness |
+| 17 | [A gate that `ns-next build` writes the same bytes twice](runtime-comparison/build-reproducibility-gate.md) | Every golden built twice in two processes and directories, the images compared byte for byte. | robustness |
+| 18 | [One host interface for every effect of the runtime](runtime-comparison/one-host-interface-for-every-effect.md) | A host supplies, redirects or records the clock, the transcript and every later effect. | robustness, tooling, embedding |
+| 19 | [A card-marking write barrier, measured against the remembered set](runtime-comparison/card-marking-barrier.md) | A measured answer to whether an unconditional byte store is the cheaper barrier for ns-next's programs. | performance |
+| 20 | [Rules for resuming an image of a running world](runtime-comparison/resume-rules-for-a-running-world-image.md) | Host-bound objects, the stack's layout, a report of what was written and a run's lineage, decided with the suspend and resume design. | liveness, robustness |
+| 21 | [Population queries through the mirrors, independent of the collector](runtime-comparison/population-queries-through-mirrors.md) | A program finds its instances, applications and subclasses, with an answer no collection schedule changes. | liveness, tooling |
+| 22 | [A foreign function interface whose callbacks cannot break a turn](runtime-comparison/host-interface-with-synchronous-callbacks.md) | Rules for exceptions, non-local returns, nesting and turns at a callback, set before the interface exists. | robustness, safety |
+| 23 | [An image built without source for a program that uses the mirrors](runtime-comparison/sources-follow-mirrors.md) | A stripped image of a program that needs its source is noticed when it is built. | robustness, tooling |
 
 Why each stands where it does:
 
@@ -57,43 +56,41 @@ Why each stands where it does:
    activation.
 5. The largest gain in speed among the topics for code written in Newspeak's own
    style; it costs machine-code size within the inlining limits.
-6. It raises no program's speed itself; it decides which work does, and three
-   unexplained measurements wait for it.
-7. A real cost in identity-keyed tables for the price of a multiplication per
+6. A real cost in identity-keyed tables for the price of a multiplication per
    lookup, limited to programs that hash in a rhythm; unmeasured on ns-next.
-8. A valid program that fails today, fixed at no cost to the path of two kernel
+7. A valid program that fails today, fixed at no cost to the path of two kernel
    numbers; it stands below the performance topics because Bracha's
    specification does not require it and a recorded decision excludes it.
-9. The strongest of the robustness topics: it widens what every existing gate
+8. The strongest of the robustness topics: it widens what every existing gate
    checks, and costs nothing unless asked for.
-10. Measurements that guard the baseline JIT's and the collector's purpose; they
-    change nothing by themselves.
-11. Shorter full-collection pauses on large stable heaps at no cost per store in
+9. Measurements that guard the baseline JIT's and the collector's purpose; they
+   change nothing by themselves.
+10. Shorter full-collection pauses on large stable heaps at no cost per store in
     its first form; its full form needs new barrier state.
-12. Shorter pauses and prompt release of memory for programs with large objects,
+11. Shorter pauses and prompt release of memory for programs with large objects,
     against page-rounded blocks and a region every heap walker must know.
-13. Faster start from an image, against image size, load-time verification and
+12. Faster start from an image, against image size, load-time verification and
     compile time moved to the start; it presupposes an image written after a
     program ran.
-14. A measurement of what no current benchmark shows; it informs 11, 12 and 20
+13. A measurement of what no current benchmark shows; it informs 10, 11 and 19
     and changes nothing by itself.
-15. Robustness and tooling together, but it binds every tier to a lasting
+14. Robustness and tooling together, but it binds every tier to a lasting
     discipline, restricts when weak references clear while recording, and rests
-    on the mirror rows' effect classes and on 19.
-16. Removes a platform dependence no test has yet seen fail, for a possible
+    on the mirror rows' effect classes and on 18.
+15. Removes a platform dependence no test has yet seen fail, for a possible
     constant factor on programs that live in these functions.
-17. Turns the one bound that still ends the process into an error, for a reserve
+16. Turns the one bound that still ends the process into an error, for a reserve
     of memory held back.
-18. Holds a rule the specification already states against the ways it breaks
+17. Holds a rule the specification already states against the ways it breaks
     silently; no cost, and no failure known today.
-19. Structure that 15 and any embedding need; by itself it gives a redirected
+18. Structure that 14 and any embedding need; by itself it gives a redirected
     transcript and a controllable clock, for one indirect call per effect.
-20. Performance, but its net is unknown and may be negative: fewer instructions
+19. Performance, but its net is unknown and may be negative: fewer instructions
     per store against a costlier scavenge and a weaker invariant.
-21. Design rules for a feature not built; they cost nothing until then and
+20. Design rules for a feature not built; they cost nothing until then and
     belong to its design.
-22. A capability for live programs at the cost of a heap walk per query; it
+21. A capability for live programs at the cost of a heap walk per query; it
     raises an authority question before it brings anything.
-23. Rules for a feature ns-next may never get, which would put native frames
+22. Rules for a feature ns-next may never get, which would put native frames
     below a safepoint -- the largest cost to the running system of any topic.
-24. A small diagnostic at build time; nothing in the running system changes.
+23. A small diagnostic at build time; nothing in the running system changes.

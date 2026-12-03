@@ -11533,6 +11533,23 @@ an unchecked one, interpreted throughout, which a hover's expression,
 a name or a short send, never notices; the agent's hover bound still
 aborts one that does not end.
 
+The 42 instructions `vm::run` has over its measurement before the
+counting copy are its one test a host run, its cold call and the
+layout around them, and cost nothing a release build measures; nor do
+the profile's counting leaves, which machine code calls only while the
+profile counts, from a second table an entry hands it, the leaves of
+the first holding no test of the category -- a test in each leaf, or
+two copies of each sharing its inner functions, which the compiler
+then outlined, cost DeltaBlue 1.2% to 2.1%. Three pinned builds a
+side, three rotating rounds, against `master` at 858d834c: the Are We
+Fast Yet programs' geometric mean -0.46%, every long program within its
+noise -- DeltaBlue +0.16%, NBody -0.21%, Havlak +0.17%, CD +0.54% --,
+Json +1.46% on code that is `master`'s function for function, and the
+micro sources level once timed at 40 iterations but for
+`bench_recursion.ns`'s two modes, equal at their minima
+([developer-tool.md](developer-tool.md), "The profile", "What it
+costs").
+
 ## Planned: tail calls, skipped but kept
 
 **Status: a direction the user set on 2026-09-25, not designed and not
