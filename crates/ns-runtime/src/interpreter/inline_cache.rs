@@ -2361,7 +2361,7 @@ fn send_lexical_first<'gc, Mode: RunMode>(
         let outcome = if looked_up {
             SendOutcome::Miss
         } else {
-            SendOutcome::PolymorphicHit
+            SendOutcome::GlobalHit
         };
         counting::note_send_outcome(mutator, outcome);
     }
@@ -2641,9 +2641,14 @@ fn miss<'gc, Mode: RunMode>(
         lexical_of,
         resolve,
         #[inline(always)]
-        |mutator, resolved, base| {
+        |mutator, resolved, base, global| {
             if Mode::COUNTING {
-                counting::note_send_outcome(mutator, SendOutcome::PolymorphicHit);
+                let outcome = if global {
+                    SendOutcome::GlobalHit
+                } else {
+                    SendOutcome::PolymorphicHit
+                };
+                counting::note_send_outcome(mutator, outcome);
             }
             mutator.act_with_base::<Mode>(resolved, base, receiver, selector, arguments)
         },
@@ -2670,8 +2675,10 @@ fn miss<'gc, Mode: RunMode>(
 /// send's.
 ///
 /// What is decided goes on where it is found rather than back as a
-/// value: a hit in the block or the global cache to `hit`, a lookup's
-/// resolution to `resolved`, so that `miss` acts at each, as the
+/// value: a hit in the block or the global cache to `hit`, told which by
+/// its last argument (`true` for the global cache's), which the profile
+/// counts apart (`interpreter::counting`), a lookup's resolution to
+/// `resolved`, so that `miss` acts at each, as the
 /// interpreter's send did before the miss leaf shared the decision. A
 /// resolution carried back through one join was copied through memory on
 /// every polymorphic and megamorphic hit, read back wider than it was
@@ -2689,7 +2696,7 @@ fn decided_miss<'gc, Answer>(
     selector: Symbol,
     lexical_of: impl FnOnce(&Mutator<'gc>) -> Option<ClassReference<'gc>>,
     resolve: impl FnOnce(&mut Mutator<'gc>, LexicalClass<'gc>) -> Resolved<'gc>,
-    hit: impl FnOnce(&mut Mutator<'gc>, Resolved<'gc>, FeedbackBase) -> Answer,
+    hit: impl FnOnce(&mut Mutator<'gc>, Resolved<'gc>, FeedbackBase, bool) -> Answer,
     resolved: impl FnOnce(&mut Mutator<'gc>, Resolved<'gc>) -> Answer,
 ) -> Answer {
     let mut known_lexical_class = if key.private() {
@@ -2701,7 +2708,7 @@ fn decided_miss<'gc, Answer>(
         if let Some(target) = mutator.caches.polymorphic_hit(index, key.guard)
             && let Some((found, base)) = materialize(mutator, target, key)
         {
-            return hit(mutator, found, base);
+            return hit(mutator, found, base, false);
         }
         if let CacheRule::Lexical(ref mut lexical) = key.rule {
             let lexical_class = lexical_of(mutator);
@@ -2725,7 +2732,7 @@ fn decided_miss<'gc, Answer>(
             {
                 record_transition(mutator, index, transition, selector, *key.receiver);
             }
-            return hit(mutator, found, base);
+            return hit(mutator, found, base, true);
         }
     }
     let found = resolve(mutator, known_lexical_class);
@@ -3341,7 +3348,7 @@ fn decided<'gc>(
         selector,
         lexical_of,
         resolve,
-        |_mutator, found, base| (found, base),
+        |_mutator, found, base, _| (found, base),
         |_mutator, found| (found, FeedbackBase::NOT_ASSIGNED),
     )
 }

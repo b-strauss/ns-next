@@ -821,9 +821,9 @@ fn of_group<'counted, 'event>(
 /// A run the interpreter makes alone counts each of its sends at its site
 /// by what the inline cache answered -- the loop's send of `once` a miss
 /// at its first turn and a hit at every other -- and each push of the
-/// callee's body by its state: never compiled at the first, and refused
-/// from then on, since the JIT, off, refuses every body it is asked to
-/// count.
+/// callee's body by its state, which with the JIT off is `jit-off`
+/// whatever the JIT's slot says -- the JIT refuses every body it is asked
+/// to count then, which would read as the body's own refusal.
 // spec: vm.machine.tracing-changes-nothing
 #[test]
 fn an_interpreted_body_s_sends_are_counted_with_its_state() {
@@ -860,21 +860,12 @@ fn an_interpreted_body_s_sends_are_counted_with_its_state() {
             .collect();
     assert_eq!(
         entries,
-        BTreeMap::from([
-            (
-                ProfileKind::InterpretedEntry(BodyState::NeverCompiled).name(),
-                1
-            ),
-            (
-                ProfileKind::InterpretedEntry(BodyState::Refused).name(),
-                299
-            ),
-        ]),
+        BTreeMap::from([(ProfileKind::InterpretedEntry(BodyState::JitOff).name(), 300)]),
         "{counted:?}"
     );
     assert_eq!(
-        ProfileKind::InterpretedEntry(BodyState::NeverCompiled).name(),
-        "interpreted-entry:never-compiled"
+        ProfileKind::InterpretedEntry(BodyState::JitOff).name(),
+        "interpreted-entry:jit-off"
     );
     assert!(
         counted.iter().all(|counted| matches!(
@@ -929,20 +920,24 @@ fn a_send_into_machine_code_is_counted_once() {
     assert_eq!(sends[0].kind.name(), "interpreted-send:machine-code");
     assert_eq!(sends[0].count, 1, "{counted:?}");
     assert_eq!(sends[0].receiver, Some("IntoMachineCode"), "{counted:?}");
+    let entries = of_group(&counted, "IntoMachineCode>>twice:", "interpreted-entry");
     assert!(
-        of_group(&counted, "IntoMachineCode>>twice:", "interpreted-entry")
-            .iter()
-            .all(|entry| entry.kind == ProfileKind::InterpretedEntry(BodyState::NeverCompiled)),
-        "a compiled `twice:` is called, never pushed: {counted:?}"
+        !entries.is_empty()
+            && entries
+                .iter()
+                .all(|entry| entry.kind == ProfileKind::InterpretedEntry(BodyState::NeverCompiled)),
+        "`twice:` is pushed before it is compiled, a compiled one called: {counted:?}"
     );
+    assert_eq!(entries[0].kind.name(), "interpreted-entry:never-compiled");
     assert_eq!(totals(&profile.events), summed(&profile.events));
 }
 
-/// `twice:` is sent only by the evaluations at the breakpoint in `run`.
+/// `twice:` is sent by the evaluations at the breakpoint in `run`, and
+/// once by `run` itself past the stop.
 const HOVERED: &str = indoc! {"
     class Hovered = Object new () (
       public run = (
-        ^0
+        ^self twice: 1
       )
 
       public twice: number = (
@@ -965,14 +960,15 @@ fn evaluated(remote: &DebugRemote, expression: &str, checked: bool) -> String {
     }
 }
 
-/// A checked evaluation -- the editor's hover -- at a stop of a run the
-/// profile counts runs in the checked run loop, which counts nothing:
-/// of the two evaluations of `self twice:` there, only the unchecked one's
-/// send and push are counted.
+/// An expression the debugger evaluates at a stop of a run the profile
+/// counts is no part of the program's run: neither a checked one -- the
+/// editor's hover, which runs in the checked run loop -- nor an unchecked
+/// one counts a send or a push, and only the program's own send of
+/// `twice:` past the stop is counted.
 // spec: vm.machine.tracing-changes-nothing
 // spec: vm.activation.evaluation-checked
 #[test]
-fn the_profile_s_run_loop_is_left_for_a_checked_evaluation() {
+fn a_debugger_evaluation_counts_nothing() {
     let module = ns_syntax::parse(HOVERED).expect("parse");
     let resolved =
         ns_runtime::resolve(module, HOVERED.into(), SourceOrigin::File("test.ns".into()))
@@ -996,7 +992,9 @@ fn the_profile_s_run_loop_is_left_for_a_checked_evaluation() {
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     let remote = interpreter.attach_debugger();
-    let stop_at = HOVERED.find("^0").expect("the stop's statement");
+    let stop_at = HOVERED
+        .find("^self twice: 1")
+        .expect("the stop's statement");
     let line = HOVERED[..stop_at]
         .rfind('\n')
         .map_or(0, |newline| newline + 1);
@@ -1035,19 +1033,88 @@ fn the_profile_s_run_loop_is_left_for_a_checked_evaluation() {
         .iter()
         .map(|entry| entry.count)
         .sum();
-    assert_eq!(
-        entries, 1,
-        "the unchecked evaluation's push alone: {counted:?}"
-    );
-    let sends: u64 = counted
+    assert_eq!(entries, 1, "the program's push alone: {counted:?}");
+    let sends: Vec<&Counted<'_>> = counted
         .iter()
         .filter(|counted| {
             counted.kind.group() == "interpreted-send" && counted.receiver == Some("Hovered")
         })
-        .map(|counted| counted.count)
-        .sum();
+        .collect();
+    assert_eq!(sends.len(), 1, "the program's send alone: {counted:?}");
+    assert_eq!(sends[0].body, Some("Hovered>>run"), "{counted:?}");
+    assert_eq!(sends[0].count, 1, "{counted:?}");
+    assert!(
+        counted
+            .iter()
+            .all(|counted| counted.body != Some("(unnamed)")),
+        "no evaluation's body: {counted:?}"
+    );
+}
+
+/// Two sites sending `frobnicate` to the same receiver, the first turn of
+/// each a miss of its own site: the global cache holds the pair the first
+/// decided when the second first sends it.
+const GLOBAL_HIT: &str = indoc! {"
+    class GlobalHit = Object new () (
+      class Plain = () (
+        public frobnicate = (
+          ^2.
+        )
+      )
+
+      public run = (
+        |
+          plain = Plain new.
+          sum ::= 0.
+        |
+        1 to: 3 do: [:index |
+          sum:: sum + plain frobnicate.
+          sum:: sum + plain frobnicate
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A monomorphic site whose first send finds its pair in the global cache
+/// counts a `global-hit`, never a `polymorphic-hit`: its own entry holds
+/// the pair from then on.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_global_cache_answer_is_counted_as_its_own() {
+    let profile = profile_of(GLOBAL_HIT, |interpreter| {
+        interpreter.set_jit_enabled(false);
+    });
+    let counted = counted(&profile.events);
+    let sends = of_group(&counted, "[] in GlobalHit>>run", "interpreted-send");
+    let mut sites: BTreeMap<u32, BTreeMap<String, u64>> = BTreeMap::new();
+    for send in sends
+        .iter()
+        .filter(|counted| counted.receiver == Some("GlobalHit/Plain"))
+    {
+        *sites
+            .entry(send.program_counter.expect("a send's site"))
+            .or_default()
+            .entry(send.kind.name())
+            .or_insert(0) += send.count;
+    }
+    let outcomes: Vec<&BTreeMap<String, u64>> = sites.values().collect();
     assert_eq!(
-        sends, 1,
-        "the unchecked evaluation's send alone: {counted:?}"
+        outcomes,
+        vec![
+            &BTreeMap::from([
+                (String::from("interpreted-send:hit"), 2),
+                (String::from("interpreted-send:miss"), 1),
+            ]),
+            &BTreeMap::from([
+                (String::from("interpreted-send:global-hit"), 1),
+                (String::from("interpreted-send:hit"), 2),
+            ]),
+        ],
+        "{counted:?}"
+    );
+    assert_eq!(
+        ProfileKind::InterpretedSend(SendOutcome::GlobalHit).name(),
+        "interpreted-send:global-hit"
     );
 }

@@ -2967,10 +2967,11 @@ fn send<'gc, Mode: RunMode>(
 /// filled straight from the sender's registers. Nothing is gathered in
 /// between (`interpreter::Arguments`). The instructions that invoke a
 /// factory's or an initializer's initializer, and a future's forcing, go
-/// the same way, uncounted -- their decision is the body to run on the
-/// instance, or the instance itself when nothing runs -- since the
-/// profile counts the sends a program writes, and a host's own factory
-/// body, which no text holds, makes them too.
+/// the same way -- their decision is the body to run on the instance, or
+/// the instance itself when nothing runs. The profile counts the sends a
+/// program writes (`send`); an initializer's invocation and a future's
+/// forcing are the run's own steps, uncounted as sends, whose pushes it
+/// counts as entries (`deliver`).
 #[expect(
     clippy::too_many_arguments,
     reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"

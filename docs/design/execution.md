@@ -11511,7 +11511,11 @@ each of its safepoints itself (`served_safepoint`, never
 `AfterSafepoint` of the first safepoint that finds the evaluation ended,
 `run` going on as after any safepoint. `after_safepoint` in the checked
 mode resumes no frame in machine code; a checked evaluation inside a
-counting run runs there too, and counts nothing. `decide_send_in::<Mode>` is
+counting run runs there too. No evaluation the debugger runs, checked
+or not, is counted: the profile's one counting point
+(`trace_events::profile::count`) counts nothing while one runs
+(`Breakpoints::evaluating`), its body being no text a reader could
+open. `decide_send_in::<Mode>` is
 left to the inliner, as `decide_send` is: forced inline, it puts two
 more copies of `act` into `vm::run`, over its budget. The two cold sites
 outside the run loop that decide a send -- `Message>>sendTo:`'s leaf and a

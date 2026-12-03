@@ -148,7 +148,11 @@ pub(crate) fn count_interpreted_entry(
     };
     let receiver = table.interpreted_send().receiver;
     let code = mutator.heap.activation_code(callee);
-    let state: BodyState = code.jit.profiled_state();
+    let state = if mutator.jit.is_enabled() {
+        code.jit.profiled_state()
+    } else {
+        BodyState::JitOff
+    };
     profile::count(
         mutator,
         ProfileKind::InterpretedEntry(state),

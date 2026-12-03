@@ -2905,8 +2905,8 @@ host's sink happens only outside machine code, and annotating a compile
 for a listing emits no byte, so machine code and the run are the same
 with and without tracing, the profile and printing. The counting run
 loop is the program's own loop instantiated a second time, chosen once
-a host run, and a checked evaluation inside it runs in the checked loop,
-which counts nothing.
+a host run; an expression the debugger evaluates, checked or not, counts
+nothing, a checked one running in the checked loop.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),

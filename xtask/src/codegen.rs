@@ -81,10 +81,14 @@ struct Budget {
 /// (`push_refused`, `push_past_the_limit`) are not on the path and are not
 /// held.
 const BUDGETS: &[Budget] = &[
-    // Measured 9,234 instructions and 47 wide loads: 9,192 before the
-    // counting instantiation's tests of `RunMode::COUNTING` joined the
-    // send path, each folded away here, the act's moved out of line
-    // (`interpreter::counting::act_counted`), where inline they cost 366.
+    // Measured 9,234 instructions and 47 wide loads, 9,192 before the
+    // profile's counting instantiation. The 42 more are layout, not
+    // counting: no count is made on this copy's path -- every test of
+    // `RunMode::COUNTING` folds away and its calls are the same as
+    // before -- and about 15 of them are `run`'s one test of the flag, its
+    // cold call of `run_counting` and the frame it copies for it. The
+    // act's notes stand out of line (`interpreter::counting::act_counted`):
+    // inline, folded away all the same, they cost 366.
     Budget {
         function: "ns_runtime::vm::run",
         instructions: 9_320,

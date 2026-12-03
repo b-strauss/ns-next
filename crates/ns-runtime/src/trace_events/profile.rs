@@ -332,9 +332,14 @@ impl DeclinedStub {
 pub enum SendOutcome {
     /// The site's own entry held the receiver's (`hit`).
     Hit,
-    /// Past the site's own entry, its polymorphic block or the global
-    /// cache held the receiver's (`polymorphic-hit`).
+    /// Past the site's own entry, its polymorphic block held the
+    /// receiver's (`polymorphic-hit`).
     PolymorphicHit,
+    /// Neither the site's own entry nor its polymorphic block, but the
+    /// global cache held the receiver's (`global-hit`): a site's first
+    /// send of a pair another site already decided, or a megamorphic
+    /// site's.
+    GlobalHit,
     /// No cache held the receiver's, and the lookup decided the send
     /// (`miss`).
     Miss,
@@ -357,6 +362,7 @@ impl SendOutcome {
         match self {
             SendOutcome::Hit => "hit",
             SendOutcome::PolymorphicHit => "polymorphic-hit",
+            SendOutcome::GlobalHit => "global-hit",
             SendOutcome::Miss => "miss",
             SendOutcome::Uncached => "uncached",
             SendOutcome::Primitive => "primitive",
@@ -381,6 +387,10 @@ pub enum BodyState {
     /// Never to be compiled, or compiled into code that would leave at
     /// once and so is never entered (`refused`).
     Refused,
+    /// Pushed while the JIT is off, whatever its slot says: the JIT
+    /// refuses every body it is asked to count then, which would read as
+    /// a refusal of the body's own (`jit-off`).
+    JitOff,
 }
 
 impl BodyState {
@@ -391,6 +401,7 @@ impl BodyState {
             BodyState::Compiled => "compiled",
             BodyState::Abandoned => "abandoned",
             BodyState::Refused => "refused",
+            BodyState::JitOff => "jit-off",
         }
     }
 }
@@ -747,8 +758,13 @@ impl ProfileTable {
 
 /// Counts one occurrence of `kind` in the profile, at `site` where it has
 /// one, of a send to a receiver of the application `receiver` where it
-/// has one: the counting point of every leaf and of the exit handler,
-/// which names nothing (`ProfileTable::count`).
+/// has one: the counting point of every leaf, of the exit handler and of
+/// the interpreter's counting run loop, which names nothing
+/// (`ProfileTable::count`). Nothing is counted while an expression the
+/// debugger evaluates runs -- a hover's, a watch's, a breakpoint's
+/// condition, checked or not -- since it is no part of the program's run,
+/// and its body, compiled for the stop, is held by no text a reader of
+/// the profile could open.
 #[cold]
 #[inline(never)]
 pub(crate) fn count(
@@ -757,6 +773,9 @@ pub(crate) fn count(
     site: Option<ProfileSite>,
     receiver: Option<DispatchId>,
 ) {
+    if mutator.breakpoints.evaluating() {
+        return;
+    }
     if let Some(table) = mutator.jit.profile.as_mut() {
         table.count(
             kind,
