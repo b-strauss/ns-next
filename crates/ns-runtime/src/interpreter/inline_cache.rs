@@ -2907,9 +2907,11 @@ impl MissAnswer {
 /// id: its site's own cell's entry, or, at a polymorphic or a megamorphic
 /// site, the entry the site's block or the global cache holds for the
 /// send's key, as the stub the site's cell names looks it up -- `None`
-/// where nothing holds it, and for a send without a cell. Read for the
-/// profile at a refused push (`jit::declined_stub`), it changes nothing:
-/// no entry promoted, no cell written.
+/// where nothing holds it, and for a send without a cell. Read at a
+/// refused push -- for the exit budget (`jit::refused_for_its_callee`),
+/// whether the profile counts or not, and for the profile
+/// (`jit::declined_stub`) -- it changes nothing: no entry promoted, no
+/// cell written.
 pub(crate) fn entry_called_at<'gc>(
     mutator: &Mutator<'gc>,
     activation: ActivationReference,

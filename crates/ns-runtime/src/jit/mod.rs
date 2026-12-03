@@ -480,17 +480,28 @@ const EXITS_AT_ONCE: u32 = u32::MAX - 1;
 const REFUSED: u32 = u32::MAX;
 
 /// How many times a body's machine code may hand its frame to the
-/// interpreter -- an exit at an instruction or a refused call, not a
-/// poll -- before the JIT abandons it (`abandon`): it is neither compiled
-/// nor entered, so that neither a push nor a frame returned to enters it,
-/// and every cell that called it refuses the call instead, so that its
-/// callers, refused in turn, spend their own budgets. An exit and the
-/// entry that resumes the frame cost about as much as a hundred
-/// interpreted instructions, so a loop that leaves on every turn -- one
-/// that sends `ifTrue:` a block in a variable, which machine code leaves
-/// to the interpreter, or calls a body that does -- ran more slowly in
-/// machine code than interpreted; a region of bodies that keep leaving
-/// ends up interpreted, and one that does not stays in machine code.
+/// interpreter for a reason of its own -- an exit at one of its
+/// instructions, or a call a stub refused for anything but what the
+/// callee is, not a poll -- before the JIT abandons it (`abandon`): it is
+/// neither compiled nor entered, so that neither a push nor a frame
+/// returned to enters it, and every cell that called it names the
+/// refusing stub instead. An exit and the entry that resumes the frame
+/// cost about as much as a hundred interpreted instructions, so a loop
+/// that leaves at its own instruction on every turn ran more slowly in
+/// machine code than interpreted, and ends up interpreted.
+///
+/// A call refused for what its callee is -- the refusing stub, named for
+/// a callee abandoned, refused or exiting at once and for a target
+/// machine code never runs, and a nested class's accessor while the class
+/// is not made yet -- spends none of the caller's budget
+/// (`refused_for_its_callee`): the caller stays compiled and exits only
+/// at that send. Counted, a callee abandoned for its own exits abandoned
+/// its callers in turn, and theirs, so that whole call trees ran
+/// interpreted for one body's exits -- Havlak's 147 abandonments, all
+/// started by a nested class made afresh for each new
+/// `IdentityDictionary` (`docs/design/execution.md`, "Exits, abandonment
+/// and the code zone"). The price is a caller of a target machine code
+/// never runs, which exits at that send on every call for good.
 ///
 /// Abandonment is not for good. Every scavenge and full collection halves
 /// the count (`JitState::decay_exits`), so that in a run that allocates the
@@ -1721,6 +1732,12 @@ pub(crate) struct JitState {
     /// says nothing of the caller's code (`resumption_after_exit`).
     /// Cleared with `walked` before every entry.
     pub(crate) refused_for_an_uncompiled_callee: bool,
+    /// Whether the leaf stub declined the last call for a nested class's
+    /// accessor whose class is not made yet for its receiver: the
+    /// accessor's own state, never the caller's code
+    /// (`resumption_after_exit`, `refused_for_its_callee`). Cleared with
+    /// `walked` before every entry.
+    pub(crate) declined_for_a_class_not_made: bool,
     /// Whether the cut declined the last non-local return because a
     /// frame it would pop runs a method a method breakpoint names
     /// (`cut::cut_frame`): the debugger's exit, not the code's, which
@@ -2146,6 +2163,7 @@ impl JitState {
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
+            declined_for_a_class_not_made: false,
             cut_declined_for_a_method_exit: false,
             block: EntryBlock::new(),
             block_stale: true,
@@ -2891,6 +2909,29 @@ impl JitState {
         Some(stub)
     }
 
+    /// Whether the stub at `address`, which a cell names, refuses or
+    /// declines a call only for what its callee is: the refusing stub,
+    /// named for a callee abandoned, refused, exiting at once or run by
+    /// no stub, and a nested class's accessor stubs, whose only decline is
+    /// a class not made yet for the receiver (`refused_for_its_callee`).
+    #[cfg(ns_jit)]
+    fn refuses_for_its_callee(&self, address: u64) -> bool {
+        let Some(zone) = self.zone.as_ref() else {
+            return false;
+        };
+        let base = zone.writer.zone().executable_address(CodeOffset(0)) as u64;
+        let Some(offset) = address
+            .checked_sub(base)
+            .and_then(|offset| u32::try_from(offset).ok())
+            .map(CodeOffset)
+        else {
+            return false;
+        };
+        offset == zone.refusing_stub
+            || zone.accessors.nested_classes.contains(&offset)
+            || zone.accessors.guarded_nested_classes.contains(&offset)
+    }
+
     /// The send whose call returns to `return_address`, as `returns`
     /// records it.
     pub(crate) fn call_site(&self, return_address: u64) -> Option<CallSiteOperands> {
@@ -3383,6 +3424,7 @@ impl JitState {
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
+            declined_for_a_class_not_made: false,
             cut_declined_for_a_method_exit: false,
             block: EntryBlock::new(),
             block_stale: true,
@@ -8241,6 +8283,7 @@ fn enter_machine_code(
     mutator.jit.walked_optimized = false;
     mutator.jit.exited_physical = None;
     mutator.jit.refused_for_an_uncompiled_callee = false;
+    mutator.jit.declined_for_a_class_not_made = false;
     mutator.jit.cut_declined_for_a_method_exit = false;
     let kind = enter_block(mutator, &code, entry_stub, &block);
     // A return first: the frame the run loop entered returned, so no frame
@@ -8454,6 +8497,7 @@ fn call_through(
     mutator.jit.walked_optimized = false;
     mutator.jit.exited_physical = None;
     mutator.jit.refused_for_an_uncompiled_callee = false;
+    mutator.jit.declined_for_a_class_not_made = false;
     mutator.jit.cut_declined_for_a_method_exit = false;
     let kind = enter_block(mutator, &zone_code, call_stub, &block);
     if kind == ExitKind::Returned as u64 {
@@ -8712,6 +8756,21 @@ fn resumption_after_exit(
     }
     let for_the_debugger =
         at_a_breakpoint || std::mem::take(&mut mutator.jit.cut_declined_for_a_method_exit);
+    // Read whether the profile counts or not, so that what is abandoned
+    // is the same either way.
+    let declined_for_a_class_not_made =
+        std::mem::take(&mut mutator.jit.declined_for_a_class_not_made);
+    let refused_for_its_callee = matches!(
+        exit,
+        MachineExit::PushRefused {
+            at_the_bound: false,
+            for_its_inlining: false,
+        }
+    ) && (declined_for_a_class_not_made || {
+        let program_counter = u32::try_from(mutator.heap.activation_program_counter(innermost))
+            .expect("internal: a program counter fits 32 bits");
+        refused_for_its_callee(mutator, innermost, program_counter)
+    });
     let circumstances = ExitCircumstances {
         for_the_debugger,
         real_request: mutator.heap.real_safepoint_requested(),
@@ -8719,6 +8778,7 @@ fn resumption_after_exit(
         refused_for_an_uncompiled_callee: std::mem::take(
             &mut mutator.jit.refused_for_an_uncompiled_callee,
         ),
+        refused_for_its_callee,
         installed_whatever_it_exits_at: mutator.jit.install_bodies_exiting_at_once,
     };
     if exit_counts(exit, circumstances) {
@@ -8966,13 +9026,42 @@ fn declined_stub(
     (stub, receiver)
 }
 
+/// Whether the compiled call of the send at `program_counter` of
+/// `activation`, which a stub refused -- no prologue -- was refused for
+/// what its callee is rather than for anything of the caller's code: the
+/// cell the call went through, read after the exit as `declined_stub`
+/// reads it, names the refusing stub or a nested class's accessor stub
+/// (`JitState::refuses_for_its_callee`). The refusing stub stands for a
+/// callee abandoned, refused or exiting at once, and for a target machine
+/// code never runs -- a `doesNotUnderstand:` handler, a row whose machine
+/// call is an exit, a primitive that is not leaf-safe -- and a nested
+/// class's accessor declines only while the class is not made yet for
+/// the receiver. Either way the send exits whatever the caller's code
+/// does, so its refusals spend no budget of the caller's
+/// (`exit_counts`): counted, a callee abandoned for its own exits, or a
+/// class made afresh for each enclosing object, abandoned its callers in
+/// turn, up whole call trees. Asked whether the profile counts or not.
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+fn refused_for_its_callee(
+    mutator: &Mutator<'_>,
+    activation: ActivationReference,
+    program_counter: u32,
+) -> bool {
+    let (reached, _) =
+        crate::interpreter::inline_cache::entry_called_at(mutator, activation, program_counter);
+    reached.is_some_and(|address| mutator.jit.refuses_for_its_callee(address))
+}
+
 /// What beside an exit itself decides whether it counts against an exit
 /// budget (`exit_counts`): whether the debugger made it -- at a slot a
 /// breakpoint patched, or a non-local return the cut declined for a
 /// method breakpoint's exit -- whether a real safepoint request stands, whether the deopt
 /// stress mode forced it, whether the miss leaf refused the call for a
-/// callee with no machine code yet, and whether the JIT stress mode
-/// installs every body whatever it exits at.
+/// callee with no machine code yet, whether a stub refused it for what
+/// its callee is (`refused_for_its_callee`), and whether the JIT stress
+/// mode installs every body whatever it exits at.
 #[cfg(ns_jit)]
 #[derive(Clone, Copy, Default)]
 struct ExitCircumstances {
@@ -8980,6 +9069,7 @@ struct ExitCircumstances {
     real_request: bool,
     forced: bool,
     refused_for_an_uncompiled_callee: bool,
+    refused_for_its_callee: bool,
     installed_whatever_it_exits_at: bool,
 }
 
@@ -9023,14 +9113,23 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
     // Counted, a caller whose callees a compaction frees -- each counting
     // its entries again -- would spend a refusal on every callee every
     // compaction freed, and be abandoned for what the zone did.
-    let refused_for_an_uncompiled_callee = circumstances.refused_for_an_uncompiled_callee
-        && matches!(
-            exit,
-            MachineExit::PushRefused {
-                at_the_bound: false,
-                for_its_inlining: false,
-            }
-        );
+    let plainly_refused = matches!(
+        exit,
+        MachineExit::PushRefused {
+            at_the_bound: false,
+            for_its_inlining: false,
+        }
+    );
+    let refused_for_an_uncompiled_callee =
+        circumstances.refused_for_an_uncompiled_callee && plainly_refused;
+    // Nor does a call a stub refused for what its callee is -- abandoned,
+    // refused, exiting at once, a target machine code never runs, a
+    // nested class not made yet: the caller's code would exit there
+    // whatever it did, and counted, a callee abandoned for its own exits
+    // would abandon its callers in turn. The caller stays compiled and
+    // exits only at that send; an exit at its own instruction still
+    // counts.
+    let refused_for_its_callee = circumstances.refused_for_its_callee && plainly_refused;
     // The stress mode enters every body at every push, however often it
     // leaves. An exit at a breakpoint's patch, or at a non-local return the
     // cut declined for a method breakpoint, is the debugger's, not the
@@ -9045,6 +9144,7 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
         && !refused_for_a_request
         && !refused_for_its_inlining
         && !refused_for_an_uncompiled_callee
+        && !refused_for_its_callee
 }
 
 /// The words of the entry block that name what lasts from one entry to
@@ -10994,7 +11094,7 @@ mod tests {
         /// safepoint request at the depth limit word -- the request lowered
         /// it, whatever the depth -- nor one refused for the inlined scopes
         /// of optimized code, nor a call refused for an uncompiled callee,
-        /// nor a forced exit, nor an exit the debugger made, nor any
+        /// nor one refused for what its callee is, nor a forced exit, nor an exit the debugger made, nor any
         /// exit under the JIT stress mode; and never a poll, a trap or a
         /// budget's run-out.
         #[test]
@@ -11034,6 +11134,22 @@ mod tests {
             };
             assert!(!exit_counts(refused, uncompiled));
             assert!(exit_counts(at_the_bound, uncompiled));
+            let for_its_callee = ExitCircumstances {
+                refused_for_its_callee: true,
+                ..plain
+            };
+            assert!(
+                !exit_counts(refused, for_its_callee),
+                "refused for what the callee is"
+            );
+            assert!(
+                exit_counts(reexecute, for_its_callee),
+                "an exit at the body's own instruction is its own"
+            );
+            assert!(
+                exit_counts(at_the_bound, for_its_callee),
+                "the depth limit is the program's"
+            );
             let forced = ExitCircumstances {
                 forced: true,
                 ..plain

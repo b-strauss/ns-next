@@ -387,10 +387,12 @@ fn a_body_entered_while_the_jit_is_off_is_traced_refused() {
     );
 }
 
-/// `step:` sends `one`, which its class answers in its own
-/// `doesNotUnderstand:`: its machine code leaves at every call.
+/// `step:` adds a future of 1, which neither the row's stub nor its leaf
+/// sees through: its machine code leaves at its own send at every call.
 const ABANDONING: &str = indoc! {"
-    class Test = Object new () (
+    class Test usingPlatform: platform = Object new (
+      | one = platform kernel Future computing: [1]. |
+    ) (
       twice: value = (
         ^value + value
       )
@@ -398,10 +400,7 @@ const ABANDONING: &str = indoc! {"
         |
           doubled = self twice: value.
         |
-        ^doubled + self one.
-      )
-      public doesNotUnderstand: message = (
-        ^1
+        ^doubled + one.
       )
       public run = (
         |
@@ -433,17 +432,21 @@ fn abandoning_stress_off(interpreter: &mut Interpreter) {
     let _ = interpreter;
 }
 
-/// A body whose send its class answers in its own `doesNotUnderstand:`
-/// leaves its machine code at every call, and is abandoned once it has
-/// spent its exit budget, as in `tests/jit.rs`'s
-/// `a_body_that_keeps_leaving_is_abandoned`.
+/// A body whose own send its row's stub and leaf decline leaves its
+/// machine code at every call, and is abandoned once it has spent its exit
+/// budget, as in `tests/jit.rs`'s `a_body_that_keeps_leaving_is_abandoned`.
 #[test]
 fn an_exiting_body_is_traced_abandoned() {
-    let events = traced(
+    let events = traced_made_by(
         ABANDONING,
+        Factory::UsingPlatform,
         &[TraceCategory::Compile],
         TraceFilter::everything(),
-        abandoning_stress_off,
+        |interpreter| {
+            interpreter.set_optimization_budget(i64::MAX);
+            abandoning_stress_off(interpreter);
+        },
+        |_| false,
     );
     let abandoned = about(&events, "Test>>step:")
         .into_iter()
@@ -1102,25 +1105,19 @@ fn a_retired_copy_is_one_event() {
     );
 }
 
-/// `step:at:` sends `probe:` to a `Stranger`, which answers it in its own
-/// `doesNotUnderstand:`, whose handler machine code leaves to the
-/// interpreter: its optimized code exits at every call, spends its exit
+/// `step:at:` compares a String with a future of an equal one, which the
+/// row's leaf, behind the mirror method stub, does not see through: its
+/// optimized code exits at its own send at every call, spends its exit
 /// budget and is retired for its exits, as in `tests/jit.rs`'s
 /// `a_copy_abandoned_past_its_last_version_stays_in_baseline_code`.
 #[test]
 fn an_exiting_copy_is_traced_retired_for_its_exits() {
     let source = indoc! {"
-        class Test = Object new (
-          | stranger = Stranger new. |
+        class Test usingPlatform: platform = Object new (
+          | same = platform kernel Future computing: ['same']. |
         ) (
-          class Stranger = () (
-            public doesNotUnderstand: message = (
-              ^1
-            )
-          )
-
           step: target at: value = (
-            ^target probe: value
+            ^(target = same) ifTrue: [1] ifFalse: [0]
           )
 
           public run = (
@@ -1129,31 +1126,32 @@ fn an_exiting_copy_is_traced_retired_for_its_exits() {
               index ::= 0.
             |
             [index < 40000] whileTrue: [
-              sum:: sum + (self step: stranger at: index).
+              sum:: sum + (self step: 'same' at: index).
               index:: index + 1.
             ].
             ^sum
           )
         ) : ()
     "};
-    let events = traced_spending(source, &[TraceCategory::Deoptimize], |interpreter| {
-        hot_loop_stress_off(interpreter);
-        interpreter.set_optimization_budget(100);
-        interpreter.set_jit_revival_entries(64);
-        // The zone stress mode frees the copy and compiles it again, its
-        // exits counted from none, and the scavenge and collect stress
-        // modes halve its exits at every collection they force: under
-        // them the copy need not spend its budget; nor under the cache
-        // stress mode, which holds the safepoint request and vacates the
-        // caches at every poll, changing which copy runs when.
-        #[cfg(debug_assertions)]
-        {
-            interpreter.set_stress_zone(false);
-            interpreter.set_stress_scavenge(false);
-            interpreter.set_stress_collect(false);
-            interpreter.set_stress_caches(false);
-        }
-    });
+    let events =
+        traced_spending_using_platform(source, &[TraceCategory::Deoptimize], |interpreter| {
+            hot_loop_stress_off(interpreter);
+            interpreter.set_optimization_budget(100);
+            interpreter.set_jit_revival_entries(64);
+            // The zone stress mode frees the copy and compiles it again, its
+            // exits counted from none, and the scavenge and collect stress
+            // modes halve its exits at every collection they force: under
+            // them the copy need not spend its budget; nor under the cache
+            // stress mode, which holds the safepoint request and vacates the
+            // caches at every poll, changing which copy runs when.
+            #[cfg(debug_assertions)]
+            {
+                interpreter.set_stress_zone(false);
+                interpreter.set_stress_scavenge(false);
+                interpreter.set_stress_collect(false);
+                interpreter.set_stress_caches(false);
+            }
+        });
     assert!(
         about(&events, "Test>>step:at:")
             .iter()
@@ -1752,7 +1750,7 @@ fn a_reclaimed_id_s_invalidation_names_its_class() {
 fn switching_the_jit_off_is_traced_refusing_the_abandoned_and_vacating_the_caches() {
     let events = traced_made_by(
         ABANDONING,
-        Factory::Plain,
+        Factory::UsingPlatform,
         &[TraceCategory::Compile, TraceCategory::Caches],
         TraceFilter::everything(),
         |interpreter| {

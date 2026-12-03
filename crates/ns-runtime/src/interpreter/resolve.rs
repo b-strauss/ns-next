@@ -655,9 +655,13 @@ impl<'gc> Mutator<'gc> {
             }
             // A class already made, the one `act`'s arm answers without
             // running anything; a class to make, a creation underway and
-            // an error are the interpreter's.
+            // an error are the interpreter's, and the decline the
+            // accessor's own state, which spends no budget of the caller's
+            // (`jit::refused_for_its_callee`).
             Resolved::NestedClass { mixin, field, .. } => {
-                return nested::made_class(self, receiver, mixin, *field);
+                let made = nested::made_class(self, receiver, mixin, *field);
+                self.jit.declined_for_a_class_not_made = made.is_none();
+                return made;
             }
             _ => return None,
         }
