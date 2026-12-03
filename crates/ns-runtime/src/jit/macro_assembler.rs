@@ -2596,19 +2596,9 @@ impl MacroAssembler {
         );
         let layout = crate::heap::Heap::machine_layout();
         let object_space = self.roles.object_space;
-        let [false_word, true_word] = [false, true].map(|value| {
-            i32::try_from(crate::heap::Immediate::boolean(value).bits())
-                .expect("internal: a Boolean's word is a small immediate")
-        });
+        self.jump_unless_constant(receiver, undecided);
         let assembler = &mut self.assembler;
-        let (constant, done) = (assembler.label(), assembler.label());
-        assembler.compare_immediate(receiver, layout.nil_word);
-        assembler.jump_if(Condition::Equal, constant);
-        assembler.compare_immediate(receiver, false_word);
-        assembler.jump_if(Condition::Equal, constant);
-        assembler.compare_immediate(receiver, true_word);
-        assembler.jump_if(Condition::NotEqual, undecided);
-        assembler.bind(constant);
+        let done = assembler.label();
         assembler.move_immediate(answer, crate::heap::Immediate::boolean(true).bits());
         assembler.compare(argument, receiver);
         assembler.jump_if(Condition::Equal, done);
@@ -2637,6 +2627,25 @@ impl MacroAssembler {
         assembler.compare(scratch, machine_words);
         assembler.jump_if(Condition::Equal, undecided);
         assembler.bind(done);
+    }
+
+    /// Jumps to `otherwise` unless the word in `value` is `nil`, `true` or
+    /// `false`. `value` is kept; clobbers the flags.
+    pub(crate) fn jump_unless_constant(&mut self, value: Register, otherwise: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let [false_word, true_word] = [false, true].map(|boolean| {
+            i32::try_from(crate::heap::Immediate::boolean(boolean).bits())
+                .expect("internal: a Boolean's word is a small immediate")
+        });
+        let assembler = &mut self.assembler;
+        let constant = assembler.label();
+        assembler.compare_immediate(value, layout.nil_word);
+        assembler.jump_if(Condition::Equal, constant);
+        assembler.compare_immediate(value, false_word);
+        assembler.jump_if(Condition::Equal, constant);
+        assembler.compare_immediate(value, true_word);
+        assembler.jump_if(Condition::NotEqual, otherwise);
+        assembler.bind(constant);
     }
 
     /// Jumps to `future` if the object `object` names is a future: its

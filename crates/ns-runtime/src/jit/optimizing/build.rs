@@ -56,6 +56,7 @@ use std::ops::Range;
 
 use crate::builtins::primitive::{
     BytePrimitive, CollectionPrimitive, IntegerPrimitive, ObjectPrimitive, Primitive,
+    ValuePrimitive,
 };
 use crate::bytecode::IntegerOperation;
 use crate::heap::{ApplicationIndex, Immediate};
@@ -762,6 +763,9 @@ enum Expressed {
     Parameter(usize),
     /// `==`.
     Identity,
+    /// `Value>>=` of a receiver the type-case found to be of `nil`'s,
+    /// `true`'s or `false`'s class (`plan::expressed`).
+    ConstantIdentity,
     /// `class`.
     ClassOf,
     /// `at:`.
@@ -1790,6 +1794,7 @@ fn expressed_primitive(
     let expressed = match (primitive, argument_count) {
         (Primitive::Object(ObjectPrimitive::Class), 0) => return Some(Expressed::ClassOf),
         (Primitive::Object(ObjectPrimitive::Identical), 1) => Expressed::Identity,
+        (Primitive::Value(ValuePrimitive::SameAs), 1) => Expressed::ConstantIdentity,
         (Primitive::Collection(CollectionPrimitive::ElementAt), 1) => {
             Expressed::IndexedLoad(IndexedKind::Array)
         }
@@ -3367,12 +3372,13 @@ impl<'flat> Builder<'flat> {
             }
             Expressed::Receiver => receiver,
             Expressed::Parameter(position) => argument(position),
-            Expressed::Identity => {
+            Expressed::Identity | Expressed::ConstantIdentity => {
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IdentityCompare {
                     value,
                     left: receiver,
                     right: argument(0),
+                    constant_receiver: always.expressed == Expressed::ConstantIdentity,
                     program_counter,
                 });
                 value

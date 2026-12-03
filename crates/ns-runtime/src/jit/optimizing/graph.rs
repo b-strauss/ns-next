@@ -443,10 +443,20 @@ pub(crate) enum Node {
     /// they do not: either a future, for which the leaf declines. No
     /// number reaches it on its left, whose bits would decide: every
     /// number is a `Value`, whose `==` is `=`.
+    ///
+    /// With `constant_receiver`, `Value>>=` inlined for a receiver of
+    /// `nil`'s, `true`'s or `false`'s class, decided as the row stub of
+    /// `value:sameAs:ifFail:` decides it (`MacroAssembler::constant_identity`):
+    /// `true` for the same word, `false` for another immediate or an
+    /// object of another application, and a trap for a receiver that is
+    /// none of the three words -- an instance of their own class -- for a
+    /// future argument and for an argument of the receiver's application,
+    /// which the leaf walks.
     IdentityCompare {
         value: ValueId,
         left: ValueId,
         right: ValueId,
+        constant_receiver: bool,
         program_counter: u32,
     },
     /// `class` inlined: the class object of `object`, as

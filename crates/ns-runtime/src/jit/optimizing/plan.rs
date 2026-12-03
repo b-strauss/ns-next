@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use crate::Symbol;
 use crate::builtins::primitive::{
     BlockPrimitive, BytePrimitive, CollectionPrimitive, IntegerPrimitive, MIRROR, ObjectPrimitive,
-    Primitive,
+    Primitive, ValuePrimitive,
 };
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId};
@@ -333,8 +333,9 @@ pub(crate) enum AlwaysInlined {
     /// `nil`, the getter sent otherwise.
     LazyGetter { field: u32 },
     /// A leaf the graph expresses: `SmallInteger` arithmetic and
-    /// comparison, `==`, `class`, and `Array`'s and `ByteArray`'s `at:`
-    /// and `at:put:` (`expressed`).
+    /// comparison, `==`, `class`, `Array`'s and `ByteArray`'s `at:`
+    /// and `at:put:`, the float rows, and `Value>>=` for `nil`, `true` and
+    /// `false` (`expressed`).
     Primitive(Primitive),
 }
 
@@ -354,6 +355,7 @@ impl AlwaysInlined {
             AlwaysInlined::LazyGetter { .. } => "lazy-getter",
             AlwaysInlined::Primitive(primitive) => match primitive {
                 Primitive::Object(ObjectPrimitive::Identical) => "identity",
+                Primitive::Value(ValuePrimitive::SameAs) => "constant-identity",
                 Primitive::Object(ObjectPrimitive::Class) => "class",
                 Primitive::Collection(
                     CollectionPrimitive::ElementAt | CollectionPrimitive::ElementAtPut,
@@ -934,8 +936,13 @@ fn returns_otherwise(snapshot: &Snapshot) -> bool {
 /// indexed access, or a row machine code computes a float operation of
 /// (`FloatOperation::of_primitive`) -- a `SmallInteger` receiver's mixed one only
 /// for a `SmallInteger`, since `Number`'s `/` is every number's whose
-/// class does not override it, whose operation would always decline.
+/// class does not override it, whose operation would always decline --
+/// and `Value>>=` only for `nil`, `true` and `false`, the receivers whose
+/// `=` is decided by identity without the leaf's walk.
 fn expressed(primitive: Primitive, receiver: &ReceiverFacts) -> bool {
+    if primitive == Primitive::Value(ValuePrimitive::SameAs) {
+        return receiver.constant;
+    }
     let integer_or_other = matches!(
         primitive,
         Primitive::Integer(

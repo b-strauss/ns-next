@@ -50,6 +50,11 @@ pub(crate) struct ReceiverFacts {
     /// Whether the guard is a `SmallInteger`'s, whose mixed rows with a
     /// `Float` argument machine code computes (`plan::expressed`).
     pub(crate) small_integer: bool,
+    /// Whether the guard is `UndefinedObject`'s, `True`'s or `False`'s:
+    /// that of `nil`, `true` and `false` -- and of an instance of their
+    /// own class -- whose `=` machine code decides by identity
+    /// (`plan::expressed`).
+    pub(crate) constant: bool,
 }
 
 /// What a cache entry's target says the send reached.
@@ -530,6 +535,13 @@ fn receiver_facts(heap: &Heap, guard: DispatchId) -> Option<ReceiverFacts> {
         applications,
         own_slot_bases,
         small_integer: heap.dispatch_id(crate::heap::Value::small_integer(0)) == guard,
+        constant: [
+            crate::heap::Value::nil(),
+            crate::heap::Value::boolean(true),
+            crate::heap::Value::boolean(false),
+        ]
+        .into_iter()
+        .any(|constant| heap.dispatch_id(constant) == guard),
     })
 }
 

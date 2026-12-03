@@ -851,6 +851,7 @@ impl Emitter<'_> {
                 value,
                 left,
                 right,
+                constant_receiver,
                 program_counter,
             } => {
                 let (left, right) = (
@@ -866,6 +867,31 @@ impl Emitter<'_> {
                     macro_assembler.temporary(temporaries.left),
                     macro_assembler.temporary(temporaries.right),
                 );
+                if *constant_receiver {
+                    // The row stub's decision, every check run whether or not
+                    // the answer is read, as `==`'s are. The answer is
+                    // computed into a temporary: the value's register may be
+                    // an operand's, which the checks read after the answer
+                    // is first written.
+                    let answer = macro_assembler.temporary(temporaries.remainder);
+                    if left == right {
+                        // One value on both sides is the same word: `true`
+                        // for a constant, the leaf's to walk otherwise.
+                        macro_assembler.jump_unless_constant(left, undecided);
+                        macro_assembler
+                            .load_immediate_word(answer, Immediate::boolean(true).bits());
+                    } else {
+                        macro_assembler.constant_identity(
+                            (left, right, answer),
+                            scratch,
+                            undecided,
+                        );
+                    }
+                    if let Some(target) = defined_in(*value) {
+                        macro_assembler.move_register(target, answer);
+                    }
+                    return;
+                }
                 let (identical, done) = (
                     macro_assembler.assembler().label(),
                     macro_assembler.assembler().label(),

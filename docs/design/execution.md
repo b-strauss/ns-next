@@ -13130,7 +13130,15 @@ the compile eliminates have one arm taken without a test
 (`Node::FieldStore`); a quick method answering a constant, `self` or a
 parameter; a lazy slot's getter, a load and a test that traps on `nil`
 (`Node::TrapIfNil`); `==` (`Node::IdentityCompare`), which traps where
-the words alone do not decide it -- a boxed number, a future; `class`
+the words alone do not decide it -- a boxed number, a future;
+`Value>>=` for an arm whose guard is `nil`'s, `true`'s or `false`'s
+(`ReceiverFacts::constant`), the same node with `constant_receiver`,
+deciding as the row stub of `value:sameAs:ifFail:` does
+(`MacroAssembler::constant_identity`) and trapping where it goes on to
+the leaf -- a receiver that is an instance of the constant's own class,
+a future argument, an argument of the receiver's application
+(`r[vm.machine.row-stub-as-leaf]`) -- so that `nil == x`, `Value>>==`
+inlined, is a compare; `class`
 (`Node::ClassOf`); the `SmallInteger` operations `IntegerBinary` has,
 each of whose rows that also takes a `Float` argument -- `Integer`'s
 `+ - * < > <= >= =` -- tries its mixed operation out of line where the
@@ -13173,6 +13181,22 @@ reason it was declined (`InlineDecline`), is traced in the category
 planning, the declines of callees that are no body counted by reason in
 one event per compile ([developer-tool.md](developer-tool.md), "Stage 1:
 tracing", decision 16).
+
+`Value>>=` for `nil`, `true` and `false` was expressed after the row
+stub of `value:sameAs:ifFail:` (decided on 2026-12-03, the profile's
+findings, Task 4): Richards' optimized copies inlined `Value>>==` at
+every `nil == x` and declined its `=` as not expressed, so that the
+send stayed a call through its cell into that stub. One untimed
+iteration's trace (`--trace=profile,optimize,inlining`) counted ten
+`declined-no-body` events naming `not-expressed` in Richards and
+thirteen in the Splay driver; with the compare expressed two remain in
+Richards and six in the Splay driver, none of them `=` of a constant, and the
+profile's counts and traps are unchanged. Interim measurement (one
+pinned build of `master`, of the branch with the row stub and of the
+branch with the compare, `bench --iterations 15`, three rounds rotating,
+the processes pinned to the performance cores): Richards 9.28 to 9.35
+ms on `master`, 6.63 to 6.81 ms with the stub, 4.97 to 5.11 ms with
+the compare.
 
 ### Inlined scopes in the frame
 

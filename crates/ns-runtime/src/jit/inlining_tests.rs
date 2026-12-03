@@ -1174,6 +1174,210 @@ fn an_inlined_site_meeting_an_unseen_receiver_traps_and_is_recompiled_with_its_s
     );
 }
 
+/// `same:` compares `nil` with its argument by `==`, which `Value` answers
+/// by `=`: `run` sends it `nil`, `SmallInteger`s, an object and an
+/// instance of `nil`'s own class, `futures` futures whose values are `nil`
+/// and an integer, each loop counting the answers that are `true`.
+const CONSTANT_COMPARES: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      class Thing = () ()
+      same: value = (
+        ^nil == value
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          thing = Thing new.
+          undefined = UndefinedObject new.
+        |
+        [index < 3000] whileTrue: [
+          (self same: nil) ifTrue: [sum:: sum + 1].
+          (self same: index) ifTrue: [sum:: sum + 1000000].
+          (self same: thing) ifTrue: [sum:: sum + 1000000].
+          (self same: undefined) ifTrue: [sum:: sum + 1000].
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public futures = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          (self same: (Future computing: [nil])) ifTrue: [sum:: sum + 1].
+          (self same: (Future computing: [index])) ifTrue: [sum:: sum + 1000000].
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// `CONSTANT_COMPARES`'s subject, the JIT on whatever the environment
+/// says and, under `jit`, every body compiled at its first entry and
+/// optimized at its first spend, with the recorder on; and its class.
+fn constant_compares(jit: bool) -> (Interpreter, Root, Root) {
+    let source = CONSTANT_COMPARES;
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    // The runs' feedback is what the compiles read: the cache stress mode
+    // would vacate it at the runs' safepoints.
+    #[cfg(debug_assertions)]
+    interpreter.set_stress_caches(false);
+    // A body the breakpoint or step stress mode patched is neither
+    // optimized nor inlined.
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_enabled(jit);
+    interpreter.set_jit_stress(jit);
+    interpreter.set_optimize_stress(jit);
+    let class = interpreter.load_module(&resolved);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "usingPlatform:",
+    );
+    interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+    (interpreter, class, instance)
+}
+
+/// `selector` sent to `instance`, its answer a `SmallInteger`.
+fn send_for_integer(interpreter: &mut Interpreter, instance: &Root, selector: &str) -> i64 {
+    let answer = expect_ok(
+        interpreter.send(instance, Symbol::intern(selector), &[]),
+        selector,
+    );
+    interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        crate::ValueKind::SmallInteger(integer) => integer,
+        _ => panic!("{selector}: expected a small integer"),
+    })
+}
+
+/// `nil == x` sends `Value>>==`, whose `self = other` reaches
+/// `value:sameAs:ifFail:` for `nil`: the plan of `same:` inlines `==` and,
+/// in it, expresses `=` as a compare for the constant receiver, declining
+/// nothing as not expressed, and the optimized code answers as the
+/// interpreter -- `true` for `nil` and for an instance of `nil`'s own
+/// class, which `=` walks.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn nil_equals_is_expressed_after_value_identity_is_inlined() {
+    use crate::builtins::primitive::{Primitive, ValuePrimitive};
+    use crate::jit::optimizing::plan::{AlwaysInlined, ArmPlan, Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+    use crate::trace_events::InlineDecline;
+
+    let expected = 3000 + 3000 * 1000;
+    let (mut interpreted, _, subject) = constant_compares(false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "run"),
+        expected
+    );
+    let (mut interpreter, class, instance) = constant_compares(true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        expected
+    );
+    let (declined, expressed) = interpreter.enter(|mutator| {
+        let code = crate::interpreter::method_code(
+            mutator,
+            &class,
+            MethodSide::Instance,
+            Symbol::intern("same:"),
+        )
+        .expect("the method");
+        let base = mutator.caches.known_base(&code).expect("it ran");
+        let tree = SnapshotTree::take(
+            &code,
+            &mut mutator.heap,
+            &mutator.caches,
+            base,
+            None,
+            &Limits::STANDARD,
+        );
+        let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
+        let declined: Vec<InlineDecline> = planned
+            .declined
+            .iter()
+            .map(|declined| declined.reason)
+            .collect();
+        let expressed = planned
+            .sites
+            .values()
+            .flat_map(|site| site.arms.iter())
+            .filter(|(_, _, arm)| {
+                *arm == ArmPlan::Always(AlwaysInlined::Primitive(Primitive::Value(
+                    ValuePrimitive::SameAs,
+                )))
+            })
+            .count();
+        (declined, expressed)
+    });
+    assert!(
+        !declined.contains(&InlineDecline::NotExpressed),
+        "nothing declined as not expressed: {declined:?}"
+    );
+    assert_eq!(expressed, 1, "the `=` inside `==` is a compare");
+}
+
+/// A future compared with `nil` in `same:`'s optimized code, where the
+/// compare is expressed, goes to the send, which forces it and compares
+/// its value: every answer is the interpreter's, `true` for a future
+/// whose value is `nil`.
+// spec: vm.machine.row-stub-as-leaf
+// spec: vm.dispatch.future-seen-through
+#[test]
+fn the_constant_compare_goes_to_the_send_for_a_future() {
+    let (mut interpreted, _, subject) = constant_compares(false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "futures"),
+        3000
+    );
+    let (mut interpreter, _, instance) = constant_compares(true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        3000 + 3000 * 1000
+    );
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "futures"),
+        3000
+    );
+    // The first future met the compare in optimized code and trapped
+    // there, inside `==`'s scope; a stress mode of the environment may
+    // have freed or left the copy before.
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+    });
+    if !a_stress_mode_is_on {
+        let trapped_in_identity = interpreter.enter(|mutator| {
+            let recorder = mutator.jit.recorder.as_ref().expect("recording");
+            recorder.exits.iter().any(|exit| {
+                exit.trapped
+                    && exit
+                        .frames
+                        .first()
+                        .is_some_and(|frame| frame.selector == Some(Symbol::intern("==")))
+            })
+        });
+        assert!(trapped_in_identity, "a future trapped at the compare");
+    }
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "futures"),
+        3000
+    );
+}
+
 /// `store:` stores a young `Array` into the `item` slot of `holder`
 /// through the setter its optimized copy inlines, which `run` compiles;
 /// `storeLast` stores one more, and `check` reads it back.
