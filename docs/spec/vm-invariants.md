@@ -2847,7 +2847,12 @@ reads -- `value:sameAs:ifFail:`'s stub and node answer only for a
 `nil`, `true` or `false` receiver and an argument that is no future and
 no object of the receiver's application, whose dispatch id is the
 receiver's, as `UndefinedObject new`'s is `nil`'s; `object:identicalTo:ifFail:`'s
-stub only for two words neither of which names a future;
+stub and the optimized identity compare that expresses it answer only
+for two words neither of which names a future, the same word identical
+and two different ones not, which holds because no boxed `Float`
+reaches the row as its receiver -- every number's `==` is `Value>>==`,
+which sends `=`, so the leaf's one identity of two different words, two
+boxed floats of the same bits, never arises there;
 `symbol:equals:ifFail:`'s only for a receiver that is a Symbol, a
 string's format and the class whose builtin is `Symbol`'s, and an
 argument that is no future, a String of the receiver's text answered

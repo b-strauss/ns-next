@@ -2174,21 +2174,18 @@ mod tests {
     /// scopes' offsets -- under AArch64's convention, which no test here
     /// runs, and every address recorded with an interrupt point lies in
     /// the code and names a point inside an inlined scope or one where a
-    /// block the copy eliminated is live; and the corpus eliminates more
-    /// than four blocks. It eliminated 18, in 300 trees that inline, before
-    /// a callee that would create a block on a way that ran was sent, its
-    /// own blocks with it (`plan::Planner::creates_a_block`): 6 after
-    /// that, in 266, every corpus site having run, and 5 now: each golden
-    /// added under `goldens/runtime/jit/` renumbers the bodies the
-    /// synthetic feedback is drawn from (`inlining_corpus`), and the
-    /// golden of identity and symbol equality in machine code drew one
-    /// fewer.
+    /// block the copy eliminated is live; and so does a tree whose plan
+    /// eliminates both of its blocks, each passed to an inlined callee
+    /// that only sends it `value:` (`TWO_ELIMINATED_BLOCKS`), which
+    /// compiles with both eliminated. The corpus's synthetic feedback is
+    /// drawn by the index of each body among those of the JIT's goldens
+    /// (`inlining_corpus`), so how many blocks it eliminates is no
+    /// property of the compiler: the dedicated tree is.
     #[test]
     fn an_inlined_body_assembles_for_aapcs64() {
-        let (mut inlined, mut eliminated) = (0, 0);
-        for tree in crate::jit::optimizing::inlining_corpus() {
+        let assembles = |tree: &crate::jit::optimizing::tree::SnapshotTree| {
             let optimized = crate::jit::optimizing::compile_tree(
-                &tree,
+                tree,
                 MacroAssembler::new(Abi::Aapcs64),
                 role_of(&tree.root),
                 false,
@@ -2201,14 +2198,39 @@ mod tests {
                 let described = &optimized.metadata.points[*point as usize];
                 assert!(described.scopes.len() > 1 || described.holds_eliminated_blocks());
             }
-            if optimized.deepest_chain > 0 {
+            optimized
+        };
+        let mut inlined = 0;
+        for tree in crate::jit::optimizing::inlining_corpus() {
+            if assembles(&tree).deepest_chain > 0 {
                 inlined += 1;
             }
-            eliminated += optimized.eliminated.len();
         }
         assert!(inlined > 10, "{inlined} trees inline");
-        assert!(eliminated > 4, "{eliminated} blocks eliminated");
+        let tree = crate::jit::optimizing::tree_of_run(TWO_ELIMINATED_BLOCKS, "run");
+        let optimized = assembles(&tree);
+        assert_eq!(optimized.eliminated.len(), 2);
+        assert!(
+            optimized
+                .metadata
+                .points
+                .iter()
+                .any(|point| point.holds_eliminated_blocks())
+        );
     }
+
+    /// Two blocks, each passed to `apply:`, which only sends it `value:`:
+    /// the plan inlines `apply:` at both sends and eliminates both blocks.
+    const TWO_ELIMINATED_BLOCKS: &str = indoc::indoc! {"
+        class TwoBlocks = () (
+          public apply: aBlock = (
+            ^aBlock value: 3
+          )
+          public run = (
+            ^(self apply: [:each | each + 1]) + (self apply: [:each | each * 2])
+          )
+        )
+    "};
 
     /// A listing's positions cover the code: annotated, every tree of the
     /// inlining corpus lists a position at its first byte, then one at

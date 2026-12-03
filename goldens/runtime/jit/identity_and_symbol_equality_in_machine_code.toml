@@ -1,4 +1,4 @@
-rules = ["semantics.literal.symbol", "semantics.value.identity", "semantics.slot.simultaneous", "runtime.vm-mirror"]
+rules = ["semantics.literal.symbol", "semantics.value.identity", "runtime.value.equality", "vm.dispatch.future-seen-through", "vm.machine.row-stub-as-leaf"]
 stdout = '''
 1000
 1000
