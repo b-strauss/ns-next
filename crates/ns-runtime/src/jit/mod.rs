@@ -1320,6 +1320,9 @@ struct AccessorStubs {
     /// The nested class accessor of each hidden slot that has one, by
     /// slot.
     nested_classes: Vec<CodeOffset>,
+    /// The nested class accessor of a private or `super` chain of each
+    /// hidden slot that has one, by slot.
+    guarded_nested_classes: Vec<CodeOffset>,
     /// The closure stub of a block row of each arity, by arity
     /// (`targets::ClosureStub::ClosureValue`).
     closure_values: Vec<CodeOffset>,
@@ -2861,6 +2864,7 @@ impl JitState {
             || among(&accessors.guarded_setters)
             || among(&accessors.parameters)
             || among(&accessors.nested_classes)
+            || among(&accessors.guarded_nested_classes)
         {
             DeclinedStub::Accessor
         } else if among(&accessors.closure_values)
@@ -3787,6 +3791,7 @@ fn zone_with_paddings(
             guarded_getters: Vec::new(),
             guarded_setters: Vec::new(),
             nested_classes: Vec::new(),
+            guarded_nested_classes: Vec::new(),
             closure_values: Vec::new(),
             values_of_parameters: Vec::new(),
             culls: Vec::new(),
@@ -3870,6 +3875,11 @@ fn zone_with_paddings(
             .collect(),
         nested_classes: entries
             .nested_classes
+            .iter()
+            .map(|offset| placed(*offset))
+            .collect(),
+        guarded_nested_classes: entries
+            .guarded_nested_classes
             .iter()
             .map(|offset| placed(*offset))
             .collect(),
@@ -4232,12 +4242,18 @@ pub(crate) enum Stubbed<'method> {
 /// its closure stub (`targets::ClosureStub`); a private or
 /// `super` slot accessor through its field's guarded stub, which makes
 /// the guard check's first compare inline and goes on to the leaf stub
-/// for the rest; a getter or setter past the stubs' fields, a builtin
-/// class's accessor and a primitive that is a mirror send of a leaf-safe
-/// row through the leaf stub. `None` for every other -- a row that is not
-/// leaf-safe, a quick method activating a block at a send of more
-/// arguments than a closure stub shifts past, a `doesNotUnderstand:`
-/// handler -- and where there is no zone: the interpreter runs the send.
+/// for the rest; a nested class's accessor on a public or protected
+/// chain through its hidden slot's stub, and on a private or `super`
+/// chain through its hidden slot's guarded stub, which compares the guard
+/// the entry recorded as a guarded getter does; a getter or setter past
+/// the stubs' fields, a private or `super` nested class accessor past
+/// them or with no slot recorded, a builtin class's accessor and a
+/// primitive that is a mirror send of a leaf-safe row through the leaf
+/// stub. `None` for every other -- a row that is not leaf-safe, a quick
+/// method activating a block at a send of more arguments than a closure
+/// stub shifts past, a `doesNotUnderstand:` handler, a public or
+/// protected nested class accessor past the stubs' slots -- and where
+/// there is no zone: the interpreter runs the send.
 pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64> {
     use crate::builtins::primitive::{BlockPrimitive, MachineCall, Primitive, mirror_entry};
     use crate::interpreter::resolve::Chain;
@@ -4357,8 +4373,8 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
             ..
         } if leaf_safe(*row) => Some(act),
         Stubbed::Primitive { .. } => None,
-        // Only on a chain whose cell compares the receiver's own guard is
-        // the recorded slot the receiver's; any other is the interpreter's.
+        // On a chain whose cell compares the receiver's own guard the
+        // recorded slot is the receiver's.
         Stubbed::NestedClass {
             chain: Chain::Public | Chain::Protected,
             field,
@@ -4367,6 +4383,19 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
             .nested_classes
             .get(usize::try_from(*field).unwrap_or(usize::MAX))
             .map(|entry| address(*entry)),
+        // On a private or `super` chain the slot was decided from N's or
+        // S's application: the guarded stub compares the receiver's guard
+        // with the one the entry recorded first, and the leaf stub
+        // decides every other receiver as `act` does.
+        Stubbed::NestedClass {
+            chain: Chain::Private | Chain::Super,
+            field,
+        } => Some(
+            zone.accessors
+                .guarded_nested_classes
+                .get(usize::try_from(*field).unwrap_or(usize::MAX))
+                .map_or(act, |entry| address(*entry)),
+        ),
         Stubbed::NestedClass { .. } => None,
     }
 }
@@ -12892,6 +12921,7 @@ mod cross_assembly_tests {
             guarded_getters,
             guarded_setters,
             nested_classes,
+            guarded_nested_classes,
             closure_values,
             values_of_parameters,
             culls,
@@ -12905,6 +12935,7 @@ mod cross_assembly_tests {
             guarded_getters,
             guarded_setters,
             nested_classes,
+            guarded_nested_classes,
             closure_values,
             values_of_parameters,
             culls,

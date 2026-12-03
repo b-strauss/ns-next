@@ -1,0 +1,103 @@
+/// A private nested class's accessor runs in machine code through the
+/// guarded nested-class stub (`docs/design/execution.md`, "Sends in
+/// machine code"): `Point`, private to `PrivateNestedClass`, is sent from a
+/// loop in `Walker`'s method, a lexical send at depth 1 whose receiver is
+/// the enclosing object, and `Inner`, declared in `Base`, is sent through
+/// `super` from a loop in `Derived`'s method. Each enclosing object has a
+/// class object of its own, which the loops keep answering, and a second
+/// enclosing object's is another (`Box`).
+class PrivateNestedClass = Object new () (
+  private class Point x: initialX y: initialY = Object new (
+    |
+      public x = initialX.
+      public y = initialY.
+    |
+  ) ()
+
+  /// Sends `Point` from its loops, at depth 1.
+  class Walker = Object new () (
+    /// Answers the sum of the points' coordinates made over `count`
+    /// turns.
+    public walk: count = (
+      |
+        sum ::= 0.
+      |
+      1 to: count do: [:index | sum:: sum + (Point x: index y: 1) x].
+      ^sum.
+    )
+
+    /// Answers whether every turn of `count` reached the same class.
+    public sameClass: count = (
+      |
+        first = Point.
+      |
+      1 to: count do: [:index | first == Point ifFalse: [^false]].
+      ^true.
+    )
+  )
+
+  class Base = Object new () (
+    class Inner = Object new () (
+      public value = (
+        ^3.
+      )
+    )
+  )
+
+  /// Sends `Inner` through `super` from its loop.
+  class Derived = Base new () (
+    /// Answers the sum of `count` turns' values.
+    public values: count = (
+      |
+        sum ::= 0.
+      |
+      1 to: count do: [:index | sum:: sum + super Inner new value].
+      ^sum.
+    )
+
+    /// Answers the class `super Inner` names.
+    public innerClass = (
+      ^super Inner.
+    )
+  )
+
+  /// Holds a private class of its own, one per instance.
+  class Box = Object new () (
+    private class Kept = Object new () ()
+
+    /// Answers this box's `Kept`, sent from a loop.
+    public keptClass = (
+      |
+        last
+      |
+      1 to: 2000 do: [:index | last:: Kept].
+      ^last.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      walker = Walker new.
+      derived = Derived new.
+      box = Box new.
+      other = Box new.
+    |
+    1 to: 3 do: [:round |
+      transcript
+          print: (walker walk: 2000);
+          show: ' ';
+          print: (walker sameClass: 2000);
+          show: ' ';
+          print: (derived values: 2000);
+          show: ' ';
+          print: derived innerClass == derived innerClass;
+          newLine.
+    ].
+    transcript
+        print: box keptClass == box keptClass;
+        show: ' ';
+        print: box keptClass == other keptClass;
+        newLine.
+  )
+)

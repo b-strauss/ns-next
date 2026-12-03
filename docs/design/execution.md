@@ -8456,10 +8456,10 @@ revives them all, and they are compiled again only to be abandoned
 again -- about 29 bodies at each, 13,399 compiles, 3,420 twins and six
 compactions of the zone in four sends. A build that never revives an
 abandoned body ran CD 3.0% faster (2,980 against 3,073 ms, one build a
-side, three rounds); the guarded nested-class accessor stub removes the
-cause ([OPEN-WORK.md](../OPEN-WORK.md), "A nested class's accessor on a
-private or `super` chain exits machine code"), where suppressing the
-revival would end a rarely exiting body's run interpreted again.
+side, three rounds); the guarded nested-class accessor stub has removed
+the cause ("Sends, returns and the exit that materializes"), where
+suppressing the revival would end a rarely exiting body's run interpreted
+again.
 
 **The long run, simulated.** The long-run tests of the reclamation, run
 together in one invocation with a temporary print of
@@ -8688,9 +8688,10 @@ the run's length:
   RichardsTon80 2.2% -- where 35 to 112 compiles fall in a process of
   about 22 to 25 ms, most of it the boot and the project's parse.
 - **CD** is the one long program whose share counts, 2.2% to 2.3% either
-  way: its churn ("What reclamation moved") compiles 3,681 bodies and
+  way: its churn ("What reclamation moved") compiled 3,681 bodies and
   946 twins in one run, abandoned and revived over and over, which the
-  nested-class accessor item in [OPEN-WORK.md](../OPEN-WORK.md) ends.
+  guarded nested-class accessor stub has ended ("Sends, returns and the
+  exit that materializes").
 - **Against the sends alone**, on `bench`, a program whose send takes
   less than a millisecond spends on compiling about as much as one or
   two of its sends -- Bounce 24%, List 20%, Queens 14% of nine sends --
@@ -9050,8 +9051,8 @@ and 4.159 against 4.215, 4.202 and 4.237. What each difference is:
   ("What inlining moved" measures them with the type-cases).
 - **CD churns**: 159 bodies optimized and 136 of them abandoned, with
   8,762 optimized exits, the same pattern as its baseline code's
-  ("What reclamation moved"; `OPEN-WORK.md`, "A nested class's accessor
-  on a private or `super` chain exits machine code"); the compiles take 13.8
+  ("What reclamation moved", a churn the guarded nested-class accessor
+  stub has ended); the compiles take 13.8
   ms against four runs of 3.1 s, 0.1%.
 
 **The optimizer's counters**, `--jit-statistics` on build a with the
@@ -14402,13 +14403,24 @@ sends and the inline caches in machine code.
   which the cell carries above the chain start in its `chain_start` word
   (`cells::Cell`, `CHAIN_START_BITS`; a lexical send tests the one bit of the
   start it needs), a megamorphic hit moving `send_cells` so that a global
-  row's word lies where a cell's does -- then the public stubs' access; the
-  leaf stub (`Leaf::Act`) for every other target machine code runs this way --
-  a private or `super` slot accessor whose guard differs from the recorded
-  one, or that came from the miss leaf, whose guard check runs as `act` runs
-  it, straight from the site's entry when the send hit its site's own cell
-  directly, a primitive that is a leaf-safe mirror send, a builtin class's
-  accessor; and the refusing stub, which exits so that the interpreter runs
+  row's word lies where a cell's does -- then the public stubs' access; a
+  nested class's accessor on a private or `super` chain, whose hidden slot
+  the entry decided from N's or S's application
+  (`targets::emit_guarded_nested_class`): the same compare against the
+  guard the entry recorded and carries above the chain start -- N's
+  application's on a private chain, the running class's instances' on a
+  `super` one, the guard `act`'s materialization lets take the slot, and
+  `DispatchId::NONE` where the receiver the entry was filled for had
+  neither -- then the public nested-class stub's checks and load, declining
+  a slot that holds no class yet; the leaf stub (`Leaf::Act`) for every
+  other target machine code runs this way -- a private or `super` slot
+  accessor or nested class accessor whose guard differs from the recorded
+  one, whose hidden slot lies past the stubs' or was not recorded, or that
+  came from the miss leaf, whose guard check runs as `act` runs it,
+  straight from the site's entry when the send hit its site's own cell
+  directly, answering a nested class already made and declining one to
+  make (`nested::made_class`), a primitive that is a leaf-safe mirror send,
+  a builtin class's accessor; and the refusing stub, which exits so that the interpreter runs
   the send. Every decline refuses the call before anything is written
   (`r[vm.machine.decline-before-write]`). A stub stores into no frame
   (`r[vm.machine.stub-acts-as-interpreter]`). A send enters its callee with its
@@ -14419,6 +14431,25 @@ sends and the inline caches in machine code.
   own cell. Every other leaf a callee calls finds the send by its call's
   return address in a table of every installed call (`JitState::returns`),
   reading it without decoding the instruction.
+
+  The guarded nested-class stub ended CD's churn (decided on 2026-12-03,
+  [the plan](../superpowers/plans/2026-12-03-1000-profile-findings.md),
+  Task 1). Every class of CD is a `private class` its siblings name by
+  implicit-receiver sends -- `Vector2D x:y:` in `plus:` and `minus:`,
+  `Node`, `RedBlackTree` -- whose cells named the refusing stub before:
+  one iteration's profile (`--trace=profile,compile`) counted 174,835
+  `push-refused:refusing` at such sends (12,424 at `{CD/Vector2D>>minus:}
+  at=0` alone), and 3,702 compiles, 3,657 abandonments and 3,629
+  revivals, the abandonment spreading to their callers. With the stub,
+  no `push-refused:refusing` is left, the compile trace shows 99
+  compiles, 13 twins and no abandonment, and Havlak's reading, whose
+  abandonments come from first accesses to public nested classes, is
+  unchanged. Interim measurement (one pinned build a side, `bench`,
+  three rounds, the processes pinned to the performance cores): CD at
+  `--iterations 3` 2,549 to 2,598 ms on `master` against 889 to 893 ms;
+  the seven micro sources at `--iterations 15` within the rounds' spread
+  but `bench_while.ns`, 4% faster on the branch in every round, which no
+  send of a nested class reaches and the build spread covers.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
@@ -15141,11 +15172,13 @@ Strongtalk, V8 and HotSpot again for it.
   through the leaf shim; since stage 4, a block-activating fast path
   calls the block's machine code through a closure stub, a factory is a
   compiled call and a nested class's accessor on a public or protected
-  chain loads its hidden slot ("Stage 4" below, "Sends, returns and the
-  exit that materializes" above); every other target -- a nested class's
-  accessor on a private or `super` chain, a `doesNotUnderstand:`
-  handler, an unsafe row -- takes an exit, and the interpreter runs the
-  send. The stub is chosen
+  chain loads its hidden slot, and on a private or `super` chain compares
+  the guard its entry recorded first, as a private slot accessor does
+  ("Stage 4" below, "Sends, returns and the exit that materializes"
+  above); every other target -- a nested class's accessor on a public or
+  protected chain whose hidden slot lies past the stubs', a
+  `doesNotUnderstand:` handler, an unsafe row -- takes an exit, and the
+  interpreter runs the send. The stub is chosen
   from the target because the target is immutable
   (`r[vm.dispatch.method-never-changed-in-place]`).
 - **`SendMirror` runs a leaf-safe row through the leaf shim** and exits

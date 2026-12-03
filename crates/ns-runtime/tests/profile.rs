@@ -1335,3 +1335,110 @@ const TWO_APPLICATIONS: &str = indoc! {"
       )
     )
 "};
+
+/// A private nested class's accessor sent from a loop, at depth 0 by the
+/// implicit receiver: §5.9's private send, whose cell compares N's
+/// application, not the receiver's.
+const PRIVATE_NESTED_CLASS: &str = indoc! {"
+    class PrivateNested = Object new () (
+      private class Point x: initialX y: initialY = Object new (
+        |
+          public x = initialX.
+          public y = initialY.
+        |
+      ) ()
+
+      public twice = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + (Point x: 1 y: 2) y].
+        ^sum.
+      )
+
+      public run = (
+        ^self twice + self twice.
+      )
+    )
+"};
+
+/// A nested class reached through `super` from a subclass's method,
+/// sent from a loop.
+const SUPER_NESTED_CLASS: &str = indoc! {"
+    class SuperNested = Object new () (
+      class Base = Object new () (
+        class Inner = Object new () (
+          public value = (
+            ^2.
+          )
+        )
+      )
+
+      class Derived = Base new () (
+        public twice = (
+          | sum ::= 0. |
+          1 to: 2000 do: [:index | sum:: sum + super Inner new value].
+          ^sum.
+        )
+      )
+
+      public run = (
+        | derived = Derived new. |
+        ^derived twice + derived twice.
+      )
+    )
+"};
+
+/// The bodies the compile trace of `profile` says were abandoned, by name.
+fn abandoned(profile: &Profiled) -> Vec<String> {
+    profile
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, TraceEventKind::Abandoned { .. }))
+        .map(|event| {
+            event
+                .body
+                .as_ref()
+                .map_or_else(String::new, |body| body.name.clone())
+        })
+        .collect()
+}
+
+/// What `source` refused through the refusing stub and abandoned, with
+/// the profile and the compile trace on.
+fn refused_and_abandoned(source: &str) -> (Vec<String>, Vec<String>) {
+    let profile = profiled(
+        source,
+        &[TraceCategory::Profile, TraceCategory::Compile],
+        Printing::default(),
+        false,
+        |_| {},
+    );
+    let refused = counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing))
+        .map(|counted| format!("{counted:?}"))
+        .collect();
+    (refused, abandoned(&profile))
+}
+
+/// A private nested class's accessor runs in machine code: its cell
+/// names the guarded nested-class stub, which answers the class the
+/// receiver's hidden slot holds, so that no call of it is refused and the
+/// loop that sends it is never abandoned.
+// spec: vm.machine.stub-acts-as-interpreter
+#[test]
+fn a_private_nested_class_s_accessor_runs_in_machine_code() {
+    let (refused, abandoned) = refused_and_abandoned(PRIVATE_NESTED_CLASS);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+    assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+}
+
+/// A nested class reached through `super` runs in machine code as a
+/// private one does: the stub compares the guard of the running class's
+/// instances the entry recorded.
+// spec: vm.machine.stub-acts-as-interpreter
+#[test]
+fn a_super_chain_nested_class_runs_in_machine_code() {
+    let (refused, abandoned) = refused_and_abandoned(SUPER_NESTED_CLASS);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+    assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+}

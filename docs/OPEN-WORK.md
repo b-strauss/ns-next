@@ -588,9 +588,10 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
   or through a patched direct call, which stage 3's measurement could not isolate
   ("What sends in machine code moved"); and the code zone's default size,
   16 MiB today (`jit::DEFAULT_ZONE_BYTES`), a first guess, which no
-  measured program fills: only CD compacts it, six times in a run, all of
-  it churn ("A nested class's accessor on a private or `super` chain
-  exits machine code" below). What the stages so far leave to the ones
+  measured program fills: none compacts it in a run of one iteration
+  since the guarded nested-class stub ended CD's churn
+  ([execution.md](design/execution.md), "Sends, returns and the exit that
+  materializes"). What the stages so far leave to the ones
   after them (noted in their reviews and measurements, 2026-10-27 to
   2026-11-01):
   - **Without allocation, a rarely exiting body still spends a bounded
@@ -660,25 +661,12 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
     `Integer`'s bit operations are the hottest left ("Templates for
     `Integer`'s bit operations" under "Planned: performance and
     representation").
-  - **A nested class's accessor on a private or `super` chain exits
-    machine code**, as does one whose hidden slot lies past the
-    `NESTED_CLASS_STUBS` slots or holds no class yet: only a public or
-    protected chain's cell compares the receiver's own guard, which the
-    stub's hidden slot needs (`jit::stub_entry`). A private one would
-    take the guarded accessors' recorded-guard compare. It costs CD 3%:
-    a class's methods name its sibling classes by implicit-receiver
-    sends (`Vector2D x:y:` in `plus:` and `minus:`, `Node`,
-    `RedBlackTree`, `InsertResult`, `Vector3D`), each a refused call
-    and an exit, so the bodies that make them spend their budgets in 64
-    calls, their callers' refused calls abandon those in turn, and every
-    revival -- by the decay, at every second scavenge -- compiles them
-    again only for them to be abandoned again: 13,331 abandonments and
-    as many revivals in a run of four sends, the exits nearly all such
-    refused calls. A build that never revives an abandoned body ran CD
-    3.0% faster (2,980 ms against 3,073, one build a side, three
-    rounds, measured 2026-11-01); the guarded nested-class stub removes
-    the cause, where suppressing revival would end a rarely exiting
-    body's run interpreted again.
+  - **A public or protected nested class's accessor whose hidden slot
+    lies past the `NESTED_CLASS_STUBS` slots exits machine code**
+    (`jit::stub_entry`), where a private or `super` one past them runs
+    through the leaf stub; no measured program has a class with that
+    many nested classes. Whether the public one should take the leaf
+    stub too is open.
   - **Every initializer invocation calls a leaf.** `Leaf::Initializer`
     decides the invocation afresh each time (`jit::sends::initialize`),
     so an instantiation calls it once per level that runs code, and once

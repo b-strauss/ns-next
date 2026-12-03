@@ -2034,7 +2034,8 @@ r[vm.dispatch.slot-guard-checked]
 Every slot access whose index was decided without looking at the
 receiver -- the own-slot instructions, a private or super slot accessor,
 a super send's slot handler, the store into an enclosing object's hidden
-class slot -- first checks a guard recorded only for a receiver verified
+class slot, a nested class's hidden slot read by a private or `super`
+chain's stub -- first checks a guard recorded only for a receiver verified
 to have the level, against the level the activation was entered at by
 full-width index or that level's recorded successor, then the verified
 pair, then a walk of the receiver's chain; the slot base comes from that

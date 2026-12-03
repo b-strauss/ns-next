@@ -201,6 +201,32 @@ pub(crate) fn nested_class<'gc>(
     Ok(Step::SuperclassClause(Box::new(creation)))
 }
 
+/// The class `nested_class` answers for the same arguments when it
+/// answers one without running or raising anything: the receiver's
+/// hidden slot holding a made class, read at `cached_field` or found as
+/// the lookup finds it. `None` where `nested_class` would make the class,
+/// a creation is underway or the receiver has no slot for `nested` --
+/// the interpreter's to run (`Mutator::act_for_machine_code`).
+pub(crate) fn made_class<'gc>(
+    mutator: &Mutator<'gc>,
+    receiver: Value<'gc>,
+    nested: &Rc<Mixin>,
+    cached_field: u32,
+) -> Option<Value<'gc>> {
+    let made = |cached: Value<'gc>| !cached.is_nil() && !is_creation_in_progress(cached);
+    if cached_field != NO_CACHED_FIELD
+        && let Some(cached) = receiver
+            .as_object()
+            .and_then(|object| mutator.heap.instance_field(object, cached_field as usize))
+        && made(cached)
+    {
+        return Some(cached);
+    }
+    cache_slot(mutator, receiver, nested)
+        .map(|(_, _, cached)| cached)
+        .filter(|cached| made(*cached))
+}
+
 /// The compiled superclass clause of `nested`, a declaration with a clause.
 ///
 /// Its activation (`Mutator::push_step`) runs as part of the class that

@@ -462,7 +462,7 @@ impl<'gc> Mutator<'gc> {
             }
             (
                 Target::NestedClass {
-                    mixin,
+                    recorded,
                     field,
                     level,
                     chain,
@@ -475,9 +475,9 @@ impl<'gc> Mutator<'gc> {
                 },
             ) => {
                 chain == found_chain
-                    && Rc::ptr_eq(mixin, found)
+                    && Rc::ptr_eq(&recorded.mixin, found)
                     && self.levels_up(*chain, key, *declaring_class) == Some(*level)
-                    && *field == nested_field(self, *chain, key, mixin)
+                    && *field == nested_field(self, *chain, key, &recorded.mixin)
             }
             (
                 Target::Primitive {
@@ -521,22 +521,37 @@ impl<'gc> Mutator<'gc> {
 
     /// Whether a slot target's recorded guard still names receivers with
     /// its level: the one compare a hit's slot check passes on
-    /// (`Mutator::slot_level_holds`). A guard no live object has passes,
-    /// since no receiver presents it.
+    /// (`Mutator::slot_level_holds`); and whether a nested-class target's
+    /// names receivers whose hidden slot for its declaration is its field:
+    /// the one compare the guarded nested-class stub passes on before it
+    /// reads the slot. A guard no live object has passes, since no
+    /// receiver presents it.
     fn recorded_guard_holds(&self, receivers: &Receivers<'gc>, target: &Target) -> bool {
-        let Target::Slot {
-            level,
-            recorded_guard,
-            ..
-        } = target
-        else {
-            return true;
+        let presented = |recorded_guard: &DispatchId| {
+            (*recorded_guard != DispatchId::NONE)
+                .then(|| receivers.by_guard.get(recorded_guard).copied())
+                .flatten()
         };
-        *recorded_guard == DispatchId::NONE
-            || receivers
-                .by_guard
-                .get(recorded_guard)
-                .is_none_or(|receiver| self.heap.receiver_has_level(*receiver, *level))
+        match target {
+            Target::Slot {
+                level,
+                recorded_guard,
+                ..
+            } => presented(recorded_guard)
+                .is_none_or(|receiver| self.heap.receiver_has_level(receiver, *level)),
+            Target::NestedClass {
+                recorded, field, ..
+            } => presented(&recorded.recorded_guard).is_none_or(|receiver| {
+                crate::interpreter::nested::hidden_slot_index(
+                    self,
+                    self.class_of(receiver),
+                    &recorded.mixin,
+                )
+                .and_then(|index| u32::try_from(index).ok())
+                    == Some(*field)
+            }),
+            _ => true,
+        }
     }
 
     /// `resolved` described as `describe_target` describes an entry.
@@ -614,13 +629,15 @@ fn describe_target(target: &Target) -> String {
             recorded_guard.bits()
         ),
         Target::NestedClass {
-            mixin,
+            recorded,
             field,
             level,
             chain,
         } => format!(
-            "the nested class {} at level {level} of the {chain:?} chain, hidden slot {field}",
-            mixin.reflected_name()
+            "the nested class {} at level {level} of the {chain:?} chain, hidden slot {field}, \
+             recorded for the guard {}",
+            recorded.mixin.reflected_name(),
+            recorded.recorded_guard.bits()
         ),
         Target::Primitive {
             primitive,

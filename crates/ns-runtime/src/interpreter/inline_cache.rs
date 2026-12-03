@@ -94,11 +94,14 @@ pub(crate) enum Target {
         recorded_guard: DispatchId,
     },
     NestedClass {
-        mixin: Rc<Mixin>,
-        /// The absolute index of the hidden slot `mixin`'s class is cached
-        /// in, in the layout of the application the entry's guard names
-        /// (`record`); `nested::NO_CACHED_FIELD` where that application
-        /// reserves none or the index passes `u32`.
+        /// The declaration and the guard the entry recorded, behind one
+        /// reference, so that a target stays the 16 bytes the caches were
+        /// measured at.
+        recorded: Rc<NestedClassRecord>,
+        /// The absolute index of the hidden slot the declaration's class
+        /// is cached in, in the layout of the application the entry's
+        /// guard names (`record`); `nested::NO_CACHED_FIELD` where that
+        /// application reserves none or the index passes `u32`.
         field: u32,
         level: u16,
         chain: Chain,
@@ -127,6 +130,18 @@ pub(crate) enum Target {
     Megamorphic {
         private: bool,
     },
+}
+
+/// What a nested-class entry records beside its slot, level and chain.
+pub(crate) struct NestedClassRecord {
+    pub(crate) mixin: Rc<Mixin>,
+    /// For a private or `super` site, the dispatch id a receiver must
+    /// have for the entry's field to be its own -- N's application's on a
+    /// private chain, the running class's instances' on a `super` one --
+    /// when the receiver the entry was filled for has it, and
+    /// `DispatchId::NONE` otherwise (`record`): the one compare the
+    /// guarded nested-class stub makes before it reads the slot.
+    pub(crate) recorded_guard: DispatchId,
 }
 
 impl Target {
@@ -1530,10 +1545,13 @@ fn target_names(target: &Target, stale: &StaleIds) -> bool {
             recorded_guard,
             ..
         } => stale.applications.contains(level) || stale.guards.contains(recorded_guard),
-        Target::NestedClass { mixin, .. } => stale
-            .declarations
-            .iter()
-            .any(|replaced| Rc::ptr_eq(replaced, mixin)),
+        Target::NestedClass { recorded, .. } => {
+            stale.guards.contains(&recorded.recorded_guard)
+                || stale
+                    .declarations
+                    .iter()
+                    .any(|replaced| Rc::ptr_eq(replaced, &recorded.mixin))
+        }
         _ => false,
     }
 }
@@ -1933,10 +1951,13 @@ fn record<'gc>(
             declaring_class,
             ..
         } => Target::NestedClass {
-            mixin: mixin.clone(),
             field: nested_field(mutator, chain, key, mixin),
             level: levels_between(&mutator.heap, start?, *declaring_class)?,
             chain,
+            recorded: Rc::new(NestedClassRecord {
+                mixin: mixin.clone(),
+                recorded_guard: nested_guard(mutator, chain, key),
+            }),
         },
         Resolved::Primitive {
             primitive, level, ..
@@ -1978,6 +1999,33 @@ fn nested_field<'gc>(
         .and_then(|class| super::nested::hidden_slot_index(mutator, class, mixin))
         .and_then(|index| u32::try_from(index).ok())
         .unwrap_or(super::nested::NO_CACHED_FIELD)
+}
+
+/// The guard a nested-class entry records: the dispatch id `materialize`
+/// lets take the hidden slot `nested_field` decided without the receiver
+/// -- the key's, N's application, on a private site, and the running
+/// class's instances' on a `super` one -- when the receiver the entry is
+/// filled for has it, so that a hit on that receiver's application takes
+/// the slot in the stub with one compare; `DispatchId::NONE` otherwise,
+/// and on a public or protected site, whose guard is the receiver's own
+/// already.
+fn nested_guard<'gc>(mutator: &Mutator<'gc>, chain: Chain, key: SendKey<'_, 'gc>) -> DispatchId {
+    let required = match chain {
+        Chain::Private => Some(key.guard),
+        Chain::Super => key
+            .current_class
+            .map(|current_class| mutator.heap.class_dispatch_ids(current_class).instances),
+        _ => None,
+    };
+    match required {
+        Some(required)
+            if required != DispatchId::NONE
+                && mutator.heap.dispatch_id(*key.receiver) == required =>
+        {
+            required
+        }
+        _ => DispatchId::NONE,
+    }
 }
 
 /// The guard a slot entry records: the receiver's own, for a private or
@@ -2045,42 +2093,11 @@ fn materialize<'gc>(
             FeedbackBase::NOT_ASSIGNED,
         ),
         Target::NestedClass {
-            mixin,
+            recorded,
             field,
             level,
             chain,
-        } => {
-            let start = chain_start(mutator, chain, key)?;
-            let declaring_class = level_above(&mutator.heap, start, level)?;
-            // The field is the guard's application's, which is the
-            // receiver's on a public or protected site; on a private one
-            // only a receiver of exactly that application may take it, and
-            // on a `super` one only a receiver of the running class's
-            // application, whose chain contains S -- a recorded guard as
-            // the slot index's, decided without the receiver, needs. Any
-            // other takes the accessor's lookup.
-            let receiver_has = |guard: DispatchId| mutator.heap.dispatch_id(*key.receiver) == guard;
-            let field = match chain {
-                Chain::Private if !receiver_has(key.guard) => super::nested::NO_CACHED_FIELD,
-                Chain::Super
-                    if !key.current_class.is_some_and(|current_class| {
-                        receiver_has(mutator.heap.class_dispatch_ids(current_class).instances)
-                    }) =>
-                {
-                    super::nested::NO_CACHED_FIELD
-                }
-                _ => field,
-            };
-            (
-                Resolved::NestedClass {
-                    mixin,
-                    declaring_class,
-                    chain,
-                    field,
-                },
-                FeedbackBase::NOT_ASSIGNED,
-            )
-        }
+        } => materialize_nested_class(mutator, &recorded, (field, level, chain), key)?,
         Target::Primitive {
             primitive,
             level,
@@ -2120,6 +2137,50 @@ fn materialize<'gc>(
         // guard that matched never names one.
         Target::Vacant | Target::Polymorphic { .. } | Target::Megamorphic { .. } => return None,
     })
+}
+
+/// `materialize`'s nested-class arm, out of line: a nested class's
+/// accessor runs the hidden slot's read or the class's creation, which
+/// dwarf a call, and inlined into every cached send the arm's reference
+/// counting grew the run loop past its instruction budget
+/// (`xtask/src/codegen.rs`).
+#[cold]
+#[inline(never)]
+fn materialize_nested_class<'gc>(
+    mutator: &mut Mutator<'gc>,
+    recorded: &NestedClassRecord,
+    (field, level, chain): (u32, u16, Chain),
+    key: SendKey<'_, 'gc>,
+) -> Option<(Resolved<'gc>, FeedbackBase)> {
+    let start = chain_start(mutator, chain, key)?;
+    let declaring_class = level_above(&mutator.heap, start, level)?;
+    // The field is the guard's application's, which is the receiver's on
+    // a public or protected site; on a private one only a receiver of
+    // exactly that application may take it, and on a `super` one only a
+    // receiver of the running class's application, whose chain contains
+    // S -- a recorded guard as the slot index's, decided without the
+    // receiver, needs. Any other takes the accessor's lookup.
+    let receiver_has = |guard: DispatchId| mutator.heap.dispatch_id(*key.receiver) == guard;
+    let field = match chain {
+        Chain::Private if !receiver_has(key.guard) => super::nested::NO_CACHED_FIELD,
+        Chain::Super
+            if !key.current_class.is_some_and(|current_class| {
+                receiver_has(mutator.heap.class_dispatch_ids(current_class).instances)
+            }) =>
+        {
+            super::nested::NO_CACHED_FIELD
+        }
+        _ => field,
+    };
+    Some((
+        Resolved::NestedClass {
+            mixin: recorded.mixin.clone(),
+            declaring_class,
+            chain,
+            field,
+        },
+        FeedbackBase::NOT_ASSIGNED,
+    ))
 }
 
 /// The key of an explicit-receiver send to `receiver` (§5.5): its guard
@@ -3426,10 +3487,10 @@ fn cell_for<'gc>(mutator: &Mutator<'gc>, key: SendKey<'_, 'gc>, target: &Target)
 }
 
 /// A cell's `chain_start` word for `target`, counted from `chain_start`:
-/// the chain start, and above it a private or `super` slot accessor's
-/// recorded guard, which its stub compares a receiver's with
-/// (`Cell::chain_start`) -- a copy of what the entry records, so that the
-/// cell stays a function of its entry's target.
+/// the chain start, and above it a private or `super` slot accessor's or
+/// nested class accessor's recorded guard, which its stub compares a
+/// receiver's with (`Cell::chain_start`) -- a copy of what the entry
+/// records, so that the cell stays a function of its entry's target.
 fn chain_start_word(chain_start: ChainStart, target: &Target) -> u64 {
     let recorded = match target {
         Target::Slot {
@@ -3437,6 +3498,11 @@ fn chain_start_word(chain_start: ChainStart, target: &Target) -> u64 {
             recorded_guard,
             ..
         } => u64::from(recorded_guard.bits()),
+        Target::NestedClass {
+            chain: Chain::Private | Chain::Super,
+            recorded,
+            ..
+        } => u64::from(recorded.recorded_guard.bits()),
         _ => 0,
     };
     chain_start as u64 | (recorded << CHAIN_START_BITS)
@@ -3945,13 +4011,13 @@ fn cached_target(target: &Target) -> Option<CachedTarget> {
         Target::Method { method, chain, .. } => (CachedTargetKind::Method(method.selector), *chain),
         Target::Slot { field, chain, .. } => (CachedTargetKind::Slot { field: *field }, *chain),
         Target::NestedClass {
-            mixin,
+            recorded,
             field,
             chain,
             ..
         } => (
             CachedTargetKind::NestedClass {
-                name: mixin.name,
+                name: recorded.mixin.name,
                 field: (*field != super::nested::NO_CACHED_FIELD).then_some(*field),
             },
             *chain,

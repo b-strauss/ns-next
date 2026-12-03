@@ -475,7 +475,9 @@ pub(crate) const GETTER_STUBS: u32 = 64;
 pub(crate) const SETTER_STUBS: u32 = 64;
 
 /// How many hidden slots have a nested class accessor's stub of their
-/// own: an accessor whose slot lies past them is the interpreter's.
+/// own, and a guarded one for a private or `super` chain: a public or
+/// protected accessor whose slot lies past them is the interpreter's, a
+/// private or `super` one runs through the leaf stub.
 pub(crate) const NESTED_CLASS_STUBS: u32 = 64;
 
 /// How many parameter positions have a stub of their own: a quick
@@ -553,6 +555,9 @@ pub(crate) struct AccessorEntries {
     /// The nested class accessor whose class is cached in hidden slot
     /// `index`, by index.
     pub(crate) nested_classes: Vec<u32>,
+    /// The nested class accessor of a private or `super` chain whose
+    /// class is cached in hidden slot `index`, by index.
+    pub(crate) guarded_nested_classes: Vec<u32>,
     /// The closure stub of a block row of each arity, by arity.
     pub(crate) closure_values: Vec<u32>,
     /// The closure stub of `^<parameter> value`, by
@@ -608,9 +613,16 @@ pub(crate) struct AccessorEntries {
 ///   cell carries above its chain start, as `Mutator::slot_level_holds`
 ///   compares it first, then the public stubs' access; any other
 ///   receiver goes on to the leaf stub, which makes the rest of the check;
+/// - a nested class's accessor on a private or `super` chain, whose
+///   hidden slot the entry decided from N's or S's application: the
+///   receiver's guard compared with the one the entry recorded -- N's
+///   application's, or the running class's instances' -- as `act`'s
+///   materialization compares it, then the public nested-class stub's
+///   checks and load; any other receiver goes on to the leaf stub;
 /// - the leaf stub, for every other target machine code runs this way --
-///   a private or `super` slot accessor whose guard differs from the
-///   recorded one or whose field is past the stubs', a setter past
+///   a private or `super` slot accessor or nested class accessor whose
+///   guard differs from the recorded one or whose field is past the
+///   stubs', a setter past
 ///   `SETTER_STUBS`, a primitive that is a mirror send of a leaf-safe row,
 ///   a builtin class's accessor: the leaf runs `act`'s arm through the
 ///   shim (`Leaf::Act`) and answers its value, or the word no value is
@@ -644,7 +656,8 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         assembler.label(),
         assembler.label(),
     );
-    let (guarded_getter, guarded_setter) = (assembler.label(), assembler.label());
+    let (guarded_getter, guarded_setter, guarded_nested_class) =
+        (assembler.label(), assembler.label(), assembler.label());
     // The leaf stub as a cell names it, and `act`, past its entry, where
     // the guarded accessors go on with the return address already saved.
     let act_entry = assembler.label();
@@ -682,6 +695,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     };
     let guarded_getters = guarded(GETTER_STUBS, guarded_getter);
     let guarded_setters = guarded(SETTER_STUBS, guarded_setter);
+    let guarded_nested_classes = guarded(NESTED_CLASS_STUBS, guarded_nested_class);
     let nested_class = assembler.label();
     let nested_classes: Vec<Label> = (0..NESTED_CLASS_STUBS)
         .map(|index| {
@@ -841,6 +855,8 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             act,
         );
     }
+    macro_assembler.assembler().bind(guarded_nested_class);
+    emit_guarded_nested_class(&mut macro_assembler, [index, element, spare], decline, act);
     let closure_body = macro_assembler.assembler().label();
     let closure_values: Vec<Label> = (0..CLOSURE_VALUE_ARITIES)
         .map(|arity| {
@@ -958,6 +974,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         guarded_getters: guarded_getters.into_iter().map(offset).collect(),
         guarded_setters: guarded_setters.into_iter().map(offset).collect(),
         nested_classes: nested_classes.into_iter().map(offset).collect(),
+        guarded_nested_classes: guarded_nested_classes.into_iter().map(offset).collect(),
         closure_values: closure_values.into_iter().map(offset).collect(),
         values_of_parameters: values_of_parameters.into_iter().map(offset).collect(),
         culls: culls.into_iter().map(offset).collect(),
@@ -1251,6 +1268,58 @@ fn emit_guarded_accessor(
     decline: Label,
     act: Label,
 ) {
+    let access = match kind {
+        AccessorKind::Getter => GuardedAccess::Getter,
+        AccessorKind::Setter => GuardedAccess::Setter,
+    };
+    emit_guarded_access(macro_assembler, access, registers, decline, act);
+}
+
+/// The shared part of a nested class accessor's stub of a private or
+/// `super` chain, the hidden slot in the field's role: the guarded
+/// getter's compare of the receiver's guard with the one the entry
+/// recorded -- N's application's, or the running class's instances',
+/// which `act`'s materialization lets take the slot -- and its checks and
+/// load, then the public nested-class stub's check that the slot holds a
+/// made class. A slot that holds none -- nil, or a creation underway --
+/// declines, so that the interpreter makes the class or raises; every
+/// receiver the guard does not admit goes on to the leaf stub at `act`,
+/// which answers a class already made and declines anything else.
+/// `registers` are as `emit_guarded_accessor`'s.
+fn emit_guarded_nested_class(
+    macro_assembler: &mut MacroAssembler,
+    registers: [Register; 3],
+    decline: Label,
+    act: Label,
+) {
+    emit_guarded_access(
+        macro_assembler,
+        GuardedAccess::NestedClass,
+        registers,
+        decline,
+        act,
+    );
+}
+
+/// What a guarded stub does once the receiver's guard holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardedAccess {
+    /// Answers the field.
+    Getter,
+    /// Stores the send's argument into the field and answers the receiver.
+    Setter,
+    /// Answers the hidden slot's class, declining a slot that holds none.
+    NestedClass,
+}
+
+/// `emit_guarded_accessor`'s and `emit_guarded_nested_class`'s body.
+fn emit_guarded_access(
+    macro_assembler: &mut MacroAssembler,
+    access: GuardedAccess,
+    registers: [Register; 3],
+    decline: Label,
+    act: Label,
+) {
     let roles = macro_assembler.roles();
     let layout = crate::heap::Heap::machine_layout();
     let [recorded, element, spare] = registers;
@@ -1307,12 +1376,19 @@ fn emit_guarded_accessor(
         base: element,
         displacement: layout.fields_displacement,
     };
-    match kind {
-        AccessorKind::Getter => assembler.load(Width::Word64, answer, slot),
-        AccessorKind::Setter => {
+    match access {
+        GuardedAccess::Getter => assembler.load(Width::Word64, answer, slot),
+        GuardedAccess::Setter => {
             assembler.load(Width::Word64, answer, argument_slot(roles, 0));
             macro_assembler.store_with_barrier_at(receiver, slot, answer, spare);
             macro_assembler.assembler().move_register(answer, receiver);
+        }
+        // Nil and a creation's `SmallInteger` are no object: the public
+        // nested-class stub's test.
+        GuardedAccess::NestedClass => {
+            assembler.load(Width::Word64, answer, slot);
+            assembler.test_immediate(answer, layout.tag_mask);
+            assembler.jump_if(Condition::NotEqual, decline);
         }
     }
     macro_assembler.assembler().return_();

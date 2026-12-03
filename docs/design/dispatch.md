@@ -1146,7 +1146,14 @@ records with every handle taken out:
   protected site, N's for a private one, and S's for a `super` one, whose
   guard is S's application: a hidden slot's index is the same in every
   application over the one that declares it, since an application's
-  `nested_slot` extends its superclass application's;
+  `nested_slot` extends its superclass application's; and, for a private
+  or `super` site, the guard a receiver must have for that slot to be its
+  own -- N's application's, or the running class's instances' -- when the
+  receiver the entry was filled for has it, `DispatchId::NONE` otherwise
+  (`nested_guard`), which the cell carries above its chain start for the
+  guarded nested-class stub, as a private or `super` slot entry's; the
+  mixin and that guard lie behind one `Rc` (`NestedClassRecord`), so that
+  a target stays 16 bytes (`an_entry_stays_the_size_the_caches_were_measured_at`);
 - `Primitive` — the primitive, its level and its chain;
 - `Factory` — its chain and the factory's body, which the lookup found
   on the receiver's own metaclass, so a hit pushes it without reading the
@@ -1522,7 +1529,9 @@ filed under in the metaclass's method table, which the guard covers.
 A nested-class entry's hidden-slot index is no such read either: it is a
 function of the application the guard names, and a private hit uses it only
 for a receiver of the guard's application, a `super` hit only for one of the
-running class's, whose chain contains S -- which each compares first.
+running class's, whose chain contains S -- which each compares first, and
+machine code's guarded nested-class stub compares the receiver's guard
+with the one the entry recorded, one of those two.
 What the slot holds is read afresh on every send.
 
 A class object's own `class` field is not such a read: it is the metaclass
@@ -1603,7 +1612,8 @@ of the declarations it replaces, before it replaces anything (`StaleIds`,
 `Mutator::stale_after`), and vacates exactly the entries naming one, by the
 collection's criterion below (`InlineCaches::forget_stale`): a site's or a
 polymorphic slot's guard, a `Lexical` rule's N, a global entry's guard, a
-slot target's level and the guard it recorded, the verified pair, and a
+slot target's level and the guard it recorded, the verified pair, a
+nested-class target's recorded guard, and a
 nested-class accessor's target naming a replaced version -- the one entry
 whose guard, the enclosing object's application, the install leaves alone,
 and which would otherwise create the class of the old version; each with its

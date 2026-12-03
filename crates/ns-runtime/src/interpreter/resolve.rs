@@ -601,7 +601,8 @@ impl<'gc> Mutator<'gc> {
     /// the stub is named for (`jit::cell_entry`) -- a slot accessor on any
     /// chain but a handler's, a quick method or a builtin class's accessor,
     /// a primitive method or a send to the mirror of a leaf-safe row
-    /// (`MachineCall::Leaf`) -- and `None` for anything else the arm would
+    /// (`MachineCall::Leaf`), a nested class's accessor on a private or
+    /// `super` chain whose class is made -- and `None` for anything else the arm would
     /// answer, a step to push or an error, and for every other target,
     /// which the stub is never named for. Each arm it runs answers its
     /// value or `None` before it changed anything, so that the interpreter
@@ -651,6 +652,12 @@ impl<'gc> Mutator<'gc> {
                 return crate::interpreter::mirror::execute_sent_for_machine_code(
                     self, *row, arguments,
                 );
+            }
+            // A class already made, the one `act`'s arm answers without
+            // running anything; a class to make, a creation underway and
+            // an error are the interpreter's.
+            Resolved::NestedClass { mixin, field, .. } => {
+                return nested::made_class(self, receiver, mixin, *field);
             }
             _ => return None,
         }
