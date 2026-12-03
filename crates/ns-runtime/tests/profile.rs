@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use indoc::indoc;
 
-use ns_runtime::debugger::{Evaluation, LineBreakpoint, ModuleName};
+use ns_runtime::debugger::{Evaluation, LineBreakpoint, LogPart, ModuleName};
 use ns_runtime::trace_events::{
     BodyState, CodeTier, DeclinedStub, FreeCause, Listing, MissOutcome, ProfileKind, SendOutcome,
 };
@@ -1117,4 +1117,155 @@ fn a_global_cache_answer_is_counted_as_its_own() {
         ProfileKind::InterpretedSend(SendOutcome::GlobalHit).name(),
         "interpreted-send:global-hit"
     );
+}
+
+/// A loop whose first statement a conditioned breakpoint stands at,
+/// sending `probe:` in its condition, and whose second a logpoint stands
+/// at, sending `logged:` in its message: only the condition's and the
+/// message's evaluations send those two.
+const CONDITIONED: &str = indoc! {"
+    class Conditioned = Object new () (
+      public run = (
+        | sum ::= 0. |
+        1 to: 5 do: [:index |
+          sum:: sum + (self step: index).
+          sum:: sum + (self step: index)
+        ].
+        ^sum
+      )
+
+      public step: number = (
+        ^number
+      )
+
+      public probe: number = (
+        ^number
+      )
+
+      public logged: number = (
+        ^number
+      )
+    )
+"};
+
+/// The offset of the start of the `occurrence`th line of `source` that
+/// holds `text`, the first being 0.
+fn line_of(source: &str, text: &str, occurrence: usize) -> u32 {
+    let (found, _) = source
+        .match_indices(text)
+        .nth(occurrence)
+        .unwrap_or_else(|| panic!("the source holds {text}"));
+    let start = source[..found].rfind('\n').map_or(0, |newline| newline + 1);
+    u32::try_from(start).expect("a small source")
+}
+
+/// A breakpoint's condition and a logpoint's message are evaluated as the
+/// debugger evaluates any expression, and are no part of the program's
+/// run: their sends of `probe:` and `logged:` and the pushes they make
+/// are not counted, while the program's own sends of `step:` around them
+/// are. The condition holds at the fifth turn, whose stop shows it ran.
+/// With the JIT on, so that an evaluation's calls into machine code and
+/// its leaves count nothing either.
+// spec: vm.machine.tracing-changes-nothing
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_breakpoint_s_condition_and_a_logpoint_s_message_count_nothing() {
+    let module = ns_syntax::parse(CONDITIONED).expect("parse");
+    let resolved = ns_runtime::resolve(
+        module,
+        CONDITIONED.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    deterministic(&mut interpreter);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default().with(TraceCategory::Profile),
+            filter: TraceFilter::everything(),
+            printing: Printing::default(),
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Collector {
+            events: Rc::clone(&events),
+            listings: Rc::new(RefCell::new(Vec::new())),
+        }),
+    );
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let remote = interpreter.attach_debugger();
+    let statement = "sum:: sum + (self step: index)";
+    remote.send(Command::SetBreakpoints {
+        module: ModuleName::named("Conditioned"),
+        breakpoints: vec![
+            LineBreakpoint {
+                condition: Some(String::from("(self probe: index) = 5")),
+                ..LineBreakpoint::at_offset(line_of(CONDITIONED, statement, 0))
+            },
+            LineBreakpoint {
+                log: Some(vec![
+                    LogPart::Text(String::from("turn ")),
+                    LogPart::Expression(String::from("self logged: index")),
+                ]),
+                ..LineBreakpoint::at_offset(line_of(CONDITIONED, statement, 1))
+            },
+        ],
+    });
+    let agent = std::thread::spawn(move || {
+        let mut logged = Vec::new();
+        let mut stops = 0;
+        while logged.len() < 5 {
+            match remote.next_event(Duration::from_secs(10)) {
+                Some(Event::Breakpoints { .. } | Event::Continued) => {}
+                Some(Event::Logged { text, .. }) => logged.push(text),
+                Some(Event::Stopped { .. }) => {
+                    stops += 1;
+                    remote.send(Command::Continue);
+                }
+                other => panic!("an event of the run was expected, not {other:?}"),
+            }
+        }
+        // Held until the run ended, so that the run does not take the
+        // remote's departure for a detach.
+        (remote, logged, stops)
+    });
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let (remote, logged, stops) = agent.join().expect("the agent's thread");
+    drop(remote);
+    assert_eq!(stops, 1, "the condition held at the fifth turn alone");
+    assert_eq!(
+        logged,
+        ["turn 1", "turn 2", "turn 3", "turn 4", "turn 5"],
+        "the message was evaluated at every turn"
+    );
+    let events = events.take();
+    let counted = counted(&events);
+    for evaluated in ["Conditioned>>probe:", "Conditioned>>logged:"] {
+        assert!(
+            counted
+                .iter()
+                .all(|counted| counted.body != Some(evaluated)),
+            "{evaluated} is pushed by an evaluation alone: {counted:?}"
+        );
+    }
+    assert!(
+        counted
+            .iter()
+            .all(|counted| counted.body != Some("(unnamed)")),
+        "no evaluation's body: {counted:?}"
+    );
+    // The loop's block runs interpreted throughout, its body patched by
+    // the two breakpoints, so that each of its sends of `step:` is
+    // counted, whether `step:` was pushed or called in machine code.
+    let sends: u64 = of_group(&counted, "[] in Conditioned>>run", "interpreted-send")
+        .iter()
+        .filter(|counted| counted.receiver == Some("Conditioned"))
+        .map(|counted| counted.count)
+        .sum();
+    assert_eq!(sends, 10, "the program's sends of `step:`: {counted:?}");
 }
