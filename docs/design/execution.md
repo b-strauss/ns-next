@@ -14644,6 +14644,15 @@ sends and the inline caches in machine code.
   the Splay driver 23,904,719, and no stub's decline is counted. The
   optimizing tier expresses the seven rows too ("Inlining"), each an
   `IntegerBinary` of the row's operation through the same idiom.
+  Interim measurement (one pinned build of `master`, of the branch
+  before the stubs, with the stubs and with the nodes, `bench
+  --iterations 3`, three rounds, the processes pinned to the
+  performance cores): Havlak 771.9 to 773.2 ms on `master`, 692.7 to
+  696.5 ms before the stubs, 612.6 to 618.7 ms with them and 602.3 to
+  608.6 ms with the nodes; Mandelbrot 443.2 to 445.4 ms, 444.0 to
+  445.4 ms, 434.6 to 436.4 ms and 436.3 to 438.6 ms, its time its
+  `Float` arithmetic's. No micro source sends a bit operation, `\` or
+  `abs`, so none was timed.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
