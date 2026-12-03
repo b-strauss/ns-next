@@ -19,9 +19,27 @@ enum class MethodState { INTERPRETED, BASELINE, TWIN, OPTIMIZED, DEOPTIMIZED, AB
  * `code-zone` out, so that the copy's end would be heard, and
  * [cache] its inline cache's
  * state -- `mono`, `poly <n>` with the receivers it has seen since it was
- * last vacant, `mega` -- each null where the trace says nothing of it.
+ * last vacant, `mega` --, and how often the profile [counted] it, every
+ * way and receiver at its site summed over every batch, each null where
+ * the trace says nothing of it.
  */
-data class SendOutcome(val inlining: String?, val cache: String?)
+data class SendOutcome(val inlining: String?, val cache: String?, val counted: Long? = null)
+
+/**
+ * Where the profile counted (`docs/design/developer-tool.md`): the [body]
+ * and the instruction [at] it counted at, both null for a count of no
+ * site -- an allocation, a remembered store --, the [way] the run went,
+ * `<group>[:<detail>]`, and the [receiver]'s application, null where the
+ * way has none.
+ */
+data class ProfileSite(val body: Int?, val at: Int?, val way: String, val receiver: String?)
+
+/**
+ * What the ways of an interpreted entry begin with: such a count stands at
+ * its body's first instruction, where a send may stand too, and belongs
+ * to the body, never to the send.
+ */
+const val ENTRY_WAY = "interpreted-entry"
 
 /**
  * The most events a run keeps as such, the oldest dropped first: a run that
@@ -115,6 +133,11 @@ class TraceRun(
      */
     private val liveCopies = LinkedHashMap<CompileKey, List<Decision>>()
     private val caches = HashMap<SendKey, CacheHistory>()
+    private val countedSites = HashMap<ProfileSite, Long>()
+    private val countedWays = LinkedHashMap<String, Long>()
+
+    /** The sites counted at each instruction, by its body and index, which a send's hint reads: an entry's count, which stands at the body's first instruction, is no send's. */
+    private val countedAtSends = HashMap<SendKey, LinkedHashMap<ProfileSite, Long>>()
 
     /**
      * The optimizing compile whose outcome has not arrived yet, and the
@@ -195,6 +218,26 @@ class TraceRun(
 
     /** Every optimizing compile's plan, in the file's order. */
     val plans: List<PlanEntry> get() = plansInOrder
+
+    /** Whether a profile record arrived: the runtime counted for the run and delivered a batch. */
+    var hasProfile = false
+        private set
+
+    /**
+     * Every site the profile counted with its count, the `counted` records
+     * of every batch summed: the runtime delivers what it counted since its
+     * last delivery, at each debugger stop and at the run's end.
+     */
+    val profileSites: Map<ProfileSite, Long> get() = countedSites
+
+    /** Each way's total, the `profile-total` records of every batch summed, in the order the ways first came. */
+    val profileWays: Map<String, Long> get() = countedWays
+
+    /** How often the profile counted at the send [at] of [body], every way and receiver summed; null where it counted nothing there. */
+    fun profileCount(body: Int, at: Int): Long? = countedAtSends[SendKey(body, at)]?.values?.sum()
+
+    /** The sites the profile counted at the send [at] of [body], each with its count, in the order they first came. */
+    fun profileAt(body: Int, at: Int): Map<ProfileSite, Long> = countedAtSends[SendKey(body, at)] ?: emptyMap()
 
     /**
      * [entry]'s listing, read from [file]; on any thread, since it reads
@@ -320,7 +363,8 @@ class TraceRun(
         for (send in described.sends) {
             val inlining = inliningAtSends[SendKey(body, send.at)]?.outcome?.takeIf { inliningEnds() }
             val cache = send.site?.let { site -> caches[SendKey(root, site)]?.shortForm() }
-            if (inlining != null || cache != null) outcomes[send.at] = SendOutcome(inlining, cache)
+            val counted = profileCount(body, send.at)
+            if (inlining != null || cache != null || counted != null) outcomes[send.at] = SendOutcome(inlining, cache, counted)
         }
         return outcomes
     }
@@ -395,6 +439,12 @@ class TraceRun(
         recordedEvents.addLast(event)
         if (recordedEvents.size > KEPT_EVENTS) recordedEvents.removeFirst()
         val order = eventCount++
+        if (event.category == PROFILE) {
+            // A record of no compile's stretch, as every other.
+            leaveOpenCompile()
+            count(event)
+            return
+        }
         tally(event, order)
         val body = event.body
         if (event.category == INLINING) {
@@ -429,6 +479,25 @@ class TraceRun(
                     "freed" -> if (event.text("tier") == "optimized") copyGone(compileKey(body, event))
                 }
             }
+        }
+    }
+
+    /** Sums a profile record into the sites' and the ways' counts, which outlive the events [events] drops. */
+    private fun count(event: Event) {
+        hasProfile = true
+        val way = event.text("way") ?: return
+        val count = event.long("count") ?: return
+        when (event.event) {
+            "counted" -> {
+                val site = ProfileSite(event.body, event.integer("at"), way, event.text("receiver"))
+                countedSites.merge(site, count, Long::plus)
+                val body = site.body
+                val at = site.at
+                if (body != null && at != null && !way.startsWith(ENTRY_WAY)) {
+                    countedAtSends.getOrPut(SendKey(body, at)) { LinkedHashMap() }.merge(site, count, Long::plus)
+                }
+            }
+            "profile-total" -> countedWays.merge(way, count, Long::plus)
         }
     }
 
@@ -507,6 +576,7 @@ class TraceRun(
 
     private companion object {
         const val INLINING = "inlining"
+        const val PROFILE = "profile"
 
         /** What a block's name begins with before the name of its family's root. */
         const val BLOCK_PREFIX = "[] in "

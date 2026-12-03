@@ -287,7 +287,9 @@ class NewspeakRunConfigurationTest : BasePlatformTestCase() {
         )
     }
 
-    fun testAllSevenAreAll() {
+    fun testAllEightAreAll() {
+        // The runtime's categories in its order (`TraceCategory::ALL`): `--trace=all` is every one of them.
+        assertEquals(listOf("compile", "osr", "optimize", "inlining", "deoptimize", "code-zone", "caches", "profile"), TRACE_CATEGORIES)
         val run = configuration().apply {
             program = "/work/app/newspeak.json"
             options.traceCategories = TRACE_CATEGORIES.toMutableList()

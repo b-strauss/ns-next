@@ -32,9 +32,21 @@ fun navigate(
     body: Int,
     at: Int?,
     libraryDirectory: Path? = project.service<NewspeakCoreLibrary>().directory,
+) = navigateTo(project, run, body, libraryDirectory) { described -> rangeOf(described, at) }
+
+/**
+ * Opens [body]'s source at the range [rangeIn] answers of its description,
+ * as [navigate] does; nowhere where it answers none.
+ */
+fun navigateTo(
+    project: Project,
+    run: TraceRun,
+    body: Int,
+    libraryDirectory: Path? = project.service<NewspeakCoreLibrary>().directory,
+    rangeIn: (Body) -> SourceRange?,
 ) {
     val described = run.bodies[body] ?: return
-    val range = rangeOf(described, at) ?: return
+    val range = rangeIn(described) ?: return
     // A library body's file lies under the directory the project shows the shipped sources from.
     val path = bodySourcePath(described, libraryDirectory) ?: return
     withSourceFile(project, path) { file -> OpenFileDescriptor(project, file, range.startLine, range.startColumn).navigate(true) }

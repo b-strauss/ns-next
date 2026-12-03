@@ -37,6 +37,7 @@ import io.github.bstrauss.newspeak.devtool.TracedRuns
 import io.github.bstrauss.newspeak.devtool.WatchedMethods
 import io.github.bstrauss.newspeak.devtool.model.Body
 import io.github.bstrauss.newspeak.devtool.model.Event
+import io.github.bstrauss.newspeak.devtool.model.ProfileSite
 import io.github.bstrauss.newspeak.devtool.model.Send
 import io.github.bstrauss.newspeak.devtool.model.SourceRange
 import io.github.bstrauss.newspeak.devtool.model.TraceRun
@@ -454,16 +455,23 @@ class DecorationsService internal constructor(
         for (send in body.sends) {
             val outcome = outcomes[send.send.at] ?: continue
             if (!send.marker.isValid) continue
-            val text = listOfNotNull(outcome.inlining, outcome.cache).joinToString(" · ")
+            val counted = outcome.counted?.let { count -> NewspeakBundle.message("devtool.hint.counted", count.toString()) }
+            val text = listOfNotNull(outcome.inlining, outcome.cache, counted).joinToString(" · ")
             val events = listOfNotNull(
                 // The decision the hint shows, an installed copy's, never a refused or dropped compile's.
                 traced.inliningEvent(body.body.number, send.send.at),
                 send.send.site?.let { site -> summary().transitionAt[root to site] },
             )
-            val tooltip = "<html>" + events.joinToString("<br>") { event -> StringUtil.escapeXmlEntities(eventLine(event)) } + "</html>"
+            // The profile's lines are its sums over every batch, never one batch's event.
+            val lines = events.map(::eventLine) + traced.profileAt(body.body.number, send.send.at).map { (site, count) -> profileLine(site, count) }
+            val tooltip = "<html>" + lines.joinToString("<br>") { line -> StringUtil.escapeXmlEntities(line) } + "</html>"
             editor.inlayModel.addInlineElement(send.marker.endOffset, true, SendInlayRenderer(text, tooltip))?.let(decorations.inlays::add)
         }
     }
+
+    /** A profile's count at a send as `[profile] <way> <count>, receiver <application>`, the receiver left out where the way has none. */
+    private fun profileLine(site: ProfileSite, count: Long): String =
+        "[profile] ${site.way} $count" + (site.receiver?.let { receiver -> ", receiver $receiver" } ?: "")
 
     /** [event] as `[category] event name=value…`, its fields as the file has them. */
     private fun eventLine(event: Event): String = buildString {
