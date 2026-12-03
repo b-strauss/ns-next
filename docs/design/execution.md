@@ -13138,7 +13138,11 @@ deciding as the row stub of `value:sameAs:ifFail:` does
 the leaf -- a receiver that is an instance of the constant's own class,
 a future argument, an argument of the receiver's application
 (`r[vm.machine.row-stub-as-leaf]`) -- so that `nil == x`, `Value>>==`
-inlined, is a compare; `class`
+inlined, is a compare. The trapped bit lives on the `=` site of the one
+shared `Value>>==` body, so a single future, or object of the constant's
+application, compared there turns the expressed compare off for every
+later compile that inlines `Value>>==`, as a trap does for `==`'s
+identity arm; `class`
 (`Node::ClassOf`); the `SmallInteger` operations `IntegerBinary` has,
 each of whose rows that also takes a `Float` argument -- `Integer`'s
 `+ - * < > <= >= =` -- tries its mixed operation out of line where the

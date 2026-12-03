@@ -1174,10 +1174,13 @@ fn an_inlined_site_meeting_an_unseen_receiver_traps_and_is_recompiled_with_its_s
     );
 }
 
-/// `same:` compares `nil` with its argument by `==`, which `Value` answers
-/// by `=`: `run` sends it `nil`, `SmallInteger`s, an object and an
-/// instance of `nil`'s own class, `futures` futures whose values are `nil`
-/// and an integer, each loop counting the answers that are `true`.
+/// `same:` and `trueSame:` compare `nil` and `true` with their argument
+/// by `==`, which `Value` answers by `=`, and `falseEquals:` compares
+/// `false` by `=`: `run` sends them constants, `SmallInteger`s and an
+/// object, `instances` instances of `nil`'s and `true`'s own classes,
+/// `futures` futures whose values are constants and an integer, each loop
+/// counting the answers that are `true`, a `true` that should be `false`
+/// by a million.
 const CONSTANT_COMPARES: &str = indoc! {"
     class Subject usingPlatform: platform = Object new (
       |
@@ -1188,18 +1191,42 @@ const CONSTANT_COMPARES: &str = indoc! {"
       same: value = (
         ^nil == value
       )
+      trueSame: value = (
+        ^true == value
+      )
+      falseEquals: value = (
+        ^false = value
+      )
       public run = (
         |
           sum ::= 0.
           index ::= 0.
           thing = Thing new.
-          undefined = UndefinedObject new.
         |
         [index < 3000] whileTrue: [
           (self same: nil) ifTrue: [sum:: sum + 1].
           (self same: index) ifTrue: [sum:: sum + 1000000].
           (self same: thing) ifTrue: [sum:: sum + 1000000].
-          (self same: undefined) ifTrue: [sum:: sum + 1000].
+          (self trueSame: true) ifTrue: [sum:: sum + 10].
+          (self trueSame: false) ifTrue: [sum:: sum + 1000000].
+          (self trueSame: thing) ifTrue: [sum:: sum + 1000000].
+          (self falseEquals: false) ifTrue: [sum:: sum + 100].
+          (self falseEquals: nil) ifTrue: [sum:: sum + 1000000].
+          (self falseEquals: index) ifTrue: [sum:: sum + 1000000].
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public instances = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          undefined = UndefinedObject new.
+          truth = True new.
+        |
+        [index < 3000] whileTrue: [
+          (self same: undefined) ifTrue: [sum:: sum + 1].
+          (self trueSame: truth) ifTrue: [sum:: sum + 10].
           index:: index + 1.
         ].
         ^sum
@@ -1212,6 +1239,10 @@ const CONSTANT_COMPARES: &str = indoc! {"
         [index < 3000] whileTrue: [
           (self same: (Future computing: [nil])) ifTrue: [sum:: sum + 1].
           (self same: (Future computing: [index])) ifTrue: [sum:: sum + 1000000].
+          (self trueSame: (Future computing: [true])) ifTrue: [sum:: sum + 10].
+          (self trueSame: (Future computing: [nil])) ifTrue: [sum:: sum + 1000000].
+          (self falseEquals: (Future computing: [false])) ifTrue: [sum:: sum + 100].
+          (self falseEquals: (Future computing: [true])) ifTrue: [sum:: sum + 1000000].
           index:: index + 1.
         ].
         ^sum
@@ -1264,12 +1295,14 @@ fn send_for_integer(interpreter: &mut Interpreter, instance: &Root, selector: &s
     })
 }
 
-/// `nil == x` sends `Value>>==`, whose `self = other` reaches
-/// `value:sameAs:ifFail:` for `nil`: the plan of `same:` inlines `==` and,
-/// in it, expresses `=` as a compare for the constant receiver, declining
+/// `nil == x` and `true == x` send `Value>>==`, whose `self = other`
+/// reaches `value:sameAs:ifFail:` for the constant, and `false = x`
+/// reaches it at once: the plan of each of `same:`, `trueSame:` and
+/// `falseEquals:` expresses that `=` as a compare for the constant
+/// receiver -- inside the inlined `==` for the first two -- declining
 /// nothing as not expressed, and the optimized code answers as the
-/// interpreter -- `true` for `nil` and for an instance of `nil`'s own
-/// class, which `=` walks.
+/// interpreter, `true` for an instance of `nil`'s or `true`'s own class,
+/// which `=` walks.
 // spec: vm.machine.row-stub-as-leaf
 #[test]
 fn nil_equals_is_expressed_after_value_identity_is_inlined() {
@@ -1278,103 +1311,125 @@ fn nil_equals_is_expressed_after_value_identity_is_inlined() {
     use crate::jit::optimizing::tree::SnapshotTree;
     use crate::trace_events::InlineDecline;
 
-    let expected = 3000 + 3000 * 1000;
+    let (expected, instances) = (3000 * 111, 3000 * 11);
     let (mut interpreted, _, subject) = constant_compares(false);
     assert_eq!(
         send_for_integer(&mut interpreted, &subject, "run"),
         expected
+    );
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "instances"),
+        instances
     );
     let (mut interpreter, class, instance) = constant_compares(true);
     assert_eq!(
         send_for_integer(&mut interpreter, &instance, "run"),
         expected
     );
-    let (declined, expressed) = interpreter.enter(|mutator| {
-        let code = crate::interpreter::method_code(
-            mutator,
-            &class,
-            MethodSide::Instance,
-            Symbol::intern("same:"),
-        )
-        .expect("the method");
-        let base = mutator.caches.known_base(&code).expect("it ran");
-        let tree = SnapshotTree::take(
-            &code,
-            &mut mutator.heap,
-            &mutator.caches,
-            base,
-            None,
-            &Limits::STANDARD,
+    for selector in ["same:", "trueSame:", "falseEquals:"] {
+        let (declined, expressed) = interpreter.enter(|mutator| {
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                MethodSide::Instance,
+                Symbol::intern(selector),
+            )
+            .expect("the method");
+            let base = mutator.caches.known_base(&code).expect("it ran");
+            let tree = SnapshotTree::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &Limits::STANDARD,
+            );
+            let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
+            let declined: Vec<InlineDecline> = planned
+                .declined
+                .iter()
+                .map(|declined| declined.reason)
+                .collect();
+            let expressed = planned
+                .sites
+                .values()
+                .flat_map(|site| site.arms.iter())
+                .filter(|(_, _, arm)| {
+                    *arm == ArmPlan::Always(AlwaysInlined::Primitive(Primitive::Value(
+                        ValuePrimitive::SameAs,
+                    )))
+                })
+                .count();
+            (declined, expressed)
+        });
+        assert!(
+            !declined.contains(&InlineDecline::NotExpressed),
+            "{selector}: nothing declined as not expressed: {declined:?}"
         );
-        let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
-        let declined: Vec<InlineDecline> = planned
-            .declined
-            .iter()
-            .map(|declined| declined.reason)
-            .collect();
-        let expressed = planned
-            .sites
-            .values()
-            .flat_map(|site| site.arms.iter())
-            .filter(|(_, _, arm)| {
-                *arm == ArmPlan::Always(AlwaysInlined::Primitive(Primitive::Value(
-                    ValuePrimitive::SameAs,
-                )))
-            })
-            .count();
-        (declined, expressed)
-    });
-    assert!(
-        !declined.contains(&InlineDecline::NotExpressed),
-        "nothing declined as not expressed: {declined:?}"
+        assert_eq!(expressed, 1, "{selector}: the `=` is a compare");
+    }
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "instances"),
+        instances
     );
-    assert_eq!(expressed, 1, "the `=` inside `==` is a compare");
 }
 
-/// A future compared with `nil` in `same:`'s optimized code, where the
-/// compare is expressed, goes to the send, which forces it and compares
-/// its value: every answer is the interpreter's, `true` for a future
-/// whose value is `nil`.
+/// A future compared with `nil`, `true` or `false` in optimized code,
+/// where the compare is expressed, goes to the send, which forces it and
+/// compares its value: every answer is the interpreter's, `true` for a
+/// future whose value is the constant.
 // spec: vm.machine.row-stub-as-leaf
 // spec: vm.dispatch.future-seen-through
 #[test]
 fn the_constant_compare_goes_to_the_send_for_a_future() {
+    let expected = 3000 * 111;
     let (mut interpreted, _, subject) = constant_compares(false);
     assert_eq!(
         send_for_integer(&mut interpreted, &subject, "futures"),
-        3000
+        expected
     );
     let (mut interpreter, _, instance) = constant_compares(true);
     assert_eq!(
         send_for_integer(&mut interpreter, &instance, "run"),
-        3000 + 3000 * 1000
+        expected
     );
-    assert_eq!(
-        send_for_integer(&mut interpreter, &instance, "futures"),
-        3000
-    );
-    // The first future met the compare in optimized code and trapped
-    // there, inside `==`'s scope; a stress mode of the environment may
-    // have freed or left the copy before.
+    // Only the exits `futures` makes count: `run` met no argument the
+    // compare leaves to the send, so no site of it has trapped yet.
+    interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+    let first = send_for_integer(&mut interpreter, &instance, "futures");
+    // The first futures met the compares in optimized code and trapped
+    // there, inside `==`'s scope and at `falseEquals:`'s own `=`; a
+    // stress mode of the environment may have freed or left the copies
+    // before.
     let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
         name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
     });
     if !a_stress_mode_is_on {
-        let trapped_in_identity = interpreter.enter(|mutator| {
-            let recorder = mutator.jit.recorder.as_ref().expect("recording");
-            recorder.exits.iter().any(|exit| {
-                exit.trapped
-                    && exit
-                        .frames
-                        .first()
-                        .is_some_and(|frame| frame.selector == Some(Symbol::intern("==")))
+        let trapped_in = |interpreter: &mut Interpreter, selector: &str| {
+            interpreter.enter(|mutator| {
+                let recorder = mutator.jit.recorder.as_ref().expect("recording");
+                recorder.exits.iter().any(|exit| {
+                    exit.trapped
+                        && exit
+                            .frames
+                            .first()
+                            .is_some_and(|frame| frame.selector == Some(Symbol::intern(selector)))
+                })
             })
-        });
-        assert!(trapped_in_identity, "a future trapped at the compare");
+        };
+        assert!(
+            trapped_in(&mut interpreter, "=="),
+            "a future trapped at the compare inside `==`"
+        );
+        assert!(
+            trapped_in(&mut interpreter, "falseEquals:"),
+            "a future trapped at `false =`"
+        );
     }
+    assert_eq!(first, expected);
     assert_eq!(
         send_for_integer(&mut interpreter, &instance, "futures"),
-        3000
+        expected
     );
 }
 
