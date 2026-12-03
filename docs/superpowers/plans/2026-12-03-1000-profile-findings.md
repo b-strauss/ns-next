@@ -72,6 +72,8 @@ Motivating reading: CD, one iteration -- 3,702 compiled, 3,657 abandoned, 3,629 
 
 ### Task 2: Only a body's own exits spend its exit budget
 
+Moved behind the transition topic (user, 2026-12-03): implemented as 719a7fa6/6b9a1cce, reverted, recorded in OPEN-WORK.
+
 Motivating reading: Havlak -- 147 abandoned, 147 revived, 391,640 abandoned entries, started by `push-refused:accessor receiver={Som/IdentityDictionary}` (387 and 305) while a new `IdentityDictionary`'s `IdentityEntry` class is not made yet; CD's cascade, in which callers of an abandoned callee are refused through the refusing stub and abandoned in turn.
 
 **Files:**

@@ -1177,6 +1177,50 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
 
 ## Planned: performance and representation
 
+- **A call from machine code into a callee without machine code as a
+  transition, Cog's arrangement** (decided with the user on 2026-12-03,
+  a topic of its own). Today such a call is a full exit: the stretch of
+  compiled frames is materialized (about seven frames per exit on
+  `bench_signal`), the send is dispatched again by the run loop, and each
+  frame returns through the run loop, about 150 to 190 ns more a call
+  than running the caller interpreted. The arrangement is Cog's: each
+  compiled call keeps its return address in a word of its activation
+  frame, machine code runs on the activation stack, a frame is
+  materialized lazily when an observer needs it, and a code compaction
+  remaps those words. It changes `r[vm.machine.no-return-address-at-safepoint]`,
+  `r[vm.heap.no-native-frame-below-safepoint]`,
+  `r[vm.machine.entry-returns-to-its-caller]`,
+  `r[vm.machine.exited-frame-returns-through-loop]` and
+  `r[vm.machine.observers-after-exit]` (today every frame reads as
+  interpreted from the exit on; every observer -- the collector's
+  pre-pass, the unwinder, the debugger, the image writer, the handler
+  search -- would map a frame's code and program counter when it first
+  looks), and `r[vm.machine.compaction-remaps-every-holder]` gains the
+  frame words. Prior art: Cog's `interpretMethodFromMachineCode`, which
+  gives the new interpreted frame the machine-code return address as its
+  saved instruction pointer, its return into a machine-code frame
+  (`maybeReturnToMachineCodeFrame`) and the remap of return addresses in
+  stack frames at a compaction (`updateStackZoneReferencesToCompiledCodePreCompaction`);
+  HotSpot's c2i adapters (`gen_c2i_adapter`, which builds an interpreter
+  frame and jumps to the interpreter entry under the compiled caller's
+  return address); V8 Sparkplug's `InterpreterEntryTrampoline`, a call
+  that is a call. The citations with their lines are sections B and A5
+  of `.temp/c2i-research.md`.
+
+  It enables the exit-budget rule (i): a refusal at a call that the
+  callee caused spends no exit budget of the caller's. The user decided
+  the rule; it was implemented once and reverted, because without the
+  transition it costs `bench_signal` 17 to 20% (a caller no longer
+  abandoned keeps exiting where running interpreted would be faster),
+  while it takes Havlak from 147 abandoned bodies to none. It is redone
+  once the transition makes the exits cheap.
+
+  Related and open: the activation mirror rows (`currentActivation:`,
+  `activationNextHandler:`, `activationHandlerClass:`,
+  `activation:handlerActive:`, `exceptionCaught:at:`), each an exit
+  today, would run without one only if they read the activation stack
+  from machine code (section C of the research file);
+  `object:inheritsMixinOf:` could become a leaf independently of both.
 - **Templates for `Integer`'s bit operations** (decided with the user on
   2026-11-09 to be an item of its own). `<<`, `>>`, `bitAnd:`, `bitOr:`
   and `bitXor:` are mirror method leaf calls in machine code, about
