@@ -2843,7 +2843,9 @@ operand that is a future, for which the leaf declines so that the
 future is seen through, is always the leaf's, and so is every case the
 leaf decides by more than the words the stub reads -- `value:sameAs:ifFail:`'s
 stub answers only for a `nil`, `true` or `false` receiver and an
-argument that is no future and no instance of the receiver's own class.
+argument that is no future and no object of the receiver's application,
+whose dispatch id is the receiver's, as `UndefinedObject new`'s is
+`nil`'s.
 
 Protects:
 [`semantics.value.identity`](language/semantics.md#r-semantics.value.identity),

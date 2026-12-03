@@ -1052,7 +1052,8 @@ impl MachineCall {
 /// answers most -- a receiver of its format and a `SmallInteger` index
 /// in range, and for `at:put:` on a ByteArray a byte to store; a `Float`
 /// operation's operands it takes; a `nil`, `true` or `false` receiver
-/// of `=` and an argument no future -- in machine code
+/// of `=` and an argument that is no future and no object of the
+/// receiver's application (its dispatch id) -- in machine code
 /// (`jit::targets::assemble_accessor_stubs`). Each row marked with one
 /// has a stub of its own (`row_stub_index`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1072,8 +1073,9 @@ pub enum RowStub {
     Float,
     /// `Value>>=` with a `nil`, `true` or `false` receiver, decided as
     /// `builtins::value`'s `constant_identity` decides it before the walk
-    /// (`MacroAssembler::constant_identity`); a future and an instance of
-    /// the constant's own class are the leaf's.
+    /// (`MacroAssembler::constant_identity`); a future and an object of
+    /// the receiver's application -- its header guard the receiver's
+    /// dispatch id, as `UndefinedObject new`'s is -- are the leaf's.
     ConstantIdentity,
 }
 

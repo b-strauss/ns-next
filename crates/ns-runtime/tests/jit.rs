@@ -12642,10 +12642,16 @@ mod support;
 /// `nil`, `true` and `false` compared, by `=` and by `==`, with futures
 /// whose values are `nil`, `true` and `3`, and with instances of the
 /// constants' own classes, after each comparing method's cell has
-/// recorded `Value>>=` for an argument that is neither: each answer sets
-/// its bit when it is `true`.
+/// recorded `Value>>=` for an argument that is neither; then, on the
+/// receiver's side, futures, `3` and two equal `Point`s compared through
+/// sites whose cells were filled for `nil` and for a `Point`, so that a
+/// receiver other than the three constants reaches the stub: each answer
+/// sets its bit when it is `true`. A `Probe` compares itself while it is
+/// under construction, which the leaf refuses for the receiver whatever
+/// the argument. The subject is a value, so that `Point` and `Probe`,
+/// value classes, may be nested in it.
 const CONSTANTS_AND_FUTURES: &str = indoc! {"
-    class Subject usingPlatform: platform = Object new (
+    class Subject usingPlatform: platform = Value new (
       |
         Future = platform kernel Future.
       |
@@ -12666,8 +12672,56 @@ const CONSTANTS_AND_FUTURES: &str = indoc! {"
         ^false == value.
       )
 
+      class Point x: abscissa y: ordinate = Value new (
+        |
+          public x = abscissa.
+          public y = ordinate.
+        |
+      ) ()
+
+      class Probe = Value new (
+        |
+          public refused = [(equal: self to: self) & false] on: Error do: [:error | true].
+        |
+      ) ()
+
+      equal: left to: right = (
+        ^left = right.
+      )
+
+      identical: left to: right = (
+        ^left == right.
+      )
+
       bit: boolean at: position = (
         ^boolean ifTrue: [position] ifFalse: [0].
+      )
+
+      receiverSide = (
+        |
+          future
+          refusals ::= 0.
+        |
+        1 to: 10 do: [:index | Probe new refused ifTrue: [refusals:: refusals + 1]].
+        1 to: 100 do: [:index |
+          (equal: nil to: index) ifTrue: [^-1].
+          (identical: nil to: index) ifTrue: [^-1].
+          (equal: (Point x: 1 y: index) to: (Point x: 2 y: index)) ifTrue: [^-1].
+          (identical: (Point x: 1 y: index) to: (Point x: 2 y: index)) ifTrue: [^-1].
+        ].
+        future:: Future computing: [3].
+        ^(bit: (identical: (Future computing: [nil]) to: nil) at: 1)
+            + (bit: (equal: (Future computing: [nil]) to: nil) at: 2)
+            + (bit: (identical: (Future computing: [3]) to: nil) at: 4)
+            + (bit: (equal: (Future computing: [3]) to: nil) at: 8)
+            + (bit: (identical: future to: future) at: 16)
+            + (bit: (equal: future to: future) at: 32)
+            + (bit: (equal: 3 to: 3) at: 64)
+            + (bit: (identical: 3 to: 3) at: 128)
+            + (bit: (equal: (Point x: 1 y: 2) to: (Point x: 1 y: 2)) at: 256)
+            + (bit: (identical: (Point x: 1 y: 2) to: (Point x: 1 y: 2)) at: 512)
+            + (bit: (equal: (Point x: 1 y: 2) to: (Point x: 1 y: 3)) at: 1024)
+            + (bit: refusals = 10 at: 2048).
       )
 
       public run = (
@@ -12692,7 +12746,8 @@ const CONSTANTS_AND_FUTURES: &str = indoc! {"
             + (bit: (trueEquals: True new) at: 1024)
             + (bit: (falseIdentical: True new) at: 2048)
             + (bit: (nilEquals: nil) at: 4096)
-            + (bit: (trueEquals: true) at: 8192).
+            + (bit: (trueEquals: true) at: 8192)
+            + (receiverSide * 16384).
       )
     ) : ()
 "};
@@ -12717,8 +12772,15 @@ ns_runtime::for_each_lowering! {
     // spec: vm.machine.row-stub-as-leaf
     // spec: vm.dispatch.future-seen-through
     fn constant_identity_answers_as_the_leaf_for_a_future(lowering) {
+        // The reference lowering sends every send uncached, so its half
+        // never reaches the stub: it holds the program to the interpreter
+        // under the JIT, and the optimized half holds the stub.
         let interpreted = constants_and_futures(lowering, false);
-        assert_eq!(interpreted, 1 + 2 + 4 + 8 + 256 + 512 + 1024 + 4096 + 8192);
+        let receiver_side = 1 + 2 + 16 + 32 + 64 + 128 + 256 + 512 + 2048;
+        assert_eq!(
+            interpreted,
+            1 + 2 + 4 + 8 + 256 + 512 + 1024 + 4096 + 8192 + receiver_side * 16384
+        );
         assert_eq!(constants_and_futures(lowering, true), interpreted);
     }
 }
