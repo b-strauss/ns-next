@@ -472,7 +472,7 @@ pub(crate) enum Node {
     /// `program_counter` again, so that the interpreter decides, and
     /// raises, what the leaf would.
     IndexedLoad {
-        kind: IndexedKind,
+        kind: LoadKind,
         value: ValueId,
         object: ValueId,
         index: ValueId,
@@ -517,14 +517,22 @@ pub(crate) enum Node {
     EliminatedBlock { value: ValueId, block: EliminatedId },
 }
 
-/// What an inlined indexed access reads or writes (`Node::IndexedLoad`,
-/// `Node::IndexedStore`): an `Array`'s elements, a `ByteArray`'s bytes, or
-/// a String's or a Symbol's code points, which are only read.
+/// What an inlined indexed access reads or writes at the element's
+/// address (`Node::IndexedLoad`, `Node::IndexedStore`): an `Array`'s
+/// elements, or a `ByteArray`'s bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexedKind {
     Array,
     ByteArray,
-    String,
+}
+
+/// What an inlined `at:` reads (`Node::IndexedLoad`): an element at its
+/// address, or a String's or a Symbol's code point, which no store
+/// writes -- so that a store into a String is no node the graph can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoadKind {
+    Element(IndexedKind),
+    CodePoint,
 }
 
 /// What an inlined `size` counts (`Node::IndexedSize`): an `Array`'s
@@ -653,7 +661,7 @@ impl Node {
             Node::FloatOperation { operation, .. } => ValueKind::of_float_operation(*operation),
             Node::IdentityCompare { .. } => ValueKind::Boolean,
             Node::IndexedLoad {
-                kind: IndexedKind::ByteArray | IndexedKind::String,
+                kind: LoadKind::Element(IndexedKind::ByteArray) | LoadKind::CodePoint,
                 ..
             }
             | Node::IndexedSize { .. } => ValueKind::SmallInteger,
@@ -669,7 +677,7 @@ impl Node {
             | Node::FieldStore { .. }
             | Node::ClassOf { .. }
             | Node::IndexedLoad {
-                kind: IndexedKind::Array,
+                kind: LoadKind::Element(IndexedKind::Array),
                 ..
             }
             | Node::IndexedStore { .. }
@@ -743,7 +751,7 @@ impl Node {
             | Node::IndexedLoad { .. }
             | Node::IndexedSize { .. }
             | Node::IndexedStore {
-                kind: IndexedKind::ByteArray | IndexedKind::String,
+                kind: IndexedKind::ByteArray,
                 ..
             }
             | Node::TrapIfNil { .. }

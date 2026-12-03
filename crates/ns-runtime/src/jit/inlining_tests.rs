@@ -1441,13 +1441,19 @@ fn the_constant_compare_goes_to_the_send_for_a_future() {
 /// `arraySize:`, `textSize:` and `element:of:` in loops: `run` reads them
 /// in range, `edges` at the indices the leaf refuses -- 0, one past the
 /// size, `true`, whose word shifted as a `SmallInteger`'s would be 2 --
-/// and through a future index, which the leaf sees through.
+/// and through a future index, which the leaf sees through;
+/// `wideEdges` one past a wide string's size; and `formatEdges` sizes an
+/// instance of a program's subclass of `Array` and of `String`, of no
+/// Array's and no string's format, which the leaves decline and the
+/// superclasses refuse.
 const SIZES_AND_ELEMENTS: &str = indoc! {"
     class Subject usingPlatform: platform = Value new (
       |
         Future = platform kernel Future.
       |
     ) (
+      class Row = Array () ()
+      class Text = String () ()
       arraySize: array = (
         ^array size
       )
@@ -1487,8 +1493,51 @@ const SIZES_AND_ELEMENTS: &str = indoc! {"
         ].
         ^sum
       )
+      public wideEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ([self element: 4 of: 'ΩmΣ'] on: Error do: [:error | 1]).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public formatEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ([self arraySize: Row new] on: Error do: [:error | 1])
+              + ([self textSize: Text new] on: Error do: [:error | 10]).
+          index:: index + 1.
+        ].
+        ^sum
+      )
     )
 "};
+
+/// Whether an exit `interpreter`'s recorder holds trapped in a scope of
+/// `selector`, its innermost frame; always when a stress mode of the
+/// environment is on, which may have freed or left the copies before.
+fn trapped_in(interpreter: &mut Interpreter, selector: &str) -> bool {
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+    });
+    a_stress_mode_is_on
+        || interpreter.enter(|mutator| {
+            let recorder = mutator.jit.recorder.as_ref().expect("recording");
+            recorder.exits.iter().any(|exit| {
+                exit.trapped
+                    && exit
+                        .frames
+                        .first()
+                        .is_some_and(|frame| frame.selector == Some(Symbol::intern(selector)))
+            })
+        })
+}
 
 /// What `SIZES_AND_ELEMENTS`'s `run` answers: each turn an Array of 5,
 /// two strings of 7 and 3 code points, and the code points of `forward`
@@ -1572,46 +1621,52 @@ fn sizes_and_a_string_s_element_are_expressed() {
 }
 
 /// A String's `at:` in optimized code, where it is expressed, goes to the
-/// send for every index the leaf refuses and for a future index, which
-/// the leaf sees through: every answer is the interpreter's.
+/// send for every index the leaf refuses, a wide string's one past its
+/// size among them, and for a future index, which the leaf sees through;
+/// and a `size` met by an instance of a program's subclass of `Array` or
+/// `String` goes to the send, which the leaf declines and the superclass
+/// refuses: every answer is the interpreter's. Such a receiver traps at
+/// the type-case's guard, since its application is not the arm's; the
+/// size node's own test of the format is reached by no program, an arm's
+/// guard admitting only instances of the Array's or the String's own
+/// application, whose format is that row's.
 // spec: vm.machine.row-stub-as-leaf
 // spec: vm.dispatch.future-seen-through
 #[test]
 fn a_string_s_element_goes_to_the_send_at_its_bounds() {
-    let expected = 3000 * (1 + 10 + 100 + 111);
     let (mut interpreted, _, subject) = subject_of(SIZES_AND_ELEMENTS, false);
-    assert_eq!(
-        send_for_integer(&mut interpreted, &subject, "edges"),
-        expected
-    );
-    let (mut interpreter, _, instance) = subject_of(SIZES_AND_ELEMENTS, true);
-    assert_eq!(
-        send_for_integer(&mut interpreter, &instance, "run"),
-        sizes_and_elements_run()
-    );
-    interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
-    let first = send_for_integer(&mut interpreter, &instance, "edges");
-    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
-        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
-    });
-    if !a_stress_mode_is_on {
-        let trapped = interpreter.enter(|mutator| {
-            let recorder = mutator.jit.recorder.as_ref().expect("recording");
-            recorder.exits.iter().any(|exit| {
-                exit.trapped
-                    && exit
-                        .frames
-                        .first()
-                        .is_some_and(|frame| frame.selector == Some(Symbol::intern("element:of:")))
-            })
-        });
-        assert!(trapped, "an index out of range trapped at `at:`");
+    // Each probe in a subject of its own, whose copies `run` made: a site
+    // that trapped is sent, never expressed, in every later compile.
+    for (selector, expected, trapped) in [
+        ("edges", 3000 * (1 + 10 + 100 + 111), &["element:of:"][..]),
+        ("wideEdges", 3000, &["element:of:"][..]),
+        ("formatEdges", 3000 * 11, &["arraySize:", "textSize:"][..]),
+    ] {
+        assert_eq!(
+            send_for_integer(&mut interpreted, &subject, selector),
+            expected,
+            "{selector} interpreted"
+        );
+        let (mut interpreter, _, instance) = subject_of(SIZES_AND_ELEMENTS, true);
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, "run"),
+            sizes_and_elements_run()
+        );
+        interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+        let first = send_for_integer(&mut interpreter, &instance, selector);
+        for scope in trapped {
+            assert!(
+                trapped_in(&mut interpreter, scope),
+                "{selector}: a refused case trapped in `{scope}`"
+            );
+        }
+        assert_eq!(first, expected, "{selector}");
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, selector),
+            expected,
+            "{selector} again"
+        );
     }
-    assert_eq!(first, expected);
-    assert_eq!(
-        send_for_integer(&mut interpreter, &instance, "edges"),
-        expected
-    );
 }
 
 /// `store:` stores a young `Array` into the `item` slot of `holder`

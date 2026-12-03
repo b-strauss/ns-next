@@ -13157,8 +13157,9 @@ eden, emitted by the very code the baseline's row stubs run
 (`floats::emit`), declining to a trap where the row's leaf decides --
 stage 5 unboxes it; `Array`'s and `ByteArray`'s `at:` and `at:put:`
 (`Node::IndexedLoad`, `Node::IndexedStore`), their bounds and kinds
-checked by traps; and a String's `at:` (`IndexedKind::String`) and an
-`Array`'s and a String's `size` (`Node::IndexedSize`), emitted by the
+checked by traps; and a String's `at:` (`LoadKind::CodePoint`, a load
+no store can name) and an `Array`'s and a String's `size`
+(`Node::IndexedSize`), emitted by the
 very idioms the row stubs run (`MacroAssembler::load_code_point`,
 `load_array_size`, `load_string_size`), every receiver of another
 format and every index the leaf refuses a trap (decided with the user

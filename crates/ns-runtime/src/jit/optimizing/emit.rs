@@ -45,7 +45,8 @@ use ns_assembler::{Condition, Label, Memory, Register, Width};
 
 use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, Spot};
 use super::graph::{
-    BlockId, ClassStart, End, Graph, IndexedKind, Node, ScopeId, SizedKind, ValueId, ValueKind,
+    BlockId, ClassStart, End, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind, ValueId,
+    ValueKind,
 };
 use super::liveness::poll_target;
 use super::metadata::{Metadata, PollSource};
@@ -542,11 +543,6 @@ impl Emitter<'_> {
                 let size = macro_assembler.temporary(temporaries.left);
                 macro_assembler.load_byte_address(object, index_copy, address, size, failed);
             }
-            // A String's code point is read by `code_point`, and the graph
-            // stores into no String (`build::expressed_primitive`).
-            IndexedKind::String => {
-                unreachable!("internal: a String's element has no address of its own")
-            }
         }
         address
     }
@@ -978,7 +974,7 @@ impl Emitter<'_> {
                     self.trap_out_of_line(body, use_position, *program_counter, scope, None);
                 let layout = Heap::machine_layout();
                 let loaded = match kind {
-                    IndexedKind::Array => {
+                    LoadKind::Element(kind @ IndexedKind::Array) => {
                         let element = Self::indexed_address(body, *kind, object, index, failed);
                         let macro_assembler = &mut body.macro_assembler;
                         let loaded = macro_assembler
@@ -987,7 +983,7 @@ impl Emitter<'_> {
                         assembler.load(Width::Word64, loaded, word_at(element));
                         loaded
                     }
-                    IndexedKind::ByteArray => {
+                    LoadKind::Element(kind @ IndexedKind::ByteArray) => {
                         let element = Self::indexed_address(body, *kind, object, index, failed);
                         let macro_assembler = &mut body.macro_assembler;
                         let loaded = macro_assembler
@@ -998,7 +994,7 @@ impl Emitter<'_> {
                         assembler.or_immediate(loaded, layout.small_integer_tag);
                         loaded
                     }
-                    IndexedKind::String => Self::code_point(body, object, index, failed),
+                    LoadKind::CodePoint => Self::code_point(body, object, index, failed),
                 };
                 if let Some(target) = defined_in(*value) {
                     body.macro_assembler.move_register(target, loaded);
@@ -1072,9 +1068,6 @@ impl Emitter<'_> {
                         assembler.move_register(byte, source);
                         assembler.shift_right_logical(byte, layout.tag_bits);
                         assembler.store(Width::Byte, word_at(element), byte);
-                    }
-                    IndexedKind::String => {
-                        unreachable!("internal: no String is stored into (`indexed_address`)")
                     }
                 }
             }

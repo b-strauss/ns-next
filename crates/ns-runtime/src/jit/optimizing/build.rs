@@ -66,7 +66,7 @@ use crate::mixin::{DispatchId, QuickConstant};
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, Node, Phi, ScopeId, SizedKind, ValueId, ValueKind, tainted_at,
+    IndexedKind, LoadKind, Node, Phi, ScopeId, SizedKind, ValueId, ValueKind, tainted_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -769,7 +769,7 @@ enum Expressed {
     /// `class`.
     ClassOf,
     /// `at:`.
-    IndexedLoad(IndexedKind),
+    IndexedLoad(LoadKind),
     /// `size`.
     IndexedSize(SizedKind),
     /// `at:put:`.
@@ -1798,13 +1798,13 @@ fn expressed_primitive(
         (Primitive::Object(ObjectPrimitive::Identical), 1) => Expressed::Identity,
         (Primitive::Value(ValuePrimitive::SameAs), 1) => Expressed::ConstantIdentity,
         (Primitive::Collection(CollectionPrimitive::ElementAt), 1) => {
-            Expressed::IndexedLoad(IndexedKind::Array)
+            Expressed::IndexedLoad(LoadKind::Element(IndexedKind::Array))
         }
         (Primitive::Collection(CollectionPrimitive::ElementAtPut), 2) => {
             Expressed::IndexedStore(IndexedKind::Array)
         }
         (Primitive::Bytes(BytePrimitive::ElementAt), 1) => {
-            Expressed::IndexedLoad(IndexedKind::ByteArray)
+            Expressed::IndexedLoad(LoadKind::Element(IndexedKind::ByteArray))
         }
         (Primitive::Bytes(BytePrimitive::ElementAtPut), 2) => {
             Expressed::IndexedStore(IndexedKind::ByteArray)
@@ -1815,7 +1815,7 @@ fn expressed_primitive(
         (Primitive::String(StringPrimitive::Size), 0) => Expressed::IndexedSize(SizedKind::String),
         // A String is read, never stored into: its `at:put:` is no row.
         (Primitive::String(StringPrimitive::ElementAt), 1) => {
-            Expressed::IndexedLoad(IndexedKind::String)
+            Expressed::IndexedLoad(LoadKind::CodePoint)
         }
         (Primitive::Integer(integer), 1) => Expressed::Integer(match integer {
             IntegerPrimitive::Add => IntegerOperation::Add,
