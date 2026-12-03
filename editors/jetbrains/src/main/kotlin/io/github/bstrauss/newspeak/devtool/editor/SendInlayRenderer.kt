@@ -14,8 +14,10 @@ import java.awt.Rectangle
 /**
  * The hint after a send's selector (`docs/design/developer-tool.md`,
  * decision 27): [text] what became of the send -- `inlined` or
- * `declined: <reason>` -- and its inline cache's state, [tooltip] the
- * fields of the events that said so, shown on hover.
+ * `declined: <reason>` --, its inline cache's state and, in a run with a
+ * profile, how often it was counted, `counted <n>`; [tooltip] the fields
+ * of the events that said so and the profile's ways and receivers at the
+ * send with their counts, shown on hover.
  */
 class SendInlayRenderer(val text: String, val tooltip: String) : EditorCustomElementRenderer {
     override fun calcWidthInPixels(inlay: Inlay<*>): Int =

@@ -1477,17 +1477,19 @@ fn a_traced_session_writes_its_own_file() {
 }
 
 /// The overview's lists, in the order `debug_trace` writes them.
-const TRACE_LISTS: [&str; 5] = [
+const TRACE_LISTS: [&str; 7] = [
     "installs",
     "abandoned",
     "deoptimized",
     "optimized",
     "declined",
+    "profile",
+    "profile-sites",
 ];
 
 /// A traced session's stop says in one `trace:` line how much its trace
 /// holds and which call answers the overview, and `debug_trace` answers
-/// the five lists, a compiled method among the installs by its number --
+/// the seven lists, a compiled method among the installs by its number --
 /// none on a target without a JIT -- as does `debug_stop`'s summary.
 #[test]
 fn a_traced_stop_says_its_trace() {
@@ -1530,7 +1532,7 @@ fn a_traced_stop_says_its_trace() {
     );
     assert!(
         overview.contains(
-            "\ntraced: compile, osr, optimize, inlining, deoptimize, code-zone, caches; listed: code, inlining\n"
+            "\ntraced: compile, osr, optimize, inlining, deoptimize, code-zone, caches, profile; listed: code, inlining\n"
         ),
         "{overview}"
     );
@@ -1702,6 +1704,308 @@ fn a_method_s_journal_names_its_bodies() {
     } else {
         assert!(copies.is_empty(), "{square}");
     }
+}
+
+/// A loop of six turns, each sending `printString` to the turn's index,
+/// whose line 16 a breakpoint stops at in the third turn alone, so that
+/// the run stops once, between the second turn's send and the third's.
+const A_PROFILED_LOOP: &str = indoc! {"
+    class Demo = Object new () (
+      square: number = (
+        ^number * number.
+      )
+
+      sum: limit = (
+        | total ::= 0. |
+        1 to: limit do: [:value | total:: total + (square: value)].
+        ^total
+      )
+
+      public main: platform args: arguments = (
+        | result ::= 0. index ::= 0. text |
+        [index < 6] whileTrue: [
+          index:: index + 1.
+          text:: index printString.
+          result:: result + (sum: 100).
+        ].
+        platform transcript show: result printString; newLine.
+      )
+    )
+"};
+
+/// `debug_start` of `A_PROFILED_LOOP`, tracing the profile, stopped at
+/// its breakpoint in the third turn.
+fn profiled_start(server: &mut McpServer, path: &Path) {
+    let stopped = server.succeed(
+        "debug_start",
+        json!({
+            "program": path,
+            "trace": "profile",
+            "breakpoints": [{ "location": location(path, 16), "condition": "index = 3" }],
+        }),
+    );
+    assert!(
+        started(&stopped).1.starts_with("stopped: breakpoint"),
+        "{stopped}"
+    );
+}
+
+/// The profile's batches among `records`, in the file's order: each the
+/// `counted` records since the batch before and the `profile-total`
+/// records that close it.
+fn profile_batches(records: &[Value]) -> Vec<(Vec<&Value>, Vec<&Value>)> {
+    let mut batches = Vec::new();
+    let mut counted = Vec::new();
+    let mut totals: Vec<&Value> = Vec::new();
+    for record in records {
+        if record["category"] != "profile" {
+            continue;
+        }
+        if record["event"] == "profile-total" {
+            totals.push(record);
+            continue;
+        }
+        if !totals.is_empty() {
+            batches.push((std::mem::take(&mut counted), std::mem::take(&mut totals)));
+        }
+        counted.push(record);
+    }
+    if !totals.is_empty() {
+        batches.push((counted, totals));
+    }
+    batches
+}
+
+/// Every batch of `records`: its records of the shape the trace file
+/// gives them, every body counted at described before it, and each total
+/// the sum of its batch's counts of its way.
+fn check_batches(records: &[Value]) -> usize {
+    let batches = profile_batches(records);
+    let described: Vec<(usize, &Value)> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| record["kind"] == "body")
+        .map(|(place, record)| (place, &record["body"]))
+        .collect();
+    for (counted, totals) in &batches {
+        let mut sums: HashMap<&str, u64> = HashMap::new();
+        for record in counted {
+            let mut keys: Vec<&str> = record
+                .as_object()
+                .expect("a record")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                [
+                    "at", "body", "category", "count", "event", "kind", "receiver", "way"
+                ],
+                "{record}"
+            );
+            assert_eq!(record["kind"], "event", "{record}");
+            assert_eq!(record["event"], "counted", "{record}");
+            if !record["body"].is_null() {
+                let place = records
+                    .iter()
+                    .position(|candidate| std::ptr::eq(candidate, *record))
+                    .expect("a record of the file");
+                assert!(
+                    described
+                        .iter()
+                        .any(|(described_at, body)| *described_at < place
+                            && **body == record["body"]),
+                    "no body record before {record}"
+                );
+            }
+            *sums
+                .entry(record["way"].as_str().expect("a way"))
+                .or_default() += record["count"].as_u64().expect("a count");
+        }
+        assert!(!totals.is_empty());
+        for total in totals {
+            let mut keys: Vec<&str> = total
+                .as_object()
+                .expect("a record")
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["body", "category", "count", "event", "kind", "way"],
+                "{total}"
+            );
+            assert!(total["body"].is_null(), "{total}");
+            let way = total["way"].as_str().expect("a way");
+            assert_eq!(
+                Some(&total["count"].as_u64().expect("a count")),
+                sums.get(way),
+                "{total}"
+            );
+        }
+        assert_eq!(sums.len(), totals.len(), "a way without its total");
+    }
+    batches.len()
+}
+
+/// The profile reaches a traced session's file as the trace file writes
+/// its events -- `counted` with its body, instruction, way, receiver and
+/// count, `profile-total` with its way and count -- in a batch at the
+/// stop, its bodies described before it, and in one more at the run's
+/// end, each total the sum of its batch.
+#[test]
+fn profile_events_reach_the_trace_file() {
+    let data = ScratchDirectory::new("local-data");
+    let traces = traces_in(data.path());
+    let mut server = McpServer::start_in(data.path(), true);
+    let (_directory, path) = program("Demo", A_PROFILED_LOOP);
+    profiled_start(&mut server, &path);
+    let file = trace_file_of(&traces, 1);
+    let at_the_stop = check_batches(&trace_records(&file));
+    assert_eq!(at_the_stop, 1, "{}", file.display());
+    let ended = server.succeed("debug_continue", json!({ "session": 1 }));
+    assert!(ended.starts_with("ended: exit status 0"), "{ended}");
+    assert_eq!(line_starting(&ended, "output: "), r#"output: "2030100\n""#);
+    let records = trace_records(&file);
+    assert_eq!(check_batches(&records), 2, "{}", file.display());
+}
+
+/// The trace tools sum the profile's batches: at the stop the overview
+/// counts `main:args:`'s send of `printString` -- a primitive, which no
+/// machine code takes over, the interpreter's in every turn -- in the two
+/// turns before it, after the run's end in all six, its count in each
+/// batch summed; every way's entry is the sum of its totals in the file;
+/// and the method's profile part lists the site with the same count, each
+/// answer within its page.
+#[test]
+fn the_trace_tools_sum_the_profile_batches() {
+    let data = ScratchDirectory::new("local-data");
+    let traces = traces_in(data.path());
+    let mut server = McpServer::start_in(data.path(), true);
+    let (_directory, path) = program("Demo", A_PROFILED_LOOP);
+    profiled_start(&mut server, &path);
+    let records = trace_records(&trace_file_of(&traces, 1));
+    let main = body_number(&records, "Demo>>main:args:", true);
+    let send = records
+        .iter()
+        .find(|record| record["kind"] == "body" && record["body"] == main)
+        .and_then(|record| {
+            record["sends"]
+                .as_array()?
+                .iter()
+                .find(|send| send["name"] == "printString")
+        })
+        .expect("main:args:'s send of printString")
+        .clone();
+    let instruction = send["at"].as_u64().expect("an instruction");
+    let place = format!(
+        "{}:{} printString",
+        send["call"][0].as_u64().expect("a line") + 1,
+        send["call"][1].as_u64().expect("a column") + 1
+    );
+    assert!(place.starts_with("16:"), "{place}");
+    let receiver = "newspeak.core.Kernel/Integer";
+    let site = |count: u64| {
+        format!(
+            "  Demo>>main:args: #{main} @{instruction} ({place}): interpreted-send:primitive {count}, receiver {{{receiver}}} → "
+        )
+    };
+    let sites = |server: &mut McpServer| {
+        let answer = server.succeed(
+            "debug_trace",
+            json!({ "session": 1, "list": "profile-sites", "count": 200 }),
+        );
+        assert!(answer.chars().count() <= 20_000, "{answer}");
+        answer
+    };
+    let stopped = sites(&mut server);
+    assert!(
+        stopped.lines().any(|line| line.starts_with(&site(2))),
+        "{stopped}"
+    );
+    let ended = server.succeed("debug_continue", json!({ "session": 1 }));
+    assert!(ended.starts_with("ended: exit status 0"), "{ended}");
+    let records = trace_records(&trace_file_of(&traces, 1));
+    let batches = profile_batches(&records);
+    assert_eq!(batches.len(), 2);
+    let in_batch = |counted: &[&Value]| -> Vec<u64> {
+        counted
+            .iter()
+            .filter(|record| {
+                record["body"] == main
+                    && record["at"] == instruction
+                    && record["way"] == "interpreted-send:primitive"
+            })
+            .map(|record| record["count"].as_u64().expect("a count"))
+            .collect()
+    };
+    assert_eq!(in_batch(&batches[0].0), [2]);
+    assert_eq!(in_batch(&batches[1].0), [4]);
+    let summed = sites(&mut server);
+    assert!(
+        summed.lines().any(|line| line.starts_with(&site(6))),
+        "{summed}"
+    );
+    let overview = server.succeed("debug_trace", json!({ "session": 1, "count": 200 }));
+    assert!(overview.chars().count() <= 20_000, "{overview}");
+    let mut totals: HashMap<&str, u64> = HashMap::new();
+    for record in &records {
+        if record["event"] == "profile-total" {
+            *totals
+                .entry(record["way"].as_str().expect("a way"))
+                .or_default() += record["count"].as_u64().expect("a count");
+        }
+    }
+    let ways = overview
+        .lines()
+        .find_map(|line| line.strip_prefix("profile ("))
+        .unwrap_or_else(|| panic!("no profile list:\n{overview}"));
+    assert_eq!(ways, format!("{} of {})", totals.len(), totals.len()));
+    for (way, total) in &totals {
+        let entry = format!(
+            "  {way}: {} ",
+            grouped(usize::try_from(*total).expect("a count"))
+        );
+        assert!(
+            overview.lines().any(|line| line.starts_with(&entry)),
+            "no {entry:?} in\n{overview}"
+        );
+    }
+    let journal = server.succeed(
+        "debug_trace_method",
+        json!({ "session": 1, "method": "Demo>>main:args:", "part": "profile" }),
+    );
+    assert!(journal.chars().count() <= 20_000, "{journal}");
+    let entry = format!(
+        "  #{main} @{instruction} ({place}) interpreted-send:primitive 6, receiver {{{receiver}}}"
+    );
+    assert!(
+        journal.lines().any(|line| line == entry),
+        "no {entry:?} in\n{journal}"
+    );
+    // The part paged two entries at a time, each page's `next:` call
+    // followed, gives every entry the one page gives.
+    let entries = |lines: &[&str]| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|line| line.starts_with("  #"))
+            .map(|line| line.to_string())
+            .collect()
+    };
+    let first = server.succeed(
+        "debug_trace_method",
+        json!({ "session": 1, "method": "Demo>>main:args:", "part": "profile", "count": 2 }),
+    );
+    assert!(
+        first.contains(r#""part":"profile","start":2,"count":2}"#),
+        "{first}"
+    );
+    let paged = every_page(&mut server, first);
+    let paged: Vec<&str> = paged.iter().map(String::as_str).collect();
+    let whole: Vec<&str> = journal.lines().collect();
+    assert_eq!(entries(&paged), entries(&whole));
 }
 
 /// A method called again and again whose block is hot, so that both
@@ -2170,7 +2474,7 @@ fn events_are_filtered_and_paged() {
     );
     assert_eq!(
         refused,
-        "category: no category `nothing`; the categories are compile, osr, optimize, inlining, deoptimize, code-zone, caches, or all"
+        "category: no category `nothing`; the categories are compile, osr, optimize, inlining, deoptimize, code-zone, caches, profile, or all"
     );
 }
 

@@ -14,6 +14,9 @@ import java.time.Instant
  * `crates/ns-cli/src/trace.rs`'s `every_event`, its record as the trace
  * file writes it and the line `ns-next run --trace` writes, from the
  * fixture `trace_file.rs`'s `the_events_fixture_is_current` keeps current.
+ * The fixture's `profile` records are left out: a run sums them for the
+ * Profile tab and never keeps one as an event, so the Events tab never
+ * writes one; the Profile tab's tests cover their reading.
  */
 class EventsFixtureTest {
     @Test fun testEveryEventIsWrittenAsTheTextTraceWritesIt() {
@@ -30,15 +33,21 @@ class EventsFixtureTest {
             val run = TraceRun("Demo", Instant.EPOCH)
             run.add(bodies.map { line -> checkNotNull(TraceRecord.parse(line)) })
             val record = fields.getAsJsonObject("record")
+            if (record.get("category").asString == PROFILE) continue
             val event = TraceRecord.parse(record.toString()) as Event
             kinds += "${event.category} ${event.event}"
             assertEquals(entry, fields.get("line").asString, traceLine(run, event))
         }
-        assertEquals(kinds.toString(), EVENT_KINDS, kinds.size)
+        assertEquals(kinds.toString(), EVENT_KINDS - PROFILE_KINDS, kinds.size)
     }
 
     private companion object {
         /** `trace.rs`'s `EVENT_KINDS`. */
-        const val EVENT_KINDS = 28
+        const val EVENT_KINDS = 30
+
+        const val PROFILE = "profile"
+
+        /** The kinds of `profile` event, `counted` and `profile-total`, which the Events tab never shows. */
+        const val PROFILE_KINDS = 2
     }
 }

@@ -192,6 +192,29 @@ class DecorationsTest : BasePlatformTestCase() {
         assertTrue(hints(editor).toString(), endOf("do:", MAIN) to "mono" in hints(editor))
     }
 
+    fun testACountedSendShowsItsCount() {
+        val editor = openDemo()
+        decorations()
+        val run = demoRun()
+        tracedRuns.selected = run
+        val counted = { body: Int, at: Int, way: String, count: Long ->
+            event(body, "profile", "counted", ""","at":$at,"way":"$way","receiver":"Demo","count":$count""")
+        }
+        // Two batches, as a stop and the run's end deliver them: a site's hint shows their sum over every way.
+        run.add(records(listOf(counted(3, 1, "interpreted-send:primitive", 2), counted(5, 1, "interpreted-send:hit", 3_000_000_000))))
+        run.add(records(listOf(counted(3, 1, "push-refused:row", 5), counted(3, 0, "interpreted-entry:never-compiled", 4))))
+        val hints = hints(editor)
+        assertTrue(hints.toString(), endOf("printString", FIRST_BLOCK) to "declined: over-weight · mono · counted 7" in hints)
+        // A send the run says nothing else of shows its count alone.
+        assertTrue(hints.toString(), endOf("size", SMILE) to "counted 3000000000" in hints)
+        val hint = editor.inlayModel.getInlineElementsInRange(0, editor.document.textLength, SendInlayRenderer::class.java)
+            .single { inlay -> inlay.offset == endOf("printString", FIRST_BLOCK) }
+        assertTrue(hint.renderer.tooltip, "interpreted-send:primitive 2, receiver Demo" in hint.renderer.tooltip)
+        assertTrue(hint.renderer.tooltip, "push-refused:row 5, receiver Demo" in hint.renderer.tooltip)
+        // The entry's count is no send's.
+        assertFalse(hint.renderer.tooltip, "interpreted-entry" in hint.renderer.tooltip)
+    }
+
     fun testTheChecksumMatchesADocumentWithAnEmoji() {
         assertEquals(SMILE_CHECKSUM, sourceChecksum(SMILE))
         val editor = openDemo()
@@ -519,7 +542,7 @@ class DecorationsTest : BasePlatformTestCase() {
         assertTrue(renderer.listed)
         assertEquals("The run listed this method's code but traced nothing of how it ran", renderer.tooltipText)
         assertNotSame(StateGutterRenderer(null, stale = false, watched = true, "", renderer.popupMenuActions).icon, renderer.icon)
-        assertEquals(listOf("Watch Method", "Show Code", "Show Inlining", "Open in Tool Window"), menu(renderer))
+        assertEquals(listOf("Watch Method", "Show Code", "Show Inlining", "Show in Profile", "Open in Tool Window"), menu(renderer))
     }
 
     fun testAnOptimizedMethodWhoseCopiesCannotBeHeardSaysWhichCategoriesItNeeds() {
@@ -608,7 +631,7 @@ class DecorationsTest : BasePlatformTestCase() {
         assertEquals(listOf("Demo initializer", "Demo initializer, own part"), menu(shared))
         for (submenu in (shared.popupMenuActions as DefaultActionGroup).childActionsOrStubs) {
             val actions = (submenu as DefaultActionGroup).childActionsOrStubs.map { action -> action.templateText }
-            assertEquals(listOf("Watch Method", "Show Code", "Show Inlining", "Open in Tool Window"), actions)
+            assertEquals(listOf("Watch Method", "Show Code", "Show Inlining", "Show in Profile", "Open in Tool Window"), actions)
         }
         // A method alone at its offset keeps its own icon, unnamed.
         assertEquals("baseline · 0 copies · 0 deoptimizations", icons[1].second.tooltipText)

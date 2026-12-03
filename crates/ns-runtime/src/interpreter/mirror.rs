@@ -670,7 +670,7 @@ mod tests {
         interpreter.enter(|mutator| {
             let receiver = mutator.fetch(&probe);
             let class = mutator.class_of(receiver);
-            let accepted = mutator.act_with_base::<false>(
+            let accepted = mutator.act_with_base::<crate::vm::Plain>(
                 crate::interpreter::resolve::Resolved::Method {
                     method: same,
                     defining_class: class,
@@ -685,7 +685,7 @@ mod tests {
                 accepted,
                 Ok(crate::interpreter::Step::Value(answer)) if answer.as_boolean() == Some(true)
             ));
-            let declined = mutator.act_with_base::<false>(
+            let declined = mutator.act_with_base::<crate::vm::Plain>(
                 crate::interpreter::resolve::Resolved::Method {
                     method: size,
                     defining_class: class,

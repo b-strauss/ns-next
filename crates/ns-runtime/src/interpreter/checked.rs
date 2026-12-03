@@ -3,7 +3,7 @@
 //! an expression that must change nothing the program can see, and does so
 //! by V8's rule: it writes only what it made itself. Each check is called
 //! from the run loop's checked instantiation alone (`vm::run_stretch`'s
-//! `CHECKED`) and from that instantiation's copy of the send path
+//! `vm::Checked`) and from that instantiation's copy of the send path
 //! (`Mutator::act`, `Mutator::decide_slot_accessor`), so that the
 //! program's own run pays nothing for them.
 //!

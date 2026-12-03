@@ -52,6 +52,10 @@ struct Budget {
     /// function reads back as wider loads than the callee's stores, a stall
     /// the wide-load count cannot see across the call.
     never_calls: &'static [&'static str],
+    /// How many functions the name names: one, but for the leaves'
+    /// wrappers, which share their name (`jit::leaves::table`'s
+    /// `counted`), held together.
+    functions: usize,
 }
 
 /// The out-of-line functions of the send, push and return path, with their
@@ -81,21 +85,32 @@ struct Budget {
 /// (`push_refused`, `push_past_the_limit`) are not on the path and are not
 /// held.
 const BUDGETS: &[Budget] = &[
-    // Measured 9,192 instructions and 47 wide loads.
+    // Measured 9,234 instructions and 47 wide loads, 9,192 before the
+    // profile's counting instantiation. The 42 more are layout, not
+    // counting: no count is made on this copy's path -- every test of
+    // `RunMode::COUNTING` folds away and its calls are the same as
+    // before -- and about 15 of them are `run`'s one test of the flag, its
+    // cold call of `run_counting` and the frame it copies for it. The
+    // act's notes stand out of line (`interpreter::counting::act_counted`):
+    // inline, folded away all the same, they cost 366.
     Budget {
         function: "ns_runtime::vm::run",
         instructions: 9_320,
         wide_loads: 54,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 1,139 and 6. The program's instantiation: the checked
-    // one, `run_wide::<true>`, runs only a checked evaluation, and like
-    // `run_checked` is held to no budget.
+    // one, `run_wide::<Checked>`, runs only a checked evaluation, and
+    // the counting one, `run_wide::<Counting>`, only a run the trace's
+    // profile counts; like `run_checked` and `run_counting`, they are
+    // held to no budget.
     Budget {
-        function: "ns_runtime::vm::run_wide::<false>",
+        function: "ns_runtime::vm::run_wide::<ns_runtime::vm::Plain>",
         instructions: 1_200,
         wide_loads: 10,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 4,633 and 11.
     Budget {
@@ -103,6 +118,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 5_390,
         wide_loads: 14,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 2,815 and 8.
     Budget {
@@ -110,6 +126,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 3_380,
         wide_loads: 10,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 1,068 and 0, once a push stopped filling its scratch.
     Budget {
@@ -117,6 +134,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 1_110,
         wide_loads: 2,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 362 and 0, once a pop stopped filling the registers it
     // gives back.
@@ -125,6 +143,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 430,
         wide_loads: 2,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 381 and 0.
     Budget {
@@ -132,6 +151,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 580,
         wide_loads: 2,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 286 and 0.
     Budget {
@@ -139,6 +159,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 300,
         wide_loads: 2,
         never_calls: &[],
+        functions: 1,
     },
     // A native loop's return: measured 200 and 0.
     Budget {
@@ -146,6 +167,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 350,
         wide_loads: 3,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 55 and 0.
     Budget {
@@ -153,6 +175,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 70,
         wide_loads: 2,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 852 and 5.
     Budget {
@@ -160,6 +183,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 1_860,
         wide_loads: 5,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 160 and 0.
     Budget {
@@ -167,6 +191,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 180,
         wide_loads: 2,
         never_calls: &[],
+        functions: 1,
     },
     // Measured 13,899 and 92.
     Budget {
@@ -174,6 +199,7 @@ const BUDGETS: &[Budget] = &[
         instructions: 18_690,
         wide_loads: 106,
         never_calls: &[],
+        functions: 1,
     },
     // Every leaf called from a frame machine code pushed finds the frame
     // here. Measured 303 and 0, with `body_of` inline:
@@ -186,6 +212,43 @@ const BUDGETS: &[Budget] = &[
         instructions: 390,
         wide_loads: 2,
         never_calls: &["body_of", "upgraded"],
+        functions: 1,
+    },
+    // A leaf in an inlined scope finds its scope here: `inlined_in`, a
+    // call once the profile's counting leaves called it too, stays inline
+    // (`docs/design/developer-tool.md`, "The profile"). Measured 246 and 0.
+    Budget {
+        function: "ns_runtime::jit::materialize::inlined_leaf_frame",
+        instructions: 280,
+        wide_loads: 2,
+        never_calls: &["inlined_at", "inlined_in"],
+        functions: 1,
+    },
+    // The plain leaves machine code calls while the profile is off, the
+    // twenty wrappers of `jit::leaves::table` held together. Each is the
+    // one caller of what it runs, which the compiler therefore keeps
+    // inline; a second caller -- a counting copy sharing its inner
+    // functions -- outlined them and cost DeltaBlue 1% to 2%
+    // (`docs/design/developer-tool.md`, "The profile"). Measured
+    // 7,521 and 15.
+    Budget {
+        function: "ns_runtime::jit::leaves::table::counted",
+        instructions: 8_280,
+        wide_loads: 17,
+        never_calls: &[
+            "step_in",
+            "initializer_in",
+            "forcing_in",
+            "mirror_in",
+            "decide_at",
+            "decided_at",
+            "act_at",
+            "act_on_a_site_slot",
+            "send_inlined_for_machine_code",
+            "execute_method_for_machine_code",
+            "trace_events",
+        ],
+        functions: 20,
     },
 ];
 
@@ -286,11 +349,12 @@ fn judge(measured: &HashMap<String, Measured>) -> Vec<String> {
             mark(over_wide_loads),
             budget.function
         );
-        if function.sections.len() > 1 {
+        if function.sections.len() != budget.functions {
             failures.push(format!(
-                "{} names {} functions",
+                "{} names {} functions, not {}",
                 budget.function,
-                function.sections.len()
+                function.sections.len(),
+                budget.functions
             ));
         }
         if over_instructions {

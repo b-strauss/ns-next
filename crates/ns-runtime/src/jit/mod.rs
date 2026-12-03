@@ -875,6 +875,19 @@ impl JitSlot {
         true
     }
 
+    /// The body's state as the profile counts an interpreted push of it
+    /// (`interpreter::counting`): read, never changed, so that counting
+    /// decides nothing the JIT does.
+    pub(crate) fn profiled_state(&self) -> crate::trace_events::BodyState {
+        use crate::trace_events::BodyState;
+        match self.state.get() {
+            COMPILED => BodyState::Compiled,
+            FIRST_ABANDONED..=LAST_ABANDONED => BodyState::Abandoned,
+            EXITS_AT_ONCE | REFUSED => BodyState::Refused,
+            _ => BodyState::NeverCompiled,
+        }
+    }
+
     /// Whether the JIT abandoned the body and has not revived it yet.
     fn is_abandoned(&self) -> bool {
         (FIRST_ABANDONED..=LAST_ABANDONED).contains(&self.state.get())
@@ -1867,6 +1880,16 @@ pub(crate) struct JitState {
     /// nearly every site that records an event holds the JIT's state
     /// alone.
     pub(crate) tracer: crate::trace_events::EventTracer,
+    /// The `profile` category's counts of what left machine code
+    /// (`trace_events::profile`): `Some` exactly while the category is on,
+    /// which an entry into machine code tests to hand the code the
+    /// counting leaves (`leaves::counting_table`) and the exit handler
+    /// before it counts. Written by Rust alone, never by machine code.
+    /// Boxed, so that the JIT's state, which every leaf reaches, keeps
+    /// its layout but for one word: inline, the table's maps moved every
+    /// field after it, and in one comparison Json measured slower with
+    /// the category off.
+    pub(crate) profile: Option<Box<crate::trace_events::profile::ProfileTable>>,
     /// The dispatching rows of the method bodies' optimized copies, by
     /// code id (`heap/optimized_copies.rs`), reserved at the first install
     /// of a method body: what the bodies' dispatching entries compare a
@@ -2157,6 +2180,7 @@ impl JitState {
             deoptimization_countdown: 0,
             machine_words: crate::heap::machine_words::MachineWords::new(),
             tracer: crate::trace_events::EventTracer::default(),
+            profile: None,
             #[cfg(ns_jit)]
             optimized_copies: None,
         }
@@ -2723,8 +2747,12 @@ impl JitState {
 
     /// `inlined_at` for `address` in the code of the installed body at
     /// `index` of `bodies` (`Installed::described`), found without a
-    /// second search.
+    /// second search. Inline wherever it is called: a leaf's frame in an
+    /// inlined scope finds its scope through it on every call, and the
+    /// profile's counting leaves calling it too must not make it a call
+    /// there.
     #[cfg(ns_jit)]
+    #[inline(always)]
     pub(crate) fn inlined_in(&self, index: u32, address: usize) -> Option<InlinedAt> {
         let body = self.live_body(index)?;
         let metadata = body.metadata.as_ref()?;
@@ -2743,6 +2771,120 @@ impl JitState {
             .zone()
             .executable_address(CodeOffset(body.start));
         u32::try_from(address.checked_sub(start)?).ok()
+    }
+
+    /// The site of the send whose call returns to `return_address`, as the
+    /// profile keys it (`trace_events::profile`): the body of the frame the
+    /// send stands in -- inside optimized code, the innermost inlined
+    /// scope's own, as the leaf's frame would be -- and the send's program
+    /// counter. Read without making the frame, which a leaf that needs
+    /// none does not make for its count.
+    #[cfg(ns_jit)]
+    pub(crate) fn sending_site(
+        &self,
+        return_address: u64,
+    ) -> Option<crate::trace_events::profile::ProfileSite> {
+        let address = usize::try_from(return_address).ok()?;
+        let site = self.call_return(address)?;
+        let code = self.code_running_at(self.body_of(address)?, address);
+        Some((code, site.program_counter as usize))
+    }
+
+    /// The body machine code at `code_address`, an address inside it a
+    /// leaf call handed over, runs, as `sending_site` finds it.
+    #[cfg(ns_jit)]
+    pub(crate) fn code_at_address(&self, code_address: u64) -> Option<Rc<CompiledCode>> {
+        let address = usize::try_from(code_address).ok()?;
+        Some(self.code_running_at(self.body_at_code_address(address)?, address))
+    }
+
+    /// `installed`'s code, or the innermost inlined scope's whose point
+    /// `address` is.
+    #[cfg(ns_jit)]
+    fn code_running_at(&self, installed: Installed, address: usize) -> Rc<CompiledCode> {
+        match installed
+            .described
+            .and_then(|index| self.inlined_in(index, address))
+            .filter(InlinedAt::inlines)
+        {
+            Some(inlined) => Rc::clone(&inlined.scope(inlined.chain()[0].scope).code),
+            None => installed.code,
+        }
+    }
+
+    /// What begins at `address`, which a cell names, as the profile tells
+    /// a refused push's refuser (`declined_stub`): a stub, or a body's
+    /// entry -- its dispatching entry, or the prologue a compiled call
+    /// enters at. `None` for the polymorphic and the megamorphic stub,
+    /// which only pass the call on, and for an address no stub and no
+    /// body begins at.
+    #[cfg(ns_jit)]
+    fn stub_at(&self, address: u64) -> Option<crate::trace_events::DeclinedStub> {
+        use crate::builtins::primitive::{MIRROR, MachineCall, RowStub, row_stub_index};
+        use crate::trace_events::DeclinedStub;
+        let zone = self.zone.as_ref()?;
+        let base = zone.writer.zone().executable_address(CodeOffset(0)) as u64;
+        let offset = CodeOffset(u32::try_from(address.checked_sub(base)?).ok()?);
+        if offset.0 >= zone.bodies_start {
+            // The byte past the entry lies in its body.
+            let index = self.installed_index_at(usize::try_from(address).ok()? + 1)?;
+            let body = &self.bodies[index as usize];
+            let dispatching = body
+                .dispatching
+                .as_ref()
+                .is_some_and(|dispatching| body.start + dispatching.entry == offset.0);
+            return Some(if dispatching {
+                DeclinedStub::Dispatching
+            } else {
+                DeclinedStub::Prologue
+            });
+        }
+        let accessors = &zone.accessors;
+        let among = |offsets: &[CodeOffset]| offsets.contains(&offset);
+        if offset == zone.polymorphic_stub || offset == zone.megamorphic_stub {
+            return None;
+        }
+        let stub = if offset == zone.miss_stub {
+            DeclinedStub::Miss
+        } else if offset == zone.refusing_stub {
+            DeclinedStub::Refusing
+        } else if offset == accessors.act || among(&accessors.mirror_methods) {
+            DeclinedStub::Leaf
+        } else if among(&[
+            accessors.nil,
+            accessors.true_constant,
+            accessors.false_constant,
+            accessors.receiver,
+        ]) || among(&accessors.getters)
+            || among(&accessors.setters)
+            || among(&accessors.guarded_getters)
+            || among(&accessors.guarded_setters)
+            || among(&accessors.parameters)
+            || among(&accessors.nested_classes)
+        {
+            DeclinedStub::Accessor
+        } else if among(&accessors.closure_values)
+            || among(&accessors.values_of_parameters)
+            || among(&accessors.culls)
+        {
+            DeclinedStub::Closure
+        } else {
+            // A row's stub, or nothing a cell names.
+            let position = accessors
+                .row_stubs
+                .iter()
+                .position(|stub| *stub == offset)?;
+            let float = (0..MIRROR.len()).any(|row| {
+                row_stub_index(row) == Some(position)
+                    && matches!(MIRROR[row].machine_call, MachineCall::Stub(RowStub::Float))
+            });
+            if float {
+                DeclinedStub::Float
+            } else {
+                DeclinedStub::Row
+            }
+        };
+        Some(stub)
     }
 
     /// The send whose call returns to `return_address`, as `returns`
@@ -3270,6 +3412,7 @@ impl JitState {
             deoptimization_countdown: 0,
             machine_words: crate::heap::machine_words::MachineWords::new(),
             tracer: crate::trace_events::EventTracer::default(),
+            profile: None,
             #[cfg(ns_jit)]
             optimized_copies: None,
         }
@@ -8302,6 +8445,9 @@ fn call_through(
         // counted.
         mutator.jit.statistics.exits += 1;
         mutator.jit.statistics.pushes_refused += 1;
+        if mutator.jit.profile.is_some() {
+            profile_refused_call(mutator, sender);
+        }
         return Called::Refused;
     }
     Called::Stopped(resumption_after_exit(
@@ -8454,7 +8600,14 @@ fn enter_block(
     {
         mutator.jit.entries_in_progress += 1;
     }
-    let kind = zone.enter(stub, block, mutator, leaves::table());
+    // The leaves the code calls: the counting copies while the profile
+    // counts, so that a plain leaf tests nothing for it.
+    let leaves = if mutator.jit.profile.is_some() {
+        leaves::counting_table()
+    } else {
+        leaves::table()
+    };
+    let kind = zone.enter(stub, block, mutator, leaves);
     #[cfg(debug_assertions)]
     {
         mutator.jit.entries_in_progress -= 1;
@@ -8555,6 +8708,9 @@ fn resumption_after_exit(
         physical.is_some(),
         matches!(exit, MachineExit::Trap { .. }),
     );
+    if mutator.jit.profile.is_some() {
+        profile_exit(mutator, exit, innermost);
+    }
     // The innermost frame goes on interpreted from here: it no longer
     // stands in machine code, which only the frames below it still do.
     mutator.heap.clear_compiled(innermost);
@@ -8639,6 +8795,144 @@ fn resumption_after_exit(
             }
         }
     }
+}
+
+/// Counts `exit` in the profile (`trace_events::profile`), at the site of
+/// `innermost`, the frame the exit left -- an inlined scope's own inside
+/// optimized code: the instruction the exit stands at, or, for a refused
+/// push, the caller's send, with what refused it (`declined_stub`) and
+/// its receiver. Takes the note a leaf left of the send, whichever exit
+/// this is, so that no note outlives the stretch it was made in.
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+fn profile_exit(
+    mutator: &mut Mutator<'_>,
+    exit: stubs::MachineExit,
+    innermost: ActivationReference,
+) {
+    use crate::trace_events::{ProfileExit, ProfileKind};
+    use stubs::MachineExit;
+
+    let code = mutator.heap.activation_code(innermost);
+    let program_counter = match exit {
+        MachineExit::Reexecute { program_counter }
+        | MachineExit::Safepoint { program_counter }
+        | MachineExit::DeadRegister {
+            program_counter, ..
+        }
+        | MachineExit::Trap {
+            program_counter, ..
+        }
+        | MachineExit::BudgetSpent { program_counter } => program_counter,
+        MachineExit::PushRefused { .. } => {
+            u32::try_from(mutator.heap.activation_program_counter(innermost))
+                .expect("internal: a program counter fits 32 bits")
+        }
+        MachineExit::Returned { .. } => {
+            unreachable!("internal: a return is answered before the exit is decoded")
+        }
+    };
+    let site = (code, program_counter as usize);
+    let noted = mutator
+        .jit
+        .profile
+        .as_mut()
+        .and_then(|profile| profile.take_noted(Some(&site)));
+    let (kind, receiver) = match exit {
+        MachineExit::PushRefused {
+            at_the_bound,
+            for_its_inlining,
+        } => {
+            let (stub, receiver) = declined_stub(
+                mutator,
+                innermost,
+                program_counter,
+                noted,
+                at_the_bound || for_its_inlining,
+            );
+            (ProfileKind::PushRefused(stub), receiver)
+        }
+        MachineExit::Reexecute { .. } => (ProfileKind::Exit(ProfileExit::Reexecute), None),
+        MachineExit::Safepoint { .. } => (ProfileKind::Exit(ProfileExit::Safepoint), None),
+        MachineExit::DeadRegister { .. } => (ProfileKind::Exit(ProfileExit::DeadRegister), None),
+        MachineExit::Trap { .. } => (ProfileKind::Exit(ProfileExit::Trap), None),
+        MachineExit::BudgetSpent { .. } => (ProfileKind::Exit(ProfileExit::BudgetSpent), None),
+        MachineExit::Returned { .. } => {
+            unreachable!("internal: a return is answered before the exit is decoded")
+        }
+    };
+    crate::trace_events::profile::count(mutator, kind, Some(site), receiver);
+}
+
+/// Counts in the profile the call an interpreted `sender` made into
+/// machine code that the callee's prologue refused, which leaves no exit
+/// for `resumption_after_exit` to count: at the send the sender stands at,
+/// whose program counter its send wrote before deciding.
+#[cfg(ns_jit)]
+#[cold]
+#[inline(never)]
+fn profile_refused_call(mutator: &mut Mutator<'_>, sender: ActivationReference) {
+    use crate::trace_events::{DeclinedStub, ProfileKind};
+    let site = (
+        mutator.heap.activation_code(sender),
+        mutator.heap.activation_program_counter(sender),
+    );
+    if let Some(profile) = mutator.jit.profile.as_mut() {
+        let _ = profile.take_noted(None);
+    }
+    crate::trace_events::profile::count(
+        mutator,
+        ProfileKind::PushRefused(DeclinedStub::Prologue),
+        Some(site),
+        None,
+    );
+}
+
+/// What refused the compiled call of the send at `program_counter` of
+/// `activation`, and its receiver's dispatch id: every stub's decline
+/// jumps to one exit, so the refuser is read afterwards. A prologue's
+/// refusal the exit's word names says so itself. A leaf's own decline or
+/// refusal of the call comes next: a decline exits at once, so the note
+/// is this exit's -- the miss leaf's refusal even where it wrote the
+/// cells since, the leaf a leaf stub or a mirror method stub declined in
+/// but where the cell names a row's stub, whose fallback that leaf is.
+/// Then the entry the send's cells name for its receiver now
+/// (`inline_cache::entry_called_at`). Last, the address the miss leaf
+/// entered the call at, only where the cells hold no entry for the
+/// receiver: that note survives the calls the site made since without a
+/// leaf, the other receivers' at a polymorphic site among them, so it is
+/// trusted only where nothing newer says. `Unknown` where nothing says.
+#[cfg(ns_jit)]
+fn declined_stub(
+    mutator: &Mutator<'_>,
+    activation: ActivationReference,
+    program_counter: u32,
+    noted: Option<crate::trace_events::profile::Noted>,
+    by_a_prologue: bool,
+) -> (crate::trace_events::DeclinedStub, Option<DispatchId>) {
+    use crate::trace_events::DeclinedStub;
+    use crate::trace_events::profile::Noted;
+
+    let (reached, receiver) =
+        crate::interpreter::inline_cache::entry_called_at(mutator, activation, program_counter);
+    if by_a_prologue {
+        return (DeclinedStub::Prologue, receiver);
+    }
+    let reached = reached.and_then(|address| mutator.jit.stub_at(address));
+    let stub = match (noted, reached) {
+        (
+            Some(Noted::Declined(DeclinedStub::Leaf)),
+            Some(stub @ (DeclinedStub::Row | DeclinedStub::Float)),
+        ) => stub,
+        (Some(Noted::Declined(stub)), _) | (_, Some(stub)) => stub,
+        (Some(Noted::Entered(address)), None) => mutator
+            .jit
+            .stub_at(address)
+            .unwrap_or(DeclinedStub::Unknown),
+        (None, None) => DeclinedStub::Unknown,
+    };
+    (stub, receiver)
 }
 
 /// What beside an exit itself decides whether it counts against an exit

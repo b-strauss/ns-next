@@ -116,8 +116,13 @@ data class Header(
 /** A statement of a body: its [instructions], from the first up to, not including, the last, and its source. */
 data class Statement(val instructions: IntRange, val range: SourceRange?)
 
-/** A send instruction of a body: its index [at], its cache [site] in its family, null for an uncached send, its call and its selector's tokens. */
-data class Send(val at: Int, val site: Int?, val call: SourceRange?, val selector: List<SourceRange?>)
+/**
+ * A send instruction of a body: its index [at], its cache [site] in its
+ * family, null for an uncached send, its call and its selector's tokens,
+ * and the selector its instruction [name]s, null where a record does not
+ * give it.
+ */
+data class Send(val at: Int, val site: Int?, val call: SourceRange?, val selector: List<SourceRange?>, val name: String? = null)
 
 /**
  * A body's description, before the first record that names [number]: for
@@ -158,6 +163,9 @@ data class Body(
 data class Event(val category: String, val body: Int?, val event: String, val fields: JsonObject) : TraceRecord {
     /** The number field [name], null where it is absent or `null`. */
     fun integer(name: String): Int? = fields.get(name)?.takeUnless { value -> value.isJsonNull }?.asInt
+
+    /** The number field [name] as a [Long], null where it is absent or `null`: a profile's counts are the runtime's `u64`s, which outgrow an [Int]. */
+    fun long(name: String): Long? = fields.get(name)?.takeUnless { value -> value.isJsonNull }?.asLong
 
     /** The text field [name], null where it is absent or `null`. */
     fun text(name: String): String? = fields.get(name)?.takeUnless { value -> value.isJsonNull }?.asString
@@ -301,6 +309,7 @@ private fun parseObject(record: JsonObject): TraceRecord? = when (record.require
                     site = send.optionalInteger("site"),
                     call = placedRange(send.optional("call")),
                     selector = send.requiredArray("selector").map { token -> placedRange(token.takeUnless { value -> value.isJsonNull }) },
+                    name = send.optionalText("name"),
                 )
             },
             placedInCurrentText = inCurrentText,

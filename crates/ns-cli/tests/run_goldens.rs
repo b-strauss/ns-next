@@ -48,6 +48,7 @@ fn main() {
             format!("golden::optimized::{name}"),
             format!("golden::reference::{name}"),
             format!("golden_with_a_two_entry_global_cache::{name}"),
+            format!("golden_with_the_profile::{name}"),
         ];
         if let Some(optimizer_name) = name.strip_prefix("runtime/optimizer/") {
             names.push(format!("golden::optimizer::{optimizer_name}"));
@@ -71,6 +72,17 @@ fn main() {
                 .with_ignored_flag(skipped),
             );
         }
+        // Under the optimized lowering alone, the one machine code and the
+        // profile's counts follow: the reference lowering's run counts
+        // the same way and adds nothing the profile could change.
+        let profiled = source.clone();
+        let trial_name = name.clone();
+        trials.push(
+            Trial::test(format!("golden_with_the_profile::{name}"), move || {
+                matches_with_the_profile(&profiled, &trial_name)
+            })
+            .with_ignored_flag(skipped),
+        );
         if cfg!(debug_assertions) {
             // The optimizer's goldens also run with every body requested
             // for optimization at its first spend, which the stress mode
@@ -123,6 +135,47 @@ fn matches_under_one_lowering(source: &Path, lowering: &str) -> Result<(), Faile
     )?;
     if let Some(statistics) = common::require_collector_statistics(statistics, &expectation)? {
         common::no_program_reaches_a_table_limit(&statistics, &expectation)?;
+    }
+    Ok(())
+}
+
+/// A golden's exit status, stdout and stderr are its recorded
+/// `Expectation` with the trace's `profile` category on, written into a
+/// trace file of its own: counting what leaves machine code and every
+/// send the interpreter makes changes nothing the program does
+/// (`r[vm.machine.tracing-changes-nothing]`), under every stress mode the
+/// suite runs in. The file of every program that ran holds the profile's
+/// counts, so that a category that silently counted nothing would fail
+/// here too.
+fn matches_with_the_profile(source: &Path, name: &str) -> Result<(), Failed> {
+    let expectation = common::expectation_of(source);
+    let directory = common::ScratchDirectory::new(&format!("profile-{}", name.replace('/', "-")));
+    let trace = directory.join("profile.trace");
+    let output = common::target_command(env!("CARGO_BIN_EXE_ns-next"))
+        .arg("run")
+        .arg(source)
+        .arg("--trace=profile")
+        .arg(format!("--trace-file={}", trace.display()))
+        .args(common::program_arguments(source))
+        .output()
+        .map_err(|error| format!("run ns-next: {error}"))?;
+    common::compare(&output, &expectation, "with the profile")?;
+    // A program the resolver refuses never runs, and no trace file is
+    // made for it.
+    if String::from_utf8_lossy(&output.stderr).starts_with("resolve error:") {
+        return Ok(());
+    }
+    let records = std::fs::read_to_string(&trace)
+        .map_err(|error| format!("read the trace file {}: {error}", trace.display()))?;
+    if !records
+        .lines()
+        .any(|line| line.contains("\"category\":\"profile\""))
+    {
+        return Err(format!(
+            "the trace file holds no count of the profile's:
+{records}"
+        )
+        .into());
     }
     Ok(())
 }

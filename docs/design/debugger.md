@@ -4445,13 +4445,13 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   `Heap::allocation_marks`), and an object at or past them is made since
   (`Heap::made_since`), which tests allocation order, not provenance.
   - **Where it runs.** Interpreted only, in the run loop's checked
-    instantiation (`vm::run_stretch::<true>`, driven by the cold
+    instantiation (`vm::run_stretch::<Checked>`, driven by the cold
     `vm::run_checked`, which the cold `take_safepoint` enters when the
     safepoint that served the command pushed the evaluation, and leaves
     once a safepoint finds it ended): no push, send, return, backward jump
     or safepoint within it enters or resumes machine code, so every send
     it makes passes that instantiation's own copy of the send path
-    (`Mutator::act::<true>`, `decide_slot_accessor::<true>`), where the
+    (`Mutator::act::<Checked>`, `decide_slot_accessor::<Checked>`), where the
     checks stand; `Message>>sendTo:`'s leaf and a VM error's `signal`,
     which decide a send outside the run loop, pick the checked copy while
     one runs (`Mutator::decide_send_where_it_runs`). The program's run
@@ -6126,7 +6126,7 @@ the way not taken: every question would run the program from its start.
 - **The trace tools** (`trace_tools.rs`, `trace_index.rs`,
   `trace_listings.rs`, `pages.rs`) answer a traced session's trace file,
   while its program runs, at a stop, during a wait and after the program
-  ended, as the tool window's four tabs show the plugin's
+  ended, as the tool window's five tabs show the plugin's
   ([developer-tool.md](developer-tool.md), decisions 36 to 39); a
   session that traces nothing is refused, `session 1 traces nothing:
   debug_start with trace or listings writes a trace`, and a traced one
@@ -6134,18 +6134,34 @@ the way not taken: every question would run the program from its start.
   starting: its trace file is not open yet; call again in a moment`.
   - `debug_trace` is the overview: the session and its counts, what the
     file's header says was traced and listed, the events per traced
-    category, then five lists of 10 entries each, ranked by their first
+    category, then seven lists of 10 entries each, ranked by their first
     number, ties by body number -- `installs`, a body's installs by tier;
     `abandoned`, its abandonments with their exits and its revivals by
     cause; `deoptimized`, its retirements and invalidations by reason;
     `optimized`, its copies by key and the last one's bytes; `declined`,
     the callees the inlining plans declined, by reason and by the
     compiles that declined them, closed by the declines of callees that
-    are no body --, each entry the body's name and number and the call
-    that goes on from it (`→ debug_trace_method {"session":1,"method":"#12"}`),
-    a list of a category not traced saying `not traced (deoptimize)` and
-    a body the file never described written `#44 (not described)`;
-    `list` pages one list alone.
+    are no body; `profile`, each way the profile counted -- a way out of
+    machine code or an outcome of the interpreter's sends -- by its
+    total and the sites it was counted at, `push-refused:refusing: 1,234
+    (3 sites)`; `profile-sites`, each count by its site, ties by body,
+    instruction, way and receiver, `Demo>>main:args: #1 @16 (16:14
+    printString): interpreted-send:primitive 6, receiver
+    {newspeak.core.Kernel/Integer}`, a site placed by the send its
+    instruction is in the body record's `sends`, an
+    `interpreted-entry` count by its body's line, `(entry, line 6)`, any
+    other instruction by the line of the statement it lowers, `(line
+    17)`, a body an edit compiled said to stand in its current text,
+    `(16:14 printString, in its current text)`, and a count at no
+    site, an allocation's, written `no site: allocate 7` --, each entry
+    the body's name and number and the call that goes on from it (`→
+    debug_trace_method {"session":1,"method":"#12"}`, a site's with
+    `"part":"profile"`, a way's `debug_trace_events` with the way as its
+    `reason`), a list of a category not traced saying `not traced
+    (deoptimize)` and a body the file never described written `#44 (not
+    described)`; `list` pages one list alone. The profile arrives in
+    batches, one at each stop and one at the run's end, each counting
+    what came since the one before, and every answer sums them.
   - `debug_trace_method` is a method's journal: its place, its bodies
     with their numbers, each body's copies -- baseline, twin, optimized
     per key -- with the indexes of their listings, where it was inlined
@@ -6153,7 +6169,14 @@ the way not taken: every question would run the program from its start.
     `osr`, `optimize`, `deoptimize`, `code-zone` -- folded apart, in the
     file's order; then its `sends`, each with its line and column, its
     selector as the trace file names it, the inlining decision of the
-    copy installed last and its cache's state; `part` pages one alone. A
+    copy installed last and its cache's state; then, in a trace that
+    counts the profile, its `profile`, each site of its bodies placed as
+    the overview's `profile-sites` places it, `#1 @16 (16:14
+    printString) interpreted-send:primitive 6, receiver {…}`, the most
+    counted first, its head the counts' sum, `profile (9 entries; 17
+    counted)` -- a whole journal of a trace without it has no such part,
+    and the part asked alone says `profile: not traced (profile)`, as
+    the overview's list does --; `part` pages one alone. A
     body's events are folded in two passes: a run of one shape -- its
     category and event word -- becomes one step, `×k`, and the shortest
     cycle of up to eight steps that repeats at least twice in a row one
@@ -6192,8 +6215,9 @@ the way not taken: every question would run the program from its start.
     every filter given selects: `category`, one or several or `all` as
     `trace` takes them; `event`, the line's word or the record's, so that
     `transition` and `monomorphic->polymorphic` both select a cache's;
-    `reason`, a `reason`, `cause`, `by` or `walk-end`, or one of
-    `declined-no-body`'s; `method`, the events about such a body or
+    `reason`, a `reason`, `cause`, `by` or `walk-end`, one of
+    `declined-no-body`'s, or a profile event's `way`; `method`, the
+    events about such a body or
     naming it as `spent-by`, `in-body` or `callee`. Each line is the
     event's place among all the run's events and its line with every body
     named and numbered, `@1,204 [deoptimize] {Bounce>>run #4} retired
@@ -6238,10 +6262,16 @@ the way not taken: every question would run the program from its start.
     application, bytes or outcome and the offset and length of its line,
     which a window reads again; of an event its category, its body and
     the bodies its fields name, its reason, its line's word and its
-    entry text, interned -- 32 bytes an event --; of a body its
-    description without its statements and checksum, `placed` among
-    it, and its
-    tallies, which the overview and the journal count from; and the
+    entry text, interned -- 32 bytes an event, a profile's `counted` and
+    `profile-total` events among them, one a counted site and way a
+    delivery, so that they grow with the number of stops --; of a body
+    its description without its checksum, `placed` among it, its
+    statements only as the instructions each lowers and the line it
+    begins on, which place a profile's count at an instruction that is
+    no send, and its tallies, which the overview and the journal count
+    from; the profile's counts summed over its batches, by site --
+    body, instruction, way and receiver -- and by way, bounded by the
+    program's sites rather than by the stops; and the
     caches' and the inlining decisions' latest state per send, by the
     plugin's rule ("Stage 3", "The plugin's half" there). A first line
     that is no header of `ns-next-trace` version 1, or a later line that

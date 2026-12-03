@@ -2522,7 +2522,10 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   addresses, never a Newspeak method -- the profiles behind "Unexplained
   measurements and unmeasured decisions" below were read so. Whether it
   samples or counts, what it costs a run, and how an agent and the IDE
-  reach its report are open.
+  reach its report are open. The trace's `profile` category counts how
+  often and how a run leaves machine code and how the interpreter's
+  sends went, by site and receiver, but measures no time
+  ([developer-tool.md](design/developer-tool.md), "The profile").
 - **A developer tool like V8's `d8`** (asked for by the user on 2026-11-15;
   designed with the user on 2026-11-18 and, its stage 3, on 2026-11-21;
   stages 1 and 2 built 2026-11-20, stage 3 2026-11-21): four stages,
@@ -2816,7 +2819,21 @@ constructs not built yet, each a rule whose identifier holds the segment
   profile of each on a release build -- the share in optimized code,
   baseline code, the interpreter, the leaves, the unwinder and the
   collector -- says where the time goes. The benchmarks are not in the
-  repository: adopting them is a licensing decision of its own.
+  repository: adopting them is a licensing decision of its own. The
+  trace's `profile` category counts what leaves machine code, not time
+  ([developer-tool.md](design/developer-tool.md), "The profile"); on a
+  release build, Splay's unmodified source
+  (`prior-art/newspeak-benchmarks/Splay.ns`) run through `bench` 1,000
+  times leaves machine code most often for the initializer leaf, 12.1
+  million calls, most of them for `Leaf` and `Payload` (2.8 and 2.7
+  million), the step leaf, 5.6 million, and `String`'s `,` through a
+  mirror method leaf, 5.6 million -- the two concatenations of `Leaf`'s
+  initializer each a `,` and a step --, then `nil = x` through
+  `Value>>=`'s mirror method leaf (`value:sameAs:ifFail:`), 4.8 million,
+  up to 1.2 million at one site of `SplayTree>>splay:`, and the
+  `Integer` bit operations of `nextRandom` through their mirror method
+  leaves, 1.6 million together; the collector's share is not in it.
+  ParserCombinators was not profiled.
 - **The interpreter runs at 0.2× to 0.6× Primordial Soup's** (the same
   measurement). With `NS_NEXT_NO_JIT=1`, ns-next made 24.5 against
   psoup's 65.7 on ClosureDefFibonacci (0.37×), 40.3 against 135 on
@@ -2857,6 +2874,20 @@ constructs not built yet, each a rule whose identifier holds the segment
   code, baseline code, the interpreter, the leaves and the collector, and
   the same program's profile under CPython for comparison
   ([execution.md](design/execution.md), "Against Java and CPython").
+  The trace's `profile` category, which counts what leaves machine code
+  and the interpreter's sends but not time
+  ([developer-tool.md](design/developer-tool.md), "The profile"), shows
+  on a release build, `--timed --warm-up 1000 --measure 5000`, that
+  most of CD's sends are made by the interpreter: 66.5 million cache
+  hits, 21.0 million primitives, 22.7 million calls into machine code and
+  7.4 million polymorphic hits, and 18.2 million interpreted entries into
+  bodies whose machine code was abandoned beside 10.1 million into
+  compiled ones. The blocks of `RedBlackTree>>treeAt:insert:` and
+  `findNode:` are the abandoned bodies entered most, 4.6 and 2.3 million
+  times; `Closure>>whileTrue:` sends into machine code and runs a
+  primitive at its two sites 9.5 and 6.9 million times; `Vector2D`'s
+  initializer is entered 3.2 million times through the initializer
+  leaf.
 - **The send- and object-heavy programs are barely ahead of CPython**
   (2026-11-10). Richards is 1.2×, DeltaBlue 1.4× and Storage 1.5× faster
   on ns-next than on CPython's interpreter, Havlak, Json and Sieve 1.7×,
@@ -2869,7 +2900,16 @@ constructs not built yet, each a rule whose identifier holds the segment
   release build, with `--jit-statistics` for the share of optimized code,
   the per-send and per-allocation cost taken from them and set beside
   CPython's on the same programs ([execution.md](design/execution.md),
-  "Against Java and CPython").
+  "Against Java and CPython"). The trace's `profile` category, which
+  counts what leaves machine code but not time
+  ([developer-tool.md](design/developer-tool.md), "The profile"), shows
+  on a release build, `--timed --warm-up 1000 --measure 5000`, that
+  Richards leaves machine code almost only for mirror method leaves:
+  73.5 million calls of `Value>>==`'s (`value:sameAs:ifFail:`), each a
+  `nil == x` with `nil` the receiver, against 3 million for `Integer`'s
+  `bitAnd:` and `bitXor:` and under 13,000 for every other kind; the
+  interpreter makes under a thousand of its sends. DeltaBlue and
+  Storage were not profiled.
 
 - **The interpreter's eight helpers `vm::run` no longer inlines are
   not measured by the final protocol** (2026-11-03). Since road step 8's

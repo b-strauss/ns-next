@@ -33,6 +33,7 @@ import io.github.bstrauss.newspeak.devtool.model.MethodState
 import io.github.bstrauss.newspeak.devtool.model.TraceRun
 import io.github.bstrauss.newspeak.devtool.ui.CodeTab
 import io.github.bstrauss.newspeak.devtool.ui.InliningTab
+import io.github.bstrauss.newspeak.devtool.ui.ProfileTab
 import io.github.bstrauss.newspeak.library.CoreLibraryStore
 import io.github.bstrauss.newspeak.run.NewspeakConfigurationType
 import io.github.bstrauss.newspeak.run.NewspeakRunConfiguration
@@ -180,6 +181,48 @@ class TracedRunEndToEndTest : BasePlatformTestCase() {
         val run = runInEdtAndGet { checkNotNull(TracedRuns.getInstance(project).selected) }
         val plans = waitFor("the run's plans") { runInEdtAndGet { run.plans.size.takeIf { count -> count > 0 } } }
         assertEquals("a row for each plan", plans, runInEdtAndGet { tab.tree.rowCount })
+    }
+
+    /**
+     * The profile of a run started as the user starts one, the category
+     * `profile` alone: the Profile tab, made before the records arrive,
+     * lists the ways the runtime counted with their totals -- the batches
+     * summed -- and the program's sites among the sites, the most counted
+     * first.
+     */
+    fun testTheProfileTabShowsTheRunsCounts() {
+        val program = program("Demo", DEMO)
+        val configuration = NewspeakConfigurationType.getInstance().factory.createTemplateConfiguration(project) as NewspeakRunConfiguration
+        configuration.name = "Demo"
+        configuration.program = program.path
+        configuration.options.traceCategories = mutableListOf("profile")
+        val output = StringBuffer()
+        val started = recordNextProcess { event, _ -> output.append(event.text) }
+        runInEdtAndWait {
+            val runManager = RunManager.getInstance(project)
+            val settings = runManager.createConfiguration(configuration, NewspeakConfigurationType.getInstance().factory)
+            ProgramRunnerUtil.executeConfiguration(settings, DefaultRunExecutor.getRunExecutorInstance())
+        }
+        val handler = started.get(WAIT_SECONDS, TimeUnit.SECONDS)
+        // Made as the run's tab makes it, before the records arrive.
+        val tab = waitFor("the traced run") {
+            runInEdtAndGet { TracedRuns.getInstance(project).selected?.let { run -> ProfileTab(project, run, testRootDisposable) } }
+        }
+        assertTrue(output.toString(), handler.waitFor(WAIT_MILLISECONDS))
+        assertEquals(output.toString(), 0, handler.exitCode)
+        val run = tab.run
+        // `main:args:` runs once, interpreted: its sends are counted.
+        val main = waitFor("the profile of main:args:") {
+            runInEdtAndGet { run.method("Demo>>main:args:")?.takeIf { body -> run.profileSites.keys.any { site -> site.body == body } } }
+        }
+        runInEdtAndWait {
+            val ways = tab.ways.items
+            assertFalse(ways.isEmpty())
+            assertEquals(run.profileWays.values.sum(), ways.sumOf { row -> row.total })
+            assertTrue(tab.sites.items.any { row -> row.body == main && row.method == "Demo>>main:args:" })
+            val counts = tab.sites.items.map { row -> row.count }
+            assertEquals("the most counted first", counts.sortedDescending(), counts)
+        }
     }
 
     /**

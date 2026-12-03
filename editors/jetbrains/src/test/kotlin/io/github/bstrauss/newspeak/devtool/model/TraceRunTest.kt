@@ -435,6 +435,79 @@ class TraceRunTest {
         assertEquals(MethodState.DEOPTIMIZED, traceRun.state(3))
     }
 
+    /** A profile batch: a `counted` record of each of [counts], `(body, at, way, receiver, count)`, then the `profile-total` of each way. */
+    private fun profileBatch(vararg counts: List<Any?>): List<String> {
+        val counted = counts.map { (body, at, way, receiver, count) ->
+            val receiverField = receiver?.let { name -> "\"$name\"" } ?: "null"
+            """{"kind":"event","category":"profile","body":${body ?: "null"},"event":"counted","at":${at ?: "null"},"way":"$way","receiver":$receiverField,"count":$count}"""
+        }
+        val totals = counts.groupBy { count -> count[2] as String }.map { (way, ofWay) ->
+            """{"kind":"event","category":"profile","body":null,"event":"profile-total","way":"$way","count":${ofWay.sumOf { count -> count[4] as Long }}}"""
+        }
+        return counted + totals
+    }
+
+    @Test fun testTheProfileBatchesAreSummed() {
+        val traceRun = run()
+        assertFalse(traceRun.hasProfile)
+        val body = """{"kind":"body","body":4,"name":"Demo>>run","family":null,"module":{"id":"Demo","version":null},"source":null,"range":null,"checksum":"0000000000000001","statements":[],"sends":[{"at":3,"site":0,"call":null,"selector":[],"name":"size"},{"at":5,"site":1,"call":null,"selector":[]}]}"""
+        // A count past an Int's range: the runtime's counts are u64.
+        val large = 3_000_000_000L
+        traceRun.add(
+            records(
+                body,
+                *profileBatch(
+                    listOf(4, 3, "interpreted-send:hit", "Demo", 7L),
+                    listOf(4, 3, "push-refused:row", null, large),
+                    listOf(4, 0, "interpreted-entry:never-compiled", "Demo", 2L),
+                    listOf(null, null, "allocate", "Demo/Point", 5L),
+                ).toTypedArray(),
+            ),
+        )
+        traceRun.add(
+            records(
+                *profileBatch(
+                    listOf(4, 3, "interpreted-send:hit", "Demo", 4L),
+                    listOf(4, 5, "interpreted-send:miss", "Demo", 1L),
+                ).toTypedArray(),
+            ),
+        )
+        assertTrue(traceRun.hasProfile)
+        assertEquals("the batches' counts of one site summed", 11L, traceRun.profileSites[ProfileSite(4, 3, "interpreted-send:hit", "Demo")])
+        assertEquals(large, traceRun.profileSites[ProfileSite(4, 3, "push-refused:row", null)])
+        assertEquals("a count of no site", 5L, traceRun.profileSites[ProfileSite(null, null, "allocate", "Demo/Point")])
+        assertEquals(5, traceRun.profileSites.size)
+        assertEquals(
+            "the totals summed per way, in the order the ways first came",
+            listOf("interpreted-send:hit" to 11L, "push-refused:row" to large, "interpreted-entry:never-compiled" to 2L, "allocate" to 5L, "interpreted-send:miss" to 1L),
+            traceRun.profileWays.toList(),
+        )
+        // A send's count is every way's and every receiver's at its site.
+        assertEquals(large + 11L, traceRun.profileCount(4, 3))
+        assertEquals(1L, traceRun.profileCount(4, 5))
+        assertNull(traceRun.profileCount(4, 9))
+        assertEquals(SendOutcome(inlining = null, cache = null, counted = large + 11L), traceRun.sends(4)[3])
+        assertEquals(SendOutcome(inlining = null, cache = null, counted = 1L), traceRun.sends(4)[5])
+        assertEquals("size", traceRun.bodies.getValue(4).sends.first().name)
+        assertNull(traceRun.bodies.getValue(4).sends.last().name)
+    }
+
+    @Test fun testProfileRecordsLeaveTheEventsInPlace() {
+        val traceRun = run()
+        traceRun.add(records(event(3, "compile", "compiled", ""","trigger":"call","bytes":1216""")))
+        val version = traceRun.profileVersion
+        // A debugging session's batches, one at each stop: more than the events a run keeps.
+        val batch = profileBatch(listOf(3, 1, "interpreted-send:hit", "Demo", 1L))
+        traceRun.add(List(KEPT_EVENTS / 2 + 1) { records(*batch.toTypedArray()) }.flatten())
+        assertEquals("the profile's records are no events of the Events tab", listOf("compiled"), traceRun.events.map { event -> event.event })
+        assertEquals(1L, traceRun.eventCount)
+        assertEquals(KEPT_EVENTS / 2 + 1L, traceRun.profileSites[ProfileSite(3, 1, "interpreted-send:hit", "Demo")])
+        assertTrue("the sums changed", traceRun.profileVersion > version)
+        val summed = traceRun.profileVersion
+        traceRun.add(records(event(3, "compile", "compiled-twin", ""","bytes":1300""")))
+        assertEquals("another category's batch leaves the sums as they were", summed, traceRun.profileVersion)
+    }
+
     @Test fun testListenersHearEachBatch() {
         val traceRun = run()
         val parent = Disposer.newDisposable()

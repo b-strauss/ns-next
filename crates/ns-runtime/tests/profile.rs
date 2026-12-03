@@ -1,0 +1,1337 @@
+//! The `profile` trace category (`ns_runtime::trace_events::profile`):
+//! what left machine code, counted by kind, site and receiver and
+//! delivered as summaries. These pin what the leaves and the exit handler
+//! count, so they run with the JIT on whatever the environment says, as
+//! `tests/trace.rs` does.
+#![cfg(ns_jit)]
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use indoc::indoc;
+
+use ns_runtime::debugger::{Evaluation, LineBreakpoint, LogPart, ModuleName};
+use ns_runtime::trace_events::{
+    BodyState, CodeTier, DeclinedStub, FreeCause, Listing, MissOutcome, ProfileKind, SendOutcome,
+};
+use ns_runtime::{
+    Command, DebugRemote, Event, HostResult, HostSignal, Interpreter, JitStatistics, Printing,
+    Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent, TraceEventKind,
+    TraceFilter, TraceSettings, TraceSink,
+};
+
+/// A sink that keeps every event and listing it receives where the test
+/// reads them.
+struct Collector {
+    events: Rc<RefCell<Vec<TraceEvent>>>,
+    listings: Rc<RefCell<Vec<Listing>>>,
+}
+
+impl TraceSink for Collector {
+    fn event(&mut self, event: &TraceEvent) {
+        self.events.borrow_mut().push(event.clone());
+    }
+
+    fn listing(&mut self, listing: &Listing) {
+        self.listings.borrow_mut().push(listing.clone());
+    }
+}
+
+fn expect_ok(result: HostResult, what: &str) -> Root {
+    match result {
+        Ok(root) => root,
+        Err(HostSignal::Return) => panic!("{what}: a non-local return escaped"),
+        Err(HostSignal::Error(error)) => {
+            panic!("{what}: unexpected Newspeak error: {}", error.message)
+        }
+    }
+}
+
+/// What a run delivered, and the JIT's statistics' growth over it.
+struct Profiled {
+    events: Vec<TraceEvent>,
+    listings: Vec<Listing>,
+    statistics: JitStatistics,
+    /// The bodies whose counts were delivered by their names, having died
+    /// (`Interpreter::profile_delivered_by_name`).
+    delivered_by_name: Vec<String>,
+}
+
+/// `source`'s class loaded, instantiated with `usingPlatform:` when
+/// `platform` says so, and sent `run`, the trace of `categories` and the
+/// listings of `printing` collected, after `prepare` was given the
+/// interpreter.
+fn profiled(
+    source: &str,
+    categories: &[TraceCategory],
+    printing: Printing,
+    platform: bool,
+    prepare: impl FnOnce(&mut Interpreter),
+) -> Profiled {
+    profiled_through(
+        source,
+        (categories, TraceFilter::everything()),
+        printing,
+        platform,
+        prepare,
+    )
+}
+
+/// `profiled`, the events of the bodies `filter` selects alone.
+fn profiled_through(
+    source: &str,
+    (categories, filter): (&[TraceCategory], TraceFilter),
+    printing: Printing,
+    platform: bool,
+    prepare: impl FnOnce(&mut Interpreter),
+) -> Profiled {
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = ns_runtime::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    deterministic(&mut interpreter);
+    prepare(&mut interpreter);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let listings = Rc::new(RefCell::new(Vec::new()));
+    let categories = categories
+        .iter()
+        .fold(TraceCategories::default(), |set, category| {
+            set.with(*category)
+        });
+    let before = interpreter.jit_statistics();
+    interpreter.set_trace(
+        TraceSettings {
+            categories,
+            filter,
+            printing,
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Collector {
+            events: Rc::clone(&events),
+            listings: Rc::clone(&listings),
+        }),
+    );
+    let class = interpreter.load_module(&resolved);
+    let instance = if platform {
+        let platform = interpreter.platform();
+        expect_ok(
+            interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+            "usingPlatform:",
+        )
+    } else {
+        expect_ok(interpreter.instantiate(&class, &[]), "instantiate")
+    };
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let after = interpreter.jit_statistics();
+    assert_eq!(
+        interpreter.trace_queue_length(),
+        0,
+        "a run's end delivers the profile"
+    );
+    let statistics = JitStatistics {
+        leaf_calls: after.leaf_calls - before.leaf_calls,
+        miss_leaf_calls: after.miss_leaf_calls - before.miss_leaf_calls,
+        act_leaf_calls: after.act_leaf_calls - before.act_leaf_calls,
+        exits: after.exits - before.exits,
+        pushes_refused: after.pushes_refused - before.pushes_refused,
+        ..JitStatistics::default()
+    };
+    Profiled {
+        events: events.take(),
+        listings: listings.take(),
+        statistics,
+        delivered_by_name: interpreter.profile_delivered_by_name(),
+    }
+}
+
+/// `interpreter` with the JIT on and every stress mode off, whatever the
+/// environment says, so that what the profile counts is the program's.
+fn deterministic(interpreter: &mut Interpreter) {
+    // On whatever the environment says: what is counted is machine code's,
+    // and the stress gate runs the suite once with `NS_NEXT_NO_JIT=1`.
+    interpreter.set_jit_enabled(true);
+    // Off whatever the environment says: the JIT stress mode compiles at
+    // the first entry, and a body the breakpoint, step or zone stress mode
+    // patches or frees leaves its machine code where these tests count.
+    interpreter.set_jit_stress(false);
+    // Off whatever the environment says: the optimize stress mode inlines
+    // the sites these tests count at, so that their leaves are never
+    // called, and the deopt and invalidate stress modes free the copies
+    // over and over, each exit and miss of the baseline code they go back
+    // to counted beside the ones a test pins.
+    interpreter.set_optimize_stress(false);
+    interpreter.set_deopt_stress(false);
+    interpreter.set_invalidate_stress(false);
+    #[cfg(debug_assertions)]
+    {
+        // The cache stress mode vacates every cache at each safepoint, so
+        // that a site misses again where a test pins the stub its cell
+        // names.
+        interpreter.set_stress_caches(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        interpreter.set_stress_zone(false);
+        interpreter.set_stress_scavenge(false);
+        interpreter.set_stress_collect(false);
+        // A stop of the pause stress mode delivers the counts made so far,
+        // and so a body's before an install lets it die: the dead-body
+        // test would see it delivered alive.
+        interpreter.set_stress_pause(false);
+    }
+}
+
+/// `profiled` with the `profile` category alone and nothing printed.
+fn profile_of(source: &str, prepare: impl FnOnce(&mut Interpreter)) -> Profiled {
+    profiled(
+        source,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        false,
+        prepare,
+    )
+}
+
+/// One `counted` event, taken apart.
+#[derive(Debug)]
+struct Counted<'event> {
+    body: Option<&'event str>,
+    program_counter: Option<u32>,
+    kind: ProfileKind,
+    receiver: Option<&'event str>,
+    count: u64,
+}
+
+/// Every `counted` event of `events`.
+fn counted(events: &[TraceEvent]) -> Vec<Counted<'_>> {
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            TraceEventKind::Counted {
+                kind,
+                program_counter,
+                receiver,
+                count,
+            } => {
+                assert_eq!(event.category, TraceCategory::Profile);
+                Some(Counted {
+                    body: event.body.as_ref().map(|body| body.name.as_str()),
+                    program_counter: *program_counter,
+                    kind: *kind,
+                    receiver: receiver.as_deref(),
+                    count: *count,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The sum of every `profile-total` of `events` for each kind.
+fn totals(events: &[TraceEvent]) -> BTreeMap<String, u64> {
+    let mut totals = BTreeMap::new();
+    for event in events {
+        if let TraceEventKind::ProfileTotal { kind, count } = &event.kind {
+            assert_eq!(event.category, TraceCategory::Profile);
+            assert!(event.body.is_none(), "a total is about no body");
+            *totals.entry(kind.name()).or_insert(0) += count;
+        }
+    }
+    totals
+}
+
+/// Every `counted` of `events` summed by kind: what the totals say.
+fn summed(events: &[TraceEvent]) -> BTreeMap<String, u64> {
+    let mut sums = BTreeMap::new();
+    for counted in counted(events) {
+        *sums.entry(counted.kind.name()).or_insert(0) += counted.count;
+    }
+    sums
+}
+
+/// A send its receiver's class answers in its own `doesNotUnderstand:`,
+/// whose cell names the refusing stub: every compiled call of it is
+/// refused, until the body that makes it has spent its exit budget and
+/// is abandoned.
+const DECLINING: &str = indoc! {"
+    class Declining = Object new () (
+      class Handler = () (
+        protected doesNotUnderstand: message = (
+          ^1.
+        )
+      )
+
+      public run = (
+        |
+          handler = Handler new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | sum:: sum + handler frobnicate].
+        ^sum.
+      )
+    )
+"};
+
+/// A refused push is counted at the send that made it, by the stub that
+/// refused it and the receiver it was sent to, and summed by kind.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_declined_send_is_counted_at_its_site() {
+    let profile = profile_of(DECLINING, |_| {});
+    let counted = counted(&profile.events);
+    let refused: Vec<&Counted<'_>> = counted
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing))
+        .collect();
+    assert_eq!(refused.len(), 1, "one site, one receiver: {counted:?}");
+    let refused = refused[0];
+    assert_eq!(refused.body, Some("[] in Declining>>run"), "{refused:?}");
+    assert!(refused.program_counter.is_some(), "{refused:?}");
+    assert_eq!(refused.receiver, Some("Declining/Handler"), "{refused:?}");
+    assert!(refused.count > 0, "{refused:?}");
+    let totals = totals(&profile.events);
+    assert_eq!(totals.get("push-refused:refusing"), Some(&refused.count));
+    assert_eq!(totals, summed(&profile.events), "each total sums its kind");
+}
+
+/// Every leaf call, every exit and every refused push is counted once:
+/// the profile's sums are the JIT's own statistics over the run.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn every_leaf_call_and_exit_is_counted() {
+    for source in [DECLINING, MEGAMORPHIC, REFUSED_MISS] {
+        let profile = profile_of(source, |_| {});
+        let sums = summed(&profile.events);
+        let sum_of = |filter: &dyn Fn(&str) -> bool| -> u64 {
+            sums.iter()
+                .filter(|(name, _)| filter(name))
+                .map(|(_, count)| *count)
+                .sum()
+        };
+        let group = |name: &str| name.split(':').next().unwrap_or(name).to_string();
+        let statistics = profile.statistics;
+        assert_eq!(
+            sum_of(&|name| name.starts_with("push-refused")),
+            statistics.pushes_refused,
+            "{sums:?}"
+        );
+        assert_eq!(
+            sum_of(&|name| { name.starts_with("push-refused") || name.starts_with("exit:") }),
+            statistics.exits,
+            "{sums:?}"
+        );
+        assert_eq!(
+            sum_of(&|name| group(name) == "miss"),
+            statistics.miss_leaf_calls,
+            "{sums:?}"
+        );
+        assert_eq!(
+            sum_of(&|name| matches!(group(name).as_str(), "act" | "mirror-method")),
+            statistics.act_leaf_calls,
+            "{sums:?}"
+        );
+        assert_eq!(
+            sum_of(&|name| {
+                !name.starts_with("push-refused")
+                    && !name.starts_with("exit:")
+                    && !name.starts_with("interpreted-")
+            }),
+            statistics.leaf_calls,
+            "{sums:?}"
+        );
+        assert!(statistics.leaf_calls > 0, "the run called leaves");
+    }
+}
+
+/// One `hash` send over five receivers' classes, each answered by a
+/// mirror method stub's leaf: the site turns megamorphic.
+const MEGAMORPHIC: &str = indoc! {"
+    class Megamorphic = Object new () (
+      public run = (
+        |
+          items = {'text'. #symbol. Array new: 3. 1.5. 12345678901234567890123}.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | items do: [:each | sum:: sum + each hash]].
+        ^sum.
+      )
+    )
+"};
+
+/// A megamorphic site's leaf calls are counted apart by the receiver's
+/// class, each receiver's at the one site, every turn of each but the few
+/// before the block was compiled.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_megamorphic_site_counts_its_act_calls_by_receiver() {
+    let profile = profile_of(MEGAMORPHIC, |_| {});
+    let counted = counted(&profile.events);
+    let hashes: Vec<&Counted<'_>> = counted
+        .iter()
+        .filter(|counted| {
+            matches!(counted.kind, ProfileKind::MirrorMethod(_))
+                && counted.kind.name().ends_with("Hash:ifFail:")
+        })
+        .collect();
+    let sites: std::collections::BTreeSet<(Option<&str>, Option<u32>)> = hashes
+        .iter()
+        .map(|counted| (counted.body, counted.program_counter))
+        .collect();
+    assert_eq!(sites.len(), 1, "one site: {hashes:?}");
+    let receivers: BTreeMap<&str, u64> = hashes
+        .iter()
+        .map(|counted| (counted.receiver.expect("a send's receiver"), counted.count))
+        .collect();
+    assert_eq!(receivers.len(), 5, "{receivers:?}");
+    for class in ["String", "Symbol", "Array", "Float", "LargeInteger"] {
+        let count = receivers
+            .get(format!("newspeak.core.Kernel/{class}").as_str())
+            .unwrap_or_else(|| panic!("{class} in {receivers:?}"));
+        assert!((1990..=2000).contains(count), "{class}: {count}");
+    }
+}
+
+/// A send whose callee has no machine code when the compiled caller first
+/// makes it: once, past the loop's compile, so that the callee is entered
+/// first by the miss leaf, which counts its first entry and refuses it.
+const REFUSED_MISS: &str = indoc! {"
+    class RefusedMiss = Object new () (
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index |
+          index = 1000 ifTrue: [sum:: sum + self once].
+          sum:: sum + index
+        ].
+        ^sum.
+      )
+
+      once = (
+        ^1.
+      )
+    )
+"};
+
+/// The miss leaf's refusal is counted by its reason.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_refused_miss_names_its_reason() {
+    let profile = profile_of(REFUSED_MISS, |_| {});
+    let counted = counted(&profile.events);
+    let refused = counted
+        .iter()
+        .find(|counted| counted.kind == ProfileKind::Miss(MissOutcome::RefusedNoMachineEntry))
+        .unwrap_or_else(|| panic!("no refused miss: {counted:?}"));
+    assert_eq!(refused.body, Some("[] in RefusedMiss>>run"), "{refused:?}");
+    assert_eq!(refused.count, 1, "{refused:?}");
+    assert_eq!(
+        refused.receiver,
+        Some("RefusedMiss"),
+        "the receiver is the send's: {refused:?}"
+    );
+    assert_eq!(
+        ProfileKind::Miss(MissOutcome::RefusedNoMachineEntry).name(),
+        "miss:refused-no-machine-entry"
+    );
+}
+
+/// A body whose machine code is freed -- abandoned for its exits --
+/// before the profile is delivered keeps its counts and its name: the
+/// count is delivered about the body the code-zone event names freed.
+// spec: vm.handle.trace-holds-no-handle
+#[test]
+fn a_freed_bodys_counts_keep_its_name() {
+    let profile = profiled(
+        DECLINING,
+        &[TraceCategory::Profile, TraceCategory::CodeZone],
+        Printing::default(),
+        false,
+        |_| {},
+    );
+    let freed = profile
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event.kind,
+                TraceEventKind::Freed {
+                    tier: CodeTier::Baseline,
+                    cause: FreeCause::Abandoned,
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("the block is abandoned: {:?}", profile.events));
+    let freed_body = freed.body.clone().expect("a freed body is named");
+    assert_eq!(freed_body.name, "[] in Declining>>run");
+    let refused = profile
+        .events
+        .iter()
+        .find(|event| {
+            matches!(
+                event.kind,
+                TraceEventKind::Counted {
+                    kind: ProfileKind::PushRefused(DeclinedStub::Refusing),
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| panic!("the refused pushes are counted: {:?}", profile.events));
+    assert_eq!(
+        refused.body.as_ref(),
+        Some(&freed_body),
+        "the same body, by name and number"
+    );
+}
+
+/// A class whose application a full collection reclaims within the run
+/// that counted sends to its instances: `Cell`, applied over `Narrow` in
+/// each `Box`, unreachable once `run`'s loop is done.
+const RECLAIMED: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        kernel = platform kernel.
+      |
+    ) (
+      class Narrow = Object new () ()
+
+      class Box on: base = Object new (
+        |
+          base = base.
+        |
+      ) (
+        public class Cell = base new () (
+          protected doesNotUnderstand: message = (
+            ^2.
+          )
+        )
+      )
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 3 do: [:round | sum:: sum + (self sumOf: (Box on: Narrow) Cell new)].
+        kernel garbageCollect.
+        ^sum.
+      )
+
+      sumOf: cell = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 1000] whileTrue: [
+          sum:: sum + cell frobnicate.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+/// A receiver whose dispatch id a full collection reclaims before the
+/// profile is delivered is named as its class was, never `#<id>`.
+// spec: vm.handle.trace-holds-no-handle
+#[test]
+fn a_reclaimed_receivers_count_keeps_its_name() {
+    let profile = profiled(
+        RECLAIMED,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        true,
+        |_| {},
+    );
+    let counted = counted(&profile.events);
+    assert!(
+        counted
+            .iter()
+            .any(|counted| counted.receiver == Some("Subject/Box.Cell")),
+        "{counted:?}"
+    );
+    for counted in &counted {
+        if let Some(receiver) = counted.receiver {
+            assert!(!receiver.starts_with('#'), "{counted:?}");
+        }
+    }
+}
+
+/// Without the category nothing is counted and no `counted` event is
+/// delivered, whatever else is traced.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn the_profile_off_counts_nothing() {
+    let profile = profiled(
+        DECLINING,
+        &[TraceCategory::Compile, TraceCategory::CodeZone],
+        Printing::default(),
+        false,
+        |_| {},
+    );
+    assert!(
+        !profile.events.is_empty(),
+        "the other categories are traced"
+    );
+    assert!(
+        profile
+            .events
+            .iter()
+            .all(|event| event.category != TraceCategory::Profile),
+        "{:?}",
+        profile.events
+    );
+    assert!(profile.statistics.exits > 0, "machine code ran and exited");
+}
+
+/// The profile counts in Rust alone: every body's machine code is the
+/// same bytes with the category and without it.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn machine_code_is_alike_with_the_profile() {
+    let printing = Printing {
+        code: true,
+        ..Printing::default()
+    };
+    let code_of = |categories: &[TraceCategory]| {
+        let profile = profiled(MEGAMORPHIC, categories, printing, false, |_| {});
+        let listings: Vec<(String, Vec<u8>)> = profile
+            .listings
+            .into_iter()
+            .filter_map(|listing| match listing {
+                Listing::Code(code) => Some((
+                    format!("{} {}", code.body.name, code.tier.name()),
+                    code.bytes,
+                )),
+                _ => None,
+            })
+            .collect();
+        (listings, profile.statistics)
+    };
+    let (plain, plain_statistics) = code_of(&[]);
+    let (profiled, profiled_statistics) = code_of(&[TraceCategory::Profile]);
+    assert!(!plain.is_empty(), "the run compiled bodies");
+    assert_eq!(plain, profiled);
+    assert_eq!(
+        (plain_statistics.exits, plain_statistics.leaf_calls),
+        (profiled_statistics.exits, profiled_statistics.leaf_calls),
+        "and the run is the same"
+    );
+}
+
+mod support;
+
+/// A polymorphic site whose miss entered a slot's getter for one receiver
+/// and, at the next send, refuses another's push at the refusing stub its
+/// cell names for it: the refusal is the refusing stub's, never the
+/// getter's the miss noted at the site before.
+const STALE_NOTE: &str = indoc! {"
+    class Stale = Object new () (
+      class Refusing = () (
+        protected doesNotUnderstand: message = (
+          ^1.
+        )
+      )
+
+      class Plain = () (
+        public frobnicate = (
+          ^2.
+        )
+      )
+
+      class Slotted = Object new (
+        |
+          public frobnicate ::= 3.
+        |
+      ) ()
+
+      public run = (
+        |
+          refusing = Refusing new.
+          plain = Plain new.
+          slotted = Slotted new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index |
+          | receiver |
+          receiver:: plain.
+          index = 1 ifTrue: [receiver:: refusing].
+          index = 1000 ifTrue: [receiver:: slotted].
+          index = 1001 ifTrue: [receiver:: refusing].
+          sum:: sum + receiver frobnicate
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A note the miss leaf left at a site for one receiver names no later
+/// refusal of another receiver's push there: the cell the send called
+/// through says which stub refused it.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_stale_note_names_no_later_refusal() {
+    let profile = profile_of(STALE_NOTE, |_| {});
+    let counted = counted(&profile.events);
+    let refusing: Vec<&Counted<'_>> = counted
+        .iter()
+        .filter(|counted| {
+            matches!(counted.kind, ProfileKind::PushRefused(_))
+                && counted.receiver == Some("Stale/Refusing")
+        })
+        .collect();
+    assert!(!refusing.is_empty(), "{counted:?}");
+    for refused in refusing {
+        assert_eq!(
+            refused.kind,
+            ProfileKind::PushRefused(DeclinedStub::Refusing),
+            "{counted:?}"
+        );
+    }
+}
+
+/// With a filter, each total is the sum of the `counted` events the
+/// filter let through: the bodies it refuses are counted in neither.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_filtered_total_sums_what_was_delivered() {
+    let filter = TraceFilter::parse(&["Declining>>run"]).expect("a pattern");
+    let profile = profiled_through(
+        DECLINING,
+        (&[TraceCategory::Profile], filter),
+        Printing::default(),
+        false,
+        |_| {},
+    );
+    let counted = counted(&profile.events);
+    assert!(
+        counted
+            .iter()
+            .any(|counted| counted.body == Some("[] in Declining>>run")),
+        "{counted:?}"
+    );
+    assert!(
+        counted.iter().all(|counted| counted
+            .body
+            .is_none_or(|body| body.contains("Declining>>run"))),
+        "{counted:?}"
+    );
+    assert_eq!(totals(&profile.events), summed(&profile.events));
+}
+
+/// A method whose body an install replaces mid-run, after the profile
+/// counted at a site of its block, and which a full collection then lets
+/// die before the run's end delivers the counts.
+const DYING: &str = indoc! {"
+    class Dying usingPlatform: platform = Object new (
+      |
+        platform = platform.
+      |
+    ) (
+      class Subject = Object new () (
+        class Refusing = () (
+          protected doesNotUnderstand: message = (
+            ^1.
+          )
+        )
+
+        public hot = (
+          |
+            refusing = Refusing new.
+            sum ::= 0.
+          |
+          1 to: 2000 do: [:index | sum:: sum + refusing frobnicate].
+          ^sum.
+        )
+      )
+
+      public run = (
+        |
+          ClassMirror = platform mirrors ClassMirror.
+          instance = Subject new.
+          builder = (ClassMirror reflecting: Subject) mixin declaration asBuilder.
+        |
+        instance hot.
+        builder instanceSide methods addFromSource: 'public hot = (^0)'.
+        builder install.
+        platform kernel garbageCollect.
+        ^instance hot.
+      )
+    ) : ()
+"};
+
+/// The counted block's body dies after the flush that named it and
+/// before the run's end delivers its counts: they are delivered by the
+/// name the flush gave it, the event about it as about the living one.
+// spec: vm.handle.trace-holds-no-handle
+#[test]
+fn a_dead_body_s_counts_are_delivered_by_its_name() {
+    let profile = profiled(
+        DYING,
+        &[TraceCategory::Profile],
+        Printing::default(),
+        true,
+        |_| {},
+    );
+    let block = "[] in Dying/Subject>>hot";
+    assert!(
+        profile.delivered_by_name.iter().any(|name| name == block),
+        "the block was delivered by name: {:?}",
+        profile.delivered_by_name
+    );
+    let counted = counted(&profile.events);
+    assert!(
+        counted.iter().any(|counted| counted.body == Some(block)
+            && counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing)
+            && counted.count > 0),
+        "{counted:?}"
+    );
+}
+
+/// A loop whose turns each send `once` to the receiver, in a run without
+/// machine code: every send the interpreter makes is counted.
+const INTERPRETED: &str = indoc! {"
+    class Interpreted = Object new () (
+      public run = (
+        | sum ::= 0. |
+        1 to: 300 do: [:index | sum:: sum + self once].
+        ^sum.
+      )
+
+      once = (
+        ^1.
+      )
+    )
+"};
+
+/// The `counted` events of `counted` about `body` whose kind's group is
+/// `group`.
+fn of_group<'counted, 'event>(
+    counted: &'counted [Counted<'event>],
+    body: &str,
+    group: &str,
+) -> Vec<&'counted Counted<'event>> {
+    counted
+        .iter()
+        .filter(|counted| counted.body == Some(body) && counted.kind.group() == group)
+        .collect()
+}
+
+/// A run the interpreter makes alone counts each of its sends at its site
+/// by what the inline cache answered -- the loop's send of `once` a miss
+/// at its first turn and a hit at every other -- and each push of the
+/// callee's body by its state, which with the JIT off is `jit-off`
+/// whatever the JIT's slot says -- the JIT refuses every body it is asked
+/// to count then, which would read as the body's own refusal.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn an_interpreted_body_s_sends_are_counted_with_its_state() {
+    let profile = profile_of(INTERPRETED, |interpreter| {
+        interpreter.set_jit_enabled(false);
+    });
+    let counted = counted(&profile.events);
+    let sends = of_group(&counted, "[] in Interpreted>>run", "interpreted-send");
+    let at_once: Vec<&&Counted<'_>> = sends
+        .iter()
+        .filter(|counted| counted.receiver == Some("Interpreted"))
+        .collect();
+    let sites: std::collections::BTreeSet<Option<u32>> = at_once
+        .iter()
+        .map(|counted| counted.program_counter)
+        .collect();
+    assert_eq!(sites.len(), 1, "one site: {at_once:?}");
+    let by_outcome: BTreeMap<String, u64> = at_once
+        .iter()
+        .map(|counted| (counted.kind.name(), counted.count))
+        .collect();
+    assert_eq!(
+        by_outcome,
+        BTreeMap::from([
+            (String::from("interpreted-send:hit"), 299),
+            (String::from("interpreted-send:miss"), 1),
+        ]),
+        "{counted:?}"
+    );
+    let entries: BTreeMap<String, u64> =
+        of_group(&counted, "Interpreted>>once", "interpreted-entry")
+            .iter()
+            .map(|counted| (counted.kind.name(), counted.count))
+            .collect();
+    assert_eq!(
+        entries,
+        BTreeMap::from([(ProfileKind::InterpretedEntry(BodyState::JitOff).name(), 300)]),
+        "{counted:?}"
+    );
+    assert_eq!(
+        ProfileKind::InterpretedEntry(BodyState::JitOff).name(),
+        "interpreted-entry:jit-off"
+    );
+    assert!(
+        counted.iter().all(|counted| matches!(
+            counted.kind.group(),
+            "interpreted-send" | "interpreted-entry"
+        )),
+        "nothing ran in machine code: {counted:?}"
+    );
+    assert_eq!(totals(&profile.events), summed(&profile.events));
+}
+
+/// `twice:` warmed into machine code by `warm`, then sent once from
+/// `once`, which runs once and so stays interpreted.
+const INTO_MACHINE_CODE: &str = indoc! {"
+    class IntoMachineCode = Object new () (
+      public run = (
+        self warm.
+        ^self once.
+      )
+
+      warm = (
+        | sum ::= 0. |
+        1 to: 1000 do: [:index | sum:: sum + (self twice: index)].
+        ^sum.
+      )
+
+      once = (
+        ^self twice: 21.
+      )
+
+      twice: number = (
+        ^number + number
+      )
+    )
+"};
+
+/// An interpreted send whose callee has machine code is counted once, as
+/// a call into machine code: neither by its cache's answer beside it nor
+/// as an interpreted entry of the callee.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_send_into_machine_code_is_counted_once() {
+    let profile = profile_of(INTO_MACHINE_CODE, |_| {});
+    let counted = counted(&profile.events);
+    let sends = of_group(&counted, "IntoMachineCode>>once", "interpreted-send");
+    assert_eq!(sends.len(), 1, "{counted:?}");
+    assert_eq!(
+        sends[0].kind,
+        ProfileKind::InterpretedSend(SendOutcome::MachineCode),
+        "{counted:?}"
+    );
+    assert_eq!(sends[0].kind.name(), "interpreted-send:machine-code");
+    assert_eq!(sends[0].count, 1, "{counted:?}");
+    assert_eq!(sends[0].receiver, Some("IntoMachineCode"), "{counted:?}");
+    let entries = of_group(&counted, "IntoMachineCode>>twice:", "interpreted-entry");
+    assert!(
+        !entries.is_empty()
+            && entries
+                .iter()
+                .all(|entry| entry.kind == ProfileKind::InterpretedEntry(BodyState::NeverCompiled)),
+        "`twice:` is pushed before it is compiled, a compiled one called: {counted:?}"
+    );
+    assert_eq!(entries[0].kind.name(), "interpreted-entry:never-compiled");
+    assert_eq!(totals(&profile.events), summed(&profile.events));
+}
+
+/// `twice:` is sent by the evaluations at the breakpoint in `run`, and
+/// once by `run` itself past the stop.
+const HOVERED: &str = indoc! {"
+    class Hovered = Object new () (
+      public run = (
+        ^self twice: 1
+      )
+
+      public twice: number = (
+        ^number + number
+      )
+    )
+"};
+
+/// What evaluating `expression` in the stopped frame answers, `checked`
+/// as asked, which must be a value: its label.
+fn evaluated(remote: &DebugRemote, expression: &str, checked: bool) -> String {
+    remote.send(Command::Evaluate {
+        frame: 0,
+        expression: String::from(expression),
+        checked,
+    });
+    match remote.next_event(Duration::from_secs(10)) {
+        Some(Event::Evaluated(Evaluation::Value(value))) => value.label,
+        other => panic!("the value of {expression} was expected, not {other:?}"),
+    }
+}
+
+/// An expression the debugger evaluates at a stop of a run the profile
+/// counts is no part of the program's run: neither a checked one -- the
+/// editor's hover, which runs in the checked run loop -- nor an unchecked
+/// one counts a send or a push, and only the program's own send of
+/// `twice:` past the stop is counted.
+// spec: vm.machine.tracing-changes-nothing
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_debugger_evaluation_counts_nothing() {
+    let module = ns_syntax::parse(HOVERED).expect("parse");
+    let resolved =
+        ns_runtime::resolve(module, HOVERED.into(), SourceOrigin::File("test.ns".into()))
+            .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    deterministic(&mut interpreter);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default().with(TraceCategory::Profile),
+            filter: TraceFilter::everything(),
+            printing: Printing::default(),
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Collector {
+            events: Rc::clone(&events),
+            listings: Rc::new(RefCell::new(Vec::new())),
+        }),
+    );
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let remote = interpreter.attach_debugger();
+    let stop_at = HOVERED
+        .find("^self twice: 1")
+        .expect("the stop's statement");
+    let line = HOVERED[..stop_at]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    remote.send(Command::SetBreakpoints {
+        module: ModuleName::named("Hovered"),
+        breakpoints: vec![LineBreakpoint::at_offset(
+            u32::try_from(line).expect("a small source"),
+        )],
+    });
+    let agent = std::thread::spawn(move || {
+        let next = || {
+            remote
+                .next_event(Duration::from_secs(10))
+                .expect("an event")
+        };
+        assert!(matches!(next(), Event::Breakpoints { .. }));
+        assert!(matches!(next(), Event::Stopped { .. }));
+        let checked = evaluated(&remote, "self twice: 21", true);
+        let unchecked = evaluated(&remote, "self twice: 4", false);
+        remote.send(Command::Continue);
+        assert!(matches!(next(), Event::Continued));
+        // Held until the run ended, so that the run does not take the
+        // remote's departure for a detach.
+        (remote, checked, unchecked)
+    });
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let (remote, checked, unchecked) = agent.join().expect("the agent's thread");
+    drop(remote);
+    assert_eq!((checked.as_str(), unchecked.as_str()), ("42", "8"));
+    let events = events.take();
+    let counted = counted(&events);
+    let entries: u64 = of_group(&counted, "Hovered>>twice:", "interpreted-entry")
+        .iter()
+        .map(|entry| entry.count)
+        .sum();
+    assert_eq!(entries, 1, "the program's push alone: {counted:?}");
+    let sends: Vec<&Counted<'_>> = counted
+        .iter()
+        .filter(|counted| {
+            counted.kind.group() == "interpreted-send" && counted.receiver == Some("Hovered")
+        })
+        .collect();
+    assert_eq!(sends.len(), 1, "the program's send alone: {counted:?}");
+    assert_eq!(sends[0].body, Some("Hovered>>run"), "{counted:?}");
+    assert_eq!(sends[0].count, 1, "{counted:?}");
+    assert!(
+        counted
+            .iter()
+            .all(|counted| counted.body != Some("(unnamed)")),
+        "no evaluation's body: {counted:?}"
+    );
+}
+
+/// Two sites sending `frobnicate` to the same receiver, the first turn of
+/// each a miss of its own site: the global cache holds the pair the first
+/// decided when the second first sends it.
+const GLOBAL_HIT: &str = indoc! {"
+    class GlobalHit = Object new () (
+      class Plain = () (
+        public frobnicate = (
+          ^2.
+        )
+      )
+
+      public run = (
+        |
+          plain = Plain new.
+          sum ::= 0.
+        |
+        1 to: 3 do: [:index |
+          sum:: sum + plain frobnicate.
+          sum:: sum + plain frobnicate
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A monomorphic site whose first send finds its pair in the global cache
+/// counts a `global-hit`, never a `polymorphic-hit`: its own entry holds
+/// the pair from then on.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn a_global_cache_answer_is_counted_as_its_own() {
+    let profile = profile_of(GLOBAL_HIT, |interpreter| {
+        interpreter.set_jit_enabled(false);
+    });
+    let counted = counted(&profile.events);
+    let sends = of_group(&counted, "[] in GlobalHit>>run", "interpreted-send");
+    let mut sites: BTreeMap<u32, BTreeMap<String, u64>> = BTreeMap::new();
+    for send in sends
+        .iter()
+        .filter(|counted| counted.receiver == Some("GlobalHit/Plain"))
+    {
+        *sites
+            .entry(send.program_counter.expect("a send's site"))
+            .or_default()
+            .entry(send.kind.name())
+            .or_insert(0) += send.count;
+    }
+    let outcomes: Vec<&BTreeMap<String, u64>> = sites.values().collect();
+    assert_eq!(
+        outcomes,
+        vec![
+            &BTreeMap::from([
+                (String::from("interpreted-send:hit"), 2),
+                (String::from("interpreted-send:miss"), 1),
+            ]),
+            &BTreeMap::from([
+                (String::from("interpreted-send:global-hit"), 1),
+                (String::from("interpreted-send:hit"), 2),
+            ]),
+        ],
+        "{counted:?}"
+    );
+    assert_eq!(
+        ProfileKind::InterpretedSend(SendOutcome::GlobalHit).name(),
+        "interpreted-send:global-hit"
+    );
+}
+
+/// A loop whose first statement a conditioned breakpoint stands at,
+/// sending `probe:` in its condition, and whose second a logpoint stands
+/// at, sending `logged:` in its message: only the condition's and the
+/// message's evaluations send those two.
+const CONDITIONED: &str = indoc! {"
+    class Conditioned = Object new () (
+      public run = (
+        | sum ::= 0. |
+        1 to: 5 do: [:index |
+          sum:: sum + (self step: index).
+          sum:: sum + (self step: index)
+        ].
+        ^sum
+      )
+
+      public step: number = (
+        ^number
+      )
+
+      public probe: number = (
+        ^number
+      )
+
+      public logged: number = (
+        ^number
+      )
+    )
+"};
+
+/// The offset of the start of the `occurrence`th line of `source` that
+/// holds `text`, the first being 0.
+fn line_of(source: &str, text: &str, occurrence: usize) -> u32 {
+    let (found, _) = source
+        .match_indices(text)
+        .nth(occurrence)
+        .unwrap_or_else(|| panic!("the source holds {text}"));
+    let start = source[..found].rfind('\n').map_or(0, |newline| newline + 1);
+    u32::try_from(start).expect("a small source")
+}
+
+/// A breakpoint's condition and a logpoint's message are evaluated as the
+/// debugger evaluates any expression, and are no part of the program's
+/// run: their sends of `probe:` and `logged:` and the pushes they make
+/// are not counted, while the program's own sends of `step:` around them
+/// are. The condition holds at the fifth turn, whose stop shows it ran.
+/// With the JIT on, so that an evaluation's calls into machine code and
+/// its leaves count nothing either.
+// spec: vm.machine.tracing-changes-nothing
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_breakpoint_s_condition_and_a_logpoint_s_message_count_nothing() {
+    let module = ns_syntax::parse(CONDITIONED).expect("parse");
+    let resolved = ns_runtime::resolve(
+        module,
+        CONDITIONED.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    deterministic(&mut interpreter);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default().with(TraceCategory::Profile),
+            filter: TraceFilter::everything(),
+            printing: Printing::default(),
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Collector {
+            events: Rc::clone(&events),
+            listings: Rc::new(RefCell::new(Vec::new())),
+        }),
+    );
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let remote = interpreter.attach_debugger();
+    let statement = "sum:: sum + (self step: index)";
+    remote.send(Command::SetBreakpoints {
+        module: ModuleName::named("Conditioned"),
+        breakpoints: vec![
+            LineBreakpoint {
+                condition: Some(String::from("(self probe: index) = 5")),
+                ..LineBreakpoint::at_offset(line_of(CONDITIONED, statement, 0))
+            },
+            LineBreakpoint {
+                log: Some(vec![
+                    LogPart::Text(String::from("turn ")),
+                    LogPart::Expression(String::from("self logged: index")),
+                ]),
+                ..LineBreakpoint::at_offset(line_of(CONDITIONED, statement, 1))
+            },
+        ],
+    });
+    let agent = std::thread::spawn(move || {
+        let mut logged = Vec::new();
+        let mut stops = 0;
+        while logged.len() < 5 {
+            match remote.next_event(Duration::from_secs(10)) {
+                Some(Event::Breakpoints { .. } | Event::Continued) => {}
+                Some(Event::Logged { text, .. }) => logged.push(text),
+                Some(Event::Stopped { .. }) => {
+                    stops += 1;
+                    remote.send(Command::Continue);
+                }
+                other => panic!("an event of the run was expected, not {other:?}"),
+            }
+        }
+        // Held until the run ended, so that the run does not take the
+        // remote's departure for a detach.
+        (remote, logged, stops)
+    });
+    expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let (remote, logged, stops) = agent.join().expect("the agent's thread");
+    drop(remote);
+    assert_eq!(stops, 1, "the condition held at the fifth turn alone");
+    assert_eq!(
+        logged,
+        ["turn 1", "turn 2", "turn 3", "turn 4", "turn 5"],
+        "the message was evaluated at every turn"
+    );
+    let events = events.take();
+    let counted = counted(&events);
+    for evaluated in ["Conditioned>>probe:", "Conditioned>>logged:"] {
+        assert!(
+            counted
+                .iter()
+                .all(|counted| counted.body != Some(evaluated)),
+            "{evaluated} is pushed by an evaluation alone: {counted:?}"
+        );
+    }
+    assert!(
+        counted
+            .iter()
+            .all(|counted| counted.body != Some("(unnamed)")),
+        "no evaluation's body: {counted:?}"
+    );
+    // The loop's block runs interpreted throughout, its body patched by
+    // the two breakpoints, so that each of its sends of `step:` is
+    // counted, whether `step:` was pushed or called in machine code.
+    let sends: u64 = of_group(&counted, "[] in Conditioned>>run", "interpreted-send")
+        .iter()
+        .filter(|counted| counted.receiver == Some("Conditioned"))
+        .map(|counted| counted.count)
+        .sum();
+    assert_eq!(sends, 10, "the program's sends of `step:`: {counted:?}");
+}
+
+/// Two runs of one program deliver the same events in the same order:
+/// counts tied across bodies come out in the order the bodies were first
+/// counted at, never in a hash table's.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn two_runs_deliver_alike() {
+    // `TWO_APPLICATIONS` interpreted alone, so that both applications'
+    // sends are counted alike at every site.
+    for (source, jit) in [(MEGAMORPHIC, true), (TWO_APPLICATIONS, false)] {
+        let delivered = || {
+            profile_of(source, |interpreter| interpreter.set_jit_enabled(jit))
+                .events
+                .into_iter()
+                .filter(|event| event.category == TraceCategory::Profile)
+                .map(|event| format!("{event:?}"))
+                .collect::<Vec<_>>()
+        };
+        let first = delivered();
+        assert!(first.len() > 10, "{first:?}");
+        for _ in 0..5 {
+            assert_eq!(first, delivered());
+        }
+    }
+}
+
+/// `Cell`, applied over `Narrow` and over `Wide`: two applications of one
+/// class, which a delivery names alike, sent to as often at each of six
+/// sites of one block, so that their counts tie on everything a delivery
+/// names.
+const TWO_APPLICATIONS: &str = indoc! {"
+    class TwoApplications = Object new () (
+      class Narrow = Object new () ()
+
+      class Wide = Object new (
+        |
+          public first ::= 100.
+        |
+      ) ()
+
+      class Box on: base = Object new (
+        |
+          base = base.
+        |
+      ) (
+        public class Cell = base new () (
+          public step = (
+            ^1.
+          )
+        )
+      )
+
+      public run = (
+        |
+          cells = {(Box on: Narrow) Cell new. (Box on: Wide) Cell new}.
+          sum ::= 0.
+        |
+        1 to: 3 do: [:round |
+          cells do: [:cell |
+            sum:: sum + cell step + cell step + cell step + cell step + cell step + cell step
+          ]
+        ].
+        ^sum.
+      )
+    )
+"};

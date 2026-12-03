@@ -970,7 +970,7 @@ pub enum ReflectionPrimitive {
 /// `CacheEntry`, `GlobalEntry`, `Resolved` and `MirrorEntry`; the size of
 /// `Resolved` is pinned by `interpreter::resolve`'s
 /// `a_resolution_stays_the_size_the_hot_path_was_measured_at`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MirrorPrimitive(u16);
 
 impl MirrorPrimitive {

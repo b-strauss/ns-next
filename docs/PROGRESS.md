@@ -89,6 +89,7 @@ first.
 | The gates in the pull request's CI -- the end-of-batch gates moved from the development machine to the pull request, the suites built once per platform into a nextest archive every stress, image, cache and benchmark job runs from, the stress modes under the optimized lowering at a pull request and under both nightly on Linux, macOS and Windows, one runtime path filter, line tables only in the CI's debug builds, and the plugin's tests building the binaries as the suite does | Complete | 2026-11-30 | [ci-gates](superpowers/plans/2026-11-30-1341-ci-gates.md) |
 | `Message` to Primordial Soup's protocol, from a trial run of its test suites -- `Message` immutable with the primary factory `selector:arguments:`, a String selector its Symbol, arguments in a Collection a new Array and nil `{}`, `Message selector:`; `MessageNotUnderstood receiver:message:`; a message sent with the wrong number of arguments not understood, where a leaf or a slot accessor read or dropped one at exit status 0 (`runtime.message-send`); `IndexedCollection` handed out by `platform kernel` and `platform collections`; no class over a metaclass (`semantics.class.metaclass-not-subclassed`) | Complete | 2026-12-01 | -- |
 | An effect class on every row of the VM mirror, and the editor's hover evaluated checked -- each of the 278 rows pure, heap read, heap write (of what it allocates, its subject or an identity hash), control, reflective, input, output or resource, by one exhaustive match (`builtins/effect.rs`, `vm.mirror.effect-classified`); a checked evaluation, interpreted in the run loop's second instantiation, writing only what it made since its allocation marks, running a leaf by its class, drawing identity hashes from a counter of its own, moving no object, and refused with the change it would make (`interpreter/checked.rs`, `vm.activation.evaluation-checked`); the DAP agent checking an `evaluate` of the context `hover`, the plugin's value hint sending it over the expression the language server's `newspeak/expressionAt` answers | Complete | 2026-12-02 | [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md) |
+| The profile of what leaves machine code -- the trace's eighth category, `profile`, counting every leaf call, exit and refused push by kind, call site and receiver application, the miss leaf's refusals and the stub that declined told apart, through a second table of counting leaves an entry hands machine code while the category is on, the plain leaves holding nothing of it; every send the interpreter makes counted by what decided it, and every push by its body's state, in a third instantiation of the run loop entered once per host run (`vm::RunMode`: `Plain`, `Checked`, `Counting`); the sums delivered at a host run's end and at every debugger stop, as lines, trace-file records, the MCP server's `profile` and `profile-sites` lists and a method's `profile` part, and the plugin's Profile tab, `counted` send hints and "Show in Profile"; a run without it within noise of one before it, Json within about 1% on a spread across sittings and Richards within about 0.5% on a spread across layouts, each straddling zero, on leaves that are `master`'s instruction for instruction | Complete | 2026-12-03 | [exit-profile](superpowers/plans/2026-12-02-2231-exit-profile.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9498,3 +9499,51 @@ evaluation unchecked.
   a session that ended before the program, so a `disconnect`'s response
   is written before the process ends ([debugger.md](design/debugger.md),
   "Launching, the start and the end").
+
+## The profile of what leaves machine code (2026-12-03)
+
+Plan: [exit-profile](superpowers/plans/2026-12-02-2231-exit-profile.md).
+Branch `feature/exit-profile`. The topic came from
+`docs/RUNTIME-COMPARISON.md`, whose entry it closes; the user decided
+its five questions on 2026-12-02 ([developer-tool.md](design/developer-tool.md),
+decisions 40 to 44).
+
+- **The table and the machine code's counts**
+  ([developer-tool.md](design/developer-tool.md), "The profile"): the
+  category `profile`, a table in the JIT's state while it is on, keyed
+  by kind, call site and receiver application, its bodies held weakly
+  and named at a flush, its receivers named before a collection
+  reclaims their ids; every leaf call, every exit and every refused
+  push counted, the miss leaf's refusals by reason and the stub that
+  refused a push read from the site's cell; machine code the same byte
+  for byte, handed a second table of counting leaves at its entry, each
+  counting around a call of the plain leaf, which holds nothing of the
+  profile (`r[vm.machine.tracing-changes-nothing]`).
+- **The interpreter's sends** ([execution.md](design/execution.md), "The
+  checked run loop"): the run loop's mode a type, `Plain`, `Checked` or
+  `Counting`, `vm::run` handing a whole host run to `run_counting`
+  while the profile is on; each send counted by what decided it -- a
+  cache hit, a polymorphic or global hit, a miss, a primitive, a mirror
+  leaf, a call into machine code -- and each push by its body's state
+  (`interpreter/counting.rs`); no debugger evaluation counted.
+- **The outputs**: `[profile]` lines on standard error, the trace
+  file's records, `debug_trace`'s `profile` and `profile-sites` lists,
+  `debug_trace_method`'s `profile` part and `debug_trace_events` by way
+  ([debugger.md](design/debugger.md), "The MCP server"); the plugin's
+  Profile tab, `counted <n>` in the send hints and "Show in Profile",
+  the records kept out of the Events tab.
+- **What it costs**: off, within noise of `master` on the Are We Fast
+  Yet programs and the micro sources once the counting leaves were a
+  table of their own -- a test in each leaf had cost DeltaBlue 1.0% to
+  2.1% --, Json within about 1% on a spread across sittings and
+  Richards within about 0.5% on a spread across layouts, each straddling
+  zero, on leaves that are `master`'s instruction for instruction; the
+  `codegen` gate holds the plain leaves to calling none of their inner
+  functions; on, CD runs 2.3 times and Richards 3.4 times slower
+  ([developer-tool.md](design/developer-tool.md), "What it costs").
+- **The first readings** ([OPEN-WORK.md](OPEN-WORK.md), the three
+  unexplained measurements): most of CD's sends are made by the
+  interpreter, many in bodies whose machine code was abandoned;
+  Richards leaves machine code almost only for `nil == x` through a
+  mirror method leaf; Splay for its initializers, `String`'s `,` and
+  `nil = x`.

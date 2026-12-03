@@ -25,9 +25,14 @@ live in Run and Debug, and shows it in the "Newspeak JIT" tool window
 inlay hints at the sends, editor tabs of the code and, at a stop, the
 frame's code. The MCP server reads the same file for an agent: a traced
 `debug_start` has its child write one the server owns, and four tools
-answer it bounded, as the tool window's four tabs show it (decisions 36
-to 39; [debugger.md](debugger.md), "The MCP server"). The shell is
-stage 4 ("Planned: the stages"). The profiler
+answer it bounded, as the tool window's tabs show it (decisions 36
+to 39; [debugger.md](debugger.md), "The MCP server"). The trace's
+eighth category, `profile`, counts how often and how a run leaves
+machine code and how the interpreter's sends went, by kind, site and
+receiver, delivered as sums at a host run's end and at each stop, and
+the plugin shows them in a Profile tab and at the sends ("The
+profile"; decisions 40 to 45). The shell is
+stage 4 ("Planned: the stages"). A profiler of time
 is not part of it ([OPEN-WORK.md](../OPEN-WORK.md), "A profiler").
 
 ## What exists
@@ -52,6 +57,12 @@ is not part of it ([OPEN-WORK.md](../OPEN-WORK.md), "A profiler").
   --trace`, and as one record each into the file of `--trace-file`,
   which the plugin reads and `debug_start`'s `trace` has the MCP
   server's child write, which the server's trace tools answer.
+- The profile counts what leaves machine code ("The profile"): with
+  `--trace=profile`, every leaf call, exit and refused push by kind --
+  the miss leaf's answer and the stub that declined among them -- and
+  every send the interpreter makes by what its cache answered, each by
+  its call site and the receiver's application, summed and delivered
+  as one batch at a host run's end and at every debugger stop.
 - `ns_runtime::tool_names` is the one grammar of the tools' names,
   `<id>[@<version>][/<Inner>(.<Inner>)*][ class]>><selector>`, and
   `tool_names::KnownModule::resolve` the one lookup of a module a name
@@ -86,7 +97,9 @@ is not part of it ([OPEN-WORK.md](../OPEN-WORK.md), "A profiler").
 
 Decisions 1 to 9 were decided with the user on 2026-11-18, and the later
 groups, each introduced where it begins, on 2026-11-20 (10 to 16),
-2026-11-21 (17 to 35) and 2026-11-22 (36 to 39).
+2026-11-21 (17 to 35), 2026-11-22 (36 to 39) and 2026-12-02 (40 to
+44); decision 45 holds the rulings the profile's batch made in its
+reviews.
 
 **1. One design, three stages: tracing, then printing code, then the
 shell.** Tracing first, because it turns the reasons above into types,
@@ -381,7 +394,7 @@ the tool window shows the trace, with a view in the text trace's line
 format.
 
 **21. The run configuration has a tab of its own, "Developer Tool".**
-Seven checkboxes for the categories with "all", three for the listing
+A checkbox for each of the eight categories with "all", three for the listing
 kinds, and a link to the watched methods (decision 23); each checkbox
 says in a sentence on hover what its information holds. They apply to
 `run`; for `bench`, which takes no trace, they are greyed. The plugins
@@ -452,8 +465,8 @@ actions. With an empty list every traced method shows its state
 icon. The shipped modules' sources, the library "Newspeak Core Library",
 are decorated as a program's are.
 
-**29. The tool window has four tabs: Methods, Events, Code and
-Inlining.** Methods is a sortable overview of every traced method --
+**29. The tool window has five tabs: Methods, Events, Code, Inlining
+and Profile.** Methods is a sortable overview of every traced method --
 state, copies, deoptimizations, abandonments, code size, declined
 callees --, the way into a run without a filter, as JITWatch's "Tops"
 and jitwatch-intellij's table of failed inlinings are, filtered by a part
@@ -467,7 +480,9 @@ receiver --, source, bytecode and machine code highlighted together
 through decision 18's positions, as JITWatch's TriView and Compiler
 Explorer do; Inlining each optimizing compile's plan as a tree of its
 scopes, arms and declines with their reasons and its outcome, a click
-going to the send.
+going to the send; Profile the profile's sums, its ways of leaving
+machine code with their totals over the sites that counted them, a
+double click going to the site ("The profile").
 
 **30. The code is shown in the tool window and in editor tabs.** The
 tool window's view follows the caret, to explore, as Rider's IL Viewer,
@@ -547,14 +562,15 @@ format; Chrome DevTools' MCP server keeps a trace it records server-side
 and answers its summary and its insights from it, never the raw trace.
 
 **37. The agent's tools are a staircase and a query.** Four tools
-mirror decision 29's four tabs. `debug_trace` is the overview, as
+mirror decision 29's tabs. `debug_trace` is the overview, as
 Methods is the way into a run without a filter: the counts per category
-and five ranked lists -- `installs`, a body's installs by tier;
+and seven ranked lists -- `installs`, a body's installs by tier;
 `abandoned`, its abandonments and revivals; `deoptimized`, its
 retirements and invalidations with their reasons; `optimized`, its
-copies by key; `declined`, the callees the plans declined, by reason --
-each entry a method's name and body number and the exact call that goes
-on from it. `debug_trace_method` is one method's journal: its bodies
+copies by key; `declined`, the callees the plans declined, by reason;
+`profile` and `profile-sites`, the profile's ways and sites ("The
+profile") -- each entry a method's name and body number and the exact
+call that goes on from it. `debug_trace_method` is one method's journal: its bodies
 with their numbers, its copies, its events in order with repetitions
 folded, and its sends with their inlining decision and cache state, as
 Events grouped by method and the editor's hints show them.
@@ -638,6 +654,68 @@ described has its number alone. A name that matches several bodies is
 shown whole by `debug_trace_method`, every body with its number, and
 asked back by `debug_trace_listing`, which names each candidate with its
 listings and the call that picks it.
+
+**40. The profile is a trace category of its own, `profile`, and
+delivers sums, never an event per occurrence.** It counts how often and
+how a run leaves machine code, so that the next thing to take into
+machine code is read off a table instead of guessed. A category puts
+it where the developer tool already is -- `--trace`, the trace file,
+the MCP server's trace tools and the plugin -- rather than beside the
+statistics, which say how many and never where. An event per leaf call
+would grow the trace's queue with the run, so a batch of sums goes
+instead. Eastasia grew its compiled coverage from such a list, its
+helper calls counted by kind under `EASTASIA_JIT_PROFILE=1`
+(`prior-art/newspeak/EASTASIA_DESIGN_2026-11-23.md:804-832`), and
+Eurasia read a counting build's sends per instruction before it wrote
+its compiler
+(`prior-art/newspeak/EURASIA_PERFORMANCE_2026-11-19.md:442`, section 12).
+
+**41. A count is keyed by its call site as well as its kind, selector
+and receiver application.** The site -- a body and an instruction index
+-- names the place to change, at the price of a table that grows with
+the program's hot sites. `allocate` and `remember`, which are handed no
+site, are keyed by their kind and the object's class alone. Every
+output also sums by kind (`profile-total`).
+
+**42. The interpreter counts every send it makes.** The share of a
+program's sends that never reaches machine code shows in the same
+table as what leaves it. It counts in a third instantiation of the run
+loop, entered once per host run while the category is on, so that the
+program's loop holds no test for it (`execution.md`, "The checked run
+loop").
+
+**43. Everything is counted in a release build, and the profile off
+costs a run nothing it can avoid.** Performance is judged on a release
+build (decision 3), so the profile counts there too. A run without the
+category calls leaves that hold nothing of the profile, and machine
+code is the same byte for byte either way: an entry hands it the
+counting leaves instead. The cost of the off state is checked by a
+release measurement: within noise but for Json, within about 1% on a
+spread across sittings that straddles zero, and Richards, within about
+0.5% on a spread across layouts that straddles zero, on leaves that are
+`master`'s instruction for instruction ("The profile", "What it
+costs").
+
+**44. Which stub declined is read from the site's cell, and the miss
+leaf's refusals are told apart by their reason.** Machine code refuses
+a push alike whatever refused it, and the miss leaf refuses for five
+reasons with one answer. The profile reads which stub the site's cell
+names, and the miss leaf answers its reason to Rust alone, so that a
+refused push and a refused miss each name their cause without a byte
+of machine code changing.
+
+**45. The rulings of the profile's reviews.** These were made while
+the profile was built, not with the user:
+- the goldens run with the profile on under the optimized lowering
+  only, each requiring a profile record in its trace file, since the
+  reference lowering adds no profile coverage;
+- a send the global cache answered counts as its own outcome,
+  `global-hit`, so that a monomorphic site never reads as polymorphic;
+- an expression the debugger evaluates, checked or not, counts
+  nothing, since its body is no text a reader could open;
+- the plugin keeps the profile's records out of the Events tab, whose
+  kept events they would push out, and shows them in the Profile tab
+  alone.
 
 ## Stage 1: tracing
 
@@ -797,6 +875,8 @@ the braces holding the comma and the spaces.
 | `code-zone` | `replaced bodies-freed=` | About no body: the zone replaced -- its size set afresh, the JIT switched on or off -- dropping the code of `bodies-freed` bodies at once, none of them its own `freed` event. |
 | `caches` | `<before>-><after> selector=#<selector> site= receiver={}` | A miss moved a site `vacant->monomorphic`, `monomorphic->polymorphic` or `polymorphic->megamorphic` (`InlineCaches::advance` answers the transition; `global_found`, `decided_miss` and `fill` record it), the miss leaf's included; the body is the root of the family the site is in and `site=` its number within the family's range, `{}` for a site of no family's, a closure's an image decoded. A refill and a megamorphic site record nothing. |
 | `caches` | `vacated cause=` | About no body: the caches vacated -- every site, polymorphic block and the global cache at once (`inline_cache::vacate_every_cache`), but for `edit` -- so that the `vacant->` transitions after it have their reason: `edit` (an install, which vacates only the entries naming an application it re-applied or a declaration it replaced, `inline_cache::vacate_stale`, and keeps every other one), `bulk-forward`, `breakpoint` (a method's fast path switched), `jit-switched`, `zone-replaced`, `host` (`Interpreter::invalidate_caches`), `stress` (the cache stress mode's safepoint). An install traces it once. |
+| `profile` | `counted at= way= receiver={} count=` | A count of the profile's, at a host run's end or a debugger stop, about its site's body, `{}` for a count of no site: how often a run left machine code or the interpreter made a send the `way=` says, at instruction `at=`, for receivers of the application `receiver=` (`trace_events/profile.rs`; "The profile"). |
+| `profile` | `profile-total way= count=` | About no body: the sum of a way's counts in the same batch, after its `counted` events. |
 
 For example:
 
@@ -1557,7 +1637,7 @@ records and a run's model in `devtool/model/`; "Show Frame Code" is the
 debugger's (`debugger/`).
 
 **The "Developer Tool" tab** (`DeveloperToolTab.kt`, decision 21) of a
-Newspeak run configuration has a checkbox for each of the seven
+Newspeak run configuration has a checkbox for each of the eight
 categories, with "All", one for each listing kind, each saying on hover
 in a sentence what it holds -- `compile`'s, `deoptimize`'s and
 `code-zone`'s also which of the editor's tier icons need it --, and the
@@ -1570,7 +1650,7 @@ option of ns-next's own; an option the Developer Tool tab owns --
 `--trace…`, `--print-…` -- typed there is an error of the
 configuration's check, which names it. `newspeakCommandLine` places the
 tab's options after the subcommand and `--debug-connect` and before the
-free options: `--trace=<categories>` (`--trace=all` for all seven) with
+free options: `--trace=<categories>` (`--trace=all` for all eight) with
 a `--trace-filter` per events pattern, a `--print-<kind>` per listing
 kind with a `--print-filter` per listings pattern, and `--trace-file`.
 
@@ -1698,7 +1778,8 @@ invalidation, freeing or the zone's replacement, and shown only where
 `deoptimize` and `code-zone` are traced --, and the state of its cache, `mono`, `poly <n>` with
 the receivers seen since it was last vacant, or `mega`, a block's
 sites by its family's root. A run keeps its last 200,000 events as
-such (`KEPT_EVENTS`), the Events tab's rows, dropping the oldest; what
+such (`KEPT_EVENTS`), the Events tab's rows, dropping the oldest -- a
+profile record never among them, summed as it is read instead; what
 the events say of a body's state, a send, a cache and the Methods
 tab's and the icons' counts is kept beside them for the run's length,
 so that nothing the editor or the other views show changes when an
@@ -1729,7 +1810,7 @@ logged and said as one; a record whose read failed is read again when
 the user asks for it again; the file lives while the run's tab does.
 
 **The tool window**, "Newspeak JIT" (`ui/`, decision 29), has a tab per
-traced run (`RunPanel`) of four views, above them the error that ended
+traced run (`RunPanel`) of five views, above them the error that ended
 the reading of the run's file, if one did, and a line naming the
 categories the run's header lacks that the tier icons need
 (`TraceRun.missingTierCategories`): "No tier icons: trace … too"
@@ -1850,7 +1931,8 @@ expanded, a plan read kept from then on, so that the tab holds the plans
 the user opened alone, and one the file did not give read again at its
 next expansion, its scopes nested
 under the scope whose send inlined them, the arms and the declines
-under each, the outcome at the root, a click going to the send. A view
+under each, the outcome at the root, a click going to the send. Profile is the
+profile's sums ("The profile", "The plugin's view"). A view
 opens a program body's file by its path and a shipped body's under the
 project's core library (decision 33), looked up without a refresh on
 the event dispatch thread, a file the virtual file system does not hold
@@ -1866,9 +1948,9 @@ header (`StateGutterRenderer`) -- its state, badged when the method is
 watched, its tooltip the counts, the last deoptimization's reason and,
 for a method shown as its baseline or twin tier because its optimized
 copies' end cannot be heard, the categories missing (`TraceRun.unheardCopies`),
-a click opening Watch or Unwatch, Show Code, Show Inlining and Open in
-Tool Window -- for a method the run says how it ran; a neutral icon
-with the same menu, "The run listed this method's code but traced
+a click opening Watch or Unwatch, Show Code, Show Inlining, Show in
+Profile and Open in Tool Window -- for a method the run says how it
+ran; a neutral icon with the same menu, "The run listed this method's code but traced
 nothing of how it ran", for one the run lists the bytecode, machine
 code or a plan of but says no state of (`TraceRun.isListed`), its
 tooltip naming the categories the run lacks (`TraceRun.missingTierCategories`)
@@ -1881,8 +1963,9 @@ the state of the body of the lowest number, badged if any is watched,
 its tooltip a line per body, `<name>: <that body's tooltip>`, and its
 menu a submenu of each body's actions -- and a hint after each send
 the run says something of
-(`SendInlayRenderer`), `inlined` or `declined: <reason>` and the cache's
-state, the events' fields on hover; each block at its own range. A
+(`SendInlayRenderer`), `inlined` or `declined: <reason>`, the cache's
+state and, where the profile counted the send, `counted <n>`, the
+events' fields and the profile's ways on hover; each block at its own range. A
 watched method the run has no body of shows an eye. Both icons and
 hints can be switched off in the plugin's settings
 (`DeveloperToolDecorationsSettings`). The decorations ride on a range
@@ -2058,6 +2141,259 @@ it is told to the runs as Debug's; and a run with `compile`, `optimize`,
 shows a row in the Inlining tab for each plan the runtime wrote; and a
 slot's initializer of a class instantiated often links its source and
 its code in the Code tab both ways.
+
+## The profile
+
+**Built** (2026-12-03;
+`docs/superpowers/plans/2026-12-02-2231-exit-profile.md`; decisions 40
+to 45). `ns-next run --trace=profile` counts every way a run leaves
+machine code -- each leaf call, each exit, each push a stub or a
+prologue refused -- and every send the interpreter makes, by kind, call
+site and receiver application, and delivers the sums as one batch at a
+host run's end and at every debugger stop, as lines, as trace-file
+records, in the MCP server's trace tools and in the plugin's Profile
+tab. It counts; it measures no time ([OPEN-WORK.md](../OPEN-WORK.md),
+"A profiler").
+
+### The runtime's half
+
+- **The category.** `TraceCategory::Profile`, named `profile`, the
+  eighth bit of `TraceCategories(u8)`, which a ninth category widens
+  (a constant assertion holds the width). `Interpreter::set_trace`
+  makes the table, `JitState::profile`, `Some` exactly while the
+  category is on; installing new settings first delivers and flushes
+  what the old sink had not received, since the table's names and
+  filter decisions are the old sink's.
+- **What is counted** (`ProfileKind`, named `group` or
+  `group:detail` in kebab case, the group never holding a colon):
+  every leaf by its name -- `step`, `act`, `allocate`, `remember`,
+  `own-slots`, `initializer`, `divorce`, `closure-site`,
+  `outer-local-site`, `forcing`, `cut`, `cut-frame`, `grow-stack`,
+  `twin`, `budget`, `materialize-frame`, `materialize-innermost`;
+  `miss:<outcome>`, the miss leaf's answer -- `entered`,
+  `entered-stub`, `refused-uncached-site`, `refused-factory-arguments`,
+  `refused-no-machine-entry`, `refused-unhandled`,
+  `refused-no-stub-entry` (`MissOutcome`); `mirror:<row>` and
+  `mirror-method:<row>`, a mirror row's leaf by its selector;
+  `exit:<kind>`, `reexecute`, `safepoint`, `dead-register`, `trap` or
+  `budget-spent`; `push-refused:<stub>`, the stub or prologue that
+  refused a push -- `accessor`, `leaf`, `closure`, `row`, `float`,
+  `refusing`, `dispatching`, `miss`, `prologue` or `unknown`
+  (`DeclinedStub`); `interpreted-send:<outcome>`, what decided a send
+  the interpreter made -- `hit`, `polymorphic-hit`, `global-hit`,
+  `miss`, `uncached`, `primitive`, `mirror-leaf` or `machine-code`
+  (`SendOutcome`, the last part of the path that applies winning); and
+  `interpreted-entry:<state>`, a push a send delivered by its body's
+  state in the JIT -- `never-compiled`, `compiled`, `abandoned`,
+  `refused` or `jit-off` (`BodyState`). A count is keyed by its kind,
+  its site -- the body and the instruction index; inside optimized
+  code the innermost inlined scope's body -- and the receiver's
+  application, where the kind has them (decision 41).
+- **Which stub refused a push** (`jit::declined_stub`), asked in the
+  order that keeps a stale answer out: the prologue word of the exit; a
+  leaf's own note of its decline at the site; what the site's cells
+  hold for the receiver now (`inline_cache::entry_called_at`, which
+  changes nothing); the miss leaf's note that it entered an address,
+  only where the cells hold nothing; and `unknown` otherwise. A decline
+  exits at once, so a leaf's note always belongs to the next exit; an
+  entered note can outlive later calls at a polymorphic site, so it is
+  trusted only where nothing newer says anything.
+- **The counting leaves** (`jit/leaves.rs`). An entry into machine
+  code (`jit::enter_block`) hands the code `leaves::table()`, whose
+  leaves hold nothing of the profile, or, while the category is on,
+  `leaves::counting_table()`: the same machine code calls the one or
+  the other, so that no byte of it changes
+  (`r[vm.machine.tracing-changes-nothing]`). Each counting leaf counts
+  what its arguments name, calls the plain leaf through a pointer the
+  compiler cannot see through (`std::hint::black_box`), and counts what
+  it answered -- a send's receiver read before the target runs, a
+  decline noted for the exit after it, an allocation by the class of
+  the object it answered. Through the pointer the plain leaf stays the
+  one caller of everything inside it, which the compiler therefore
+  keeps inline; a counting copy of each leaf, or a test in each, made
+  the leaves' inner functions calls and cost DeltaBlue 1.0% to 2.1%
+  with the category off. The miss leaf's count needs what its decision
+  found, so its counting copy is its own (`counting_miss`), the
+  decision inlined into both copies. The `codegen` gate holds the plain
+  leaves to calling none of their inner functions
+  (`xtask/src/codegen.rs`). The table itself is boxed
+  (`JitState::profile`), so that the JIT's state every leaf reaches is
+  laid out as it is without the profile but for one word.
+- **The exit handler** counts an exit by its kind at the innermost
+  frame's site behind one test of the table
+  (`jit::resumption_after_exit`, `profile_exit`), and a push a callee's
+  prologue refused to an interpreted sender, which makes no exit, at
+  the sender's send (`profile_refused_call`). Exits are rare beside
+  leaf calls; a variant without the test measured no faster.
+- **The interpreter** counts in the counting run loop (decision 42;
+  `execution.md`, "The checked run loop"): `vm::run` tests the table
+  once a host run and hands the whole run to `vm::run_counting`, the
+  same loop over `run_stretch::<Counting>`, whose send path notes what
+  decided each send and counts it where the loop ran it
+  (`interpreter/counting.rs`). An initializer's invocation and a
+  future's forcing are the run's own steps and are not counted as
+  sends; their pushes are counted as entries. Nothing an expression
+  the debugger evaluates does is counted, checked or not, nor a
+  breakpoint's condition or a logpoint's message: the one counting
+  point, `trace_events::profile::count`, counts nothing while
+  `Breakpoints::evaluating` holds.
+- **No handle and no name in a leaf**
+  (`r[vm.handle.trace-holds-no-handle]`). A site's body is held weakly
+  -- the table keeps no body alive, and the `Weak`'s allocation lets
+  no other body take its address -- and named and numbered at the
+  first flush after it is first counted at, where every category names
+  its bodies (`profile::at_flush`), in the order the table first
+  counted them; the filter decides there, and a body it refuses loses
+  its counts, so that every total sums the delivered counts. A body
+  that died before its delivery is delivered by the name the flush
+  gave it, with its description. A receiver is its application's
+  dispatch id, named before a full collection reclaims the id
+  (`ProfileTable::name_receivers`, from `name_freed_keys`).
+- **Delivery.** At a host run's end and at every debugger stop
+  (`stop_owing`), `profile::deliver` asks for the counts, and the flush
+  right after it takes and empties the table: one `counted` event per
+  key, about its site's body, and one `profile-total` per kind, about
+  no body, each kind's sorted by count, the most counted first. The
+  table is delivered at no other flush, so a run's queue never grows
+  with it; a stop under the pause stress mode is a stop too and
+  delivers.
+
+The lines (`crates/ns-cli/src/trace.rs`, after decision 8):
+
+```
+[profile] {Richards>>newArrayOfZeroes:} counted at=1 way=mirror-method:arrayClass:new:ifFail: receiver={newspeak.core.Kernel/Array class} count=1607
+[profile] {} counted way=materialize-frame count=2359
+[profile] {} profile-total way=mirror-method:value:sameAs:ifFail: count=73523184
+```
+
+`at=` is the instruction index, absent for a count of no site, which
+is about no body; `receiver=` is absent where the kind has none. The
+field is `way=`, not `kind=`, since a trace file's record already uses
+`kind` for what the record is and every line's field is the record's
+field of the same name. The trace file's records are
+`{"kind":"event","category":"profile","body":<n>|null,"event":"counted","at":<n>|null,"way":…,"receiver":…|null,"count":<n>}`
+and `{"kind":"event","category":"profile","body":null,"event":"profile-total","way":…,"count":<n>}`,
+in the format's first version.
+
+### The MCP server's tools
+
+`debug_start`'s `trace` takes `profile`. `debug_trace` lists two more
+lists, `profile`, each way with its total and how many sites counted
+it, and `profile-sites`, each site with its method, body number, place
+-- line, column and selector of the send, or the statement's line for
+an instruction that is no send --, way, count and receiver, both summed
+over every batch the file holds and ranked by count, each entry with
+the call that goes on from it; `debug_trace_method` has a `profile`
+part, the method's sites; and `debug_trace_events` takes a way as its
+`reason`. A session that does not trace the profile says so
+(`trace_index.rs`, `trace_tools.rs`; [debugger.md](debugger.md), "The
+MCP server", the trace tools).
+
+### The plugin's view
+
+The Profile tab of a run (`devtool/ui/ProfileTab.kt`) shows the ways
+above -- way, total, sites -- and the sites below -- method, place,
+way, receiver, count --, both summed over every batch and ordered by
+count, ties by body, instruction, way and receiver, so that every batch
+ranks alike; selecting a way shows its sites alone, a batch keeps the
+selections, and the tab is made afresh only when a profile record
+changed the sums (`TraceRun.profileVersion`). A double click goes to
+the site: a send to its call, another instruction to the statement
+whose range holds it, an entry or an instruction no statement holds to
+the body. Without the category the tab says the run does not trace
+it; with it, until the first batch, that the counts arrive at the
+next stop or at the run's end. A send the profile counted shows
+`counted <n>` in its hint -- every way and receiver at its instruction
+summed, never an entry's count -- and a line per way and receiver in
+its tooltip; a method's gutter menu has "Show in Profile", which
+selects the method's sites. The profile's records are summed as they
+are read (`TraceRun.take`, `profileSites`, `profileWays`, counts read
+as `Long`) and kept out of the Events tab, whose kept events they would
+push out, and its category box (decision 45).
+
+### What it costs
+
+**Off: within noise of `master` but for Json and Richards, within
+about 1% on spreads that straddle zero, Json's across sittings and
+Richards' across layouts.** The final measurement of the
+`measuring-performance` skill -- three pinned builds a side, the block
+alignments and zone paddings varied, three rotating rounds on the
+performance cores, `bench --iterations 3` for CD, Havlak, Mandelbrot,
+NBody and DeltaBlue and 8 for the other programs and the micro sources
+-- against `master` (858d834c) measured the geometric mean of the Are
+We Fast Yet programs -0.15% and of the micro sources -0.45%, every long
+program within its noise: DeltaBlue -0.66%, NBody +0.02%, Havlak
+-0.02%, CD +0.51%, Mandelbrot -0.02%, none separated across the builds.
+The programs it separated were timed again at 40 iterations over six
+layouts, the three builds' and three more zone paddings:
+`bench_send.ns` +0.00% and Towers +0.03%, level; Json and Richards
+below.
+
+Json, whose time runs in the mirror method leaf -- about ten million
+calls a second --, the initializer leaf and the rows' leaves, measured
++0.21% to +1.46% in five sittings while the table lay inline in
+`JitState`, +0.95% over a sweep of thirteen layouts, slower in eleven,
+from -1.17% to +3.87%; with the table boxed, -0.13%, +0.09%, -0.56%
+and +0.92% in four sittings, the last slower in all six of its
+layouts, its minimum -0.22%. In one comparison of six layouts in the
+same sittings the inline table measured +0.69% and the boxed one
++0.17%, which the four sittings since neither confirm nor refute. A run
+with the JIT's statistics makes the same compiles and the same 23
+exits on both sides, and a build without the exit handler's test, the
+entry's and `vm::run`'s measured within the noise of the build with
+them.
+
+Richards, whose time runs in 73 million calls of `Value>>==`'s mirror
+method leaf, measured +1.10% and +1.40% in the final measurements,
+separated, and over the thirteen layouts in two sittings +0.38% and
++0.06% at its medians, slower in 10 and 7 of 13, from -2.86% to +2.25%,
+and +0.18% and +0.43% at its minima, slower in 9 and 10 -- the two
+paddings 320/224 and 400/96 1% to 3% faster in both sittings, most
+others up to about 1.5% slower. Its leaves are `master`'s instruction
+for instruction but for the fields of the JIT's state, eight bytes
+further on behind the boxed table's word; `master` with one such word
+added measured -0.82% against `master` itself in the same sitting, and
+the branch +0.89% against it, slower in 10 of 13. What remains lies in
+no instruction a run without the profile executes; it is where the
+binary's code and data lie, which a word or a function anywhere moves.
+Before the counting leaves were a table of their own, the off state
+cost DeltaBlue 1.0% to 2.1% in every build.
+
+**On: what the counting costs.** Each count is a hash-table insert in
+Rust, and the interpreter counts in its cold copy of the loop: CD, most
+of whose sends the interpreter makes, runs 0.171 times a second with
+the profile against 0.391 without it (2.3 times slower), and Richards,
+whose 73 million leaf calls each count, 33.1 against 113.1 (3.4 times).
+The counts are of what ran, not of time; a timed run never traces the
+profile. `all` includes `profile` wherever it is taken -- `--trace=all`,
+the MCP server's `trace: "all"`, every category checked in the
+plugin's tab -- so such a run runs the counting loop and leaves and is
+slower by those factors.
+
+### Tests
+
+`crates/ns-runtime/tests/profile.rs` runs programs with a collecting
+sink: a declined send counted at its site, a megamorphic site's leaf
+calls by receiver, a refused miss naming its reason, a stale note
+naming no later refusal, the counts' sums equal to the JIT statistics'
+leaf calls, exits and refused pushes (`every_leaf_call_and_exit_is_counted`),
+a freed body's and a reclaimed receiver's counts keeping their names,
+a dead body delivered by its name, the filter's totals summing what it
+delivered, two runs delivering alike, machine code's listing alike
+with and without the category,
+nothing counted with it off, the interpreter's sends with their
+outcomes and their bodies' states, a global-cache answer counted as its
+own, and no debugger evaluation, condition or logpoint counted; the
+stress modes that change what a test pins are switched off in its
+helper, each with its reason. `crates/ns-cli/tests/run_goldens.rs`'s
+`golden_with_the_profile::` runs every golden with the profile on under
+the optimized lowering and holds its output (decision 45);
+`crates/ns-cli/tests/cli.rs` holds the lines, the dead body's name in
+the trace file and the listings unchanged by the profile;
+`crates/ns-cli/tests/mcp.rs` the records and the tools' sums over the
+batches; the plugin's `TraceRunTest`, `DecorationsTest`, `TabsTest`
+and `TracedRunEndToEndTest` the sums, the hint, the tab and a real
+run's counts.
 
 ## Planned: the stages
 

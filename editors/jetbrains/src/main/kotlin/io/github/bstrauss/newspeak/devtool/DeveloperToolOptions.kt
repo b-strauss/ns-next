@@ -1,7 +1,7 @@
 package io.github.bstrauss.newspeak.devtool
 
-/** The names of `ns-next run --trace`'s seven categories, in the runtime's order (`trace_events.rs`). */
-val TRACE_CATEGORIES: List<String> = listOf("compile", "osr", "optimize", "inlining", "deoptimize", "code-zone", "caches")
+/** The names of `ns-next run --trace`'s eight categories, in the runtime's order (`trace_events.rs`). */
+val TRACE_CATEGORIES: List<String> = listOf("compile", "osr", "optimize", "inlining", "deoptimize", "code-zone", "caches", "profile")
 
 /**
  * What a run is given beyond the categories and listing kinds: the patterns

@@ -15,12 +15,16 @@
 //! leaf machine code calls, whose events wait for the next of those --
 //! so that the queue never grows with the run. A key whose id a full
 //! collection reclaims is named in the collection (`name_freed_keys`),
-//! while the id still names its class.
+//! while the id still names its class. The `profile` category alone
+//! records nothing at its sites: it counts into a table of its own,
+//! delivered as summaries at a host run's end and at every debugger stop
+//! (`profile`).
 
 pub mod descriptions;
 mod filter;
 mod listings;
 mod names;
+pub(crate) mod profile;
 
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -43,6 +47,7 @@ pub use listings::{
 #[cfg(ns_jit)]
 pub(crate) use listings::{PendingArm, PendingCode, PendingDecline, PendingInlining, PendingScope};
 use names::BodyNames;
+pub use profile::{BodyState, DeclinedStub, MissOutcome, ProfileExit, ProfileKind, SendOutcome};
 
 /// What a trace event is about, each switched on by its own flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,11 +69,15 @@ pub enum TraceCategory {
     CodeZone,
     /// An inline cache's transition, and every site vacated at once.
     Caches,
+    /// How often the run left machine code, and how, counted by kind,
+    /// site and receiver and delivered as summaries at a host run's end
+    /// and at every debugger stop (`profile`).
+    Profile,
 }
 
 impl TraceCategory {
     /// Every category, in the order the documentation lists them.
-    pub const ALL: [TraceCategory; 7] = [
+    pub const ALL: [TraceCategory; 8] = [
         TraceCategory::Compile,
         TraceCategory::Osr,
         TraceCategory::Optimize,
@@ -76,6 +85,7 @@ impl TraceCategory {
         TraceCategory::Deoptimize,
         TraceCategory::CodeZone,
         TraceCategory::Caches,
+        TraceCategory::Profile,
     ];
 
     /// The category's name, as `--trace` takes it and a line begins with
@@ -89,6 +99,7 @@ impl TraceCategory {
             TraceCategory::Deoptimize => "deoptimize",
             TraceCategory::CodeZone => "code-zone",
             TraceCategory::Caches => "caches",
+            TraceCategory::Profile => "profile",
         }
     }
 
@@ -108,6 +119,10 @@ impl TraceCategory {
 /// A set of categories, one bit each, as an event's site tests it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TraceCategories(u8);
+
+// Every category's bit fits the set's byte: a ninth category widens
+// `TraceCategories` to `u16`.
+const _: () = assert!(TraceCategory::ALL.len() <= u8::BITS as usize);
 
 impl TraceCategories {
     /// This set and `category`.
@@ -405,6 +420,23 @@ pub enum TraceEventKind {
     /// made stale; about no body. Each vacated site's next miss moves it
     /// from `vacant` again.
     CachesVacated { cause: VacateCause },
+    /// The run left machine code `count` times as `kind` -- the line's
+    /// `way=`, since a trace file's record names its own kind `kind` --
+    /// says since the profile's last delivery (`counted`): at the send or
+    /// instruction at `program_counter` of the body (the line's `at=`),
+    /// for a send to a
+    /// receiver whose class, qualified as every class is, is `receiver`;
+    /// about no body, and with no program counter, for a kind counted by
+    /// no site -- an allocation, a barrier's remembering.
+    Counted {
+        kind: ProfileKind,
+        program_counter: Option<u32>,
+        receiver: Option<String>,
+        count: u64,
+    },
+    /// Every `counted` event of `kind` of one delivery, summed
+    /// (`profile-total`); about no body.
+    ProfileTotal { kind: ProfileKind, count: u64 },
 }
 
 impl TraceEventKind {
@@ -440,6 +472,8 @@ impl TraceEventKind {
             // The line spells the states instead, `<before>-><after>`.
             TraceEventKind::CacheTransition { .. } => "transition",
             TraceEventKind::CachesVacated { .. } => "vacated",
+            TraceEventKind::Counted { .. } => "counted",
+            TraceEventKind::ProfileTotal { .. } => "profile-total",
         }
     }
 }
@@ -951,6 +985,11 @@ pub(crate) struct Pending {
     pub(crate) category: TraceCategory,
     pub(crate) body: Option<Rc<CompiledCode>>,
     pub(crate) kind: PendingKind,
+    /// The name and number of the body the event is about when the body
+    /// died before the flush that delivers the event: named and numbered
+    /// while it lived, at the first flush after it was first counted at
+    /// (`profile::at_flush`), and described by that flush.
+    named_body: Option<BodyName>,
     /// The names of the kind's customization key, given before the flush
     /// when a full collection reclaimed an id of the key
     /// (`name_freed_keys`): named at the flush, the id would be no
@@ -1084,6 +1123,18 @@ pub(crate) enum PendingKind {
     CachesVacated {
         cause: VacateCause,
     },
+    /// Its receiver named by the flush that delivers the profile's counts
+    /// (`profile::at_flush`).
+    Counted {
+        kind: ProfileKind,
+        program_counter: Option<u32>,
+        receiver: Option<String>,
+        count: u64,
+    },
+    ProfileTotal {
+        kind: ProfileKind,
+        count: u64,
+    },
     /// Not an event: a listing, queued among the events so that it keeps
     /// its place after the event of the compile it shows.
     Listing(PendingListing),
@@ -1110,6 +1161,23 @@ impl Pending {
             category,
             body,
             kind,
+            named_body: None,
+            named_key: None,
+        }
+    }
+
+    /// A pending event of `category` about the body named `name`, which
+    /// the event outlived.
+    pub(crate) fn about_named(
+        category: TraceCategory,
+        name: BodyName,
+        kind: PendingKind,
+    ) -> Pending {
+        Pending {
+            category,
+            body: None,
+            kind,
+            named_body: Some(name),
             named_key: None,
         }
     }
@@ -1147,7 +1215,9 @@ impl PendingKind {
             | PendingKind::Compacted { .. }
             | PendingKind::ZoneReplaced { .. }
             | PendingKind::CacheTransition { .. }
-            | PendingKind::CachesVacated { .. } => None,
+            | PendingKind::CachesVacated { .. }
+            | PendingKind::Counted { .. }
+            | PendingKind::ProfileTotal { .. } => None,
         }
     }
 }
@@ -1234,6 +1304,7 @@ impl EventTracer {
             category: TraceCategory::Compile,
             body: Some(Rc::clone(code)),
             kind: PendingKind::Listing(listing),
+            named_body: None,
             named_key: None,
         });
     }
@@ -1420,39 +1491,19 @@ pub(crate) fn flush(mutator: &mut Mutator<'_>) {
             }
         }
     }
-    for Pending {
-        category,
-        body,
-        kind,
-        named_key,
-    } in pending
-    {
-        if let PendingKind::Listing(listing) = kind {
-            if let Some(listing) = listing_delivered(mutator, &mut names, body, listing, named_key)
-            {
-                deliveries.push((Delivery::Listing(listing), names.minted_count()));
-            }
-            continue;
-        }
-        // Filtered by the name alone, so that a body only refused events
-        // name takes no number.
-        let passes = match (&mutator.jit.tracer.filter, &body) {
-            (Some(filter), Some(code)) => filter.matches(&names.text(mutator, code)),
-            _ => true,
-        };
-        if passes {
-            let body = body.map(|code| names.name(mutator, &code));
-            let kind = event_kind(mutator, &mut names, kind, named_key);
-            deliveries.push((
-                Delivery::Event(TraceEvent {
-                    category,
-                    body,
-                    kind,
-                }),
-                names.minted_count(),
-            ));
+    for pending in pending {
+        delivered(mutator, &mut names, pending, &mut deliveries);
+    }
+    // The profile names here what it counted at since the last flush, as
+    // every other category's events are named, and delivers its counts
+    // when a run's end or a stop asked for them (`profile::deliver`).
+    let mut profile = mutator.jit.profile.take();
+    if let Some(table) = profile.as_mut() {
+        for pending in profile::at_flush(mutator, &mut names, table) {
+            delivered(mutator, &mut names, pending, &mut deliveries);
         }
     }
+    mutator.jit.profile = profile;
     let minted = names.take_minted();
     mutator.jit.tracer.names = names;
     let deliveries = with_descriptions(mutator, deliveries, minted);
@@ -1466,6 +1517,66 @@ pub(crate) fn flush(mutator: &mut Mutator<'_>) {
         }
         sink.flushed();
     }
+}
+
+/// Adds what `pending` delivers to `deliveries`: its listing, or its event
+/// with its bodies named, unless the filter refuses its body.
+fn delivered(
+    mutator: &Mutator<'_>,
+    names: &mut BodyNames,
+    pending: Pending,
+    deliveries: &mut Vec<(Delivery, usize)>,
+) {
+    let Pending {
+        category,
+        body,
+        kind,
+        named_body,
+        named_key,
+    } = pending;
+    if let PendingKind::Listing(listing) = kind {
+        if let Some(listing) = listing_delivered(mutator, names, body, listing, named_key) {
+            deliveries.push((Delivery::Listing(listing), names.minted_count()));
+        }
+        return;
+    }
+    // Filtered by the name alone, so that a body only refused events
+    // name takes no number.
+    let passes = match (&mutator.jit.tracer.filter, &body, &named_body) {
+        (Some(filter), Some(code), _) => filter.matches(&names.text(mutator, code)),
+        (Some(filter), None, Some(named)) => filter.matches(&named.name),
+        _ => true,
+    };
+    if passes {
+        let body = match (body, named_body) {
+            (Some(code), _) => Some(names.name(mutator, &code)),
+            (None, Some(named)) => Some(named),
+            (None, None) => None,
+        };
+        let kind = event_kind(mutator, names, kind, named_key);
+        deliveries.push((
+            Delivery::Event(TraceEvent {
+                category,
+                body,
+                kind,
+            }),
+            names.minted_count(),
+        ));
+    }
+}
+
+/// Whether a flush may deliver something (`EventTracer::flush_due`), or
+/// the profile has bodies to name or counts to deliver: the test of the
+/// safepoint's flush, which so names every body counted at before the
+/// safepoint's collection could let one die.
+#[inline]
+pub(crate) fn flush_due(mutator: &Mutator<'_>) -> bool {
+    mutator.jit.tracer.flush_due()
+        || mutator
+            .jit
+            .profile
+            .as_ref()
+            .is_some_and(|table| table.flush_due())
 }
 
 /// `deliveries` in order, each preceded by the description of every body
@@ -1491,6 +1602,18 @@ fn with_descriptions(
         }
         taken = numbered;
         described.push(delivery);
+    }
+    // A body numbered for no delivery of this flush -- the profile numbers
+    // the bodies it counted at at each flush, and delivers their counts
+    // later -- is described all the same, before any later flush delivers
+    // an event naming it.
+    for body in minted {
+        if let Some(origin) = &body.origin
+            && let Some(description) =
+                descriptions::describe(mutator, &body.code, origin, body.body, body.family)
+        {
+            described.push(Delivery::Body(Box::new(description)));
+        }
     }
     mutator.debug_metadata.end_placements();
     described
@@ -1723,6 +1846,18 @@ fn event_kind(
             receiver,
         },
         PendingKind::CachesVacated { cause } => TraceEventKind::CachesVacated { cause },
+        PendingKind::Counted {
+            kind,
+            program_counter,
+            receiver,
+            count,
+        } => TraceEventKind::Counted {
+            kind,
+            program_counter,
+            receiver,
+            count,
+        },
+        PendingKind::ProfileTotal { kind, count } => TraceEventKind::ProfileTotal { kind, count },
         PendingKind::Listing(_) => {
             unreachable!("internal: a flush delivers a listing before it names an event")
         }
@@ -1793,6 +1928,10 @@ pub(crate) fn name_freed_keys(mutator: &mut Mutator<'_>, freed: &IdentityMap<Dis
         });
     }
     mutator.jit.tracer.pending = pending;
+    // The profile's receivers likewise, by the same names.
+    if let Some(profile) = mutator.jit.profile.as_mut() {
+        profile.name_receivers(freed);
+    }
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ mod boot_path_tests;
 pub(crate) mod breakpoint;
 pub(crate) mod checked;
 pub(crate) mod core_library;
+pub(crate) mod counting;
 pub(crate) mod edit;
 pub mod future;
 pub(crate) mod inline_cache;
@@ -38,7 +39,9 @@ use crate::heap::{
     ActivationHeader, ActivationReference, ArgumentSlots, Heap, PushRefused, Root, register_number,
 };
 use crate::shipped_code::ShippedCodePath;
+use crate::trace_events::SendOutcome;
 use crate::types::*;
+use crate::vm::{Checked, Plain, RunMode};
 pub(crate) use metaclass::MetaclassMixins;
 pub(crate) use reclaim::{MixinReclaimMemo, ReclaimBuffers};
 use unwind::WalkedActivation;
@@ -1021,7 +1024,7 @@ impl Interpreter {
                 .collect();
             let class = mutator.builtin_class(lexical_class);
             let resolved = mutator.resolve_lexical(receiver, Some(class), selector);
-            let decided = mutator.act::<false>(
+            let decided = mutator.act::<Plain>(
                 resolved,
                 receiver,
                 selector,
@@ -1130,8 +1133,10 @@ impl Interpreter {
                     crate::debugger::evaluation::run_ended(mutator);
                     // What the run's last stretch recorded is delivered
                     // before the host reads its result, so that no event
-                    // waits for a run that may never come.
-                    if mutator.jit.tracer.flush_due() {
+                    // waits for a run that may never come; the profile's
+                    // counts of the run with them, as one batch.
+                    crate::trace_events::profile::deliver(mutator);
+                    if crate::trace_events::flush_due(mutator) {
                         crate::trace_events::flush(mutator);
                     }
                 });
@@ -1285,6 +1290,17 @@ impl Interpreter {
         sink: Box<dyn crate::trace_events::TraceSink>,
     ) {
         self.enter(|mutator| {
+            // Counts not delivered yet reach the sink that was counting
+            // them, before another replaces it: its names number them.
+            if crate::trace_events::profile::deliver(mutator) {
+                crate::trace_events::flush(mutator);
+            }
+            // The profile's table lives exactly while its category is on:
+            // what the leaves and the exit handler test before counting.
+            mutator.jit.profile = settings
+                .categories
+                .contains(crate::trace_events::TraceCategory::Profile)
+                .then(Box::default);
             mutator.jit.tracer.install(settings, sink);
             if mutator.jit.tracer.flush_due() {
                 crate::trace_events::flush(mutator);
@@ -1298,6 +1314,20 @@ impl Interpreter {
     #[doc(hidden)]
     pub fn trace_events_recorded(&mut self) -> u64 {
         self.enter(|mutator| mutator.jit.tracer.recorded())
+    }
+
+    /// The names of the bodies the profile delivered counts about by
+    /// their names, each having died after a flush named it: a test hook,
+    /// by which a test sees that path taken.
+    #[doc(hidden)]
+    pub fn profile_delivered_by_name(&mut self) -> Vec<String> {
+        self.enter(|mutator| {
+            mutator
+                .jit
+                .profile
+                .as_ref()
+                .map_or_else(Vec::new, |profile| profile.delivered_by_name.clone())
+        })
     }
 
     /// How many trace events wait for their delivery: a test hook, by
@@ -2077,22 +2107,22 @@ impl<'gc> Mutator<'gc> {
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
-        self.decide_send_in::<false>(receiver, selector, arguments)
+        self.decide_send_in::<Plain>(receiver, selector, arguments)
     }
 
-    /// `decide_send` in the run loop's instantiation `CHECKED`
+    /// `decide_send` in the run loop's instantiation `Mode`
     /// (`Mutator::act`). Left to the inliner, as `decide_send` is: the
     /// reference lowering's sends and an uncached site's come here, and
     /// forced inline it would put two more copies of `act` into the run
     /// loop (`cargo xtask gates codegen`).
-    pub(crate) fn decide_send_in<const CHECKED: bool>(
+    pub(crate) fn decide_send_in<Mode: RunMode>(
         &mut self,
         receiver: Value<'gc>,
         selector: Symbol,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let resolved = self.resolve_public(receiver, selector);
-        self.act::<CHECKED>(resolved, receiver, selector, arguments)
+        self.act::<Mode>(resolved, receiver, selector, arguments)
     }
 
     /// `decide_send` for a send decided outside the run loop's send path
@@ -2109,7 +2139,7 @@ impl<'gc> Mutator<'gc> {
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         if self.breakpoints.checked_marks().is_some() {
-            self.decide_send_in::<true>(receiver, selector, arguments)
+            self.decide_send_in::<Checked>(receiver, selector, arguments)
         } else {
             self.decide_send(receiver, selector, arguments)
         }
@@ -2997,11 +3027,13 @@ impl<'gc> Mutator<'gc> {
     /// narrow stores back wide -- a store-forwarding stall on every
     /// interpreted push.
     ///
-    /// The run loop's checked instantiation (`CHECKED`) calls no machine
-    /// code: a checked evaluation runs interpreted, every callee pushed
-    /// (`docs/design/debugger.md`, "Evaluation").
+    /// The run loop's checked instantiation (`vm::Checked`) calls no
+    /// machine code: a checked evaluation runs interpreted, every callee
+    /// pushed (`docs/design/debugger.md`, "Evaluation"). The counting one
+    /// notes a call into machine code as its send's outcome
+    /// (`interpreter::counting`).
     #[inline(always)]
-    pub(crate) fn enter_sent<const CHECKED: bool>(
+    pub(crate) fn enter_sent<Mode: RunMode>(
         &mut self,
         step: Step<'gc>,
         send_arguments: Arguments<'_, 'gc>,
@@ -3010,7 +3042,7 @@ impl<'gc> Mutator<'gc> {
         slots: Option<u16>,
     ) -> Result<Sent<'gc>, Signal<'gc>> {
         let mut arguments = send_arguments;
-        if CHECKED {
+        if Mode::CHECKED {
             return self
                 .push_sent(step, arguments, sender, inlinable, slots)
                 .map(|(activation, program_counter)| Sent::Pushed(activation, program_counter));
@@ -3033,7 +3065,12 @@ impl<'gc> Mutator<'gc> {
                         sender,
                         slots,
                     )? {
-                        Call::Ran(sent) => return Ok(sent),
+                        Call::Ran(sent) => {
+                            if Mode::COUNTING {
+                                counting::note_send_outcome(self, SendOutcome::MachineCode);
+                            }
+                            return Ok(sent);
+                        }
                         Call::Push(placed) => arguments = placed,
                     }
                 }
@@ -3054,7 +3091,12 @@ impl<'gc> Mutator<'gc> {
                 && self.heap.closure_has_machine_entry(*closure) =>
             {
                 match self.call_sent_closure(*closure, send_arguments, sender, inlinable, slots) {
-                    Call::Ran(sent) => return Ok(sent),
+                    Call::Ran(sent) => {
+                        if Mode::COUNTING {
+                            counting::note_send_outcome(self, SendOutcome::MachineCode);
+                        }
+                        return Ok(sent);
+                    }
                     Call::Push(placed) => arguments = placed,
                 }
             }
