@@ -50,17 +50,13 @@ private val NAME_FIELDS = setOf("key", "entered", "receiver")
  * The order of the text trace's fields (`crates/ns-cli/src/trace.rs`, `line`).
  * The file's objects have no order, and no two events of the text trace
  * order two fields differently but for `at`, which an `osr` event writes
- * before its reason and the others after, and a `profile` event's, which
- * [PROFILE_FIELD_ORDER] orders.
+ * before its reason and the others after.
  */
 private val FIELD_ORDER = listOf(
     "key", "entered", "trigger", "spent-by", "walk-end", "in-body", "callee", "count", "reasons",
     "bytes", "inlined-scopes", "inlined-sites", "type-case-arms", "eliminated-blocks", "tier", "cause",
     "reason", "version", "freeing", "bodies-freed", "exits", "by", "selector", "site", "receiver", "at",
 )
-
-/** The order of a `profile` event's fields: its site, its way out of machine code, its receiver, its count. */
-private val PROFILE_FIELD_ORDER = listOf("at", "way", "receiver", "count")
 
 /** An event's word as the text trace writes it: a cache transition's is the transition itself, `<before>-><after>`. */
 fun eventWord(event: Event): String =
@@ -72,7 +68,6 @@ fun eventFields(run: TraceRun, event: Event): String {
     val names = fields.keySet().filterNot { name -> event.event == "transition" && (name == "before" || name == "after") }
     val known = when (event.category) {
         "osr" -> listOf("at") + FIELD_ORDER.filter { name -> name != "at" }
-        "profile" -> PROFILE_FIELD_ORDER
         else -> FIELD_ORDER
     }
     val ordered = known.filter { name -> name in names } + names.filter { name -> name !in known }.sorted()
