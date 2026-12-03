@@ -4246,14 +4246,12 @@ pub(crate) enum Stubbed<'method> {
 /// chain through its hidden slot's stub, and on a private or `super`
 /// chain through its hidden slot's guarded stub, which compares the guard
 /// the entry recorded as a guarded getter does; a getter or setter past
-/// the stubs' fields, a nested class accessor past them, a private or
-/// `super` one with no slot recorded, a builtin class's accessor and a
-/// primitive that is a mirror send of a leaf-safe row through the leaf
-/// stub. `None` for every other -- a row that is not leaf-safe, a quick
-/// method activating a block at a send of more arguments than a closure
-/// stub shifts past, a `doesNotUnderstand:` handler, a public or
-/// protected nested class accessor with no slot recorded, which only the
-/// miss leaf's lookup brings -- and where there is no zone: the
+/// the stubs' fields, a nested class accessor past them or with no slot
+/// recorded, a builtin class's accessor and a primitive that is a mirror
+/// send of a leaf-safe row through the leaf stub. `None` for every other
+/// -- a row that is not leaf-safe, a quick method activating a block at a
+/// send of more arguments than a closure stub shifts past, a
+/// `doesNotUnderstand:` handler -- and where there is no zone: the
 /// interpreter runs the send.
 pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64> {
     use crate::builtins::primitive::{BlockPrimitive, MachineCall, Primitive, mirror_entry};
@@ -4376,13 +4374,12 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
         Stubbed::Primitive { .. } => None,
         // On a chain whose cell compares the receiver's own guard the
         // recorded slot is the receiver's; past the stubs' slots the leaf
-        // stub reads it as `act` does. The miss leaf's lookup records no
-        // slot: the interpreter runs that send, as it did before the cell
-        // named the slot's stub.
+        // stub reads it as `act` does, and so does it where no slot was
+        // recorded -- the miss leaf's lookup records none.
         Stubbed::NestedClass {
             chain: Chain::Public | Chain::Protected,
             field,
-        } if *field != crate::interpreter::nested::NO_CACHED_FIELD => Some(
+        } => Some(
             zone.accessors
                 .nested_classes
                 .get(usize::try_from(*field).unwrap_or(usize::MAX))

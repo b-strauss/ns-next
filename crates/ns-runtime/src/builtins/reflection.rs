@@ -2159,7 +2159,32 @@ mod tests {
             ) : ()
         "};
 
-    /// `sum_across_a_forward`'s run, of the loaded fixture.
+    /// A sink that keeps the leaf stub's `act` calls the profile counts at
+    /// the slot accessors the forward tests run -- every body but
+    /// `Forwarding>>sumWith:`, whose `Point` and `Wide` are nested-class
+    /// accessors, which a miss sends through the leaf stub too.
+    #[cfg(ns_jit)]
+    struct AccessorActCalls(std::rc::Rc<std::cell::Cell<u64>>);
+
+    #[cfg(ns_jit)]
+    impl crate::TraceSink for AccessorActCalls {
+        fn event(&mut self, event: &crate::TraceEvent) {
+            if let crate::TraceEventKind::Counted { kind, count, .. } = &event.kind
+                && *kind == crate::trace_events::ProfileKind::Act
+                && event
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| !body.name.ends_with(">>sumWith:"))
+            {
+                self.0.set(self.0.get() + count);
+            }
+        }
+    }
+
+    /// `sum_across_a_forward`'s run, of the loaded fixture: the sums of
+    /// its two rounds, and over the second its back edges in machine code,
+    /// its entries resumed there and the leaf stub's `act` calls at the
+    /// slot accessors (`AccessorActCalls`).
     #[cfg(ns_jit)]
     fn run_across_a_forward(
         resolved: &crate::types::ResolvedModule,
@@ -2175,7 +2200,21 @@ mod tests {
         let mirror = the_vm_mirror(&mut interpreter);
         let mut sums = [0; 2];
         let mut before = interpreter.jit_statistics();
-        for sum in &mut sums {
+        let accessor_act_calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        for (round, sum) in sums.iter_mut().enumerate() {
+            if round == 1 {
+                interpreter.set_trace(
+                    crate::TraceSettings {
+                        categories: crate::TraceCategories::default()
+                            .with(crate::TraceCategory::Profile),
+                        filter: crate::TraceFilter::everything(),
+                        printing: crate::Printing::default(),
+                        print_filter: crate::TraceFilter::everything(),
+                        describe_bodies: false,
+                    },
+                    Box::new(AccessorActCalls(std::rc::Rc::clone(&accessor_act_calls))),
+                );
+            }
             before = interpreter.jit_statistics();
             let answer = expect_ok(
                 interpreter.send(
@@ -2196,7 +2235,7 @@ mod tests {
             [
                 after.machine_back_edges - before.machine_back_edges,
                 after.resumed_entries - before.resumed_entries,
-                after.act_leaf_calls - before.act_leaf_calls,
+                accessor_act_calls.get(),
             ],
         )
     }

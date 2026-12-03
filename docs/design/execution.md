@@ -14415,8 +14415,8 @@ sends and the inline caches in machine code.
   a slot that holds no class yet; the leaf stub (`Leaf::Act`) for every
   other target machine code runs this way -- a private or `super` slot
   accessor or nested class accessor whose guard differs from the recorded
-  one, any nested class accessor whose hidden slot lies past the stubs', a
-  private or `super` one whose slot was not recorded, or that
+  one, any nested class accessor whose hidden slot lies past the stubs' or
+  was not recorded -- the miss leaf's lookup records none --, or that
   came from the miss leaf, whose guard check runs as `act` runs it,
   straight from the site's entry when the send hit its site's own cell
   directly, answering a nested class already made and declining one to
@@ -14453,10 +14453,13 @@ sends and the inline caches in machine code.
   send of a nested class reaches and the build spread covers. A program
   of 400,000 nested-class sends, half private at depth 1 and half through
   `super`, at `--iterations 15`: interpreted (`NS_NEXT_NO_JIT=1`) 25.3 to
-  25.7 ms on `master` against 26.0 to 26.6 ms, 1-4% slower -- the entry's
-  mixin and guard behind one `Rc` and `materialize`'s nested-class arm
-  out of line, which `vm::run`'s instruction budget asks -- and with the
-  JIT 26.0 to 26.9 ms against 2.0 to 2.1 ms.
+  25.6 ms on `master` against 25.3 to 25.4 ms, level, and with the JIT
+  26.1 ms against 2.0 to 2.1 ms. With `materialize`'s whole nested-class
+  arm out of line, which kept `vm::run` within its instruction budget
+  once the entry's mixin and guard lay behind one `Rc`, the interpreted
+  run measured 1-4% slower in every round; the arm is inline again and
+  only the record's release is a call (`recorded_mixin`), `vm::run` at
+  9,224 instructions of its 9,320.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,

@@ -2097,7 +2097,39 @@ fn materialize<'gc>(
             field,
             level,
             chain,
-        } => materialize_nested_class(mutator, &recorded, (field, level, chain), key)?,
+        } => {
+            let mixin = recorded_mixin(recorded);
+            let start = chain_start(mutator, chain, key)?;
+            let declaring_class = level_above(&mutator.heap, start, level)?;
+            // The field is the guard's application's, which is the
+            // receiver's on a public or protected site; on a private one
+            // only a receiver of exactly that application may take it, and
+            // on a `super` one only a receiver of the running class's
+            // application, whose chain contains S -- a recorded guard as
+            // the slot index's, decided without the receiver, needs. Any
+            // other takes the accessor's lookup.
+            let receiver_has = |guard: DispatchId| mutator.heap.dispatch_id(*key.receiver) == guard;
+            let field = match chain {
+                Chain::Private if !receiver_has(key.guard) => super::nested::NO_CACHED_FIELD,
+                Chain::Super
+                    if !key.current_class.is_some_and(|current_class| {
+                        receiver_has(mutator.heap.class_dispatch_ids(current_class).instances)
+                    }) =>
+                {
+                    super::nested::NO_CACHED_FIELD
+                }
+                _ => field,
+            };
+            (
+                Resolved::NestedClass {
+                    mixin,
+                    declaring_class,
+                    chain,
+                    field,
+                },
+                FeedbackBase::NOT_ASSIGNED,
+            )
+        }
         Target::Primitive {
             primitive,
             level,
@@ -2139,50 +2171,14 @@ fn materialize<'gc>(
     })
 }
 
-/// `materialize`'s nested-class arm, out of line: inlined into every
-/// cached send, its reference counting grew `vm::run` past its
-/// instruction budget (`xtask/src/codegen.rs`). Out of line, with the
-/// record's reference, an interpreted nested-class send measured 1-4%
-/// slower, within one build's spread, while machine code runs the send
-/// in a stub (`docs/design/execution.md`, "Sends, returns and the exit
-/// that materializes"). Not `#[cold]`: every interpreted hit of a
-/// nested-class entry runs it.
+/// The declaration a nested-class entry's record holds, the record
+/// released: out of line, since the release's drop of a last reference --
+/// a record whose entry a collection or an install vacated meanwhile --
+/// inlined into every cached send grew `vm::run` past its instruction
+/// budget (`xtask/src/codegen.rs`).
 #[inline(never)]
-fn materialize_nested_class<'gc>(
-    mutator: &mut Mutator<'gc>,
-    recorded: &NestedClassRecord,
-    (field, level, chain): (u32, u16, Chain),
-    key: SendKey<'_, 'gc>,
-) -> Option<(Resolved<'gc>, FeedbackBase)> {
-    let start = chain_start(mutator, chain, key)?;
-    let declaring_class = level_above(&mutator.heap, start, level)?;
-    // The field is the guard's application's, which is the receiver's on
-    // a public or protected site; on a private one only a receiver of
-    // exactly that application may take it, and on a `super` one only a
-    // receiver of the running class's application, whose chain contains
-    // S -- a recorded guard as the slot index's, decided without the
-    // receiver, needs. Any other takes the accessor's lookup.
-    let receiver_has = |guard: DispatchId| mutator.heap.dispatch_id(*key.receiver) == guard;
-    let field = match chain {
-        Chain::Private if !receiver_has(key.guard) => super::nested::NO_CACHED_FIELD,
-        Chain::Super
-            if !key.current_class.is_some_and(|current_class| {
-                receiver_has(mutator.heap.class_dispatch_ids(current_class).instances)
-            }) =>
-        {
-            super::nested::NO_CACHED_FIELD
-        }
-        _ => field,
-    };
-    Some((
-        Resolved::NestedClass {
-            mixin: recorded.mixin.clone(),
-            declaring_class,
-            chain,
-            field,
-        },
-        FeedbackBase::NOT_ASSIGNED,
-    ))
+fn recorded_mixin(recorded: Rc<NestedClassRecord>) -> Rc<Mixin> {
+    Rc::clone(&recorded.mixin)
 }
 
 /// The key of an explicit-receiver send to `receiver` (§5.5): its guard
