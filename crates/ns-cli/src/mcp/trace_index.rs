@@ -6,7 +6,8 @@
 //! each record what the answers decide by -- the header, each body's
 //! description but its statements, each event compact, its texts
 //! interned, each listing's place in the file and the fields its answers
-//! choose by, and per body the counts the overview ranks by -- never a
+//! choose by, per body the counts the overview ranks by, and the
+//! profile's counts summed over its batches by site and by way -- never a
 //! listing's content, which a window reads again from the file.
 
 use std::borrow::Cow;
@@ -154,7 +155,8 @@ pub(crate) struct IndexedEvent {
     /// The word the text line writes: a transition's two states,
     /// `monomorphic->polymorphic`, the record's event word otherwise.
     word: u32,
-    /// Its `reason`, `cause`, `by` or `walk-end`.
+    /// Its `reason`, `cause`, `by` or `walk-end`, or a profile event's
+    /// `way`.
     reason: u32,
     body: u32,
     spent_by: u32,
@@ -329,6 +331,19 @@ pub(crate) struct SendOutcome {
     /// still lives and planned it.
     pub(crate) inlining: Option<u32>,
     pub(crate) cache: Option<CacheState>,
+}
+
+/// A site the profile counted a way out of machine code, or a send of
+/// the interpreter's, at, as its `counted` events key it: the body and
+/// its instruction -- both `None` for a count of no site, an allocation's
+/// or a remembered store's --, the way and the receiver's application,
+/// interned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ProfileSite {
+    pub(crate) body: Option<u32>,
+    pub(crate) instruction: Option<u32>,
+    pub(crate) way: u32,
+    pub(crate) receiver: Option<u32>,
 }
 
 /// An optimizing compile: its body and its copy's key.
@@ -512,6 +527,13 @@ struct Contents {
     /// `declined-no-body`'s reasons with their counts, by its event's
     /// index: few events have them, so they stand beside the events.
     reasons: HashMap<u32, Box<[(u32, u32)]>>,
+    /// The profile's counts by site, every batch's summed: a run
+    /// delivers one at each stop and one at its end, each counting what
+    /// came since the one before.
+    profile_sites: HashMap<ProfileSite, u64>,
+    /// The profile's totals by way, every batch's summed, the ways in the
+    /// order they first came.
+    profile_ways: Vec<(u32, u64)>,
 }
 
 /// Counts one more `key` in `counts`.
@@ -835,6 +857,8 @@ impl TraceIndex {
                 no_body_declines: Vec::new(),
                 sends: SendStates::new(),
                 reasons: HashMap::new(),
+                profile_sites: HashMap::new(),
+                profile_ways: Vec::new(),
             },
             failure: None,
             line_start: 0,
@@ -1061,6 +1085,20 @@ impl TraceIndex {
     /// `declined-no-body`'s reasons over the run, with their counts.
     pub(crate) fn no_body_declines(&self) -> &[(u32, u32)] {
         &self.contents.no_body_declines
+    }
+
+    /// The profile's sites, each with its count over every batch.
+    pub(crate) fn profile_sites(&self) -> impl Iterator<Item = (&ProfileSite, u64)> {
+        self.contents
+            .profile_sites
+            .iter()
+            .map(|(site, count)| (site, *count))
+    }
+
+    /// The profile's ways, each with its total over every batch, in the
+    /// order they first came.
+    pub(crate) fn profile_ways(&self) -> &[(u32, u64)] {
+        &self.contents.profile_ways
     }
 
     /// What became of the send at `instruction` of the body `number`:
@@ -1632,12 +1670,15 @@ impl Contents {
             .map(|body| format!("#{body} "))
             .unwrap_or_default();
         let text = format!("{prefix}[{category_name}] {line_word}{fields}");
+        // A profile event's way is what it is selected by, as another
+        // event's reason is.
         let reason_text = head
             .reason
             .as_deref()
             .or(head.cause.as_deref())
             .or(head.revival.as_deref())
-            .or(head.walk_end.as_deref());
+            .or(head.walk_end.as_deref())
+            .or(head.way.as_deref());
         let reasons = head.reasons.as_ref().map(|reasons| {
             reasons
                 .iter()
@@ -1682,6 +1723,9 @@ impl Contents {
         }
         self.tally_event(head, &facts, index);
         self.follow_sends(head, &facts, index);
+        if category == TraceCategory::Profile {
+            self.sum_profile(head, word);
+        }
         if let Some(reasons) = facts.reasons {
             self.reasons.insert(index, reasons.into_boxed_slice());
         }
@@ -1765,6 +1809,35 @@ impl Contents {
                     count(&mut self.no_body_declines, reason, reason_count);
                 }
             }
+            _ => {}
+        }
+    }
+
+    /// Adds a profile event's count to its site's, a `counted` event's,
+    /// or to its way's, a `profile-total`'s.
+    fn sum_profile(&mut self, head: &RecordHead<'_>, word: &str) {
+        let (Some(way), Some(count)) = (head.way.as_deref(), head.count) else {
+            return;
+        };
+        let way = self.interner.intern(way);
+        match word {
+            "counted" => {
+                let site = ProfileSite {
+                    body: head.body,
+                    instruction: head.program_counter,
+                    way,
+                    receiver: self.intern_optional(head.receiver.as_deref()),
+                };
+                *self.profile_sites.entry(site).or_default() += count;
+            }
+            "profile-total" => match self
+                .profile_ways
+                .iter_mut()
+                .find(|(known, _)| *known == way)
+            {
+                Some((_, total)) => *total += count,
+                None => self.profile_ways.push((way, count)),
+            },
             _ => {}
         }
     }
@@ -2026,6 +2099,100 @@ pub(crate) mod tests {
     #[test]
     fn an_event_is_kept_in_thirty_two_bytes() {
         assert_eq!(std::mem::size_of::<IndexedEvent>(), 32);
+    }
+
+    /// A `counted` event of `way` at `instruction` of `body`.
+    pub(crate) fn counted_event(
+        body: Option<u32>,
+        instruction: Option<u32>,
+        way: &str,
+        receiver: Option<&str>,
+        count: u64,
+    ) -> Value {
+        event_of(
+            "profile",
+            body,
+            &json!({ "event": "counted", "at": instruction, "way": way, "receiver": receiver,
+                     "count": count }),
+        )
+    }
+
+    /// A `profile-total` event of `way`.
+    pub(crate) fn total_event(way: &str, count: u64) -> Value {
+        event_of(
+            "profile",
+            None,
+            &json!({ "event": "profile-total", "way": way, "count": count }),
+        )
+    }
+
+    /// A profile site as a test reads it: its body, instruction, way,
+    /// receiver and count.
+    type SummedSite<'index> = (
+        Option<u32>,
+        Option<u32>,
+        &'index str,
+        Option<&'index str>,
+        u64,
+    );
+
+    /// The profile arrives in batches, one at each stop and one at the
+    /// run's end, each counting what came since the last: the index sums
+    /// them per site -- body, instruction, way and receiver -- and per
+    /// way, a body that died between them described by its own record
+    /// like any other.
+    #[test]
+    fn the_profile_batches_are_summed() {
+        let mut scratch = Scratch::new("profile-batches");
+        scratch.header(&["profile"], &[]);
+        scratch.body(1, "Demo>>run", None);
+        scratch.record(&counted_event(Some(1), Some(3), "act", Some("Demo"), 5));
+        scratch.record(&counted_event(Some(1), Some(3), "act", Some("Other"), 1));
+        scratch.record(&counted_event(Some(1), Some(7), "exit:trap", None, 2));
+        scratch.record(&counted_event(None, None, "allocate", Some("Point"), 10));
+        scratch.record(&total_event("allocate", 10));
+        scratch.record(&total_event("act", 6));
+        scratch.record(&total_event("exit:trap", 2));
+        scratch.body(2, "[] in Dying>>hot", None);
+        scratch.record(&counted_event(Some(1), Some(3), "act", Some("Demo"), 4));
+        scratch.record(&counted_event(Some(2), Some(0), "act", Some("Demo"), 3));
+        scratch.record(&counted_event(None, None, "allocate", Some("Point"), 1));
+        scratch.record(&total_event("act", 7));
+        scratch.record(&total_event("allocate", 1));
+        let index = scratch.caught_up();
+        assert_eq!(index.failure(), None);
+        let mut sites: Vec<SummedSite<'_>> = index
+            .profile_sites()
+            .map(|(site, count)| {
+                (
+                    site.body,
+                    site.instruction,
+                    index.text(site.way),
+                    site.receiver.map(|receiver| index.text(receiver)),
+                    count,
+                )
+            })
+            .collect();
+        sites.sort_unstable();
+        assert_eq!(
+            sites,
+            [
+                (None, None, "allocate", Some("Point"), 11),
+                (Some(1), Some(3), "act", Some("Demo"), 9),
+                (Some(1), Some(3), "act", Some("Other"), 1),
+                (Some(1), Some(7), "exit:trap", None, 2),
+                (Some(2), Some(0), "act", Some("Demo"), 3),
+            ]
+        );
+        let ways: Vec<(&str, u64)> = index
+            .profile_ways()
+            .iter()
+            .map(|(way, count)| (index.text(*way), *count))
+            .collect();
+        assert_eq!(ways, [("allocate", 11), ("act", 13), ("exit:trap", 2)]);
+        assert_eq!(index.body_name(2), Some("[] in Dying>>hot"));
+        // Every batch's events stay events, the filter's to select.
+        assert_eq!(index.event_count(), 12);
     }
 
     #[test]

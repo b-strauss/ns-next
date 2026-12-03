@@ -2,7 +2,7 @@
 //! "The trace tools"), one function each, every one rendered as text from
 //! a session's `TraceIndex` and bounded by `pages.rs`: `overview`, the
 //! run-wide lists an agent starts from, `journal`, one method's bodies,
-//! copies, events and sends, `listing_window`, a window of one listing,
+//! copies, events, sends and profile, `listing_window`, a window of one listing,
 //! and `events`, the run's events filtered. Each tool runs on a thread of its
 //! own and locks the index alone, never waiting on the session's worker,
 //! so that the trace of a program that runs, or of a wait in progress, can
@@ -22,17 +22,20 @@ use super::pages::{
 use super::registry::{SessionHandle, SessionState};
 use super::tools::{Answer, parse};
 use super::trace_index::{
-    BodyRecord, BodySource, CopyKey, ListingEntry, ListingKind, Placed, PlanOutcome, TraceIndex,
+    BodyRecord, BodySource, CopyKey, ListingEntry, ListingKind, Placed, PlanOutcome, ProfileSite,
+    TraceIndex,
 };
 use super::trace_listings;
 
 /// The overview's lists, in the order it writes them.
-const LISTS: [&str; 5] = [
+const LISTS: [&str; 7] = [
     "installs",
     "abandoned",
     "deoptimized",
     "optimized",
     "declined",
+    "profile",
+    "profile-sites",
 ];
 
 /// Whether the tool `name` answers from a session's trace, on a thread of
@@ -83,7 +86,7 @@ pub(crate) fn call(handle: &SessionHandle, name: &str, arguments: Value) -> Answ
                 .as_deref()
                 .map(|name| {
                     Part::from_name(name)
-                        .ok_or_else(|| format!("{name:?} is no part: events or sends"))
+                        .ok_or_else(|| format!("{name:?} is no part: events, sends or profile"))
                 })
                 .transpose()?;
             let index = trace.caught_up();
@@ -255,7 +258,7 @@ pub(crate) fn overview(
         && !LISTS.contains(&name)
     {
         return Err(format!(
-            "{name:?} is no list: installs, abandoned, deoptimized, optimized or declined"
+            "{name:?} is no list: installs, abandoned, deoptimized, optimized, declined, profile or profile-sites"
         ));
     }
     if list.is_none() && start.is_some() {
@@ -550,7 +553,7 @@ fn sorted(mut entries: Vec<(u64, u32, String)>) -> Vec<String> {
     entries.into_iter().map(|(_, _, text)| text).collect()
 }
 
-/// The overview's five lists, in their order.
+/// The overview's seven lists, in their order.
 fn lists(index: &TraceIndex, session_number: u32) -> Vec<List> {
     let compile = index.traces(TraceCategory::Compile);
     let optimize = index.traces(TraceCategory::Optimize);
@@ -684,6 +687,8 @@ fn lists(index: &TraceIndex, session_number: u32) -> Vec<List> {
         )
     });
     let not_traced = |traced: bool, categories: &'static str| (!traced).then_some(categories);
+    let profiled = index.traces(TraceCategory::Profile);
+    let (ways, sites) = profile_lists(index, session_number);
     vec![
         List {
             name: "installs",
@@ -718,7 +723,163 @@ fn lists(index: &TraceIndex, session_number: u32) -> Vec<List> {
             entries: sorted(declined),
             closing,
         },
+        List {
+            name: "profile",
+            not_traced: not_traced(profiled, "profile"),
+            entries: ways,
+            closing: None,
+        },
+        List {
+            name: "profile-sites",
+            not_traced: not_traced(profiled, "profile"),
+            entries: sites,
+            closing: None,
+        },
     ]
+}
+
+/// The call that answers the profile's events of `way`, every batch's.
+fn way_call(session_number: u32, way: &str) -> String {
+    call_text(
+        "debug_trace_events",
+        &json!({ "session": session_number, "category": "profile", "reason": way }),
+    )
+}
+
+/// The profile's sites, the most counted first, ties by body, instruction,
+/// way and receiver, so that every answer ranks them alike.
+fn ranked_sites<'index>(
+    index: &'index TraceIndex,
+    bodies: Option<&[u32]>,
+) -> Vec<(&'index ProfileSite, u64)> {
+    let mut sites: Vec<(&ProfileSite, u64)> = index
+        .profile_sites()
+        .filter(|(site, _)| {
+            bodies.is_none_or(|bodies| site.body.is_some_and(|body| bodies.contains(&body)))
+        })
+        .collect();
+    sites.sort_by(|(left, left_count), (right, right_count)| {
+        right_count
+            .cmp(left_count)
+            .then(left.body.cmp(&right.body))
+            .then(left.instruction.cmp(&right.instruction))
+            .then_with(|| index.text(left.way).cmp(index.text(right.way)))
+            .then_with(|| {
+                let receiver = |site: &ProfileSite| site.receiver.map(|text| index.text(text));
+                receiver(left).cmp(&receiver(right))
+            })
+    });
+    sites
+}
+
+/// Where a site of the body `number` stands, as the journal writes it: a
+/// send's line and column and its selector, as the sends part writes
+/// them; for an instruction that is no send, the line its body begins
+/// at, `(not a send; body line 16)`; `None` for a body the file never
+/// described.
+fn site_place(index: &TraceIndex, number: u32, instruction: u32) -> Option<String> {
+    let described = index.body(number)?.description.as_ref()?;
+    let edited = described.placed == Placed::Current;
+    let Some(send) = described
+        .sends
+        .iter()
+        .find(|send| send.instruction == instruction)
+    else {
+        let line = match (described.range, described.placed) {
+            (Some(range), Placed::Source) => format!("; body line {}", range[0] + 1),
+            (Some(range), Placed::Current) => {
+                format!("; body line {} of its current text", range[0] + 1)
+            }
+            _ => String::new(),
+        };
+        return Some(format!("(not a send{line})"));
+    };
+    let name = send.name.as_deref().unwrap_or("send");
+    Some(match send.call {
+        Some(call) if described.placed != Placed::Nowhere => {
+            let qualifier = if edited { " (in its current text)" } else { "" };
+            format!("{}:{} {name}{qualifier}", call[0] + 1, call[1] + 1)
+        }
+        _ => format!("(unplaced) {name}"),
+    })
+}
+
+/// `<way> <count>`, and `, receiver {<application>}` where the site's
+/// counts name one.
+fn site_count(index: &TraceIndex, site: &ProfileSite, count: u64) -> String {
+    let mut text = format!("{} {}", index.text(site.way), thousands(count));
+    if let Some(receiver) = site.receiver {
+        text.push_str(&format!(", receiver {{{}}}", index.text(receiver)));
+    }
+    text
+}
+
+/// The overview's two lists of the profile: the ways out of machine code
+/// -- and the interpreter's sends -- by their totals over every batch,
+/// each with how many sites it was counted at; and the sites by their
+/// counts, each with its body's name and number, its instruction, its
+/// place and the call of the method's profile.
+fn profile_lists(index: &TraceIndex, session_number: u32) -> (Vec<String>, Vec<String>) {
+    let sites = ranked_sites(index, None);
+    // The most counted first, those of one total in the order they came.
+    let mut ways = index.profile_ways().to_vec();
+    ways.sort_by_key(|(_, total)| std::cmp::Reverse(*total));
+    let ways = ways
+        .into_iter()
+        .map(|(way, total)| {
+            let mut places: Vec<(u32, Option<u32>)> = sites
+                .iter()
+                .filter(|(site, _)| site.way == way)
+                .filter_map(|(site, _)| Some((site.body?, site.instruction)))
+                .collect();
+            places.sort_unstable();
+            places.dedup();
+            let placed = if places.is_empty() {
+                "no site".to_string()
+            } else {
+                counted(places.len() as u64, "site", "sites")
+            };
+            let way = index.text(way);
+            format!(
+                "  {way}: {} ({placed}) → {}",
+                thousands(total),
+                way_call(session_number, way)
+            )
+        })
+        .collect();
+    let sites = sites
+        .into_iter()
+        .map(|(site, count)| {
+            let counted = site_count(index, site, count);
+            let Some(number) = site.body else {
+                return format!(
+                    "  no site: {counted} → {}",
+                    way_call(session_number, index.text(site.way))
+                );
+            };
+            let mut entry = format!("  {}", named(index, number));
+            if let Some(instruction) = site.instruction {
+                entry.push_str(&format!(" @{instruction}"));
+                match site_place(index, number, instruction) {
+                    Some(place) if place.starts_with("(not a send") => {
+                        entry.push_str(&format!(" {place}"));
+                    }
+                    Some(place) => entry.push_str(&format!(" ({place})")),
+                    None => {}
+                }
+            }
+            let call = call_text(
+                "debug_trace_method",
+                &json!({
+                    "session": session_number,
+                    "method": format!("#{number}"),
+                    "part": "profile",
+                }),
+            );
+            format!("{entry}: {counted} → {call}")
+        })
+        .collect();
+    (ways, sites)
 }
 
 /// The most compiling bodies a `declined` entry names.
@@ -754,6 +915,7 @@ fn declined_in(index: &TraceIndex, bodies: &[(u32, u32)]) -> String {
 pub(crate) enum Part {
     Events,
     Sends,
+    Profile,
 }
 
 impl Part {
@@ -761,6 +923,7 @@ impl Part {
         match name {
             "events" => Some(Part::Events),
             "sends" => Some(Part::Sends),
+            "profile" => Some(Part::Profile),
             _ => None,
         }
     }
@@ -769,6 +932,7 @@ impl Part {
         match self {
             Part::Events => "events",
             Part::Sends => "sends",
+            Part::Profile => "profile",
         }
     }
 }
@@ -873,6 +1037,10 @@ pub(crate) fn journal(
         .into_iter()
         .map(|text| Entry { group: None, text })
         .collect();
+    // A trace that does not count the profile has no such part, rather
+    // than one that reads as if nothing was counted.
+    let profiled = index.traces(TraceCategory::Profile);
+    let (profile, profile_sum) = journal_profile(index, &bodies);
     let next_from = |part: Part, last: usize| {
         let mut arguments = json!({
             "session": session.number,
@@ -926,14 +1094,39 @@ pub(crate) fn journal(
             counted(sends.len() as u64, "entry", "entries")
         ),
     };
+    let profile_head = |taken: Option<usize>| {
+        let entries = match taken {
+            Some(taken) => format!(
+                "{} of {}",
+                thousands(taken as u64),
+                thousands(profile.len() as u64)
+            ),
+            None => counted(profile.len() as u64, "entry", "entries"),
+        };
+        format!("profile ({entries}; {} counted)", thousands(profile_sum))
+    };
+    let wanted = |entries: &[Entry]| -> usize {
+        entries
+            .iter()
+            .take(shown)
+            .map(|entry| characters(&entry.text) + 1)
+            .sum()
+    };
     let Some(part) = part else {
         let mut lines = journal_head(index, session, method, &bodies);
         let mut used: usize = lines.iter().map(|line| characters(line) + 1).sum();
-        // What the sends write besides their entries is kept back while the
-        // events' entries are taken.
+        // What the parts after the events write besides their entries is
+        // kept back while the events' entries are taken.
         let sends_fixed = part_fixed(&sends_head(Some(sends.len())), sends.len(), &|last| {
             next_from(Part::Sends, last)
         });
+        let profile_fixed = if profiled {
+            part_fixed(&profile_head(Some(profile.len())), profile.len(), &|last| {
+                next_from(Part::Profile, last)
+            })
+        } else {
+            0
+        };
         let events_page = Page {
             head: &|taken| events_head(Some(taken)),
             entries: &events,
@@ -941,15 +1134,15 @@ pub(crate) fn journal(
             next: &|last| next_from(Part::Events, last),
             name: Part::Events.name(),
         };
-        // The events take at most half of what is left, so that the sends
-        // have a page too, and what the sends do not need.
-        let sends_wanted: usize = sends
-            .iter()
-            .take(shown)
-            .map(|entry| characters(&entry.text) + 1)
-            .sum();
-        let left = ANSWER_BUDGET.saturating_sub(used + sends_fixed);
-        let reserve = sends_fixed + sends_wanted.min(left / 2);
+        // The events take at most half of what is left -- a third, where
+        // the profile is a part --, so that each later part has a page
+        // too, and what the later parts do not need.
+        let parts = if profiled { 3 } else { 2 };
+        let left = ANSWER_BUDGET.saturating_sub(used + sends_fixed + profile_fixed);
+        let mut reserve = sends_fixed + profile_fixed + wanted(&sends).min(left / parts);
+        if profiled {
+            reserve += wanted(&profile).min(left / parts);
+        }
         events_page.write(&mut lines, &mut used, 0, shown, reserve, false);
         let sends_page = Page {
             head: &|taken| sends_head(Some(taken)),
@@ -958,17 +1151,39 @@ pub(crate) fn journal(
             next: &|last| next_from(Part::Sends, last),
             name: Part::Sends.name(),
         };
-        sends_page.write(&mut lines, &mut used, 0, shown, 0, false);
+        // The sends likewise take at most half of what is left, so that
+        // the profile has a page too.
+        let reserve = if profiled {
+            let left = ANSWER_BUDGET.saturating_sub(used + sends_fixed + profile_fixed);
+            profile_fixed + wanted(&profile).min(left / 2)
+        } else {
+            0
+        };
+        sends_page.write(&mut lines, &mut used, 0, shown, reserve, false);
+        if profiled {
+            let profile_page = Page {
+                head: &|taken| profile_head(Some(taken)),
+                entries: &profile,
+                groups: &[],
+                next: &|last| next_from(Part::Profile, last),
+                name: Part::Profile.name(),
+            };
+            profile_page.write(&mut lines, &mut used, 0, shown, 0, false);
+        }
         return Ok(lines.join("\n"));
     };
     let start = start.unwrap_or(0);
     let (entries, head, page_groups): (&[Entry], String, &[String]) = match part {
         Part::Events => (&events, events_head(None), &groups),
         Part::Sends => (&sends, sends_head(None), &[]),
+        Part::Profile => (&profile, profile_head(None), &[]),
     };
     // A part paged alone says whose it is, and whether the reading ended
     // early, as the whole journal's head does.
     let first = first_line(index, session, method, &bodies);
+    if part == Part::Profile && !profiled {
+        return Ok(format!("{first}\nprofile: not traced"));
+    }
     if entries.is_empty() && start == 0 {
         return Ok(format!("{first}\n{}: none", part.name()));
     }
@@ -1783,6 +1998,33 @@ fn journal_sends(index: &TraceIndex, bodies: &[u32]) -> Vec<String> {
     entries
 }
 
+/// The profile's sites of `bodies`, the most counted first, each one
+/// line: the body, the instruction, its place and selector where it is a
+/// send, the way, the count over every batch and the receiver; and the
+/// counts' sum.
+fn journal_profile(index: &TraceIndex, bodies: &[u32]) -> (Vec<Entry>, u64) {
+    let sites = ranked_sites(index, Some(bodies));
+    let sum = sites.iter().map(|(_, count)| count).sum();
+    let entries = sites
+        .into_iter()
+        .map(|(site, count)| {
+            let number = site.body.expect("a site of a body");
+            let mut text = format!("  #{number}");
+            if let Some(instruction) = site.instruction {
+                text.push_str(&format!(" @{instruction}"));
+                if let Some(place) = site_place(index, number, instruction) {
+                    text.push(' ');
+                    text.push_str(&place);
+                }
+            }
+            text.push(' ');
+            text.push_str(&site_count(index, site, count));
+            Entry { group: None, text }
+        })
+        .collect();
+    (entries, sum)
+}
+
 /// `debug_trace_listing`: a window of one listing of the body `method`
 /// names -- its bytecode, one copy of its machine code or one inlining
 /// plan, `which` the 1-based index among the body's records of `kind` in
@@ -2176,8 +2418,8 @@ pub(crate) struct EventQuery {
     /// A line's word or a record's event word: `monomorphic->polymorphic`
     /// or `transition`.
     event: Option<String>,
-    /// An event's `reason`, `cause`, `by` or `walk-end`, or one of
-    /// `declined-no-body`'s reasons.
+    /// An event's `reason`, `cause`, `by` or `walk-end`, one of
+    /// `declined-no-body`'s reasons, or a profile event's `way`.
     reason: Option<String>,
     /// The bodies `method` named, the lowest first.
     bodies: Option<Vec<u32>>,
@@ -2414,7 +2656,7 @@ fn bodies_named_in(index: &TraceIndex, fields: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::registry::{Registry, SessionState};
-    use super::super::trace_index::tests::{Scratch, event_of};
+    use super::super::trace_index::tests::{Scratch, counted_event, event_of, total_event};
     use super::super::trace_listings::tests::{
         NAMES, printed, run_bytecode, run_inlining, run_optimized, square_bytecode, square_code,
     };
@@ -2566,7 +2808,9 @@ mod tests {
             lines[21],
             "  callees that are no body: 3 (not-snapshotted 2, not-expressed 1)"
         );
-        assert_eq!(lines.len(), 22, "{answer}");
+        assert_eq!(lines[22], "profile: not traced (profile)");
+        assert_eq!(lines[23], "profile-sites: not traced (profile)");
+        assert_eq!(lines.len(), 24, "{answer}");
     }
 
     #[test]
@@ -2609,7 +2853,7 @@ mod tests {
         assert_eq!(
             overview(&index, &handle, Some("everything"), None, None),
             Err(
-                r##""everything" is no list: installs, abandoned, deoptimized, optimized or declined"##
+                r##""everything" is no list: installs, abandoned, deoptimized, optimized, declined, profile or profile-sites"##
                     .to_string()
             )
         );
@@ -2629,6 +2873,7 @@ mod tests {
                 "deoptimize",
                 "code-zone",
                 "caches",
+                "profile",
             ],
             &[],
         );
@@ -2643,7 +2888,9 @@ mod tests {
                 "abandoned: none",
                 "deoptimized: none",
                 "optimized: none",
-                "declined: none"
+                "declined: none",
+                "profile: none",
+                "profile-sites: none"
             ]
         );
         assert!(answer.contains("listed: nothing"), "{answer}");
@@ -2694,8 +2941,8 @@ mod tests {
 
     /// Four lists full of long entries, and a callee that is no body
     /// declined for many reasons: the lines written after the earlier
-    /// lists' entries -- the later heads, `declined: none` and the closing
-    /// line -- still fit the budget.
+    /// lists' entries -- the later heads, `declined: none`, the closing
+    /// line and the profile's empty lists -- still fit the budget.
     #[test]
     fn every_list_full_stays_under_the_budget() {
         let mut scratch = Scratch::new("every-list-budget");
@@ -2708,6 +2955,7 @@ mod tests {
                 "deoptimize",
                 "code-zone",
                 "caches",
+                "profile",
             ],
             &[],
         );
@@ -2767,9 +3015,14 @@ mod tests {
             );
         }
         let lines: Vec<&str> = answer.lines().collect();
-        assert_eq!(lines[lines.len() - 2], "declined: none", "{answer}");
+        assert_eq!(lines[lines.len() - 4], "declined: none", "{answer}");
         assert!(
-            lines[lines.len() - 1].starts_with("  callees that are no body: 12,066 ("),
+            lines[lines.len() - 3].starts_with("  callees that are no body: 12,066 ("),
+            "{answer}"
+        );
+        assert_eq!(
+            lines[lines.len() - 2..],
+            ["profile: none", "profile-sites: none"],
             "{answer}"
         );
     }
@@ -3436,6 +3689,263 @@ mod tests {
         .expect("a page");
         assert!(characters(&page) <= ANSWER_BUDGET, "{}", characters(&page));
         assert!(page.lines().last().unwrap().contains(" — next: "), "{page}");
+    }
+
+    /// `Bounce/Ball>>bounce`, #12, and its block, #13, profiled in two
+    /// batches -- a stop's and the run's end's --: a send counted for two
+    /// receivers, a refused push, a trap at an instruction that is no
+    /// send, and an allocation counted at no site.
+    fn profiled() -> Scratch {
+        let mut scratch = Scratch::new("profiled");
+        scratch.header(&["compile", "profile"], &[]);
+        scratch.record(&bounce_body(
+            12,
+            "Bounce/Ball>>bounce",
+            None,
+            13,
+            json!([
+                { "at": 0, "site": 0, "call": [14, 8, 14, 12], "selector": [[14, 10, 14, 12]],
+                  "name": "x:" },
+                { "at": 4, "site": 1, "call": [15, 4, 15, 20], "selector": [[15, 8, 15, 11]],
+                  "name": "do:" },
+            ]),
+        ));
+        scratch.record(&bounce_body(
+            13,
+            "[] in Bounce/Ball>>bounce",
+            Some(12),
+            15,
+            json!([]),
+        ));
+        scratch.record(&counted_event(
+            Some(12),
+            Some(0),
+            "act",
+            Some("Bounce/Ball"),
+            40,
+        ));
+        scratch.record(&counted_event(
+            Some(12),
+            Some(4),
+            "push-refused:refusing",
+            None,
+            5,
+        ));
+        scratch.record(&counted_event(Some(13), Some(2), "exit:trap", None, 3));
+        scratch.record(&counted_event(None, None, "allocate", Some("Point"), 7));
+        scratch.record(&total_event("act", 40));
+        scratch.record(&total_event("allocate", 7));
+        scratch.record(&total_event("push-refused:refusing", 5));
+        scratch.record(&total_event("exit:trap", 3));
+        scratch.record(&counted_event(
+            Some(12),
+            Some(0),
+            "act",
+            Some("Bounce/Ball"),
+            60,
+        ));
+        scratch.record(&counted_event(
+            Some(12),
+            Some(0),
+            "act",
+            Some("Bounce/Sub"),
+            1,
+        ));
+        scratch.record(&total_event("act", 61));
+        scratch
+    }
+
+    /// The overview ranks the ways out of machine code and the sites by
+    /// their counts summed over every batch, each site named by its
+    /// method and placed by its send's line and column, or by its body's
+    /// line where the instruction is no send; the journal lists a
+    /// method's sites the same way.
+    #[test]
+    fn the_overview_and_the_journal_sum_the_profile() {
+        let scratch = profiled();
+        let (_registry, handle) = stopped_session();
+        let index = scratch.caught_up();
+        assert_eq!(index.failure(), None);
+        let answer = overview(&index, &handle, None, None, None).expect("an overview");
+        let lines: Vec<&str> = answer.lines().collect();
+        let profile = lines
+            .iter()
+            .position(|line| *line == "profile (4 of 4)")
+            .unwrap_or_else(|| panic!("no profile list:\n{answer}"));
+        let events_call = |way: &str| {
+            format!(r#"debug_trace_events {{"session":1,"category":"profile","reason":"{way}"}}"#)
+        };
+        let method_call = |number: u32| {
+            format!(r##"debug_trace_method {{"session":1,"method":"#{number}","part":"profile"}}"##)
+        };
+        let expected = [
+            "profile (4 of 4)".to_string(),
+            format!("  act: 101 (1 site) → {}", events_call("act")),
+            format!("  allocate: 7 (no site) → {}", events_call("allocate")),
+            format!(
+                "  push-refused:refusing: 5 (1 site) → {}",
+                events_call("push-refused:refusing")
+            ),
+            format!("  exit:trap: 3 (1 site) → {}", events_call("exit:trap")),
+            "profile-sites (5 of 5)".to_string(),
+            format!(
+                "  Bounce/Ball>>bounce #12 @0 (15:9 x:): act 100, receiver {{Bounce/Ball}} → {}",
+                method_call(12)
+            ),
+            format!(
+                "  no site: allocate 7, receiver {{Point}} → {}",
+                events_call("allocate")
+            ),
+            format!(
+                "  Bounce/Ball>>bounce #12 @4 (16:5 do:): push-refused:refusing 5 → {}",
+                method_call(12)
+            ),
+            format!(
+                "  [] in Bounce/Ball>>bounce #13 @2 (not a send; body line 16): exit:trap 3 → {}",
+                method_call(13)
+            ),
+            format!(
+                "  Bounce/Ball>>bounce #12 @0 (15:9 x:): act 1, receiver {{Bounce/Sub}} → {}",
+                method_call(12)
+            ),
+        ];
+        assert_eq!(lines[profile..], expected, "{answer}");
+        let journal_answer =
+            journal(&index, &handle, "Bounce/Ball>>bounce", None, None, None).expect("a journal");
+        let lines: Vec<&str> = journal_answer.lines().collect();
+        let profile = lines
+            .iter()
+            .position(|line| line.starts_with("profile ("))
+            .unwrap_or_else(|| panic!("no profile part:\n{journal_answer}"));
+        assert_eq!(
+            lines[profile..],
+            [
+                "profile (4 of 4; 109 counted)",
+                "  #12 @0 15:9 x: act 100, receiver {Bounce/Ball}",
+                "  #12 @4 16:5 do: push-refused:refusing 5",
+                "  #13 @2 (not a send; body line 16) exit:trap 3",
+                "  #12 @0 15:9 x: act 1, receiver {Bounce/Sub}",
+            ],
+            "{journal_answer}"
+        );
+        let page =
+            journal(&index, &handle, "#13", Some(Part::Profile), None, Some(1)).expect("a page");
+        assert_eq!(
+            page.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "profile (1 entry; 3 counted)",
+                "  #13 @2 (not a send; body line 16) exit:trap 3",
+                "Showing 1–1 of 1",
+            ],
+            "{page}"
+        );
+        // The way an entry names selects its events.
+        let query =
+            EventQuery::new(&index, Some("profile"), None, Some("act"), None).expect("a query");
+        let selected = events(&index, &handle, &query, None, None).expect("events");
+        assert!(
+            selected.starts_with("events of session 1, category=profile reason=act (5 of 5)"),
+            "{selected}"
+        );
+    }
+
+    /// A trace that does not trace the profile says so in the overview
+    /// and has no profile part in a journal.
+    #[test]
+    fn a_trace_without_the_profile_says_so() {
+        let scratch = bounce_journal();
+        let (_registry, handle) = stopped_session();
+        let index = scratch.caught_up();
+        let answer = overview(&index, &handle, None, None, None).expect("an overview");
+        assert!(
+            answer
+                .ends_with("\nprofile: not traced (profile)\nprofile-sites: not traced (profile)"),
+            "{answer}"
+        );
+        let journal_answer =
+            journal(&index, &handle, "Bounce/Ball>>bounce", None, None, None).expect("a journal");
+        assert!(!journal_answer.contains("\nprofile"), "{journal_answer}");
+        let page = journal(
+            &index,
+            &handle,
+            "Bounce/Ball>>bounce",
+            Some(Part::Profile),
+            None,
+            None,
+        )
+        .expect("a page");
+        assert!(page.ends_with("\nprofile: not traced"), "{page}");
+    }
+
+    /// However many sites a long run counts at, the overview, the journal
+    /// and the profile part paged alone stay under the budget, each cut
+    /// part saying where it stopped.
+    #[test]
+    fn the_profile_stays_under_the_budget() {
+        let mut scratch = Scratch::new("profile-budget");
+        scratch.header(&["profile"], &[]);
+        let long = "z".repeat(300);
+        let sends: Vec<Value> = (0..300)
+            .map(|instruction| {
+                json!({ "at": instruction, "site": null, "call": [1, 0, 1, 4], "selector": [],
+                        "name": format!("{long}{instruction}:") })
+            })
+            .collect();
+        scratch.record(&bounce_body(
+            1,
+            &format!("Bounce>>{long}"),
+            None,
+            0,
+            json!(sends),
+        ));
+        for batch in 0..2 {
+            for instruction in 0..300 {
+                scratch.record(&counted_event(
+                    Some(1),
+                    Some(instruction),
+                    &format!("{long}{batch}"),
+                    Some(&long),
+                    u64::from(instruction) + 1,
+                ));
+            }
+        }
+        let (_registry, handle) = stopped_session();
+        let index = scratch.caught_up();
+        let answer = overview(&index, &handle, None, None, Some(200)).expect("an overview");
+        assert!(
+            characters(&answer) <= ANSWER_BUDGET,
+            "{}",
+            characters(&answer)
+        );
+        assert!(
+            answer.contains(r#"profile-sites ("#)
+                && answer.contains(r#""list":"profile-sites","start":"#),
+            "{answer}"
+        );
+        let page =
+            overview(&index, &handle, Some("profile-sites"), None, Some(200)).expect("a page");
+        assert!(characters(&page) <= ANSWER_BUDGET, "{}", characters(&page));
+        assert!(page.lines().last().unwrap().contains(" — next: "), "{page}");
+        let whole = journal(&index, &handle, "#1", None, None, Some(200)).expect("a journal");
+        assert!(
+            characters(&whole) <= ANSWER_BUDGET,
+            "{}",
+            characters(&whole)
+        );
+        let showing: Vec<&str> = whole
+            .lines()
+            .filter(|line| line.starts_with("Showing 1–"))
+            .collect();
+        assert_eq!(showing.len(), 2, "{whole}");
+        assert!(
+            showing[0].contains(r#""part":"sends","start":"#)
+                && showing[1].contains(r#""part":"profile","start":"#),
+            "{whole}"
+        );
+        let part =
+            journal(&index, &handle, "#1", Some(Part::Profile), None, Some(200)).expect("a page");
+        assert!(characters(&part) <= ANSWER_BUDGET, "{}", characters(&part));
+        assert!(part.lines().last().unwrap().contains(" — next: "), "{part}");
     }
 
     /// A field an event's text carries twice -- a value holding ` name=` --
