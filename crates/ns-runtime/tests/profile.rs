@@ -1405,19 +1405,28 @@ fn abandoned(profile: &Profiled) -> Vec<String> {
 /// What `source` refused through the refusing stub and abandoned, with
 /// the profile and the compile trace on.
 fn refused_and_abandoned(source: &str) -> (Vec<String>, Vec<String>) {
-    let profile = profiled(
+    refused_and_abandoned_in(&profiled_with_compiles(source))
+}
+
+/// `source` profiled with the compile trace beside the profile.
+fn profiled_with_compiles(source: &str) -> Profiled {
+    profiled(
         source,
         &[TraceCategory::Profile, TraceCategory::Compile],
         Printing::default(),
         false,
         |_| {},
-    );
+    )
+}
+
+/// What `profile` refused through the refusing stub and abandoned.
+fn refused_and_abandoned_in(profile: &Profiled) -> (Vec<String>, Vec<String>) {
     let refused = counted(&profile.events)
         .iter()
         .filter(|counted| counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing))
         .map(|counted| format!("{counted:?}"))
         .collect();
-    (refused, abandoned(&profile))
+    (refused, abandoned(profile))
 }
 
 /// A private nested class's accessor runs in machine code: its cell
@@ -1516,14 +1525,8 @@ const SUPER_NESTED_CLASS_ON_A_SUBCLASS: &str = indoc! {"
 // spec: vm.dispatch.slot-guard-checked
 #[test]
 fn a_receiver_the_recorded_guard_does_not_admit_goes_through_act() {
-    let profile = profiled(
-        SUPER_NESTED_CLASS_ON_A_SUBCLASS,
-        &[TraceCategory::Profile, TraceCategory::Compile],
-        Printing::default(),
-        false,
-        |_| {},
-    );
-    let (refused, abandoned) = refused_and_abandoned(SUPER_NESTED_CLASS_ON_A_SUBCLASS);
+    let profile = profiled_with_compiles(SUPER_NESTED_CLASS_ON_A_SUBCLASS);
+    let (refused, abandoned) = refused_and_abandoned_in(&profile);
     assert!(refused.is_empty(), "refused: {refused:?}");
     assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
     assert!(
@@ -1577,9 +1580,15 @@ fn many_slots_source() -> String {
 #[test]
 fn a_public_nested_class_past_the_stubs_runs_through_act() {
     let source = many_slots_source();
-    let (refused, abandoned) = refused_and_abandoned(&source);
+    let profile = profiled_with_compiles(&source);
+    let (refused, abandoned) = refused_and_abandoned_in(&profile);
     assert!(refused.is_empty(), "refused: {refused:?}");
     assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+    assert!(
+        act_calls(&profile) >= 1000,
+        "the accessor's sends go through act: {:?}",
+        counted(&profile.events)
+    );
     let interpreted = run_answer(&source, false);
     assert_eq!(interpreted, 6000);
     assert_eq!(run_answer(&source, true), interpreted);
