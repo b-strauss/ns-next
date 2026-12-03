@@ -1885,9 +1885,9 @@ pub(crate) struct JitState {
     /// which an entry into machine code tests to hand the code the
     /// counting leaves (`leaves::counting_table`) and the exit handler
     /// before it counts. Written by Rust alone, never by machine code.
-    /// Boxed, so that the JIT's state, which every leaf reaches, is laid
-    /// out alike whether the profile is built or not: inline, its maps
-    /// moved the fields after it and measured Json about 0.5% slower with
+    /// Boxed, so that the JIT's state, which every leaf reaches, keeps
+    /// its layout but for one word: inline, the table's maps moved every
+    /// field after it, and in one comparison Json measured slower with
     /// the category off.
     pub(crate) profile: Option<Box<crate::trace_events::profile::ProfileTable>>,
     /// The dispatching rows of the method bodies' optimized copies, by

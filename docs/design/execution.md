@@ -11548,13 +11548,14 @@ holds the plain leaves to calling none of those functions. Three
 pinned builds a side, three rotating rounds, against `master` at
 858d834c: the Are We Fast Yet programs' geometric mean -0.15% and the
 micro sources' -0.45%, every long program within its noise --
-DeltaBlue -0.66%, NBody +0.02%, Havlak -0.02%, CD +0.51% --; Json and
-Richards, timed again at 40 iterations over six layouts, +0.92% and
-+0.24%, each on a spread across layouts or sittings that straddles
-zero, Json's minimum -0.22%, once the profile's table, inline in
-`JitState`, was boxed: inline, it measured Json +0.95% over thirteen
-layouts ([developer-tool.md](developer-tool.md), "The profile", "What
-it costs").
+DeltaBlue -0.66%, NBody +0.02%, Havlak -0.02%, CD +0.51% --; Json,
+with the profile's table boxed, -0.56% to +0.92% in four sittings, a
+spread across sittings that straddles zero, and Richards +0.38% and
++0.06% over thirteen layouts in two sittings, -2.86% to +2.25% by
+layout, on leaves that are `master`'s instruction for instruction, where
+`master` with one word more in the JIT's state alone measured -0.82%
+([developer-tool.md](developer-tool.md), "The profile", "What it
+costs").
 
 ## Planned: tail calls, skipped but kept
 

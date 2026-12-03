@@ -690,9 +690,11 @@ build (decision 3), so the profile counts there too. A run without the
 category calls leaves that hold nothing of the profile, and machine
 code is the same byte for byte either way: an entry hands it the
 counting leaves instead. The cost of the off state is checked by a
-release measurement, within noise but for Json and Richards, within
-about 1% on a spread across layouts that straddles zero ("The
-profile", "What it costs").
+release measurement: within noise but for Json, within about 1% on a
+spread across sittings that straddles zero, and Richards, within about
+0.5% on a spread across layouts that straddles zero, on leaves that are
+`master`'s instruction for instruction ("The profile", "What it
+costs").
 
 **44. Which stub declined is read from the site's cell, and the miss
 leaf's refusals are told apart by their reason.** Machine code refuses
@@ -2311,8 +2313,9 @@ push out, and its category box (decision 45).
 
 ### What it costs
 
-**Off: within noise of `master`, Json and Richards within about 1% on
-a spread that straddles zero.** The final measurement of the
+**Off: within noise of `master` but for Json and Richards, within
+about 1% on spreads that straddle zero, Json's across sittings and
+Richards' across layouts.** The final measurement of the
 `measuring-performance` skill -- three pinned builds a side, the block
 alignments and zone paddings varied, three rotating rounds on the
 performance cores, `bench --iterations 3` for CD, Havlak, Mandelbrot,
@@ -2323,25 +2326,38 @@ program within its noise: DeltaBlue -0.66%, NBody +0.02%, Havlak
 -0.02%, CD +0.51%, Mandelbrot -0.02%, none separated across the builds.
 The programs it separated were timed again at 40 iterations over six
 layouts, the three builds' and three more zone paddings:
-`bench_send.ns` +0.00% and Towers +0.03%; Richards +0.24%, -1.85% to
-+1.84% by layout; and Json +0.92%, slower in all six layouts but with
-its minimum -0.22%, where the final measurement had it -0.56%.
+`bench_send.ns` +0.00% and Towers +0.03%, level; Json and Richards
+below.
 
-Json was followed furthest, slower in every sitting while the table
-lay inline in `JitState`: +0.21% to +1.46% in five sittings, +0.95%
-over a sweep of thirteen layouts, slower in eleven, from -1.17% to
-+3.87%. The leaves its time runs in -- the mirror method leaf, about
-ten million calls a second, the initializer leaf and the rows' leaves --
-have `master`'s instructions function for function; a run with the
-JIT's statistics makes the same compiles and the same 23 exits on both
-sides; a build without the exit handler's test, the entry's and
-`vm::run`'s measured within the noise of the build with them. Boxing the table
-(`Option<Box<ProfileTable>>`), which lays the JIT's state out as it
-was but for one word, brought the four sittings since to -0.56% to
-+0.92%, a sign that flips between sittings of the same binaries, which
-is what this program's layout does. Before the counting leaves were a
-table of their own, the off state cost DeltaBlue 1.0% to 2.1% in every
-build.
+Json, whose time runs in the mirror method leaf -- about ten million
+calls a second --, the initializer leaf and the rows' leaves, measured
++0.21% to +1.46% in five sittings while the table lay inline in
+`JitState`, +0.95% over a sweep of thirteen layouts, slower in eleven,
+from -1.17% to +3.87%; with the table boxed, -0.13%, +0.09%, -0.56%
+and +0.92% in four sittings, the last slower in all six of its
+layouts, its minimum -0.22%. In one comparison of six layouts in the
+same sittings the inline table measured +0.69% and the boxed one
++0.17%, which the four sittings since neither confirm nor refute. A run
+with the JIT's statistics makes the same compiles and the same 23
+exits on both sides, and a build without the exit handler's test, the
+entry's and `vm::run`'s measured within the noise of the build with
+them.
+
+Richards, whose time runs in 73 million calls of `Value>>==`'s mirror
+method leaf, measured +1.10% and +1.40% in the final measurements,
+separated, and over the thirteen layouts in two sittings +0.38% and
++0.06% at its medians, slower in 10 and 7 of 13, from -2.86% to +2.25%,
+and +0.18% and +0.43% at its minima, slower in 9 and 10 -- the two
+paddings 320/224 and 400/96 1% to 3% faster in both sittings, most
+others up to about 1.5% slower. Its leaves are `master`'s instruction
+for instruction but for the fields of the JIT's state, eight bytes
+further on behind the boxed table's word; `master` with one such word
+added measured -0.82% against `master` itself in the same sitting, and
+the branch +0.89% against it, slower in 10 of 13. What remains lies in
+no instruction a run without the profile executes; it is where the
+binary's code and data lie, which a word or a function anywhere moves.
+Before the counting leaves were a table of their own, the off state
+cost DeltaBlue 1.0% to 2.1% in every build.
 
 **On: what the counting costs.** Each count is a hash-table insert in
 Rust, and the interpreter counts in its cold copy of the loop: CD, most
