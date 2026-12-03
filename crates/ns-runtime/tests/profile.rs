@@ -1269,3 +1269,24 @@ fn a_breakpoint_s_condition_and_a_logpoint_s_message_count_nothing() {
         .sum();
     assert_eq!(sends, 10, "the program's sends of `step:`: {counted:?}");
 }
+
+/// Two runs of one program deliver the same events in the same order:
+/// counts tied across bodies come out in the order the bodies were first
+/// counted at, never in a hash table's.
+// spec: vm.machine.tracing-changes-nothing
+#[test]
+fn two_runs_deliver_alike() {
+    let delivered = || {
+        profile_of(MEGAMORPHIC, |_| {})
+            .events
+            .into_iter()
+            .filter(|event| event.category == TraceCategory::Profile)
+            .map(|event| format!("{event:?}"))
+            .collect::<Vec<_>>()
+    };
+    let first = delivered();
+    assert!(first.len() > 10, "{first:?}");
+    for _ in 0..3 {
+        assert_eq!(first, delivered());
+    }
+}

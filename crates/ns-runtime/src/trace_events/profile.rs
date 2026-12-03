@@ -20,11 +20,11 @@
 //! at the first flush after it is first counted at, where every category
 //! names its bodies (`at_flush`), so that a leaf changes nothing another
 //! category delivers and a body that dies before the delivery keeps its
-//! counts, its name and its description; and an instruction index. A receiver is its application's dispatch
-//! id, named before a full collection reclaims the id (`name_receivers`).
-//! The table is taken, emptied and delivered at the flush of a host
-//! run's end and of every debugger stop (`deliver`), never at the other
-//! flushes.
+//! counts, its name and its description; and an instruction index. A
+//! receiver is its application's dispatch id, named before a full
+//! collection reclaims the id (`name_receivers`). The table is taken,
+//! emptied and delivered at the flush of a host run's end and of every
+//! debugger stop (`deliver`), never at the other flushes.
 
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -470,6 +470,9 @@ pub(crate) enum CountedBody {
 pub(crate) struct ProfileEntry {
     pub(crate) kind: ProfileKind,
     pub(crate) site: Option<(CountedBody, usize)>,
+    /// The place of the site's body in the order the table first counted
+    /// at its bodies, which orders counts tied across bodies.
+    pub(crate) first_counted: Option<u64>,
     pub(crate) receiver: Option<ProfileReceiver>,
     pub(crate) count: u64,
 }
@@ -675,6 +678,10 @@ impl ProfileTable {
             .drain()
             .map(|(key, count)| ProfileEntry {
                 kind: key.kind,
+                first_counted: key
+                    .site
+                    .and_then(|(body, _)| bodies.get(&body))
+                    .map(|body| body.first_counted),
                 site: key.site.map(|(body, index)| {
                     let Some(SiteBody {
                         code,
@@ -860,12 +867,14 @@ pub(crate) fn at_flush(
         })
         .collect();
     // The largest count first; equal counts in an order of their kinds,
+    // bodies -- as first counted at, never as a hash table drains them --
     // sites and receivers, so that a run delivers alike every time.
     named.sort_by(|(first, first_receiver), (second, second_receiver)| {
         second
             .count
             .cmp(&first.count)
             .then_with(|| first.kind.name().cmp(&second.kind.name()))
+            .then_with(|| first.first_counted.cmp(&second.first_counted))
             .then_with(|| {
                 let index = |entry: &ProfileEntry| entry.site.as_ref().map(|(_, index)| *index);
                 index(first).cmp(&index(second))
