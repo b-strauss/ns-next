@@ -389,6 +389,7 @@ fn every_instruction(block: &Rc<CompiledCode>) -> Vec<Sample> {
             Instruction::InitializeInstance {
                 instance: 2,
                 destination: 1,
+                call_site: CallSite { number: 0 },
             },
             &[("instance", Number(2)), ("destination", Number(1))],
         ),
@@ -410,6 +411,7 @@ fn every_instruction(block: &Rc<CompiledCode>) -> Vec<Sample> {
                 argument_base: 20,
                 argument_sources: vec![4, 5],
                 destination: 6,
+                call_site: CallSite { number: 0 },
             },
             &with(
                 vec![("steps", Number(2)), ("selector", Text("with:with:"))],
@@ -423,6 +425,7 @@ fn every_instruction(block: &Rc<CompiledCode>) -> Vec<Sample> {
                 argument_base: 20,
                 argument_sources: vec![4, 5],
                 destination: 6,
+                call_site: CallSite { number: 0 },
             },
             &with(
                 vec![("steps", Number(2))],

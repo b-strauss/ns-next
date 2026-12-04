@@ -646,6 +646,7 @@ fn describe_target(target: &Target) -> String {
         } => format!("the primitive {primitive:?} at level {level} of the {chain:?} chain"),
         Target::Factory { chain, .. } => format!("a factory on the {chain:?} chain"),
         Target::Vacant => "nothing".to_owned(),
+        Target::Initializer { .. } => "an initializer's decision".to_owned(),
         Target::Polymorphic { .. } | Target::Megamorphic { .. } => "a site state".to_owned(),
     }
 }

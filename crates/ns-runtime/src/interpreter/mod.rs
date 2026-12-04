@@ -545,6 +545,14 @@ pub struct Mutator<'gc> {
     /// object; false only during the kernel phase, before `Class` is filled
     /// (`Mutator::give_existing_class_objects_metaclasses`).
     pub(crate) metaclasses_ready: bool,
+    /// The factory body a host's instantiation runs, one per arity
+    /// (`Mutator::decide_instantiation`): one body, so that its
+    /// `InitializeInstance`'s initializer cell is the same at every
+    /// instantiation of that arity and its decision is recorded once, as
+    /// it is for a factory entry's body (`docs/design/dispatch.md`, "The
+    /// initializer cell"). A body holds no handle; nothing traces it.
+    pub(crate) host_factory_bodies:
+        std::collections::HashMap<u16, Rc<crate::bytecode::CompiledCode>>,
     /// (the mixin's id, the superclass application's full-width index) ->
     /// behaviour. Keyed on the superclass's *application*, never on a
     /// superclass class object: a nested superclass has one class object per
@@ -882,6 +890,9 @@ impl Interpreter {
         // harmless: the kernel phase runs the same code through the same
         // safepoints on either boot path, so its schedules stand alike.
         interpreter.install_kernel();
+        // Every class object has its metaclass from here on, and each one
+        // made later is judged as it is made (`Mutator::new_class_object`).
+        interpreter.enter(|mutator| mutator.judge_every_class_object());
         interpreter
     }
 
@@ -1230,7 +1241,12 @@ impl Interpreter {
     /// disagreement, described, otherwise. A test hook.
     #[doc(hidden)]
     pub fn verify_cells(&mut self) -> Result<(), String> {
-        self.enter(|mutator| mutator.caches.verify_cells(&mutator.heap, &mutator.jit))
+        self.enter(|mutator| {
+            mutator
+                .caches
+                .verify_cells(&mutator.heap, &mutator.jit)
+                .and_then(|()| mutator.heap.verify_regular_applications())
+        })
     }
 
     /// The `platform` object, rooted for a host.
@@ -3828,6 +3844,7 @@ impl<'gc> Mutator<'gc> {
         if self.metaclasses_ready {
             self.attach_metaclass(class);
         }
+        self.judge_class_object(class);
         class
     }
 
@@ -3877,6 +3894,9 @@ impl<'gc> Mutator<'gc> {
         if self.metaclasses_ready {
             self.attach_metaclass_of(class, class_side);
         }
+        // Its applied clause made its application irregular
+        // (`Heap::class_set_applied_clause`).
+        self.vacate_for_irregular_applications();
         class
     }
 
@@ -4039,6 +4059,7 @@ impl<'gc> Mutator<'gc> {
                 dispatch_ids,
                 instance_header: None,
                 level_facts,
+                regularity: Default::default(),
             });
         self.applications.insert(key, application.clone());
         application

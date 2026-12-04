@@ -489,6 +489,7 @@ mod tests {
             dispatch_ids: crate::mixin::DispatchIds::NONE,
             instance_header: None,
             level_facts,
+            regularity: Default::default(),
         });
         heap.allocate_self_referential_class(crate::heap::NewClass {
             application,
@@ -564,6 +565,7 @@ mod tests {
             dispatch_ids: crate::mixin::DispatchIds::NONE,
             instance_header: None,
             level_facts,
+            regularity: Default::default(),
         });
         let class_of_class = dummy_class(heap);
         heap.allocate_class(

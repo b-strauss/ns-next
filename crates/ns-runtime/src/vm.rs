@@ -16,14 +16,16 @@ use std::rc::Rc;
 
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
-use crate::bytecode::{CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal};
+use crate::bytecode::{
+    CallSite, CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal,
+};
 use crate::heap::{ActivationReference, ArgumentSlots, RegisterBase, register_number};
 use crate::interpreter::breakpoint::{self, BreakpointDecision};
 use crate::interpreter::checked;
 use crate::interpreter::counting;
 use crate::interpreter::future::{Resolution, not_a_closure, value_for_a_value_slot};
 use crate::interpreter::inline_cache::{send_lexical, send_public, send_super};
-use crate::interpreter::instantiate::check_value_slot;
+use crate::interpreter::instantiate::{FeedbackSlot, check_value_slot};
 use crate::interpreter::literals::{
     BLOCK_BODY, body_named, body_too_large_error_named, unbuilt_error, unresolved_identifier_error,
 };
@@ -1573,7 +1575,12 @@ fn run_stretch<'gc, Mode: RunMode>(
                                     CompactInstruction::InitializeInstance {
                                         destination,
                                         instance,
+                                        site,
                                     } => {
+                                        let call_site = code
+                                            .body()
+                                            .initializer_site(usize::from(site))
+                                            .call_site();
                                         break 'decided initialize_instance::<Mode>(
                                             mutator,
                                             Sender {
@@ -1585,6 +1592,7 @@ fn run_stretch<'gc, Mode: RunMode>(
                                             program_counter,
                                             code.argument_count,
                                             u16::from(instance),
+                                            call_site,
                                             floor,
                                             &mut handoff,
                                         )
@@ -1631,6 +1639,7 @@ fn run_stretch<'gc, Mode: RunMode>(
                                             site.selector(),
                                             site.argument_base(),
                                             site.arguments(),
+                                            site.call_site(),
                                             floor,
                                             &mut handoff,
                                         );
@@ -1638,9 +1647,10 @@ fn run_stretch<'gc, Mode: RunMode>(
                                     CompactInstruction::InitializeAppliedLevel {
                                         destination,
                                         argument_base,
-                                        steps,
                                         arguments,
+                                        site,
                                     } => {
+                                        let site = code.body().initializer_site(usize::from(site));
                                         break 'decided initialize_applied_level::<Mode>(
                                             mutator,
                                             Sender {
@@ -1650,9 +1660,10 @@ fn run_stretch<'gc, Mode: RunMode>(
                                                 inlinable: false,
                                             },
                                             program_counter,
-                                            steps,
+                                            site.steps(),
                                             u16::from(argument_base),
                                             code.body().register_list(usize::from(arguments)),
+                                            site.call_site(),
                                             floor,
                                             &mut handoff,
                                         )
@@ -2408,6 +2419,7 @@ fn run_wide<'gc, Mode: RunMode>(
         Instruction::InitializeInstance {
             instance,
             destination,
+            call_site,
         } => {
             let argument_count = mutator.heap.activation_code(activation).argument_count;
             initialize_instance::<Mode>(
@@ -2421,6 +2433,7 @@ fn run_wide<'gc, Mode: RunMode>(
                 program_counter,
                 argument_count,
                 *instance,
+                *call_site,
                 floor,
                 handoff,
             )
@@ -2441,6 +2454,7 @@ fn run_wide<'gc, Mode: RunMode>(
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => initialize_superclass::<Mode>(
             mutator,
             Sender {
@@ -2454,6 +2468,7 @@ fn run_wide<'gc, Mode: RunMode>(
             *selector,
             *argument_base,
             argument_sources,
+            *call_site,
             floor,
             handoff,
         ),
@@ -2462,6 +2477,7 @@ fn run_wide<'gc, Mode: RunMode>(
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => initialize_applied_level::<Mode>(
             mutator,
             Sender {
@@ -2474,6 +2490,7 @@ fn run_wide<'gc, Mode: RunMode>(
             *steps,
             *argument_base,
             argument_sources,
+            *call_site,
             floor,
             handoff,
         ),
@@ -3416,12 +3433,17 @@ fn complete_instance(mutator: &mut Mutator<'_>, register_base: RegisterBase, ins
 /// `instance`, with the running body's own arguments, registers
 /// `0..argument_count`.
 #[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"
+)]
 fn initialize_instance<Mode: RunMode>(
     mutator: &mut Mutator<'_>,
     sender: Sender,
     program_counter: usize,
     argument_count: u16,
     instance: u16,
+    call_site: CallSite,
     floor: usize,
     handoff: &mut Handoff,
 ) -> Transfer {
@@ -3436,7 +3458,10 @@ fn initialize_instance<Mode: RunMode>(
         None,
         floor,
         handoff,
-        |mutator, arguments| mutator.initialize_instance(sender.activation, instance, arguments),
+        |mutator, arguments| {
+            let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
+            mutator.initialize_instance(sender.activation, instance, arguments, slot)
+        },
     )
 }
 
@@ -3454,6 +3479,7 @@ fn initialize_superclass<Mode: RunMode>(
     selector: Symbol,
     argument_base: u16,
     argument_sources: &[u16],
+    call_site: CallSite,
     floor: usize,
     handoff: &mut Handoff,
 ) -> Transfer {
@@ -3476,7 +3502,14 @@ fn initialize_superclass<Mode: RunMode>(
         floor,
         handoff,
         |mutator, arguments| {
-            mutator.decide_superclass_initializer(sender.activation, steps, selector, arguments)
+            let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
+            mutator.decide_superclass_initializer_cached(
+                sender.activation,
+                steps,
+                selector,
+                arguments,
+                slot,
+            )
         },
     )
 }
@@ -3494,6 +3527,7 @@ fn initialize_applied_level<Mode: RunMode>(
     steps: u16,
     argument_base: u16,
     argument_sources: &[u16],
+    call_site: CallSite,
     floor: usize,
     handoff: &mut Handoff,
 ) -> Transfer {
@@ -3516,7 +3550,13 @@ fn initialize_applied_level<Mode: RunMode>(
         floor,
         handoff,
         |mutator, arguments| {
-            mutator.decide_applied_level_initializer(sender.activation, steps, arguments)
+            let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
+            mutator.decide_applied_level_initializer_cached(
+                sender.activation,
+                steps,
+                arguments,
+                slot,
+            )
         },
     )
 }

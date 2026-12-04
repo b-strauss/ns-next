@@ -418,4 +418,335 @@ fn a_three_level_chain_initializes_every_level_at_its_own_absolute_offsets() {
     });
 }
 
+/// `selector` sent to `receiver`: its `SmallInteger` answer, or the text
+/// of the error the send raised.
+fn answer_or_error(
+    interpreter: &mut Interpreter,
+    receiver: &Root,
+    selector: &str,
+) -> Result<i64, String> {
+    match interpreter.send(receiver, Symbol::intern(selector), &[]) {
+        Ok(result) => Ok(interpreter.enter(|mutator| integer_of(mutator.fetch(&result)))),
+        Err(HostSignal::Return) => panic!("{selector}: a non-local return escaped"),
+        Err(HostSignal::Error(error)) => Err(error.message),
+    }
+}
+
+/// `selector` sent to `receiver`, which answers a `SmallInteger`.
+fn answer(interpreter: &mut Interpreter, receiver: &Root, selector: &str) -> i64 {
+    answer_or_error(interpreter, receiver, selector)
+        .unwrap_or_else(|message| panic!("{selector}: unexpected Newspeak error: {message}"))
+}
+
+/// The cells warmed on `Derived`, whose superclass `Base` runs nothing and
+/// is passed, and on `Base` itself; then an install gives `Base` a slot
+/// initializer, and every instantiation after it runs it: the install
+/// vacated the cells that recorded the pass (`docs/design/dispatch.md`,
+/// "Invalidation").
+// spec: vm.dispatch.invalidation-after-change
+#[test]
+fn an_install_that_gives_the_superclass_an_initializer_is_seen() {
+    let source = indoc! {"
+        class Subject usingPlatform: platform = Object new (
+          |
+            ClassMirror = platform mirrors ClassMirror.
+          |
+        ) (
+          class Base = Object new (| public mark |) ()
+          class Derived = Base new (| public own = 1. |) ()
+
+          public marks = (
+            | sum ::= 0. |
+            1 to: 50 do: [:index |
+              | derived = Derived new mark. base = Base new mark. |
+              derived isNil ifFalse: [sum:: sum + derived].
+              base isNil ifFalse: [sum:: sum + (base * 100)]].
+            ^sum
+          )
+
+          public edit = (
+            | builder = (ClassMirror reflecting: Base) mixin declaration asBuilder. |
+            builder header source: 'class Base = Object new (| public mark ::= 7. |)'.
+            builder install.
+            ^0
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let platform = interpreter.platform();
+    let subject = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "usingPlatform:",
+    );
+    for _ in 0..3 {
+        assert_eq!(answer(&mut interpreter, &subject, "marks"), 0);
+    }
+    answer(&mut interpreter, &subject, "edit");
+    for _ in 0..3 {
+        assert_eq!(
+            answer(&mut interpreter, &subject, "marks"),
+            50 * 7 + 50 * 700,
+            "every instantiation after the install runs Base's new initializer"
+        );
+    }
+}
+
+/// One nested class declared in two enclosing objects whose superclass
+/// clauses name two classes, so that it has two applications: its
+/// factory's one site sees them alternately, and each instantiation runs
+/// its own superclass's initializer.
+// spec: vm.dispatch.application-cache-key
+// spec: semantics.class.per-enclosing-object
+#[test]
+fn a_cell_keyed_by_application_tells_two_enclosing_objects_apart() {
+    let source = indoc! {"
+        class Keyed = Object new () (
+          class First = Object new (| public mark = 1. |) ()
+          class Second = Object new (| public mark = 2. |) ()
+          class Outer over: base = Object new (| Base = base. |) (
+            public class Inner = Base new () ()
+
+            public make = (
+              ^Inner new
+            )
+          )
+
+          public run = (
+            |
+              first = Outer over: First.
+              second = Outer over: Second.
+              sum ::= 0.
+            |
+            1 to: 100 do: [:index | sum:: sum + first make mark + (second make mark * 10)].
+            ^sum
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    for _ in 0..3 {
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 2100);
+    }
+}
+
+/// `Holder`'s `E` names, through `Super`, either `C`, whose factory is
+/// `y:`, or the body-less `D`, whose class object is the level its clause
+/// adds -- `C`'s mixin over `Object`, the application of `C`'s own class
+/// object -- and whose factory is `new`. So `E` has one application in
+/// both holders, and its superclass initialization targets class objects
+/// of one application that decide differently: for `D` it is §6.1's
+/// error.
+const CHOSEN: &str = indoc! {"
+    class Chosen = Object new () (
+      class C y: w = Object new (| public a = w. |) ()
+      class D = Object new <: C y: 7.
+      class Holder pick: useC = Object new (| useC = useC. |) (
+        public Super = (
+          ^useC ifTrue: [C] ifFalse: [D]
+        )
+
+        public class E = Super y: 1 () ()
+
+        public make = (
+          ^E new a
+        )
+      )
+
+      public touch = (
+        ^D new a
+      )
+
+      public warm = (
+        | holder = Holder pick: true. sum ::= 0. |
+        1 to: 50 do: [:index | sum:: sum + holder make].
+        ^sum
+      )
+
+      public other = (
+        ^(Holder pick: false) make
+      )
+    ) : ()
+"};
+
+/// The text of §6.1's error `CHOSEN`'s `other` raises.
+const CHOSEN_ERROR: &str =
+    "the superclass clause of class E sends #y:, but the primary factory of class D is #new";
+
+/// `CHOSEN` with `D`'s class object made before the cells are warmed:
+/// `C`'s application is not regular, so the cell re-reads the class
+/// object it starts at, and `D`'s, read again, misses.
+// spec: vm.dispatch.key-covers-every-dependency
+#[test]
+fn a_class_object_of_one_application_that_decides_otherwise_is_a_miss() {
+    let (mut interpreter, class) = load(CHOSEN);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    assert_eq!(answer(&mut interpreter, &instance, "touch"), 7);
+    for _ in 0..3 {
+        assert_eq!(answer(&mut interpreter, &instance, "warm"), 50);
+    }
+    let error = answer_or_error(&mut interpreter, &instance, "other")
+        .expect_err("D's factory is not E's clause's");
+    assert!(error.contains(CHOSEN_ERROR), "{error}");
+    assert_eq!(answer(&mut interpreter, &instance, "warm"), 50);
+}
+
+/// `CHOSEN` with `D`'s class object made only after the cells are warmed
+/// on `C`'s, whose application was regular until then: making it vacates
+/// every initializer cell, and `D`'s is decided afresh.
+// spec: vm.dispatch.key-covers-every-dependency
+// spec: vm.dispatch.invalidation-after-change
+#[test]
+fn a_class_object_made_irregular_after_the_cell_is_warm_is_a_miss() {
+    let (mut interpreter, class) = load(CHOSEN);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    for _ in 0..3 {
+        assert_eq!(answer(&mut interpreter, &instance, "warm"), 50);
+    }
+    let error = answer_or_error(&mut interpreter, &instance, "other")
+        .expect_err("D's factory is not E's clause's");
+    assert!(error.contains(CHOSEN_ERROR), "{error}");
+    assert_eq!(answer(&mut interpreter, &instance, "warm"), 50);
+}
+
+/// A `<:` clause whose named class is chosen per enclosing object: for
+/// `Plain` the level's own part takes the clause's one argument; for the
+/// body-less `One`, whose level applies `Two`'s mixin, it takes two, and
+/// the arity check raises its error after the site was warmed on
+/// `Plain`'s level.
+// spec: vm.dispatch.cache-records-lookup
+// spec: vm.activation.push-checks-arity
+#[test]
+fn an_arity_error_is_raised_after_the_cell_is_warm() {
+    let source = indoc! {"
+        class Arity = Object new () (
+          class Two x: a y: b = Object new (| public s = a + b. |) ()
+          class One y: q = Object new <: Two x: q y: q.
+          class Plain y: q = Object new (| public s = q. |) ()
+          class Holder pick: usePlain = Object new (| usePlain = usePlain. |) (
+            public Mixed = (
+              ^usePlain ifTrue: [Plain] ifFalse: [One]
+            )
+
+            public class E = Object new <: Mixed y: 5 () ()
+
+            public make = (
+              ^E new s
+            )
+          )
+
+          public warm = (
+            | holder = Holder pick: true. sum ::= 0. |
+            1 to: 50 do: [:index | sum:: sum + holder make].
+            ^sum
+          )
+
+          public other = (
+            ^(Holder pick: false) make
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    for _ in 0..3 {
+        assert_eq!(answer(&mut interpreter, &instance, "warm"), 250);
+    }
+    // Twice: a decision that raised is never recorded, so the second is
+    // decided again and raises again.
+    for _ in 0..2 {
+        let error = answer_or_error(&mut interpreter, &instance, "other")
+            .expect_err("Two's own part takes two arguments");
+        assert!(
+            error.contains("wrong number of factory arguments: factory takes 2, got 1"),
+            "{error}"
+        );
+    }
+    assert_eq!(answer(&mut interpreter, &instance, "warm"), 250);
+}
+
+/// Whether the environment turns a stress mode on (`NS_NEXT_STRESS_*`
+/// set, and neither empty nor `0`), several of which vacate the caches or
+/// change the class objects a cell was recorded for.
+fn a_stress_mode_is_on() -> bool {
+    std::env::vars_os().any(|(name, value)| {
+        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+    })
+}
+
+/// How many initializer invocations `selector` took from their cells in
+/// Rust, sent to `receiver` with machine code off.
+fn initializer_hits_of(interpreter: &mut Interpreter, receiver: &Root, selector: &str) -> u64 {
+    let before = interpreter.cache_statistics().initializer_hits;
+    answer(interpreter, receiver, selector);
+    interpreter.cache_statistics().initializer_hits - before
+}
+
+/// `CHOSEN`'s warm loop, interpreted, once `D`'s class object made `C`'s
+/// application irregular: `E`'s factory's invocation and `E`'s superclass
+/// initialization of `C` read a chain through `C`'s application, so each
+/// cell records what it read of every level and each hit reads it again
+/// -- and is a hit, two a turn at least.
+// spec: vm.dispatch.cache-records-lookup
+// spec: vm.dispatch.key-covers-every-dependency
+#[test]
+fn an_irregular_chain_read_again_alike_is_a_hit() {
+    let (mut interpreter, class) = load(CHOSEN);
+    interpreter.set_jit_enabled(false);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    assert_eq!(answer(&mut interpreter, &instance, "touch"), 7);
+    assert_eq!(answer(&mut interpreter, &instance, "warm"), 50);
+    let hits = initializer_hits_of(&mut interpreter, &instance, "warm");
+    if !a_stress_mode_is_on() {
+        assert!(hits >= 100, "{hits} hits");
+    }
+}
+
+/// `a_passed_chain_to_the_top_answers_the_instance`'s loop, interpreted:
+/// every decision of its warm run read regular applications alone, so
+/// every one of its three invocations a turn -- `Empty`'s factory's,
+/// `Leaf`'s factory's and `Leaf`'s superclass initialization of `Empty`
+/// -- is taken from its cell by one compare.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn a_regular_decision_is_taken_from_its_cell() {
+    let (mut interpreter, class) = load(PASSED);
+    interpreter.set_jit_enabled(false);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    assert_eq!(answer(&mut interpreter, &instance, "run"), PASSED_ANSWER);
+    let hits = initializer_hits_of(&mut interpreter, &instance, "run");
+    if !a_stress_mode_is_on() {
+        assert_eq!(hits, 3 * 200);
+    }
+}
+
+/// Classes whose levels run nothing, instantiated in a loop by a factory
+/// and by an initializer's superclass initialization: each passes up to
+/// `Object` and `Top`, the chain's top, and answers the instance.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn a_passed_chain_to_the_top_answers_the_instance() {
+    let (mut interpreter, class) = load(PASSED);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    for _ in 0..3 {
+        assert_eq!(answer(&mut interpreter, &instance, "run"), PASSED_ANSWER);
+    }
+}
+
+const PASSED: &str = indoc! {"
+    class Passed = Object new () (
+      class Empty = Object new () (
+        public one = ( ^1 )
+      )
+      class Leaf withTag: t = Empty new (| public tag = t. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 200 do: [:index | sum:: sum + Empty new one + (Leaf withTag: index) tag].
+        ^sum
+      )
+    ) : ()
+"};
+
+/// What `PASSED`'s `run` answers.
+const PASSED_ANSWER: i64 = 200 + 200 * 201 / 2;
+
 mod support;

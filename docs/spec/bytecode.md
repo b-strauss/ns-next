@@ -135,14 +135,20 @@ body runs, signalling an error that names the limit
 ## Call sites
 
 r[bytecode.call-site]
-Every send of a body has a *call-site number*, its index among the sends
-of its *code family*: a method's, an initializer's or a superclass
-clause's body and every block nested in it, numbered densely from 0 in
-the order the compiler emits them. A body compiled by the reference
-lowering numbers no send: each is *uncached*, and runs the full lookup
-every time. The number identifies a send's inline cache and is never
-part of the wire encoding, which says only whether a body's sends are
-uncached.
+Every send and every initializer invocation -- `InitializeInstance`,
+`InitializeSuperclass`, `InitializeAppliedLevel` -- of a body has a
+*call-site number*, its index among those of its *code family*: a
+method's, an initializer's or a superclass clause's body and every block
+nested in it, numbered densely from 0 in the order the compiler emits
+them. A factory's body, which one arity's factories share, numbers its
+`InitializeInstance` 0 under either lowering. A body compiled by the
+reference lowering numbers no other: each is *uncached*, and runs the full
+lookup, or decides its initializer, every time. The number identifies a
+send's inline cache or an invocation's initializer cell, which records
+what the decision answered and decides nothing
+([`vm.dispatch.cache-records-lookup`](vm-invariants.md#r-vm.dispatch.cache-records-lookup)),
+and is never part of the wire encoding, which says only whether a body's
+sends are uncached.
 
 ## Register effects
 
@@ -752,7 +758,8 @@ factory was sent to.
 ### InitializeInstance
 
 r[bytecode.instruction.initialize-instance]
-**Operands.** `instance` and `destination`, registers.
+**Operands.** `instance` and `destination`, registers; a
+[call site](#r-bytecode.call-site).
 **Encoding.** [Wire](#r-bytecode.wire.tags) tag 42; [eight-byte](#r-bytecode.compact.forms) forms `InitializeInstance`, `Wide`.
 **Reads** `instance`. **Writes** `destination`. **Jumps** nowhere.
 
@@ -799,7 +806,8 @@ An initializer's check of a `<:` clause, before anything of it runs
 
 r[bytecode.instruction.initialize-superclass]
 **Operands.** `steps`, a number of levels; `selector`, a symbol;
-`argument_base`, `argument_sources` and `destination` as a send's.
+`argument_base`, `argument_sources`, `destination` and a
+[call site](#r-bytecode.call-site) as a send's.
 **Encoding.** [Wire](#r-bytecode.wire.tags) tag 50; [eight-byte](#r-bytecode.compact.forms) forms `InitializeSuperclass`,
 `Wide`.
 **Reads** `argument_sources`. **Writes** `destination`. **Jumps**
@@ -821,7 +829,8 @@ An initializer's superclass initialization (Bracha §6.3).
 
 r[bytecode.instruction.initialize-applied-level]
 **Operands.** `steps`, a number of levels; `argument_base`,
-`argument_sources` and `destination` as a send's.
+`argument_sources`, `destination` and a
+[call site](#r-bytecode.call-site) as a send's.
 **Encoding.** [Wire](#r-bytecode.wire.tags) tag 51; [eight-byte](#r-bytecode.compact.forms) forms `InitializeAppliedLevel`,
 `Wide`.
 **Reads** `argument_sources`. **Writes** `destination`. **Jumps**
@@ -883,10 +892,12 @@ for a `String` and an unresolved identifier's name; a `symbol` for a
 count of digits and that many `u64` digits, least significant first.
 
 r[bytecode.wire.call-sites]
-Call-site numbers are not written. The decoder numbers the sends of each
-code family in the order the compiler emitted them, which a family's
-bodies record -- or, for a body written uncached, marks every send
-uncached ([`bytecode.call-site`](#r-bytecode.call-site)).
+Call-site numbers are not written. The decoder numbers the sends and the
+initializer invocations of each code family in the order the compiler
+emitted them, which a family's bodies record -- or, for a body written
+uncached, marks every one uncached
+([`bytecode.call-site`](#r-bytecode.call-site)). A factory's body is
+never written: the decoder synthesizes it.
 
 r[bytecode.wire.tags]
 The tags of the four spaces a body's encoding uses -- instructions,
@@ -1077,7 +1088,10 @@ added:
 - `mirror_sites`, one per `SendMirror`: its window, its sources and its
   failure index;
 - `superclass_sites`, one per `InitializeSuperclass`: its level count,
-  selector, window and sources;
+  selector, window, sources and call site;
+- `initializer_sites`, one per `InitializeInstance` and
+  `InitializeAppliedLevel`: its call site and, for the second, its level
+  count;
 - `register_lists`, a `MakeArray`'s element registers and an
   `InitializeAppliedLevel`'s sources;
 - `wide`, the instruction itself for every `Wide` slot.
@@ -1181,11 +1195,11 @@ IntegerLessOrEqual           destination:u8  left:u8  right:u8  target:u32
 IntegerGreaterOrEqual        destination:u8  left:u8  right:u8  target:u32
 IntegerEqual                 destination:u8  left:u8  right:u8  target:u32
 AllocateInstance             destination:u8
-InitializeInstance           destination:u8  instance:u8
+InitializeInstance           destination:u8  instance:u8  site:u16
 CompleteInstance             instance:u8
 CheckAppliedClause           steps:u16  selector:symbol
 InitializeSuperclass         destination:u8  site:u16
-InitializeAppliedLevel       destination:u8  argument_base:u8  steps:u16  arguments:u16
+InitializeAppliedLevel       destination:u8  argument_base:u8  arguments:u16  site:u16
 Wide                         index:u32
 Breakpoint
 ```

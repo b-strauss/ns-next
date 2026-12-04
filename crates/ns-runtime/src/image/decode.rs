@@ -2071,7 +2071,7 @@ fn number_call_sites(
 ) -> Result<(), DecodeError> {
     // `for_each_emitted_mut` visits every send's call site and every block
     // in emission order, whichever form each was encoded in -- a wide one's
-    // through `call_site_mut`, the same variant list `call_site` reads for
+    // through `feedback_site_mut`, the same variant list `feedback_site` reads for
     // `family_size_of` -- so no call-site-carrying instruction can go
     // unnumbered here.
     code.body_mut().for_each_emitted_mut(|emitted| {
@@ -2424,6 +2424,7 @@ fn own_registers(instruction: &Instruction) -> Vec<u16> {
         Instruction::InitializeInstance {
             instance,
             destination,
+            ..
         } => vec![*instance, *destination],
         Instruction::CheckAppliedClause { .. } => vec![],
         Instruction::InitializeSuperclass {
@@ -2939,6 +2940,7 @@ fn decode_instruction(
             Instruction::InitializeInstance {
                 instance,
                 destination: reader.read_u16()?,
+                call_site,
             }
         }
         OPCODE_CHECK_APPLIED_CLAUSE => {
@@ -2959,6 +2961,7 @@ fn decode_instruction(
                 argument_base,
                 argument_sources,
                 destination: reader.read_u16()?,
+                call_site,
             }
         }
         OPCODE_INITIALIZE_APPLIED_LEVEL => {
@@ -2970,6 +2973,7 @@ fn decode_instruction(
                 argument_base,
                 argument_sources,
                 destination: reader.read_u16()?,
+                call_site,
             }
         }
         tag => {

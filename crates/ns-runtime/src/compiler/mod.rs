@@ -31,7 +31,7 @@ use ns_syntax::Span;
 use ns_syntax::ast::{self, Expression, Statement, StatementKind};
 
 use crate::Symbol;
-use crate::bytecode::{BodyLimit, CodeKind, CompiledCode, Instruction, Literal};
+use crate::bytecode::{BodyLimit, CallSite, CodeKind, CompiledCode, Instruction, Literal};
 use crate::debugger::metadata::MetadataCollector;
 use crate::mixin::Mixin;
 use crate::types::Binding;
@@ -250,9 +250,14 @@ pub fn factory_body(argument_count: u16) -> CompiledCode {
             Instruction::AllocateInstance {
                 destination: instance,
             },
+            // The factory body's one feedback slot, its initializer cell
+            // (`docs/design/dispatch.md`, "The initializer cell"): the
+            // body is the binary's own, shared by both lowerings, so it
+            // is numbered under the reference lowering too.
             Instruction::InitializeInstance {
                 instance,
                 destination: answer,
+                call_site: CallSite { number: 0 },
             },
             // Reached only once the initializer returned: an instance of a
             // value class is a value from here on, never before.

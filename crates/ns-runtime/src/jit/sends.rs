@@ -835,10 +835,24 @@ pub(super) fn send_super(
 /// interpreter decides it again and raises its error or pushes the body.
 /// The callee is called as a send's is, and its value stored into
 /// `destination`. A placement that needs a register to spare exits.
+///
+/// Before the leaf, an invocation whose start `start` names reads its
+/// initializer cell (`docs/design/dispatch.md`, "The initializer cell"):
+/// where the start's application word is the cell's guard -- a decision
+/// that read regular applications alone, whose body takes the arguments
+/// placed -- and the cell names an entry, it calls that entry on the
+/// level the cell's steps above the start, the kind the cell holds handed
+/// over in the machine words as the leaf hands it, and calls no leaf.
+/// Every other invocation, and one whose cell does not match, calls the
+/// leaf, which reads the cell again in Rust: a record of an irregular
+/// chain, whose levels it reads again, is taken there (no level of one is
+/// read inline: the bound is `inline_cache::initializers::INLINE_REREAD_LEVELS`).
 pub(super) fn initialize(
     body: &mut BodyAssembler,
+    start: InitializerStart,
     slots: Option<(u16, &[u16])>,
     destination: u16,
+    call_site: CallSite,
 ) -> Lowering {
     let program_counter = body.program_counter;
     let argument_count = body.argument_count;
@@ -864,6 +878,17 @@ pub(super) fn initialize(
             (argument_base, argument_count)
         }
     };
+    let cell = site_index(body.feedback_base, body.family_size, call_site)
+        .and_then(|index| index.checked_mul(CELL_BYTES))
+        .and_then(|bytes| i32::try_from(bytes).ok());
+    let start = match (start, body.role) {
+        // Only a factory's body runs on a class object for certain: a
+        // crafted image's `InitializeInstance` elsewhere calls the leaf.
+        (InitializerStart::Receiver { .. }, BodyRole::Factory)
+        | (InitializerStart::Superclass { .. }, _) => cell.map(|cell| (start, cell)),
+        _ => None,
+    };
+    let call = start.map(|(start, cell)| initializer_hit(body, start, cell));
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     macro_assembler.call_leaf(
@@ -874,8 +899,102 @@ pub(super) fn initialize(
             Operand::CodeAddress,
         ],
     );
-    call_decided(body, argument_base, count, destination, INITIALIZER_CALLEE);
+    call_decided(
+        body,
+        argument_base,
+        count,
+        destination,
+        INITIALIZER_CALLEE,
+        call,
+    );
     Lowering::Transfer
+}
+
+/// The class object an initializer invocation's decision starts at
+/// (`Mutator::decide_instance_initializer_cached` and its two siblings),
+/// where machine code can find it.
+#[derive(Clone, Copy)]
+pub(super) enum InitializerStart {
+    /// `InitializeInstance`'s: the factory's receiver; `instance` the
+    /// register of the instance it initializes.
+    Receiver { instance: u16 },
+    /// `InitializeSuperclass`'s: `steps` above the frame's current class;
+    /// its instance is the frame's receiver.
+    Superclass { steps: u16 },
+    /// `InitializeAppliedLevel`'s, a level a `<:` clause added, whose
+    /// application is never regular: the leaf alone reads its cell.
+    AppliedLevel,
+}
+
+/// The initializer cell's hit, laid out before the leaf's call: the
+/// start found, its application word compared with the cell's guard, the
+/// level found the cell's steps above it, the cell's entry checked to be
+/// one, then the callee's receiver, level and kind set as the leaf sets
+/// them and a jump to the call; every miss falls through to the leaf.
+/// Answers the label of the call.
+fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32) -> Label {
+    let argument_count = body.argument_count;
+    let macro_assembler = &mut body.macro_assembler;
+    let roles = macro_assembler.roles();
+    let (receiver, class) = (roles.callee_receiver(), roles.callee_class());
+    let (guard, cells, level, entry) = (
+        roles.send_guard,
+        roles.send_cells,
+        roles.send_level,
+        roles.send_entry,
+    );
+    let cells_word = macro_assembler.block_word(BlockWord::Cells);
+    let cell_word = |displacement: i32| Memory {
+        base: cells,
+        displacement: cell + displacement,
+    };
+    let assembler = macro_assembler.assembler();
+    let (call, missed) = (assembler.label(), assembler.label());
+    match start {
+        InitializerStart::Receiver { instance } => {
+            macro_assembler.load_receiver(class, argument_count);
+            macro_assembler.load_frame_register(receiver, instance);
+        }
+        InitializerStart::Superclass { steps } => {
+            let layout = Heap::machine_layout();
+            let current_class =
+                frame_slot(roles.frame, Heap::current_class_register(argument_count));
+            let assembler = macro_assembler.assembler();
+            assembler.load(Width::Word64, class, current_class);
+            assembler.test_immediate(class, layout.tag_mask);
+            assembler.jump_if(Condition::NotEqual, missed);
+            assembler.move_immediate(level, u64::from(steps));
+            macro_assembler.walk_superclasses(class, level, missed);
+            macro_assembler.load_receiver(receiver, argument_count);
+        }
+        InitializerStart::AppliedLevel => {
+            unreachable!("internal: an applied level's invocation reads no cell inline")
+        }
+    }
+    let assembler = macro_assembler.assembler();
+    assembler.load(Width::Word64, cells, cells_word);
+    macro_assembler.compare_application_word(guard, class, cell_word(CELL_GUARD), missed);
+    let assembler = macro_assembler.assembler();
+    assembler.load(Width::Word64, level, cell_word(CELL_LEVEL));
+    macro_assembler.walk_superclasses(class, level, missed);
+    let assembler = macro_assembler.assembler();
+    assembler.load(Width::Word64, entry, cell_word(CELL_ENTRY));
+    assembler.compare_immediate(entry, 0);
+    assembler.jump_if(Condition::Equal, missed);
+    // The kind the callee's prologue records, as the leaf hands it over
+    // (`Heap::hand_machine_initializer`).
+    assembler.load(Width::Word64, level, cell_word(CELL_CHAIN_START));
+    macro_assembler.load_machine_words(guard);
+    macro_assembler.assembler().store(
+        Width::Word64,
+        MacroAssembler::machine_word(guard, MachineWord::CalleeKind),
+        level,
+    );
+    macro_assembler.count_compiled_call();
+    let assembler = macro_assembler.assembler();
+    assembler.jump(call);
+    assembler.bind(missed);
+    call
 }
 
 /// The call of the callee a leaf decided and answered in `leaf_result`
@@ -892,6 +1011,7 @@ pub(super) fn call_decided(
     count: u16,
     destination: u16,
     callee: &'static str,
+    hit: Option<Label>,
 ) {
     let program_counter = body.program_counter;
     let macro_assembler = &mut body.macro_assembler;
@@ -900,10 +1020,6 @@ pub(super) fn call_decided(
     let assembler = macro_assembler.assembler();
     assembler.compare_immediate(roles.leaf_result, 0);
     macro_assembler.exit_if(Condition::Equal, ExitKind::Reexecute, program_counter);
-    // After the last exit, as every template's store into its frame: the
-    // leaf decided without reading it.
-    store_program_counter(body);
-    let macro_assembler = &mut body.macro_assembler;
     let machine_words = roles.idiom_scratch;
     macro_assembler.load_machine_words(machine_words);
     let assembler = macro_assembler.assembler();
@@ -918,8 +1034,18 @@ pub(super) fn call_decided(
         roles.callee_class(),
         MacroAssembler::machine_word(machine_words, MachineWord::CalleeClass),
     );
+    // An initializer cell's hit joins here, its callee, receiver and
+    // level in the same registers.
+    if let Some(hit) = hit {
+        assembler.bind(hit);
+    }
+    // After the last exit, as every template's store into its frame: the
+    // leaf decided without reading it.
+    store_program_counter(body);
     let slots = i32::from(argument_base) * REGISTER_BYTES;
-    assembler.add_immediate(roles.frame, slots);
+    body.macro_assembler
+        .assembler()
+        .add_immediate(roles.frame, slots);
     body.call_send(entry, Some(Annotation::Target(callee)));
     let macro_assembler = &mut body.macro_assembler;
     macro_assembler

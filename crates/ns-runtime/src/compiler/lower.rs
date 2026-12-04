@@ -764,12 +764,14 @@ impl<'a> Lowerer<'a> {
         let (argument_base, argument_sources) =
             self.lower_arguments(&[], super::clause_arguments(superclass));
         let destination = self.allocate_scratch();
+        let call_site = self.take_call_site();
         self.emit(Instruction::InitializeSuperclass {
             steps: superclass_steps,
             selector: super::clause_selector(superclass),
             argument_base,
             argument_sources,
             destination,
+            call_site,
         });
         self.record_statement(start);
         self.close_statement(opened);
@@ -784,11 +786,13 @@ impl<'a> Lowerer<'a> {
             let (argument_base, argument_sources) =
                 self.lower_arguments(&[], super::clause_arguments(Some(clause)));
             let destination = self.allocate_scratch();
+            let call_site = self.take_call_site();
             self.emit(Instruction::InitializeAppliedLevel {
                 steps: steps_of(position),
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             });
             self.record_statement(start);
             self.close_statement(opened);
@@ -1972,10 +1976,11 @@ impl<'a> Lowerer<'a> {
         value_register
     }
 
-    /// The next send's number within this family. Numbers are handed out in
-    /// emission order across the root and every block nested in it, so a
-    /// family's sends are dense from 0 and none shares a cache entry
-    /// (`docs/design/dispatch.md`, "Code families").
+    /// The next send's number within this family -- or an initializer
+    /// invocation's, whose initializer cell is numbered among the sends.
+    /// Numbers are handed out in emission order across the root and every
+    /// block nested in it, so a family's sends are dense from 0 and none
+    /// shares a cache entry (`docs/design/dispatch.md`, "Code families").
     fn take_call_site(&mut self) -> CallSite {
         let number = self.next_call_site;
         self.next_call_site = number

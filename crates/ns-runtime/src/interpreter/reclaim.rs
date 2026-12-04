@@ -1363,6 +1363,21 @@ mod tests {
     }
 
     impl TableSizes {
+        /// Each table's larger size of the two.
+        fn larger(&self, other: &TableSizes) -> TableSizes {
+            TableSizes {
+                mixin_rows: self.mixin_rows.max(other.mixin_rows),
+                superseded: self.superseded.max(other.superseded),
+                application_rows: self.application_rows.max(other.application_rows),
+                successors: self.successors.max(other.successors),
+                code_rows: self.code_rows.max(other.code_rows),
+                cached_applications: self.cached_applications.max(other.cached_applications),
+                metaclass_mixins: self.metaclass_mixins.max(other.metaclass_mixins),
+                cache_sites: self.cache_sites.max(other.cache_sites),
+                guard_high_water: self.guard_high_water.max(other.guard_high_water),
+            }
+        }
+
         /// Whether no table is larger than in `bound`.
         fn within(&self, bound: &TableSizes) -> bool {
             self.mixin_rows <= bound.mixin_rows
@@ -1378,16 +1393,19 @@ mod tests {
     }
 
     /// A hundred rounds, each installing an edit of `value`, calling it and
-    /// collecting, grow no table past the size the second round left it,
-    /// and the hundredth ends at exactly that size: each round's dead
-    /// version, body, family and ids are given back and taken again by the
-    /// next. The second round, not the first, is the measure: from it on,
-    /// each round's body is given its range while the previous round's
-    /// still holds one -- the collection that frees it comes after the
-    /// call -- so the family alternates between two ranges, the first
-    /// round's having had no predecessor; and the first round's
-    /// applications fill holes the boot's collection left, which the
-    /// second round's give back from the table's end.
+    /// collecting, grow no table past the sizes the second and third rounds
+    /// left it, and the hundredth ends at exactly the second's: each
+    /// round's dead version, body, family and ids are given back and taken
+    /// again by the next. The second round, not the first, begins the
+    /// measure: from it on, each round's body is given its range while the
+    /// previous round's still holds one -- the collection that frees it
+    /// comes after the call -- so the family alternates between two
+    /// ranges, the first round's having had no predecessor, and an even
+    /// round's range and an odd round's leave the cache table at two
+    /// lengths, which of them the longer decided by the holes the boot
+    /// left; and the first round's applications fill holes the boot's
+    /// collection left, which the second round's give back from the
+    /// table's end.
     #[cfg(debug_assertions)]
     #[test]
     fn a_hundred_edits_grow_no_table_past_its_second_round_size() {
@@ -1395,6 +1413,7 @@ mod tests {
         let instance = expect_ok(interpreter.instantiate(&outer, &[]), "an Outer");
         let id = id_of(&mut interpreter, &outer);
         let mut after_second_round = None;
+        let mut bound = None;
         for round in 1..=100 {
             install(
                 &mut interpreter,
@@ -1406,13 +1425,20 @@ mod tests {
             drop(answer);
             interpreter.collect_now();
             let sizes = table_sizes(&mut interpreter);
-            if round == 2 {
-                after_second_round = Some(sizes);
-            } else if let Some(bound) = &after_second_round {
-                assert!(
-                    sizes.within(bound),
-                    "round {round}: {sizes:?} outgrew {bound:?}"
-                );
+            match round {
+                1 => {}
+                2 => after_second_round = Some(sizes),
+                3 => {
+                    let second = after_second_round.as_ref().expect("the second round ran");
+                    bound = Some(second.larger(&sizes));
+                }
+                _ => {
+                    let bound = bound.as_ref().expect("the third round ran");
+                    assert!(
+                        sizes.within(bound),
+                        "round {round}: {sizes:?} outgrew {bound:?}"
+                    );
+                }
             }
         }
         let after_second_round = after_second_round.expect("the second round ran");

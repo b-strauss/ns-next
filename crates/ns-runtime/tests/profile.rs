@@ -1619,6 +1619,49 @@ const NIL_COMPARED: &str = indoc! {"
     )
 "};
 
+/// Splay's `Leaf`, instantiated two thousand times: its factory's
+/// initialization enters `Leaf`'s initializer, whose superclass
+/// initialization passes `Object` and `Top` to the chain's top.
+const LEAVES_MADE: &str = indoc! {"
+    class LeavesMade = Object new () (
+      class Leaf withTag: t = (| public tag = t. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + (Leaf withTag: index) tag].
+        ^sum
+      )
+    )
+"};
+
+/// The initializer leaf's calls `profile` counted.
+fn initializer_calls(profile: &Profiled) -> u64 {
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::Initializer)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// An instantiation in a loop runs in machine code: the factory's
+/// initialization and the initializer's superclass initialization each
+/// hit their cell, so that the initializer leaf is called only before
+/// the cells are filled and the bodies compiled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_in_a_loop_calls_no_initializer_leaf() {
+    let profile = profile_of(LEAVES_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(LEAVES_MADE, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2);
+    assert_eq!(run_answer(LEAVES_MADE, true), interpreted);
+}
+
 /// The calls of the row `selector`'s mirror method leaf `profile` counted.
 fn mirror_method_calls(profile: &Profiled, selector: &str) -> u64 {
     let name = format!("mirror-method:{selector}");

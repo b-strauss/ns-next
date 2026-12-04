@@ -29,6 +29,7 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{CompactInstruction, CompiledCode, Instruction};
 use crate::heap::{ActivationReference, ArgumentSlots, Word, register_number};
 use crate::interpreter::inline_cache::{self, MissAnswer};
+use crate::interpreter::instantiate::FeedbackSlot;
 use crate::interpreter::locals::receiver_keeps_entered_level;
 use crate::interpreter::mirror::{self, MachineMirrorAnswer};
 use crate::interpreter::{Arguments, Mutator, Step, StepArguments};
@@ -642,12 +643,24 @@ fn initializer_in(
     let slots = |argument_base: u16, sources: &[u16]| {
         ArgumentSlots::new(register_base, argument_base, register_number(sources.len()))
     };
-    let (decided, placed) = match code.instruction(program_counter) {
+    let instruction = code.instruction(program_counter);
+    let Some(call_site) = instruction.feedback_site() else {
+        unreachable!("internal: the initializer leaf is handed {instruction:?}");
+    };
+    // The cell machine code read before it called the leaf, which the
+    // decision fills or reads as the interpreter's does.
+    let slot = FeedbackSlot::of_activation(&mutator.heap, activation, call_site);
+    let (decided, placed) = match instruction {
         Instruction::InitializeInstance { instance, .. } => {
             let instance = mutator.heap.register(register_base, instance);
             let arguments = ArgumentSlots::new(register_base, 0, code.argument_count);
             (
-                mutator.initialize_instance(activation, instance, Arguments::Slots(arguments)),
+                mutator.initialize_instance(
+                    activation,
+                    instance,
+                    Arguments::Slots(arguments),
+                    slot,
+                ),
                 code.argument_count,
             )
         }
@@ -660,11 +673,12 @@ fn initializer_in(
         } => {
             let arguments = slots(argument_base, &argument_sources);
             (
-                mutator.decide_superclass_initializer(
+                mutator.decide_superclass_initializer_cached(
                     activation,
                     steps,
                     selector,
                     Arguments::Slots(arguments),
+                    slot,
                 ),
                 arguments.count(),
             )
@@ -677,10 +691,11 @@ fn initializer_in(
         } => {
             let arguments = slots(argument_base, &argument_sources);
             (
-                mutator.decide_applied_level_initializer(
+                mutator.decide_applied_level_initializer_cached(
                     activation,
                     steps,
                     Arguments::Slots(arguments),
+                    slot,
                 ),
                 arguments.count(),
             )
@@ -730,6 +745,11 @@ fn initializer_in(
             let Some(address) = jit::machine_entry_address(&mutator.jit, &code, base, None) else {
                 return 0;
             };
+            // The body may have been compiled since its cell was written:
+            // the next invocation then calls it from the cell.
+            if let Some(index) = slot.index() {
+                mutator.caches.refresh_initializer_cell(index, &mutator.jit);
+            }
             mutator.heap.hand_machine_initializer(receiver, level, body);
             address
         }

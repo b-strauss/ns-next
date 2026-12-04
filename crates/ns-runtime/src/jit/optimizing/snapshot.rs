@@ -233,6 +233,7 @@ pub(crate) enum SnapshotInstruction {
     InitializeInstance {
         instance: u16,
         destination: u16,
+        call_site: CallSite,
     },
     CompleteInstance {
         instance: u16,
@@ -247,12 +248,14 @@ pub(crate) enum SnapshotInstruction {
         argument_base: u16,
         argument_sources: Vec<u16>,
         destination: u16,
+        call_site: CallSite,
     },
     InitializeAppliedLevel {
         steps: u16,
         argument_base: u16,
         argument_sources: Vec<u16>,
         destination: u16,
+        call_site: CallSite,
     },
     MakeClosure {
         destination: u16,
@@ -522,9 +525,11 @@ impl SnapshotInstruction {
             SnapshotInstruction::InitializeInstance {
                 instance,
                 destination,
+                call_site,
             } => Instruction::InitializeInstance {
                 instance: *instance,
                 destination: *destination,
+                call_site: *call_site,
             },
             SnapshotInstruction::CompleteInstance { instance } => Instruction::CompleteInstance {
                 instance: *instance,
@@ -541,23 +546,27 @@ impl SnapshotInstruction {
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => Instruction::InitializeSuperclass {
                 steps: *steps,
                 selector: *selector,
                 argument_base: *argument_base,
                 argument_sources: argument_sources.clone(),
                 destination: *destination,
+                call_site: *call_site,
             },
             SnapshotInstruction::InitializeAppliedLevel {
                 steps,
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => Instruction::InitializeAppliedLevel {
                 steps: *steps,
                 argument_base: *argument_base,
                 argument_sources: argument_sources.clone(),
                 destination: *destination,
+                call_site: *call_site,
             },
         })
     }
@@ -883,9 +892,11 @@ fn convert(
         Instruction::InitializeInstance {
             instance,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeInstance {
             instance: *instance,
             destination: *destination,
+            call_site: *call_site,
         },
         Instruction::CompleteInstance { instance } => SnapshotInstruction::CompleteInstance {
             instance: *instance,
@@ -902,23 +913,27 @@ fn convert(
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeSuperclass {
             steps: *steps,
             selector: *selector,
             argument_base: *argument_base,
             argument_sources: argument_sources.clone(),
             destination: *destination,
+            call_site: *call_site,
         },
         Instruction::InitializeAppliedLevel {
             steps,
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeAppliedLevel {
             steps: *steps,
             argument_base: *argument_base,
             argument_sources: argument_sources.clone(),
             destination: *destination,
+            call_site: *call_site,
         },
     })
 }
@@ -1528,6 +1543,7 @@ mod tests {
             Instruction::InitializeInstance {
                 instance: 81,
                 destination: 82,
+                call_site: CallSite { number: 0 },
             },
             Instruction::CheckAppliedClause {
                 steps: 3,
@@ -1539,12 +1555,14 @@ mod tests {
                 argument_base: 83,
                 argument_sources: vec![84, 85],
                 destination: 86,
+                call_site: CallSite { number: 0 },
             },
             Instruction::InitializeAppliedLevel {
                 steps: 1,
                 argument_base: 87,
                 argument_sources: vec![88],
                 destination: 89,
+                call_site: CallSite { number: 0 },
             },
             Instruction::MakeClosure {
                 destination: 90,

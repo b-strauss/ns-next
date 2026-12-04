@@ -227,7 +227,8 @@ fn the_reference_lowering_emits_the_same_prologue() {
                 selector: Symbol::intern("y:"),
                 argument_base: 14,
                 argument_sources: vec![14],
-                destination: 17
+                destination: 17,
+                call_site: CallSite::UNCACHED
             },
             Instruction::Move {
                 destination: 18,
@@ -268,13 +269,15 @@ fn the_reference_lowering_emits_the_same_prologue() {
                 selector: Symbol::NEW,
                 argument_base: 13,
                 argument_sources: vec![],
-                destination: 13
+                destination: 13,
+                call_site: CallSite::UNCACHED
             },
             Instruction::InitializeAppliedLevel {
                 steps: 2,
                 argument_base: 14,
                 argument_sources: vec![],
-                destination: 14
+                destination: 14,
+                call_site: CallSite::UNCACHED
             },
             Instruction::LoadLiteral {
                 destination: 15,
@@ -284,7 +287,8 @@ fn the_reference_lowering_emits_the_same_prologue() {
                 steps: 1,
                 argument_base: 15,
                 argument_sources: vec![15],
-                destination: 16
+                destination: 16,
+                call_site: CallSite::UNCACHED
             },
             Instruction::LoadSelf { destination: 17 },
             Instruction::ImplicitReturn { register: 17 },

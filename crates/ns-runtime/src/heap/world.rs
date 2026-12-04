@@ -155,6 +155,7 @@ impl World {
                 value_mixin: None,
                 behavior_mixin: None,
                 metaclasses_ready: false,
+                host_factory_bodies: std::collections::HashMap::new(),
                 applications: IdentityMap::default(),
                 metaclass_mixins: crate::interpreter::MetaclassMixins::default(),
                 #[cfg(debug_assertions)]

@@ -1606,6 +1606,90 @@ pub struct MixinApplication {
     /// computed where the application is built; a debug build's
     /// `Heap::register_application` checks it against `mixin`.
     pub level_facts: LevelFacts,
+    /// Whether every class object of this application stands for it alone
+    /// in an initializer decision, which an initializer cell keyed by the
+    /// application alone relies on (`docs/design/dispatch.md`, "The
+    /// initializer cell").
+    pub regularity: ApplicationRegularity,
+}
+
+/// Whether an application's class objects are alike in everything an
+/// initializer decision reads of one beside its application: no applied
+/// clause, no named class, a superclass of the application's own
+/// superclass application -- or none where it has none -- and one primary
+/// factory for all of them (`Heap::class_conforms_to_application`).
+/// `Unjudged` until the first of its class objects is judged after the
+/// boot made the metaclasses (`Mutator::judge_class_object`), `Regular`
+/// while every one judged since conformed, and `Irregular` for good once
+/// one did not or a setter changed one of its class objects in place.
+/// Only a decision that read class objects of `Regular` applications
+/// alone is recorded as one compare of its starting class's application
+/// (`InlineCaches::record_initializer`); the first application to turn
+/// `Irregular` vacates every initializer cell.
+#[derive(Debug, Default)]
+pub struct ApplicationRegularity {
+    state: std::cell::Cell<Regularity>,
+    /// The primary factory of the first class object judged, which every
+    /// later one must have.
+    factory: std::cell::Cell<Option<Option<Factory>>>,
+}
+
+/// `ApplicationRegularity`'s three states.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Regularity {
+    #[default]
+    Unjudged,
+    Regular,
+    Irregular,
+}
+
+impl ApplicationRegularity {
+    /// The application's state.
+    pub fn state(&self) -> Regularity {
+        self.state.get()
+    }
+
+    /// Whether the application is `Regular`.
+    pub fn is_regular(&self) -> bool {
+        self.state.get() == Regularity::Regular
+    }
+
+    /// Records a class object judged: `conforms` and its primary factory.
+    /// Answers whether the application turned from `Regular` to
+    /// `Irregular`, which vacates the initializer cells.
+    pub(crate) fn judge(&self, conforms: bool, factory: Option<Factory>) -> bool {
+        let state = self.state.get();
+        if state == Regularity::Irregular {
+            return false;
+        }
+        let alike = match self.factory.get() {
+            Some(seen) => seen == factory,
+            None => {
+                self.factory.set(Some(factory));
+                true
+            }
+        };
+        if conforms && alike {
+            self.state.set(Regularity::Regular);
+            false
+        } else {
+            self.state.set(Regularity::Irregular);
+            state == Regularity::Regular
+        }
+    }
+
+    /// Makes the application `Irregular` for good: a setter changed one of
+    /// its class objects in place. Answers whether it was `Regular`.
+    pub(crate) fn make_irregular(&self) -> bool {
+        self.state.replace(Regularity::Irregular) == Regularity::Regular
+    }
+
+    /// The primary factory every judged class object of a `Regular`
+    /// application has, for the debug check of the state
+    /// (`Heap::verify_regular_applications`).
+    pub(crate) fn judged_factory(&self) -> Option<Option<Factory>> {
+        self.factory.get()
+    }
 }
 
 /// What instantiation asks of one level, read off the level's own mixin
@@ -2257,6 +2341,7 @@ mod application_chain_tests {
                         dispatch_ids: DispatchIds::NONE,
                         instance_header: None,
                         level_facts,
+                        regularity: Default::default(),
                     }));
                 }
                 drop(chain);

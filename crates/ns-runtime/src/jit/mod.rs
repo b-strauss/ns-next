@@ -4198,8 +4198,43 @@ fn entry_of_target(
             chain: *chain,
             field: *field,
         },
+        // An initializer cell is written from its record, beside the
+        // sites (`InlineCaches::refresh_initializer_cell`); a holder that
+        // has only the target names no entry, and the initializer leaf
+        // decides.
+        Target::Initializer { .. } => return 0,
     };
     stub_entry(state, &stubbed).unwrap_or_else(|| address(zone.refusing_stub))
+}
+
+/// The machine entry of `code` an initializer cell names
+/// (`inline_cache::initializer_entry`): its entered body's when that was
+/// compiled against `feedback_base`, raising its usage when `noting`, and
+/// 0 otherwise -- no stub, since the invocation that reads the cell calls
+/// the initializer leaf for every entry it cannot call.
+pub(crate) fn initializer_entry_address(
+    state: &JitState,
+    code: &CompiledCode,
+    feedback_base: FeedbackBase,
+    noting: bool,
+) -> u64 {
+    let Some(zone) = state.zone.as_ref() else {
+        return 0;
+    };
+    match state
+        .entered_body(code, None)
+        .filter(|body| body.feedback_base == feedback_base)
+    {
+        Some(body) => {
+            if noting {
+                body.note_linked();
+            }
+            zone.writer
+                .zone()
+                .executable_address(CodeOffset(body.start)) as u64
+        }
+        None => 0,
+    }
 }
 
 /// A target that is no method with code, as a cache entry records it or

@@ -1636,21 +1636,46 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
         // The initializers' invocations, each a compiled call of the body
         // the initializer leaf decides (`sends::initialize`), the check of
         // a `<:` clause, and the lexical walk an implicit receiver makes.
-        Instruction::InitializeInstance { destination, .. } => {
-            sends::initialize(body, None, *destination)
-        }
+        Instruction::InitializeInstance {
+            instance,
+            destination,
+            call_site,
+        } => sends::initialize(
+            body,
+            sends::InitializerStart::Receiver {
+                instance: *instance,
+            },
+            None,
+            *destination,
+            *call_site,
+        ),
         Instruction::InitializeSuperclass {
+            steps,
             argument_base,
             argument_sources,
             destination,
+            call_site,
             ..
-        }
-        | Instruction::InitializeAppliedLevel {
+        } => sends::initialize(
+            body,
+            sends::InitializerStart::Superclass { steps: *steps },
+            Some((*argument_base, argument_sources)),
+            *destination,
+            *call_site,
+        ),
+        Instruction::InitializeAppliedLevel {
             argument_base,
             argument_sources,
             destination,
+            call_site,
             ..
-        } => sends::initialize(body, Some((*argument_base, argument_sources)), *destination),
+        } => sends::initialize(
+            body,
+            sends::InitializerStart::AppliedLevel,
+            Some((*argument_base, argument_sources)),
+            *destination,
+            *call_site,
+        ),
         Instruction::CheckAppliedClause { .. } => body.step(),
         Instruction::LoadEnclosingObject { destination, depth } => {
             body.load_enclosing_object(*destination, *depth)

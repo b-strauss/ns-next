@@ -2378,6 +2378,15 @@ pub struct Heap<'gc> {
     /// `collect` counts in `table_collections` when the space's limit did
     /// not request it too.
     table_collection_requested: bool,
+    /// Whether class objects are judged against their applications
+    /// (`judge_class_object`): from the end of the boot, once every class
+    /// object has its metaclass, on (`Mutator::judge_every_class_object`);
+    /// off while an image is decoded, whose classes are judged at its end.
+    judging_regularity: bool,
+    /// Whether an application turned from `Regular` to `Irregular` since
+    /// the initializer cells were last vacated for it
+    /// (`Mutator::vacate_for_irregular_applications`).
+    irregular_pending: bool,
     /// How many collections a table's limit requested and the space's
     /// did not.
     table_collections: u64,
@@ -2879,6 +2888,8 @@ impl<'gc> Heap<'gc> {
             collection_floor: COLLECTION_FLOOR,
             table_limits: limits::TableLimits::default(),
             table_collection_requested: false,
+            judging_regularity: false,
+            irregular_pending: false,
             table_collections: 0,
             shrink_pairs: limits::ShrinkPairs::default(),
             decommits: 0,
@@ -6701,6 +6712,141 @@ impl<'gc> Heap<'gc> {
     /// it from the class object: the guard a `super` or private lexical
     /// site's cell compares (`inline_cache::cells::Cell`). `None` for a
     /// handle that is no class object.
+    /// The raw word of `class`'s applied clause (`class_field::APPLIED_CLAUSE`),
+    /// what an initializer cell's record of an irregular chain compares;
+    /// `VACANT_GUARD` for a handle that is no class object.
+    pub(crate) fn class_applied_clause_word(&self, class: ClassReference<'gc>) -> u64 {
+        self.pointer_words(class, Format::Class)
+            .and_then(|words| words.get(class_field::APPLIED_CLAUSE).copied())
+            .unwrap_or(crate::interpreter::inline_cache::cells::VACANT_GUARD)
+    }
+
+    /// `class_application_word`, or `VACANT_GUARD` for a handle that is no
+    /// class object.
+    pub(crate) fn class_application_word_or_vacant(&self, class: ClassReference<'gc>) -> u64 {
+        self.class_application_word(class)
+            .unwrap_or(crate::interpreter::inline_cache::cells::VACANT_GUARD)
+    }
+
+    /// Whether `class` conforms to its application as a `Regular`
+    /// application's class objects must (`mixin::ApplicationRegularity`):
+    /// no applied clause, no named class, and a superclass whose
+    /// application is its application's superclass, or none where that
+    /// is none. `false` for a handle that is no class object or one with
+    /// no application.
+    pub(crate) fn class_conforms_to_application(&self, class: ClassReference<'gc>) -> bool {
+        let Some(application) = self.class_application_entry(class) else {
+            return false;
+        };
+        if self
+            .class_field(class, class_field::APPLIED_CLAUSE)
+            .is_some_and(|value| !value.is_nil())
+            || self
+                .class_field(class, class_field::NAMED_CLASS)
+                .is_some_and(|value| !value.is_nil())
+        {
+            return false;
+        }
+        let superclass = self.class_superclass(class);
+        match (&application.superclass, superclass) {
+            (None, None) => true,
+            (Some(expected), Some(superclass)) => self
+                .class_application_entry(superclass)
+                .is_some_and(|found| found.index() == expected.index()),
+            _ => false,
+        }
+    }
+
+    /// Judges `class` against its application (`ApplicationRegularity`)
+    /// once judging is on: conforming with the primary factory of the
+    /// application's other judged class objects keeps it `Regular`,
+    /// anything else makes it `Irregular`, which a `Regular` one turning
+    /// so leaves pending for the initializer cells' vacating.
+    pub(crate) fn judge_class_object(&mut self, class: ClassReference<'gc>) {
+        if !self.judging_regularity {
+            return;
+        }
+        let conforms = self.class_conforms_to_application(class);
+        let factory = self.class_factory(class);
+        let turned = self
+            .class_application_entry(class)
+            .is_some_and(|application| application.regularity.judge(conforms, factory));
+        self.irregular_pending |= turned;
+    }
+
+    /// A setter changed `class` in place -- its superclass, its applied
+    /// clause, its named class or its application: its application, and
+    /// for a new one the old one too, is `Irregular` for good once judging
+    /// is on, since its other class objects were not changed with it.
+    fn class_changed_in_place(&mut self, class: ClassReference<'gc>) {
+        if !self.judging_regularity {
+            return;
+        }
+        let turned = self
+            .class_application_entry(class)
+            .is_some_and(|application| application.regularity.make_irregular());
+        self.irregular_pending |= turned;
+    }
+
+    /// Turns judging on or off (`judging_regularity`), answering what it
+    /// was.
+    pub(crate) fn set_judging_regularity(&mut self, judging: bool) -> bool {
+        std::mem::replace(&mut self.judging_regularity, judging)
+    }
+
+    /// Whether an application turned `Irregular` since the last call,
+    /// which clears it.
+    pub(crate) fn take_irregular_pending(&mut self) -> bool {
+        std::mem::take(&mut self.irregular_pending)
+    }
+
+    /// Whether an application turned `Irregular` and its initializer cells
+    /// were not vacated since: a debug build's check at every use of an
+    /// initializer cell.
+    pub(crate) fn irregular_pending(&self) -> bool {
+        self.irregular_pending
+    }
+
+    /// Every class object of the space (`each_object`).
+    pub(crate) fn class_objects(&self) -> Vec<ClassReference<'gc>> {
+        let mut classes = Vec::new();
+        self.each_object(|object| {
+            if self.is_class(object) {
+                classes.push(object);
+            }
+        });
+        classes
+    }
+
+    /// Whether every class object of a `Regular` application conforms to
+    /// it and has the primary factory its judged ones had, answering the
+    /// first that does not, described: the debug check that judging saw
+    /// every class object made or changed since the boot
+    /// (`Interpreter::verify_cells`).
+    pub(crate) fn verify_regular_applications(&self) -> Result<(), String> {
+        for class in self.class_objects() {
+            let Some(application) = self.class_application_entry(class) else {
+                continue;
+            };
+            if !application.regularity.is_regular() {
+                continue;
+            }
+            if !self.class_conforms_to_application(class) {
+                return Err(format!(
+                    "a class object of {} is not alike its regular application's others",
+                    self.class_display_name(class)
+                ));
+            }
+            if application.regularity.judged_factory() != Some(self.class_factory(class)) {
+                return Err(format!(
+                    "a class object of {} has another factory than its regular application's others",
+                    self.class_display_name(class)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn class_application_word(&self, class: ClassReference<'gc>) -> Option<u64> {
         self.pointer_words(class, Format::Class)?
             .get(class_field::APPLICATION)
@@ -7743,6 +7889,7 @@ impl<'gc> Heap<'gc> {
         class: ClassReference<'gc>,
         superclass: ClassReference<'gc>,
     ) -> bool {
+        self.class_changed_in_place(class);
         self.set_class_field(class, class_field::SUPERCLASS, Value::object(superclass))
     }
 
@@ -7751,6 +7898,7 @@ impl<'gc> Heap<'gc> {
     /// is the one caller: it states that the kernel's `Object` has no
     /// superclass rather than rely on the placeholder already having none.
     pub fn class_clear_superclass(&mut self, class: ClassReference<'gc>) -> bool {
+        self.class_changed_in_place(class);
         self.set_class_field(class, class_field::SUPERCLASS, Value::nil())
     }
 
@@ -7814,6 +7962,7 @@ impl<'gc> Heap<'gc> {
         class: ClassReference<'gc>,
         named: ClassReference<'gc>,
     ) -> bool {
+        self.class_changed_in_place(class);
         self.set_class_field(class, class_field::NAMED_CLASS, Value::object(named))
     }
 
@@ -7823,6 +7972,7 @@ impl<'gc> Heap<'gc> {
     /// declaration with a body it became, in place. Answers whether the
     /// writes happened.
     pub(crate) fn class_clear_applied_level(&mut self, class: ClassReference<'gc>) -> bool {
+        self.class_changed_in_place(class);
         [
             class_field::APPLIED_CLAUSE,
             class_field::NAMED_CLASS,
@@ -7849,6 +7999,7 @@ impl<'gc> Heap<'gc> {
         if !self.is_class(class) {
             return false;
         }
+        self.class_changed_in_place(class);
         let crate::mixin::AppliedClause {
             declaration,
             index,
@@ -7921,6 +8072,7 @@ impl<'gc> Heap<'gc> {
                 .is_some_and(|entry| Rc::ptr_eq(entry, &application)),
             "internal: a class object's application is registered (`Heap::register_application`)"
         );
+        self.class_changed_in_place(class);
         if !self.set_class_field(
             class,
             class_field::APPLICATION,
@@ -7928,6 +8080,7 @@ impl<'gc> Heap<'gc> {
         ) {
             return false;
         }
+        self.class_changed_in_place(class);
         // Its own id is its header class's, which a new application of its
         // own changes only when it is its own class -- the self-referential
         // builtin `Object` of the kernel phase. A decoded class record's
@@ -11729,13 +11882,20 @@ impl<'gc> Heap<'gc> {
         body: InitializerBody,
     ) {
         self.hand_machine_callee(receiver, level);
+        self.machine_words
+            .set(MachineWord::CalleeKind, Heap::initializer_kind_word(body));
+    }
+
+    /// The word `MachineWord::CalleeKind` holds for an initializer of
+    /// `body`'s kind: what the leaf hands over, and what an initializer
+    /// cell keeps for machine code's hit to hand over itself.
+    pub(crate) fn initializer_kind_word(body: InitializerBody) -> u64 {
         let tag = match body {
             InitializerBody::Full => kind_tag::INITIALIZER_FULL,
             InitializerBody::OwnPart => kind_tag::INITIALIZER_OWN_PART,
             InitializerBody::Standalone => kind_tag::INITIALIZER_STANDALONE,
         };
-        let added = frames::number_word(u64::from(tag)).bits() - frames::number_word(0).bits();
-        self.machine_words.set(MachineWord::CalleeKind, added);
+        frames::number_word(u64::from(tag)).bits() - frames::number_word(0).bits()
     }
 
     /// The receiver machine code handed a leaf in the machine words
@@ -14147,6 +14307,7 @@ mod tests {
             dispatch_ids: crate::mixin::DispatchIds::NONE,
             instance_header: None,
             level_facts,
+            regularity: Default::default(),
         });
         heap.allocate_self_referential_class(NewClass {
             application,

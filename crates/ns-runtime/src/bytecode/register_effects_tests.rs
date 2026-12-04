@@ -363,6 +363,7 @@ fn every_sample() -> Vec<Sample> {
             Instruction::InitializeInstance {
                 instance: 2,
                 destination: 1,
+                call_site: CallSite { number: 0 },
             },
             &[("instance", &[2]), ("destination", &[1])],
         ),
@@ -384,6 +385,7 @@ fn every_sample() -> Vec<Sample> {
                 argument_base: 20,
                 argument_sources: vec![4, 5],
                 destination: 6,
+                call_site: CallSite { number: 0 },
             },
             &[("argument_sources", &[4, 5]), ("destination", &[6])],
         ),
@@ -394,6 +396,7 @@ fn every_sample() -> Vec<Sample> {
                 argument_base: 20,
                 argument_sources: vec![4, 5],
                 destination: 6,
+                call_site: CallSite { number: 0 },
             },
             &[("argument_sources", &[4, 5]), ("destination", &[6])],
         ),

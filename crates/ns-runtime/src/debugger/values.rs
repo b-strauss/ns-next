@@ -739,6 +739,7 @@ mod tests {
                 dispatch_ids: DispatchIds::NONE,
                 instance_header: None,
                 level_facts,
+                regularity: Default::default(),
             });
             let class = mutator
                 .heap

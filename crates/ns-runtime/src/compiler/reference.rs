@@ -539,6 +539,7 @@ impl<'a> Body<'a> {
             argument_base,
             argument_sources,
             destination,
+            call_site: CallSite::UNCACHED,
         });
         self.record_statement(
             start,
@@ -554,6 +555,7 @@ impl<'a> Body<'a> {
                 argument_base,
                 argument_sources,
                 destination,
+                call_site: CallSite::UNCACHED,
             });
             self.record_statement(start, clause.span);
         }

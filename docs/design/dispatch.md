@@ -1579,6 +1579,106 @@ Every error comes from the same paths as before the caches, inside `resolve` or
 `act`, word for word; a hit produces exactly the step, value or signal the
 uncached path would (`r[vm.dispatch.cache-records-lookup]`).
 
+#### The initializer cell
+
+An initializer invocation -- `InitializeInstance`, `InitializeSuperclass`,
+`InitializeAppliedLevel` -- decides which initializer body runs, on which
+level, or that none does ([object-model.md](object-model.md),
+"Instantiation"). Each takes a call site among its family's sends
+(`r[bytecode.call-site]`; `Instruction::feedback_site`), so its decision has
+a slot of the site table, the *initializer cell*, an entry whose target is
+`Target::Initializer` and whose record (`inline_cache/initializers.rs`,
+`InitializerRecord`) lies beside the site table at the site's index,
+stamped with the stamp the target carries -- a reference in the target
+would make every write of any entry drop it, which grew `vm::run` by about
+450 instructions past the codegen gate's budget -- and is what the
+decision answered: the instance -- the
+chain runs no code -- or the body, how many superclasses above the start
+its level is, whether it takes the invocation's arguments or none, the
+family range it was entered with and whether machine code may call it. A
+factory's body, one per arity, numbers its `InitializeInstance` 0 under
+both lowerings; a host's instantiation runs the class's own factory body
+where it takes that many arguments, and otherwise the one body of the arity
+the mutator keeps (`Mutator::host_factory_bodies`), so that its cell is the
+same at every instantiation. The reference lowering numbers no other, and
+decides every time.
+
+**The key is the application of the class object the decision starts at**
+(decided with the user on 2026-12-03): the factory's receiver for
+`InitializeInstance`, the class `steps` above the frame's current class for
+the other two. `Mutator::apply_mixin` keys an application by its mixin and
+its superclass's application, so the chain of applications above the start
+is fixed by the start's, and every fact of a mixin the decision reads --
+its facts, its bodies, its factory's arity -- with it. What two class
+objects of one application can differ in is per class object: an applied
+clause (a level a `<:` clause added, or a body-less declaration's class
+object), a named class, a superclass of another application than the
+application's own superclass, or none, and the primary factory its
+metaclass gives it. Each application carries a regularity
+(`mixin::ApplicationRegularity`): `Regular` while every class object made
+for it conforms -- none of those differs from the application's -- and
+carries the primary factory the first one did, `Irregular` for good once one
+does not, or once a setter changed one of its class objects in place
+(`Heap::class_changed_in_place`). Judging starts once the boot has given
+every class object its metaclass (`Mutator::judge_every_class_object`), at
+the end of `bootstrap` and of an image's decoding, which fills its class
+objects in place with judging off; from then on `Mutator::new_class_object`
+judges each class object it makes, and every place that makes or changes one
+-- a level a `<:` clause adds, a body-less declaration's class object, an
+install's commit -- vacates every initializer cell when an application
+turned `Irregular` (`Mutator::vacate_for_irregular_applications`), which
+the first use of a cell also does, since an application can turn while a
+cell is warm.
+
+**A hit reads what the key does not cover.** A decision that read class
+objects of `Regular` applications alone is recorded as one compare: its hit
+compares the start's application word with the record's and takes the
+record. Any other also records, for every class object of the chain from
+the start, what the decision reads of it -- its application and applied-
+clause words, its primary factory, the factory of the class a `<:` clause
+named, its superclass's application word (`WalkedLevel`), never a handle --
+and its hit reads every level again and takes the record only where all of
+them read alike. That covers the case the key alone does not: `class E =
+Super y: 1` whose `Super` is `C` in one enclosing object and the body-less
+`D = Object <: C y: 7.` in another, `D`'s class object sharing `C`'s
+application but answering `new` to §6.1's check, which raises
+(`vm_initializer.rs`, `CHOSEN`). A decision that raised is never recorded,
+so the error is raised again at every invocation; nor is one that computed
+its arguments (a passed level's own), one whose entered level is not above
+the start, or one over a chain longer than `WALK_LIMIT`. The hit is the
+step the decision would answer, built afresh -- the level found again its
+steps above the start -- so the interpreter, the initializer leaf and the
+cell's machine code all run the same step
+(`r[vm.dispatch.cache-records-lookup]`).
+
+**Machine code takes the one-compare record inline.** The cell of a record
+machine code may take holds the start's application word as its guard, the
+body's machine entry -- or the stub answering the receiver for a pass --
+the level count and the kind word the callee's prologue records
+(`initializer_cell`); any other record's guard is vacant. An
+`InitializeInstance` in a factory's body and an `InitializeSuperclass` find
+the start, compare its application word with the guard, walk the level
+count and call the entry without the leaf (`jit::sends::initialize`); a
+record of an irregular chain is read again in Rust by the initializer leaf,
+which takes it from the cell without deciding: the bound of levels machine
+code reads again is 0 (`INLINE_REREAD_LEVELS`), since none of the measured
+programs instantiates through an irregular chain in a hot loop, and an
+`InitializeAppliedLevel`'s start, a level a `<:` clause added, is never
+`Regular`. A cell's entry is 0 -- the leaf decides -- where the body has no
+machine code compiled against the base it was recorded with; the leaf writes
+the cell afresh once it finds one (`InlineCaches::refresh_initializer_cell`),
+and freed code's initializer cells name none rather than the miss stub
+(`r[vm.machine.cells-follow-entries]`).
+
+**Invalidation.** Every install vacates every initializer cell, its target
+naming every application (`inline_cache::target_names`); so do the
+vacating of every cache, an application turning `Irregular`, a collection
+that frees an id an entry names, and a slide, which vacates initializer
+entries rather than rebasing their records' callee ranges. The debug
+check of the cells (`Interpreter::verify_cells`, the install stress mode)
+also verifies every `Regular` application's class objects against it
+(`Heap::verify_regular_applications`).
+
 #### Invalidation
 
 The entries are designed for invalidation
@@ -1666,7 +1766,8 @@ freed nothing scrubs nothing (decided with the user on 2026-10-20).
 #### What stays uncached
 
 A host's `Interpreter::send` and every send the reference lowering compiles run
-the full lookup and record nothing.
+the full lookup and record nothing; so does every initializer invocation the
+reference lowering compiles but a factory body's `InitializeInstance`.
 
 #### Bytecode and image
 
@@ -1699,6 +1800,11 @@ No instruction changed shape except in the width of its site:
   keeps two sends from sharing an entry.
 - The reference lowering emits every send with `CallSite::UNCACHED`, so
   everything it compiles runs the full lookup on every send.
+- The three initializer invocations take a call site among their family's
+  sends ("The initializer cell" above), carried in their eight-byte forms --
+  `InitializeSuperclass`'s superclass site, the `initializer_sites` table of
+  `InitializeInstance` and `InitializeAppliedLevel` -- and, like a send's,
+  never on the wire: their wire tags are unchanged.
 - No cache state and no `feedback_base` is ever serialized; a loaded artifact
   starts with empty caches.
 

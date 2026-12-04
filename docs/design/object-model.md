@@ -792,9 +792,11 @@ effects precede §6.1's error
 application would skip the arguments' side effects. Every instruction that
 reads a level validates what a crafted image can make disagree -- a level
 that is not there, a body that is missing, an arity -- and raises an
-ordinary error, never a panic. Nothing caches the target: it is a few field
-reads, and a cache would key on facts of several class objects rather than
-of one guard; it is left to the JIT.
+ordinary error, never a panic. The decision is recorded in the
+invocation's initializer cell, keyed by the application of the class object
+it starts at, together with what it read of the chain's class objects where
+an application's class objects may differ in it, and a decision that raised
+is never recorded ([dispatch.md](dispatch.md), "The initializer cell").
 
 **The arity is checked at every level**, against the factory of the
 declaration whose body the level runs (`check_factory_arity`: the

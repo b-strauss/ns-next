@@ -922,12 +922,20 @@ fn every_instruction_variant_round_trips() {
 fn every_instantiation_instruction() -> CompiledCode {
     const FIRST: u16 = 2 + HEADER_REGISTERS;
     let mut instructions = vec![Instruction::AllocateInstance { destination: FIRST }];
+    // Numbered densely in emission order, as the decoder numbers them.
+    let mut next = 0;
+    let mut take = || {
+        let call_site = CallSite { number: next };
+        next += 1;
+        call_site
+    };
     for count in [0_u16, 1, 2, 255] {
         // Above every slot, since a source may be no other slot.
         let arguments: Vec<u16> = (0..count).map(|index| FIRST + 301 + index).collect();
         instructions.push(Instruction::InitializeInstance {
             instance: FIRST,
             destination: FIRST + 600,
+            call_site: take(),
         });
         for steps in [0, 1, u16::MAX] {
             instructions.push(Instruction::CheckAppliedClause {
@@ -940,12 +948,14 @@ fn every_instantiation_instruction() -> CompiledCode {
                 argument_base: FIRST + 1,
                 argument_sources: arguments.clone(),
                 destination: FIRST + 2,
+                call_site: take(),
             });
             instructions.push(Instruction::InitializeAppliedLevel {
                 steps,
                 argument_base: FIRST + 1,
                 argument_sources: arguments.clone(),
                 destination: FIRST + 300,
+                call_site: take(),
             });
         }
     }
@@ -986,33 +996,40 @@ fn each_instantiation_instruction_survives_an_image_round_trip() {
     });
 }
 
-/// `Instruction::call_site` and `call_site_mut` share one macro-defined
-/// variant list (`bytecode.rs`), but the macro only proves the two *cannot*
-/// enumerate the four send variants with different tokens -- it does not by
-/// itself prove the two accessors answer alike on real data (a typo inside
-/// the shared pattern, for instance, would still compile and still affect
-/// both, but should still be caught here). `every_instruction_once` already
-/// covers every `Instruction` variant once (`every_instruction_variant_round_trips`
-/// above pins that claim), so walking it is a direct check that the two
-/// accessors agree on which instructions carry a call site and, where they
-/// do, name the same one -- rather than trusting that a future edit to
-/// either function keeps them looking at the same field.
+/// `Instruction::feedback_site` and `feedback_site_mut` share one
+/// macro-defined variant list (`bytecode.rs`), but the macro only proves the
+/// two *cannot* enumerate the sends and the initializer invocations with
+/// different tokens -- it does not by itself prove the two accessors answer
+/// alike on real data (a typo inside the shared pattern, for instance, would
+/// still compile and still affect both, but should still be caught here).
+/// `every_instruction_once` and `every_instantiation_instruction` together
+/// cover every `Instruction` variant (`every_instruction_variant_round_trips`
+/// and `each_instantiation_instruction_survives_an_image_round_trip` pin
+/// that claim), so walking them is a direct check that the two accessors agree on which
+/// instructions take a feedback slot and, where they do, name the same one,
+/// and that every send's call site is its feedback slot.
 #[test]
-fn call_site_and_call_site_mut_agree_on_every_instruction_variant() {
-    let code = every_instruction_once();
-    let mut saw_a_call_site = false;
-    for instruction in &code.instructions() {
-        let immutable = instruction.call_site();
-        let mutable = instruction.clone().call_site_mut().copied();
+fn feedback_site_and_feedback_site_mut_agree_on_every_instruction_variant() {
+    let mut instructions = every_instruction_once().instructions();
+    instructions.extend(every_instantiation_instruction().instructions());
+    let (mut saw_a_call_site, mut saw_an_initializer) = (false, false);
+    for instruction in &instructions {
+        let immutable = instruction.feedback_site();
+        let mutable = instruction.clone().feedback_site_mut().copied();
         assert_eq!(
             immutable, mutable,
-            "call_site and call_site_mut disagree for {instruction:?}"
+            "feedback_site and feedback_site_mut disagree for {instruction:?}"
         );
-        saw_a_call_site |= immutable.is_some();
+        if let Some(call_site) = instruction.call_site() {
+            assert_eq!(immutable, Some(call_site), "a send's slot is its call site");
+            saw_a_call_site = true;
+        } else {
+            saw_an_initializer |= immutable.is_some();
+        }
     }
     assert!(
-        saw_a_call_site,
-        "every_instruction_once must still include at least one send for this test to mean anything"
+        saw_a_call_site && saw_an_initializer,
+        "the two must still include a send and an initializer invocation for this test to mean anything"
     );
 }
 
@@ -1836,6 +1853,7 @@ fn an_instantiation_instruction_a_crafted_image_runs_raises_an_error() {
                 Instruction::InitializeInstance {
                     instance: HEADER_REGISTERS,
                     destination,
+                    call_site: CallSite { number: 0 },
                 },
                 not_a_class,
             ),
@@ -1853,6 +1871,7 @@ fn an_instantiation_instruction_a_crafted_image_runs_raises_an_error() {
                     argument_base: destination,
                     argument_sources: vec![],
                     destination,
+                    call_site: CallSite { number: 0 },
                 },
                 None,
             ),
@@ -1862,6 +1881,7 @@ fn an_instantiation_instruction_a_crafted_image_runs_raises_an_error() {
                     argument_base: destination,
                     argument_sources: vec![],
                     destination,
+                    call_site: CallSite { number: 0 },
                 },
                 no_applied_level,
             ),

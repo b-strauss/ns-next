@@ -14653,6 +14653,23 @@ sends and the inline caches in machine code.
   445.4 ms, 434.6 to 436.4 ms and 436.3 to 438.6 ms, its time its
   `Float` arithmetic's. No micro source sends a bit operation, `\\` or
   `abs`, so none was timed.
+
+  The initializer cell took the initializer invocations out of the leaf
+  (the same plan, Task 8; [dispatch.md](dispatch.md), "The initializer
+  cell"; the initializer invocation below). One untimed iteration's
+  profile counted 12,095,589 initializer leaf calls of the Splay
+  driver's 23,904,719 counts, Havlak's 6,157,220, CD's 3,228,887 and
+  DeltaBlue's 432,148; with the cell the Splay driver counts 8, Havlak
+  167, CD 11 and DeltaBlue 23, the Splay driver 11.8 million counts in
+  all and Havlak 5.46 million. Interim measurement (one pinned build of
+  `master`, of the branch before the cell and of the branch with it,
+  `bench`, three rounds, the processes pinned to the performance
+  cores): the Splay driver at `--iterations 3` 2.405 to 2.449 s on
+  `master`, 2.377 to 2.381 s before the cell and 1.864 to 1.879 s with
+  it; Havlak 772.1 to 783.0 ms, 602.7 to 609.0 ms and 377.8 to 379.2
+  ms; `bench_send.ns` and `bench_loop.ns` at `--iterations 15` within
+  the rounds' spread on all three builds. No `bench_new*` source exists
+  in the repository, so none was timed.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
@@ -14697,13 +14714,27 @@ sends and the inline caches in machine code.
   `InitializeAppliedLevel` place their arguments on their slots, and
   `InitializeInstance` copies the factory's own above its window, where
   `Mutator::push_above` pushes the initializer, once the stack has room for
-  them; then the initializer leaf (`Leaf::Initializer`) decides the invocation
-  through the interpreter's own decision, counts and compiles the callee as
-  the miss leaf does, and answers its machine entry with the receiver, the
-  level and the body's kind in the machine words
-  (`Heap::hand_machine_initializer`, `CalleeKind`), the stub answering its
-  receiver for a decision that runs no code, or 0, at which the invocation
-  exits so that the interpreter raises the error or pushes the body. A passed
+  them; then, for `InitializeInstance` in a factory's body and for
+  `InitializeSuperclass`, the invocation reads its initializer cell
+  ([dispatch.md](dispatch.md), "The initializer cell"): it finds the class
+  object the decision starts at -- the factory's receiver, or the class
+  `steps` superclasses above the frame's current class -- compares its
+  application word with the cell's guard, walks the cell's level count up
+  from it, and calls the cell's entry with that level, the instance and the
+  cell's kind word stored into `CalleeKind` as the leaf stores them, calling
+  no leaf. A cell whose guard is vacant -- a decision that read a class
+  object of an irregular application, which machine code does not read
+  again (`inline_cache::initializers::INLINE_REREAD_LEVELS`, 0) -- or whose
+  entry is none, and every `InitializeAppliedLevel`, call the initializer
+  leaf (`Leaf::Initializer`), which takes the invocation from its cell in
+  Rust where the cell stands for it, or decides it through the interpreter's
+  own decision and records it there, counts and compiles the callee as the
+  miss leaf does, writes the cell afresh once its body is compiled, and
+  answers its machine entry with the receiver, the level and the body's kind
+  in the machine words (`Heap::hand_machine_initializer`, `CalleeKind`), the
+  stub answering its receiver for a decision that runs no code, or 0, at
+  which the invocation exits so that the interpreter raises the error or
+  pushes the body. A passed
   level's initializer takes no arguments and lies on the slots all the same.
   `CheckAppliedClause` runs through `Leaf::Step`, and `LoadEnclosingObject` is
   a template over the lexical walk `load_enclosing_object` makes, or

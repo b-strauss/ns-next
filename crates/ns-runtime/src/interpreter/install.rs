@@ -280,13 +280,17 @@ impl<'gc> Mutator<'gc> {
         // epoch tells a commit so, and the one cached is dropped.
         self.install_epoch += 1;
         self.prepared_install = None;
+        // The class objects the commit changed in place made their
+        // applications irregular (`Heap::class_changed_in_place`).
+        self.vacate_for_irregular_applications();
         // The install stress mode: every entry the scoped vacate kept is
         // what a lookup decides now, and every cell still copies its entry.
         #[cfg(debug_assertions)]
         if self.stress_install {
             let checked = self
                 .verify_caches_against_lookups()
-                .and_then(|()| self.caches.verify_cells(&self.heap, &self.jit));
+                .and_then(|()| self.caches.verify_cells(&self.heap, &self.jit))
+                .and_then(|()| self.heap.verify_regular_applications());
             if let Err(problem) = checked {
                 panic!("internal: after an install, {problem}");
             }

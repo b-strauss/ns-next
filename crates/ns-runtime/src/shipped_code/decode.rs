@@ -658,9 +658,11 @@ impl Decoder<'_> {
             33 => {
                 let instance = self.reader.u16();
                 let destination = self.reader.u16();
+                let call_site = self.call_site();
                 Instruction::InitializeInstance {
                     instance,
                     destination,
+                    call_site,
                 }
             }
             34 => Instruction::CompleteInstance {
@@ -677,12 +679,14 @@ impl Decoder<'_> {
                 let argument_base = self.reader.u16();
                 let argument_sources = self.registers();
                 let destination = self.reader.u16();
+                let call_site = self.call_site();
                 Instruction::InitializeSuperclass {
                     steps,
                     selector,
                     argument_base,
                     argument_sources,
                     destination,
+                    call_site,
                 }
             }
             37 => {
@@ -690,11 +694,13 @@ impl Decoder<'_> {
                 let argument_base = self.reader.u16();
                 let argument_sources = self.registers();
                 let destination = self.reader.u16();
+                let call_site = self.call_site();
                 Instruction::InitializeAppliedLevel {
                     steps,
                     argument_base,
                     argument_sources,
                     destination,
+                    call_site,
                 }
             }
             tag => panic!("internal: the embedded shipped code has instruction tag {tag}"),

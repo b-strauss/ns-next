@@ -762,10 +762,12 @@ impl Out {
             Instruction::InitializeInstance {
                 instance,
                 destination,
+                call_site,
             } => {
                 self.u8(33);
                 self.u16(*instance);
                 self.u16(*destination);
+                self.call_site(*call_site);
             }
             Instruction::CompleteInstance { instance } => {
                 self.u8(34);
@@ -782,6 +784,7 @@ impl Out {
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => {
                 self.u8(36);
                 self.u16(*steps);
@@ -789,18 +792,21 @@ impl Out {
                 self.u16(*argument_base);
                 self.registers(argument_sources);
                 self.u16(*destination);
+                self.call_site(*call_site);
             }
             Instruction::InitializeAppliedLevel {
                 steps,
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => {
                 self.u8(37);
                 self.u16(*steps);
                 self.u16(*argument_base);
                 self.registers(argument_sources);
                 self.u16(*destination);
+                self.call_site(*call_site);
             }
         }
     }

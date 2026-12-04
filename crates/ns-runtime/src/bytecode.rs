@@ -457,6 +457,7 @@ pub enum Instruction {
     InitializeInstance {
         instance: u16,
         destination: u16,
+        call_site: CallSite,
     },
     /// A factory body's completion: clears the under-construction mark the
     /// allocation set on the instance in `instance`, once its initializer
@@ -491,6 +492,7 @@ pub enum Instruction {
         argument_base: u16,
         argument_sources: Vec<u16>,
         destination: u16,
+        call_site: CallSite,
     },
     /// An initializer's initialization of a level a `<:` clause adds
     /// (§6.2): the own part of the level `steps` above the activation's
@@ -504,6 +506,7 @@ pub enum Instruction {
         argument_base: u16,
         argument_sources: Vec<u16>,
         destination: u16,
+        call_site: CallSite,
     },
 }
 
@@ -1197,6 +1200,29 @@ macro_rules! call_site_variants {
     };
 }
 
+/// `call_site_variants!` and the three initializer invocations, whose
+/// initializer cells are numbered among the sends: every variant that
+/// takes a slot in its family's range, which `feedback_site` and
+/// `feedback_site_mut` enumerate alike for the reason `call_site_variants!`
+/// exists.
+macro_rules! feedback_site_variants {
+    ($binding:ident) => {
+        call_site_variants!($binding)
+            | Instruction::InitializeInstance {
+                call_site: $binding,
+                ..
+            }
+            | Instruction::InitializeSuperclass {
+                call_site: $binding,
+                ..
+            }
+            | Instruction::InitializeAppliedLevel {
+                call_site: $binding,
+                ..
+            }
+    };
+}
+
 impl Instruction {
     /// A send's call site; `None` for every other instruction.
     pub fn call_site(&self) -> Option<CallSite> {
@@ -1206,13 +1232,26 @@ impl Instruction {
         }
     }
 
-    /// `call_site`'s mutable twin, for the one place that assigns a call
-    /// site rather than reads one (`EncodedBody::for_each_emitted_mut`,
-    /// through which the image decoder numbers call sites).
-    /// Shares `call_site_variants!` with `call_site` above.
-    pub fn call_site_mut(&mut self) -> Option<&mut CallSite> {
+    /// The feedback slot an instruction takes in its family's range: a
+    /// send's call site, or the initializer cell of `InitializeInstance`,
+    /// `InitializeSuperclass` and `InitializeAppliedLevel`, numbered among
+    /// the family's sends (`docs/design/dispatch.md`, "The initializer
+    /// cell"); `None` for every other instruction. What a family's size
+    /// counts and the image decoder numbers.
+    pub fn feedback_site(&self) -> Option<CallSite> {
         match self {
-            call_site_variants!(site) => Some(site),
+            feedback_site_variants!(site) => Some(*site),
+            _ => None,
+        }
+    }
+
+    /// `feedback_site`'s mutable twin, for the one place that assigns a
+    /// feedback slot rather than reads one (`EncodedBody::for_each_emitted_mut`,
+    /// through which the image decoder numbers them). Shares
+    /// `feedback_site_variants!` with `feedback_site` above.
+    pub fn feedback_site_mut(&mut self) -> Option<&mut CallSite> {
+        match self {
+            feedback_site_variants!(site) => Some(site),
             _ => None,
         }
     }
@@ -1441,7 +1480,7 @@ pub(crate) fn family_size_of(instructions: &[Instruction]) -> u32 {
         .iter()
         .map(|instruction| match instruction {
             Instruction::MakeClosure { code, .. } => code.family_size,
-            other => match other.call_site() {
+            other => match other.feedback_site() {
                 Some(site) if site != CallSite::UNCACHED => site.number + 1,
                 _ => 0,
             },
@@ -2179,7 +2218,11 @@ fn format_instruction(instruction: &Instruction) -> String {
         Instruction::InitializeInstance {
             instance,
             destination,
-        } => format!("InitializeInstance r{destination} <- r{instance} (arguments)"),
+            call_site,
+        } => format!(
+            "InitializeInstance r{destination} <- r{instance} (arguments) {}",
+            format_call_site(*call_site)
+        ),
         Instruction::CompleteInstance { instance } => format!("CompleteInstance r{instance}"),
         Instruction::CheckAppliedClause { steps, selector } => {
             format!("CheckAppliedClause steps {steps} #{selector}")
@@ -2190,18 +2233,22 @@ fn format_instruction(instruction: &Instruction) -> String {
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => format!(
-            "InitializeSuperclass r{destination} <- steps {steps} #{selector} ({})",
-            argument_slots(*argument_base, argument_sources)
+            "InitializeSuperclass r{destination} <- steps {steps} #{selector} ({}) {}",
+            argument_slots(*argument_base, argument_sources),
+            format_call_site(*call_site)
         ),
         Instruction::InitializeAppliedLevel {
             steps,
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => format!(
-            "InitializeAppliedLevel r{destination} <- steps {steps} ({})",
-            argument_slots(*argument_base, argument_sources)
+            "InitializeAppliedLevel r{destination} <- steps {steps} ({}) {}",
+            argument_slots(*argument_base, argument_sources),
+            format_call_site(*call_site)
         ),
     }
 }
@@ -2481,7 +2528,8 @@ mod tests {
     }
 
     /// The instructions of a compiled `new` disassemble as their names and
-    /// operands, and carry no call site.
+    /// operands, the initializers' feedback slots among them, and carry no
+    /// send's call site.
     #[test]
     fn the_instantiation_instructions_disassemble_with_their_operands() {
         let cases = [
@@ -2493,8 +2541,9 @@ mod tests {
                 Instruction::InitializeInstance {
                     instance: 2,
                     destination: 3,
+                    call_site: CallSite { number: 0 },
                 },
-                "InitializeInstance r3 <- r2 (arguments)",
+                "InitializeInstance r3 <- r2 (arguments) @0",
             ),
             (
                 Instruction::CompleteInstance { instance: 2 },
@@ -2514,8 +2563,9 @@ mod tests {
                     argument_base: 4,
                     argument_sources: vec![4],
                     destination: 5,
+                    call_site: CallSite { number: 0 },
                 },
-                "InitializeSuperclass r5 <- steps 2 #with: (r4)",
+                "InitializeSuperclass r5 <- steps 2 #with: (r4) @0",
             ),
             (
                 Instruction::InitializeAppliedLevel {
@@ -2523,13 +2573,20 @@ mod tests {
                     argument_base: 6,
                     argument_sources: vec![],
                     destination: 6,
+                    call_site: CallSite { number: 0 },
                 },
-                "InitializeAppliedLevel r6 <- steps 3 ()",
+                "InitializeAppliedLevel r6 <- steps 3 () @0",
             ),
         ];
         for (instruction, text) in cases {
             assert_eq!(format_instruction(&instruction), text);
+            // A feedback slot, not a send's call site.
             assert_eq!(instruction.call_site(), None);
+            let initializes = text.starts_with("Initialize");
+            assert_eq!(
+                instruction.feedback_site(),
+                initializes.then_some(CallSite { number: 0 })
+            );
         }
     }
 

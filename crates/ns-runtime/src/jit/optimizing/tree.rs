@@ -358,6 +358,7 @@ impl Walk<'_> {
             Target::Primitive { primitive, .. } => CalleeFacts::Primitive(*primitive),
             Target::NestedClass { .. }
             | Target::Factory { .. }
+            | Target::Initializer { .. }
             | Target::Vacant
             | Target::Polymorphic { .. }
             | Target::Megamorphic { .. } => CalleeFacts::Other,
@@ -512,7 +513,7 @@ fn target_is_private(target: &Target) -> bool {
         | Target::NestedClass { chain, .. }
         | Target::Primitive { chain, .. }
         | Target::Factory { chain, .. } => *chain == Chain::Private,
-        Target::Vacant => false,
+        Target::Vacant | Target::Initializer { .. } => false,
     }
 }
 

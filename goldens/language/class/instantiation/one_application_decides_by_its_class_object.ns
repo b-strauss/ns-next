@@ -1,0 +1,68 @@
+/// newspeak-spec.pdf 6.1: "It is a run time error if the message selector
+/// specified by the inheritance clause is not the selector of the primary
+/// factory of the class C."
+///
+/// E's superclass clause sends y: to Super, which answers C, whose primary
+/// factory is y:, in one Holder and the body-less D in the other. D's
+/// class object is the level its clause adds, C's mixin over Object, so it
+/// shares C's application -- and with it E's application in both holders
+/// -- but its primary factory is new. Every instantiation of E is decided
+/// by the class object its superclass clause names, however often E was
+/// instantiated over C before: each over D fails, each over C succeeds.
+class OneApplicationDecidesByItsClassObject = Object new (
+  |
+    t ::= nil.
+  |
+) (
+  class C y: w = Object new (
+    |
+      public a = w.
+    |
+  ) ()
+
+  class D = Object new <: C y: 7.
+
+  class Holder pick: useC = Object new (
+    |
+      useC = useC.
+    |
+  ) (
+    public Super = (
+      ^useC ifTrue: [C] ifFalse: [D].
+    )
+
+    public class E = Super y: 1 () ()
+
+    public make = (
+      ^E new a.
+    )
+  )
+
+  public warm = (
+    |
+      holder = Holder pick: true.
+      sum ::= 0.
+    |
+    1 to: 100 do: [:index | sum:: sum + holder make].
+    ^sum.
+  )
+
+  public other = (
+    ^[(Holder pick: false) make] on: Error do: [:error | error messageText].
+  )
+
+  public note: value = (
+    t
+        show: value printString;
+        newLine.
+  )
+
+  public main: platform args: arguments = (
+    t:: platform transcript.
+    note: warm.
+    note: other.
+    note: D new a.
+    note: warm.
+    note: other.
+  )
+)

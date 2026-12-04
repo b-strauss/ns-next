@@ -9,8 +9,11 @@
 //! not (`resolve.rs`).
 
 pub(crate) mod cells;
+mod initializers;
 #[cfg(debug_assertions)]
 mod verify;
+
+pub(crate) use initializers::InitializerRecord;
 
 use super::Arguments;
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,6 +133,16 @@ pub(crate) enum Target {
     Megamorphic {
         private: bool,
     },
+    /// An initializer invocation's decision, at its initializer cell
+    /// (`initializers`); its entry's guard is the instances id of the
+    /// application of the class object the decision started at. The record
+    /// lies beside the sites, at the site's index, and is the entry's only
+    /// where it carries `stamp` (`InlineCaches::initializer_record`): a
+    /// reference in the target would give every write of an entry the
+    /// record's drop, which grew the run loop by about 450 instructions.
+    Initializer {
+        stamp: u32,
+    },
 }
 
 /// What a nested-class entry records beside its slot, level and chain.
@@ -149,7 +162,7 @@ impl Target {
     /// `None` while the site is vacant and the decision not yet made.
     fn site_privacy(&self) -> Option<bool> {
         match self {
-            Target::Vacant => None,
+            Target::Vacant | Target::Initializer { .. } => None,
             Target::Polymorphic { private, .. } | Target::Megamorphic { private } => Some(*private),
             Target::Method { chain, .. }
             | Target::Slot { chain, .. }
@@ -402,6 +415,15 @@ pub(crate) struct InlineCaches {
     /// (`CacheStatistics`).
     site_slides: u64,
     sites_moved: u64,
+    /// How many initializer invocations the interpreter or the initializer
+    /// leaf took from their cells without deciding (`CacheStatistics`).
+    pub(crate) initializer_hits: u64,
+    /// The record of each initializer entry, at its site's index, with the
+    /// stamp its target carries; a stale one, at a site vacated or filled
+    /// since, is never read (`initializer_record`).
+    initializer_records: Vec<Option<Rc<InitializerRecord>>>,
+    /// The stamp the next initializer entry carries.
+    next_initializer_stamp: u32,
     /// Whether a full collection slides whenever any range is free, not
     /// only once a quarter of the table is: the collect stress mode's
     /// (`Interpreter::set_stress_collect`), so that its collections
@@ -438,6 +460,9 @@ impl InlineCaches {
             loose_ranges: BTreeMap::new(),
             site_slides: 0,
             sites_moved: 0,
+            initializer_hits: 0,
+            initializer_records: Vec::new(),
+            next_initializer_stamp: 0,
             #[cfg(debug_assertions)]
             eager_slides: false,
         }
@@ -869,9 +894,16 @@ impl InlineCaches {
                 *feedback_base = slide.remap_base(*feedback_base);
             }
         };
-        for entry in &mut self.sites {
+        for (index, entry) in self.sites.iter_mut().enumerate() {
+            // An initializer record names its callee's base, behind the
+            // reference its target shares: decided afresh instead.
+            if matches!(entry.target, Target::Initializer { .. }) {
+                *entry = CacheEntry::vacant();
+                self.cells.write_site(index, Cell::VACANT);
+            }
             remap_target(&mut entry.target);
         }
+        self.initializer_records.clear();
         for slots in &mut self.pool {
             for slot in slots {
                 remap_target(&mut slot.target);
@@ -993,6 +1025,7 @@ impl InlineCaches {
                     self.cells.write_block_cell(block, position, cell);
                 }
             }
+            Target::Initializer { .. } => self.refresh_initializer_cell(index, jit),
             _ if entry.guard == guard => {
                 let cell = Cell {
                     entry: jit::cell_entry(jit, entry),
@@ -1031,10 +1064,14 @@ impl InlineCaches {
             return;
         }
         let named = |address: u64| addresses.binary_search(&address).is_ok();
-        for (index, entry) in self.sites.iter().enumerate() {
+        for index in 0..self.sites.len() {
             let cell = self.cells.site(index);
             if named(cell.entry) {
-                let entry = jit::cell_entry(jit, entry);
+                if matches!(self.sites[index].target, Target::Initializer { .. }) {
+                    self.refresh_initializer_cell(index, jit);
+                    continue;
+                }
+                let entry = jit::cell_entry(jit, &self.sites[index]);
                 self.cells.write_site(index, Cell { entry, ..cell });
             }
         }
@@ -1079,11 +1116,19 @@ impl InlineCaches {
     /// compaction at every safepoint read each of them.
     pub(crate) fn remap_cell_entries(&mut self, plan: &crate::jit::zone::CompactionPlan) {
         for index in 0..self.sites.len() {
-            if matches!(self.sites[index].target, Target::Vacant) {
-                continue;
-            }
+            let initializer = match self.sites[index].target {
+                Target::Vacant => continue,
+                Target::Initializer { .. } => true,
+                _ => false,
+            };
             let cell = self.cells.site(index);
-            let entry = plan.remap(cell.entry);
+            // A freed body's initializer cell names no stub: the
+            // initializer leaf decides its invocation instead.
+            let entry = if initializer {
+                plan.remap_row(cell.entry)
+            } else {
+                plan.remap(cell.entry)
+            };
             if entry != cell.entry {
                 self.cells.write_site(index, Cell { entry, ..cell });
             }
@@ -1285,6 +1330,7 @@ impl InlineCaches {
         self.free_blocks.clear();
         self.global.clear(&mut self.cells);
         self.verified_slot_level = None;
+        self.initializer_records.clear();
     }
 
     /// Vacates exactly the entries that name an id a collection freed
@@ -1382,6 +1428,7 @@ impl InlineCaches {
             loose_ranges: self.loose_ranges.len(),
             site_slides: self.site_slides,
             sites_moved: self.sites_moved,
+            initializer_hits: self.initializer_hits,
         }
     }
 
@@ -1457,6 +1504,11 @@ pub struct CacheStatistics {
     /// sites they moved in all (`InlineCaches::plan_slide`).
     pub site_slides: u64,
     pub sites_moved: u64,
+    /// How many initializer invocations were taken from their initializer
+    /// cells in Rust -- by the interpreter or the initializer leaf --
+    /// without deciding; machine code's inline hits are not counted
+    /// (`docs/design/dispatch.md`, "The initializer cell").
+    pub initializer_hits: u64,
 }
 
 /// One live range of a slide: where it starts, how many sites it has, and
@@ -1540,6 +1592,10 @@ impl SiteSlide {
 /// names no id but its entry's guard.
 fn target_names(target: &Target, stale: &StaleIds) -> bool {
     match target {
+        // A decision reads the start's chain and the mixins of its levels,
+        // any of which an install or a reclaimed id may have changed: it is
+        // decided afresh after every one.
+        Target::Initializer { .. } => true,
         Target::Slot {
             level,
             recorded_guard,
@@ -2166,8 +2222,12 @@ fn materialize<'gc>(
             _ => return None,
         },
         // Site states are guarded by `VACANT`, which no receiver has, so a
-        // guard that matched never names one.
-        Target::Vacant | Target::Polymorphic { .. } | Target::Megamorphic { .. } => return None,
+        // guard that matched never names one; and no send's site holds an
+        // initializer's decision.
+        Target::Vacant
+        | Target::Polymorphic { .. }
+        | Target::Megamorphic { .. }
+        | Target::Initializer { .. } => return None,
     })
 }
 
@@ -3530,6 +3590,9 @@ fn cell_level(target: &Target) -> u64 {
         | Target::Primitive { level, .. } => u64::from(*level),
         Target::Polymorphic { block, .. } => u64::from(*block),
         Target::Vacant
+        // An initializer cell is written from its record alone
+        // (`initializers::initializer_cell`).
+        | Target::Initializer { .. }
         | Target::Megamorphic { .. }
         | Target::Slot { .. }
         | Target::Factory { .. } => 0,
@@ -3788,6 +3851,11 @@ impl InlineCaches {
                 }
                 let found = Cell::from_words(words);
                 visit(found.entry);
+                // Checked against its record by the site's walk below; a
+                // block holding one is refused there as a site state.
+                if matches!(entry.target, Target::Initializer { .. }) {
+                    return Ok(Some(found));
+                }
                 match expected_cell(entry.guard, &entry.target, found, application_of, jit) {
                     Ok(Some(expected)) if !cell_may_be(found, expected, jit) => Err(format!(
                         "{}: the cell reads {found:?}, its entry's is {expected:?}",
@@ -3804,7 +3872,31 @@ impl InlineCaches {
             .zip(site_words.as_chunks::<{ cells::CELL_WORDS }>().0)
             .enumerate()
         {
-            if let Some(found) = check_cell(entry, words, &|| format!("site {index}"))? {
+            let checked = check_cell(entry, words, &|| format!("site {index}"))?;
+            if let (Target::Initializer { stamp }, Some(found)) = (&entry.target, checked) {
+                let stamp = *stamp;
+                let Some(record) = self.initializer_record(index, stamp) else {
+                    return Err(format!(
+                        "site {index}: an initializer entry without its record"
+                    ));
+                };
+                // Its entry word may still be 0 for a body compiled since,
+                // which the initializer leaf writes when it finds it
+                // (`refresh_initializer_cell`).
+                let expected = initializers::initializer_cell_noting(jit, record, false);
+                let alike = Cell {
+                    entry: expected.entry,
+                    ..found
+                } == expected
+                    && (found.entry == expected.entry || found.entry == 0);
+                if !alike || application_of(record.application_word) != Some(entry.guard) {
+                    return Err(format!(
+                        "site {index}: the initializer cell reads {found:?}, its entry's is {expected:?}"
+                    ));
+                }
+                continue;
+            }
+            if let Some(found) = checked {
                 verify_site_state_cell(entry, found, jit)
                     .map_err(|problem| format!("site {index}: {problem}"))?;
             }
@@ -3919,6 +4011,9 @@ fn expected_cell(
     let chain = match target {
         Target::Vacant => return Ok(Some(Cell::VACANT)),
         Target::Polymorphic { .. } | Target::Megamorphic { .. } => return Ok(None),
+        Target::Initializer { .. } => {
+            unreachable!("internal: an initializer cell is checked on its own")
+        }
         Target::Method { chain, .. }
         | Target::Slot { chain, .. }
         | Target::NestedClass { chain, .. }
@@ -4004,7 +4099,10 @@ fn sent_selector(instruction: &Instruction) -> Option<Symbol> {
 /// `target` in the test view; `None` for a site state.
 fn cached_target(target: &Target) -> Option<CachedTarget> {
     let (kind, chain) = match target {
-        Target::Vacant | Target::Polymorphic { .. } | Target::Megamorphic { .. } => return None,
+        Target::Vacant
+        | Target::Polymorphic { .. }
+        | Target::Megamorphic { .. }
+        | Target::Initializer { .. } => return None,
         Target::Factory { chain, .. } => (CachedTargetKind::Factory, *chain),
         Target::Method { method, chain, .. } => (CachedTargetKind::Method(method.selector), *chain),
         Target::Slot { field, chain, .. } => (CachedTargetKind::Slot { field: *field }, *chain),

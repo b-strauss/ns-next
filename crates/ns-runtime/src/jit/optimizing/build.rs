@@ -2134,9 +2134,11 @@ fn relocate(
         SnapshotInstruction::InitializeInstance {
             instance,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeInstance {
             instance: moved(instance),
             destination: moved(destination),
+            call_site,
         },
         SnapshotInstruction::CompleteInstance { instance } => {
             SnapshotInstruction::CompleteInstance {
@@ -2152,23 +2154,27 @@ fn relocate(
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeSuperclass {
             steps,
             selector,
             argument_base: moved(argument_base),
             argument_sources: all(&argument_sources),
             destination: moved(destination),
+            call_site,
         },
         SnapshotInstruction::InitializeAppliedLevel {
             steps,
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeAppliedLevel {
             steps,
             argument_base: moved(argument_base),
             argument_sources: all(&argument_sources),
             destination: moved(destination),
+            call_site,
         },
         SnapshotInstruction::MakeClosure {
             destination,

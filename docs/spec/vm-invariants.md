@@ -1844,7 +1844,12 @@ key, with every handle taken out, and a hit runs the one action a miss
 runs on that resolution rebuilt from the entry; nothing about a send's
 target is decided at a hit that the lookup did not decide, a resolution
 that answers nothing is never recorded, and neither is a key whose guard
-is none.
+is none. An initializer invocation's cell likewise records the step its
+decision answered, keyed by the application of the class object the
+decision starts at, never a decision that raised; it is taken by one
+compare only where every class object the decision read belongs to an
+application all of whose class objects read alike, and otherwise only
+where every level of the chain from the start reads again as recorded.
 
 Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 [`runtime.send`](runtime.md#r-runtime.send),
@@ -1861,6 +1866,10 @@ makes that the key does not cover is made afresh on every send, hit or
 miss, by the interpreter and machine code alike: the class object's
 format, builtin field and value refusal at an instantiation, a
 primitive's payload check, and a method's fast path read off the method.
+An initializer cell's record covers what its key does not -- the applied
+clause, named class, superclass and primary factory of each class object
+of the chain -- by the regularity of the chain's applications or by
+reading the chain again at every hit.
 
 Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 [`runtime.instantiate`](runtime.md#r-runtime.instantiate),
@@ -1946,7 +1955,9 @@ enclosing application, a slot target's level or the guard it recorded,
 or the verified pair -- and the nested-class accessor entries naming a
 declaration version it replaces, and keeps every other entry; the bulk
 forward's leaf, a breakpoint's switch of a method's fast path and the
-cache stress mode vacate every site and the global cache. Invalidation
+cache stress mode vacate every site and the global cache. Every install
+and every application that stops being one whose class objects all read
+alike vacates every initializer cell. Invalidation
 keeps every family's range, since running activations keep their
 bases, and every cache carries the mixin application, never a class
 object or a method body, as its dependency key.
@@ -2572,7 +2583,10 @@ send or the receiver, written afresh whenever that state changes under
 it -- an install, a retirement, an abandonment, a revival, a freeing, a
 compaction's remap -- freed code's cells naming the miss stub, and the
 megamorphic stub probing exactly as the global cache does through rows
-written and swapped with its entries.
+written and swapped with its entries. An initializer cell's entry may name
+none, so that the initializer leaf decides, where its body has no machine
+code or was freed, and until the leaf finds the body compiled and writes
+the cell afresh.
 
 Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 [`runtime.send`](runtime.md#r-runtime.send)

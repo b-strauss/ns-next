@@ -403,6 +403,8 @@ ns_runtime::for_each_lowering! {
     /// so there `run` exits at once and is never entered. The backward
     /// jumps' trigger is set past the loop's 1,000 turns, so that the
     /// first run's loop does not compile `run` first (`jit::at_back_edge`).
+    /// The stress modes that compile every body at its first entry
+    /// (`MODES_THAT_COMPILE_AT_FIRST_ENTRY`) compiled it in the first run.
     fn a_body_that_loops_is_entered_at_its_second_entry(lowering) {
         let source = indoc! {"
             class Subject = Object new () (
@@ -427,7 +429,13 @@ ns_runtime::for_each_lowering! {
         let done = since(interpreter.jit_statistics(), before);
         if lowering == Lowering::Optimized {
             assert!(done.machine_entries > 0, "the loop runs in machine code");
-            assert!(done.compiled_bodies >= 1, "`run`, at its second entry");
+            assert!(
+                done.compiled_bodies >= 1
+                    || MODES_THAT_COMPILE_AT_FIRST_ENTRY
+                        .into_iter()
+                        .any(the_stress_mode_is_on),
+                "`run`, at its second entry"
+            );
         }
     }
 }
@@ -436,7 +444,9 @@ ns_runtime::for_each_lowering! {
     /// The default trigger, without the stress setting: `run` has no
     /// loop, but its code runs to a compiled send and a return before it
     /// exits, so the second run compiles it and the third, a push by the
-    /// host, enters its machine code. The reference lowering sends
+    /// host, enters its machine code. `Subject`'s factory body, which the
+    /// host's instantiation runs (`Mutator::decide_instantiation`), is
+    /// compiled at its second entry too. The reference lowering sends
     /// uncached, so there `run` exits at once.
     fn a_straight_line_method_with_a_send_is_entered_at_a_push(lowering) {
         let (mut interpreter, class) = load_with(THREE_ANSWERS, lowering);
@@ -447,7 +457,10 @@ ns_runtime::for_each_lowering! {
         assert_eq!(run(&mut interpreter, &class), 42);
         let done = since(interpreter.jit_statistics(), before);
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
-            assert_eq!(done.compiled_bodies, 1, "`run`, at its second entry");
+            assert_eq!(
+                done.compiled_bodies, 2,
+                "`run` and the host's factory body, at their second entries"
+            );
             assert_eq!(done.bodies_exiting_at_once, 0);
             assert!(done.machine_entries >= 2, "a push enters `run`: {}", done.machine_entries);
         }
@@ -3643,6 +3656,11 @@ const MODES_THAT_POLL_OUT: [&str; 8] = [
     "EXIT", "MOVES", "CACHES", "COLLECT", "SCAVENGE", "SUSPEND", "ZONE", "PAUSE",
 ];
 
+/// The stress modes under which every body is compiled at its first
+/// entry: the JIT stress mode, and the optimize stress mode, which the
+/// deopt and invalidate stress modes turn on with them.
+const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 4] = ["JIT", "OPTIMIZE", "DEOPT", "INVALIDATE"];
+
 /// Whether the environment turns `mode`'s stress mode on.
 fn the_stress_mode_is_on(mode: &str) -> bool {
     std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
@@ -6617,14 +6635,15 @@ ns_runtime::for_each_lowering! {
                 "`run` calls both factories through their cells: {}",
                 statistics.compiled_calls
             );
-            // Five initializer invocations a turn, and the cold check of
-            // `Point`'s first own slot on a `Point3`, whose own class is not
-            // the level its frame was entered at.
+            // The five initializer invocations a turn hit their cells
+            // inline; only the cold check of `Point`'s first own slot on a
+            // `Point3`, whose own class is not the level its frame was
+            // entered at, calls a leaf.
             assert_eq!(
-                statistics.leaf_calls, 6000,
+                statistics.leaf_calls, 1000,
                 concat!(
-                    "each instance is bumped inline, and only the initializer leaf and one ",
-                    "own-slot check a turn are called"
+                    "each instance is bumped inline and initialized through its cells, and only ",
+                    "one own-slot check a turn is called"
                 )
             );
         }

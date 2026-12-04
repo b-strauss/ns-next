@@ -541,6 +541,7 @@ fn the_factory_body_allocates_initializes_and_returns_the_instance() {
             Instruction::InitializeInstance {
                 instance: 15,
                 destination: 16,
+                call_site: CallSite { number: 0 },
             },
             Instruction::CompleteInstance { instance: 15 },
             Instruction::Return { register: 15 },
