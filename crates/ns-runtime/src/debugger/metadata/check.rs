@@ -284,7 +284,6 @@ fn describe(level: &str, body: &Checked) -> String {
     format!("{level}{side}{member}{block}")
 }
 
-/// Holds `metadata`, the tables of `body`, to their invariants.
 /// The items of the inline block whose literal stands at `block` in
 /// `text`, by their spans, in the order `Lowerer::lower_inline_items`
 /// lowers them: the initializer of each temporary that has one, in
@@ -327,14 +326,17 @@ fn inline_items(text: &str, block: Span) -> Result<Vec<Span>, String> {
 /// Checks the records of `items`, an inline block's items
 /// (`inline_items`), that start in its copy at `instructions`: taken in
 /// the order they were recorded, at rising instructions none of which
-/// two of them share, they are one or more runs, each the items from one
-/// on to the block's end. The first run is the copy itself, from the
-/// block's first item or from where a jump into the copy lands; each
-/// later one is a split block's second copy lowered inside the first's
-/// range, from where its fallback paths' jumps land. A run that does not
-/// start at the first item starts with a record holding the target of a
-/// jump from outside it -- the fallback path of the conditional the
-/// copy goes on from -- so that a run is never cut short at its start. A
+/// two of them share, they are one or more runs -- none where the block
+/// has no item -- each the items from one on to the block's end. The
+/// first run is the copy itself, from the block's first item or from
+/// where a jump into the copy lands; each later one is a split block's
+/// second copy lowered inside the first's range, from where its fallback
+/// paths' jumps land. A run that does not start at the first item starts
+/// with a record holding the target of a jump from another lowering of
+/// the same item -- the fallback path of the conditional the copy goes on
+/// from, in a record of that statement's elsewhere -- so that a run is
+/// never cut short at its start: a join's or a loop's exit jump into the
+/// next statement comes from the statement's own record, not another's. A
 /// record that lowers to no instruction, the block's value read in place,
 /// stands at the copy's end or where the next begins. Answers whether a
 /// run starts at the first item.
@@ -371,12 +373,20 @@ fn check_inline_copy(
     {
         return refused("records statements that overlap");
     }
+    if records.is_empty() && !items.is_empty() {
+        return refused("records none of the block's items");
+    }
     let landed_in = |record: &super::StatementEntry| {
         (0..code.instruction_count()).any(|index| {
             let index_word = u32::try_from(index).unwrap_or(u32::MAX);
             !record.instructions.contains(&index_word)
                 && crate::bytecode::jump_target(&code.instruction(index))
                     .is_some_and(|target| record.instructions.contains(&target))
+                && metadata.statements.iter().any(|other| {
+                    other.span == record.span
+                        && other.instructions != record.instructions
+                        && other.instructions.contains(&index_word)
+                })
         })
     };
     let mut from_the_first = false;
@@ -403,6 +413,7 @@ fn check_inline_copy(
     Ok(from_the_first || items.is_empty())
 }
 
+/// Holds `metadata`, the tables of `body`, to their invariants.
 fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(), String> {
     let code = &body.code;
     let length = u32::try_from(code.instruction_count()).map_err(|_| "too many instructions")?;
@@ -1140,17 +1151,58 @@ mod tests {
         });
     }
 
-    // spec: vm.compiler.debug-tables-describe-their-body
-    // spec: vm.compiler.inlined-temporaries-split
-    #[test]
-    fn a_statement_recorded_in_another_copy_of_its_block_fails_the_check() {
-        // The inner block is lowered in each copy of the split loop body,
-        // a copy of its own each, and twice in the second: every
-        // statement record moved onto a twin's instructions, dropped, or
-        // swapped with another's instructions is refused, whether the
-        // statement sends or not, and whether it lies in a block lowered
-        // inline or in the method itself.
-        let mut interpreter = loaded_from(NESTED_SPLIT, Lowering::Optimized);
+    /// `NESTED_SPLIT` whose inner block begins with a conditional that
+    /// sends nothing, whose join jumps to the next statement.
+    const PREFIXED_SPLIT: &str = indoc! {"
+        class Root = Object new (
+        ) (
+          public m: receiver = (
+            | turn ::= 0. |
+            [turn < 2] whileTrue: [
+              | total |
+              total:: turn.
+              true ifTrue: [
+                | inner |
+                true ifTrue: [inner:: 7].
+                inner:: total.
+                receiver ifTrue: [inner:: inner + 1. total:: total + inner].
+                inner printString.
+              ].
+              turn:: turn + 1.
+            ].
+          )
+        ) : ()
+    "};
+
+    /// `PREFIXED_SPLIT` with a loop that sends nothing, whose exit jumps
+    /// to the next statement, in place of the conditional.
+    const LOOP_PREFIXED_SPLIT: &str = indoc! {"
+        class Root = Object new (
+        ) (
+          public m: receiver = (
+            | turn ::= 0. |
+            [turn < 2] whileTrue: [
+              | total |
+              total:: turn.
+              true ifTrue: [
+                | inner |
+                [inner isNil] whileTrue: [inner:: 7].
+                inner:: total.
+                receiver ifTrue: [inner:: inner + 1. total:: total + inner].
+                inner printString.
+              ].
+              turn:: turn + 1.
+            ].
+          )
+        ) : ()
+    "};
+
+    /// Every alteration of the statement records of `Root>>m:` of
+    /// `source` the check accepts: each record moved onto a twin's
+    /// instructions -- the same statement lowered in another copy --,
+    /// dropped, or swapped with another statement's instructions.
+    fn accepted_alterations(source: &str) -> Vec<String> {
+        let mut interpreter = loaded_from(source, Lowering::Optimized);
         interpreter.enter(|mutator| {
             let root = mutator
                 .heap
@@ -1168,24 +1220,22 @@ mod tests {
                 member: method.member.clone(),
             };
             let metadata = (*Cache::metadata(mutator, &method.code, &origin).expect("the tables")).clone();
-            assert_eq!(check_tables(&method, &metadata, NESTED_SPLIT), Ok(()));
+            assert_eq!(check_tables(&method, &metadata, source), Ok(()));
             let altered = |statements: Vec<super::super::StatementEntry>| {
                 let mut altered = metadata.clone();
                 altered.statements = statements.into();
-                check_tables(&method, &altered, NESTED_SPLIT)
+                check_tables(&method, &altered, source)
             };
             let records = metadata.statements.to_vec();
             let named = |index: usize| {
                 format!(
                     "{:?} at {:?}",
-                    records[index].span.text(NESTED_SPLIT),
+                    records[index].span.text(source),
                     records[index].instructions
                 )
             };
             let mut accepted = Vec::new();
             for (index, record) in records.iter().enumerate() {
-                // Recorded at a twin's instructions -- the same statement
-                // lowered in another copy.
                 for (twin, other) in records.iter().enumerate() {
                     if twin != index
                         && other.span == record.span
@@ -1198,15 +1248,12 @@ mod tests {
                         }
                     }
                 }
-                // Not recorded at all.
                 let mut dropped = records.clone();
                 dropped.remove(index);
                 if altered(dropped).is_ok() {
                     accepted.push(format!("{} dropped", named(index)));
                 }
-                // Recorded at another statement's instructions, and that
-                // one at its: two records of one statement swapped are the
-                // same records.
+                // Two records of one statement swapped are the same records.
                 for (other_index, other) in records.iter().enumerate().skip(index + 1) {
                     if other.span != record.span {
                         let mut swapped = records.clone();
@@ -1222,7 +1269,24 @@ mod tests {
                     }
                 }
             }
+            accepted
+        })
+    }
+
+    // spec: vm.compiler.debug-tables-describe-their-body
+    // spec: vm.compiler.inlined-temporaries-split
+    #[test]
+    fn a_statement_recorded_in_another_copy_of_its_block_fails_the_check() {
+        // The inner block is lowered in each copy of the split loop body,
+        // a copy of its own each, and twice in the second: every
+        // statement record moved onto a twin's instructions, dropped, or
+        // swapped with another's instructions is refused, whether the
+        // statement sends or not, whether a jump into the next statement
+        // ends it, and whether it lies in a block lowered inline or in the
+        // method itself.
+        for source in [NESTED_SPLIT, PREFIXED_SPLIT, LOOP_PREFIXED_SPLIT] {
+            let accepted = accepted_alterations(source);
             assert!(accepted.is_empty(), "accepted: {accepted:#?}");
-        });
+        }
     }
 }

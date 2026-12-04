@@ -1860,19 +1860,24 @@ not.
   own text, parsed again, declares them (`inline_items`: each
   initializer, each simultaneous temporary's resolution, each
   statement), never to the records themselves: its records, in the
-  order they were made at rising instructions none share, are runs each
-  of the items from one on to the block's end, the first from the
-  block's first item or from where a jump lands, each later one a split
-  block's second copy lowered inside the first's range, which also starts
-  where a jump from outside lands (`check_inline_copy`); some copy starts
-  at the first item; and every send of the block in a copy lies in a
-  record of its innermost statement in that copy. A method's or a
+  order they were made at rising instructions none share, are one or
+  more runs -- a copy of a block with items recording none is refused --
+  each of the items from one on to the block's end, the first the copy
+  itself, each later one a split block's second copy lowered inside the
+  first's range; a run that does not start at the first item starts
+  with a record a jump lands in from another record of the same item --
+  the fallback path's, from that statement's lowering in the other copy
+  -- never from the record before it, whose join or loop exit jumps to
+  the next statement too (`check_inline_copy`); some copy starts at the
+  first item; and every send of the block in a copy lies in a record of
+  its innermost statement in that copy. A method's or a
   block's own statements are recorded at rising instructions in source
   order, a simultaneous temporary's resolution the one record that
   repeats a span. So a record moved onto another copy, dropped, or
   swapped with another is refused, with or without a send
   (`a_statement_recorded_in_another_copy_of_its_block_fails_the_check`
-  tries every such change of one method); a dropped record of the body's
+  tries every such change of three methods, two whose split block starts
+  with a conditional or a loop that sends nothing); a dropped record of the body's
   own statement is refused where one of the code's statement ranges
   starts at it. Only a body past a compiler limit, which raises
   `Literal::BodyTooLarge` first and records no tables, may have none.
