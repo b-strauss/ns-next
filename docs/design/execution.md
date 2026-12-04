@@ -14942,7 +14942,7 @@ sends and the inline caches in machine code.
   pushes the body. A passed
   level's initializer takes no arguments and lies on the slots all the same.
   `CheckAppliedClause` runs through `Leaf::Step`, but where the cell's
-  record or the leaf's decision verified every check of the body's opening
+  record or the leaf, deciding afresh, verified every check of the body's opening
   run: the kind word then carries `Heap::CLAUSES_VERIFIED`, which
   `record_frame_kind` strips and the prologue reads to go on past the run
   ([dispatch.md](dispatch.md), "The initializer cell";

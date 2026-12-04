@@ -3635,7 +3635,7 @@ impl<'gc> Heap<'gc> {
     ) -> ClassReference<'gc> {
         debug_assert!(
             self.chain_step_conforms(&class.application, class.superclass),
-            "internal: a class object's superclass belongs to its application's superclass              (`r[vm.dispatch.class-chain-is-application-chain]`)"
+            "internal: a class object's superclass belongs to its application's superclass (`r[vm.dispatch.class-chain-is-application-chain]`)"
         );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
@@ -3660,7 +3660,7 @@ impl<'gc> Heap<'gc> {
     ) -> ClassReference<'gc> {
         debug_assert!(
             self.chain_step_conforms(&class.application, class.superclass),
-            "internal: a class object's superclass belongs to its application's superclass              (`r[vm.dispatch.class-chain-is-application-chain]`)"
+            "internal: a class object's superclass belongs to its application's superclass (`r[vm.dispatch.class-chain-is-application-chain]`)"
         );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
@@ -3742,7 +3742,7 @@ impl<'gc> Heap<'gc> {
         let dispatch_id = class.application.dispatch_ids.instances;
         debug_assert!(
             self.chain_step_conforms(&class.application, class.superclass),
-            "internal: a class object's superclass belongs to its application's superclass              (`r[vm.dispatch.class-chain-is-application-chain]`)"
+            "internal: a class object's superclass belongs to its application's superclass (`r[vm.dispatch.class-chain-is-application-chain]`)"
         );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
@@ -6900,7 +6900,7 @@ impl<'gc> Heap<'gc> {
         {
             assert!(
                 self.chain_step_conforms(application, self.class_superclass(class)),
-                "internal: the superclass of a class object of {} belongs to another                  application than its application's superclass                  (`r[vm.dispatch.class-chain-is-application-chain]`)",
+                "internal: the superclass of a class object of {} belongs to another application than its application's superclass (`r[vm.dispatch.class-chain-is-application-chain]`)",
                 application.mixin.name
             );
         }
@@ -8173,6 +8173,11 @@ impl<'gc> Heap<'gc> {
     /// (the root rule, `resolver::root_clause_defect`), so linking a
     /// subclass to an already-loaded sibling *user-defined* class has to
     /// happen by hand on the class-object chain `super`/`instantiate` walk.
+    /// It checks nothing of the chain itself
+    /// (`r[vm.dispatch.class-chain-is-application-chain]`): each caller sets
+    /// the superclass before the application it applies over it, and the
+    /// kernel phase, the install and `class_set_application` check the pair
+    /// once it is whole.
     pub fn class_set_superclass(
         &mut self,
         class: ClassReference<'gc>,
@@ -8322,11 +8327,10 @@ impl<'gc> Heap<'gc> {
         if !self.class_install_application(class, application) {
             return false;
         }
-        // A caller that sets both sets the superclass first; a placeholder
-        // without one has no step to check yet.
-        if self.class_superclass(class).is_some() {
-            self.debug_check_class_chain(class);
-        }
+        // A caller that sets both sets the superclass first, so the step is
+        // whole here, a class without a superclass under an application
+        // with one refused as well.
+        self.debug_check_class_chain(class);
         let dispatch_id = self.header_dispatch_id(class);
         let ranges = self.space.occupied();
         let words = self.space.words_mut();

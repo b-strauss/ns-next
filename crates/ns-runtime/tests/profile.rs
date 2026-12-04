@@ -1873,17 +1873,18 @@ fn an_instantiation_over_eight_or_nine_clauses_runs_no_clause_check_in_machine_c
 /// A chain of `depth` subclasses, each adding a slot, the deepest made
 /// `iterations` times.
 fn subclass_chain(depth: usize, iterations: usize) -> String {
-    let mut classes = String::from(
-        "  class C0 = Object new (| public s0 ::= 0. |) ()
+    let classes = (0..depth)
+        .map(|level| match level.checked_sub(1) {
+            None => "  class C0 = Object new (| public s0 ::= 0. |) ()".to_owned(),
+            Some(previous) => {
+                format!("  class C{level} = C{previous} new (| public s{level} ::= {level}. |) ()")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
 ",
-    );
-    for level in 1..depth {
-        classes.push_str(&format!(
-            "  class C{level} = C{previous} new (| public s{level} ::= {level}. |) ()
-",
-            previous = level - 1
-        ));
-    }
+        );
     let last = depth - 1;
     formatdoc! {"
         class Chain = Object new () (

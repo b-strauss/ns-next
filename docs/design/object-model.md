@@ -3190,11 +3190,22 @@ or changes a class object keeps it so -- an application is applied over
 the application of the very class object made its superclass, by
 `nested.rs`, `instantiate.rs`, `metaclass.rs`, the kernel phase, the
 install's `reapply` and re-parenting and the decoder -- and a debug build
-checks it at each (`Heap::debug_check_class_chain`, the allocators'
-assertions). A class object is never forwarded (`may_be_forwarded`
-refuses a class), and no mirror writes a superclass. Only a host's Rust
-API can build a class object over another application's chain, which the
-check refuses where the application is set.
+checks it once the change is whole (`Heap::debug_check_class_chain`):
+every class object an allocator makes, every class object the kernel
+phase fills, the install re-applies or re-parents and the decoder
+fills, and every application `Heap::class_set_application` sets, in
+both directions -- a superclass of another application, and a class
+without a superclass under an application with one. A class object is
+never forwarded (`may_be_forwarded` refuses a class), and no mirror
+writes a superclass. `Heap::class_set_superclass` and
+`class_clear_superclass` check nothing themselves, since the kernel
+phase and the install set a superclass before the application they
+apply over it and check the pair after; a host's Rust API that calls
+them alone, on a class object whose application is already set, is the
+one way to build a class object over another application's chain
+unchecked, and two image tests do so on purpose, to hold the encoder's
+refusal of a root and the root rule's check to a class object over
+`Array` or `Value` no program can make.
 
 A display names no reclaimed index: a full collection keeps a live
 application's superclass applications live with it (`reclaim_ids`, step

@@ -1301,7 +1301,7 @@ mod tests {
         );
         assert!(
             records.contains(&(Some(0), 3)) && records.contains(&(Some(0), 1)),
-            "the full initializers' records read their three clause levels, the applied              levels' their own: {records:?}"
+            "the full initializers' records read their three clause levels, the applied levels' their own: {records:?}"
         );
         assert_eq!(interpreter.verify_cells(), Ok(()));
     }

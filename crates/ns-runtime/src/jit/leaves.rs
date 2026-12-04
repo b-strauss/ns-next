@@ -760,9 +760,11 @@ fn initializer_in(
             if let Some(index) = slot.index() {
                 mutator.caches.refresh_initializer_cell(index, &mutator.jit);
             }
-            // The decision's verification of the body's run of
-            // `CheckAppliedClause`, which the record holds where the cell
-            // stood for the invocation, made again where it did not.
+            // The verification of the body's run of `CheckAppliedClause`,
+            // decided afresh at every leaf invocation, a record's hit
+            // included: `Step` does not carry the record's bit, and the
+            // leaf's path is the cold one (`dispatch.md`, "The initializer
+            // cell").
             let clauses_verified =
                 matches!(body, crate::interpreter::instantiate::InitializerBody::Full)
                     && mutator.clauses_verified(level, &code);

@@ -1982,8 +1982,8 @@ by its machine code entered at its prologue with the clauses-verified
 bit, which an initializer cell hands over only from a record whose
 decision found every check of the run passing and which holds every
 class object those checks read, read again at the hit, and which the
-initializer leaf hands over only from such a record or from a decision
-that found every check passing. Every other entry -- a push, a
+initializer leaf hands over only where it found every check passing,
+decided afresh at each of its invocations, a record's hit included. Every other entry -- a push, a
 resumption, the interpreter, the reference lowering -- runs the checks;
 a decision that found one failing hands over no bit, so that the check
 raises its error from the initializer's frame while the instantiation
@@ -3400,7 +3400,7 @@ rules whose breach it finds.
 | origin guard and move epoch | debug | Every handle carries the heap that minted it and the move epoch it was minted in; storing, comparing or reading one of another heap or an older epoch aborts. | `vm.heap.collection-only-at-safepoint`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.space-relative`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.handle.debugger-holds-no-bare-handle` |
 | vacated nursery poison | debug | A scavenge fills the nursery space it vacated with poison, so a word left naming it reads poison where it is next used. | `vm.heap.barrier`, `vm.heap.no-forwarder-reached`, `vm.heap.weak-settled-before-compaction`, `vm.heap.weak-settled-before-nursery-vacated`, `vm.machine.allocation-as-interpreter` |
 | host entry checks | debug | The host entry asserts that the run loop is not already running, that the activation stack is as deep as it found it, that no suspension row is left and that no nested class's creation mark is outstanding. | `vm.heap.no-native-frame-below-safepoint`, `vm.activation.run-balanced`, `vm.activation.no-suspension-outlives-run`, `vm.activation.abandoned-continuation-undone` |
-| class chain check | debug | Every class object made, re-applied, re-parented or decoded, and every application a host sets on a class object with a superclass, is checked to have its superclass among the class objects of its application's superclass. | `vm.dispatch.class-chain-is-application-chain` |
+| class chain check | debug | Every class object an allocator makes, the kernel phase fills, an install re-applies or re-parents or the decoder fills, and every class object a host sets an application on, is checked to have its superclass among the class objects of its application's superclass, and none where the application has no superclass; a host's superclass setter alone is not checked, since the kernel phase and an install check the pair once they applied over it. | `vm.dispatch.class-chain-is-application-chain` |
 | mark bit check | debug | Every marking begins by checking that no object carries the mark bit. | `vm.heap.mark-bit-clear-outside-collection` |
 | forwarded survivor check | debug | Every handle a compaction forwards is checked to name a survivor. | `vm.heap.forwarding-table-exact` |
 | occupied-range check of marking | debug | Marking refuses every word it follows, and the clearing of weak slots every word it keeps, that names an offset outside the space's occupied ranges, so a stale or stray word is reported where it is first followed, not where it is next used. | `vm.heap.barrier`, `vm.heap.forwarding-table-exact`, `vm.handle.stored-only-when-current` |

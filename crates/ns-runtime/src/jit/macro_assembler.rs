@@ -4036,11 +4036,19 @@ impl MacroAssembler {
     /// primary display's entry, or, for a level past it, a walk up the
     /// rows (`heap/application_ids.rs`) that takes the jump pointer where
     /// it lands no shallower than the level and the superclass otherwise,
-    /// O(log depth) hops. A word past the rows' bound, or a vacant row,
-    /// whose length is 0, jumps to `missing` before any word of it is
-    /// followed, and so does a row shallower than the level, so that the
-    /// walk ends whatever the rows hold. Clobbers the flags,
-    /// `application`, `level` and the idiom scratch register.
+    /// O(log depth) hops, kept in the straight line: out of it, as a cold
+    /// path, the two taken jumps of every walk made a 40-deep chain's
+    /// instantiation 2.5% slower than inline, while the straight line it
+    /// saved made no measured program faster and the code no smaller. An
+    /// application word that is no `SmallInteger` -- the `nil` of a class
+    /// object without an application -- jumps to `missing`, as the heap's
+    /// decision answers `false` for it; `level` is always one, the entered
+    /// level's word or the unregistered index's, which no row holds
+    /// (`Heap::machine_own_slot_words`). A word past the rows' bound, or a vacant row, whose length is
+    /// 0, jumps to `missing` before any word of it is followed, and so does
+    /// a row shallower than the level, so that the walk ends whatever the
+    /// rows hold. Clobbers the flags, `application`, `level` and the idiom
+    /// scratch register.
     pub(crate) fn jump_unless_display_holds(
         &mut self,
         application: Register,
@@ -4050,6 +4058,9 @@ impl MacroAssembler {
     ) {
         let layout = crate::heap::Heap::machine_layout();
         let word_at = |base: Register, displacement: i32| Memory { base, displacement };
+        self.assembler
+            .test_immediate(application, layout.small_integer_tag);
+        self.assembler.jump_if(Condition::Equal, missing);
         self.assembler
             .shift_right_arithmetic(application, layout.tag_bits);
         self.load_application_row(application, missing);
@@ -4091,6 +4102,23 @@ impl MacroAssembler {
         );
         assembler.jump(compare);
         assembler.bind(deep);
+        self.emit_display_walk(application, level, missing);
+        let assembler = &mut self.assembler;
+        assembler.bind(compare);
+        assembler.compare_memory(application, level_word);
+        assembler.jump_if(Condition::NotEqual, missing);
+    }
+
+    /// The walk of `jump_unless_display_holds` for a level past the
+    /// primary display: up the rows from `application`'s, the jump pointer
+    /// taken where it lands no shallower than `level`'s length and the
+    /// superclass otherwise, until the row's length is the level's --
+    /// `application :=` that row's own word, falling through -- or
+    /// shallower, `missing`.
+    fn emit_display_walk(&mut self, application: Register, level: Register, missing: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let word_at = |base: Register, displacement: i32| Memory { base, displacement };
+        let assembler = &mut self.assembler;
         let (top, parent, next, found) = (
             assembler.label(),
             assembler.label(),
@@ -4132,9 +4160,6 @@ impl MacroAssembler {
             application,
             word_at(application, layout.application_own_word_displacement),
         );
-        assembler.bind(compare);
-        assembler.compare_memory(application, level_word);
-        assembler.jump_if(Condition::NotEqual, missing);
     }
 
     /// `row :=` the address of the application id table's row
@@ -6094,6 +6119,134 @@ mod tests {
             table[row * words + word(layout.application_flags_displacement)] = *flags;
         }
         table
+    }
+
+    /// The application id table of a chain of `depth` applications, row
+    /// `index` the application at depth `index`, each with its length, own
+    /// word, parent, jump pointer and primary display as
+    /// `Heap::display_over` makes them, and the primary displays the rows
+    /// point at, which the table's user keeps alive.
+    fn chain_rows(depth: usize) -> (Vec<u64>, Vec<Vec<u64>>) {
+        let layout = crate::heap::Heap::machine_layout();
+        let words = 1usize << (layout.application_row_shift - 3);
+        let word = |displacement: i32| usize::try_from(displacement / 8).expect("in the row");
+        let primary_length = usize::try_from(layout.application_primary_length).expect("small");
+        // Myers' jump pointers: (jump, jump's length) per depth.
+        let mut jumps: Vec<Option<(usize, usize)>> = Vec::with_capacity(depth);
+        for index in 0..depth {
+            let jump = index.checked_sub(1).map(|parent| {
+                let parent_length = parent + 1;
+                match jumps[parent] {
+                    Some((jump, jump_length))
+                        if jumps[jump].is_some()
+                            && parent_length - jump_length
+                                == jump_length - jumps[jump].map_or(0, |(_, length)| length) =>
+                    {
+                        jumps[jump].expect("checked")
+                    }
+                    _ => (parent, parent_length),
+                }
+            });
+            jumps.push(jump);
+        }
+        let primaries: Vec<Vec<u64>> = (0..depth)
+            .map(|index| {
+                (0..=index.min(primary_length - 1))
+                    .map(|ancestor| number(ancestor as u64))
+                    .collect()
+            })
+            .collect();
+        let mut table = vec![0u64; depth * words];
+        for index in 0..depth {
+            let row = &mut table[index * words..(index + 1) * words];
+            row[word(layout.application_length_displacement)] = index as u64 + 1;
+            row[word(layout.application_own_word_displacement)] = number(index as u64);
+            row[word(layout.application_parent_displacement)] = index
+                .checked_sub(1)
+                .map_or(0, |parent| number(parent as u64));
+            if let Some((jump, jump_length)) = jumps[index] {
+                row[word(layout.application_jump_displacement)] = number(jump as u64);
+                row[word(layout.application_jump_length_displacement)] = jump_length as u64;
+            }
+            row[word(layout.application_primary_displacement)] =
+                primaries[index].as_ptr().expose_provenance() as u64;
+        }
+        (table, primaries)
+    }
+
+    /// Whether `jump_unless_display_holds` falls through for the
+    /// application word `application` and the level word `level`,
+    /// against `table` of `rows` rows.
+    fn display_holds(application: u64, level: u64, table: &[u64], rows: u64) -> bool {
+        let [first, second] = scratch();
+        let mut machine = machine_with_rows(table, rows);
+        let body = machine.body(|macro_assembler| {
+            let missing = macro_assembler.assembler().label();
+            macro_assembler.load_frame_register(first, 1);
+            macro_assembler.load_frame_register(second, 2);
+            let level_word = macro_assembler.frame_slot(2);
+            macro_assembler.jump_unless_display_holds(first, second, level_word, missing);
+            macro_assembler.exit(ExitKind::Reexecute, 1);
+            macro_assembler.assembler().bind(missing);
+            macro_assembler.exit(ExitKind::Reexecute, 2);
+        });
+        let mut frame = [0u64; 16];
+        frame[1] = application;
+        frame[2] = level;
+        let (exit, _) = machine.run(body, &mut frame, 0, false, &mut (), &[]);
+        match exit {
+            MachineExit::Reexecute { program_counter: 1 } => true,
+            MachineExit::Reexecute { program_counter: 2 } => false,
+            other => panic!("unexpected exit {other:?}"),
+        }
+    }
+
+    /// Machine code's display check answers as `Heap::receiver_has_level`
+    /// over a chain deeper than the primary display, at every pair of an
+    /// application and a level, through the primary entry inline and the
+    /// walk out of the straight line, and refuses an application word
+    /// that is no `SmallInteger` -- a class object's `nil` -- a vacant row
+    /// and a word past the rows, without following any of them.
+    // spec: vm.dispatch.class-chain-is-application-chain
+    #[test]
+    fn the_display_check_answers_every_level_of_a_chain_and_refuses_a_word_it_cannot_follow() {
+        const DEPTH: usize = 80;
+        let (mut table, primaries) = chain_rows(DEPTH);
+        let rows = DEPTH as u64;
+        for application in 0..DEPTH {
+            for level in 0..DEPTH {
+                assert_eq!(
+                    display_holds(
+                        number(application as u64),
+                        number(level as u64),
+                        &table,
+                        rows
+                    ),
+                    level <= application,
+                    "application {application}, level {level}"
+                );
+            }
+        }
+        assert!(!display_holds(NIL, number(0), &table, rows), "nil");
+        assert!(
+            !display_holds(number(5), number(rows), &table, rows),
+            "a level past the rows"
+        );
+        assert!(
+            !display_holds(number(rows), number(0), &table, rows),
+            "an application past the rows"
+        );
+        let words = 1usize << (crate::heap::Heap::machine_layout().application_row_shift - 3);
+        table[3 * words..4 * words].fill(0);
+        assert!(
+            !display_holds(number(40), number(3), &table, rows),
+            "a vacant level"
+        );
+        assert!(
+            !display_holds(number(3), number(0), &table, rows),
+            "a vacant application"
+        );
+        drop(primaries);
     }
 
     /// A machine whose application id table is `table`, of `rows` rows.

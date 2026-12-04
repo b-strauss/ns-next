@@ -4719,28 +4719,25 @@ mod tests {
     fn a_receivers_display_answers_every_level_of_a_deep_chain() {
         const DEPTH: usize = 1001;
         const MIDDLE: usize = 40;
-        let mut source = String::from(
-            "class Chain = Object new () (
-  public class C0 = Object new (| public s0 = 0. |) ()
+        let classes = (0..DEPTH)
+            .map(|level| match level.checked_sub(1) {
+                None => "  public class C0 = Object new (| public s0 = 0. |) ()".to_owned(),
+                Some(previous) => format!(
+                    "  public class C{level} = C{previous} new (| public s{level} = {level}. |) ()"
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(
+                "
 ",
-        );
-        for level in 1..DEPTH {
-            source.push_str(&format!(
-                "  public class C{level} = C{} new (| public s{level} = {level}. |) ()
-",
-                level - 1
-            ));
-        }
-        source.push_str(&format!(
-            "  public class Sibling = C{} new (| public t = 0. |) ()
-",
-            MIDDLE - 1
-        ));
-        source.push_str(
-            "  public class ShallowSibling = C13 new (| public u = 0. |) ()
-) : ()
-",
-        );
+            );
+        let source = indoc::formatdoc! {"
+            class Chain = Object new () (
+            {classes}
+              public class Sibling = C{sibling_superclass} new (| public t = 0. |) ()
+              public class ShallowSibling = C13 new (| public u = 0. |) ()
+            ) : ()
+        ", sibling_superclass = MIDDLE - 1};
         let (mut interpreter, chain) = load(&source);
         let module = expect_ok(interpreter.instantiate(&chain, &[]), "a Chain");
         let mut classes = Vec::new();

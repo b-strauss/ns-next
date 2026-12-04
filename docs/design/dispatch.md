@@ -1675,11 +1675,12 @@ one, each irregular by its applied clause -- which a hit reads again
 with the rest of the walk. Where every check passed, the record says so,
 and machine code's hit hands the callee `Heap::CLAUSES_VERIFIED` in the
 kind word its prologue already records; the initializer leaf hands it
-from its decision likewise. The prologue strips the bit from the frame's
+where it finds every check passing, deciding afresh at each invocation,
+a record's hit included. The prologue strips the bit from the frame's
 flags and, finding it, goes on past the run (`jit::sends::prologue`: at
 the run's end in baseline code, and in optimized code where the entry
-block opens with the run and the allocation moves nothing up to its
-end, `emit::clause_checks_end`). Every other way into the body -- a
+block opens with the run and the allocation neither moves a value nor
+writes one back into the frame up to its end, `emit::clause_checks_end`). Every other way into the body -- a
 push, a resumption, the interpreter and the reference lowering -- runs
 the checks; a decision that found one failing records the clauses
 unverified, so that the body raises the error itself while the
