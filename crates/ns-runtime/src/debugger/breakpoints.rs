@@ -147,6 +147,10 @@ pub(crate) struct Breakpoints {
     /// non-local return already reported, so that the unwind's arrival
     /// there does not report it again (`returned_home_reported`).
     reported_home: Option<Root>,
+    /// Every frame a stop restarted, held weakly
+    /// (`super::unwinding::RestartedFrames`): on the `Mutator`, as the
+    /// variables a stop shows are read there.
+    pub(super) restarted: super::unwinding::RestartedFrames,
     /// Every body the breakpoint stress mode patched, or found nothing to
     /// patch in, by its address: each is resolved once. Held weakly, as
     /// the metadata cache holds a body: the allocation stays, so that no

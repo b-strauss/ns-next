@@ -1198,9 +1198,17 @@ one evaluation running is the one the block was made in. A split block's
 temporary is listed at both places, its register and its vector slot, each
 shown where the lowering frame stands in the copy that keeps it there. A
 debugger's restart of that frame begins the activation again, the same one,
-so a block made before the restart and run after it, while the frame stands
-in the block again, shows that later evaluation's temporary: a restart is the
-debugger's own rewriting of the frame, which no program makes.
+so where the frame stands no longer tells the evaluation a block made before
+the restart from the restarted run's: the debugger records every frame a stop
+restarts (`unwinding::RestartedFrames`), and a block whose lowering frame is
+one of them shows no such entry, whenever it was made. The record names the
+frame object, never the activation's offset, which a popped activation leaves
+for the next push (`r[vm.handle.activation-never-stored]`), and holds it in a
+`WeakArray` of the debugger's, made afresh of the frames still alive at each
+restart, so that it keeps no frame alive; the memory view, which counts every
+object of the space, counts that array among the `WeakArray`s, withheld. A
+block the restarted run makes loses the entry too: nothing a block or a frame
+holds says which run made it, and an entry hidden is never a wrong value.
 
 A frame without metadata keeps its name, which comes from its
 declaration, not from the text: a frame of an image without source shows
@@ -1255,8 +1263,8 @@ the frame's own register holds the evaluation running now, which need not
 be the one the body was made in -- a frame shows, evaluates in and assigns
 only the variables in scope at its program counter
 (`BodyMetadata::variables_at`) and, of those, the ones of the second kind
-only while the frame that lowers their block stands in it
-(`stack::shown_variables`) --, and, for a factory, the header's factory pattern
+only while the frame that lowers their block stands in it and no stop
+restarted it (`stack::shown_variables`) --, and, for a factory, the header's factory pattern
 (`factory_pattern`), for an initializer body the same, where its header
 stop stands (`header_pattern`). Every span is in the module's current text (decision
 11).
@@ -2086,6 +2094,7 @@ not.
   statement, beside an exception's stop and in a compiled loop;
   `restarting::*` -- a method, a block, a factory and an initializer
   restarted and forced to return, `ensure:` blocks run, the vector kept, a
+  block made before the restart naming no later evaluation's temporary, a
   clause-less initializer and a body without metadata, an exception's
   machinery unwound, compiled frames below the top, a shipped frame
   refused; `smart_stepping::*` -- the targets in source order, an inlined

@@ -12,8 +12,9 @@ use super::evaluation::SHIPPED_FRAME;
 use super::stack;
 use super::stepping::{self, StepAction};
 use super::{Command, NO_SUCH_FRAME, NO_SUCH_VALUE, Stop};
+use crate::heap::{FrameReference, Heap};
 use crate::interpreter::{Mutator, Signal};
-use crate::types::{PendingUnwind, UnwindAction};
+use crate::types::{BuiltinClass, PendingUnwind, UnwindAction};
 use crate::{Root, Value};
 
 /// Why a value given for an initializer's forced return is refused: an
@@ -28,6 +29,69 @@ pub(crate) struct StartedUnwind {
     /// The frame object of the frame the unwind ends at.
     frame: Root,
     action: StartedAction,
+}
+
+/// Every frame a stop restarted, by its frame object, held in a
+/// `WeakArray` so that the record keeps no frame alive: a restart begins
+/// the same activation again, so a block made before it, which a later
+/// evaluation of an inlined block it was made in would otherwise show its
+/// temporaries to (`VariableEntry::while_its_block_runs`), cannot tell the
+/// evaluation it was made in from the restarted run's. Named by the frame
+/// object, never by the activation's offset, which a popped activation
+/// leaves for the next push to reuse
+/// (`r[vm.handle.activation-never-stored]`).
+#[derive(Default)]
+pub(crate) struct RestartedFrames {
+    /// The `WeakArray` of the frame objects; `None` before the first
+    /// restart.
+    frames: Option<Root>,
+}
+
+impl RestartedFrames {
+    /// Whether a stop restarted `frame`.
+    pub(crate) fn holds<'gc>(&self, heap: &Heap<'gc>, frame: FrameReference<'gc>) -> bool {
+        self.live(heap)
+            .iter()
+            .any(|restarted| restarted.same(frame))
+    }
+
+    /// The frames recorded that the collector has not cleared.
+    fn live<'gc>(&self, heap: &Heap<'gc>) -> Vec<FrameReference<'gc>> {
+        let Some(array) = self
+            .frames
+            .as_ref()
+            .and_then(|frames| heap.fetch(frames).as_object())
+        else {
+            return Vec::new();
+        };
+        heap.weak_array_elements(array)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|element| heap.object_frame(element.as_object()?))
+            .collect()
+    }
+}
+
+/// Records `frame` among `mutator`'s restarted frames, in a `WeakArray`
+/// made afresh of the live ones and it, so that the record grows only by
+/// the frames that still live.
+fn record_restarted<'gc>(mutator: &mut Mutator<'gc>, frame: FrameReference<'gc>) {
+    let restarted = &mutator.breakpoints.restarted;
+    if restarted.holds(&mutator.heap, frame) {
+        return;
+    }
+    let mut frames = restarted.live(&mutator.heap);
+    frames.push(frame);
+    let class = mutator.builtin_class(BuiltinClass::WeakArray);
+    let array = mutator.heap.allocate_weak_array(class, frames.len());
+    for (index, frame) in frames.into_iter().enumerate() {
+        let object = mutator.heap.frame_object(frame);
+        let written = mutator
+            .heap
+            .weak_array_set_element(array, index, Value::object(object));
+        debug_assert!(written, "internal: a WeakArray holds its slots");
+    }
+    mutator.breakpoints.restarted.frames = Some(mutator.heap.stash(Value::object(array)));
 }
 
 /// What a `StartedUnwind` does at its frame.
@@ -109,9 +173,12 @@ pub(crate) fn start(
             mutator.breakpoints.take_past_once();
         }
     }
-    let frame = stack::reified(&mut mutator.heap, stack_frame);
+    let reified = stack::reified(&mut mutator.heap, stack_frame);
     let frame = mutator
         .heap
-        .stash(Value::object(mutator.heap.frame_object(frame)));
+        .stash(Value::object(mutator.heap.frame_object(reified)));
+    if matches!(action, StartedAction::Restart) {
+        record_restarted(mutator, reified);
+    }
     Ok(StartedUnwind { frame, action })
 }

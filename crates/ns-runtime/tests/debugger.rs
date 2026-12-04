@@ -16468,6 +16468,78 @@ mod restarting {
         }
     }
 
+    /// A method whose inlined block, evaluated once, keeps a block made
+    /// in its first run, reading none of the block's temporaries, which
+    /// the next run evaluates while it stands in the block again.
+    const KEEPING: &str = indoc! {"
+        class Keeping = Object new (
+          | kept ::= nil.
+            runs ::= 0. |
+        ) (
+          public run = (
+            ^self work
+          )
+          work = (
+            | index |
+            runs:: runs + 1.
+            index:: runs * 10.
+            true ifTrue: [
+              | turn |
+              turn:: index + 1.
+              kept isNil ifTrue: [kept:: [self sink: 0]].
+              kept value.
+              turn
+            ].
+            ^index
+          )
+          sink: value = (
+            ^value
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A block made before its home was restarted names no temporary
+        /// of the inlined block it was made in once the restarted run
+        /// stands in that block again: the frame's register holds the
+        /// restarted run's evaluation, not the block's. Before the
+        /// restart, the block shows its own evaluation's.
+        // spec: vm.compiler.inlined-temporaries-fresh
+        fn a_block_made_before_a_restart_names_no_later_evaluation_s_temporary(lowering) {
+            let ((before, after), answer) =
+                stopped_at(KEEPING, lowering, "Keeping", "^value", |remote| {
+                    let block = 1;
+                    let before = variables(remote, Command::Variables { frame: block });
+                    let frame = frame_named(&stack_trace(remote), "Keeping>>work");
+                    going_on(remote, Command::RestartFrame { frame });
+                    continue_stopped(remote);
+                    expect_breakpoint_stop(remote);
+                    let after = variables(remote, Command::Variables { frame: block });
+                    clear_and_continue(remote, "Keeping");
+                    (before, after)
+                });
+            assert_eq!(answer, 20);
+            let shown = |variables: &[Variable]| {
+                variables
+                    .iter()
+                    .find(|variable| variable.name == "turn")
+                    .and_then(|variable| variable.value.shown())
+                    .map(|value| value.label.clone())
+            };
+            match lowering {
+                Lowering::Optimized => {
+                    assert_eq!(shown(&before).as_deref(), Some("11"));
+                    assert!(
+                        !names(&after).contains(&"turn"),
+                        "a later evaluation's turn is shown: {:?}",
+                        names(&after)
+                    );
+                }
+                Lowering::Reference => assert_eq!(shown(&after), None),
+            }
+        }
+    }
+
     /// An instance whose slot initializer counts its runs.
     const INITIALIZING: &str = indoc! {"
         class Initializing = Object new (

@@ -410,6 +410,10 @@ pub(crate) struct OuterFrame {
     /// The program counter it stands at while its activation runs or is
     /// suspended; `None` once it returned.
     program_counter: Option<u32>,
+    /// Whether a stop restarted it (`unwinding::RestartedFrames`): its
+    /// activation began again, so where it stands says nothing of the
+    /// evaluation a block it made before the restart was made in.
+    restarted: bool,
 }
 
 impl OuterFrame {
@@ -440,8 +444,13 @@ impl OuterFrame {
     /// the place `entry` reads it at -- an inlined block's temporary in
     /// this frame's register or vector -- is in scope: in the block that
     /// declares it (`VariableEntry::while_its_block_runs`). False once the
-    /// frame returned, and for a body without metadata.
+    /// frame returned, for a body without metadata, and for a frame a
+    /// stop restarted, which may stand in a later evaluation of the block
+    /// than the one the reading block was made in.
     fn stands_in_the_block_of(&self, entry: &VariableEntry) -> bool {
+        if self.restarted {
+            return false;
+        }
         let (Some(metadata), Some(program_counter)) = (&self.metadata, self.program_counter) else {
             return false;
         };
@@ -506,12 +515,13 @@ pub(crate) fn outer_frame(
     frame: &StackFrame,
     hops: u16,
 ) -> Option<OuterFrame> {
-    let (code, origin, program_counter) = {
+    let (code, origin, program_counter, restarted) = {
         let heap = &mutator.heap;
         let mut target = frame.read(heap).captured(heap)?;
         for _ in 1..hops {
             target = heap.frame_captured(target)?;
         }
+        let restarted = mutator.breakpoints.restarted.holds(heap, target);
         let code = heap.frame_code(target)?;
         let (read, program_counter) = match heap.frame_activation(target) {
             Some(activation) => (
@@ -530,7 +540,7 @@ pub(crate) fn outer_frame(
         let program_counter = program_counter.map(|program_counter| {
             u32::try_from(program_counter).expect("internal: a program counter fits its frame word")
         });
-        (code, origin, program_counter)
+        (code, origin, program_counter, restarted)
     };
     let metadata = origin
         .as_ref()
@@ -539,6 +549,7 @@ pub(crate) fn outer_frame(
         code,
         metadata,
         program_counter,
+        restarted,
     })
 }
 

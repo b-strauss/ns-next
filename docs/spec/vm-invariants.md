@@ -1629,8 +1629,8 @@ block, was handed the temporary, or else, read in the lowering frame's
 own register or vector, only for an inlined block that frame evaluates
 at most once per activation -- in none of its inlined loops, and as no
 loop's condition or body -- and only while that frame runs and stands
-in the block: a block made in one evaluation never shows, evaluates in
-or assigns another's.
+in the block and no debugger restarted it: a block made in one
+evaluation never shows, evaluates in or assigns another's.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
