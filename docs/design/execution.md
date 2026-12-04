@@ -14682,7 +14682,12 @@ sends and the inline caches in machine code.
   56.8 ms, so the pass is stored inline; the Splay driver 1.872 to
   1.917 s against 1.853 to 1.907 s before, Havlak 375.8 to 380.9 ms
   against 374.4 to 376.6 ms, the benchmarks' profiles unchanged, as none
-  instantiates through an irregular chain.
+  instantiates through an irregular chain. Havlak's one-build difference
+  is the build's: three builds a side, each layout of point 3 of the
+  protocol, six rounds rotating, pinned, pool Havlak at a median of
+  379.2 ms with the inline read against 379.6 ms before it (per layout
+  379.8, 380.9 and 376.4 ms against 379.3, 379.9 and 379.6 ms), and the
+  Splay driver at 1.884 s against 1.885 s.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,

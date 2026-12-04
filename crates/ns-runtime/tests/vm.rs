@@ -4,7 +4,7 @@ use indoc::indoc;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use ns_runtime::bytecode::{CodeKind, CompiledCode, Instruction, Literal};
+use ns_runtime::bytecode::{CallSite, CodeKind, CompiledCode, Instruction, Literal};
 use ns_runtime::{
     ClassReference, Heap, HostError, HostResult, HostSignal, Interpreter, Mixin, Mutator, Root,
     SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, SourceOrigin, Symbol, Value, ValueKind,
@@ -1401,3 +1401,58 @@ fn a_loop_that_sends_nothing_still_reaches_a_safepoint() {
 }
 
 mod support;
+
+/// An initializer invocation whose decision runs no code answers the
+/// instance into its destination, in machine code as in the interpreter: a
+/// body that returns the destination of an `InitializeSuperclass` over
+/// `Object`'s level -- which no lowering writes, as a factory's answer and
+/// an initializer's scratch register are never read -- answers its
+/// receiver at every call, the calls after its compile taking the cell's
+/// pass inline.
+// spec: vm.machine.baseline-frame-current
+#[test]
+fn a_pass_answers_the_instance_into_its_destination_in_machine_code() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          public probe = ( ^0 )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let instance = new_instance(&mut interpreter, &class);
+    interpreter.enter(|mutator| {
+        let class = class_reference(mutator, &class);
+        // InitializeSuperclass steps 1, `new`, no arguments, into r15;
+        // Return r15  =>  self
+        let body = CompiledCode::new(
+            CodeKind::Method,
+            vec![
+                Instruction::InitializeSuperclass {
+                    steps: 1,
+                    selector: Symbol::intern("new"),
+                    argument_base: 14,
+                    argument_sources: Vec::new(),
+                    destination: 15,
+                    call_site: CallSite { number: 0 },
+                },
+                Instruction::Return { register: 15 },
+            ],
+            0,
+            16,
+            0,
+            vec![(0, 0..2)],
+            Span::new(0, 0),
+        );
+        let doctored = with_method_code(mixin_of(mutator.heap(), class), "probe", Rc::new(body));
+        install_mixin(mutator, class, doctored);
+    });
+    for call in 0..10 {
+        let answer = expect_ok(send(&mut interpreter, &instance, "probe", &[]), "probe");
+        let same = interpreter.enter(|mutator| {
+            let answer = mutator.fetch(&answer).as_object();
+            let instance = mutator.fetch(&instance).as_object().expect("an instance");
+            answer.is_some_and(|answer| answer.same(instance))
+        });
+        assert!(same, "call {call} answered the instance");
+    }
+}
