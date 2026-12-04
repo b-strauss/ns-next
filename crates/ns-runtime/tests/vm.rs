@@ -1456,3 +1456,202 @@ fn a_pass_answers_the_instance_into_its_destination_in_machine_code() {
         assert!(same, "call {call} answered the instance");
     }
 }
+
+/// Each literal of a body answers its one object at every evaluation:
+/// a String, a Symbol, a `LargeInteger` and a boxed `Float`, each loaded
+/// at one site by a method called often enough to run in machine code
+/// too, answer the object the first call made (§5.1.5: a string literal
+/// is a canonicalized value object; a value has no identity of its own,
+/// so no program tells one object from many).
+// spec: bytecode.instruction.load-literal
+// spec: semantics.literal.string
+#[test]
+fn a_string_literal_is_one_object() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          public string = ( ^'abc' )
+          public symbol = ( ^#forward )
+          public large = ( ^100000000000000000000 )
+          public float = ( ^1.0e300 )
+        ) : ()
+    "};
+    // Interpreted, where the run loop reads the row, and compiled, where
+    // the template does.
+    for jit in [false, true] {
+        let (mut interpreter, class) = load(source);
+        interpreter.set_jit_enabled(jit);
+        let instance = new_instance(&mut interpreter, &class);
+        for selector in ["string", "symbol", "large", "float"] {
+            let first = expect_ok(send(&mut interpreter, &instance, selector, &[]), selector);
+            for call in 0..10 {
+                let again = expect_ok(send(&mut interpreter, &instance, selector, &[]), selector);
+                let same = interpreter.enter(|mutator| {
+                    let first = mutator.fetch(&first).as_object().expect("an object");
+                    let again = mutator.fetch(&again).as_object().expect("an object");
+                    first.same(again)
+                });
+                assert!(
+                    same,
+                    "{selector}, jit {jit}: call {call} answered the first call's object"
+                );
+            }
+        }
+    }
+}
+
+/// A literal's row names its object wherever a collector puts it: a
+/// scavenge, which reads the rows naming a young object, a full
+/// collection's compaction and the move stress mode's shift each rewrite
+/// the row, so that the literal evaluated after each is still the one
+/// object a root followed, and reads as written.
+// spec: bytecode.instruction.load-literal
+// spec: vm.heap.roots-complete
+#[test]
+fn a_literal_row_follows_its_object_through_every_collector() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          public string = ( ^'abc' )
+          public large = ( ^100000000000000000000 )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let instance = new_instance(&mut interpreter, &class);
+    for selector in ["string", "large"] {
+        let first = expect_ok(send(&mut interpreter, &instance, selector, &[]), selector);
+        type Collector = fn(&mut Interpreter);
+        let collectors: [(&str, Collector); 4] = [
+            ("scavenge", Interpreter::scavenge_now),
+            ("second scavenge", Interpreter::scavenge_now),
+            ("full collection", Interpreter::collect_now),
+            ("move", Interpreter::move_now),
+        ];
+        for (collector, run) in collectors {
+            run(&mut interpreter);
+            let again = expect_ok(send(&mut interpreter, &instance, selector, &[]), selector);
+            interpreter.enter(|mutator| {
+                let first = mutator.fetch(&first);
+                let again = mutator.fetch(&again);
+                assert!(
+                    first
+                        .as_object()
+                        .expect("an object")
+                        .same(again.as_object().expect("an object")),
+                    "{selector}: after a {collector}, the row names the root's object"
+                );
+                let described = mutator.heap().describe(again);
+                let expected = match selector {
+                    "string" => "the String \"abc\"",
+                    _ => "100000000000000000000",
+                };
+                assert_eq!(described, expected, "{selector} after a {collector}");
+            });
+        }
+    }
+}
+
+/// A body that died gives its literal rows back at the next full
+/// collection: a module nothing reaches any more, its mixin's code
+/// reclaimed, leaves the table as it found it.
+// spec: bytecode.instruction.load-literal
+// spec: vm.heap.literal-rows-live-with-body
+#[test]
+fn the_rows_of_a_module_nothing_reaches_are_given_back() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          public string = ( ^'abc' )
+          public large = ( ^100000000000000000000 )
+        ) : ()
+    "};
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = ns_runtime::resolve(
+        module,
+        Rc::from(source),
+        SourceOrigin::File(PathBuf::from("t.ns")),
+    )
+    .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    interpreter.collect_now();
+    let before = interpreter.table_sizes();
+    {
+        let class = interpreter.load_module(&resolved);
+        let instance = new_instance(&mut interpreter, &class);
+        for selector in ["string", "large"] {
+            let _ = expect_ok(send(&mut interpreter, &instance, selector, &[]), selector);
+        }
+        let during = interpreter.table_sizes();
+        assert!(during.literal_rows_filled >= before.literal_rows_filled + 2);
+    }
+    drop(resolved);
+    interpreter.collect_now();
+    interpreter.collect_now();
+    let after = interpreter.table_sizes();
+    assert_eq!(
+        (after.literal_rows, after.literal_rows_filled),
+        (before.literal_rows, before.literal_rows_filled),
+        "the module's rows are given back"
+    );
+}
+
+/// A body the literal table has no room for makes its literals at every
+/// evaluation, each an object of its own that reads as written, and its
+/// String literals still compare equal and identical, as value objects
+/// (`semantics.value.identity`).
+// spec: bytecode.instruction.load-literal
+// spec: semantics.value.identity
+#[test]
+fn a_body_the_literal_table_refuses_makes_its_literals_afresh() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          public string = ( ^'abc' )
+          public same = ( ^self string == self string )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    interpreter.set_literal_rows_refused(true);
+    let instance = new_instance(&mut interpreter, &class);
+    let first = expect_ok(send(&mut interpreter, &instance, "string", &[]), "string");
+    let again = expect_ok(send(&mut interpreter, &instance, "string", &[]), "string");
+    let same = expect_ok(send(&mut interpreter, &instance, "same", &[]), "same");
+    interpreter.enter(|mutator| {
+        let first = mutator.fetch(&first);
+        let again = mutator.fetch(&again);
+        assert!(
+            !first
+                .as_object()
+                .expect("an object")
+                .same(again.as_object().expect("an object")),
+            "each evaluation makes its own object"
+        );
+        assert_eq!(string_of(mutator.heap(), again), "abc");
+        assert_eq!(mutator.fetch(&same).as_boolean(), Some(true));
+    });
+}
+
+/// A String literal's one object is never changed: `at:put:` is no
+/// message a String understands, and the literal reads as written after
+/// the attempt (`semantics.literal.string`: a string cannot be changed).
+// spec: semantics.literal.string
+#[test]
+fn a_string_literal_cannot_be_changed_in_place() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          public string = ( ^'abc' )
+          public change = ( ^[self string at: 1 put: 120. #changed] on: Error do: [:error | #refused] )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let instance = new_instance(&mut interpreter, &class);
+    let changed = expect_ok(send(&mut interpreter, &instance, "change", &[]), "change");
+    let string = expect_ok(send(&mut interpreter, &instance, "string", &[]), "string");
+    interpreter.enter(|mutator| {
+        let changed = mutator.fetch(&changed);
+        assert_eq!(mutator.heap().describe(changed), "the Symbol #refused");
+        let string = mutator.fetch(&string);
+        assert_eq!(string_of(mutator.heap(), string), "abc");
+    });
+}

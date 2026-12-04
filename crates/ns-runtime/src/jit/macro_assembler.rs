@@ -1107,6 +1107,29 @@ impl MacroAssembler {
         let _ = program_counter;
     }
 
+    /// `target :=` the word of row `row` of the literal table
+    /// (`heap/literal_rows.rs`), found from the entry block's
+    /// `BlockWord::LiteralRows` and the row's offset, never an address the
+    /// code holds; a jump to `empty` when the row is not filled, its word
+    /// 0, which no value is. Clobbers the flags.
+    pub(crate) fn load_literal_row(&mut self, target: Register, row: u32, empty: Label) {
+        let rows = self.block_word(BlockWord::LiteralRows);
+        let displacement = i32::try_from(u64::from(row) * 8)
+            .expect("internal: the literal table's rows lie within a displacement");
+        let assembler = &mut self.assembler;
+        assembler.load(Width::Word64, target, rows);
+        assembler.load(
+            Width::Word64,
+            target,
+            Memory {
+                base: target,
+                displacement,
+            },
+        );
+        assembler.compare_immediate(target, 0);
+        assembler.jump_if(Condition::Equal, empty);
+    }
+
     /// The address of `word` of the entry block.
     pub(crate) fn block_word(&self, word: BlockWord) -> Memory {
         Memory {

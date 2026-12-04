@@ -1002,6 +1002,13 @@ pub(crate) struct Snapshot {
     /// for a body's one uncustomized copy, whose own-slot instructions
     /// keep their templates, which find the slot base and check the guard.
     pub(crate) customization: Option<Customization>,
+    /// For each instruction, the row of the literal table a `LoadLiteral`
+    /// of a literal made once reads its object from (`Heap::literal_base`,
+    /// `EncodedBody::literal_row`), which its template takes as the
+    /// baseline's does; `None` for every other instruction, and for every
+    /// instruction of a body the table has no range for. A test's
+    /// snapshot may leave it empty, every instruction then without one.
+    pub(crate) literal_rows: Vec<Option<u32>>,
 }
 
 #[cfg(test)]
@@ -1102,7 +1109,20 @@ impl Snapshot {
             fallback_taken,
             sites: Self::sites_of(&instructions, code.family_size, caches, feedback_base),
             customization,
+            literal_rows: Self::literal_rows_of(code, heap),
         }
+    }
+
+    /// Each instruction's row of the literal table (`literal_rows`), the
+    /// body's range given if it has none yet.
+    fn literal_rows_of(code: &Rc<CompiledCode>, heap: &mut Heap) -> Vec<Option<u32>> {
+        let base = heap.literal_base(code);
+        (0..code.body().len())
+            .map(|program_counter| {
+                let row = code.body().literal_row(program_counter)?;
+                base?.checked_add(u32::try_from(row).ok()?)
+            })
+            .collect()
     }
 
     /// The site each instruction's speculation rests on, with what the

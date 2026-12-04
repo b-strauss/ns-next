@@ -29,7 +29,7 @@ use crate::dispatch::{self, LexicalOrigin};
 use crate::hash::IdentityMap;
 use crate::heap::limits::{GrowthLimit, SITE_FLOOR};
 use crate::heap::reclaim::{FreedIds, StaleIds};
-use crate::heap::{ActivationReference, ApplicationIndex, Heap};
+use crate::heap::{ActivationReference, ApplicationIndex, FreeRanges, Heap};
 use crate::interpreter::counting;
 use crate::jit::{self, JitState};
 use crate::mixin::{AccessorKind, DispatchId, Mixin, MixinMethod};
@@ -227,68 +227,6 @@ pub(crate) enum SiteEntries<'caches> {
 
 pub(crate) const POLYMORPHIC_WIDTH: usize = 4;
 pub(crate) const GLOBAL_CACHE_ENTRIES: usize = 1024;
-
-/// The free ranges of the site table, by start, never two adjacent.
-#[derive(Default)]
-struct FreeRanges {
-    /// Start -> size.
-    ranges: BTreeMap<u32, u32>,
-    /// The sites the ranges hold together, kept by every change to them:
-    /// what the sites' growth limit subtracts from the table's length.
-    free_sites: usize,
-}
-
-impl FreeRanges {
-    /// The first range of at least `size` sites, taken; its remainder stays
-    /// free.
-    fn take_first_fit(&mut self, size: u32) -> Option<u32> {
-        let (start, range_size) = self
-            .ranges
-            .iter()
-            .find(|(_, range_size)| **range_size >= size)
-            .map(|(start, range_size)| (*start, *range_size))?;
-        self.ranges.remove(&start);
-        if range_size > size {
-            self.ranges.insert(start + size, range_size - size);
-        }
-        self.free_sites -= size as usize;
-        Some(start)
-    }
-
-    /// Makes `start..start + size` free, merged with its neighbours, so that
-    /// two adjacent freed families serve one larger one.
-    fn free(&mut self, start: u32, size: u32) {
-        // An empty range would sit at another one's start or end and break
-        // the rule that no two are adjacent.
-        debug_assert!(size > 0, "internal: an empty range is never freed");
-        self.free_sites += size as usize;
-        let mut start = start;
-        let mut size = size;
-        if let Some((&before_start, &before_size)) = self.ranges.range(..start).next_back()
-            && before_start + before_size == start
-        {
-            self.ranges.remove(&before_start);
-            start = before_start;
-            size += before_size;
-        }
-        if let Some(after_size) = self.ranges.remove(&(start + size)) {
-            size += after_size;
-        }
-        self.ranges.insert(start, size);
-    }
-
-    /// Removes and answers the free range that ends at `end`, if one does:
-    /// what `InlineCaches` truncates `sites` by.
-    fn take_ending_at(&mut self, end: u32) -> Option<(u32, u32)> {
-        let (&start, &size) = self.ranges.range(..end).next_back()?;
-        if start + size != end {
-            return None;
-        }
-        self.ranges.remove(&start);
-        self.free_sites -= size as usize;
-        Some((start, size))
-    }
-}
 
 /// One bit per site of the table, indexed as `InlineCaches::sites` is and
 /// sized with it: a bit past the table's length is always clear, so a
@@ -3352,10 +3290,12 @@ fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAns
             return MissAnswer::Refuse(MissOutcome::RefusedFactoryArguments);
         }
         let base = mutator.feedback_base_for(code);
+        let literal_base = mutator.heap.literal_base(code);
         jit::note_entry(
             &mut mutator.jit,
             code,
             base,
+            literal_base,
             None,
             crate::trace_events::CompileTrigger::Call,
         );
@@ -3425,7 +3365,14 @@ fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAns
     } else {
         base
     };
-    jit::note_entry_by_call(&mut mutator.jit, &method.code, base, Some(&method));
+    let literal_base = mutator.heap.literal_base(&method.code);
+    jit::note_entry_by_call(
+        &mut mutator.jit,
+        &method.code,
+        base,
+        literal_base,
+        Some(&method),
+    );
     jit::after_compile_trigger_in_leaf(mutator);
     // The callee entered at its copy for its key, which a cell names only
     // behind a guard that is the receiver's own id.

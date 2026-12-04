@@ -809,6 +809,9 @@ const HOVERS: &str = indoc! {"
         runs:: runs + 1.
         ^Array new: 2
       )
+      public greeting = (
+        ^'hello'
+      )
       public described = (
         | text = builder new. list = listing new. |
         list add: 1; add: 2; add: 3.
@@ -890,6 +893,43 @@ fn a_getter_filling_a_builder_answers_in_a_hover() {
         });
         assert_eq!(text, "the String \"123\"", "{lowering:?}");
         assert_eq!(answer, undisturbed(lowering), "{lowering:?}");
+    }
+}
+
+/// A hover over a literal no run evaluated before makes the literal's
+/// object afresh and fills no row of the literal table, which is the
+/// program's: the table holds as many filled rows after the hovers as
+/// before them, and the program's own first evaluation of the literal,
+/// after the run, fills its row.
+// spec: vm.activation.evaluation-checked
+#[test]
+fn a_checked_evaluation_of_a_new_literal_writes_nothing_outside_its_marks() {
+    for lowering in LOWERINGS {
+        let (mut interpreter, instance) = hovers_instance(lowering);
+        let before = interpreter.table_sizes().literal_rows_filled;
+        let ((greeting, size), answer) =
+            to_the_hovers_stop(&mut interpreter, &instance, |remote| {
+                (
+                    label(evaluate(remote, "self greeting", true)),
+                    label(evaluate(remote, "'hover' size", true)),
+                )
+            });
+        assert_eq!(greeting, "the String \"hello\"", "{lowering:?}");
+        assert_eq!(size, "5", "{lowering:?}");
+        assert_eq!(answer, undisturbed(lowering), "{lowering:?}");
+        assert_eq!(
+            interpreter.table_sizes().literal_rows_filled,
+            before,
+            "{lowering:?}: a hover filled a row"
+        );
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("greeting"), &[]),
+            "greeting",
+        );
+        assert!(
+            interpreter.table_sizes().literal_rows_filled > before,
+            "{lowering:?}: the program's evaluation fills the row"
+        );
     }
 }
 

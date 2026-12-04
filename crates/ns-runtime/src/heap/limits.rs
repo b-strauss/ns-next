@@ -59,6 +59,9 @@ pub(crate) const APPLICATION_ROW_FLOOR: usize = 4_096;
 pub(crate) const SITE_FLOOR: usize = 262_144;
 /// The floor of the program-made symbols' live entries.
 pub(crate) const PROGRAM_SYMBOL_FLOOR: usize = 65_536;
+/// The floor of the literal table's rows in use (`heap::literal_rows`):
+/// 2 MiB of rows.
+pub(crate) const LITERAL_ROW_FLOOR: usize = 262_144;
 
 /// The limits of the heap's own tables. The sites' limit lies with the
 /// sites, in `InlineCaches`, which has no heap: it answers its own growth
@@ -393,6 +396,7 @@ pub struct TableFloors {
     pub application_rows: usize,
     pub sites: usize,
     pub program_symbols: usize,
+    pub literal_rows: usize,
 }
 
 impl TableFloors {
@@ -404,6 +408,7 @@ impl TableFloors {
             application_rows: floor,
             sites: floor,
             program_symbols: floor,
+            literal_rows: floor,
         }
     }
 }
@@ -416,6 +421,7 @@ impl Default for TableFloors {
             application_rows: APPLICATION_ROW_FLOOR,
             sites: SITE_FLOOR,
             program_symbols: PROGRAM_SYMBOL_FLOOR,
+            literal_rows: LITERAL_ROW_FLOOR,
         }
     }
 }
@@ -465,6 +471,13 @@ pub struct TableSizes {
     /// Bytes of the dispatching rows' reservation committed
     /// (`heap/optimized_copies.rs`), 0 before its first use.
     pub optimized_copies_committed_bytes: usize,
+    /// Rows of the literal table a body's range holds
+    /// (`heap/literal_rows.rs`).
+    pub literal_rows: usize,
+    /// Rows of the literal table filled with a literal's object.
+    pub literal_rows_filled: usize,
+    /// Bytes of the literal table's reservation committed.
+    pub literal_rows_committed_bytes: usize,
 }
 
 #[cfg(test)]

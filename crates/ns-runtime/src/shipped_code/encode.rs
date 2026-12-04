@@ -397,6 +397,9 @@ impl Out {
             // A heap's answer, valid only in that heap; the decoded body
             // starts with none.
             code_id_cache: _,
+            // A heap's answer, valid only in that heap; the decoded body
+            // starts with none, and its literals are made afresh.
+            literal_base_cache: _,
             // What the collector asked of the body; the decoded body asks
             // afresh.
             tainted_sets: _,

@@ -6518,7 +6518,8 @@ ns_runtime::for_each_lowering! {
 
 /// A lazy slot of `Base`, computed again a thousand times on a `Base` and
 /// on a `Derived`, whose getter loads its String literal through the
-/// generic leaf between the two own-slot instructions.
+/// generic leaf between the two own-slot instructions, the literal table
+/// refusing its body a range (`Interpreter::set_literal_rows_refused`).
 const INHERITED_OWN_SLOTS: &str = indoc! {"
     class Subject = Object new (
       |
@@ -6556,9 +6557,11 @@ ns_runtime::for_each_lowering! {
     /// the literal's leaf, hits.
     // spec: vm.machine.own-slot-access-guarded
     fn an_own_slot_guard_survives_a_leaf_call(lowering) {
+        let refused = |interpreter: &mut Interpreter| interpreter.set_literal_rows_refused(true);
         let (compiled, statistics) =
-            run_thrice_on_one_instance(INHERITED_OWN_SLOTS, lowering, true);
-        let (interpreted, _) = run_thrice_on_one_instance(INHERITED_OWN_SLOTS, lowering, false);
+            run_thrice_configured(INHERITED_OWN_SLOTS, lowering, true, refused);
+        let (interpreted, _) =
+            run_thrice_configured(INHERITED_OWN_SLOTS, lowering, false, refused);
         assert_eq!(interpreted, [2000; 3]);
         assert_eq!(compiled, interpreted);
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {

@@ -1944,6 +1944,48 @@ impl EncodedBody {
         &self.wide[index]
     }
 
+    /// How many rows the heap's literal table gives the body
+    /// (`heap::literal_rows`): one per entry of `literals`, which a narrow
+    /// `LoadLiteral` names by its index, then one per `Wide` slot, which a
+    /// wide `LoadLiteral` names by its index past them. Each loaded
+    /// literal has a row of its own, so that one object per literal is
+    /// decided by the site alone.
+    pub(crate) fn literal_row_count(&self) -> usize {
+        self.literals.len() + self.wide.len()
+    }
+
+    /// The row of the literal the instruction at `index` loads, by
+    /// `literal_row_count`'s numbering, read off the instruction without
+    /// its breakpoint; `None` for any instruction but a `LoadLiteral` that
+    /// names an entry of `literals`, narrow or wide: a literal loaded by
+    /// an opcode of its own or a constant is a word, made by nothing.
+    pub(crate) fn literal_row(&self, index: usize) -> Option<usize> {
+        match self.original(index) {
+            CompactInstruction::LoadLiteral { literal, .. } => Some(usize::from(literal)),
+            CompactInstruction::Wide { index: wide } => match &self.wide[wide as usize] {
+                Instruction::LoadLiteral { literal, .. }
+                    if matches!(literal_form(literal), LiteralForm::Allocated) =>
+                {
+                    Some(self.literals.len() + wide as usize)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The literal of row `row` (`literal_row`), which must be a loaded
+    /// literal's.
+    pub(crate) fn literal_of_row(&self, row: usize) -> &Literal {
+        match self.literals.get(row) {
+            Some(literal) => literal,
+            None => match &self.wide[row - self.literals.len()] {
+                Instruction::LoadLiteral { literal, .. } => literal,
+                _ => unreachable!("internal: a literal row names a `LoadLiteral`"),
+            },
+        }
+    }
+
     /// The instruction emitted into slot `index`, exactly as it was emitted.
     pub fn instruction(&self, index: usize) -> Instruction {
         self.tables().decode(self.original(index))

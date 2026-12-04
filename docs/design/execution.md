@@ -11253,10 +11253,11 @@ unchanged:
 - `constants`, the `Immediate` words `LoadConstant` reads -- a
   `SmallInteger` beyond 32 bits or a `SmallFloat64`, which hold no handle,
   so the code stays heap-independent and needs no `Trace`;
-- `literals`, the `Literal`s `LoadLiteral` allocates afresh each time it
-  runs: a `String`, a `Symbol`, a `LargeInteger`, a `Float` outside the
-  `SmallFloat64` range, and the deferred `UnresolvedIdentifier`,
-  `BodyTooLarge` and `Unbuilt`;
+- `literals`, the `Literal`s `LoadLiteral` makes an object of: a
+  `String`, a `Symbol`, a `LargeInteger` and a `Float` outside the
+  `SmallFloat64` range, each made once and kept in its row of the heap's
+  literal table ([memory.md](memory.md), "The literal table"), and the
+  deferred `UnresolvedIdentifier`, `BodyTooLarge` and `Unbuilt`;
 - `send_sites`, one `SendSite` per send: its selector, its `CallSite`, the
   lexical depth for a `SendLexical`, and, for a wide send, its destination,
   receiver, argument base and argument sources;
@@ -11277,8 +11278,9 @@ unchanged:
 **Constants** (2026-10-02): `LoadNil`, `LoadTrue` and `LoadFalse` take only
 a destination; `LoadSmallInteger` carries an `i32` in the slot, which
 covers every integer literal counted above but 16, without a table read;
-`LoadConstant` reads the `constants` table; `LoadLiteral` reads `literals`
-and allocates. The encoder chooses by the literal, for a lowering and for
+`LoadConstant` reads the `constants` table; `LoadLiteral` reads its
+literal's row of the literal table, and `literals` at the first
+evaluation, which makes the object. The encoder chooses by the literal, for a lowering and for
 the image decoder alike, so the wire format is unchanged.
 
 **Sends** (2026-10-02): `SendPublic`, `SendLexical`, `SendSuper` and
@@ -14043,7 +14045,7 @@ the baseline JIT's foundation moved" that of the first two.
   `MacroAssembler::call_returning` binds the return label right after the
   `call`, at the address the processor pushes. Templates: `LoadLiteral` of a
   literal whose value is a word (`nil`, a Boolean, a `SmallInteger`, an
-  immediate float), `LoadSelf`, `Move`, `StoreLocal`, `Jump`,
+  immediate float) and of a literal made once (below), `LoadSelf`, `Move`, `StoreLocal`, `Jump`,
   `JumpIfNotBoolean`, `BranchIfFalse`, `BranchIfTrue`, the cached sends,
   `Return` and `ImplicitReturn`, a leaf-safe `SendMirror`, `MakeVector`,
   `MakeArray`, `AllocateInstance`, the initializer invocations and
@@ -14084,8 +14086,26 @@ the baseline JIT's foundation moved" that of the first two.
   header's remembered bit, bit 31, is set -- and only past them, out of line,
   `Leaf::Remember`, which is `Heap::remember`, the request of a scavenge past
   the set's limit included, and answers the holder again, so that a setter
-  finds its receiver after the call. The generic leaf, `Leaf::Step`
-  (`jit/leaves.rs`), runs a `LoadLiteral` that allocates, an `InitializeSlot`
+  finds its receiver after the call.
+  - **The literal's row** (`r[bytecode.instruction.load-literal]`,
+    `r[vm.heap.literal-rows-live-with-body]`). A `LoadLiteral` of a String,
+    a Symbol, a `LargeInteger` or a boxed `Float` loads the table's address
+    from the entry block's `BlockWord::LiteralRows`, then the word of its
+    row at the row's offset (`MacroAssembler::load_literal_row`), and, a
+    row filled, stores it into its destination -- four instructions. The
+    row is the body's first row, which the compile asks of the heap
+    (`Heap::literal_base`, carried in `CompileSettings::literal_base` to
+    the twin and to a listing assembled again), plus the literal's
+    (`EncodedBody::literal_row`); optimized code takes each scope's rows
+    from its snapshot (`Snapshot::literal_rows`). A row not filled is the
+    template's miss: the generic leaf out of line, which runs the
+    interpreter's `load_literal_into` -- making the literal, filling its
+    row and writing the destination -- and rejoins after the template. A
+    body the table has no room for keeps the plain generic leaf. The code
+    holds no handle and no address, only the row's offset
+    (`r[vm.machine.code-holds-no-handle]`).
+  - The generic leaf, `Leaf::Step`
+  (`jit/leaves.rs`), runs a `LoadLiteral` whose row is not filled, an `InitializeSlot`
   whose value §3.1.1's check of a value's slot must look at, an
   `AllocateInstance` the inline bump does not make, a `CheckAppliedClause` and
   a body-less declaration's own `LoadEnclosingObject`, through the
@@ -14688,6 +14708,23 @@ sends and the inline caches in machine code.
   379.2 ms with the inline read against 379.6 ms before it (per layout
   379.8, 380.9 and 376.4 ms against 379.3, 379.9 and 379.6 ms), and the
   Splay driver at 1.884 s against 1.885 s.
+
+  Each literal's object made once took `LoadLiteral` out of the generic
+  leaf (the same plan, Task 9; "The literal's row" above; [memory.md](memory.md),
+  "The literal table"). One untimed iteration's profile counted the
+  generic leaf at `LoadLiteral` 5,632,009 times in the Splay driver
+  (`Leaf initializer`'s two Strings, 2.8 million each), 2,172,022 in
+  DeltaBlue (`EqualityConstraint>>execute`'s `#forward`, 1.25 million)
+  and 2,029,081 in CD; with the rows the Splay driver counts 19 step
+  calls, DeltaBlue none and CD 32, each a row's first evaluation or a
+  factory's. Interim measurement (one pinned build of `master`, of the
+  branch before the rows and of the branch with them, `bench`, three
+  rounds rotating, the processes pinned to the performance cores): the
+  Splay driver at `--iterations 3` 2.391 to 2.436 s on `master`, 1.881
+  to 1.916 s before the rows and 1.682 to 1.695 s with them; DeltaBlue
+  at `--iterations 3` 165.4 to 168.8 ms, 104.7 to 105.6 ms and 61.7 to
+  62.5 ms; `bench_send.ns` and `bench_loop.ns` at `--iterations 15`
+  within the rounds' spread on all three builds.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,

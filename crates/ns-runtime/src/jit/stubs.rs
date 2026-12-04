@@ -135,6 +135,10 @@ pub(crate) enum BlockWord {
     /// writes before its exit (`MacroAssembler::trap`) and the run loop
     /// reads for an exit of kind `ExitKind::Trap` alone.
     ExitTrapSite = 32,
+    /// The address of the literal table's row 0
+    /// (`Heap::literal_rows_address`): a `LoadLiteral`'s template reads its
+    /// literal's row its row's number of words past it.
+    LiteralRows = 33,
 }
 
 impl BlockWord {
@@ -182,11 +186,12 @@ impl BlockWord {
             BlockWord::ExitRegister => "exit-register",
             BlockWord::BackEdges => "back-edges",
             BlockWord::ExitTrapSite => "exit-trap-site",
+            BlockWord::LiteralRows => "literal-rows",
         }
     }
 }
 
-const _: () = assert!((BlockWord::ExitTrapSite as usize) < ENTRY_BLOCK_WORDS);
+const _: () = assert!((BlockWord::LiteralRows as usize) < ENTRY_BLOCK_WORDS);
 
 /// Why machine code left, as the exit stub answers it in `ExitKind`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

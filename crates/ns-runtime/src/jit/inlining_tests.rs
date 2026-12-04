@@ -307,7 +307,10 @@ const NESTED: &str = indoc! {"
 "};
 
 /// `middle:` reads a string literal, which machine code loads through the
-/// generic leaf (`leaves::step`), inside its scope inlined into `outer:`.
+/// generic leaf (`leaves::step`), inside its scope inlined into `outer:`,
+/// the literal table refusing the body a range
+/// (`Interpreter::set_literal_rows_refused`): with a row, the literal
+/// would be read from it, with no leaf.
 const LEAF_IN_A_CALLEE: &str = indoc! {"
     class Subject = Object new () (
       middle: value = (
@@ -365,6 +368,17 @@ fn run_recording_after(
     (warmed, deopt): (bool, bool),
     sends: &[(&str, &str)],
 ) -> Recording {
+    run_recording_configured(source, (warmed, deopt), sends, |_| {})
+}
+
+/// `run_recording_after`, the interpreter set up by `configure` before the
+/// module is loaded.
+fn run_recording_configured(
+    source: &str,
+    (warmed, deopt): (bool, bool),
+    sends: &[(&str, &str)],
+    configure: impl FnOnce(&mut Interpreter),
+) -> Recording {
     let module = ns_syntax::parse(source).expect("parse");
     let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
@@ -384,6 +398,7 @@ fn run_recording_after(
     interpreter.set_stress_step(false);
     interpreter.set_jit_enabled(true);
     interpreter.set_jit_stress(true);
+    configure(&mut interpreter);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     if warmed {
@@ -691,7 +706,12 @@ fn a_leaf_called_from_an_inlined_scope_reads_that_scope() {
         recorder,
         sends,
         ..
-    } = run_recording(LEAF_IN_A_CALLEE, false, &[("middle:", "size")]);
+    } = run_recording_configured(
+        LEAF_IN_A_CALLEE,
+        (false, false),
+        &[("middle:", "size")],
+        |interpreter| interpreter.set_literal_rows_refused(true),
+    );
     assert_eq!(answer, sum_of_indices(3));
     let [(middle, size_send)] = sends[..] else {
         panic!("one send");

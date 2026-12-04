@@ -258,12 +258,25 @@ and the three a body defers to its run, `UnresolvedIdentifier`,
    needs pattern matching, which ns-next does not build yet (§5.1.9)`
    ([`semantics.gap.pattern`](language/semantics.md#r-semantics.gap.pattern)).
 4. Otherwise `destination` := the literal's value: `nil`, `true`,
-   `false`, the `SmallInteger` or the `Float`; a new `String` each time it
-   runs; the `Symbol` of the text; a new `LargeInteger` each time it runs,
-   for an integer beyond a `SmallInteger`'s range
+   `false` or the `SmallInteger`; the `Float`; the one `String` of the
+   literal; the `Symbol` of the text; the one `LargeInteger` of the
+   literal, for an integer beyond a `SmallInteger`'s range
    ([`semantics.literal.integer`](language/semantics.md#r-semantics.literal.integer),
    [`semantics.literal.string`](language/semantics.md#r-semantics.literal.string),
    [`semantics.literal.symbol`](language/semantics.md#r-semantics.literal.symbol)).
+   A `String`, a `Symbol`, a `LargeInteger` and a `Float` the
+   `SmallFloat64` range does not hold are objects: each is made at the
+   literal's first evaluation and kept for the body in a row of the
+   heap's literal table, which every later evaluation of the literal
+   answers, one row per literal the body loads. A checked evaluation
+   makes the object afresh and keeps it in no row
+   ([`vm.activation.evaluation-checked`](vm-invariants.md#r-vm.activation.evaluation-checked)),
+   and so does every evaluation in a body the table has no room for.
+   A value object has no identity of its own
+   ([`semantics.value.identity`](language/semantics.md#r-semantics.value.identity)),
+   so no program tells which of these it was handed. An image holds no
+   row: a loaded program makes each literal's object at its first
+   evaluation.
 
 ### LoadSelf
 

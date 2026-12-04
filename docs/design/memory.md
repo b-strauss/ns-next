@@ -85,6 +85,9 @@
 > `heap/optimized_copies.rs` (each method body's dispatching rows by its
 > code id, whose blocks past the code table a full collection gives
 > back; [execution.md](execution.md), "Speculation"),
+> `heap/literal_rows.rs` (the literal table: each body's literals'
+> objects, a row per literal, roots of every collector, freed with the
+> body; "The literal table"),
 > `heap/world.rs` (the step
 > state at rest, the entry that lends it out, `StepRoots`, `World::collect`
 > and `World::scavenge`),
@@ -936,6 +939,12 @@ check").
   `ByteArray`'s reserve and bytes are never handed to the tracer, since they
   would read as handles (`r[vm.heap.non-pointer-words-untraced]`).
 - The host root table.
+- The literal table's rows ("The literal table"): marked, forwarded by
+  every move and compaction, and, for a scavenge, the rows naming a young
+  object, which the table records as each row is filled and keeps while
+  its object stays young, so that a scavenge reads no other row and no
+  barrier is needed -- a row is written once, by its literal's first
+  evaluation.
 - The kernel-private `Activation` class, every frame object's class, which
   the heap holds (`Heap::activation_class`).
 - The heap's table of reified mixins (`Heap`'s `mixin_objects`), the one
@@ -1902,6 +1911,7 @@ objects grow collects for the space:
 | application rows | `Tables.applications` less `free_applications` | `APPLICATION_ROW_FLOOR = 4_096` |
 | sites | `InlineCaches.sites` less the free ranges' sites | `SITE_FLOOR = 262_144`, 8 MiB of cells |
 | program-made symbols | `ProgramSymbols`' live entries | `PROGRAM_SYMBOL_FLOOR = 65_536` |
+| literal rows | the literal table's length less its free ranges' rows | `LITERAL_ROW_FLOOR = 262_144`, 2 MiB of rows |
 
 A table's size is its rows in use -- its length less its free rows, the
 sites less those the free ranges hold -- never its length alone: under a
@@ -1913,8 +1923,9 @@ the high mark of its rows in use. Every mint, a freed row's included,
 compares the rows in use with the table's limit: a code id in
 `Heap::register_code_uncached`, behind `Heap::code_id`'s cache, a mixin
 row in `push_mixin_row`, an application row in `register_application`,
-a program-made symbol in `Heap::record_program_symbol`, and a new range
-in `InlineCaches::fresh_range`. A reached limit calls
+a program-made symbol in `Heap::record_program_symbol`, a new range
+in `InlineCaches::fresh_range`, and a body's range of the literal table
+in `Heap::literal_base`. A reached limit calls
 `Heap::request_table_collection`, which, like `request_collection`, only
 sets flags, so a mint inside a leaf or while an object is half-wired may
 call it. The heap's limits are its `TableLimits`; the sites' lies with
@@ -2063,6 +2074,7 @@ and the stress runs check that each bound is lowered before its pages go:
 | the optimization budget rows | the machine entry table's pair | the code table's length after its truncation | nothing: every budget word was pointed at a row of an id the table holds before ([execution.md](execution.md), "The optimizing tier's foundation", "The budget") |
 | the dispatching rows (48 MiB reserved) | the machine entry table's pair (`OPTIMIZED_COPIES_SHRINK`) | the blocks of the code table's ids after its truncation | nothing: every body's dispatching word was pointed at a block of an id the table holds before, which a debug build checks ([execution.md](execution.md), "Speculation", "The dispatching entry") |
 | the application id table | 1 MiB / 512 KiB | the rows recorded after the application rows' truncation | nothing: machine code's bound, `ApplicationIdRows`, is the rows recorded, which the truncation lowered |
+| the literal table (128 MiB reserved) | the machine entry table's pair | the table's end after the free of dead bodies' ranges gave its free tail back | nothing: every row past the end is empty and no living body's code names one |
 | the code zone (16 MiB by default) | 2 MiB / 1 MiB | the zone's next offset, after its compaction slid the survivors down ([execution.md](execution.md), "The code zone") | the writer's committed end (`CodeWriter::decommit_above`) |
 
 Every bound machine code compares against is lowered before a page goes
@@ -2935,6 +2947,58 @@ word that is no `SmallInteger`, or an index at or past the bound, names
 no application: the stub goes to the miss leaf, an own-slot instruction
 exits and `InitializeSlot` takes the generic leaf, each of which
 decides.
+
+### The literal table
+
+A String, a Symbol, a `LargeInteger` or a boxed `Float` a `LoadLiteral`
+loads is one object per literal, made at the literal's first evaluation
+and kept in the literal's row of the heap's literal table
+(`heap/literal_rows.rs`; `r[bytecode.instruction.load-literal]`,
+`r[vm.heap.literal-rows-live-with-body]`), decided with the user on
+2026-12-03: a row per literal of a compiled body, never a table keyed by
+a literal's text -- an index load at every evaluation, no hash at a
+miss -- and the four kinds of literal object in the same rows. A value
+object has no identity of its own (`r[semantics.value.identity]`), so
+whether a program is handed one object or a new one at every evaluation
+is not observable: no operation of the four classes changes an instance
+in place and the bulk forward refuses every builtin instance
+(`builtins/reflection.rs`'s `no_row_writing_its_subject_changes_a_literal`).
+
+The table is one `Reservation` of 2^24 rows of a word each, 128 MiB of
+address space, committed as it grows. A body is given a range of rows
+-- one per entry of its literal table, which a narrow `LoadLiteral`
+names, then one per wide instruction (`EncodedBody::literal_row_count`)
+-- the first time one of its literals is made or its machine code
+compiled (`Heap::literal_base`), and the range is keyed by the body's
+address and holds the body weakly, never by its code id, which a full
+collection frees while the body lives on in its mixin. Each body keeps
+its first row in a one-entry cache keyed by the table's identity, unique
+in the process (`LiteralBaseCache`, as `CodeIdCache` keeps a code id),
+so that the run loop's `LoadLiteral` reads the row without the map. A
+row holds a value's bits, 0 for a row not filled, which no value is.
+
+A full collection frees the range of every body that died, between its
+marking -- which kept the rows' objects for this collection, so that the
+next reclaims those nothing else holds -- and its compaction, which then
+forwards only the living bodies' rows; the freed rows are emptied, a
+free range is the next body's first fit, and the table's free tail goes
+back to its end. No machine code reads a freed row: a body's code dies
+with the body, and an optimized copy keeps every body it inlined alive
+through the code table (`CopyDependencies`). The rows in use count
+against a growth limit like every table beside the space ("The trigger
+and the growth policy"), and the pages above the table's end and a
+headroom go back after a full collection ("Giving committed memory
+back"). Past the capacity no range is given and the body's literals are
+made at every evaluation, as a checked evaluation makes them: the
+evaluation fills no row, since the table is the program's
+(`r[vm.activation.evaluation-checked]`). An image holds no row; a loaded
+program makes each literal's object at its first evaluation
+(`r[image.load.caches]`).
+
+Machine code reads a row through the entry block's
+`BlockWord::LiteralRows`, the table's fixed address, and the row's
+offset, compiled into the template from the body's base -- never an
+embedded handle ([execution.md](execution.md), "The literal's row").
 
 ### The allocator of the Rust side
 

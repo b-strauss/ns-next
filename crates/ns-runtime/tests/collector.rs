@@ -132,11 +132,19 @@ fn a_symbol_nothing_holds_is_collected_and_minted_again() {
 /// no symbols at all, so the comparison is not merely two collections in a
 /// row finding a heap that has not changed -- which a *strong* table would
 /// pass just as well, since nothing would have changed between them either.
+/// The symbols are made from strings: a Symbol literal's object is held by
+/// its row of the literal table while its body lives
+/// (`r[bytecode.instruction.load-literal]`), and the strings' own rows are
+/// filled in both runs.
 #[test]
 fn the_symbol_table_does_not_keep_its_objects_alive() {
     let baseline_source = indoc! {"
         class Baseline = Object new () (
-          public make: count = ( ^nil )
+          public make: count = (
+            | strings |
+            strings:: {'one'. 'two'. 'three'}.
+            ^nil
+          )
         ) : ()
     "};
     let (mut baseline_interpreter, baseline_class) = load(baseline_source);
@@ -157,9 +165,9 @@ fn the_symbol_table_does_not_keep_its_objects_alive() {
             | remaining |
             remaining:: count.
             [remaining > 0] whileTrue: [
-              #one.
-              #two.
-              #three.
+              'one' asSymbol.
+              'two' asSymbol.
+              'three' asSymbol.
               remaining:: remaining - 1.
             ].
             ^nil

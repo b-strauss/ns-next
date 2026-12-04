@@ -457,6 +457,10 @@ impl World {
         // After `reclaim_ids`, which let the bodies of freed code rows die:
         // their machine code is freed now, not when the zone fills.
         self.mutator.jit.free_dead_bodies();
+        // After `reclaim_ids`, which let the bodies of freed code rows and
+        // dead families die, and before the compaction, which then
+        // forwards only the live bodies' rows.
+        self.mutator.heap.free_dead_literal_rows();
         let mut forwarder = self.mutator.heap.compact_with(slide.as_ref());
         self.forward_step_state(&mut forwarder);
         self.mutator.heap.recycle_forwarding(forwarder);

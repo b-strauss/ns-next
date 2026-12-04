@@ -40,7 +40,7 @@ use crate::trace_events::profile::Noted;
 use crate::types::Value;
 use crate::vm::{
     allocate_instance_into, argument_window, initialize_slot, load_enclosing_object_into,
-    load_literal_into, make_future_into,
+    load_literal_into, load_wide_literal_into, make_future_into,
 };
 
 use super::cut::{cut, cut_frame};
@@ -498,7 +498,9 @@ fn step_in(
             activation,
             register_base,
             u16::from(destination),
-            body.literal(usize::from(literal)),
+            &code,
+            usize::from(literal),
+            false,
         )
         .is_ok(),
         CompactInstruction::InitializeSlot { source, own_index } => initialize_slot(
@@ -541,9 +543,16 @@ fn step_in(
             Instruction::LoadLiteral {
                 destination,
                 literal,
-            } => {
-                load_literal_into(mutator, activation, register_base, *destination, literal).is_ok()
-            }
+            } => load_wide_literal_into(
+                mutator,
+                activation,
+                register_base,
+                *destination,
+                literal,
+                program_counter,
+                false,
+            )
+            .is_ok(),
             Instruction::InitializeSlot { source, own_index } => {
                 initialize_slot(mutator, activation, register_base, *source, *own_index).is_ok()
             }
@@ -740,7 +749,8 @@ fn initializer_in(
                 return 0;
             }
             let base = mutator.feedback_base_for(&code);
-            jit::note_entry_by_call(&mut mutator.jit, &code, base, None);
+            let literal_base = mutator.heap.literal_base(&code);
+            jit::note_entry_by_call(&mut mutator.jit, &code, base, literal_base, None);
             jit::after_compile_trigger_in_leaf(mutator);
             let Some(address) = jit::machine_entry_address(&mutator.jit, &code, base, None) else {
                 return 0;
@@ -810,7 +820,14 @@ fn forcing_in(
             ..
         } => {
             let base = mutator.feedback_base_for(&method.code);
-            jit::note_entry_by_call(&mut mutator.jit, &method.code, base, Some(&method));
+            let literal_base = mutator.heap.literal_base(&method.code);
+            jit::note_entry_by_call(
+                &mut mutator.jit,
+                &method.code,
+                base,
+                literal_base,
+                Some(&method),
+            );
             jit::after_compile_trigger_in_leaf(mutator);
             let key = jit::entry_key(&mutator.heap, &method.code, receiver, Some(defining_class));
             let Some(address) = jit::machine_entry_address(&mutator.jit, &method.code, base, key)

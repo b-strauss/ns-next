@@ -27,7 +27,8 @@ use crate::interpreter::future::{Resolution, not_a_closure, value_for_a_value_sl
 use crate::interpreter::inline_cache::{send_lexical, send_public, send_super};
 use crate::interpreter::instantiate::{FeedbackSlot, check_value_slot};
 use crate::interpreter::literals::{
-    BLOCK_BODY, body_named, body_too_large_error_named, unbuilt_error, unresolved_identifier_error,
+    BLOCK_BODY, body_named, body_too_large_error_named, literal_object, made_once, make_literal,
+    unbuilt_error, unresolved_identifier_error,
 };
 use crate::interpreter::locals::{
     check_own_slots, filled_own_slot, load_own_slot, load_vector, read_local, read_outer_local,
@@ -997,7 +998,9 @@ fn run_stretch<'gc, Mode: RunMode>(
                                         activation,
                                         register_base,
                                         u16::from(destination),
-                                        code.body().literal(usize::from(literal)),
+                                        &code,
+                                        usize::from(literal),
+                                        Mode::CHECKED,
                                     ) {
                                         Ok(()) => next!(),
                                         Err(signal) => {
@@ -2117,7 +2120,15 @@ fn run_wide<'gc, Mode: RunMode>(
         Instruction::LoadLiteral {
             destination,
             literal,
-        } => match load_literal_into(mutator, activation, register_base, *destination, literal) {
+        } => match load_wide_literal_into(
+            mutator,
+            activation,
+            register_base,
+            *destination,
+            literal,
+            program_counter,
+            Mode::CHECKED,
+        ) {
             Ok(()) => return WideOutcome::Next,
             Err(signal) => raise(mutator, program_counter, signal, floor, handoff),
         },
@@ -2502,17 +2513,62 @@ fn run_wide<'gc, Mode: RunMode>(
 // narrow arm widens its bytes and calls it, and `run_wide` calls it with the
 // `Instruction`'s own.
 
+/// `LoadLiteral` of the literal in row `row` of `code`
+/// (`EncodedBody::literal_row`): a literal made once read from its row of
+/// the literal table, made and kept there at its first evaluation
+/// (`interpreter::literals::literal_object`), but in a checked
+/// evaluation, which makes it afresh and fills no row; every other literal
+/// made by `make_value`.
 #[inline(always)]
 pub(crate) fn load_literal_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
     destination: u16,
-    literal: &Literal,
+    code: &Rc<CompiledCode>,
+    row: usize,
+    checked: bool,
 ) -> Result<(), Signal<'gc>> {
-    let value = make_value(mutator, activation, literal)?;
+    let literal = code.body().literal_of_row(row);
+    let value = if !checked && made_once(literal) {
+        literal_object(mutator, code, row)
+    } else {
+        make_value(mutator, activation, literal)?
+    };
     mutator.heap.set_register(register_base, destination, value);
     Ok(())
+}
+
+/// A wide `LoadLiteral`, `literal`, at `program_counter` of the running
+/// body: its row is past the narrow literals' (`EncodedBody::literal_row`),
+/// and a literal no row holds -- one an opcode of its own loads, for a
+/// destination past a narrow register -- is made by `make_value`.
+pub(crate) fn load_wide_literal_into<'gc>(
+    mutator: &mut Mutator<'gc>,
+    activation: ActivationReference,
+    register_base: RegisterBase,
+    destination: u16,
+    literal: &Literal,
+    program_counter: usize,
+    checked: bool,
+) -> Result<(), Signal<'gc>> {
+    let code = mutator.heap.activation_code(activation);
+    match code.body().literal_row(program_counter) {
+        Some(row) => load_literal_into(
+            mutator,
+            activation,
+            register_base,
+            destination,
+            &code,
+            row,
+            checked,
+        ),
+        None => {
+            let value = make_value(mutator, activation, literal)?;
+            mutator.heap.set_register(register_base, destination, value);
+            Ok(())
+        }
+    }
 }
 
 #[inline(always)]
@@ -4032,8 +4088,10 @@ fn destination_behind(
 /// Materializes a literal -- including the three deferred error cases,
 /// `UnresolvedIdentifier`, `BodyTooLarge` and `Unbuilt`, which raise through
 /// `literals.rs`'s own constructors rather than rebuilding the error here:
-/// error text lives in `interpreter/`, never in the VM. A `LargeInteger` is
-/// a fresh object each time it runs, since a value needs no identity.
+/// error text lives in `interpreter/`, never in the VM. A literal made once
+/// is a fresh object here: the run loop's `LoadLiteral` reads it from its
+/// row instead (`load_literal_into`), and only a checked evaluation, or a
+/// body the literal table has no room for, makes it afresh.
 fn make_value<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
@@ -4043,10 +4101,9 @@ fn make_value<'gc>(
         Literal::Nil => Value::nil(),
         Literal::Boolean(boolean) => Value::boolean(*boolean),
         Literal::SmallInteger(integer) => Value::small_integer(*integer),
-        Literal::Float(float) => mutator.new_float(*float),
-        Literal::String(string) => Value::object(mutator.new_string(string.clone())),
-        Literal::Symbol(symbol) => mutator.new_symbol(*symbol),
-        Literal::LargeInteger(integer) => mutator.new_integer(integer.clone()),
+        Literal::Float(_) | Literal::String(_) | Literal::Symbol(_) | Literal::LargeInteger(_) => {
+            make_literal(mutator, literal)
+        }
         Literal::UnresolvedIdentifier(name) => {
             let receiver = mutator.heap.activation_receiver(activation);
             return Err(unresolved_identifier_error(name, receiver));

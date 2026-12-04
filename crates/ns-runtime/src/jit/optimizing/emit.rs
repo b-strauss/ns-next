@@ -1252,6 +1252,12 @@ impl Emitter<'_> {
         body.macro_assembler.set_site(self.site_of(point_index));
         let own = body.enter_scope(&facts);
         body.program_counter = program_counter;
+        body.literal_row = emitted
+            .snapshot
+            .literal_rows
+            .get(program_counter as usize)
+            .copied()
+            .flatten();
         body.macro_assembler.set_program_counter(program_counter);
         // Under the deopt stress mode the point may hand its instruction
         // to the interpreter here, after the write-back and before the
@@ -2024,6 +2030,7 @@ mod tests {
                 &baseline,
                 MacroAssembler::new(Abi::host()),
                 FeedbackBase::NOT_ASSIGNED,
+                None,
                 BodyRole::Method,
                 false,
                 crate::jit::baseline::BodyCopy::Lean,

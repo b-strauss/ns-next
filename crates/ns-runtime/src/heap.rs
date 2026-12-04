@@ -39,6 +39,7 @@ pub(crate) use frames::with_stack_reservation;
 mod header;
 mod ids;
 pub(crate) mod limits;
+mod literal_rows;
 #[cfg(ns_jit)]
 mod machine_entries;
 pub(crate) mod machine_words;
@@ -63,7 +64,8 @@ use compaction::{Shift, ShiftedRegion};
 use frames::{FrameFlags, FrameStack, frame_header, kind_tag};
 pub(crate) use header::IDENTITY_HASH_LIMIT;
 use header::{Format, Header, MAX_AGE, WORD_COUNT_OVERFLOW};
-pub(crate) use ids::{DispatchIdAllocator, FreeIndices};
+pub(crate) use ids::{DispatchIdAllocator, FreeIndices, FreeRanges};
+pub(crate) use literal_rows::LiteralBaseCache;
 use machine_words::{MachineWord, MachineWords};
 pub use object::Element;
 pub(crate) use object::{ByteArrayData, ByteArrayDataMut};
@@ -2442,6 +2444,11 @@ pub struct Heap<'gc> {
     /// clears. Only where machine code runs.
     #[cfg(ns_jit)]
     optimization_budgets: optimization_budgets::OptimizationBudgets,
+    /// Each body's literals' objects, a row per literal
+    /// (`literal_rows.rs`): roots, traced by every marking, rewritten by
+    /// every move and compaction, and the rows naming a young object
+    /// traced by every scavenge.
+    literal_rows: literal_rows::LiteralRows,
     /// What a body's `CodeIdCache` must carry for its id to name a row of
     /// `tables` (`next_code_table_epoch`).
     code_table_epoch: u64,
@@ -2927,6 +2934,7 @@ impl<'gc> Heap<'gc> {
             machine_entries: machine_entries::MachineEntries::new(),
             #[cfg(ns_jit)]
             optimization_budgets: optimization_budgets::OptimizationBudgets::new(),
+            literal_rows: literal_rows::LiteralRows::new(),
             code_table_epoch: next_code_table_epoch(),
             #[cfg(debug_assertions)]
             heap_id: next_heap_id(),
@@ -7657,6 +7665,58 @@ impl<'gc> Heap<'gc> {
         }
         self.machine_entries.clear(id.index());
         Some(id)
+    }
+
+    /// The first row of `code`'s literals in the literal table
+    /// (`literal_rows.rs`), its range given at the first asking; `None` for
+    /// a body with no literal to load, and when the table has no room, so
+    /// that its literals are made at every evaluation. A range that brings
+    /// the rows in use to their growth limit requests a full collection.
+    pub(crate) fn literal_base(&mut self, code: &Rc<CompiledCode>) -> Option<u32> {
+        let (base, reached) = self.literal_rows.base(code);
+        if reached {
+            self.request_table_collection();
+        }
+        base
+    }
+
+    /// Refuses every body without a range of the literal table one from now
+    /// on, as a full table does (`Interpreter::set_literal_rows_refused`).
+    pub(crate) fn set_literal_rows_refused(&mut self, refused: bool) {
+        self.literal_rows.set_refused(refused);
+    }
+
+    /// The object row `row` of the literal table holds, `None` for a row
+    /// not filled.
+    #[inline]
+    pub(crate) fn literal_row(&self, row: u32) -> Option<Value<'gc>> {
+        match self.literal_rows.row(row) {
+            0 => None,
+            bits => Some(self.load(Word::from_bits(bits))),
+        }
+    }
+
+    /// Fills row `row` of the literal table, which is empty, with `value`,
+    /// the literal's one object from now on.
+    pub(crate) fn fill_literal_row(&mut self, row: u32, value: Value<'gc>) {
+        let word = self.store(value);
+        let young = word
+            .object_offset()
+            .is_some_and(|offset| offset.get() < space::NURSERY_END as u64);
+        self.literal_rows.fill(row, word.bits(), young);
+    }
+
+    /// The address of the literal table's row 0, fixed for the heap's
+    /// life, which the entry block names (`jit::stubs::BlockWord::LiteralRows`).
+    pub(crate) fn literal_rows_address(&self) -> u64 {
+        self.literal_rows.address()
+    }
+
+    /// Frees the literal rows of every body that died (`literal_rows.rs`):
+    /// run by a full collection after its marking and before its
+    /// compaction, which then forwards only the rows of the bodies alive.
+    pub(crate) fn free_dead_literal_rows(&mut self) {
+        self.literal_rows.free_dead_bodies();
     }
 
     /// The optimization budget of `code` (`optimization_budgets.rs`): its
@@ -12487,6 +12547,7 @@ impl<'gc> Heap<'gc> {
             symbol_of,
             program_symbols,
             tables,
+            literal_rows,
             ..
         } = self;
         let mut scavenger = Scavenger::new(
@@ -12518,6 +12579,23 @@ impl<'gc> Heap<'gc> {
             slot.set(value);
         }
         step_roots(&mut scavenger);
+        // The literal rows naming a young object, recorded when they were
+        // filled: no other row names one, so no other is read. A row stays
+        // recorded while its object stays young.
+        let young_rows = literal_rows.take_young();
+        let mut still_young = Vec::new();
+        for row in young_rows {
+            if let Some(bits) = literal_rows.word_mut(row) {
+                trace_words(std::slice::from_mut(bits), &mut scavenger);
+                if Word::from_bits(*bits)
+                    .object_offset()
+                    .is_some_and(|offset| offset.get() < space::NURSERY_END as u64)
+                {
+                    still_young.push(row);
+                }
+            }
+        }
+        literal_rows.keep_young(still_young);
         // The old remembered set: each entry leaves it, and joins the new one
         // again only if it still names a young object. Only its strong words
         // are judged here; `finish` judges the weak ones once they are
@@ -12630,6 +12708,7 @@ impl<'gc> Heap<'gc> {
         self.table_limits
             .program_symbols
             .reset(self.program_symbols.len());
+        self.literal_rows.reset_limit();
     }
 
     /// The sizes of the heap's own tables and of the reservations beside
@@ -12650,6 +12729,9 @@ impl<'gc> Heap<'gc> {
             stack_used_bytes: self.stack.frames.top() * 8,
             machine_entry_rows_committed,
             application_id_rows_committed: self.application_ids.committed_rows(),
+            literal_rows: self.literal_rows.rows_in_use(),
+            literal_rows_filled: self.literal_rows.filled(),
+            literal_rows_committed_bytes: self.literal_rows.committed_bytes(),
             ..limits::TableSizes::default()
         }
     }
@@ -12695,6 +12777,12 @@ impl<'gc> Heap<'gc> {
             .application_ids
             .shrink(pairs.application_ids, pairs.damped);
         self.count_decommit(bytes);
+        // Rows of a word each, as the machine entry table's, so it shrinks
+        // by the same pair; after `free_dead_literal_rows` truncated it.
+        let bytes = self
+            .literal_rows
+            .shrink(pairs.machine_entries, pairs.damped);
+        self.count_decommit(bytes);
     }
 
     /// Counts one decommit of `bytes`, nothing for none.
@@ -12726,6 +12814,7 @@ impl<'gc> Heap<'gc> {
         self.table_limits
             .program_symbols
             .set_floor(floors.program_symbols);
+        self.literal_rows.set_floor(floors.literal_rows);
     }
 
     /// After a collection: the space's next limit, in bytes
@@ -12769,6 +12858,7 @@ impl<'gc> Heap<'gc> {
             + self.symbol_of.len()
             + self.program_symbols.len()
             + self.host_roots.borrow().slots.len()
+            + self.literal_rows.rows_in_use()
     }
 
     /// What a program or a stress schedule could observe of this heap, by
@@ -13254,6 +13344,15 @@ impl<'gc> Heap<'gc> {
             forwarder.value(&mut value);
             slot.set(value);
         }
+        // Every row, filled or not: a row not filled is the zero word, which
+        // names nothing. A compaction leaves no object young and a move keeps
+        // a young one young, so the rows a scavenge reads are found afresh.
+        trace_words(self.literal_rows.words_mut(), forwarder);
+        self.literal_rows.find_young(|bits| {
+            Word::from_bits(bits)
+                .object_offset()
+                .is_some_and(|offset| offset.get() < space::NURSERY_END as u64)
+        });
     }
 
     /// Forwards every pointer word of every object through `forwarder`,
@@ -13480,6 +13579,9 @@ impl<'gc> Heap<'gc> {
             marker.value(&mut value);
             slot.set(value);
         }
+        // Strong: a literal's object lives as long as its body's row, which
+        // the collection frees once the body died (`free_dead_literal_rows`).
+        trace_words(self.literal_rows.words_mut(), &mut marker);
         marker
     }
 

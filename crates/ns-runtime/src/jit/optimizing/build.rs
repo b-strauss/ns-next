@@ -4011,6 +4011,7 @@ mod tests {
             fallback_taken: vec![false; code.instructions().len()],
             sites: vec![None; code.instructions().len()],
             customization: None,
+            literal_rows: Vec::new(),
         }
     }
 

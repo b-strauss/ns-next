@@ -1526,6 +1526,77 @@ fn a_large_integer_value_round_trips() {
     }
 }
 
+/// The literal table is no part of an image: an image written after a
+/// body's literals were evaluated is the image written before, and the
+/// loaded program makes each literal's object afresh at its first
+/// evaluation, which every later one answers again.
+// spec: bytecode.instruction.load-literal
+// spec: image.load.caches
+#[test]
+fn an_image_holds_no_literal_table() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          public greeting = ( ^'hello' )
+          public large = ( ^100000000000000000000 )
+          public touch = (
+            self greeting.
+            self large.
+            ^nil
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let image_of = |interpreter: &mut Interpreter| {
+        interpreter.enter(|mutator| {
+            let instance = mutator.fetch(&instance);
+            let class = class_reference(mutator, &class);
+            snapshot_one(mutator, true, "t.ns", class, &[instance]).expect("snapshot")
+        })
+    };
+    let before = image_of(&mut interpreter);
+    let filled = interpreter.table_sizes().literal_rows_filled;
+    for _ in 0..3 {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("touch"), &[]),
+            "touch",
+        );
+    }
+    assert!(
+        interpreter.table_sizes().literal_rows_filled >= filled + 2,
+        "the literals filled their rows"
+    );
+    let after = image_of(&mut interpreter);
+    assert!(before == after, "the image does not change with the table");
+    let mut loaded = image::load(&after).expect("load");
+    for selector in ["greeting", "large"] {
+        let filled = loaded.interpreter.table_sizes().literal_rows_filled;
+        let first = expect_ok(
+            loaded
+                .interpreter
+                .send(&loaded.roots[0], Symbol::intern(selector), &[]),
+            selector,
+        );
+        let again = expect_ok(
+            loaded
+                .interpreter
+                .send(&loaded.roots[0], Symbol::intern(selector), &[]),
+            selector,
+        );
+        assert_eq!(
+            loaded.interpreter.table_sizes().literal_rows_filled,
+            filled + 1,
+            "{selector}: made afresh at its first evaluation after the load"
+        );
+        loaded.interpreter.enter(|mutator| {
+            let first = mutator.fetch(&first).as_object().expect("an object");
+            let again = mutator.fetch(&again).as_object().expect("an object");
+            assert!(first.same(again), "{selector}: one object after the load");
+        });
+    }
+}
+
 /// An `Array` past 254 elements is decoded into an object with an overflow
 /// word, and its last element survives the round trip.
 #[test]

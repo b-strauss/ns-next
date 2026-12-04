@@ -643,6 +643,11 @@ pub struct CompiledCode {
     /// closure or frame made of it finds its id without the heap's map.
     /// Never on any wire; a copy starts empty.
     pub(crate) code_id_cache: crate::heap::CodeIdCache,
+    /// Where this body's rows start in the literal table of the heap that
+    /// last asked (`Heap::literal_base`), so that a `LoadLiteral` finds its
+    /// literal's one object without the table's map. Never on any wire; a
+    /// copy starts empty.
+    pub(crate) literal_base_cache: crate::heap::LiteralBaseCache,
     /// The registers the collector's pre-pass nils in a frame running this
     /// body, by program counter, filled the first time a frame stands
     /// there (`leftovers::TaintedSets`). Never on any wire; a copy starts
@@ -690,6 +695,8 @@ pub(crate) struct CompiledCodeFields<'code> {
     pub(crate) source: &'code Span,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) code_id_cache: &'code crate::heap::CodeIdCache,
+    #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
+    pub(crate) literal_base_cache: &'code crate::heap::LiteralBaseCache,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) tainted_sets: &'code leftovers::TaintedSets,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
@@ -788,6 +795,7 @@ impl CompiledCode {
             unwind_marker: None,
             source,
             code_id_cache: crate::heap::CodeIdCache::default(),
+            literal_base_cache: crate::heap::LiteralBaseCache::default(),
             tainted_sets: leftovers::TaintedSets::default(),
             declaration_code: std::cell::Cell::new(false),
             jit: crate::jit::JitSlot::default(),
@@ -813,6 +821,7 @@ impl CompiledCode {
             unwind_marker,
             source,
             code_id_cache,
+            literal_base_cache,
             tainted_sets,
             declaration_code,
             jit,
@@ -831,6 +840,7 @@ impl CompiledCode {
             unwind_marker,
             source,
             code_id_cache,
+            literal_base_cache,
             tainted_sets,
             declaration_code,
             jit,
@@ -1039,6 +1049,7 @@ impl PartialEq for CompiledCode {
             unwind_marker,
             source,
             code_id_cache: _,
+            literal_base_cache: _,
             // What the collector asked of the body, not the body.
             tainted_sets: _,
             // Derived from the mixin the body is attached to, not from the
@@ -1097,6 +1108,7 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         unwind_marker: _,
         source: _,
         code_id_cache: _,
+        literal_base_cache: _,
         tainted_sets: _,
         declaration_code: _,
         jit: _,

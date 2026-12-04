@@ -281,7 +281,9 @@ word is enumerated to the collector and rewritten by every move: the
 bootstrap roots, the depth reserve's frame, every word of the activation
 stack below its top, the side tables of continuations and of suspended
 activations, the host's root table, the frame class, the remembered set
-(for a scavenge) and the weak tables (forwarded, not marked); marking,
+(for a scavenge), the literal table's rows (for a scavenge, the rows
+naming a young object, recorded as each is filled) and the weak tables
+(forwarded, not marked); marking,
 forwarding and the scavenge reach the mutator's roots through one
 enumeration. A continuation's row is freed only by the pop of its
 activation or moved into a suspension's row and back, and a suspended
@@ -382,6 +384,19 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
 [`runtime.install`](runtime.md#r-runtime.install),
 [`image.write.edited`](image-format.md#r-image.write.edited)
+
+r[vm.heap.literal-rows-live-with-body]
+A body's range of the literal table is given once per heap and lasts as
+long as the body: the table holds the body weakly, by its address, and
+frees the range -- its rows emptied -- only at a full collection that
+finds the body dead, between marking and compaction. Machine code that
+reads a row by an offset compiled into it therefore reads its own body's
+row for as long as it can run, since a body's code dies with it and an
+optimized copy keeps every body it inlined alive; a row is filled once,
+by the literal's first evaluation, never by a checked one.
+
+Protects: [`bytecode.instruction.load-literal`](bytecode.md#r-bytecode.instruction.load-literal),
+[`semantics.value.identity`](language/semantics.md#r-semantics.value.identity)
 
 r[vm.heap.barrier]
 Every store of a word into an existing object, by the interpreter or by
@@ -1692,9 +1707,12 @@ Protects: [`runtime.slot.read`](runtime.md#r-runtime.slot.read),
 
 r[vm.compiler.code-holds-no-handle]
 A body's instructions and side tables hold no handle: a constant is an
-immediate word and every other literal is allocated afresh each time it
-is loaded, so compiled code is independent of every heap and needs no
-tracing.
+immediate word and every other literal's object is made by the heap that
+runs the body -- kept in the body's row of that heap's literal table, or
+made afresh -- so compiled code is independent of every heap and needs
+no tracing. What a body caches of a heap, its code id and its first
+literal row, is keyed by that heap's identity and never written into an
+image.
 
 Protects: [`image.load.caches`](image-format.md#r-image.load.caches),
 [`semantics.object`](language/semantics.md#r-semantics.object)

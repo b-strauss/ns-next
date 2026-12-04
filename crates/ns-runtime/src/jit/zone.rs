@@ -1791,12 +1791,14 @@ mod tests {
                     code,
                     FeedbackBase::NOT_ASSIGNED,
                     None,
+                    None,
                     crate::trace_events::CompileTrigger::Entry,
                 );
                 note_entry(
                     &mut mutator.jit,
                     code,
                     FeedbackBase::NOT_ASSIGNED,
+                    None,
                     None,
                     crate::trace_events::CompileTrigger::Entry,
                 );

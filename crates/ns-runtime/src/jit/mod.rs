@@ -1549,6 +1549,12 @@ struct CompileSettings {
     /// (`MacroAssembler::set_annotating`), which changes no byte of it: a
     /// twin takes the state's at its own compile, not its lean body's.
     annotate: bool,
+    /// The body's first row in the literal table (`Heap::literal_base`),
+    /// which its `LoadLiteral` templates read their literals' objects
+    /// from; `None` for a body the table has no range for, whose literals
+    /// the step leaf makes. The body's range lasts as long as the body, so
+    /// the twin and a listing assembled again take it from here.
+    literal_base: Option<u32>,
 }
 
 /// A lean body's `MakeClosure` and its transfer word: the instruction's
@@ -4935,6 +4941,7 @@ pub(crate) fn note_entry(
     state: &mut JitState,
     code: &Rc<CompiledCode>,
     feedback_base: FeedbackBase,
+    literal_base: Option<u32>,
     method: Option<&Rc<MixinMethod>>,
     trigger: CompileTrigger,
 ) {
@@ -4966,7 +4973,7 @@ pub(crate) fn note_entry(
         // (`docs/OPEN-WORK.md`, road step 8).
         COMPILED => {
             if state.may_compile_now(slot) {
-                compile_into_slot(state, code, feedback_base, method, trigger);
+                compile_into_slot(state, code, feedback_base, literal_base, method, trigger);
             } else {
                 hold_compile_of(state, code, Some(trigger));
             }
@@ -4976,7 +4983,7 @@ pub(crate) fn note_entry(
             if entries < state.compile_at_entry {
                 slot.state.set(entries);
             } else if state.may_compile_now(slot) {
-                compile_into_slot(state, code, feedback_base, method, trigger);
+                compile_into_slot(state, code, feedback_base, literal_base, method, trigger);
             } else {
                 // Held at the entry that compiles, so that the first entry
                 // after the zone has room again compiles a body that came
@@ -5020,6 +5027,7 @@ pub(crate) fn note_entry_by_call(
     state: &mut JitState,
     code: &Rc<CompiledCode>,
     feedback_base: FeedbackBase,
+    literal_base: Option<u32>,
     method: Option<&Rc<MixinMethod>>,
 ) {
     let compiles = state.enabled
@@ -5030,7 +5038,14 @@ pub(crate) fn note_entry_by_call(
             entries => entries + 1 >= state.compile_at_entry,
         };
     if compiles {
-        note_entry(state, code, feedback_base, method, CompileTrigger::Call);
+        note_entry(
+            state,
+            code,
+            feedback_base,
+            literal_base,
+            method,
+            CompileTrigger::Call,
+        );
     }
 }
 
@@ -5061,11 +5076,12 @@ fn compile_into_slot(
     state: &mut JitState,
     code: &Rc<CompiledCode>,
     feedback_base: FeedbackBase,
+    literal_base: Option<u32>,
     method: Option<&Rc<MixinMethod>>,
     trigger: CompileTrigger,
 ) {
     let started = std::time::Instant::now();
-    let outcome = compile(state, code, feedback_base, method);
+    let outcome = compile(state, code, feedback_base, literal_base, method);
     state.statistics.count_compile_time(started);
     // A full zone's refusal too: the body counts its entries again, and
     // the trace says why it was not compiled at the entry it came due.
@@ -5207,12 +5223,14 @@ fn compile(
     state: &mut JitState,
     code: &Rc<CompiledCode>,
     feedback_base: FeedbackBase,
+    literal_base: Option<u32>,
     method: Option<&Rc<MixinMethod>>,
 ) -> Result<Compiled, Refusal> {
     let settings = CompileSettings {
         counting: state.counting,
         futures_exit: state.futures_exit,
         annotate: state.tracer.prints_code(),
+        literal_base,
     };
     let body = assemble(
         macro_assembler::Abi::host(),
@@ -5421,6 +5439,7 @@ fn assemble(
         code,
         macro_assembler,
         feedback_base,
+        settings.literal_base,
         role,
         settings.futures_exit,
         copy,
@@ -7619,10 +7638,12 @@ pub(crate) fn entered(
             };
         }
         let method = mutator.heap.activation_method(activation);
+        let literal_base = mutator.heap.literal_base(code);
         note_entry(
             &mut mutator.jit,
             code,
             feedback_base,
+            literal_base,
             method.as_ref(),
             CompileTrigger::Entry,
         );
@@ -7853,10 +7874,12 @@ pub(crate) fn back_edge_ready(
         }
         if mutator.jit.may_compile_now(slot) {
             let method = mutator.heap.activation_method(activation);
+            let literal_base = mutator.heap.literal_base(code);
             compile_into_slot(
                 &mut mutator.jit,
                 code,
                 feedback_base,
+                literal_base,
                 method.as_ref(),
                 CompileTrigger::BackJump,
             );
@@ -9089,7 +9112,7 @@ fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bo
 /// `exit_stub`, the polymorphic stub and the cut stub -- and the global
 /// cache's mask.
 #[cfg(ns_jit)]
-fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockWord, u64); 12] {
+fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockWord, u64); 13] {
     use stubs::BlockWord;
     [
         (
@@ -9128,6 +9151,7 @@ fn lasting_block_words(mutator: &Mutator<'_>, exit_stub: u64) -> [(stubs::BlockW
             mutator.heap.machine_entries_address() as u64,
         ),
         (BlockWord::CutStub, mutator.jit.cut_stub_address()),
+        (BlockWord::LiteralRows, mutator.heap.literal_rows_address()),
     ]
 }
 
@@ -10545,12 +10569,14 @@ mod tests {
                 code,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
+                None,
                 crate::trace_events::CompileTrigger::Entry,
             );
             note_entry(
                 state,
                 code,
                 FeedbackBase::NOT_ASSIGNED,
+                None,
                 None,
                 crate::trace_events::CompileTrigger::Entry,
             );
@@ -10618,6 +10644,7 @@ mod tests {
                 &code,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
+                None,
                 crate::trace_events::CompileTrigger::Entry,
             );
             assert_eq!(format!("{:?}", code.jit), "JitSlot::Refused");
@@ -10631,6 +10658,7 @@ mod tests {
                 &mut state,
                 &code,
                 FeedbackBase::NOT_ASSIGNED,
+                None,
                 None,
                 crate::trace_events::CompileTrigger::Entry,
             );
@@ -10702,6 +10730,7 @@ mod tests {
                 &mut second,
                 &code,
                 FeedbackBase::NOT_ASSIGNED,
+                None,
                 None,
                 crate::trace_events::CompileTrigger::Entry,
             );
@@ -12176,12 +12205,14 @@ mod tests {
                 &code,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
+                None,
                 crate::trace_events::CompileTrigger::Entry,
             );
             note_entry(
                 &mut mutator.jit,
                 &code,
                 FeedbackBase::NOT_ASSIGNED,
+                None,
                 None,
                 crate::trace_events::CompileTrigger::Entry,
             );
@@ -12307,6 +12338,7 @@ mod tests {
                         &code,
                         FeedbackBase::NOT_ASSIGNED,
                         None,
+                        None,
                         crate::trace_events::CompileTrigger::Entry,
                     );
                 }
@@ -12377,12 +12409,14 @@ mod tests {
                     &code,
                     FeedbackBase::NOT_ASSIGNED,
                     None,
+                    None,
                     crate::trace_events::CompileTrigger::Entry,
                 );
                 note_entry(
                     &mut mutator.jit,
                     &code,
                     FeedbackBase::NOT_ASSIGNED,
+                    None,
                     None,
                     crate::trace_events::CompileTrigger::Entry,
                 );
@@ -12741,6 +12775,7 @@ mod tests {
                 last,
                 FeedbackBase::NOT_ASSIGNED,
                 None,
+                None,
                 crate::trace_events::CompileTrigger::Entry,
             );
             assert!(state.compaction_requested(), "the zone is still full");
@@ -12777,6 +12812,7 @@ mod tests {
                         last,
                         FeedbackBase::NOT_ASSIGNED,
                         None,
+                        None,
                         crate::trace_events::CompileTrigger::Entry,
                     );
                 }
@@ -12785,6 +12821,7 @@ mod tests {
                     &mut state,
                     last,
                     FeedbackBase::NOT_ASSIGNED,
+                    None,
                     None,
                     crate::trace_events::CompileTrigger::Entry,
                 );
@@ -12849,12 +12886,14 @@ mod tests {
                     &block,
                     feedback_base,
                     None,
+                    None,
                     crate::trace_events::CompileTrigger::Entry,
                 );
                 note_entry(
                     &mut mutator.jit,
                     &block,
                     feedback_base,
+                    None,
                     None,
                     crate::trace_events::CompileTrigger::Entry,
                 );
@@ -12874,6 +12913,7 @@ mod tests {
                     &mut mutator.jit,
                     &block,
                     feedback_base,
+                    None,
                     None,
                     crate::trace_events::CompileTrigger::Entry,
                 );
@@ -13106,6 +13146,7 @@ mod cross_assembly_tests {
                             counting: false,
                             futures_exit: false,
                             annotate,
+                            literal_base: None,
                         };
                         assemble(
                             abi,
@@ -13177,6 +13218,7 @@ mod cross_assembly_tests {
                         counting,
                         futures_exit: false,
                         annotate: false,
+                        literal_base: None,
                     };
                     for copy in [baseline::BodyCopy::Lean, baseline::BodyCopy::Twin] {
                         match assemble(

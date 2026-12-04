@@ -243,6 +243,14 @@ pub(super) struct BodyAssembler {
     /// room to (`sends::prologue`); 0 for a body that inlines nothing.
     pub(super) deepest_chain: u16,
     pub(super) deepest_extent: u32,
+    /// The row of the literal table the `LoadLiteral` being lowered reads
+    /// its literal's one object from (`heap/literal_rows.rs`), when its
+    /// body has a range; `None` for any other instruction, and for a
+    /// literal of a body the table has no room for, which the step leaf
+    /// makes at every evaluation. Set before each instruction is lowered,
+    /// by the baseline from its body's range and by optimized code from the
+    /// scope's snapshot (`Snapshot::literal_rows`).
+    pub(super) literal_row: Option<u32>,
 }
 
 /// What the templates read of the body whose instruction is being
@@ -373,6 +381,7 @@ impl BodyAssembler {
             inlined_depth: 0,
             deepest_chain: 0,
             deepest_extent: 0,
+            literal_row: None,
         })
     }
 
@@ -1179,6 +1188,38 @@ impl BodyAssembler {
         }
     }
 
+    /// `LoadLiteral` of a literal made once, whose row of the literal
+    /// table is `row`: the frame's `destination :=` the row's object, as
+    /// `vm::load_literal_into` reads it. A row not filled calls the step
+    /// leaf out of line, the template's miss, which runs the instruction
+    /// through that same function -- making the literal, filling its row
+    /// and writing `destination` -- and goes on after the template; the
+    /// template itself writes the frame only once the row was read.
+    fn load_literal_row(&mut self, destination: u16, row: u32) {
+        let word = self.registers().first;
+        let program_counter = self.program_counter;
+        let frame = self.macro_assembler.roles().frame;
+        let macro_assembler = &mut self.macro_assembler;
+        let (empty, loaded) = (
+            macro_assembler.assembler().label(),
+            macro_assembler.assembler().label(),
+        );
+        macro_assembler.load_literal_row(word, row, empty);
+        macro_assembler.store_frame_register(destination, word);
+        macro_assembler.assembler().bind(loaded);
+        macro_assembler.call_leaf_out_of_line_or_exit(
+            empty,
+            Leaf::Step.index(),
+            [
+                Operand::Register(frame),
+                Operand::Immediate(u64::from(program_counter)),
+                Operand::CodeAddress,
+            ],
+            program_counter,
+            loaded,
+        );
+    }
+
     /// The call of the generic leaf, which runs the instruction being
     /// lowered through the interpreter's own effect function in the frame
     /// whose register 0 the frame register points at, whichever frame of
@@ -1214,8 +1255,9 @@ fn boolean_word(boolean: bool) -> i32 {
         .expect("internal: a Boolean's word is a small constant")
 }
 
-/// Whether the generic leaf may load `literal`, one `make_value`
-/// allocates and that cannot fail. A literal that raises an error, and a
+/// Whether the generic leaf may load `literal`, one made once for its row
+/// of the literal table (`interpreter::literals::made_once`) and that
+/// cannot fail. A literal that raises an error, and a
 /// `SmallInteger` literal outside 61 bits, which no lowering makes and
 /// `Value::small_integer` refuses with a panic a leaf could not unwind
 /// from, are left to the interpreter.
@@ -1243,6 +1285,7 @@ pub(crate) fn compile(
     code: &CompiledCode,
     mut macro_assembler: MacroAssembler,
     feedback_base: FeedbackBase,
+    literal_base: Option<u32>,
     role: BodyRole,
     futures_exit: bool,
     copy: BodyCopy,
@@ -1277,6 +1320,7 @@ pub(crate) fn compile(
         inlined_depth: 0,
         deepest_chain: 0,
         deepest_extent: 0,
+        literal_row: None,
     };
     // A method's lean body is entered by a `super` or private lexical
     // send through its dispatching entry once it has copies
@@ -1305,6 +1349,10 @@ pub(crate) fn compile(
         let lowering = if code.is_patched(program_counter as usize) {
             Lowering::Exit
         } else {
+            body.literal_row = literal_base.and_then(|base| {
+                let row = code.body().literal_row(program_counter as usize)?;
+                base.checked_add(u32::try_from(row).ok()?)
+            });
             let instruction = code.instruction(program_counter as usize);
             // What every lowering ends with, not a second dispatch on
             // the instruction: the instruction was decided by `lower`'s
@@ -1496,7 +1544,13 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
                 body.load_immediate(*destination, immediate);
                 Lowering::Template
             }
-            None if allocated_literal(literal) => body.step(),
+            None if allocated_literal(literal) => match body.literal_row {
+                Some(row) => {
+                    body.load_literal_row(*destination, row);
+                    Lowering::Template
+                }
+                None => body.step(),
+            },
             None => Lowering::Exit,
         },
         Instruction::LoadSelf { destination } => {
@@ -1841,6 +1895,7 @@ mod tests {
             code,
             macro_assembler,
             FeedbackBase::NOT_ASSIGNED,
+            None,
             super::BodyRole::Method,
             false,
             super::BodyCopy::Lean,
@@ -1935,6 +1990,7 @@ mod tests {
             inlined_depth: 0,
             deepest_chain: 0,
             deepest_extent: 0,
+            literal_row: None,
         };
         // Each call is followed by more code of its instruction, so that a
         // label bound anywhere but right after the call would show.

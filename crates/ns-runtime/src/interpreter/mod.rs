@@ -1838,6 +1838,17 @@ impl Interpreter {
         self.world.set_table_floors(floors);
     }
 
+    /// Refuses every body that has no range of the literal table yet one
+    /// from now on, as a table with no room does, so that its literals are
+    /// made at every evaluation and machine code loads them through the
+    /// generic leaf (`heap/literal_rows.rs`). A test hook: the path of a
+    /// full table, which no test fills, and a leaf a test places between
+    /// two instructions.
+    #[doc(hidden)]
+    pub fn set_literal_rows_refused(&mut self, refused: bool) {
+        self.enter(|mutator| mutator.heap.set_literal_rows_refused(refused));
+    }
+
     /// Sets the threshold and the headroom by which each reservation beside
     /// the object space gives committed memory back after a full collection
     /// (`heap::limits::Shrink`), so that a test crosses a threshold without

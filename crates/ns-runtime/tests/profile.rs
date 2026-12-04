@@ -2021,3 +2021,46 @@ fn bit_operations_call_no_leaf() {
     assert_eq!(interpreted, expected);
     assert_eq!(run_answer(INTEGER_ROWS, true), interpreted);
 }
+
+/// A String, a Symbol, a `LargeInteger` and a boxed `Float` literal
+/// loaded two thousand times at one site each.
+const LITERALS_LOADED: &str = indoc! {"
+    class LiteralsLoaded = Object new () (
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index |
+          sum:: sum + 'abc' size + #forward size
+            + (100000000000000000000 - 99999999999999999999).
+          1.0e300 > 0.0 ifTrue: [sum:: sum + 1].
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// The step leaf's calls `profile` counted.
+fn step_calls(profile: &Profiled) -> u64 {
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::Step)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// A literal loaded in a loop runs in machine code: each `LoadLiteral`'s
+/// template reads the literal's one object from its row, so that the step
+/// leaf, the template's miss, is called only before the rows are filled.
+// spec: bytecode.instruction.load-literal
+#[test]
+fn a_string_literal_in_a_loop_calls_no_step_leaf() {
+    let profile = profile_of(LITERALS_LOADED, |_| {});
+    let calls = step_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(LITERALS_LOADED, false);
+    assert_eq!(interpreted, 2000 * (3 + 7 + 1 + 1));
+    assert_eq!(run_answer(LITERALS_LOADED, true), interpreted);
+}

@@ -1004,10 +1004,12 @@ meets the value conditions is decided again
 ([`image.verify.value-classes`](#r-image.verify.value-classes)).
 
 r[image.load.caches]
-An image carries no cache and no machine code: after a load every cache
-holds only what the loading world's boot left in it, and the first send
-at each site of the image's code decides afresh, as in a world that
-never ran that code.
+An image carries no cache, no machine code and no literal table: after a
+load every cache holds only what the loading world's boot left in it,
+the first send at each site of the image's code decides afresh, and the
+first evaluation of each literal of the image's code makes its object
+([`bytecode.instruction.load-literal`](bytecode.md#r-bytecode.instruction.load-literal)),
+as in a world that never ran that code.
 
 r[image.load.weak]
 A weak array's slots and an ephemeron's fields hold what their records
