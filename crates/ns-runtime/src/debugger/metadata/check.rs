@@ -10,7 +10,7 @@ use ns_syntax::Span;
 
 use super::again::{BodyOrigin, Member, compile_level_again};
 use super::{BlockPlace, BodyMetadata, Cache, VariablePlace, VectorHolder, address};
-use crate::bytecode::{CompiledCode, Instruction, Literal};
+use crate::bytecode::{CodeKind, CompiledCode, Instruction, Literal};
 use crate::compiler::Lowering;
 use crate::heap::MixinId;
 use crate::interpreter::Mutator;
@@ -285,6 +285,124 @@ fn describe(level: &str, body: &Checked) -> String {
 }
 
 /// Holds `metadata`, the tables of `body`, to their invariants.
+/// The items of the inline block whose literal stands at `block` in
+/// `text`, by their spans, in the order `Lowerer::lower_inline_items`
+/// lowers them: the initializer of each temporary that has one, in
+/// declaration order, then the resolution of each simultaneous one among
+/// them, then each statement. Read from the block's own text, parsed
+/// again, so that what a copy must record never comes from the records.
+fn inline_items(text: &str, block: Span) -> Result<Vec<Span>, String> {
+    let unparsed = || format!("the inline block at {block:?} does not parse alone");
+    // Between the brackets: an inlined block takes no parameters.
+    let body_start = block.start + 1;
+    let body_end = block.end.checked_sub(1).ok_or_else(unparsed)?;
+    let source = text
+        .get(body_start as usize..body_end as usize)
+        .ok_or_else(unparsed)?;
+    let body = ns_syntax::parse_code_body(source).map_err(|_| unparsed())?;
+    let placed = |span: Span| Span::new(span.start + body_start, span.end + body_start);
+    let initialized: Vec<_> = body
+        .temporaries
+        .iter()
+        .filter(|temporary| temporary.initializer.is_some())
+        .collect();
+    let mut items: Vec<Span> = initialized
+        .iter()
+        .map(|temporary| placed(temporary.span))
+        .collect();
+    items.extend(
+        initialized
+            .iter()
+            .filter(|temporary| temporary.simultaneous)
+            .map(|temporary| placed(temporary.span)),
+    );
+    items.extend(
+        body.statements
+            .iter()
+            .map(|statement| placed(statement.span)),
+    );
+    Ok(items)
+}
+
+/// Checks the records of `items`, an inline block's items
+/// (`inline_items`), that start in its copy at `instructions`: taken in
+/// the order they were recorded, at rising instructions none of which
+/// two of them share, they are one or more runs, each the items from one
+/// on to the block's end. The first run is the copy itself, from the
+/// block's first item or from where a jump into the copy lands; each
+/// later one is a split block's second copy lowered inside the first's
+/// range, from where its fallback paths' jumps land. A run that does not
+/// start at the first item starts with a record holding the target of a
+/// jump from outside it -- the fallback path of the conditional the
+/// copy goes on from -- so that a run is never cut short at its start. A
+/// record that lowers to no instruction, the block's value read in place,
+/// stands at the copy's end or where the next begins. Answers whether a
+/// run starts at the first item.
+fn check_inline_copy(
+    code: &CompiledCode,
+    metadata: &BodyMetadata,
+    items: &[Span],
+    instructions: &std::ops::Range<u32>,
+) -> Result<bool, String> {
+    let mut records: Vec<&super::StatementEntry> = metadata
+        .statements
+        .iter()
+        .filter(|statement| {
+            let start = statement.instructions.start;
+            items.contains(&statement.span)
+                && (instructions.contains(&start)
+                    || statement.instructions.is_empty() && start == instructions.end)
+        })
+        .collect();
+    // Stable: records at one instruction stay in the order they were made.
+    records.sort_by_key(|statement| statement.instructions.start);
+    let refused = |what: &str| {
+        Err(format!(
+            "the inline block's copy {instructions:?} {what}: it records {:?}, its items are {items:?}",
+            records
+                .iter()
+                .map(|statement| (statement.instructions.clone(), statement.span))
+                .collect::<Vec<_>>()
+        ))
+    };
+    if records
+        .windows(2)
+        .any(|pair| pair[1].instructions.start < pair[0].instructions.end)
+    {
+        return refused("records statements that overlap");
+    }
+    let landed_in = |record: &super::StatementEntry| {
+        (0..code.instruction_count()).any(|index| {
+            let index_word = u32::try_from(index).unwrap_or(u32::MAX);
+            !record.instructions.contains(&index_word)
+                && crate::bytecode::jump_target(&code.instruction(index))
+                    .is_some_and(|target| record.instructions.contains(&target))
+        })
+    };
+    let mut from_the_first = false;
+    let mut position = 0;
+    while position < records.len() {
+        let rest: Vec<Span> = records[position..]
+            .iter()
+            .map(|statement| statement.span)
+            .collect();
+        // The item the run starts at: one whose items to the block's end
+        // the records go on with -- a simultaneous temporary's span names
+        // its initializer and its resolution alike.
+        let from = (0..items.len()).find(|from| rest.starts_with(&items[*from..]));
+        let Some(from) = from else {
+            return refused("holds no run of the block's items to its end");
+        };
+        if from == 0 {
+            from_the_first = true;
+        } else if !landed_in(records[position]) {
+            return refused("starts a run past the block's first item where no jump lands");
+        }
+        position += items.len() - from;
+    }
+    Ok(from_the_first || items.is_empty())
+}
+
 fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(), String> {
     let code = &body.code;
     let length = u32::try_from(code.instruction_count()).map_err(|_| "too many instructions")?;
@@ -399,8 +517,8 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
     // of the body must be able to reach: a block run inline lies before
     // it, and a block run as a closure is one a `MakeClosure` of the body
     // makes before a send of the body runs it. Each inline block has a
-    // copy that holds every statement of the block's own: the one that
-    // runs it from its start (`complete`).
+    // copy that lowers it from its first item: the one that runs it from
+    // its start (`complete`).
     let mut complete: HashSet<Span> = HashSet::new();
     for block_send in &metadata.block_sends {
         let after = block_send.after;
@@ -421,18 +539,16 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
                             "the inline block {instructions:?} does not end before {after}"
                         ));
                     }
-                    // Its statements are the ones a step out of it passes.
-                    // A block is lowered more than once where a split
-                    // block, or a loop's fragment, lowers the code around
-                    // it again (`r[vm.compiler.inlined-temporaries-split]`),
-                    // each lowering a copy of its own, which goes on from
-                    // one of the block's statements to its end: the
-                    // statements of the block's own -- in no block inside
-                    // it -- that start in a copy are the block's last ones,
-                    // in source order at rising instructions, and every
-                    // statement of the block lies wholly in its copy, so
-                    // that a statement of one copy recorded in another's
-                    // range, or missing from its own, breaks the order.
+                    // Its statements are the ones a step out of it passes:
+                    // each copy of the block -- a block is lowered more than
+                    // once where a split block, or a loop's fragment, lowers
+                    // the code around it again
+                    // (`r[vm.compiler.inlined-temporaries-split]`) -- holds
+                    // the records of exactly the block's items its text
+                    // declares, each wholly in the copy
+                    // (`check_inline_copy`), and every send of the block in
+                    // a copy lies in a record of the innermost statement
+                    // around it in the same copy.
                     let within =
                         |span: Span| taken.span.start <= span.start && span.end <= taken.span.end;
                     let crossing = metadata.statements.iter().find(|statement| {
@@ -446,74 +562,37 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
                             statement.instructions
                         ));
                     }
-                    let inner: Vec<Span> = metadata
-                        .block_sends
-                        .iter()
-                        .flat_map(|entry| entry.blocks.iter())
-                        .map(|other| other.span)
-                        .filter(|span| *span != taken.span && within(*span))
-                        .collect();
-                    let own = |span: Span| {
-                        within(span)
-                            && !inner
-                                .iter()
-                                .any(|block| block.start <= span.start && span.end <= block.end)
-                    };
-                    let mut items: Vec<Span> = metadata
-                        .statements
-                        .iter()
-                        .map(|statement| statement.span)
-                        .filter(|span| own(*span))
-                        .collect();
-                    items.sort_by_key(|span| (span.start, span.end));
-                    items.dedup();
-                    let mut in_copy: Vec<_> = metadata
-                        .statements
-                        .iter()
-                        .filter(|statement| {
-                            // A statement that lowers to no instruction --
-                            // a variable or a literal as the block's value
-                            // -- stands where the next would begin, its
-                            // copy's end the last.
-                            let start = statement.instructions.start;
-                            own(statement.span)
-                                && (instructions.contains(&start)
-                                    || statement.instructions.is_empty()
-                                        && start == instructions.end)
-                        })
-                        .collect();
-                    in_copy.sort_by_key(|statement| {
-                        (statement.instructions.start, statement.span.start)
-                    });
-                    let spans: Vec<Span> = in_copy.iter().map(|statement| statement.span).collect();
-                    // The statements run in source order, one run after
-                    // another -- a copy lowered inside another's range, a
-                    // split block's second copy after its first, begins
-                    // where the source goes back, and so does a second
-                    // pass over simultaneous slots' initializers -- each
-                    // run a stretch of the block's statements with none
-                    // left out, the first its start and the last its end.
-                    if items.is_empty() {
+                    let items = inline_items(text, taken.span)?;
+                    if check_inline_copy(code, metadata, &items, instructions)? {
                         complete.insert(taken.span);
                     }
-                    let runs: Vec<&[Span]> = spans
-                        .chunk_by(|earlier, later| earlier.start < later.start)
-                        .collect();
-                    for (index, run) in runs.iter().enumerate() {
-                        let placed = if index + 1 == runs.len() {
-                            items.ends_with(run) && (index > 0 || items.starts_with(run))
-                        } else if index == 0 {
-                            items.starts_with(run)
-                        } else {
-                            items.windows(run.len()).any(|window| window == *run)
-                        };
-                        if !placed {
-                            return Err(format!(
-                                "the inline block's copy {instructions:?} holds {run:?}, not a stretch of its statements in order of {items:?}, the first one its start and the last its end"
-                            ));
+                    for send in &metadata.sends {
+                        if !instructions.contains(&send.index) || !within(send.call) {
+                            continue;
                         }
-                        if run.len() == items.len() {
-                            complete.insert(taken.span);
+                        let innermost = metadata
+                            .statements
+                            .iter()
+                            .filter(|statement| {
+                                within(statement.span)
+                                    && statement.span.start <= send.call.start
+                                    && send.call.end <= statement.span.end
+                            })
+                            .map(|statement| statement.span)
+                            .min_by_key(|span| span.end - span.start);
+                        let Some(innermost) = innermost else {
+                            continue;
+                        };
+                        let held = metadata.statements.iter().any(|statement| {
+                            statement.span == innermost
+                                && instructions.contains(&statement.instructions.start)
+                                && statement.instructions.contains(&send.index)
+                        });
+                        if !held {
+                            return Err(format!(
+                                "the send at {} lies in no statement of its copy {instructions:?} of the inline block",
+                                send.index
+                            ));
                         }
                     }
                     let held_by_a_copy = |start: u32| {
@@ -564,6 +643,48 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
             }
         }
     }
+    // A method's or a block's own statements -- in no block it lowers
+    // inline -- are lowered once each, its temporaries' initializers and
+    // then its statements, in source order: recorded at rising
+    // instructions, they never go back in the source. The resolution of a
+    // simultaneous temporary (§6.3.2), recorded again at its declaration
+    // once every initializer ran, is the one record that repeats an
+    // earlier one's span, and is passed by. An initializer body runs its
+    // levels' parts in initialization order, which is not the text's.
+    if matches!(code.kind, CodeKind::Method | CodeKind::Block) {
+        let inline_spans: Vec<Span> = metadata
+            .block_sends
+            .iter()
+            .flat_map(|entry| entry.blocks.iter())
+            .filter(|taken| matches!(taken.place, BlockPlace::Inline(_)))
+            .map(|taken| taken.span)
+            .collect();
+        let mut own: Vec<&super::StatementEntry> = metadata
+            .statements
+            .iter()
+            .filter(|statement| {
+                !inline_spans.iter().any(|block| {
+                    block.start <= statement.span.start && statement.span.end <= block.end
+                })
+            })
+            .collect();
+        own.sort_by_key(|statement| statement.instructions.start);
+        let mut seen: Vec<Span> = Vec::new();
+        for statement in own {
+            if seen.contains(&statement.span) {
+                continue;
+            }
+            if let Some(last) = seen.last()
+                && statement.span.start <= last.start
+            {
+                return Err(format!(
+                    "the body's statement {:?} at {:?} is recorded after {last:?}",
+                    statement.span, statement.instructions
+                ));
+            }
+            seen.push(statement.span);
+        }
+    }
     let incomplete = metadata
         .block_sends
         .iter()
@@ -596,6 +717,42 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
             ))
         }
     };
+    // The lookup by name takes the first entry of a name a frame shows:
+    // an inlined temporary read in the lowering frame only while it
+    // stands in the block (`VariableEntry::while_its_block_runs`) is
+    // followed, before any other entry of its name, by its claim -- an
+    // entry `Nowhere` of the same name and depth -- so that where it is
+    // hidden no variable further out stands in for it; and a claim names
+    // an enclosing frame's temporary, unscoped and copied by nothing.
+    for (index, variable) in metadata.variables.iter().enumerate() {
+        if variable.place == VariablePlace::Nowhere
+            && (variable.depth == 0
+                || variable.scope.is_some()
+                || !variable.copied_by.is_empty()
+                || variable.while_its_block_runs)
+        {
+            return Err(format!(
+                "the claim of {} is no enclosing frame's unscoped temporary",
+                variable.name
+            ));
+        }
+        if !variable.while_its_block_runs {
+            continue;
+        }
+        let next = metadata.variables[index + 1..].iter().find(|other| {
+            other.name == variable.name
+                && !(other.while_its_block_runs && other.depth == variable.depth)
+        });
+        let claimed = next.is_some_and(|other| {
+            other.place == VariablePlace::Nowhere && other.depth == variable.depth
+        });
+        if !claimed {
+            return Err(format!(
+                "the variable {}, shown only while its block runs, is not followed by its claim",
+                variable.name
+            ));
+        }
+    }
     for variable in &metadata.variables {
         if usize::from(variable.depth) > depth {
             return Err(format!(
@@ -892,14 +1049,107 @@ mod tests {
         ) : ()
     "};
 
+    /// A block made in an inlined block the method evaluates once, not
+    /// handed the inlined block's temporary.
+    const CLAIMED: &str = indoc! {"
+        class Root = Object new (
+        ) (
+          public m: receiver = (
+            | total |
+            total:: 0.
+            true ifTrue: [
+              | turn |
+              turn:: 1.
+              receiver value: [total:: total + 1].
+              turn
+            ].
+            ^total
+          )
+        ) : ()
+    "};
+
+    // spec: vm.compiler.debug-tables-describe-their-body
+    // spec: vm.compiler.inlined-temporaries-fresh
+    #[test]
+    fn a_temporary_shown_while_its_block_runs_without_its_claim_fails_the_check() {
+        let mut interpreter = loaded_from(CLAIMED, Lowering::Optimized);
+        interpreter.enter(|mutator| {
+            let root = mutator
+                .heap
+                .mixin_ids()
+                .into_iter()
+                .filter_map(|id| Some((id, mutator.heap.mixin(id)?)))
+                .find(|(_, mixin)| mixin.name.as_str() == "Root" && !mixin.shipped)
+                .expect("the module's root");
+            // The block the method makes in the inlined block -- not the
+            // fallback closure of the conditional, nor the twin that
+            // closure makes.
+            let block = level_bodies(mutator, root.0, &root.1)
+                .into_iter()
+                .find(|body| {
+                    body.enclosing.len() == 1
+                        && body.code.source.text(CLAIMED) == "[total:: total + 1]"
+                })
+                .expect("the block");
+            let origin = BodyOrigin {
+                mixin: Rc::clone(&block.side),
+                member: block.member.clone(),
+            };
+            let metadata = (*Cache::metadata(mutator, &block.code, &origin)
+                .expect("the block's tables"))
+            .clone();
+            assert_eq!(check_tables(&block, &metadata, CLAIMED), Ok(()));
+            let turn = Symbol::intern("turn");
+            let shown = metadata
+                .variables
+                .iter()
+                .position(|variable| variable.name == turn && variable.while_its_block_runs)
+                .expect("turn is shown while its block runs");
+            let claim = metadata
+                .variables
+                .iter()
+                .position(|variable| {
+                    variable.name == turn && variable.place == VariablePlace::Nowhere
+                })
+                .expect("turn is claimed");
+            assert!(shown < claim, "the claim follows the entry");
+            let mut broken: Vec<(&str, BodyMetadata)> = Vec::new();
+
+            let mut unclaimed = metadata.clone();
+            let mut variables = unclaimed.variables.to_vec();
+            variables.remove(claim);
+            unclaimed.variables = variables.into();
+            broken.push(("the claim left out", unclaimed));
+
+            let mut claimed_first = metadata.clone();
+            let mut variables = claimed_first.variables.to_vec();
+            let moved = variables.remove(claim);
+            variables.insert(shown, moved);
+            claimed_first.variables = variables.into();
+            broken.push(("the claim before the entry", claimed_first));
+
+            let mut claimed_at_home = metadata.clone();
+            let mut variables = claimed_at_home.variables.to_vec();
+            variables[claim].depth = 0;
+            claimed_at_home.variables = variables.into();
+            broken.push(("a claim of the body's own", claimed_at_home));
+
+            for (what, broken) in broken {
+                assert!(check_tables(&block, &broken, CLAIMED).is_err(), "{what}");
+            }
+        });
+    }
+
     // spec: vm.compiler.debug-tables-describe-their-body
     // spec: vm.compiler.inlined-temporaries-split
     #[test]
     fn a_statement_recorded_in_another_copy_of_its_block_fails_the_check() {
         // The inner block is lowered in each copy of the split loop body,
-        // a copy of its own each: a statement recorded at its twin in the
-        // other copy leaves its own copy short of it, whether it sends --
-        // `inner printString` -- or not -- `inner:: total`.
+        // a copy of its own each, and twice in the second: every
+        // statement record moved onto a twin's instructions, dropped, or
+        // swapped with another's instructions is refused, whether the
+        // statement sends or not, and whether it lies in a block lowered
+        // inline or in the method itself.
         let mut interpreter = loaded_from(NESTED_SPLIT, Lowering::Optimized);
         interpreter.enter(|mutator| {
             let root = mutator
@@ -919,26 +1169,60 @@ mod tests {
             };
             let metadata = (*Cache::metadata(mutator, &method.code, &origin).expect("the tables")).clone();
             assert_eq!(check_tables(&method, &metadata, NESTED_SPLIT), Ok(()));
-            for text in ["inner printString", "inner:: total"] {
-                let copies: Vec<usize> = metadata
-                    .statements
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, statement)| statement.span.text(NESTED_SPLIT) == text)
-                    .map(|(index, _)| index)
-                    .collect();
-                assert!(copies.len() >= 2, "{text} is lowered in both copies");
-                let mut moved = metadata.clone();
-                let mut statements = moved.statements.to_vec();
-                statements[copies[0]].instructions = statements[copies[1]].instructions.clone();
-                moved.statements = statements.into();
-                let failure = check_tables(&method, &moved, NESTED_SPLIT)
-                    .expect_err("the moved statement is refused");
-                assert!(
-                    failure.contains("not a stretch of its statements in order"),
-                    "{text}: {failure}"
-                );
+            let altered = |statements: Vec<super::super::StatementEntry>| {
+                let mut altered = metadata.clone();
+                altered.statements = statements.into();
+                check_tables(&method, &altered, NESTED_SPLIT)
+            };
+            let records = metadata.statements.to_vec();
+            let named = |index: usize| {
+                format!(
+                    "{:?} at {:?}",
+                    records[index].span.text(NESTED_SPLIT),
+                    records[index].instructions
+                )
+            };
+            let mut accepted = Vec::new();
+            for (index, record) in records.iter().enumerate() {
+                // Recorded at a twin's instructions -- the same statement
+                // lowered in another copy.
+                for (twin, other) in records.iter().enumerate() {
+                    if twin != index
+                        && other.span == record.span
+                        && other.instructions != record.instructions
+                    {
+                        let mut moved = records.clone();
+                        moved[index].instructions = other.instructions.clone();
+                        if altered(moved).is_ok() {
+                            accepted.push(format!("{} moved onto {}", named(index), named(twin)));
+                        }
+                    }
+                }
+                // Not recorded at all.
+                let mut dropped = records.clone();
+                dropped.remove(index);
+                if altered(dropped).is_ok() {
+                    accepted.push(format!("{} dropped", named(index)));
+                }
+                // Recorded at another statement's instructions, and that
+                // one at its: two records of one statement swapped are the
+                // same records.
+                for (other_index, other) in records.iter().enumerate().skip(index + 1) {
+                    if other.span != record.span {
+                        let mut swapped = records.clone();
+                        swapped[index].instructions = other.instructions.clone();
+                        swapped[other_index].instructions = record.instructions.clone();
+                        if altered(swapped).is_ok() {
+                            accepted.push(format!(
+                                "{} swapped with {}",
+                                named(index),
+                                named(other_index)
+                            ));
+                        }
+                    }
+                }
             }
+            assert!(accepted.is_empty(), "accepted: {accepted:#?}");
         });
     }
 }

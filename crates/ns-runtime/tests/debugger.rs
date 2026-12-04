@@ -15383,6 +15383,8 @@ mod evaluation {
                     assert_eq!(shown.as_deref(), Some("11"));
                     assert_eq!(evaluated, Ok(String::from("11")));
                     assert_eq!(set, Ok(String::from("40")));
+                    // The set wrote the loop turn's frame, not the method's.
+                    assert_eq!(in_the_method, "1");
                 }
             }
             let (shown, evaluated, set, in_the_method) =
@@ -16654,18 +16656,11 @@ mod restarting {
                     (before, after)
                 });
             assert_eq!(answer, 20);
-            let shown = |variables: &[Variable]| {
-                variables
-                    .iter()
-                    .find(|variable| variable.name == "turn")
-                    .and_then(|variable| variable.value.shown())
-                    .map(|value| value.label.clone())
-            };
-            match lowering {
-                Lowering::Optimized => assert_eq!(shown(&before).as_deref(), Some("11")),
-                Lowering::Reference => {}
-            }
-            assert_eq!(shown(&after), None, "a later evaluation's turn is shown");
+            assert_eq!(value_of(&before, "turn").label, "11");
+            assert!(
+                named(&after, "turn").value.shown().is_none(),
+                "a later evaluation's turn is shown"
+            );
         }
     }
 

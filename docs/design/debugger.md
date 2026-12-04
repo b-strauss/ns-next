@@ -1196,12 +1196,18 @@ evaluates in and assigns it only while that frame runs and stands where its
 own entry for the place is in scope (`stack::shown_variables`), so that the
 one evaluation running is the one the block was made in. Wherever the
 block does not name the temporary so -- the lowering frame evaluates the
-block in a loop, or stands elsewhere -- an entry of it whose place is
-`VariablePlace::Nowhere`, listed after those, claims the name: the
-temporary is shown as not available, and an evaluation or a
-`SetVariable` naming it is refused as such, so that a variable further
-out of the same name, which the temporary shadows, never stands in for
-it, as the reference lowering's block of a returned frame shows it. A split block's
+block in a loop, stands elsewhere, returned, or was restarted by a stop
+(below) -- an entry of it whose place is `VariablePlace::Nowhere`, listed
+right after those and before any entry further out of its name, claims
+the name: the temporary is shown as not available, and an evaluation
+naming it is refused as such, so that a variable further out of the same
+name, which the temporary shadows, never stands in for it, as the
+reference lowering's block of a returned frame shows it. A `SetVariable`
+of a mutable temporary is refused the same way; an immutable one is
+passed by for a variable further out, as an assignment passes by every
+local without a setter (`frame_variable_target`), in the program and
+under both lowerings alike. The metadata's check holds every such entry
+to being followed by its claim. A split block's
 temporary is listed at both places, its register and its vector slot, each
 shown where the lowering frame stands in the copy that keeps it there. A
 debugger's restart of that frame begins the activation again, the same one,
@@ -1849,13 +1855,26 @@ not.
   send entry a send of exactly its call site and every send named by
   one, every variable's registers below the reading body's `local_count`
   and every hop within its lexical depth, every span within the module's
-  text, and in each copy of an inline block -- a split block's or a
-  loop fragment's lowering it again -- the block's own statements in
-  source order at rising instructions, in runs where the source goes
-  back, the first run starting at the block's first statement, the last
-  ending at its last and none leaving a statement out, so that a
-  statement recorded in another copy's range, with or without a send, is
-  refused. Only a body past a compiler limit, which raises
+  text. Each copy of an inline block -- a split block's or a loop
+  fragment's lowering it again -- is held to the block's items as its
+  own text, parsed again, declares them (`inline_items`: each
+  initializer, each simultaneous temporary's resolution, each
+  statement), never to the records themselves: its records, in the
+  order they were made at rising instructions none share, are runs each
+  of the items from one on to the block's end, the first from the
+  block's first item or from where a jump lands, each later one a split
+  block's second copy lowered inside the first's range, which also starts
+  where a jump from outside lands (`check_inline_copy`); some copy starts
+  at the first item; and every send of the block in a copy lies in a
+  record of its innermost statement in that copy. A method's or a
+  block's own statements are recorded at rising instructions in source
+  order, a simultaneous temporary's resolution the one record that
+  repeats a span. So a record moved onto another copy, dropped, or
+  swapped with another is refused, with or without a send
+  (`a_statement_recorded_in_another_copy_of_its_block_fails_the_check`
+  tries every such change of one method); a dropped record of the body's
+  own statement is refused where one of the code's statement ranges
+  starts at it. Only a body past a compiler limit, which raises
   `Literal::BodyTooLarge` first and records no tables, may have none.
   `crates/ns-cli/tests/debug_metadata.rs` runs it over every golden under
   each lowering, from source and without running it, in the default

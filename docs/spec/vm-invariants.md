@@ -1630,11 +1630,13 @@ own register or vector, only for an inlined block that frame evaluates
 at most once per activation -- in none of its inlined loops, and as no
 loop's condition or body -- and only while that frame runs and stands
 in the block and no debugger restarted it: a block made in one
-evaluation never shows, evaluates in or assigns another's. Wherever
-such a block does not name the temporary so, the name stays the
-temporary's, shown as not available and refused to an evaluation and an
-assignment, so that no variable further out of the same name, which the
-temporary shadows, stands in for it.
+evaluation never shows, evaluates in or assigns another's. Wherever a
+block made inside the inlined block does not name the temporary so, the
+name stays the temporary's, shown as not available and refused to an
+evaluation, and to an assignment where the temporary is mutable -- an
+assignment passes an immutable one by, as the program's own does -- so
+that no variable further out of the same name, which the temporary
+shadows, stands in for it.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
