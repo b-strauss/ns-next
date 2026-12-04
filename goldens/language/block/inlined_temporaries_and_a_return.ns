@@ -1,0 +1,108 @@
+/// A ^ inside a block with temporaries the compiler inlines returns from
+/// the method the block was written in (§5.1.8, §7.2), as it does from a
+/// real block.
+///
+/// findNode: is CD's search of a binary tree, whose loop body declares a
+/// temporary and returns the node it finds from inside the loop: 7 is
+/// found, 4 is not. firstOver: returns from an arm with a temporary of
+/// its own inside a loop. fromABlock: the ^ stands in an inlined block
+/// inside a real block, so it returns from the method through the block.
+class InlinedTemporariesAndAReturn = Object new (
+  |
+    transcript ::= nil.
+    root ::= nil.
+  |
+) (
+  class Node key: aKey = (
+    |
+      public key = aKey.
+      public left ::= nil.
+      public right ::= nil.
+    |
+  ) ()
+
+  insert: key = (
+    |
+      current ::= root.
+      node = Node key: key.
+    |
+    root isNil ifTrue: [^root:: node].
+    [true] whileTrue: [
+      |
+        comparison = key - current key.
+      |
+      comparison < 0 ifTrue: [
+        current left isNil ifTrue: [^current left: node].
+        current:: current left.
+      ] ifFalse: [
+        current right isNil ifTrue: [^current right: node].
+        current:: current right.
+      ].
+    ].
+  )
+
+  findNode: key = (
+    |
+      current
+    |
+    current:: root.
+    [current notNil] whileTrue: [
+      |
+        comparisonResult
+      |
+      comparisonResult:: key - current key.
+      comparisonResult = 0 ifTrue: [^current].
+      comparisonResult < 0 ifTrue: [current:: current left] ifFalse: [current:: current right].
+    ].
+    ^nil.
+  )
+
+  firstOver: limit in: numbers = (
+    |
+      index ::= 1.
+    |
+    [index <= numbers size] whileTrue: [
+      |
+        each = numbers at: index.
+      |
+      each > limit ifTrue: [
+        |
+          answer = each * 10.
+        |
+        ^answer.
+      ].
+      index:: index + 1.
+    ].
+    ^0.
+  )
+
+  fromABlock = (
+    {1. 2. 3} do: [:each |
+      |
+        turn ::= 0.
+      |
+      [turn < each] whileTrue: [
+        |
+          doubled = turn * 2.
+        |
+        doubled = 2 ifTrue: [^each].
+        turn:: turn + 1.
+      ].
+    ].
+    ^0.
+  )
+
+  public main: platform args: arguments = (
+    transcript:: platform transcript.
+    {5. 3. 8. 1. 7. 9} do: [:each | self insert: each].
+    transcript
+        show: (self findNode: 7) key printString;
+        show: ' ';
+        show: (self findNode: 4) printString;
+        show: ' ';
+        show: (self firstOver: 4 in: {1. 3. 6. 2}) printString;
+        show: ' ';
+        show: self fromABlock printString;
+        newLine.
+  )
+)

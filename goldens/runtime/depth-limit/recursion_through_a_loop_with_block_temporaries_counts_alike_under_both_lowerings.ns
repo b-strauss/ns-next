@@ -1,0 +1,43 @@
+/// Every level recurses from the body of a whileTrue: whose blocks are
+/// literals that declare temporaries. The optimized lowering inlines both
+/// blocks, temporaries and all; the reference lowering runs them as real
+/// closures, each sent value by a SendInlinable, and their activations
+/// are exempt from the depth count, so both lowerings count one
+/// activation per level and overflow at the same level
+/// (docs/design/compiler.md, "How the limit counts").
+class RecursionThroughALoopWithBlockTemporaries = Object new (
+  |
+    transcript.
+  |
+) (
+  public down: depth = (
+    |
+      going ::= true.
+    |
+    depth = (depth // 10000 * 10000) ifTrue: [
+      |
+        shown = depth printString.
+      |
+      transcript
+          show: shown;
+          newLine.
+    ].
+    [
+      |
+        still = going.
+      |
+      still.
+    ] whileTrue: [
+      |
+        next = depth + 1.
+      |
+      going:: false.
+      down: next.
+    ].
+  )
+
+  public main: platform args: arguments = (
+    transcript:: platform transcript.
+    down: 0.
+  )
+)

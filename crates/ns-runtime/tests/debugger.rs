@@ -1728,6 +1728,104 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// CD's search with its loop body's temporary, and a second loop that
+/// spins after a first whose body declared one. The optimized lowering
+/// inlines both loops into the method's frame; the reference lowering
+/// runs their blocks as closures.
+const INLINED_TEMPORARY: &str = indoc! {"
+    class Searching = Object new () (
+      public run = (
+        ^self search: 5
+      )
+      search: key = (
+        | turns |
+        turns:: 0.
+        [turns < 1000000000] whileTrue: [
+          | comparisonResult |
+          comparisonResult:: key - 2.
+          [true] whileTrue: [turns:: turns + 1]
+        ]
+      )
+    ) : ()
+"};
+
+const AFTER_AN_INLINED_TEMPORARY: &str = indoc! {"
+    class Searched = Object new () (
+      public run = (
+        ^self search: 5
+      )
+      search: key = (
+        | turns |
+        turns:: 0.
+        [turns < 1] whileTrue: [
+          | comparisonResult |
+          comparisonResult:: key - 2.
+          turns:: turns + 1
+        ].
+        [true] whileTrue: [turns:: turns + 1]
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Stopped inside a loop body that declares a temporary, the frame
+    /// running the body shows the temporary by name with its value -- the
+    /// method's own frame where the loop is inlined, the body's block
+    /// under the reference lowering -- an evaluation reads it and an
+    /// assignment writes it; stopped after the loop, past the body, no
+    /// frame shows it.
+    // spec: vm.compiler.inlined-temporaries-fresh
+    fn an_inlined_temporary_is_a_frame_variable(lowering) {
+        let (top, shown_variables, read, set) =
+            while_stopped_under(lowering, INLINED_TEMPORARY, |remote| {
+                let frames = stack_trace(remote);
+                let top = frames[0].name.clone();
+                let variables = variables(remote, Command::Variables { frame: 0 });
+                let read = match request(
+                    remote,
+                    Command::Evaluate {
+                        frame: 0,
+                        expression: String::from("comparisonResult + 1"),
+                        checked: false,
+                    },
+                ) {
+                    Event::Evaluated(ns_runtime::debugger::Evaluation::Value(value)) => value.label,
+                    other => panic!("comparisonResult + 1 was expected to answer, not {other:?}"),
+                };
+                let set = match request(
+                    remote,
+                    Command::SetVariable {
+                        frame: 0,
+                        name: String::from("comparisonResult"),
+                        expression: String::from("40"),
+                    },
+                ) {
+                    Event::VariableSet(variable) => shown(&variable).label.clone(),
+                    other => panic!("comparisonResult was expected to be set, not {other:?}"),
+                };
+                (top, variables, read, set)
+            });
+        match lowering {
+            Lowering::Optimized => assert_eq!(top, "Searching>>search:"),
+            Lowering::Reference => assert_eq!(top, "[] in Searching>>search:"),
+        }
+        assert_eq!(value_of(&shown_variables, "comparisonResult").label, "3");
+        assert_eq!(value_of(&shown_variables, "key").label, "5");
+        assert_eq!(read, "4");
+        assert_eq!(set, "40");
+        let after = while_stopped_under(lowering, AFTER_AN_INLINED_TEMPORARY, |remote| {
+            let frames = stack_trace(remote);
+            (0..frames.len())
+                .map(|frame| names(&variables(remote, Command::Variables { frame })).join(" "))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            after.iter().all(|shown| !shown.contains("comparisonResult")),
+            "no frame shows the finished body's temporary: {after:?}"
+        );
+    }
+}
+
 /// A block stored by a method that returned, evaluated afterwards and
 /// stopped in a loop inside it. It reads `limit`, which the optimized
 /// lowering copies into it and the reference lowering reads from the

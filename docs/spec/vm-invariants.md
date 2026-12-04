@@ -1593,11 +1593,32 @@ r[vm.compiler.fallback-closure-by-reference]
 A fallback closure of an inlined conditional, and every block nested in
 it, reads and writes the frame it stands in for by reference, so the
 lowering never treats it as converted; its writes count as after every
-capture.
+capture. Only the temporaries of the inlined blocks around it in the
+same frame it is handed when it is made, as a converted block would be
+(`vm.compiler.inlined-temporaries-fresh`).
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
 [`semantics.value.conditions`](language/semantics.md#r-semantics.value.conditions)
+
+r[vm.compiler.inlined-temporaries-fresh]
+A literal block a control-flow send inlines may declare temporaries;
+they live in registers of every frame that lowers the block -- the
+frame, and the fallback closure of each inlined conditional between it
+and the block -- and start afresh at each evaluation of the block: a
+new indirection vector when one of them lives in one, every other set
+to nil, then each initializer in declaration order. A block made in one
+evaluation, the fallback closure of a conditional inside the block
+among them, holds that evaluation's temporaries -- a copy, or that
+evaluation's vector -- and never the next one's; a temporary written
+inside such a conditional, or written after such a closure was made,
+lives in the vector. The debugger names each temporary over its block's
+instructions only.
+
+Protects:
+[`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
+[`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
+[`semantics.slot.simultaneous`](language/semantics.md#r-semantics.slot.simultaneous)
 
 r[vm.compiler.copied-values-order]
 A block's copied values are in first-reference order, transitively

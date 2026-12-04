@@ -1148,6 +1148,7 @@ fn with_reader<'gc, T>(
         heap,
         frame,
         code,
+        program_counter,
         tainted: &tainted,
     })
 }
@@ -1157,6 +1158,9 @@ struct Reader<'reader, 'gc> {
     heap: &'reader Heap<'gc>,
     frame: Frame<'gc>,
     code: &'reader CompiledCode,
+    /// The frame's stored program counter, which decides the variables in
+    /// scope (`BodyMetadata::variables_at`).
+    program_counter: u32,
     /// The registers the leftover analysis finds tainted before the
     /// frame's stored program counter.
     tainted: &'reader [Range<u16>],
@@ -1260,16 +1264,16 @@ pub(crate) fn is_named_register(code: &CompiledCode, register: u16) -> bool {
         || (code.argument_count + HEADER_REGISTERS..code.local_count).contains(&register)
 }
 
-/// Each variable of `metadata` once, the innermost of a name -- the
-/// body's own come first -- read where it lives; a scratch register is
-/// never shown (decision 13).
+/// Each variable of `metadata` in scope at the frame's program counter
+/// once, the innermost of a name -- the body's own come first -- read
+/// where it lives; a scratch register is never shown (decision 13).
 fn named_variables<'gc>(
     reader: &Reader<'_, 'gc>,
     metadata: &BodyMetadata,
     read: &mut Vec<(String, Option<Value<'gc>>)>,
 ) {
     let mut shown: HashSet<_, IdentityBuildHasher> = HashSet::default();
-    for entry in metadata.variables.iter() {
+    for entry in metadata.variables_at(reader.program_counter) {
         if shown.insert(entry.name) {
             read.push((entry.name.to_string(), reader.place(entry.place)));
         }

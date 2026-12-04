@@ -1,0 +1,87 @@
+/// Both arms of an inlined conditional may declare temporaries, and so
+/// may the block of and: and or:; each arm's are its own, fresh at each
+/// evaluation (§5.1.8), and an arm's value may be one of them.
+///
+/// classify: runs the true arm's temporaries or the false arm's.
+/// sum:and: adds two conditionals whose values are their arms'
+/// temporaries, the first still held while the second is evaluated.
+/// logic answers and: and or: blocks whose last statement reads their
+/// temporary.
+class InlinedTemporariesInBothArms = Object new (
+  |
+    transcript ::= nil.
+  |
+) (
+  classify: number = (
+    ^number \\ 2 = 0 ifTrue: [
+      |
+        half = number // 2.
+        label ::= 'even '.
+      |
+      label , half printString.
+    ] ifFalse: [
+      |
+        label ::= 'odd '.
+        next = number + 1.
+      |
+      label , next printString.
+    ].
+  )
+
+  sum: first and: second = (
+    ^(first > 0 ifTrue: [
+      |
+        one = first * 10.
+      |
+      one.
+    ] ifFalse: [
+      0.
+    ]) + (second > 0 ifFalse: [
+      0.
+    ] ifTrue: [
+      |
+        two = second * 100.
+      |
+      two.
+    ]).
+  )
+
+  logic: number = (
+    |
+      both = number > 0 and: [
+        |
+          small = number < 10.
+        |
+        small.
+      ].
+      either = number > 100 or: [
+        |
+          negative = number < 0.
+        |
+        negative.
+      ].
+    |
+    ^both printString , ' ' , either printString.
+  )
+
+  public main: platform args: arguments = (
+    transcript:: platform transcript.
+    {4. 7} do: [:each |
+      transcript
+          show: (self classify: each);
+          newLine.
+    ].
+    transcript
+        show: (self sum: 1 and: 2) printString;
+        show: ' ';
+        show: (self sum: 0 and: 3) printString;
+        show: ' ';
+        show: (self sum: 4 and: 0) printString;
+        newLine.
+    {5. -5. 50} do: [:each |
+      transcript
+          show: (self logic: each);
+          newLine.
+    ].
+  )
+)

@@ -1087,6 +1087,7 @@ ns-runtime code_points::tests::the_hash_is_the_hash_of_the_utf8_text
 ns-runtime code_points::tests::the_text_survives_the_round_trip
 ns-runtime code_points::tests::units_read_back_into_the_canonical_width
 ns-runtime compiler::capture::tests::a_block_that_only_writes_is_handed_the_vector
+ns-runtime compiler::capture::tests::a_fallback_closure_is_handed_the_inlined_temporaries_it_reads
 ns-runtime compiler::capture::tests::a_middle_block_carries_a_vector_an_inner_block_only_writes
 ns-runtime compiler::capture::tests::a_middle_block_carries_what_an_inner_block_needs
 ns-runtime compiler::capture::tests::a_parameter_and_an_immutable_local_are_never_in_the_vector
@@ -1100,14 +1101,17 @@ ns-runtime compiler::capture::tests::a_write_in_an_inlined_branch_goes_into_the_
 ns-runtime compiler::capture::tests::a_write_in_an_inlined_loop_condition_that_also_captures_goes_into_the_vector
 ns-runtime compiler::capture::tests::a_write_in_an_inlined_loop_that_also_captures_goes_into_the_vector
 ns-runtime compiler::capture::tests::an_initializer_of_a_local_counts_as_a_write
+ns-runtime compiler::capture::tests::an_inlined_temporary_set_once_per_turn_is_copied
+ns-runtime compiler::capture::tests::an_inlined_temporary_written_after_its_capture_lives_in_a_vector
 ns-runtime compiler::control_flow::tests::a_selector_without_an_integer_primitive_is_not_recognized
-ns-runtime compiler::control_flow::tests::does_not_recognize_a_block_with_parameters_or_temporaries
+ns-runtime compiler::control_flow::tests::does_not_recognize_a_block_with_parameters
 ns-runtime compiler::control_flow::tests::does_not_recognize_a_mirror_send_outside_the_kernel
 ns-runtime compiler::control_flow::tests::does_not_recognize_a_mirror_send_whose_failure_argument_is_not_a_literal_block
 ns-runtime compiler::control_flow::tests::does_not_recognize_a_non_literal_block_argument
 ns-runtime compiler::control_flow::tests::does_not_recognize_a_selector_the_mirror_does_not_have
 ns-runtime compiler::control_flow::tests::every_binary_integer_primitive_is_recognized
 ns-runtime compiler::control_flow::tests::ignores_unary_binary_and_unrelated_keyword_selectors
+ns-runtime compiler::control_flow::tests::recognizes_a_block_with_temporaries
 ns-runtime compiler::control_flow::tests::recognizes_a_mirror_send_with_a_literal_failure_block
 ns-runtime compiler::control_flow::tests::recognizes_if_true_if_false_with_literal_blocks
 ns-runtime compiler::control_flow::tests::recognizes_while_only_when_receiver_and_argument_are_both_block_literals
@@ -2176,7 +2180,7 @@ ns-runtime compiler::lower::tests::a_block_reads_a_copied_value_and_writes_throu
 ns-runtime compiler::lower::tests::a_block_reads_a_copied_variable_as_its_own_register
 ns-runtime compiler::lower::tests::a_block_that_writes_shares_its_scopes_vector
 ns-runtime compiler::lower::tests::a_block_with_more_parameters_than_registers_takes_as_many_as_it_can_count
-ns-runtime compiler::lower::tests::a_block_with_temporaries_is_not_inlined
+ns-runtime compiler::lower::tests::a_block_with_temporaries_is_inlined
 ns-runtime compiler::lower::tests::a_blocks_last_slot_assignment_copies_its_value_and_an_earlier_one_does_not
 ns-runtime compiler::lower::tests::a_body_past_the_instruction_limit_is_too_large
 ns-runtime compiler::lower::tests::a_body_past_the_register_ceiling_compiles_to_one_that_raises

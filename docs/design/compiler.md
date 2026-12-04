@@ -571,14 +571,30 @@ never lexical or super, since an implicit receiver for `ifTrue:` is meaningless 
 its selector is one of the fixed special selectors, and every block-position
 argument, plus the receiver for `whileTrue:`/`whileFalse:` and for the unary
 `whileTrue`, `whileFalse` and `repeat`, is a syntactic block
-literal directly at the call site, declaring **no parameters and no
-temporaries**. If any condition fails the compiler emits an ordinary send and
-does not try.
+literal directly at the call site, declaring **no parameters**. If any
+condition fails the compiler emits an ordinary send and does not try.
 
-The no-temporaries rule matters: a block with its own `| t |` gets a fresh `t` per
-invocation, and a closure created inside a loop body would observe that. A
-register can only be one `t`, so such blocks are simply not inlined and keep their
-exact semantics.
+A block's temporaries do not stop it. A block with its own `| t |` gets a fresh
+`t` per invocation, and a closure created inside a loop body would observe that,
+so an inlined block's temporaries start afresh at each evaluation
+(`r[vm.compiler.inlined-temporaries-fresh]`): they are registers of every frame
+that lowers the block -- the frame, and the fallback closure of each inlined
+conditional between the frame and the block, whose run of registers follows the
+frame's own vector register (`Layout::inlined`) -- and `begin_inlined_temporaries`
+starts each evaluation with a new indirection vector when one of them lives in
+one, every other set to `nil`, then each initializer in declaration order, a
+simultaneous clause's futures resolved at its end. The capture analysis keys such
+a block `BodyKey::Inlined(span)` and decides its temporaries' places as a frame's
+locals', counting only the loops inside the block, since each evaluation has its
+own; a block made in one evaluation is handed a copy or that evaluation's vector.
+The fallback closure of a conditional inside the block reaches its frame's own
+locals by reference, which would read a later evaluation's temporary, so it is
+handed the temporaries it needs as a converted block would be, and a temporary
+written inside such a conditional, or after such a closure was made, lives in
+the vector ([execution.md](execution.md), "Fallback blocks", "Inlined blocks
+with temporaries"; `capture::Walker::blocks_between`). The
+debugger names each temporary over its block's instructions only
+([debugger.md](debugger.md), "The metadata").
 
 When the gate passes the compiler emits a receiver-class run-time guard, branches
 around the two bodies lowered inline — no `MakeClosure`, no new `Frame` — and,
@@ -637,8 +653,9 @@ instruction with the reduced depth.
 The rewrite applies equally to a real block compiled inside an inlined region,
 whose `MakeClosure` captures the enclosing *frame*, so a reference the resolver
 counted through the inlined scope is one hop shorter at run time.
-A `Binding::Local` inside an inlined scope cannot occur, because the gate admits no
-names there, and is a compiler-invariant violation. Lexical and super sends are
+A binding to an inlined block's own scope names one of its temporaries, which
+the body lowering the block holds in registers of its own, and a block made
+inside it in what it was handed (`inlined_variable_access`). Lexical and super sends are
 unaffected: they resolve against the frame's receiver and `current_class`, which
 an inlined block shares.
 
@@ -800,7 +817,7 @@ mirror row and the failure block for a send that is:
 - a keyword send whose selector names a `MIRROR` row
   (`builtins::primitive::mirror_primitive_named`); and
 - ending in a literal block the inlining gate would accept, with no
-  parameters and no temporaries.
+  parameters.
 
 Anything else carrying the mark compiles as an ordinary send to the mirror
 object, which still runs the row, sent ([dispatch.md](dispatch.md), "A
@@ -1429,8 +1446,7 @@ against code nothing had checked.
 10. `statement_program_counter` and `register_count` follow the same rules as in
     `lower.rs`. Every send carries `CallSite::UNCACHED`, and `family_size` is 0.
 11. A `whileTrue:` or `whileFalse:` that `control_flow::recognize` accepts --
-    receiver and argument both block literals without parameters or
-    temporaries -- and the unary `whileTrue`, `whileFalse` and `repeat` on
+    receiver and argument both block literals without parameters -- and the unary `whileTrue`, `whileFalse` and `repeat` on
     such a receiver, the first two without a body and `repeat` without a
     condition or its guard, are a naive loop (`Body::while_loop`): both blocks real
     closures, made once before it; each turn a `SendInlinable` of `value` to
@@ -1593,8 +1609,10 @@ loop's `value` sends.
   both lowerings make the same real send with real closures, and from there
   count alike; a non-Boolean loop condition signals its `NonBooleanReceiver`
   from the same depth under both. A recursion from a literal loop's body
-  counts one activation a level under both
-  (`goldens/runtime/depth-limit/recursion_through_a_literal_loop_counts_alike_under_both_lowerings`).
+  counts one activation a level under both, and so does one from a loop whose
+  blocks declare temporaries
+  (`goldens/runtime/depth-limit/recursion_through_a_literal_loop_counts_alike_under_both_lowerings`,
+  `recursion_through_a_loop_with_block_temporaries_counts_alike_under_both_lowerings`).
   A loop over blocks held in variables is a real send of `whileTrue:` under
   both, one counted `Closure>>whileTrue:` activation, whose own literal loop
   each lowering lowers as above; the receiver and argument blocks it sends

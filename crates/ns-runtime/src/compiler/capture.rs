@@ -19,11 +19,16 @@ use super::control_flow::{self, InlineForm};
 use super::simultaneous;
 use crate::types::Binding;
 
-/// A body of one code family: its root, or a block literal named by its span.
+/// A body of one code family: its root, or a block literal named by its
+/// span -- a real block's, or the fallback closure an inlined conditional's
+/// arm becomes -- or the temporaries of a block the lowering inlines,
+/// which live in the registers of every body that lowers it
+/// (`r[vm.compiler.inlined-temporaries-fresh]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BodyKey {
     Root,
     Block(Span),
+    Inlined(Span),
 }
 
 /// Where one of a body's own locals lives.
@@ -58,11 +63,21 @@ pub(crate) struct BodyCaptures {
     /// What this block is handed when it is created, in order; its registers
     /// are `argument_count + position`. Empty for `BodyKey::Root`.
     pub(crate) copied: Vec<Captured>,
+    /// One entry per local: whether anything but its initialization may
+    /// write it -- not a parameter, nor a local declared with `=` unless it
+    /// is simultaneous (`Walker::declare`).
+    pub(crate) mutable: Vec<bool>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Captures {
     bodies: HashMap<BodyKey, BodyCaptures>,
+    /// Per body that lowers them -- a root or a real block, and a fallback
+    /// closure an inlined conditional's arm becomes -- the spans of the
+    /// inlined blocks with temporaries lowered into it, in the order the
+    /// walk enters them: its layout gives each a run of registers of its
+    /// own.
+    inlined_scopes: HashMap<BodyKey, Vec<Span>>,
 }
 
 impl Captures {
@@ -70,6 +85,17 @@ impl Captures {
         self.bodies
             .get(&key)
             .unwrap_or_else(|| panic!("internal: no capture analysis for body {key:?}"))
+    }
+
+    /// Whether each local of `key` may be written by more than its
+    /// initialization, by resolver index.
+    pub(crate) fn mutable(&self, key: BodyKey) -> &[bool] {
+        &self.body(key).mutable
+    }
+
+    /// The inlined blocks with temporaries `key` lowers, in walk order.
+    pub(crate) fn inlined_scopes(&self, key: BodyKey) -> &[Span] {
+        self.inlined_scopes.get(&key).map_or(&[], Vec::as_slice)
     }
 
     #[cfg(test)]
@@ -107,6 +133,7 @@ pub(crate) fn analyze(root: RootBody<'_>, bindings: &HashMap<Span, Binding>) -> 
         facts: HashMap::new(),
         locals: HashMap::new(),
         needs: HashMap::new(),
+        inlined_scopes: HashMap::new(),
     };
     walker.declare(BodyKey::Root, argument_count, root.temporaries);
     walker.scopes.push(Scope::Frame { key: BodyKey::Root });
@@ -130,6 +157,10 @@ enum Scope {
         conditional: bool,
         /// The inlined loop this block belongs to, if any.
         loop_number: Option<u32>,
+        /// The block's span: `BodyKey::Inlined` of it names the
+        /// temporaries it declares, and, for a conditional's block,
+        /// `BodyKey::Block` of it the fallback closure made of it.
+        span: Span,
     },
 }
 
@@ -170,8 +201,13 @@ struct Walker<'a> {
     /// Per body: whether each local is mutable, by resolver index.
     locals: HashMap<BodyKey, Vec<bool>>,
     /// Per real block: the variables of enclosing bodies it needs, in first
-    /// reference order, including everything its own nested blocks need.
+    /// reference order, including everything its own nested blocks need --
+    /// and per fallback closure of a conditional's block, the temporaries of
+    /// the inlined blocks around it in its frame that it or a block in it
+    /// needs.
     needs: HashMap<BodyKey, Vec<LocalKey>>,
+    /// See `Captures::inlined_scopes`.
+    inlined_scopes: HashMap<BodyKey, Vec<Span>>,
 }
 
 impl<'a> Walker<'a> {
@@ -200,9 +236,12 @@ impl<'a> Walker<'a> {
         unreachable!("internal: a capture walk outside every frame")
     }
 
-    /// The loops of the frame at `frame_position` that are open here.
-    fn open_loops(&self, frame_position: usize) -> Vec<u32> {
-        self.scopes[frame_position + 1..]
+    /// The loops opened above the scope at `position` that are open here:
+    /// for a local of a frame every loop of that frame, for a temporary of
+    /// an inlined block only the loops inside that block, since each
+    /// evaluation of the block has temporaries of its own.
+    fn open_loops(&self, position: usize) -> Vec<u32> {
+        self.scopes[position + 1..]
             .iter()
             .filter_map(|scope| match scope {
                 Scope::Inlined { loop_number, .. } => *loop_number,
@@ -211,10 +250,10 @@ impl<'a> Walker<'a> {
             .collect()
     }
 
-    /// Whether anything between the frame at `frame_position` and here is a
+    /// Whether anything between the scope at `position` and here is a
     /// block of an inlined conditional.
-    fn inside_conditional(&self, frame_position: usize) -> bool {
-        self.scopes[frame_position + 1..].iter().any(|scope| {
+    fn inside_conditional(&self, position: usize) -> bool {
+        self.scopes[position + 1..].iter().any(|scope| {
             matches!(
                 scope,
                 Scope::Inlined {
@@ -225,14 +264,13 @@ impl<'a> Walker<'a> {
         })
     }
 
-    /// The scope that declares the local a binding at `depth` names.
+    /// The scope that declares the local a binding at `depth` names: a
+    /// frame, or an inlined block with temporaries.
     fn declaring(&self, depth: u16) -> (BodyKey, usize) {
         let position = self.scopes.len() - 1 - depth as usize;
         match self.scopes[position] {
             Scope::Frame { key } => (key, position),
-            Scope::Inlined { .. } => unreachable!(
-                "internal: a local declared by an inlined block (the inlining gate admits none)"
-            ),
+            Scope::Inlined { span, .. } => (BodyKey::Inlined(span), position),
         }
     }
 
@@ -244,24 +282,49 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Every real block between the frame that declares a local and here
-    /// needs that local -- a middle block carries what an inner one needs --
-    /// and the outermost of those blocks is where it is captured. Answers
-    /// that outermost block, or `None` when the reference stands in the
-    /// declaring frame itself.
+    /// The bodies between the scope at `declaring_position`, which declares
+    /// a local of `declaring_key`, and here, that reach the local as a
+    /// closure does -- through what they were handed when they were made --
+    /// outermost first: every real block, and, for a temporary of an
+    /// inlined block, also the fallback closure of every conditional's
+    /// block in the same frame. Such a closure reaches its frame's own
+    /// locals by reference, which a temporary of an inlined block would
+    /// outlive: the frame's register holds the temporary of a later
+    /// evaluation by the time a kept fallback closure runs
+    /// (`r[vm.compiler.inlined-temporaries-fresh]`). Past a real block, a
+    /// conditional's fallback closure reaches the variable by reference
+    /// through that block, which holds it for as long as it runs.
+    fn blocks_between(&self, declaring_key: BodyKey, declaring_position: usize) -> Vec<BodyKey> {
+        let mut through_a_frame = !matches!(declaring_key, BodyKey::Inlined(_));
+        self.scopes[declaring_position + 1..]
+            .iter()
+            .filter_map(|scope| match scope {
+                Scope::Frame { key } => {
+                    through_a_frame = true;
+                    Some(*key)
+                }
+                Scope::Inlined {
+                    conditional: true,
+                    span,
+                    ..
+                } if !through_a_frame => Some(BodyKey::Block(*span)),
+                Scope::Inlined { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Every block between the scope that declares a local and here
+    /// (`blocks_between`) needs that local -- a middle block carries what an
+    /// inner one needs -- and the outermost of those blocks is where it is
+    /// captured. Answers that outermost block, or `None` when the reference
+    /// stands where the local is a register of its own.
     fn note_need(
         &mut self,
         declaring_key: BodyKey,
         index: u16,
         declaring_position: usize,
     ) -> Option<BodyKey> {
-        let blocks: Vec<BodyKey> = self.scopes[declaring_position + 1..]
-            .iter()
-            .filter_map(|scope| match scope {
-                Scope::Frame { key } => Some(*key),
-                Scope::Inlined { .. } => None,
-            })
-            .collect();
+        let blocks = self.blocks_between(declaring_key, declaring_position);
         let outermost = blocks.first().copied()?;
         for block in &blocks {
             let needs = self
@@ -275,9 +338,8 @@ impl<'a> Walker<'a> {
         Some(outermost)
     }
 
-    /// A read of a local: every real block between its declaring frame and
-    /// here needs it, and the outermost of those blocks is where it is
-    /// captured.
+    /// A read of a local: every block between its declaring scope and here
+    /// needs it, and the outermost of those blocks is where it is captured.
     fn reference(&mut self, identifier: &ast::Identifier) {
         let Some((depth, index)) = self.binding_of(identifier.span) else {
             return;
@@ -305,13 +367,15 @@ impl<'a> Walker<'a> {
 
     /// A write of a local, from wherever the walk currently stands.
     fn write(&mut self, declaring_key: BodyKey, index: u16, declaring_position: usize) {
-        let (current_key, current_position) = self.current_frame();
         self.position += 1;
-        if current_key != declaring_key {
+        if !self
+            .blocks_between(declaring_key, declaring_position)
+            .is_empty()
+        {
             // A block that only ever *writes* an enclosing local still needs
             // to reach it, so it is handed the vector exactly as a reading
             // block would be -- and every block between it and the declaring
-            // frame has to carry that vector to it.
+            // scope has to carry that vector to it.
             self.note_need(declaring_key, index, declaring_position);
             self.facts
                 .entry((declaring_key, index))
@@ -321,7 +385,7 @@ impl<'a> Walker<'a> {
         }
         let write = Write {
             position: self.position,
-            loops: self.open_loops(current_position),
+            loops: self.open_loops(declaring_position),
             conditional: self.inside_conditional(declaring_position),
         };
         self.facts
@@ -481,10 +545,60 @@ impl<'a> Walker<'a> {
         conditional: bool,
         loop_number: Option<u32>,
     ) {
+        if conditional {
+            // The fallback closure made of the block when the receiver is
+            // not a Boolean: made where the conditional stands, and handed
+            // the temporaries of the inlined blocks around it in this frame
+            // that it needs (`blocks_between`). It is no body this analysis
+            // lays out: it keeps the by-reference model for its frame's own
+            // locals.
+            let key = BodyKey::Block(block.span);
+            let (_, creating_frame) = self.current_frame();
+            self.position += 1;
+            let loops = self.open_loops(creating_frame);
+            self.creation.insert(key, (self.position, loops));
+            self.declare(key, 0, &block.body.temporaries);
+        }
+        // Every body that lowers the block inline gives its temporaries
+        // registers of its own: the frame, and the fallback closure of
+        // every conditional's block between the frame and this one -- not
+        // the block's own, in which they are the closure's own locals.
+        let lowering_bodies: Vec<BodyKey> =
+            if block.body.temporaries.is_empty() {
+                Vec::new()
+            } else {
+                let (frame, frame_position) = self.current_frame();
+                std::iter::once(frame)
+                    .chain(self.scopes[frame_position + 1..].iter().filter_map(
+                        |scope| match scope {
+                            Scope::Inlined {
+                                conditional: true,
+                                span,
+                                ..
+                            } => Some(BodyKey::Block(*span)),
+                            Scope::Inlined { .. } | Scope::Frame { .. } => None,
+                        },
+                    ))
+                    .collect()
+            };
         self.scopes.push(Scope::Inlined {
             conditional,
             loop_number,
+            span: block.span,
         });
+        if !lowering_bodies.is_empty() {
+            // The gate admits only temporaries that fit
+            // (`control_flow::as_inlinable_block`).
+            let key = BodyKey::Inlined(block.span);
+            self.declare(key, 0, &block.body.temporaries);
+            for body in lowering_bodies {
+                self.inlined_scopes
+                    .entry(body)
+                    .or_default()
+                    .push(block.span);
+            }
+            self.local_initializers(key, 0, &block.body.temporaries);
+        }
         self.statements(&block.body.statements);
         self.scopes.pop();
     }
@@ -533,6 +647,7 @@ impl<'a> Walker<'a> {
                     vector_size,
                     branch_assigned,
                     copied: Vec::new(),
+                    mutable: mutable.clone(),
                 },
             );
         }
@@ -555,7 +670,10 @@ impl<'a> Walker<'a> {
                 .expect("internal: undeclared block")
                 .copied = copied;
         }
-        Captures { bodies }
+        Captures {
+            bodies,
+            inlined_scopes: self.inlined_scopes,
+        }
     }
 }
 
@@ -632,6 +750,82 @@ mod tests {
             .collect();
         assert_eq!(keys.len(), 1, "expected exactly one block literal");
         captures.body(keys[0])
+    }
+
+    /// The only inlined block with temporaries `captures` holds, and the
+    /// places of those temporaries.
+    fn only_inlined(captures: &Captures) -> (BodyKey, &BodyCaptures) {
+        let keys: Vec<BodyKey> = captures
+            .keys()
+            .filter(|key| matches!(key, BodyKey::Inlined(_)))
+            .collect();
+        assert_eq!(
+            keys.len(),
+            1,
+            "expected exactly one inlined block with temporaries"
+        );
+        (keys[0], captures.body(keys[0]))
+    }
+
+    // spec: vm.compiler.inlined-temporaries-fresh
+    #[test]
+    fn an_inlined_temporary_set_once_per_turn_is_copied() {
+        // The loop around the capture is the method's, not the block's: each
+        // turn has a temporary of its own, so the closure copies it.
+        let captures =
+            analyze_method("| i ::= 0. | [i < 3] whileTrue: [ | t ::= i. | [t]. i:: i + 1 ]");
+        let (key, inlined) = only_inlined(&captures);
+        assert_eq!(inlined.places, vec![Place::Register]);
+        assert_eq!(
+            captures.inlined_scopes(BodyKey::Root),
+            &[match key {
+                BodyKey::Inlined(span) => span,
+                _ => unreachable!(),
+            }]
+        );
+        let block = captures
+            .keys()
+            .find(|key| matches!(key, BodyKey::Block(_)))
+            .map(|key| captures.body(key))
+            .expect("the captured block");
+        assert_eq!(
+            block.copied,
+            vec![Captured::Variable {
+                body: key,
+                index: 0
+            }]
+        );
+    }
+
+    // spec: vm.compiler.inlined-temporaries-fresh
+    #[test]
+    fn an_inlined_temporary_written_after_its_capture_lives_in_a_vector() {
+        let captures = analyze_method(
+            "| i ::= 0. | [i < 3] whileTrue: [ | t ::= i. | [t]. t:: 9. i:: i + 1 ]",
+        );
+        let (_, inlined) = only_inlined(&captures);
+        assert_eq!(inlined.places, vec![Place::Vector(0)]);
+        assert_eq!(inlined.vector_size, 1);
+    }
+
+    // spec: vm.compiler.inlined-temporaries-fresh
+    // spec: vm.compiler.fallback-closure-by-reference
+    #[test]
+    fn a_fallback_closure_is_handed_the_inlined_temporaries_it_reads() {
+        // The conditional's fallback closure would read the frame's register
+        // by reference, which a later turn overwrites: it is handed `t`, and
+        // `t`, written inside the conditional, lives in the turn's vector.
+        let captures = analyze_method(
+            "| i ::= 0. | [i < 3] whileTrue: [ | t ::= i. | i > 1 ifTrue: [t:: t + 1]. i:: i + 1 ]",
+        );
+        let (key, inlined) = only_inlined(&captures);
+        assert_eq!(inlined.places, vec![Place::Vector(0)]);
+        let arm = captures
+            .keys()
+            .find(|candidate| matches!(candidate, BodyKey::Block(_)))
+            .map(|candidate| captures.body(candidate))
+            .expect("the conditional's arm");
+        assert_eq!(arm.copied, vec![Captured::Vector { body: key }]);
     }
 
     #[test]
@@ -802,7 +996,15 @@ mod tests {
     fn a_variable_read_only_in_an_inlined_block_is_not_captured() {
         let captures = analyze_method("| x ::= 4. | ^true ifTrue: [x + 1] ifFalse: [0]");
         assert_eq!(place(&captures, 0), Place::Register);
-        assert_eq!(captures.keys().count(), 1);
+        // The arms are declared as the fallback closures made of them when
+        // the receiver is not a Boolean, which reach the method's own locals
+        // by reference: neither is handed anything.
+        assert_eq!(captures.keys().count(), 3);
+        assert!(
+            captures
+                .keys()
+                .all(|key| captures.body(key).copied.is_empty())
+        );
     }
 
     #[test]

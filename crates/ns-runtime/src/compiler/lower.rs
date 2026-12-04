@@ -33,10 +33,14 @@ use crate::types::Binding;
 /// `by_reference` marks a fallback closure's frame and everything nested in
 /// it, the one place the optimized lowering still reaches a frame's
 /// registers by reference (`docs/design/execution.md`, "Fallback blocks").
+///
+/// An `Inlined` scope names its block by its span: the temporaries such a
+/// block declares live in registers of every frame that lowers it inline,
+/// set afresh at each evaluation (`r[vm.compiler.inlined-temporaries-fresh]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScopeKind {
     Frame { key: BodyKey, by_reference: bool },
-    Inlined,
+    Inlined { span: Span },
 }
 
 /// Where a body keeps what it can reach: its own locals, the values it was
@@ -58,12 +62,32 @@ pub(crate) struct Layout {
     vector_size: u16,
     /// `copied.len()`, which fits a `u16` because `base` does.
     copied_count: u16,
+    /// The inlined blocks with temporaries this body lowers, each with a
+    /// run of registers of its own after the vector register, in the order
+    /// `Captures::inlined_scopes` gives them.
+    inlined: Vec<InlinedScope>,
     /// One past this body's last named register: the parameters, the
-    /// header's numbers, the copied values, the temporaries and the vector
-    /// register. Everything above is scratch. A layout exists only when
-    /// this fits a `u16`, which is what keeps every named register's index
-    /// below from overflowing.
+    /// header's numbers, the copied values, the temporaries, the vector
+    /// register and every inlined block's temporaries and vector register.
+    /// Everything above is scratch. A layout exists only when this fits a
+    /// `u16`, which is what keeps every named register's index below from
+    /// overflowing.
     base: u16,
+}
+
+/// Where a body keeps the temporaries of an inlined block it lowers: one
+/// register per temporary, by its resolver index within the block, and a
+/// hidden register for the block's own indirection vector when one of them
+/// lives there -- a vector `MakeVector` makes afresh at each evaluation of
+/// the block, so that a block made in one evaluation shares nothing with
+/// the next (`r[vm.compiler.inlined-temporaries-fresh]`).
+#[derive(Debug, Clone)]
+struct InlinedScope {
+    span: Span,
+    first_register: u16,
+    places: Vec<Place>,
+    vector_register: Option<u16>,
+    vector_size: u16,
 }
 
 /// Where one frame keeps a variable, in that frame's own registers -- the
@@ -101,6 +125,14 @@ pub(crate) struct Enclosing {
     /// Each enclosing frame's variables by resolver index; empty when no
     /// metadata is collected.
     pub(crate) variable_names: Vec<Rc<[DeclaredVariable]>>,
+    /// Parallel to `variable_names`: the temporaries of each inlined block
+    /// that enclosing frame lowers around the body, outermost first, by
+    /// the block's span; empty when no metadata is collected.
+    pub(crate) inlined_variable_names: Vec<Rc<[InlinedNames]>>,
+    /// What a by-reference body is handed when it is made: the temporaries
+    /// of the inlined blocks around it that its creator holds
+    /// (`Layout::by_reference`). Empty for every other body.
+    pub(crate) handed: Vec<Captured>,
     /// Where the stopped frame keeps each variable an evaluated expression
     /// names (`Binding::FrameVariable`), by the binding's index; `None`
     /// outside an evaluation (`super::evaluation`).
@@ -114,6 +146,14 @@ pub(crate) struct Enclosing {
 pub(crate) struct Collecting<'a> {
     pub(crate) collector: &'a MetadataCollector,
     pub(crate) parameters: Vec<crate::Symbol>,
+}
+
+/// The temporaries an inlined block declares, as the debugger's metadata
+/// names them, by the block's span.
+#[derive(Clone)]
+pub(crate) struct InlinedNames {
+    span: Span,
+    names: Rc<[DeclaredVariable]>,
 }
 
 /// The tables a collecting `Lowerer` builds as it lowers its body.
@@ -131,6 +171,12 @@ struct Collected {
     /// drops them, drops their tables too
     /// (`MetadataCollector::forget_family`).
     blocks: Vec<Rc<CompiledCode>>,
+    /// Each inlined block with temporaries the body lowered, and the
+    /// instructions over which its temporaries are in scope.
+    inlined: Vec<(InlinedNames, Range<u32>)>,
+    /// The inlined blocks with temporaries being lowered right now,
+    /// outermost first: what a block made here sees around it.
+    open_inlined: Vec<InlinedNames>,
 }
 
 impl Layout {
@@ -153,11 +199,12 @@ impl Layout {
             .checked_add(HEADER_REGISTERS)?
             .checked_add(copied_count)?
             .checked_add(temporary_count)?;
-        let (vector_register, base) = if body.vector_size > 0 {
+        let (vector_register, below_inlined) = if body.vector_size > 0 {
             (Some(below_vector), below_vector.checked_add(1)?)
         } else {
             (None, below_vector)
         };
+        let (inlined, base) = Self::inlined_scopes(key, below_inlined, captures)?;
         Some(Layout {
             key,
             argument_count,
@@ -166,29 +213,122 @@ impl Layout {
             vector_register,
             vector_size: body.vector_size,
             copied_count,
+            inlined,
             base,
         })
     }
 
     /// The layout of a fallback closure, or of a block nested in one: no
-    /// copied values and no vector, so every local sits in the register its
-    /// resolver index names, a temporary's past the header's numbers
-    /// (`docs/design/execution.md`, "Fallback blocks"). `None` when its
-    /// named locals do not fit a `u16`.
-    fn by_reference(key: BodyKey, argument_count: u16, temporary_count: u16) -> Option<Self> {
-        let base = argument_count
+    /// vector of its own, so every local of its own sits in the register its
+    /// resolver index names, a temporary's past the header's numbers and the
+    /// copied values (`docs/design/execution.md`, "Fallback blocks"). It is
+    /// handed, as `copied`, only the temporaries of inlined blocks around it
+    /// that its creator holds, which it would otherwise reach by reference
+    /// in a frame that has gone on to a later evaluation of their block;
+    /// and it gives the inlined blocks with temporaries it lowers registers
+    /// of its own, as a converted body does. `None` when its named locals do
+    /// not fit a `u16`.
+    fn by_reference(
+        key: BodyKey,
+        argument_count: u16,
+        temporary_count: u16,
+        copied: Vec<Captured>,
+        captures: &Captures,
+    ) -> Option<Self> {
+        let copied_count = u16::try_from(copied.len()).ok()?;
+        let below_inlined = argument_count
             .checked_add(HEADER_REGISTERS)?
+            .checked_add(copied_count)?
             .checked_add(temporary_count)?;
+        let (inlined, base) = Self::inlined_scopes(key, below_inlined, captures)?;
         Some(Layout {
             key,
             argument_count,
-            copied: Vec::new(),
+            copied,
             places: vec![Place::Register; usize::from(argument_count + temporary_count)],
             vector_register: None,
             vector_size: 0,
-            copied_count: 0,
+            copied_count,
+            inlined,
             base,
         })
+    }
+
+    /// The registers of the inlined blocks with temporaries `key` lowers,
+    /// from `first` on, and the base past them; `None` when they do not fit
+    /// a `u16`.
+    fn inlined_scopes(
+        key: BodyKey,
+        first: u16,
+        captures: &Captures,
+    ) -> Option<(Vec<InlinedScope>, u16)> {
+        let mut next = first;
+        let mut scopes = Vec::new();
+        for span in captures.inlined_scopes(key) {
+            let body = captures.body(BodyKey::Inlined(*span));
+            let first_register = next;
+            next = next.checked_add(u16::try_from(body.places.len()).ok()?)?;
+            let vector_register = if body.vector_size > 0 {
+                let register = next;
+                next = next.checked_add(1)?;
+                Some(register)
+            } else {
+                None
+            };
+            scopes.push(InlinedScope {
+                span: *span,
+                first_register,
+                places: body.places.clone(),
+                vector_register,
+                vector_size: body.vector_size,
+            });
+        }
+        Some((scopes, next))
+    }
+
+    /// The registers this body keeps the temporaries of the inlined block
+    /// `span` in, when it lowers that block.
+    fn inlined_scope(&self, span: Span) -> Option<&InlinedScope> {
+        self.inlined.iter().find(|scope| scope.span == span)
+    }
+
+    /// Where a frame with this layout keeps the temporary at `index` of the
+    /// inlined block `span`, if it holds it at all: in its own registers
+    /// when it lowers the block, or in the copy or the vector it was handed
+    /// when it was made.
+    fn inlined_location(&self, span: Span, index: u16, captures: &Captures) -> Option<Location> {
+        if let Some(scope) = self.inlined_scope(span) {
+            return Some(scope.location(index));
+        }
+        let body = BodyKey::Inlined(span);
+        match captures.body(body).places[usize::from(index)] {
+            Place::Register => {
+                let entry = Captured::Variable { body, index };
+                self.copied
+                    .contains(&entry)
+                    .then(|| Location::Register(self.register_holding(entry)))
+            }
+            Place::Vector(slot) => {
+                let entry = Captured::Vector { body };
+                self.copied.contains(&entry).then(|| Location::Vector {
+                    vector_register: self.register_holding(entry),
+                    slot,
+                })
+            }
+        }
+    }
+
+    /// Whether a frame with this layout holds `entry`: a variable or a
+    /// vector of its own, one of an inlined block it lowers, or one it was
+    /// handed.
+    fn holds(&self, entry: Captured) -> bool {
+        let own = match entry {
+            Captured::Variable { body, .. } | Captured::Vector { body } => match body {
+                BodyKey::Inlined(span) => self.inlined_scope(span).is_some(),
+                _ => body == self.key,
+            },
+        };
+        own || self.copied.contains(&entry)
     }
 
     /// The layout a body past the register ceiling is given, since it is
@@ -203,6 +343,7 @@ impl Layout {
             vector_register: None,
             vector_size: 0,
             copied_count: 0,
+            inlined: Vec::new(),
             base: 0,
         }
     }
@@ -226,11 +367,24 @@ impl Layout {
     /// local or vector when `entry` names this body, and otherwise the copied
     /// register it was handed when it was created.
     fn register_holding(&self, entry: Captured) -> u16 {
+        let lowered = |body: BodyKey| match body {
+            BodyKey::Inlined(span) => self.inlined_scope(span),
+            BodyKey::Root | BodyKey::Block(_) => None,
+        };
         match entry {
             Captured::Variable { body, index } if body == self.key => self.local_register(index),
             Captured::Vector { body } if body == self.key => self
                 .vector_register
                 .expect("internal: a vector variable in a body with no vector"),
+            Captured::Variable { body, index } if lowered(body).is_some() => {
+                match lowered(body).map(|scope| scope.location(index)) {
+                    Some(Location::Register(register)) => register,
+                    _ => panic!("internal: a copied temporary that lives in a vector"),
+                }
+            }
+            Captured::Vector { body } if lowered(body).is_some() => lowered(body)
+                .and_then(|scope| scope.vector_register)
+                .expect("internal: a vector variable in an inlined block with no vector"),
             _ => {
                 let position =
                     self.copied.iter().position(|held| *held == entry).expect(
@@ -279,6 +433,26 @@ impl Layout {
             }
             Place::Vector(slot) => Location::Vector {
                 vector_register: self.register_holding(Captured::Vector { body }),
+                slot,
+            },
+        }
+    }
+}
+
+impl InlinedScope {
+    /// Where the temporary at `index` lives: its register, or its slot of
+    /// the block's vector.
+    fn location(&self, index: u16) -> Location {
+        match self.places[usize::from(index)] {
+            Place::Register => Location::Register(
+                self.first_register
+                    .checked_add(index)
+                    .expect("internal: an inlined temporary's register past the body's base"),
+            ),
+            Place::Vector(slot) => Location::Vector {
+                vector_register: self
+                    .vector_register
+                    .expect("internal: a vector variable in an inlined block with no vector"),
                 slot,
             },
         }
@@ -342,15 +516,10 @@ enum ValueUse {
 }
 
 /// The position in `scopes` (innermost last) of the scope a resolver depth
-/// of `depth` names, and the `Frame` scope it must be.
-fn declaring_scope(scopes: &[ScopeKind], depth: u16) -> (usize, BodyKey, bool) {
+/// of `depth` names.
+fn declaring_scope(scopes: &[ScopeKind], depth: u16) -> (usize, ScopeKind) {
     let position = scopes.len() - 1 - depth as usize;
-    match scopes[position] {
-        ScopeKind::Frame { key, by_reference } => (position, key, by_reference),
-        ScopeKind::Inlined => unreachable!(
-            "internal: a local declared by an inlined block (the inlining gate admits no names there)"
-        ),
-    }
+    (position, scopes[position])
 }
 
 pub(crate) struct Lowerer<'a> {
@@ -441,6 +610,9 @@ pub(crate) struct Lowerer<'a> {
     /// Each enclosing frame's variables, parallel to `layouts`; empty when
     /// no metadata is collected.
     enclosing_variable_names: Vec<Rc<[DeclaredVariable]>>,
+    /// Each enclosing frame's inlined blocks around this body, parallel to
+    /// `layouts`; empty when no metadata is collected.
+    enclosing_inlined_variable_names: Vec<Rc<[InlinedNames]>>,
     /// The stopped frame's variable places, for an evaluated expression
     /// and every block in it (`Enclosing::frame_variables`).
     frame_variables: Option<Rc<[VariablePlace]>>,
@@ -474,7 +646,9 @@ impl<'a> Lowerer<'a> {
             read_only_locals: enclosing_read_only_locals,
             layouts,
             variable_names: enclosing_variable_names,
+            inlined_variable_names: enclosing_inlined_variable_names,
             frame_variables,
+            handed,
         } = enclosing;
         let (collector, collected) = match collecting {
             Some(Collecting {
@@ -489,6 +663,8 @@ impl<'a> Lowerer<'a> {
                     block_sends: Vec::new(),
                     closures: Vec::new(),
                     blocks: Vec::new(),
+                    inlined: Vec::new(),
+                    open_inlined: Vec::new(),
                 };
                 (Some(collector), Some(collected))
             }
@@ -502,7 +678,7 @@ impl<'a> Lowerer<'a> {
             let argument_count = super::local_index(argument_count);
             let temporary_count = super::local_index(temporaries.len());
             if by_reference {
-                Layout::by_reference(key, argument_count, temporary_count)
+                Layout::by_reference(key, argument_count, temporary_count, handed, &captures)
             } else {
                 Layout::converted(key, argument_count, temporary_count, &captures)
             }
@@ -537,6 +713,22 @@ impl<'a> Lowerer<'a> {
                 || temporary.simultaneous)
                 && layout.places[index as usize] == Place::Register;
             read_only_locals[layout.local_register(index) as usize] = !writable;
+        }
+        // An inlined block's temporary likewise, by the mutability the
+        // capture analysis recorded for it: its register is written at each
+        // evaluation of the block by its initialization, a statement of its
+        // own no operand outlives, since nothing outside the block names it.
+        for scope in &layout.inlined {
+            let mutable = captures.mutable(BodyKey::Inlined(scope.span));
+            for (index, place) in scope.places.iter().enumerate() {
+                if *place == Place::Register && mutable[index] {
+                    let Location::Register(register) = scope.location(super::local_index(index))
+                    else {
+                        unreachable!("internal: a register temporary that is no register");
+                    };
+                    read_only_locals[usize::from(register)] = false;
+                }
+            }
         }
         // Also indexed by register. A by-reference body has no capture
         // analysis of its own -- it was walked as the inlined block it also
@@ -594,6 +786,7 @@ impl<'a> Lowerer<'a> {
             collector,
             collected,
             enclosing_variable_names,
+            enclosing_inlined_variable_names,
             frame_variables,
         }
     }
@@ -1057,7 +1250,7 @@ impl<'a> Lowerer<'a> {
     /// raise the same `Signal::Return` a real block would, so it becomes
     /// `NonLocalReturn`.
     fn return_instruction(&self) -> Option<fn(u16) -> Instruction> {
-        let inside_inlined = self.scopes.last() == Some(&ScopeKind::Inlined);
+        let inside_inlined = matches!(self.scopes.last(), Some(ScopeKind::Inlined { .. }));
         match (self.kind, inside_inlined) {
             (CodeKind::Method, _) => Some(|register| Instruction::Return { register }),
             (CodeKind::Block, _) => Some(|register| Instruction::NonLocalReturn { register }),
@@ -1156,9 +1349,33 @@ impl<'a> Lowerer<'a> {
         let mut layouts = self.layouts.clone();
         layouts.push(self.layout.clone());
         let mut variable_names = self.enclosing_variable_names.clone();
+        let mut inlined_variable_names = self.enclosing_inlined_variable_names.clone();
         if let Some(collected) = &self.collected {
             variable_names.push(collected.names.clone());
+            inlined_variable_names.push(collected.open_inlined.clone().into());
         }
+        // A by-reference body reaches its frames' own locals by reference,
+        // but is handed the temporaries of the inlined blocks around it that
+        // this body holds, as its converted twin -- or, for a fallback
+        // closure, the closure the capture analysis walked it as -- would be
+        // (`Layout::by_reference`). A block past the register ceiling was
+        // never analysed, and is handed nothing.
+        let handed: Vec<Captured> = if by_reference
+            && super::named_locals_fit(parameters.len(), block.body.temporaries.len())
+        {
+            self.captures
+                .body(key)
+                .copied
+                .iter()
+                .copied()
+                .filter(|entry| {
+                    let (Captured::Variable { body, .. } | Captured::Vector { body }) = *entry;
+                    matches!(body, BodyKey::Inlined(_)) && self.layout.holds(*entry)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let collecting = self.collector.map(|collector| Collecting {
             collector,
             parameters: parameters.clone(),
@@ -1176,7 +1393,9 @@ impl<'a> Lowerer<'a> {
                 read_only_locals: enclosing_read_only_locals,
                 layouts,
                 variable_names,
+                inlined_variable_names,
                 frame_variables: self.frame_variables.clone(),
+                handed: handed.clone(),
             },
             self.next_call_site,
             collecting,
@@ -1195,8 +1414,13 @@ impl<'a> Lowerer<'a> {
         // hands it none -- the capture analysis may not even hold an entry
         // for it -- and the family's numbering resumes where it stood, as
         // if the block made no send.
-        let copied: Vec<u16> = if by_reference || too_large {
+        let copied: Vec<u16> = if too_large {
             Vec::new()
+        } else if by_reference {
+            handed
+                .iter()
+                .map(|entry| self.layout.register_holding(*entry))
+                .collect()
         } else {
             self.captures
                 .body(key)
@@ -1373,14 +1597,10 @@ impl<'a> Lowerer<'a> {
             | Binding::MirrorSend
             | Binding::FrameVariable(_) => return None,
         };
-        // The inlining gate admits no block with temporaries or parameters,
-        // so a binding inside an inlined block never names that block's own
-        // scope and the subtraction cannot underflow.
-        let depth = depth.checked_sub(inlined_depth).unwrap_or_else(|| {
-            panic!(
-                "internal: an assignment inside an inlined block bound to that block's own scope"
-            )
-        });
+        // A binding to the temporary of an inlined block inside `target`'s
+        // expression names that block's own registers, which nothing outside
+        // the block reads: no operand lowered before the block is one.
+        let depth = depth.checked_sub(inlined_depth)?;
         match self.resolve_variable(depth, index) {
             Access::Register(register) => Some(register),
             // Another frame's register, or a vector slot: neither is a
@@ -1634,7 +1854,11 @@ impl<'a> Lowerer<'a> {
     /// a slot -- with hops added when the reading body is a fallback closure
     /// below it.
     fn resolve_variable(&self, depth: u16, index: u16) -> Access {
-        let (declaring_position, key, by_reference) = declaring_scope(&self.scopes, depth);
+        let (declaring_position, scope) = declaring_scope(&self.scopes, depth);
+        let (key, by_reference) = match scope {
+            ScopeKind::Frame { key, by_reference } => (key, by_reference),
+            ScopeKind::Inlined { span } => return self.inlined_variable_access(span, index),
+        };
         if by_reference {
             let hops = hops_above(&self.scopes, declaring_position);
             let layout = if hops == 0 {
@@ -1655,6 +1879,31 @@ impl<'a> Lowerer<'a> {
             &self.layouts[self.layouts.len() - hops as usize]
         };
         access_through(hops, layout.locate(key, index, &self.captures))
+    }
+
+    /// How the body being lowered reaches the temporary at `index` of the
+    /// inlined block `span`: through the nearest frame that holds it -- this
+    /// body's own registers when it lowers the block, or else the copy or
+    /// the vector this body or a frame between was handed when it was
+    /// made, as every body between the block and here is
+    /// (`capture::Walker::blocks_between`) but a conditional's fallback
+    /// closure past a real block, which reaches it through that block.
+    fn inlined_variable_access(&self, span: Span, index: u16) -> Access {
+        let frames = self.layouts.len();
+        (0..=frames)
+            .find_map(|hops| {
+                let layout = if hops == 0 {
+                    &self.layout
+                } else {
+                    &self.layouts[frames - hops]
+                };
+                let hops = u16::try_from(hops)
+                    .expect("internal: more block nesting than the parser admits");
+                layout
+                    .inlined_location(span, index, &self.captures)
+                    .map(|location| access_through(hops, location))
+            })
+            .unwrap_or_else(|| panic!("internal: no frame holds a temporary of an inlined block"))
     }
 
     /// How the body being lowered reaches the stopped frame's variable at
@@ -2398,13 +2647,21 @@ impl<'a> Lowerer<'a> {
     /// blocks) drop one frame hop. Returns the register holding the block's
     /// value (`nil` if it has no statements); `use_` is what reads it, and so
     /// what reads the last statement's value.
+    ///
+    /// A block's temporaries start afresh at each evaluation
+    /// (`begin_inlined_temporaries`). The value answered may be one of them,
+    /// which every inlined form reads before anything evaluates the block
+    /// again: a conditional and a mirror send move it into their result, a
+    /// loop's guard tests it.
     fn lower_inline_block_body(&mut self, block: &ast::BlockExpression, use_: ValueUse) -> u16 {
         debug_assert!(
-            block.parameters.is_empty() && block.body.temporaries.is_empty(),
-            "internal: the inlining gate admits only parameterless, temp-less blocks"
+            block.parameters.is_empty(),
+            "internal: the inlining gate admits only parameterless blocks"
         );
-        self.scopes.push(ScopeKind::Inlined);
+        self.scopes.push(ScopeKind::Inlined { span: block.span });
         let mark = self.next_scratch;
+        let in_scope = (!block.body.temporaries.is_empty())
+            .then(|| self.begin_inlined_temporaries(block, mark));
         let mut result = None;
         for (index, statement) in block.body.statements.iter().enumerate() {
             self.next_scratch = mark;
@@ -2420,11 +2677,104 @@ impl<'a> Lowerer<'a> {
             result = self.lower_statement_inner(statement, statement_use);
             self.close_statement(opened);
         }
+        let end = self.here();
+        if let (Some(start), Some(collected)) = (in_scope, self.collected.as_mut()) {
+            let names = collected
+                .open_inlined
+                .pop()
+                .expect("internal: an inlined block's names were not opened");
+            collected.inlined.push((names, start..end));
+        }
         self.scopes.pop();
         match result {
             Some(register) => register,
             None => self.emit_nil(),
         }
+    }
+
+    /// The start of an evaluation of an inlined block with temporaries,
+    /// whose `ScopeKind::Inlined` was just pushed: a new indirection vector
+    /// when one of its temporaries lives in one, each temporary in a
+    /// register set to nil, then each initializer in declaration order --
+    /// a simultaneous clause's futures and their resolution at its end --
+    /// as a real block's activation starts (`lower_local_initializers`),
+    /// each a statement start of the debugger's metadata but no statement of
+    /// the body. So no evaluation sees a temporary of another, nor does a
+    /// block made in one (`r[vm.compiler.inlined-temporaries-fresh]`).
+    /// `mark` is the scratch watermark the block's statements reset to.
+    /// Answers the first instruction at which the temporaries are in scope.
+    fn begin_inlined_temporaries(&mut self, block: &ast::BlockExpression, mark: u16) -> u32 {
+        let scope = self
+            .layout
+            .inlined_scope(block.span)
+            .cloned()
+            .expect("internal: an inlined block with temporaries the layout did not lay out");
+        if let Some(destination) = scope.vector_register {
+            self.emit(Instruction::MakeVector {
+                destination,
+                size: scope.vector_size,
+            });
+        }
+        for index in 0..scope.places.len() {
+            // A vector variable needs nothing: the vector is new, every slot
+            // nil.
+            if let Location::Register(destination) = scope.location(super::local_index(index)) {
+                self.emit(Instruction::LoadLiteral {
+                    destination,
+                    literal: BytecodeLiteral::Nil,
+                });
+            }
+        }
+        let start = self.here();
+        if let Some(collected) = self.collected.as_mut() {
+            collected.open_inlined.push(InlinedNames {
+                span: block.span,
+                names: declared_variables(Vec::new(), &block.body.temporaries),
+            });
+        }
+        let temporaries = &block.body.temporaries;
+        for (position, temporary) in temporaries.iter().enumerate() {
+            let Some(initializer) = &temporary.initializer else {
+                continue;
+            };
+            self.next_scratch = mark;
+            let opened = self.open_statement(temporary.span);
+            let source = match simultaneous::future_block(temporary) {
+                Some(future_block) => {
+                    let closure = self.lower_expression_for(&future_block, ValueUse::Read);
+                    let future = self.allocate_scratch();
+                    self.emit(Instruction::MakeFuture {
+                        destination: future,
+                        closure,
+                    });
+                    future
+                }
+                None => self.lower_expression_for(initializer, ValueUse::Read),
+            };
+            let access = self.resolve_variable(0, super::local_index(position));
+            self.emit_store(access, source);
+            self.close_statement(opened);
+        }
+        for (position, temporary) in temporaries.iter().enumerate() {
+            if !temporary.simultaneous || temporary.initializer.is_none() {
+                continue;
+            }
+            self.next_scratch = mark;
+            let opened = self.open_statement(temporary.span);
+            let access = self.resolve_variable(0, super::local_index(position));
+            // As in `lower_local_initializers`: `ResolveFuture` reads its
+            // source once, before any user code runs.
+            let source = self.emit_read(access, None);
+            let resolved = self.allocate_scratch();
+            self.emit(Instruction::ResolveFuture {
+                destination: resolved,
+                source,
+            });
+            self.check_writable(access);
+            self.emit_store(access, resolved);
+            self.close_statement(opened);
+        }
+        start
     }
 
     /// `lower_inline_block_body`, the instructions the block lowered to
@@ -2830,7 +3180,9 @@ impl<'a> Lowerer<'a> {
         }
         let metadata = self.collected.take().map(|collected| BodyMetadata {
             source,
-            variables: self.collected_variables(&collected.names).into(),
+            variables: self
+                .collected_variables(&collected.names, &collected.inlined)
+                .into(),
             statements: collected.statements.into(),
             sends: collected.sends.into(),
             block_sends: collected.block_sends.into(),
@@ -2906,10 +3258,22 @@ impl<'a> Lowerer<'a> {
     /// vector it lives in -- this body's own registers first, then each
     /// enclosing frame's outward, as `resolve_variable` reads through the
     /// innermost converted frame; one nothing was handed is read where its
-    /// declaring frame keeps it. A by-reference body is handed nothing.
+    /// declaring frame keeps it. A by-reference body is handed nothing but
+    /// the temporaries of inlined blocks around it.
     /// Each of the body's own assignable locals names the `MakeClosure`s
     /// that copy it (`VariableEntry::copied_by`).
-    fn collected_variables(&self, names: &[DeclaredVariable]) -> Vec<VariableEntry> {
+    ///
+    /// Before them stand the temporaries of the inlined blocks the body
+    /// lowered, `inlined`, each in scope over its block's instructions, the
+    /// block that starts last first, so that of two nested blocks the inner
+    /// one's come first; and before each enclosing frame's own variables
+    /// stand those of its inlined blocks around this body, innermost first,
+    /// read where `inlined_variable_access` reads them.
+    fn collected_variables(
+        &self,
+        names: &[DeclaredVariable],
+        inlined: &[(InlinedNames, Range<u32>)],
+    ) -> Vec<VariableEntry> {
         // A layout holds one place per local the resolver numbers, and the
         // names are the same locals': a list that fell short would drop a
         // variable from the table without a word. Only a layout past the
@@ -2935,6 +3299,38 @@ impl<'a> Lowerer<'a> {
                 _ => None,
             })
             .collect();
+        // Only a register an assignment may write can go stale in a copy: a
+        // parameter's and an immutable local's are read-only, and a vector
+        // variable's copies share its slot.
+        let copied_by = |access: Access| match access {
+            Access::Register(register) if !self.read_only_locals[usize::from(register)] => closures
+                .iter()
+                .filter(|(_, copied)| copied.contains(&register))
+                .map(|(closure, _)| *closure)
+                .collect(),
+            _ => Box::new([]) as Box<[u32]>,
+        };
+        let mut lowered: Vec<&(InlinedNames, Range<u32>)> = inlined.iter().collect();
+        lowered.sort_by_key(|(_, range)| std::cmp::Reverse(range.start));
+        let own_inlined = lowered.into_iter().flat_map(|(block, range)| {
+            block
+                .names
+                .iter()
+                .enumerate()
+                .map(|(index, declared)| {
+                    let access =
+                        self.inlined_variable_access(block.span, super::local_index(index));
+                    VariableEntry {
+                        name: declared.name,
+                        assignable: declared.assignable,
+                        depth: 0,
+                        place: variable_place(access),
+                        copied_by: copied_by(access),
+                        scope: Some(range.clone()),
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
         let own =
             names
                 .iter()
@@ -2943,41 +3339,56 @@ impl<'a> Lowerer<'a> {
                 .map(|(index, declared)| {
                     let access =
                         access_through(0, self.layout.own_location(super::local_index(index)));
-                    // Only a register an assignment may write can go stale in
-                    // a copy: a parameter's and an immutable local's are
-                    // read-only, and a vector variable's copies share its slot.
-                    let copied_by = match access {
-                        Access::Register(register)
-                            if !self.read_only_locals[usize::from(register)] =>
-                        {
-                            closures
-                                .iter()
-                                .filter(|(_, copied)| copied.contains(&register))
-                                .map(|(closure, _)| *closure)
-                                .collect()
-                        }
-                        _ => Box::new([]) as Box<[u32]>,
-                    };
                     VariableEntry {
                         name: declared.name,
                         assignable: declared.assignable,
                         depth: 0,
                         place: variable_place(access),
-                        copied_by,
+                        copied_by: copied_by(access),
+                        scope: None,
                     }
                 });
-        let enclosing =
-            self.layouts
-                .iter()
-                .zip(&self.enclosing_variable_names)
-                .rev()
-                .enumerate()
-                .flat_map(|(offset, (layout, names))| {
-                    // One per enclosing frame, and the parser bounds the
-                    // nesting far below `u16::MAX`, as `hops_above` says.
-                    let hops = u16::try_from(offset + 1)
-                        .expect("internal: more block nesting than the parser admits");
-                    names.iter().enumerate().take(layout.places.len()).map(
+        // Collected alongside the names, one entry per enclosing frame.
+        debug_assert_eq!(
+            self.enclosing_variable_names.len(),
+            self.enclosing_inlined_variable_names.len()
+        );
+        let enclosing = self
+            .layouts
+            .iter()
+            .zip(&self.enclosing_variable_names)
+            .zip(&self.enclosing_inlined_variable_names)
+            .rev()
+            .enumerate()
+            .flat_map(|(offset, ((layout, names), inlined_names))| {
+                // One per enclosing frame, and the parser bounds the
+                // nesting far below `u16::MAX`, as `hops_above` says.
+                let hops = u16::try_from(offset + 1)
+                    .expect("internal: more block nesting than the parser admits");
+                // The frame's inlined blocks around this body, innermost
+                // first; this body's copied values are no copies its own
+                // `MakeClosure`s make.
+                let around: Vec<VariableEntry> = inlined_names
+                    .iter()
+                    .rev()
+                    .flat_map(|block| {
+                        block.names.iter().enumerate().map(|(index, declared)| {
+                            let access =
+                                self.inlined_variable_access(block.span, super::local_index(index));
+                            VariableEntry {
+                                name: declared.name,
+                                assignable: declared.assignable,
+                                depth: hops,
+                                place: variable_place(access),
+                                copied_by: Box::new([]),
+                                scope: None,
+                            }
+                        })
+                    })
+                    .collect();
+                around
+                    .into_iter()
+                    .chain(names.iter().enumerate().take(layout.places.len()).map(
                         move |(index, declared)| {
                             let index = super::local_index(index);
                             let entry = layout.captured_entry(index);
@@ -3018,11 +3429,12 @@ impl<'a> Lowerer<'a> {
                                 depth: hops,
                                 place: variable_place(access),
                                 copied_by: Box::new([]),
+                                scope: None,
                             }
                         },
-                    )
-                });
-        own.chain(enclosing).collect()
+                    ))
+            });
+        own_inlined.chain(own).chain(enclosing).collect()
     }
 }
 
@@ -4369,7 +4781,9 @@ mod tests {
             key: BodyKey::Root,
             by_reference: false,
         };
-        let inlined = ScopeKind::Inlined;
+        let inlined = ScopeKind::Inlined {
+            span: Span::new(0, 0),
+        };
         // [Frame, Inlined, Frame] innermost-last: from the innermost frame,
         // resolver depth 2 (block -> inlined -> method) names scope 0, and
         // one frame stands above it.
@@ -5286,16 +5700,22 @@ mod tests {
         )));
     }
 
+    // spec: vm.compiler.inlined-temporaries-fresh
     #[test]
-    fn a_block_with_temporaries_is_not_inlined() {
+    fn a_block_with_temporaries_is_inlined() {
         let code = compile_foo("x ifTrue: [ | t | t:: 1. t ] ifFalse: [2]");
-        assert!(!has(&code, |instruction| matches!(
+        assert!(has(&code, |instruction| matches!(
             instruction,
             Instruction::JumpIfNotBoolean { .. }
         )));
+        // Its temporary is a register of the method's, set to nil where the
+        // inlined arm starts.
         assert!(has(&code, |instruction| matches!(
             instruction,
-            Instruction::MakeClosure { code, .. } if code.register_count - code.argument_count >= 1
+            Instruction::LoadLiteral {
+                destination,
+                literal: BytecodeLiteral::Nil,
+            } if *destination < code.local_count
         )));
     }
 

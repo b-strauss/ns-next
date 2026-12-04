@@ -1180,9 +1180,12 @@ name, the body's own coming first -- each read where it lives:
   before its vector is made, a register still `nil`, reads `nil`, as
   every temporary does before it is written (decision 13).
 
-A variable entry carries no instruction range: an inlined block declares
-no parameter and no temporary, so every variable a body names is in scope
-over the whole body, `nil` from its start.
+A variable a body or an enclosing scope declares is in scope over the
+whole body, `nil` from its start. The temporary of a block the body
+lowers inline carries its block's instruction range (`VariableEntry::scope`),
+from the first instruction after the block resets it to the block's end, that
+end included, where a frame waiting on a send that ends the block stands;
+a frame elsewhere neither shows nor evaluates in nor assigns it.
 
 A frame without metadata keeps its name, which comes from its
 declaration, not from the text: a frame of an image without source shows
@@ -1225,8 +1228,12 @@ form, and the index after it), its named variables (`VariableEntry`: the
 name, the lexical depth in frame scopes, and the place, a `VariablePlace`
 -- `Register`, `Outer { hops, register }` or `Vector { vector, slot }`,
 the vector held in a register of the frame or of one `hops` out), the
-body's own first, parameters before temporaries, then each enclosing
-scope's outward, and, for a factory, the header's factory pattern
+temporaries of the blocks the body lowers inline first, each in scope over
+its block's instructions only (`VariableEntry::scope`), the innermost
+block's first, then the body's own, parameters before temporaries, then each
+enclosing scope's outward, an enclosing frame's inlined blocks around the
+body before its own -- a frame shows, evaluates in and assigns only the
+variables in scope at its program counter (`BodyMetadata::variables_at`) --, and, for a factory, the header's factory pattern
 (`factory_pattern`), for an initializer body the same, where its header
 stop stands (`header_pattern`). Every span is in the module's current text (decision
 11).

@@ -10575,9 +10575,8 @@ but their initialization writes them (§3.6). A mutable local (`| x |`,
    below).
 
 Rules 1 and 2 are Primordial Soup's (`ClosureRewriter1`'s comment and
-`localWriteNode:`). Rule 3 is what ns-next's inlining adds: its inlined blocks
-take no temporaries (`lower_inline_block_body`'s gate), so every variable a loop
-writes is its method's, and textual order alone would let
+`localWriteNode:`). Rule 3 is what ns-next's inlining adds: a variable a loop
+writes outside its own body's temporaries outlives the turn, and textual order alone would let
 `[i < 3] whileTrue: [x:: i. blocks add: [x]. i:: i + 1]` copy `x` and leave the
 first block answering the first `x` instead of the last. Every other captured
 mutable local is copied — the common "declare, set once, then capture" pattern
@@ -10612,8 +10611,9 @@ when it runs.
 `lower_fallback_send` is the one place this is decided: it sets the `Lowerer`'s
 `blocks_by_reference` around the fallback send, so every block literal lowered
 underneath it — the fallback closure itself and anything nested in it — gets a
-by-reference `Layout` (no copied values, no vector, every local in the register
-its resolver index names) instead of a converted one. So the two lowerings of
+by-reference `Layout` (no vector of its own, every local of its frames in the
+register its resolver index names, and as copied values only the temporaries
+of inlined blocks around it, below) instead of a converted one. So the two lowerings of
 one literal differ in more than where they sit:
 `a_real_block_nested_in_an_inlined_block_is_converted_and_its_fallback_copy_is_not`
 (`compiler/lower.rs`) pins both halves of one literal, the converted one
@@ -10623,6 +10623,45 @@ Rejected: converting fallback closures like any other block (a vector for every
 variable any branch writes), and sending `mustBeBoolean` on a conditional's
 fallback path as Cog does, which would change recorded outcomes and make
 inlining observable.
+
+### Inlined blocks with temporaries
+
+A literal block a control-flow send inlines may declare temporaries
+(`r[vm.compiler.inlined-temporaries-fresh]`; [compiler.md](compiler.md),
+"Control-flow inlining"). The capture analysis keys such a block
+`BodyKey::Inlined(span)` and places its temporaries as it places a frame's
+locals, by rules 1 to 4, with two differences. Only the loops opened inside
+the block count for rule 3, since each evaluation has temporaries of its own:
+a closure made in a loop's body that reads a temporary set once per turn is
+handed a copy, and one written after a closure read it lives in a vector
+`MakeVector` makes at the start of each turn. And the fallback closure of a
+conditional inside the block counts as a block between the temporary and
+whatever reads or writes it there, as a real block does: it reaches its
+frame's own locals by reference, and a kept fallback closure run after the
+turn would otherwise read or write the next turn's temporary. So it is
+handed the temporaries it needs when it is made, and a temporary written
+inside such a conditional, or after such a closure was made, lives in the
+turn's vector -- an allocation per turn wherever an inlined block writes its
+temporary inside a conditional, which the fallback path alone needs
+(`goldens/language/block/inlined_temporaries_in_fallback_closures.ns`).
+
+Every body that lowers the block inline keeps its temporaries in a run of
+registers after its own vector register (`Layout::inlined`): the frame, and
+each conditional's fallback closure between the frame and the block, which
+lowers the block inline in turn. `lower_inline_block_body` starts each
+evaluation with the new vector, each other temporary set to `nil` and each
+initializer in declaration order (`begin_inlined_temporaries`).
+
+What it moved, on CD, whose `RedBlackTree>>findNode:` and `treeAt:insert:`
+loop over `[current notNil] whileTrue: [ | comparisonResult | … ]` and
+return `^current` from the body: the profile of one untimed iteration
+counts no `Closure>>whileTrue:` send, `cut-frame` 919,341 -> 0 and `cut`
+346,564 -> 0, and `materialize-frame` 2,237 -> 484. An interim measurement
+(one pinned build of `master`, of the commit before and of this one, three
+rounds, affinity to the performance cores): CD at `--iterations 3` 2.545 to
+2.564 s on `master`, 575 to 591 ms before, 321 to 332 ms after (-44%);
+`bench_while`, `bench_loop` and `bench_block` at `--iterations 15` within
+their spread.
 
 ### Converted representation
 
@@ -10810,9 +10849,10 @@ literal as a scope, including one an inlinable form inlines, but the matching
 `ScopeKind::Inlined` is pushed only while that block is lowered — after
 `lower_operand` asks the question — so the walk increments `inlined_depth` as
 it descends into an inlined block's statements and subtracts it from the
-binding's depth before resolving. It cannot underflow: the inlining gate admits
-no block with parameters or temporaries, so no binding inside an inlined block
-names that block's own scope. Getting it wrong is a missed copy, which is
+binding's depth before resolving. A binding that names an inlined block's own
+scope -- one of its temporaries -- underflows, and `assignment_target_register`
+answers that no operand outside the block can be that register, since nothing
+outside the block names it. Getting it wrong is a missed copy, which is
 silent wrong output at exit status 0, so it is pinned two levels deep both as
 lowering tests and as a golden (`goldens/language/block/writes_two_inlined_levels_deep.ns`,
 whose two loop-only methods cannot be rescued by `branch_assigned`).

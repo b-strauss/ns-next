@@ -1,0 +1,9 @@
+rules = ["semantics.literal.block", "semantics.value.conditions", "vm.compiler.inlined-temporaries-fresh"]
+stdout = '''
+even 2
+odd 8
+210 300 40
+true false
+false true
+false false
+'''

@@ -22,7 +22,7 @@ use std::sync::PoisonError;
 use ns_syntax::{Span, ast};
 
 use super::metadata::again::{declaration_chain, module_is_shipped};
-use super::metadata::{BodyMetadata, VariablePlace};
+use super::metadata::{VariableEntry, VariablePlace};
 use super::stack::{self, OuterFrame, StackFrame};
 use super::values::{Mark, used_labels};
 use super::{
@@ -263,11 +263,8 @@ pub(crate) fn compile_assignment(
     let marks = stop.values.marks().to_vec();
     let frames = stop.frames(mutator);
     let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
-    compile_with(mutator, stack_frame, expression, &marks, |metadata| {
-        let shown = metadata
-            .variables
-            .iter()
-            .find(|entry| entry.name.as_str() == name);
+    compile_with(mutator, stack_frame, expression, &marks, |variables| {
+        let shown = variables.iter().find(|entry| entry.name.as_str() == name);
         match shown {
             Some(entry) if entry.assignable => assignment(name, expression),
             _ => Err(format!("{name} {NOT_ASSIGNABLE}")),
@@ -331,15 +328,17 @@ fn assignment(name: &str, expression: &str) -> Result<ast::CodeBody, String> {
     Ok(body)
 }
 
-/// `compile` of the code body `body` answers for the metadata of
-/// `stack_frame`, or its refusal: `text`, the expression's text, names
-/// the labels of `marks` the block takes as its parameters.
+/// `compile` of the code body `body` answers for the variables of
+/// `stack_frame` in scope at its program counter
+/// (`BodyMetadata::variables_at`), or its refusal: `text`, the
+/// expression's text, names the labels of `marks` the block takes as its
+/// parameters.
 fn compile_with(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     text: &str,
     marks: &[Mark],
-    body: impl FnOnce(&BodyMetadata) -> Result<ast::CodeBody, String>,
+    body: impl FnOnce(&[&VariableEntry]) -> Result<ast::CodeBody, String>,
 ) -> Result<Compiled, String> {
     // Decided before the metadata is asked for, which compiles the body
     // again: a shipped frame is refused whatever its body.
@@ -349,7 +348,8 @@ fn compile_with(
     }
     let (code, _, metadata) = stack::body(mutator, stack_frame);
     let metadata = metadata.ok_or(NO_SOURCE)?;
-    let mut expression = body(&metadata)?;
+    let in_scope = metadata.variables_at(stack::program_counter(&mutator.heap, stack_frame));
+    let mut expression = body(&in_scope)?;
     let chain: Vec<(Symbol, HashSet<Symbol>)> =
         declaration_chain(mutator, &origin.mixin).ok_or(NO_SOURCE)?;
     let classes: Vec<EnclosingClass<'_>> = chain
@@ -359,14 +359,13 @@ fn compile_with(
             members,
         })
         .collect();
-    let assignabilities = assignabilities(mutator, stack_frame, &code, &metadata);
+    let assignabilities = assignabilities(mutator, stack_frame, &code, &in_scope);
     let available = stack::available(
         &mutator.heap,
         stack_frame,
-        metadata.variables.iter().map(|entry| entry.place),
+        in_scope.iter().map(|entry| entry.place),
     );
-    let variables: Vec<FrameVariable> = metadata
-        .variables
+    let variables: Vec<FrameVariable> = in_scope
         .iter()
         .zip(assignabilities)
         .zip(available)
@@ -413,9 +412,9 @@ fn compile_with(
     Ok(Compiled { code, marked })
 }
 
-/// Whether an assignment evaluated in `frame`, which runs `code` with
-/// `metadata`, may write each of the variables of its table, in the
-/// table's order (`docs/design/debugger.md`, "Assigning a captured
+/// Whether an assignment evaluated in `frame`, which runs `code`, may
+/// write each of `variables`, the variables of its body's table in scope
+/// at its program counter, in their order (`docs/design/debugger.md`, "Assigning a captured
 /// variable"): a parameter and an immutable local never; a mutable local
 /// unless a block may already hold a copy of it, which the assignment
 /// would leave stale. Where that lies is decided by the variable's place:
@@ -440,13 +439,12 @@ fn assignabilities(
     mutator: &mut Mutator<'_>,
     frame: &StackFrame,
     code: &CompiledCode,
-    metadata: &BodyMetadata,
+    variables: &[&VariableEntry],
 ) -> Vec<Assignability> {
     let program_counter = stack::program_counter(&mutator.heap, frame);
     // One frame per depth, asked once for every variable it declares.
     let mut outer_frames: HashMap<u16, Option<OuterFrame>> = HashMap::new();
-    metadata
-        .variables
+    variables
         .iter()
         .map(|entry| {
             if !entry.assignable {

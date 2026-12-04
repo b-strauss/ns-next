@@ -651,4 +651,102 @@ fn a_block_in_a_clause_argument_captures_the_factory_parameter() {
     }
 }
 
+/// The method `selector` of the module's root class, by the access-blind
+/// lookup, whose body is the compiled code.
+fn method_code(
+    interpreter: &mut Interpreter,
+    class: &Root,
+    selector: &str,
+) -> Rc<ns_runtime::bytecode::CompiledCode> {
+    interpreter.enter(|mutator| {
+        match ns_runtime::dispatch::lookup_defined_for(
+            mutator.heap(),
+            object(mutator, class),
+            Symbol::intern(selector),
+        ) {
+            Lookup::Method(method, _) => method.code.clone(),
+            _ => panic!("expected the method {selector}"),
+        }
+    })
+}
+
+/// CD's `findNode:`: a `whileTrue:` whose body declares a temporary is
+/// inlined as a loop with its temporary in a register of the method, so
+/// nothing makes a closure and nothing sends `whileTrue:` -- the
+/// temporary set to nil again at the top of every turn.
+// spec: vm.compiler.inlined-temporaries-fresh
+#[test]
+fn a_while_loop_with_block_temporaries_is_inlined() {
+    let source = indoc! {"
+        class X = Object new (
+          | root |
+        ) (
+          findNode: key = (
+            | current |
+            current:: root.
+            [current notNil] whileTrue: [
+              | comparisonResult |
+              comparisonResult:: key compareTo: current key.
+              comparisonResult = 0 ifTrue: [^current].
+              comparisonResult < 0
+                ifTrue: [current:: current left]
+                ifFalse: [current:: current right].
+            ].
+            ^nil
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let code = method_code(&mut interpreter, &class, "findNode:");
+    let instructions = code.instructions();
+    // The only closures are the inner conditionals' fallback closures, made
+    // of their arms when the receiver is not a Boolean: neither the loop's
+    // condition nor its body is one.
+    let closures: Vec<&str> = instructions
+        .iter()
+        .filter_map(|instruction| match instruction {
+            Instruction::MakeClosure { code, .. } => Some(code.source.text(source)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        closures,
+        [
+            "[^current]",
+            "[current:: current left]",
+            "[current:: current right]"
+        ],
+        "no closure is made of the loop's blocks"
+    );
+    assert!(
+        !instructions.iter().any(|instruction| matches!(
+            instruction,
+            Instruction::SendPublic { selector, .. } if selector.as_str() == "whileTrue:"
+        )),
+        "whileTrue: is not sent: {instructions:?}"
+    );
+    // The loop's back edge jumps to the condition, and between the
+    // condition's guard and the first send of the body the temporary is
+    // set to nil: one `LoadLiteral` of nil into a named register.
+    let exit = instructions
+        .iter()
+        .position(|instruction| matches!(instruction, Instruction::BranchIfFalse { .. }))
+        .expect("the loop's exit branch");
+    let first_send = instructions[exit..]
+        .iter()
+        .position(|instruction| matches!(instruction, Instruction::SendPublic { .. }))
+        .expect("the body's first send")
+        + exit;
+    assert!(
+        instructions[exit..first_send]
+            .iter()
+            .any(|instruction| matches!(
+                instruction,
+                Instruction::LoadLiteral { destination, literal: Literal::Nil }
+                    if *destination < code.local_count
+            )),
+        "the temporary is set to nil at each turn: {instructions:?}"
+    );
+}
+
 mod support;

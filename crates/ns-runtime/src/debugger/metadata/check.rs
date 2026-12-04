@@ -481,6 +481,19 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
             ));
         }
         let what = format!("the variable {}'s", variable.name);
+        // A range past the body, or an enclosing frame's variable with one,
+        // would show a temporary where its block's instructions are not --
+        // or hide it where they are: only a block the body lowers inline
+        // bounds a variable's scope, and its end, which a frame waiting on
+        // the block's last send stands at, is an instruction of the body.
+        if let Some(scope) = &variable.scope
+            && (variable.depth != 0 || scope.start > scope.end || scope.end >= length)
+        {
+            return Err(format!(
+                "the variable {} is in scope over {scope:?}, not instructions of the body's own",
+                variable.name
+            ));
+        }
         // A list that misses a copy lets the debugger assign where that
         // copy may already be stale; one that names an instruction copying
         // nothing refuses an assignment it should allow. An empty list is
@@ -659,6 +672,10 @@ mod tests {
                 hops_past_the_depth.variables[0].place =
                     VariablePlace::Outer { hops: 2, register: 0 };
                 broken.push(("an outer place past the lexical depth", hops_past_the_depth));
+
+                let mut scope_past_the_body = metadata.clone();
+                scope_past_the_body.variables[0].scope = Some(0..length);
+                broken.push(("a variable in scope past the body", scope_past_the_body));
 
                 let mut copied_by_no_closure = metadata.clone();
                 copied_by_no_closure.variables[0].copied_by = Box::new([length - 1]);

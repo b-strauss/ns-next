@@ -82,6 +82,55 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A recursion from the body of a `whileTrue:` whose literal blocks declare
+/// temporaries: the optimized lowering inlines both blocks, the reference
+/// lowering sends them `value` through `SendInlinable`, whose activations
+/// the depth count exempts, so both reach the limit at the same level
+/// (`docs/design/compiler.md`, "How the limit counts").
+const RECURSION_THROUGH_A_LOOP_WITH_TEMPORARIES: &str = indoc! {"
+    class Recursion = Object new (
+        | public deepest ::= 0. |
+    ) (
+        public down: depth = (
+            | going ::= true. |
+            deepest:: depth.
+            [ | still = going. | still ] whileTrue: [
+                | next = depth + 1. |
+                going:: false.
+                self down: next.
+            ].
+        )
+    ) : ()
+"};
+
+// spec: vm.compiler.inlined-temporaries-fresh
+// spec: bytecode.instruction.send-inlinable
+#[test]
+fn a_recursion_through_a_loop_with_block_temporaries_reaches_the_limit_alike() {
+    let deepest = [Lowering::Optimized, Lowering::Reference].map(|lowering| {
+        let (mut interpreter, class) = load(RECURSION_THROUGH_A_LOOP_WITH_TEMPORARIES, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let zero = interpreter.stash(ns_runtime::Value::small_integer(0));
+        let Err(HostSignal::Error(error)) =
+            interpreter.send(&instance, Symbol::intern("down:"), &[zero])
+        else {
+            panic!("the recursion under {lowering:?} ends at the depth limit");
+        };
+        assert_eq!(error.message, "stack overflow: recursion too deep");
+        let deepest = expect_ok(
+            interpreter.send(&instance, Symbol::intern("deepest"), &[]),
+            "deepest",
+        );
+        interpreter
+            .enter(|mutator| mutator.fetch(&deepest).as_small_integer())
+            .expect("a level")
+    });
+    assert_eq!(
+        deepest[0], deepest[1],
+        "the levels reached under each lowering"
+    );
+}
+
 /// An initializer is each own slot's initializer followed by `InitializeSlot`,
 /// one statement apiece, then the `initExprs`, then `self` -- with nothing
 /// inlined and every value in a register of its own.

@@ -813,7 +813,7 @@ method is built onto its mixin, and stores the variant on the method. For
 - the body is one statement, a `^` of the send, and declares no temporaries;
 - the send is a recognized mirror send (`control_flow::recognize_mirror_send`):
   marked `Binding::MirrorSend`, a keyword selector naming a `MIRROR` row, its
-  last argument a literal block with no parameters and no temporaries;
+  last argument a literal block with no parameters;
 - the subject is an explicit `self`;
 - the arguments between the subject and the block are the method's own
   parameters, each at its own position, by binding and not by name alone — the

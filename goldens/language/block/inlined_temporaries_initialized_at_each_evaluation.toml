@@ -1,0 +1,7 @@
+rules = ["semantics.literal.block", "semantics.method.return", "semantics.slot.simultaneous", "vm.compiler.inlined-temporaries-fresh"]
+stdout = '''
+0:1 2:3 4:5 
+nil:0 nil:1 nil:2 
+1 11 21 
+yes no
+'''

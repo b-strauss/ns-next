@@ -53,14 +53,23 @@ pub(crate) enum InlineForm<'a> {
 }
 
 /// The gate's per-block condition: a syntactic block literal with no
-/// parameters and no temporaries. A block with temporaries gets a fresh
-/// activation (and fresh temporaries) per invocation, which a closure created
-/// inside a loop body could observe; a register cannot reproduce that, so
-/// such blocks keep their real-send semantics.
+/// parameters, whose temporaries -- it may declare any -- fit the registers
+/// a `u16` numbers (`super::named_locals_fit`).
+///
+/// A block's temporaries are fresh at each invocation (§5.1.8), which a
+/// closure made inside a loop body observes. The inlined block keeps that:
+/// each temporary gets a register of the enclosing frame, set to nil -- or
+/// to its initializer's value -- at the start of every evaluation of the
+/// block, and one a block made in it captures is handed to that block as
+/// a copy or through an indirection vector made afresh at each evaluation,
+/// so that it is a variable of that evaluation alone
+/// (`r[vm.compiler.inlined-temporaries-fresh]`; `docs/design/compiler.md`,
+/// "Control-flow inlining").
 fn as_inlinable_block(expression: &ast::Expression) -> Option<&ast::BlockExpression> {
     match &expression.kind {
         ast::ExpressionKind::Block(block)
-            if block.parameters.is_empty() && block.body.temporaries.is_empty() =>
+            if block.parameters.is_empty()
+                && super::named_locals_fit(0, block.body.temporaries.len()) =>
         {
             Some(block)
         }
@@ -166,7 +175,7 @@ pub(crate) fn recognize_integer_binary(send: &ast::Send) -> Option<IntegerOperat
 /// inline (`lower.rs`'s `lower_mirror_send`): marked `Binding::MirrorSend` by
 /// `resolve_kernel`, its selector a row of `MIRROR` -- which fixes its last
 /// keyword as `ifFail:` -- and its last argument a literal block with no
-/// parameters and no temporaries, the condition every inlined block meets.
+/// parameters, the condition every inlined block meets.
 ///
 /// Asked by the same three places `recognize` is (`lower_send`,
 /// `send_writes_register`, `capture::Walker::send`), so the lowering and the
@@ -325,9 +334,23 @@ mod tests {
     }
 
     #[test]
-    fn does_not_recognize_a_block_with_parameters_or_temporaries() {
+    fn does_not_recognize_a_block_with_parameters() {
         assert!(recognize(&parse_send("x ifTrue: [:p | p] ifFalse: [2]")).is_none());
-        assert!(recognize(&parse_send("x ifTrue: [ | t | t ] ifFalse: [2]")).is_none());
+    }
+
+    /// A block's temporaries are no reason to send: they are fresh at each
+    /// evaluation of the inlined block.
+    // spec: vm.compiler.inlined-temporaries-fresh
+    #[test]
+    fn recognizes_a_block_with_temporaries() {
+        assert!(matches!(
+            recognize(&parse_send("x ifTrue: [ | t | t ] ifFalse: [2]")),
+            Some(InlineForm::IfTrueIfFalse(..))
+        ));
+        assert!(matches!(
+            recognize(&parse_send("[ | c = x. | c ] whileTrue: [ | t | t ]")),
+            Some(InlineForm::WhileTrue { body: Some(_), .. })
+        ));
     }
 
     #[test]
