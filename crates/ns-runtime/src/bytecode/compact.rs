@@ -1950,6 +1950,16 @@ impl EncodedBody {
     /// wide `LoadLiteral` names by its index past them. Each loaded
     /// literal has a row of its own, so that one object per literal is
     /// decided by the site alone.
+    ///
+    /// A deliberate upper bound: a deferred error literal's entry and a
+    /// wide slot that loads no literal get a row no evaluation fills. A
+    /// row named by the literal's own index is what lets the run loop's
+    /// `LoadLiteral` add its operand to the body's base and read, with no
+    /// table from literal to row on the hot path, and a count read off two
+    /// lengths, which every counted entry before a compile asks for. The
+    /// rows left empty cost a word each, and a body with neither an entry
+    /// in `literals` nor a wide slot -- almost every body without a String,
+    /// Symbol, `LargeInteger` or boxed `Float` -- gets none.
     pub(crate) fn literal_row_count(&self) -> usize {
         self.literals.len() + self.wide.len()
     }

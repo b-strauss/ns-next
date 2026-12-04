@@ -177,13 +177,18 @@ impl LiteralRows {
     /// no room. Answers too whether the rows in use reached their growth
     /// limit, which the heap turns into a request for a full collection.
     pub(crate) fn base(&mut self, code: &Rc<CompiledCode>) -> (Option<u32>, bool) {
-        if let Some(base) = self.known_base(code) {
-            return (Some(base), false);
-        }
+        // A body without a literal to make, the most common, answers
+        // before the cache and the map are read.
         let Ok(count) = u32::try_from(code.body().literal_row_count()) else {
             return (None, false);
         };
-        if count == 0 || self.refused {
+        if count == 0 {
+            return (None, false);
+        }
+        if let Some(base) = self.known_base(code) {
+            return (Some(base), false);
+        }
+        if self.refused {
             return (None, false);
         }
         let base = match self.free.take_first_fit(count) {

@@ -274,7 +274,11 @@ and the three a body defers to its run, `UnresolvedIdentifier`,
    and so does every evaluation in a body the table has no room for.
    A value object has no identity of its own
    ([`semantics.value.identity`](language/semantics.md#r-semantics.value.identity)),
-   so no program tells which of these it was handed. An image holds no
+   so no program tells which of these it was handed by `==`; the one
+   difference a program can see is liveness: the row keeps the object
+   alive while the body lives, so a weak array's element or an
+   ephemeron's key that is a literal's object is not cleared until then
+   ([`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)). An image holds no
    row: a loaded program makes each literal's object at its first
    evaluation.
 

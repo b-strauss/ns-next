@@ -1,0 +1,33 @@
+/// A WeakArray element that is a literal's object survives a collection
+/// while the body that loaded the literal lives: the literal's row keeps
+/// it, as any other strong reference would. A String made at run time
+/// beside it, which nothing else reaches, reads nil after the
+/// collection, so the collection ran.
+class AWeakArrayKeepsALiteralWhileItsBodyLives = Object new () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 2.
+    |
+    storeALiteralIn: weak.
+    storeAStringIn: weak.
+    kernel garbageCollect.
+    {weak at: 1. weak at: 2} do: [:each |
+      transcript
+          show: each printString;
+          newLine.
+    ].
+  )
+
+  /// Stores in the first slot of `weak` the object of a String literal.
+  storeALiteralIn: weak = (
+    weak at: 1 put: 'a literal'.
+  )
+
+  /// Stores in the second slot of `weak` a String made at run time that
+  /// nothing else reaches.
+  storeAStringIn: weak = (
+    weak at: 2 put: 'made' , ' at run time'.
+  )
+)

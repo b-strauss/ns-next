@@ -2960,9 +2960,16 @@ a literal's text -- an index load at every evaluation, no hash at a
 miss -- and the four kinds of literal object in the same rows. A value
 object has no identity of its own (`r[semantics.value.identity]`), so
 whether a program is handed one object or a new one at every evaluation
-is not observable: no operation of the four classes changes an instance
-in place and the bulk forward refuses every builtin instance
-(`builtins/reflection.rs`'s `no_row_writing_its_subject_changes_a_literal`).
+is not observable through `==` or a change: no operation of the four
+classes changes an instance in place and the bulk forward refuses every
+builtin instance (`builtins/reflection.rs`'s
+`no_row_writing_its_subject_changes_a_literal`). One consequence is
+observable, and is the specification's (`r[runtime.memory.weak]`): the
+row keeps the literal's object alive while its body lives, so a
+`WeakArray` element or an `Ephemeron` key that is a literal's object
+survives every collection until the body dies, as it would while any
+other strong reference holds it (pinned by
+`goldens/library/weak/a_weak_array_keeps_a_literal_while_its_body_lives.ns`).
 
 The table is one `Reservation` of 2^24 rows of a word each, 128 MiB of
 address space, committed as it grows. A body is given a range of rows

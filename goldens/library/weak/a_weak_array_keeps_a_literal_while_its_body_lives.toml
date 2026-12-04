@@ -1,0 +1,5 @@
+rules = ["runtime.memory.weak", "bytecode.instruction.load-literal", "vm.heap.literal-rows-live-with-body"]
+stdout = '''
+'a literal'
+nil
+'''

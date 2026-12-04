@@ -661,6 +661,12 @@ its replacement under ForwardIdentity. A value object's hash follows its
 r[runtime.memory.weak]
 A `WeakArray` holds its elements weakly: an element nothing else reaches
 becomes `nil` at a collection, and until then it is answered as stored.
+A literal's object -- a `String`, `Symbol`, `LargeInteger` or boxed
+`Float` a `LoadLiteral` made -- is reached by its body for as long as the
+body lives
+([`bytecode.instruction.load-literal`](bytecode.md#r-bytecode.instruction.load-literal)),
+so a weak element, or an ephemeron's key, that is one survives every
+collection until then.
 
 r[runtime.memory.ephemeron]
 An `Ephemeron` holds its key weakly and its value and finalizer only
