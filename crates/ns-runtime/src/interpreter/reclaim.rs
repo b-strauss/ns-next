@@ -1530,10 +1530,12 @@ mod tests {
                         *second,
                         "the site table alone alternates"
                     );
-                    assert_eq!(
-                        sizes.cache_sites.abs_diff(second.cache_sites),
-                        1,
-                        "by the `value` body's one-site family"
+                    // Whether it alternates at all depends on where the
+                    // boot left its holes; by more than the family it
+                    // never does.
+                    assert!(
+                        sizes.cache_sites.abs_diff(second.cache_sites) <= 1,
+                        "by the `value` body's one-site family at most"
                     );
                     bound = Some(second.larger(&sizes));
                 }

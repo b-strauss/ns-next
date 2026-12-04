@@ -2057,7 +2057,7 @@ and the stress runs check that each bound is lowered before its pages go:
 
 | Reservation | Threshold / headroom | High mark | What the decommit lowers first |
 |---|---|---|---|
-| the cells (1 GiB reserved) | 32 MiB / 16 MiB, Spur's | the end of `sites` after the sites' slide ([dispatch.md](dispatch.md), "Code families"), and the polymorphic pool's length; the global rows never shrink | each region's committed end, which only Rust reads: machine code reads a site's cell only for a live range and a block's only for one a site names |
+| the cells (1 GiB and 64 MiB reserved) | 32 MiB / 16 MiB, Spur's | the end of `sites` after the sites' slide ([dispatch.md](dispatch.md), "Code families"), and the polymorphic pool's length; the global rows and the walks never shrink | each region's committed end, which only Rust reads: machine code reads a site's cell only for a live range and a block's only for one a site names |
 | the activation stack | 4 MiB / 2 MiB | the stack's top; a 100,000-deep recursion commits about 16 MiB | the committed end and the ordinary end, with its machine word `OrdinaryStackEnd` (`FrameStack::shrink`) |
 | the machine entry table | 1 MiB / 512 KiB | the code table's length after its truncation | the committed rows and their machine word `MachineEntryRows`, which the closure stubs compare an id with |
 | the optimization budget rows | the machine entry table's pair | the code table's length after its truncation | nothing: every budget word was pointed at a row of an id the table holds before ([execution.md](execution.md), "The optimizing tier's foundation", "The budget") |
@@ -2869,13 +2869,17 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
 
 The inline caches' cells -- every site's, every polymorphic block slot's,
 and the global cache's mirror ([dispatch.md](dispatch.md), "The cells
-beside the entries") -- lie in one `Reservation` of exactly 1 GiB, owned by
+beside the entries") -- and the initializer cells' walks lie in one
+`Reservation` of exactly 1 GiB and 64 MiB, owned by
 the `InlineCaches` (`inline_cache/cells.rs`), outside the mutator, since
 machine code reads them between two leaf calls ([execution.md](execution.md),
 "The machine words"): the global mirror's 64 MiB at its base, room for
 2^20 rows of 64 bytes; the site cells' 192 MiB, 6,291,456 cells of 32
 bytes (`MAXIMUM_SITES`); the block cells' 768 MiB, one block of four per
-site. A cell's address is fixed for the reservation's life
+site; the walks' 64 MiB, 209,715 walks of eight levels of five words
+(`MAXIMUM_WALKS`; [dispatch.md](dispatch.md), "The initializer cell"),
+each taken by a record of irregular levels and given back with it, a
+freed one reused first. A cell's address is fixed for the reservation's life
 (`r[vm.machine.cell-addresses-fixed]`) -- the region's
 base plus its index times its size -- while the `Vec`s of entries beside
 it move as they grow. Each region is committed as it grows, doubling what
@@ -2884,7 +2888,8 @@ refuses more, and `heap::out_of_memory` past that; a page newly committed
 reads 0, so every cell a table grows by is written vacant explicitly. After
 a full collection the site and block regions give their pages back above
 the table's end, the pool's length and a headroom (`Cells::shrink`;
-"Giving committed memory back"); the global mirror never shrinks. The
+"Giving committed memory back"); the global mirror and the walks never
+shrink. The
 addresses come from `Reservation::base_address`, and every slice Rust
 borrows of it is derived afresh, as the object space's are. A cell names
 no handle, so nothing traces it.

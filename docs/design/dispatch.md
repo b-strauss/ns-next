@@ -1642,7 +1642,10 @@ objects of `Regular` applications alone is recorded as one compare: its hit
 compares the start's application word with the record's and takes the
 record. Any other also records what the decision reads of each class object
 of the chain whose application is not `Regular` -- its distance above the
-level before it, its application and applied-clause words, its metaclass's
+level before it, its applied-clause word -- its application is not
+recorded, being the start's or the superclass application the walked level
+below it records, through `Regular` levels whose superclass applications
+are fixed --, its metaclass's
 and its named class's metaclass's application words, which decide its
 primary factory and the factory of the class a `<:` clause named, and its
 superclass's application word (`WalkedLevel`), never a handle -- and its hit

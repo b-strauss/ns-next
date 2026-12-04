@@ -6831,16 +6831,17 @@ impl<'gc> Heap<'gc> {
     /// metaclass's application it changed, which decides their factory --
     /// is judged afresh over its class objects as they are now, so that a
     /// commit that changed a class's class objects alike leaves its
-    /// application `Regular`. Answers whether one that was `Regular` is no
-    /// longer so, or has another factory, which vacates the initializer
-    /// cells; one left with no class object stays unjudged, as no chain
-    /// reaches it.
-    pub(crate) fn rejudge_changed_applications(&mut self) -> bool {
+    /// application `Regular`; one left with no class object stays
+    /// unjudged, as no chain reaches it. No initializer cell needs
+    /// vacating for it: the install's scrub (`InlineCaches::forget_stale`)
+    /// vacated every one earlier in the same commit, and nothing fills one
+    /// before this ends it.
+    pub(crate) fn rejudge_changed_applications(&mut self) {
         let Some(changed) = self.changed_in_commit.take() else {
-            return false;
+            return;
         };
         if changed.is_empty() || !self.judging_regularity {
-            return false;
+            return;
         }
         let mut judged: std::collections::HashSet<ApplicationIndex> = changed.into_iter().collect();
         let classes = self.class_objects();
@@ -6853,20 +6854,11 @@ impl<'gc> Heap<'gc> {
                 judged.insert(application.index());
             }
         }
-        let before: Vec<(
-            Rc<crate::mixin::MixinApplication>,
-            crate::mixin::Regularity,
-            _,
-        )> = judged
-            .iter()
-            .filter_map(|index| self.application(*index))
-            .map(|application| {
-                let state = application.regularity.state();
-                let factory = application.regularity.judged_factory();
+        for index in &judged {
+            if let Some(application) = self.application(*index) {
                 application.regularity.reset();
-                (application, state, factory)
-            })
-            .collect();
+            }
+        }
         for class in classes {
             if self
                 .class_application_entry(class)
@@ -6875,16 +6867,6 @@ impl<'gc> Heap<'gc> {
                 self.judge_class_object(class);
             }
         }
-        before.iter().any(|(application, state, factory)| {
-            *state == crate::mixin::Regularity::Regular
-                && match application.regularity.state() {
-                    crate::mixin::Regularity::Unjudged => false,
-                    crate::mixin::Regularity::Regular => {
-                        application.regularity.judged_factory() != *factory
-                    }
-                    crate::mixin::Regularity::Irregular => true,
-                }
-        })
     }
 
     /// Turns judging on or off (`judging_regularity`), answering what it

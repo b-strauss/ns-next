@@ -284,8 +284,9 @@ impl Region {
     }
 }
 
-/// The cell reservation: the global cache's mirror, the site cells and the
-/// polymorphic blocks' cells, each region committed as its table grows.
+/// The cell reservation: the global cache's mirror, the site cells, the
+/// polymorphic blocks' cells and the initializer cells' walks, each region
+/// committed as its table grows.
 pub(crate) struct Cells {
     reservation: Reservation,
     global: Region,
@@ -300,7 +301,7 @@ pub(crate) struct Cells {
 }
 
 impl Cells {
-    /// Reserves the 1 GiB, committing none of it. A refusal is running out
+    /// Reserves the 1 GiB and 64 MiB, committing none of it. A refusal is running out
     /// of memory, as the object space's is.
     pub(crate) fn new() -> Cells {
         let reservation = Reservation::reserve(RESERVATION_BYTES)
@@ -716,10 +717,10 @@ mod tests {
         );
     }
 
-    /// The three tables lie where machine code computes them from the
+    /// The four tables lie where machine code computes them from the
     /// reservation: the global mirror at its base, the site cells after
-    /// it, a block's four cells after the sites', and every region inside
-    /// the 1 GiB.
+    /// it, a block's four cells after the sites', the walks after the
+    /// blocks', and every region inside the 1 GiB and 64 MiB.
     #[test]
     fn the_cells_lie_where_machine_code_computes_them() {
         let cells = Cells::new();

@@ -174,13 +174,20 @@ impl InitializerRecord {
     /// answers the instance or enters a body that takes the arguments the
     /// invocation placed.
     pub(crate) fn machine_hit(&self) -> bool {
-        (self.walked.is_empty() || self.walk.is_some())
-            && match self.outcome {
-                InitializerOutcome::Passes => true,
-                InitializerOutcome::Enters {
-                    machine_callable, ..
-                } => machine_callable,
-            }
+        (self.walked.is_empty() || self.walk.is_some()) && self.machine_takes_outcome()
+    }
+
+    /// Whether machine code may take what the record answers: the instance,
+    /// or a body that takes the arguments the invocation placed. A record
+    /// whose outcome it may not take is never a hit there, and so takes no
+    /// walk.
+    fn machine_takes_outcome(&self) -> bool {
+        match self.outcome {
+            InitializerOutcome::Passes => true,
+            InitializerOutcome::Enters {
+                machine_callable, ..
+            } => machine_callable,
+        }
     }
 }
 
@@ -401,6 +408,7 @@ impl InlineCaches {
         record.stamp = stamp;
         self.drop_initializer_record(index);
         if !record.walked.is_empty()
+            && record.machine_takes_outcome()
             && record.walked.len() <= INLINE_REREAD_LEVELS
             && record.walked.iter().all(WalkedLevel::machine_comparable)
         {
