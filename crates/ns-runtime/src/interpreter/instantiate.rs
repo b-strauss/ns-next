@@ -1357,18 +1357,42 @@ impl<'gc> Mutator<'gc> {
     /// levels are counted (`object-model.md`, "Mixin application"). Any other
     /// level a clause added is entered.
     fn passes(&self, level: ClassReference<'gc>, view: ClassLevel<'_, 'gc>) -> Option<Pass> {
+        self.pass_reading(level, view).0
+    }
+
+    /// How many superclasses above `level` the decision whether to pass it
+    /// (`passes`) read when it entered `level`: through the last of the
+    /// levels its own `<:` clauses added that `applied_levels_run_nothing`
+    /// looked at, or 0 where it read none -- an applied level, or a level
+    /// whose own facts decide it. A record of a decision that entered
+    /// `level` holds those levels too (`Mutator::record_initializer`).
+    pub(crate) fn levels_read_above_entered(&self, level: ClassReference<'gc>) -> usize {
+        self.pass_reading(level, self.heap.class_level(level)).1
+    }
+
+    /// `passes`, and how many superclasses above `level` it read
+    /// (`levels_read_above_entered`).
+    fn pass_reading(
+        &self,
+        level: ClassReference<'gc>,
+        view: ClassLevel<'_, 'gc>,
+    ) -> (Option<Pass>, usize) {
         let (facts, own_level) = match view.body_less_declaration() {
             Some(declaration) => (Some(crate::mixin::LevelFacts::of_mixin(declaration)), 0),
-            None if view.is_applied_level() => return None,
+            None if view.is_applied_level() => return (None, 0),
             None => (view.level_facts(), 1),
         };
         let applied_count = facts.map_or(0, |facts| facts.applied_clause_count);
-        let runs_nothing = facts.is_none_or(|facts| {
+        let facts_pass = facts.is_none_or(|facts| {
             !facts.needs_initializer_code
                 && !facts.clause_has_arguments
                 && !facts.applied_clauses_pass_arguments
-        }) && self.applied_levels_run_nothing(level, applied_count, own_level);
-        runs_nothing.then_some(Pass {
+        });
+        if !facts_pass {
+            return (None, 0);
+        }
+        let (runs_nothing, read) = self.applied_levels_run_nothing(level, applied_count, own_level);
+        let pass = runs_nothing.then_some(Pass {
             applied_count,
             own_level,
             // §6.1: "if the message is omitted, it defaults to `new`" --
@@ -1376,7 +1400,8 @@ impl<'gc> Mutator<'gc> {
             // and read from there rather than from the declaration: a
             // mixin decoded from an image has none.
             clause_selector: facts.map_or(Symbol::NEW, |facts| facts.clause_selector),
-        })
+        });
+        (pass, read)
     }
 
     /// Whether the `count` levels the `<:` clauses of `level`'s declaration
@@ -1385,38 +1410,40 @@ impl<'gc> Mutator<'gc> {
     /// clause added, its mixin needs no own code and its factory takes the
     /// no arguments its clause passes. A count past what an initializer's
     /// steps address is never passed: its body is the too-large one, which
-    /// raises when it runs.
+    /// raises when it runs. Answers too how many superclasses above
+    /// `level` it read, through the last level it looked at.
     fn applied_levels_run_nothing(
         &self,
         level: ClassReference<'gc>,
         count: usize,
         own_level: usize,
-    ) -> bool {
+    ) -> (bool, usize) {
         if count >= usize::from(u16::MAX) {
-            return false;
+            return (false, 0);
         }
         if count == 0 {
-            return true;
+            return (true, 0);
         }
         let mut current = Some(level);
         for _ in 0..own_level {
             current = current.and_then(|class| self.heap.class_superclass(class));
         }
-        for _ in 0..count {
+        for index in 0..count {
             let Some(applied) = current else {
-                return false;
+                return (false, (own_level + index).saturating_sub(1));
             };
+            let read = own_level + index;
             let runs_nothing = self.heap.class_is_applied_level(applied)
                 && self.heap.class_level_facts(applied).is_some_and(|facts| {
                     !facts.needs_initializer_code
                         && facts.factory_arity.is_none_or(|arity| arity == 0)
                 });
             if !runs_nothing {
-                return false;
+                return (false, read);
             }
             current = self.heap.class_superclass(applied);
         }
-        true
+        (true, own_level + count - 1)
     }
 
     /// The checks a passed level's full body opens with

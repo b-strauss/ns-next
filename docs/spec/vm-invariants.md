@@ -1947,9 +1947,11 @@ decision starts at, never a decision that raised. A record holds the
 class objects its decision read and nothing above them: the chain from
 the start up to the level it enters, the first that runs code -- a
 passed level's own `<:` levels, the classes they named and the factory
-of the class above them all lying below it -- the whole chain for a
-decision that passes to the top, and the start alone for an applied
-level's own part. It is taken by one compare only where every class
+of the class above them all lying below it -- and, where the entered
+level's own facts would let it pass, the levels its own `<:` clauses
+added up to the first that runs code; the whole chain for a decision
+that passes to the top, and the start alone for an applied level's own
+part. It is taken by one compare only where every class
 object it holds belongs to an application all of whose class objects
 read alike, and otherwise only where every one of them that does not
 reads again as recorded, however many there are. A site holds a record

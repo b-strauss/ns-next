@@ -481,6 +481,35 @@ impl Cells {
         }
     }
 
+    /// Whether each of `held` is held once and lies on no free list, no
+    /// room lies on the free lists twice, and the held and the free rooms
+    /// make up every word the region gave out: none was freed twice, kept
+    /// after its free or lost without one.
+    #[cfg(test)]
+    pub(crate) fn rooms_held_once(&self, held: &[Room]) -> bool {
+        let free_words: usize = self
+            .rooms
+            .free
+            .iter()
+            .zip(SMALLEST_ROOM_CLASS..)
+            .map(|(free, class)| free.len() << class)
+            .sum();
+        let held_words: usize = held.iter().map(|room| 1usize << room.class).sum();
+        let mut held: Vec<u32> = held.iter().map(|room| room.offset).collect();
+        let mut free: Vec<u32> = self.rooms.free.iter().flatten().copied().collect();
+        let (held_count, free_count) = (held.len(), free.len());
+        held.sort_unstable();
+        held.dedup();
+        free.sort_unstable();
+        free.dedup();
+        held_words + free_words == self.rooms.taken
+            && held.len() == held_count
+            && free.len() == free_count
+            && held
+                .iter()
+                .all(|offset| free.binary_search(offset).is_err())
+    }
+
     /// Gives every room back: no record or site holds one any more.
     pub(crate) fn clear_rooms(&mut self) {
         for free in &mut self.rooms.free {

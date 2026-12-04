@@ -1308,7 +1308,6 @@ impl InlineCaches {
         let names_stale = |entry: &CacheEntry| {
             stale.guards.contains(&entry.guard) || target_names(&entry.target, stale)
         };
-        let mut stale_records = Vec::new();
         for (index, entry) in self.sites.iter_mut().enumerate() {
             match entry.target {
                 Target::Vacant | Target::Megamorphic { .. } => {}
@@ -1323,12 +1322,11 @@ impl InlineCaches {
                     }
                 }
                 // Every initializer entry names every application
-                // (`target_names`); its record, which holds its callee's
-                // code, is dropped with it.
+                // (`target_names`); its records, which hold their callees'
+                // code, are dropped with it, all at once below.
                 Target::Initializer { .. } => {
                     *entry = CacheEntry::vacant();
                     self.cells.write_site(index, Cell::VACANT);
-                    stale_records.push(index);
                 }
                 _ => {
                     if names_stale(entry) {
@@ -1338,9 +1336,9 @@ impl InlineCaches {
                 }
             }
         }
-        for index in stale_records {
-            self.drop_initializer_record(index);
-        }
+        // No initializer entry is left, so that the region is given back
+        // whole, as the slide and `invalidate` give it back.
+        self.clear_initializer_records();
         self.global.retain(&mut self.cells, |entry| {
             let lexical_stale =
                 matches!(entry.rule, CacheRule::Lexical(guard) if stale.guards.contains(&guard));
@@ -3558,8 +3556,8 @@ fn cell_level(target: &Target) -> u64 {
         | Target::Primitive { level, .. } => u64::from(*level),
         Target::Polymorphic { block, .. } => u64::from(*block),
         Target::Vacant
-        // An initializer cell is written from its record alone
-        // (`initializers::initializer_cell`).
+        // An initializer site's cells are written from its records alone
+        // (`initializers::site_cells`).
         | Target::Initializer { .. }
         | Target::Megamorphic { .. }
         | Target::Slot { .. }

@@ -5,9 +5,10 @@
 //! decision starts at (`docs/design/dispatch.md`, "The initializer cell").
 //!
 //! A decision reads class objects: the one it starts at and those above
-//! it up to the level it enters -- the whole chain for one that passes to
-//! its top -- and the classes the `<:` clauses of a level it checks
-//! named; `InitializeAppliedLevel`'s reads the start alone
+//! it up to the level it enters, with the levels that level's own `<:`
+//! clauses added where they decided that it is entered -- the whole chain
+//! for one that passes to its top -- and the classes the `<:` clauses of a
+//! level it checks named; `InitializeAppliedLevel`'s reads the start alone
 //! (`DecisionReads`). The application chain above the start is fixed by
 //! the start's application (`Mutator::apply_mixin` keys an application by
 //! its mixin and its superclass's application), so two class objects of
@@ -113,8 +114,11 @@ pub(crate) enum DecisionReads {
     /// (`Mutator::enter_or_pass`): each level from the start up to the one
     /// it enters, the first that runs code, whose own initializer it
     /// answers, and the levels a passed level's `<:` clauses added, which
-    /// lie below that one; nothing above it. A decision that passes to
-    /// the chain's top reads the whole chain.
+    /// lie below that one; and, where the entered level's own facts would
+    /// let it pass, the levels its own `<:` clauses added, up to the first
+    /// that runs code, which decide that it is entered
+    /// (`Mutator::levels_read_above_entered`); nothing above those. A
+    /// decision that passes to the chain's top reads the whole chain.
     ToEnteredLevel,
     /// `InitializeAppliedLevel`'s: the level the clause added, the start,
     /// which it enters or passes by its mixin alone.
@@ -413,6 +417,81 @@ impl InlineCaches {
             self.cells.write_room(*walk, &words);
         }
         walks.len()
+    }
+
+    /// Changes the first walked level of the first record of every site
+    /// that holds several, in the record alone -- the cells left as they
+    /// are -- so that the interpreter's hit misses on it: what a class
+    /// object of the record's application whose word differs reads to the
+    /// interpreter. Answers how many records it changed.
+    #[cfg(test)]
+    pub(crate) fn disturb_first_records(&mut self) -> usize {
+        let mut disturbed = 0;
+        for site in self.initializer_sites.iter_mut().flatten() {
+            if site.records.len() < 2 {
+                continue;
+            }
+            if let Some(level) = site
+                .records
+                .first_mut()
+                .and_then(|record| record.walked.first_mut())
+            {
+                level.applied ^= 1 << 8;
+                disturbed += 1;
+            }
+        }
+        disturbed
+    }
+
+    /// Whether every room a record or a site holds is held once and is on
+    /// no free list (`Cells::rooms_held_once`).
+    #[cfg(test)]
+    pub(crate) fn initializer_rooms_held_once(&self) -> bool {
+        let held: Vec<Room> = self
+            .initializer_sites
+            .iter()
+            .flatten()
+            .flat_map(|site| {
+                site.records
+                    .iter()
+                    .filter_map(|record| record.walk)
+                    .chain(site.block)
+            })
+            .collect();
+        self.cells.rooms_held_once(&held)
+    }
+
+    /// The application words of each site's records, in the site's order.
+    #[cfg(test)]
+    pub(crate) fn initializer_record_order(&self) -> Vec<Vec<u64>> {
+        self.initializer_sites
+            .iter()
+            .flatten()
+            .map(|site| {
+                site.records
+                    .iter()
+                    .map(|record| record.application_word)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Each record's entered level's steps above its start -- `None` for
+    /// one that passes -- and how many levels it reads again.
+    #[cfg(test)]
+    pub(crate) fn initializer_records_entering(&self) -> Vec<(Option<u32>, usize)> {
+        self.initializer_sites
+            .iter()
+            .flatten()
+            .flat_map(|site| &site.records)
+            .map(|record| {
+                let steps = match record.outcome {
+                    InitializerOutcome::Enters { steps, .. } => Some(steps),
+                    InitializerOutcome::Passes => None,
+                };
+                (steps, record.walked.len())
+            })
+            .collect()
     }
 
     /// How many records read levels again at a hit (`walked`).
@@ -832,12 +911,15 @@ impl<'gc> Mutator<'gc> {
             _ => return,
         };
         // The class objects the decision read: from the start up to the
-        // level it entered or, for one that passed, the chain's top -- the
-        // start alone for an applied level's. No chain closes on itself:
-        // the decoder refuses one (`DecodeError::SuperclassCycle`), and so
-        // does an install's re-parenting.
+        // level it entered and the levels above that one its decision to
+        // enter rather than pass read (`levels_read_above_entered`) or, for
+        // one that passed, the chain's top -- the start alone for an
+        // applied level's. No chain closes on itself: the decoder refuses
+        // one (`DecodeError::SuperclassCycle`), and so does an install's
+        // re-parenting.
         let mut irregular = Vec::new();
         let mut entered_steps = None;
+        let mut last = None;
         let mut position = 0usize;
         let mut current = Some(start);
         while let Some(class) = current {
@@ -848,11 +930,11 @@ impl<'gc> Mutator<'gc> {
             {
                 irregular.push((position, class));
             }
-            if entered.is_some_and(|level| class.same(level)) {
+            if entered_steps.is_none() && entered.is_some_and(|level| class.same(level)) {
                 entered_steps = Some(position);
-                break;
+                last = Some(position + self.levels_read_above_entered(class));
             }
-            if reads == DecisionReads::Start {
+            if reads == DecisionReads::Start || last.is_some_and(|last| position >= last) {
                 break;
             }
             current = self.heap.class_superclass(class);
@@ -1353,11 +1435,186 @@ mod tests {
                 "the install left an initializer entry"
             );
         }
+        assert!(interpreter.enter(|mutator| mutator.caches.initializer_rooms_held_once()));
         assert_eq!(interpreter.verify_cells(), Ok(()));
         assert_eq!(answer(&mut interpreter, &instance, "run"), 120);
         assert_eq!(interpreter.verify_cells(), Ok(()));
+        assert!(interpreter.enter(|mutator| mutator.caches.initializer_rooms_held_once()));
         if !stressed() {
             assert_eq!(polymorphic(&shapes(&mut interpreter)), vec![2, 2]);
         }
+    }
+
+    /// A class without code of its own over two `<:` clauses, the nearer
+    /// one's level without code and the farther one's with a slot: `X`'s
+    /// class object is the level its last clause added, and the decision
+    /// would pass it but for the level one above, which it reads to enter
+    /// `X`.
+    const ENTERED_FOR_ITS_CLAUSE: &str = indoc! {"
+        class EnteredForItsClause = Object new () (
+          class M1 = Object new (| public m1 ::= 2. |) ()
+          class M2 = Object new () ()
+          class X = Object new <: M1 new <: M2 new () ()
+
+          public run = (
+            | sum ::= 0. |
+            1 to: 20 do: [:index | sum:: sum + X new m1].
+            ^sum
+          )
+        )
+    "};
+
+    /// A record of a decision that entered a level holds that level's own
+    /// clause levels its decision read to enter rather than pass it, above
+    /// the entered level: `X new` enters `X` at its start, having read the
+    /// irregular level `M1`'s clause added one above it, both levels read
+    /// again at a hit.
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_record_holds_the_clause_levels_that_decided_its_entry() {
+        if stressed() {
+            return;
+        }
+        let (mut interpreter, instance) = loaded(ENTERED_FOR_ITS_CLAUSE);
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 40);
+        let records = interpreter.enter(|mutator| mutator.caches.initializer_records_entering());
+        assert!(
+            records.contains(&(Some(0), 2)),
+            "no record entering at its start reads its clause level: {records:?}"
+        );
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+    }
+
+    /// A class without code over a code-free `<:` clause and a superclass
+    /// with a slot: the decision passes `X` and its clause level and enters
+    /// `A` two above the start, reading the clause level between.
+    const PASSED_TO_A_SLOT: &str = indoc! {"
+        class PassedToASlot = Object new () (
+          class A = Object new (| public a ::= 1. |) ()
+          class M1 = Object new () ()
+          class X = A new <: M1 new () ()
+
+          public run = (
+            | sum ::= 0. |
+            1 to: 50 do: [:index | sum:: sum + X new a].
+            ^sum
+          )
+        )
+    "};
+
+    /// A record that passes irregular levels and enters a level above the
+    /// start is taken inline, machine code reading its walk and walking its
+    /// steps: after a warm-up nearly no invocation is taken in Rust.
+    #[cfg(ns_jit)]
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_record_entered_above_its_walked_levels_is_taken_inline() {
+        if stressed() {
+            return;
+        }
+        let (mut interpreter, instance) = loaded(PASSED_TO_A_SLOT);
+        interpreter.set_jit_enabled(true);
+        for _ in 0..20 {
+            assert_eq!(answer(&mut interpreter, &instance, "run"), 50);
+        }
+        let records = interpreter.enter(|mutator| mutator.caches.initializer_records_entering());
+        assert!(
+            records.contains(&(Some(2), 1)),
+            "no record enters two above its start over a walked level: {records:?}"
+        );
+        assert!(
+            shapes(&mut interpreter)
+                .iter()
+                .any(|(records, _)| records.contains(&(1, true)))
+        );
+        let before = interpreter.enter(|mutator| mutator.caches.initializer_hits);
+        for _ in 0..20 {
+            assert_eq!(answer(&mut interpreter, &instance, "run"), 50);
+        }
+        let taken = interpreter.enter(|mutator| mutator.caches.initializer_hits) - before;
+        assert!(taken < 50, "{taken} of 1000 invocations taken in Rust");
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+    }
+
+    /// A nested class over the first `width` of two bases, each applied
+    /// below a `<:` clause, so that its applied level's invocation starts
+    /// at an irregular level of another application for each base.
+    fn nested_over_clause_bases() -> String {
+        indoc! {"
+            class NestedOverClauseBases = Object new (|
+              outers = {Outer withBase: B1. Outer withBase: B2}.
+            |) (
+              class M = Object new (| public m ::= 1. |) ()
+              class B1 = Object new (| public b ::= 1. |) ()
+              class B2 = Object new (| public b ::= 2. |) ()
+              class Outer withBase: aBase = Object new (| public base = aBase. |) (
+                class N = base new <: M new (| public n ::= 1. |) ()
+
+                public make = (
+                  ^N new b
+                )
+              )
+
+              public run = (
+                | sum ::= 0. |
+                1 to: 20 do: [:index | sum:: sum + (outers at: (index rem: 2) + 1) make].
+                ^sum
+              )
+            )
+        "}
+        .to_owned()
+    }
+
+    /// A record of a site of several whose walk no longer reads as its
+    /// class objects is decided again and replaced in its place: the site
+    /// keeps its records' order and count, the replaced record's walk is
+    /// freed once and the new one taken, and the cells read as the
+    /// records.
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_record_decided_again_is_replaced_in_its_place() {
+        if stressed() {
+            return;
+        }
+        let (mut interpreter, instance) = loaded(&nested_over_clause_bases());
+        // The interpreter's hit compares the record, which the test
+        // disturbs; machine code would compare the cells, which it leaves.
+        interpreter.set_jit_enabled(false);
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 30);
+        let before = shapes(&mut interpreter);
+        assert!(
+            before
+                .iter()
+                .any(|(records, _)| records.len() == 2 && records.iter().all(|(_, walk)| *walk)),
+            "no site holds two walking records: {before:?}"
+        );
+        let entering = interpreter.enter(|mutator| mutator.caches.initializer_records_entering());
+        let order = interpreter.enter(|mutator| mutator.caches.initializer_record_order());
+        let hits = interpreter.enter(|mutator| mutator.caches.initializer_hits);
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 30);
+        let per_run = interpreter.enter(|mutator| mutator.caches.initializer_hits) - hits;
+        let disturbed = interpreter.enter(|mutator| mutator.caches.disturb_first_records());
+        assert!(disturbed > 0);
+        let hits = interpreter.enter(|mutator| mutator.caches.initializer_hits);
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 30);
+        assert_eq!(shapes(&mut interpreter), before);
+        assert_eq!(
+            interpreter.enter(|mutator| mutator.caches.initializer_record_order()),
+            order
+        );
+        assert_eq!(
+            interpreter.enter(|mutator| mutator.caches.initializer_records_entering()),
+            entering
+        );
+        assert!(interpreter.enter(|mutator| mutator.caches.initializer_rooms_held_once()));
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+        // Every invocation hit but the one per disturbed record that
+        // decided it again.
+        let taken = interpreter.enter(|mutator| mutator.caches.initializer_hits) - hits;
+        assert_eq!(
+            taken + u64::try_from(disturbed).expect("a count"),
+            per_run,
+            "{taken} hits with {disturbed} records disturbed"
+        );
     }
 }

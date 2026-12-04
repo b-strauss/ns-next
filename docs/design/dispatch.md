@@ -1645,14 +1645,21 @@ passes, its facts, the levels its own `<:` clauses added
 (`applied_levels_run_nothing`), the classes they named
 (`check_applied_clauses`) and the primary factory of the class above
 them, every one below the level it enters; of the level it enters, its
-body (`level_initializer_of`) and nothing above. One that passes to the
-chain's top reads the whole chain. `InitializeAppliedLevel`'s reads the
-start alone, the level its clause added, by its mixin. So a record holds
-the class objects from the start up to the level it enters -- the whole
-chain for a pass, the start alone for an applied level's
-(`initializers::DecisionReads`) -- and a class with a slot or an
-initializer expression is entered where its decision starts, its record
-one compare however many `<:` clauses lie above it.
+facts, its body (`level_initializer_of`) and, where its facts would let
+it pass, the levels its own `<:` clauses added, up to the first that
+runs code, which decides that it is entered
+(`Mutator::levels_read_above_entered`); nothing above those. One that
+passes to the chain's top reads the whole chain.
+`InitializeAppliedLevel`'s reads the start alone, the level its clause
+added, by its mixin. So a record holds the class objects from the start
+up to the level it enters and those of its clause levels its decision
+read -- the whole chain for a pass, the start alone for an applied
+level's (`initializers::DecisionReads`). A clause level is per class
+object in whether it is an applied level, which may turn a pass into an
+entry; the record reads it again rather than rely on entering and
+passing running the same checks. A class with a slot or an initializer
+expression is entered where its decision starts, its facts deciding it
+alone, its record one compare however many `<:` clauses lie above it.
 
 **A hit reads what the key does not cover.** A decision that read class
 objects of `Regular` applications alone is recorded as one compare: its hit
@@ -1700,7 +1707,8 @@ makes there.
 holds** (decided with the user on 2026-12-04). The cell of a record machine
 code may take holds the start's application word as its guard, the body's
 machine entry -- or the stub answering the receiver for a pass -- a level
-word and the kind word the callee's prologue records (`initializer_cell`);
+word and the kind word the callee's prologue records
+(`initializers::initializer_cell_noting`, `initializers::site_cells`);
 any other record's guard is vacant. The level word holds the entered
 level's steps above the start, a bit for a decision that runs no code, and
 the offset of the record's *walk*: a copy of the words of its irregular
