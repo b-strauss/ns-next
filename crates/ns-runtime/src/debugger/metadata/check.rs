@@ -419,10 +419,57 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
                         ));
                     }
                     // Its statements are the ones a step out of it passes.
-                    // A block inside a split block is lowered once in each
-                    // of its copies (`r[vm.compiler.inlined-temporaries-split]`),
-                    // so a statement of it may lie in another copy's
-                    // range of the same block instead.
+                    // A block is lowered more than once where a split
+                    // block, or a loop's fragment, lowers the code around
+                    // it again (`r[vm.compiler.inlined-temporaries-split]`),
+                    // each lowering a copy of its own: every statement of
+                    // the block lies wholly in one copy, and every send
+                    // of the block in a copy lies in an entry of the
+                    // innermost statement around it in the same copy, so
+                    // that a statement of one copy recorded in another's
+                    // range leaves its own copy's sends without one.
+                    let within =
+                        |span: Span| taken.span.start <= span.start && span.end <= taken.span.end;
+                    let crossing = metadata.statements.iter().find(|statement| {
+                        within(statement.span)
+                            && instructions.contains(&statement.instructions.start)
+                            && statement.instructions.end > instructions.end
+                    });
+                    if let Some(statement) = crossing {
+                        return Err(format!(
+                            "the statement at {:?} leaves the inline block's copy {instructions:?}",
+                            statement.instructions
+                        ));
+                    }
+                    for send in &metadata.sends {
+                        if !instructions.contains(&send.index) || !within(send.call) {
+                            continue;
+                        }
+                        let innermost = metadata
+                            .statements
+                            .iter()
+                            .filter(|statement| {
+                                within(statement.span)
+                                    && statement.span.start <= send.call.start
+                                    && send.call.end <= statement.span.end
+                            })
+                            .map(|statement| statement.span)
+                            .min_by_key(|span| span.end - span.start);
+                        let Some(innermost) = innermost else {
+                            continue;
+                        };
+                        let held = metadata.statements.iter().any(|statement| {
+                            statement.span == innermost
+                                && instructions.contains(&statement.instructions.start)
+                                && statement.instructions.contains(&send.index)
+                        });
+                        if !held {
+                            return Err(format!(
+                                "the send at {} lies in no statement of its copy {instructions:?} of the inline block",
+                                send.index
+                            ));
+                        }
+                    }
                     let held_by_a_copy = |start: u32| {
                         metadata
                             .block_sends
@@ -594,10 +641,15 @@ mod tests {
     "};
 
     fn loaded(lowering: Lowering) -> Interpreter {
-        let module = ns_syntax::parse(SOURCE).expect("parse");
+        loaded_from(SOURCE, lowering)
+    }
+
+    /// An interpreter under `lowering` that loaded the module `source`.
+    fn loaded_from(source: &str, lowering: Lowering) -> Interpreter {
+        let module = ns_syntax::parse(source).expect("parse");
         let resolved = match crate::resolve(
             module,
-            Rc::from(SOURCE),
+            Rc::from(source),
             crate::SourceOrigin::File(PathBuf::from("t.ns")),
         ) {
             Ok(resolved) => resolved,
@@ -758,5 +810,72 @@ mod tests {
                 }
             });
         }
+    }
+
+    const NESTED_SPLIT: &str = indoc! {"
+        class Root = Object new (
+        ) (
+          public m: receiver = (
+            | turn ::= 0. |
+            [turn < 2] whileTrue: [
+              | total |
+              total:: turn.
+              true ifTrue: [
+                | inner |
+                inner:: total.
+                receiver ifTrue: [inner:: inner + 1. total:: total + inner].
+                inner printString.
+              ].
+              turn:: turn + 1.
+            ].
+          )
+        ) : ()
+    "};
+
+    // spec: vm.compiler.debug-tables-describe-their-body
+    // spec: vm.compiler.inlined-temporaries-split
+    #[test]
+    fn a_statement_recorded_in_another_copy_of_its_block_fails_the_check() {
+        // The inner block is lowered in each copy of the split loop body,
+        // a copy of its own each: the statement sending `printString`
+        // recorded at its twin in the other copy leaves its own copy's
+        // send in no statement of that copy.
+        let mut interpreter = loaded_from(NESTED_SPLIT, Lowering::Optimized);
+        interpreter.enter(|mutator| {
+            let root = mutator
+                .heap
+                .mixin_ids()
+                .into_iter()
+                .filter_map(|id| Some((id, mutator.heap.mixin(id)?)))
+                .find(|(_, mixin)| mixin.name.as_str() == "Root" && !mixin.shipped)
+                .expect("the module's root");
+            let method = level_bodies(mutator, root.0, &root.1)
+                .into_iter()
+                .find(|body| matches!(&body.member, Member::Method(selector) if selector.as_str() == "m:"))
+                .expect("the method");
+            let origin = BodyOrigin {
+                mixin: Rc::clone(&method.side),
+                member: method.member.clone(),
+            };
+            let metadata = (*Cache::metadata(mutator, &method.code, &origin).expect("the tables")).clone();
+            assert_eq!(check_tables(&method, &metadata, NESTED_SPLIT), Ok(()));
+            let printing = |statement: &&super::super::StatementEntry| {
+                statement.span.text(NESTED_SPLIT) == "inner printString"
+            };
+            let copies: Vec<usize> = metadata
+                .statements
+                .iter()
+                .enumerate()
+                .filter(|(_, statement)| printing(statement))
+                .map(|(index, _)| index)
+                .collect();
+            assert!(copies.len() >= 2, "the statement is lowered in both copies");
+            let mut moved = metadata.clone();
+            let mut statements = moved.statements.to_vec();
+            statements[copies[0]].instructions = statements[copies[1]].instructions.clone();
+            moved.statements = statements.into();
+            let failure = check_tables(&method, &moved, NESTED_SPLIT).expect_err("the moved statement is refused");
+            assert!(failure.contains("lies in no statement of its copy"), "{failure}");
+        });
     }
 }

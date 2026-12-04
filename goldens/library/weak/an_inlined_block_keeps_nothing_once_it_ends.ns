@@ -6,16 +6,21 @@
 /// that no register of `main:` but the block's temporary holds it: a loop
 /// body's temporary, a loop condition's, each arm of a conditional's, a
 /// temporary a block writes, which lives in a vector, and `and:`'s
-/// argument's.
+/// argument's. A loop whose condition answers no Boolean keeps neither the
+/// condition's temporary nor the body's last turn's while the handler of
+/// the `NonBooleanReceiver` it signals runs, and the signal carries the
+/// condition's value though that value was its temporary.
 class AnInlinedBlockKeepsNothingOnceItEnds = Object new () (
   public main: platform args: arguments = (
     |
       transcript = platform transcript.
       kernel = platform kernel.
-      weak = kernel WeakArray new: 6.
+      weak = kernel WeakArray new: 8.
       ephemeron = kernel Ephemeron new.
       done ::= false.
       turns ::= 0.
+      signalled ::= 0.
+      seen ::= nil.
     |
     [done] whileFalse: [
       |
@@ -71,6 +76,43 @@ class AnInlinedBlockKeepsNothingOnceItEnds = Object new () (
       self keyed: ephemeron by: key.
       true.
     ].
+    seen:: [
+      [
+        |
+          condition
+        |
+        condition:: Object new.
+        self store: condition in: weak at: 7.
+        signalled:: signalled + 1.
+        signalled < 2 ifTrue: [true] ifFalse: [nil].
+      ] whileTrue: [
+        |
+          body
+        |
+        body:: Object new.
+        self store: body in: weak at: 8.
+      ].
+    ] on: Error do: [:error |
+      kernel garbageCollect.
+      (weak at: 7) printString , ' ' , (weak at: 8) printString.
+    ].
+    transcript
+        show: seen;
+        newLine.
+    signalled:: 0.
+    seen:: [
+      [
+        |
+          value
+        |
+        signalled:: signalled + 1.
+        value:: signalled < 2 ifTrue: [true] ifFalse: ['not' , ' a Boolean'].
+        value.
+      ] whileTrue: [].
+    ] on: Error do: [:error | error receiver].
+    transcript
+        show: seen;
+        newLine.
     kernel garbageCollect.
     1 to: 6 do: [:index |
       transcript

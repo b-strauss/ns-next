@@ -844,4 +844,101 @@ fn a_split_blocks_boolean_path_makes_and_reads_no_vector() {
     );
 }
 
+/// Two split blocks, one inside the other with an inlined loop between,
+/// and a conditional in the inner one that needs both blocks' vectors:
+/// its fallback path in the outer block's first copy jumps into the outer
+/// block's second copy, at the conditional's fallback path in the inner
+/// block's second copy -- in the fragment of the loop that copy lowers in
+/// front of it, never inside the loop past its head, which the copies of
+/// the inner block lowered in the loop itself must not take from it.
+/// Both shapes split both blocks, so that the Boolean path touches no
+/// vector, and no jump from outside a loop lands inside it past its head.
+// spec: vm.compiler.inlined-temporaries-split
+// spec: bytecode.register.leftovers
+#[test]
+fn a_jump_into_a_nested_split_block_enters_no_loop_past_its_head() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          loopBetween: receiver = (
+            | turn ::= 0. |
+            [turn < 3] whileTrue: [
+              | total step |
+              total:: turn.
+              step:: 0.
+              [step > 0] whileFalse: [
+                | inner |
+                inner:: total.
+                (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [inner:: inner + 1. total:: total + inner].
+                step:: 1.
+              ].
+              turn:: turn + 1.
+            ].
+          )
+          loopsCondition: receiver = (
+            | turn ::= 0. |
+            [turn >= 3] whileFalse: [
+              | total |
+              total:: turn.
+              [
+                | inner |
+                inner:: total.
+                (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [inner:: inner + 1. total:: total + inner].
+                inner < 1000.
+              ] whileFalse.
+              turn:: turn + 1.
+            ].
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    for selector in ["loopBetween:", "loopsCondition:"] {
+        let code = method_code(&mut interpreter, &class, selector);
+        let instructions = code.instructions();
+        let touches_a_vector = boolean_path(&instructions).into_iter().any(|index| {
+            matches!(
+                instructions[index],
+                Instruction::MakeVector { .. }
+                    | Instruction::LoadVector { .. }
+                    | Instruction::StoreVector { .. }
+            )
+        });
+        assert!(
+            !touches_a_vector,
+            "{selector}: both blocks split, the Boolean path touches no vector: {instructions:?}"
+        );
+        let target_of = |instruction: &Instruction| match instruction {
+            Instruction::Jump { target }
+            | Instruction::JumpIfNotBoolean { target, .. }
+            | Instruction::BranchIfFalse { target, .. }
+            | Instruction::BranchIfTrue { target, .. }
+            | Instruction::IntegerBinary { target, .. } => Some(*target as usize),
+            Instruction::SendMirror { failure, .. } => Some(*failure as usize),
+            _ => None,
+        };
+        let loops: Vec<(usize, usize)> = instructions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, instruction)| match instruction {
+                Instruction::Jump { target } if (*target as usize) <= index => {
+                    Some((*target as usize, index))
+                }
+                _ => None,
+            })
+            .collect();
+        for (source_index, instruction) in instructions.iter().enumerate() {
+            let Some(target) = target_of(instruction) else {
+                continue;
+            };
+            for (head, back_edge) in &loops {
+                let outside = source_index < *head || source_index > *back_edge;
+                assert!(
+                    !(outside && *head < target && target <= *back_edge),
+                    "{selector}: the jump at {source_index} enters the loop {head}..={back_edge} at {target}: {instructions:?}"
+                );
+            }
+        }
+    }
+}
+
 mod support;

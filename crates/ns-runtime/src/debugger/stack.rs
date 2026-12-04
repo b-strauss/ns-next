@@ -7,12 +7,12 @@
 //! (decisions 10 and 13), or, for a body with no metadata, its arguments
 //! and the registers the leftover analysis says hold what the frame wrote.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
 use super::metadata::again::{BodyOrigin, Member, module_is_shipped, module_name, qualified_name};
-use super::metadata::{BodyMetadata, Cache, VariablePlace, VectorHolder};
+use super::metadata::{BodyMetadata, Cache, VariableEntry, VariablePlace, VectorHolder};
 use super::remote::{
     Event, FrameDescription, FrameKind, FrameLocation, SendLocation, Variable, VariableValue,
 };
@@ -435,6 +435,67 @@ impl OuterFrame {
                 crate::bytecode::may_have_run(&self.code, &entry.copied_by, program_counter)
             })
     }
+
+    /// Whether the frame still runs and stands where its own entry for
+    /// the place `entry` reads it at -- an inlined block's temporary in
+    /// this frame's register or vector -- is in scope: in the block that
+    /// declares it (`VariableEntry::while_its_block_runs`). False once the
+    /// frame returned, and for a body without metadata.
+    fn stands_in_the_block_of(&self, entry: &VariableEntry) -> bool {
+        let (Some(metadata), Some(program_counter)) = (&self.metadata, self.program_counter) else {
+            return false;
+        };
+        let own = match entry.place {
+            VariablePlace::Outer { register, .. } => VariablePlace::Register(register),
+            VariablePlace::Vector {
+                vector: VectorHolder::Outer { register, .. },
+                slot,
+            } => VariablePlace::Vector {
+                vector: VectorHolder::Register(register),
+                slot,
+            },
+            VariablePlace::Register(_) | VariablePlace::Vector { .. } => return false,
+        };
+        metadata.variables.iter().any(|candidate| {
+            candidate.depth == 0
+                && candidate.name == entry.name
+                && candidate.place == own
+                && candidate.scope.is_some()
+                && candidate.in_scope_at(program_counter)
+        })
+    }
+}
+
+/// The variables of `metadata`, the body `stack_frame` runs, the frame
+/// shows where it stands: those in scope at its program counter
+/// (`BodyMetadata::variables_at`), in the table's order, but a temporary
+/// of an inlined block it reads in the frame that lowers the block only
+/// while that frame stands in the block
+/// (`VariableEntry::while_its_block_runs`).
+pub(crate) fn shown_variables<'metadata>(
+    mutator: &mut Mutator<'_>,
+    stack_frame: &StackFrame,
+    metadata: &'metadata BodyMetadata,
+) -> Vec<&'metadata VariableEntry> {
+    let program_counter = program_counter(&mutator.heap, stack_frame);
+    // One frame per depth, asked once for every variable it holds.
+    let mut outer_frames: HashMap<u16, Option<OuterFrame>> = HashMap::new();
+    let mut shown = Vec::new();
+    for entry in metadata.variables_at(program_counter) {
+        if entry.while_its_block_runs {
+            let outer = outer_frames
+                .entry(entry.depth)
+                .or_insert_with(|| outer_frame(mutator, stack_frame, entry.depth));
+            if !outer
+                .as_ref()
+                .is_some_and(|outer| outer.stands_in_the_block_of(entry))
+            {
+                continue;
+            }
+        }
+        shown.push(entry);
+    }
+    shown
 }
 
 /// The frame `hops` closures' captured frames out from `frame` (`hops`
@@ -1024,7 +1085,11 @@ pub(crate) fn variables(
     let stack_frame = frames.get(frame)?;
     let (code, named) = named_body(mutator, stack_frame, values);
     let shipped = named.shipped;
-    let read = read_values(&mutator.heap, stack_frame, &code, named.metadata.as_deref());
+    let shown = named
+        .metadata
+        .as_deref()
+        .map(|metadata| shown_variables(mutator, stack_frame, metadata));
+    let read = read_values(&mutator.heap, stack_frame, &code, shown.as_deref());
     Some(
         read.into_iter()
             .map(|(name, value)| Variable {
@@ -1055,25 +1120,29 @@ pub(crate) fn frame_values<'gc>(
     let stack_frame = frames.get(frame)?;
     let (code, origin, metadata) = body_of(mutator, stack_frame);
     let shipped = origin_is_shipped(mutator, origin.as_ref());
-    let read = read_values(&mutator.heap, stack_frame, &code, metadata.as_deref());
+    let shown = metadata
+        .as_deref()
+        .map(|metadata| shown_variables(mutator, stack_frame, metadata));
+    let read = read_values(&mutator.heap, stack_frame, &code, shown.as_deref());
     Some((shipped, read))
 }
 
-/// The variables of `stack_frame`, which runs `code`, named by `metadata`
-/// where it has some, as `frame_values` reads them.
+/// The variables of `stack_frame`, which runs `code`, named by `shown`,
+/// the entries of its metadata it shows (`shown_variables`), where it has
+/// some, as `frame_values` reads them.
 fn read_values<'gc>(
     heap: &Heap<'gc>,
     stack_frame: &StackFrame,
     code: &CompiledCode,
-    metadata: Option<&BodyMetadata>,
+    shown: Option<&[&VariableEntry]>,
 ) -> Vec<NamedValue<'gc>> {
     with_reader(heap, stack_frame, code, |reader| {
         let mut read = vec![(
             String::from("self"),
             Some(reader.frame.receiver(reader.heap)),
         )];
-        match metadata {
-            Some(metadata) => named_variables(reader, metadata, &mut read),
+        match shown {
+            Some(shown) => named_variables(reader, shown, &mut read),
             None => numbered_variables(reader, &mut read),
         }
         read
@@ -1148,7 +1217,6 @@ fn with_reader<'gc, T>(
         heap,
         frame,
         code,
-        program_counter,
         tainted: &tainted,
     })
 }
@@ -1158,9 +1226,6 @@ struct Reader<'reader, 'gc> {
     heap: &'reader Heap<'gc>,
     frame: Frame<'gc>,
     code: &'reader CompiledCode,
-    /// The frame's stored program counter, which decides the variables in
-    /// scope (`BodyMetadata::variables_at`).
-    program_counter: u32,
     /// The registers the leftover analysis finds tainted before the
     /// frame's stored program counter.
     tainted: &'reader [Range<u16>],
@@ -1264,17 +1329,17 @@ pub(crate) fn is_named_register(code: &CompiledCode, register: u16) -> bool {
         || (code.argument_count + HEADER_REGISTERS..code.local_count).contains(&register)
 }
 
-/// Each variable of `metadata` in scope at the frame's program counter
-/// once, the innermost of a name -- the body's own come first -- read
-/// where it lives; a scratch register is never shown (decision 13).
+/// Each of the `shown` variables (`shown_variables`) once, the innermost
+/// of a name -- the body's own come first -- read where it lives; a
+/// scratch register is never shown (decision 13).
 fn named_variables<'gc>(
     reader: &Reader<'_, 'gc>,
-    metadata: &BodyMetadata,
+    shown: &[&VariableEntry],
     read: &mut Vec<(String, Option<Value<'gc>>)>,
 ) {
-    let mut shown: HashSet<_, IdentityBuildHasher> = HashSet::default();
-    for entry in metadata.variables_at(reader.program_counter) {
-        if shown.insert(entry.name) {
+    let mut named: HashSet<_, IdentityBuildHasher> = HashSet::default();
+    for entry in shown {
+        if named.insert(entry.name) {
             read.push((entry.name.to_string(), reader.place(entry.place)));
         }
     }

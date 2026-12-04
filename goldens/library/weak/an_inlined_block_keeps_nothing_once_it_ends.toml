@@ -1,5 +1,7 @@
 rules = ["runtime.memory.weak", "runtime.memory.ephemeron", "vm.compiler.inlined-temporaries-fresh"]
 stdout = '''
+nil nil
+not a Boolean
 nil
 nil
 nil

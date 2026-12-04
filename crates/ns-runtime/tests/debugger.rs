@@ -1930,6 +1930,94 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `SPLIT_TEMPORARY` with a second split block inside the first and an
+/// inlined loop between them, the conditional's arm writing both blocks'
+/// temporaries: under the optimized lowering the first turn runs both
+/// blocks' first copies, and the second goes on, from the fallback path,
+/// in the outer block's second copy, in the inner block's second copy in
+/// the fragment of the loop between.
+const NESTED_SPLIT_TEMPORARIES: &str = indoc! {"
+    class NestedSplitting = Object new () (
+      class Keeper = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      public run = (
+        | turn ::= 0. keeper = Keeper new. total ::= 0. |
+        [turn < 2] whileTrue: [
+          | seen step |
+          seen:: turn.
+          step:: 0.
+          [step > 0] whileFalse: [
+            | inner receiver |
+            inner:: seen.
+            receiver:: turn = 0 ifTrue: [true] ifFalse: [keeper].
+            receiver ifTrue: [inner:: inner + 100. seen:: seen + inner].
+            total:: total + inner + seen.
+            step:: 1
+          ].
+          turn:: turn + 1
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A breakpoint in the inner of two split blocks with a loop between
+    /// them stops in the copy each turn runs, and each stop shows both
+    /// blocks' temporaries where that copy keeps them -- registers in the
+    /// first turn, the turn's vectors in the second -- and sets them so
+    /// that the turn goes on with what was set.
+    // spec: vm.compiler.inlined-temporaries-split
+    fn nested_split_blocks_with_a_loop_between_show_and_set_their_temporaries(lowering) {
+        let (mut interpreter, class) = interpreted(NESTED_SPLIT_TEMPORARIES, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let offset = line_start(NESTED_SPLIT_TEMPORARIES, "total:: total + inner + seen.");
+        let (shown_values, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "NestedSplitting", vec![offset]),
+            |remote| {
+                let (id, _) = resolved(&expect_breakpoints(remote, "NestedSplitting"));
+                let mut shown_values = Vec::new();
+                for (inner, seen) in [("1000", "10000"), ("2000", "20000")] {
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let stopped = variables(remote, Command::Variables { frame: 0 });
+                    shown_values.push((
+                        value_of(&stopped, "inner").label.clone(),
+                        value_of(&stopped, "seen").label.clone(),
+                    ));
+                    for (name, written) in [("inner", inner), ("seen", seen)] {
+                        match request(
+                            remote,
+                            Command::SetVariable {
+                                frame: 0,
+                                name: String::from(name),
+                                expression: String::from(written),
+                            },
+                        ) {
+                            Event::VariableSet(variable) => {
+                                assert_eq!(shown(&variable).label, written);
+                            }
+                            other => panic!("{name} was expected to be set, not {other:?}"),
+                        }
+                    }
+                    continue_stopped(remote);
+                }
+                shown_values
+            },
+        );
+        let shown_values: Vec<(&str, &str)> = shown_values
+            .iter()
+            .map(|(inner, seen)| (inner.as_str(), seen.as_str()))
+            .collect();
+        assert_eq!(shown_values, [("100", "100"), ("101", "102")]);
+        assert_eq!(answered(&mut interpreter, result), 33000);
+    }
+}
+
 /// A block stored by a method that returned, evaluated afterwards and
 /// stopped in a loop inside it. It reads `limit`, which the optimized
 /// lowering copies into it and the reference lowering reads from the
@@ -15055,6 +15143,119 @@ mod evaluation {
             }
             let (reading, _) = kept_block_variables(lowering, KEPT_READING_ITS_TURN);
             assert_eq!(value_of(&reading, "turn").label, "0");
+        }
+    }
+
+    /// A block made and run in the one evaluation of an inlined block the
+    /// method evaluates once, reading none of its temporaries.
+    const RUN_IN_ITS_EVALUATION: &str = indoc! {"
+        class Once = Object new () (
+          public run = (
+            | index |
+            index:: 7.
+            true ifTrue: [
+              | turn |
+              turn:: index + 1.
+              [
+                | spin |
+                spin:: 0.
+                [true] whileTrue: [spin:: spin + 1].
+                0
+              ] value.
+              turn
+            ].
+            ^index
+          )
+        ) : ()
+    "};
+
+    /// `RUN_IN_ITS_EVALUATION` with the block kept and run once the
+    /// evaluation ended.
+    const RUN_AFTER_ITS_EVALUATION: &str = indoc! {"
+        class Once = Object new () (
+          public run = (
+            | index kept |
+            index:: 7.
+            true ifTrue: [
+              | turn |
+              turn:: index + 1.
+              kept:: [
+                | spin |
+                spin:: 0.
+                [true] whileTrue: [spin:: spin + 1].
+                0
+              ].
+              turn
+            ].
+            kept value.
+            ^index
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// A block not handed a temporary of the inlined block it was made
+        /// in names it while the method, which evaluates that block once,
+        /// still stands in it: the method's own register holds the one
+        /// evaluation's, which the block shows and sets, and which the
+        /// method then shows as set. Run once the evaluation ended, the
+        /// block names it no more under the optimized lowering, whose
+        /// frame set it to nil; the reference lowering's frame of the
+        /// evaluation returned without keeping its registers, and its
+        /// `turn` is named as not available.
+        // spec: vm.compiler.inlined-temporaries-fresh
+        fn a_block_of_an_evaluation_run_once_names_its_temporary_while_it_runs(lowering) {
+            let (shown, set, in_the_method) =
+                while_stopped_under(lowering, RUN_IN_ITS_EVALUATION, |remote| {
+                    let frames = stack_trace(remote);
+                    let has = |frame: usize, name: &str| {
+                        names(&variables(remote, Command::Variables { frame })).contains(&name)
+                    };
+                    let block = (0..frames.len())
+                        .find(|frame| has(*frame, "spin"))
+                        .expect("the block's frame");
+                    let shown = value_of(
+                        &variables(remote, Command::Variables { frame: block }),
+                        "turn",
+                    )
+                    .label
+                    .clone();
+                    let set = set_label(remote, block, "turn", "40");
+                    let holder = (block + 1..frames.len())
+                        .find(|frame| has(*frame, "turn"))
+                        .expect("the frame that holds turn");
+                    let in_the_method = value_of(
+                        &variables(remote, Command::Variables { frame: holder }),
+                        "turn",
+                    )
+                    .label
+                    .clone();
+                    (shown, set, in_the_method)
+                });
+            assert_eq!(shown, "8");
+            assert_eq!(set, "40");
+            assert_eq!(in_the_method, "40");
+            let after = while_stopped_under(lowering, RUN_AFTER_ITS_EVALUATION, |remote| {
+                let frames = stack_trace(remote);
+                let block = (0..frames.len())
+                    .find(|frame| {
+                        names(&variables(remote, Command::Variables { frame: *frame }))
+                            .contains(&"spin")
+                    })
+                    .expect("the block's frame");
+                variables(remote, Command::Variables { frame: block })
+            });
+            match lowering {
+                Lowering::Optimized => assert!(
+                    !names(&after).contains(&"turn"),
+                    "an ended evaluation's turn is shown: {:?}",
+                    names(&after)
+                ),
+                Lowering::Reference => assert!(
+                    named(&after, "turn").value.shown().is_none(),
+                    "a returned frame's turn is shown"
+                ),
+            }
         }
     }
 }

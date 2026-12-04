@@ -169,11 +169,14 @@ pub(crate) struct Collecting<'a> {
 }
 
 /// The temporaries an inlined block declares, as the debugger's metadata
-/// names them, by the block's span.
+/// names them, by the block's span, and whether its frame evaluates it at
+/// most once per activation: in none of the frame's inlined loops, and as
+/// no loop's condition or body (`VariableEntry::while_its_block_runs`).
 #[derive(Clone)]
 pub(crate) struct InlinedNames {
     span: Span,
     names: Rc<[DeclaredVariable]>,
+    once: bool,
 }
 
 /// The tables a collecting `Lowerer` builds as it lowers its body.
@@ -693,16 +696,27 @@ pub(crate) struct Lowerer<'a> {
     /// innermost last, each with the fallback paths that make its vector
     /// and jump into its second copy.
     split_blocks: Vec<SplitBlock>,
-    /// Where each conditional's fallback path starts, by the conditional's
-    /// send's span and the split blocks vectorized there, in source order:
-    /// what a fallback path's jump into a second copy lands at.
-    fallback_labels: HashMap<(Span, Vec<Span>), u32>,
-    /// The conditionals, by their send's span, whose fallback paths a
-    /// split block's first copy jumps into the second copy being lowered
-    /// now at: their fallback paths here are where those jumps land, and
-    /// a loop around one of them is lowered as a fragment and a loop
-    /// (`lower_while`).
-    resuming: Vec<Span>,
+    /// The split blocks whose second copy is being lowered right now and
+    /// whose jumps can still land here, outermost first: inside a loop
+    /// lowered whole none can, since every jump into a second copy comes
+    /// from outside it (`lower_while`).
+    resuming: Vec<ResumedCopy>,
+    /// The inlined loops of this frame being lowered right now -- a
+    /// fragment counted too: a block lowered while any is evaluates more
+    /// than once per activation.
+    loops_lowered: usize,
+}
+
+/// A split block's second copy being lowered (`Lowerer::resuming`): the
+/// conditionals its first copy's fallback paths jump in at, and where
+/// each one's fallback path starts in this copy, by the conditional's
+/// send's span and the split blocks vectorized there, in source order.
+/// The labels are this copy's alone, so that the copies of a nested
+/// block -- lowered again inside every fragment and loop of this one --
+/// can neither drop nor replace a label this copy's jumps land at.
+struct ResumedCopy {
+    conditionals: Vec<Span>,
+    labels: HashMap<(Span, Vec<Span>), u32>,
 }
 
 /// A loop `Lowerer::lower_loop` lowered: the register it answers, its
@@ -914,8 +928,8 @@ impl<'a> Lowerer<'a> {
             ended_inlined: Vec::new(),
             vectorized: Vec::new(),
             split_blocks: Vec::new(),
-            fallback_labels: HashMap::new(),
             resuming: Vec::new(),
+            loops_lowered: 0,
         }
     }
 
@@ -2903,22 +2917,21 @@ impl<'a> Lowerer<'a> {
             if let Some(from) = split_block.jumps.iter().map(|jump| jump.item).min() {
                 let over = self.emit(Instruction::Jump { target: 0 });
                 let second_start = self.here();
-                // A label of an earlier copy of this block -- inside a loop
-                // lowered twice, or an enclosing block's two copies -- is
-                // no jump's from this one.
-                self.fallback_labels
-                    .retain(|(_, mode), _| !mode.contains(&block.span));
                 self.vectorized.push(block.span);
-                let resuming = std::mem::replace(
-                    &mut self.resuming,
-                    split_block
+                self.resuming.push(ResumedCopy {
+                    conditionals: split_block
                         .jumps
                         .iter()
                         .map(|jump| jump.conditional)
                         .collect(),
-                );
+                    labels: HashMap::new(),
+                });
                 let second = self.lower_inline_items(block, use_, mark, from);
-                self.resuming = resuming;
+                let labels = self
+                    .resuming
+                    .pop()
+                    .expect("internal: a split block's second copy was not opened")
+                    .labels;
                 debug_assert!(
                     self.too_large.is_some() || second == result,
                     "internal: the two copies of a split block answer different registers"
@@ -2936,7 +2949,7 @@ impl<'a> Lowerer<'a> {
                 let join = self.here();
                 self.patch_target(over, continue_at.unwrap_or(join));
                 for jump in split_block.jumps {
-                    match self.fallback_labels.get(&(jump.conditional, jump.mode)) {
+                    match labels.get(&(jump.conditional, jump.mode)) {
                         Some(target) => {
                             let target = *target;
                             self.patch_target(jump.jump, target);
@@ -3004,6 +3017,7 @@ impl<'a> Lowerer<'a> {
             collected.open_inlined.push(InlinedNames {
                 span: block.span,
                 names: declared_variables(Vec::new(), &block.body.temporaries),
+                once: self.loops_lowered == 0,
             });
         }
         start
@@ -3125,9 +3139,18 @@ impl<'a> Lowerer<'a> {
         arms: &[&ast::BlockExpression],
     ) -> (u16, bool) {
         let mode = self.vectorized_mode();
-        if self.resuming.contains(&send.span) {
-            let here = self.here();
-            self.fallback_labels.insert((send.span, mode.clone()), here);
+        let here = self.here();
+        // Every second copy being lowered whose jumps come in at this
+        // conditional lands here -- an enclosing block's too, whose jump
+        // carries the vectors of the blocks between.
+        for copy in &mut self.resuming {
+            if copy.conditionals.contains(&send.span) {
+                let earlier = copy.labels.insert((send.span, mode.clone()), here);
+                debug_assert!(
+                    earlier.is_none(),
+                    "internal: a conditional's fallback path lowered twice where a second copy's jumps can land"
+                );
+            }
         }
         let needed: Vec<Span> = arms
             .iter()
@@ -3217,10 +3240,15 @@ impl<'a> Lowerer<'a> {
     /// value was moved or tested before.
     fn end_inlined_temporaries(&mut self, mark: usize, emit: bool) {
         let ended: Vec<Span> = self.ended_inlined.drain(mark..).collect();
-        if !emit {
-            return;
+        if emit {
+            self.emit_nil_temporaries(&ended);
         }
-        for span in ended {
+    }
+
+    /// Each temporary's register and the vector register of each of the
+    /// inlined blocks `spans` set to nil (`end_inlined_temporaries`).
+    fn emit_nil_temporaries(&mut self, spans: &[Span]) {
+        for &span in spans {
             let scope =
                 self.layout.inlined_scope(span).cloned().expect(
                     "internal: an inlined block with temporaries the layout did not lay out",
@@ -3629,6 +3657,7 @@ impl<'a> Lowerer<'a> {
         let resumes = self
             .resuming
             .iter()
+            .flat_map(|copy| &copy.conditionals)
             .any(|conditional| span.start <= conditional.start && conditional.end <= span.end);
         if !resumes {
             let lowered = self.lower_loop(condition, body, true);
@@ -3675,6 +3704,7 @@ impl<'a> Lowerer<'a> {
         let loop_start = self.here();
         let mut blocks = Vec::new();
         let ended = self.ended_inlined.len();
+        self.loops_lowered += 1;
         let guard = condition.map(|(condition, while_true)| {
             let guard_register =
                 self.lower_inline_block_measured(condition, ValueUse::Read, &mut blocks);
@@ -3711,16 +3741,34 @@ impl<'a> Lowerer<'a> {
         if let Some((guard_register, not_boolean_jump, exit_jump)) = guard {
             let fallback_label = self.here();
             self.patch_target(not_boolean_jump, fallback_label);
+            // The handlers the signal runs see no temporary of the
+            // condition's evaluation, which ended with its value, nor of the
+            // body's last turn, as no activation of either block is left
+            // once the real loop signals. The value, which may be one of
+            // them, is moved out first.
+            let ended: Vec<Span> = self.ended_inlined[ended..].to_vec();
+            let signalled = if ended.is_empty() {
+                guard_register
+            } else {
+                let moved = self.allocate_scratch();
+                self.emit(Instruction::Move {
+                    destination: moved,
+                    source: guard_register,
+                });
+                self.emit_nil_temporaries(&ended);
+                moved
+            };
             // The signal ends its path, like a return: nothing writes
             // `destination` after it, and the end label is reached only by
             // the exit branch.
-            self.emit_signal_non_boolean(guard_register);
+            self.emit_signal_non_boolean(signalled);
             let label = self.here();
             if own {
                 self.patch_target(exit_jump, label);
             }
             exit_label = Some(label);
         }
+        self.loops_lowered -= 1;
         // Once, where the loop is left: a turn's temporaries are set afresh
         // at the next turn's start, so nothing is nilled per turn.
         self.end_inlined_temporaries(ended, guard.is_some() && own);
@@ -3904,6 +3952,7 @@ impl<'a> Lowerer<'a> {
                         place: variable_place(access),
                         copied_by: copied_by(access),
                         scope: Some(range.clone()),
+                        while_its_block_runs: false,
                     }
                 })
                 .collect::<Vec<_>>()
@@ -3923,6 +3972,7 @@ impl<'a> Lowerer<'a> {
                         place: variable_place(access),
                         copied_by: copied_by(access),
                         scope: None,
+                        while_its_block_runs: false,
                     }
                 });
         // Collected alongside the names, one entry per enclosing frame.
@@ -3944,12 +3994,16 @@ impl<'a> Lowerer<'a> {
                     .expect("internal: more block nesting than the parser admits");
                 // The frame's inlined blocks around this body, innermost
                 // first; this body's copied values are no copies its own
-                // `MakeClosure`s make. Only a temporary this body, or a frame
-                // between it and this one, was handed is listed: the frame's
-                // own register holds whichever evaluation runs now, which
-                // need not be the one this body was made in, and a body
-                // handed none of them names none, so nothing reads or writes
-                // another evaluation's temporary through it.
+                // `MakeClosure`s make. A temporary this body, or a frame
+                // between it and this one, was handed is listed as such. The
+                // frame's own register or vector holds whichever evaluation
+                // runs now, which need not be the one this body was made in:
+                // a temporary read there is listed only for a block the
+                // frame evaluates at most once per activation, and shown
+                // only while the frame stands in it -- in either copy of a
+                // split block, each copy's place listed -- so that nothing
+                // reads or writes another evaluation's temporary through it
+                // (`VariableEntry::while_its_block_runs`).
                 let around: Vec<VariableEntry> = inlined_names
                     .iter()
                     .rev()
@@ -3958,17 +4012,36 @@ impl<'a> Lowerer<'a> {
                             .names
                             .iter()
                             .enumerate()
-                            .filter_map(move |(index, declared)| {
-                                let access = self
-                                    .inlined_variable_access(block.span, super::local_index(index));
-                                (access_hops(access) < hops).then(|| VariableEntry {
-                                    name: declared.name,
-                                    assignable: declared.assignable,
-                                    depth: hops,
-                                    place: variable_place(access),
-                                    copied_by: Box::new([]),
-                                    scope: None,
-                                })
+                            .flat_map(move |(index, declared)| {
+                                let index = super::local_index(index);
+                                let access = self.inlined_variable_access(block.span, index);
+                                let entry =
+                                    |access: Access, while_its_block_runs: bool| VariableEntry {
+                                        name: declared.name,
+                                        assignable: declared.assignable,
+                                        depth: hops,
+                                        place: variable_place(access),
+                                        copied_by: Box::new([]),
+                                        scope: None,
+                                        while_its_block_runs,
+                                    };
+                                if access_hops(access) < hops {
+                                    return vec![entry(access, false)];
+                                }
+                                if !block.once {
+                                    return Vec::new();
+                                }
+                                let vectorized = layout
+                                    .inlined_scope(block.span)
+                                    .filter(|scope| scope.split)
+                                    .map(|scope| {
+                                        access_through(hops, scope.vectorized_location(index))
+                                    })
+                                    .filter(|vectorized| *vectorized != access);
+                                std::iter::once(access)
+                                    .chain(vectorized)
+                                    .map(|access| entry(access, true))
+                                    .collect()
                             })
                     })
                     .collect();
@@ -4016,6 +4089,7 @@ impl<'a> Lowerer<'a> {
                                 place: variable_place(access),
                                 copied_by: Box::new([]),
                                 scope: None,
+                                while_its_block_runs: false,
                             }
                         },
                     ))

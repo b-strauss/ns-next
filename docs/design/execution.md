@@ -10682,8 +10682,11 @@ same conditional's fallback path in the second copy of the outermost such
 block, where the temporaries live in the vector until the evaluation ends:
 a read there is a `LoadVector` into the temporary's own register, a write a
 `StoreVector`. The second copy begins with the first statement, initializer
-or resolution a jump comes from, so that it is no larger than it must be;
-the first copy jumps over it to the join, or, as a loop's body, straight to
+or resolution a jump comes from, so that it is no larger than it must be:
+the jump lands at its conditional's fallback path inside that item, so the
+instructions of the item before the landing are code no path runs --
+verified, compiled by the JIT, and harmless -- and not a path a reader
+should follow. The first copy jumps over it to the join, or, as a loop's body, straight to
 the loop's head, and both nil the temporaries and the vector register where
 the evaluation ends. A fallback path jumps at most once, so at most one
 second copy follows each split block, whatever the conditionals inside it.
@@ -10693,18 +10696,37 @@ are lowered from the same tree with the same scratch marks, and the clobber
 analysis counts a read of a split temporary as a write of its register
 (`split_register_read`) in both, so both take the same protective copies.
 The landing label is keyed by the conditional's send and the set of blocks
-whose vectors exist (`fallback_labels`), since a fallback path inside nested
-split blocks exists once per combination. A loop in the second copy around
+whose vectors exist, since a fallback path inside nested split blocks exists
+once per combination, and it is recorded in the second copy being lowered
+(`ResumedCopy`, one per copy on `Lowerer::resuming`): every second copy
+being lowered whose jumps come in at the conditional records the fallback
+path lowered there -- an outer block's copy too, for its jump, which carries
+the vectors of the blocks between -- each in its own table, and a copy's
+jumps are patched from that table alone. A loop in the second copy around
 such a conditional would have the jump enter it past its head, which the
 leftover analysis refuses (`bytecode::leftovers`): `lower_while` lowers it
 once more before the loop, as a fragment that runs the rest of the turn the
 jump left and goes on at the loop's head or its exit, the jump landing in the
-fragment.
+fragment; the loop itself is lowered with no second copy's jumps landing in
+it, which come from outside it. So a split block inside another with a loop
+between is lowered again in the fragment and in the loop, each copy with
+second copies and labels of its own, and the outer block's jump lands in the
+fragment's copy, never in the loop's, which the inner block's own jumps of
+that turn land in
+(`goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns`,
+`inlined_temporaries_split_in_a_loops_condition.ns`,
+`inlined_temporaries_split_siblings_behind_loops.ns`).
 
-The size limit, `SPLIT_SIZE_LIMIT`, bounds the code the second copy adds:
-a block whose syntax nodes, those of the split blocks inside it counted
-twice, come to more than 128 keeps the vector at every evaluation, a turn
-of many statements gaining little from the vector's one allocation
+The size limit, `SPLIT_SIZE_LIMIT`, bounds the code the block's lowering
+emits, counted from above in expression nodes (`capture::Walker::lowered_size`,
+over the regions the walk records -- inlined blocks with temporaries,
+inlined loops, real blocks and the conditionals whose fallback paths may
+jump): both copies, each with every block inside it, a block split inside it
+twice too, and in a second copy each inlined loop around such a conditional
+once more as its fragment, nested loops compounding, so that the code inside
+`d` of them counts `d + 2` times; the second copy is counted whole. A block
+whose code comes to more than 256 keeps the vector at every evaluation, a
+turn of many statements gaining little from the vector's one allocation
 (`goldens/language/block/inlined_temporaries_kept_past_the_split_limit.ns`).
 A body that grows past the instruction limit with its blocks split is
 compiled again with none split (`compiler::lower_family`,

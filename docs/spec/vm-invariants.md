@@ -1619,11 +1619,18 @@ block has given its value -- every register of its temporaries and its
 vector register are nil, so that the frame keeps nothing an ended
 evaluation held, as a block's activation keeps nothing once it returned
 (`runtime.memory.weak`); a loop sets them once, where it is left, never
-at each turn. The debugger names each temporary over its block's
-instructions only, and in a block made inside it only where that block,
-or a frame between it and the frame that lowers the inlined block, was
-handed the temporary: a block made in one evaluation never shows,
-evaluates in or assigns another's.
+at each turn, and once more on the path that signals
+`NonBooleanReceiver` for a condition's value that is no Boolean, the
+condition's and the last turn's body's alike, after the value the signal
+carries was moved out of them. The debugger names each temporary over
+its block's instructions only, and in a block made inside it where that
+block, or a frame between it and the frame that lowers the inlined
+block, was handed the temporary, or else, read in the lowering frame's
+own register or vector, only for an inlined block that frame evaluates
+at most once per activation -- in none of its inlined loops, and as no
+loop's condition or body -- and only while that frame runs and stands
+in the block: a block made in one evaluation never shows, evaluates in
+or assigns another's.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
@@ -1633,19 +1640,31 @@ Protects:
 r[vm.compiler.inlined-temporaries-split]
 An inlined block whose temporaries need the indirection vector only for
 the fallback closures of the conditionals inside it -- no real block
-reaches one of them -- is split, while its code lowered twice stays
+reaches one of them -- is split, while the code its lowering emits stays
 within a fixed size, and is otherwise given its vector at every
-evaluation (`vm.compiler.inlined-temporaries-fresh`). Its first copy keeps
+evaluation (`vm.compiler.inlined-temporaries-fresh`). That code, counted
+from above, is both copies, each with every block inside it -- a block
+split inside it twice -- and in a second copy every inlined loop around a
+conditional whose fallback path may jump there once more, as the
+fragment the jump lands in, so that the code inside `d` such nested
+loops counts `d + 2` times. Its first copy keeps
 the temporaries in their registers and makes no vector; a conditional's
 fallback path in it makes the evaluation's vector, stores every split
 temporary's register into it and goes on in the second copy, at the same
 conditional's fallback path, where the temporaries live in the vector
 until the evaluation ends. The two copies allocate every register alike,
-so the jump finds every value where the first copy left it; a loop
+so the jump finds every value where the first copy left it: the second
+copy's read of a split temporary loads it into the temporary's own
+register, and in both copies such a read counts as a write of that
+register, so that both take the same protective copies of it
+(`vm.compiler.value-register`). A loop
 around such a conditional in the second copy is lowered once more before
 it, as the rest of the turn the jump left, so that the jump enters no
 loop past its head. Each conditional's fallback path jumps at most once,
-into the copy of the outermost block whose vector it makes; the copies
+into the copy of the outermost block whose vector it makes, and lands at
+the fallback path lowered in that very copy -- in the fragment of every
+loop between, never in a copy of a block inside it lowered within a
+loop -- whatever the blocks between lower again; the copies
 join where the evaluation ends, both nilling the temporaries and the
 vector register there. A body that grows past the instruction limit with
 its blocks split is compiled again with none split. A statement lowered

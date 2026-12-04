@@ -411,6 +411,7 @@ fn factory_again(declaration: &ast::ClassDeclaration) -> FactoryAgain {
                 place: VariablePlace::Register(u16::try_from(position).ok()?),
                 copied_by: Box::new([]),
                 scope: None,
+                while_its_block_runs: false,
             })
         })
         .collect();

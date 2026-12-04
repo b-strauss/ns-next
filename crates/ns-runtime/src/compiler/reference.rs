@@ -1380,6 +1380,7 @@ impl<'a> Body<'a> {
                 place: VariablePlace::Register(self.local_register(0, super::local_index(index))),
                 copied_by: Box::new([]),
                 scope: None,
+                while_its_block_runs: false,
             });
         let enclosing = self
             .enclosing_variable_names
@@ -1404,6 +1405,7 @@ impl<'a> Body<'a> {
                         },
                         copied_by: Box::new([]),
                         scope: None,
+                        while_its_block_runs: false,
                     })
             });
         own.chain(enclosing).collect()

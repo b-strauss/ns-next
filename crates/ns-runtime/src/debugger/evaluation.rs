@@ -348,7 +348,7 @@ fn compile_with(
     }
     let (code, _, metadata) = stack::body(mutator, stack_frame);
     let metadata = metadata.ok_or(NO_SOURCE)?;
-    let in_scope = metadata.variables_at(stack::program_counter(&mutator.heap, stack_frame));
+    let in_scope = stack::shown_variables(mutator, stack_frame, &metadata);
     let mut expression = body(&in_scope)?;
     let chain: Vec<(Symbol, HashSet<Symbol>)> =
         declaration_chain(mutator, &origin.mixin).ok_or(NO_SOURCE)?;

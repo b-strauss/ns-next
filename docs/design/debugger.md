@@ -1185,7 +1185,22 @@ whole body, `nil` from its start. The temporary of a block the body
 lowers inline carries its block's instruction range (`VariableEntry::scope`),
 from the first instruction after the block resets it to the block's end, that
 end included, where a frame waiting on a send that ends the block stands;
-a frame elsewhere neither shows nor evaluates in nor assigns it.
+a frame elsewhere neither shows nor evaluates in nor assigns it. A block
+made inside such an inlined block that was not handed one of its
+temporaries reads it, if at all, in the register or vector of the frame
+that lowers the inlined block, which holds the evaluation running now: its
+entry (`VariableEntry::while_its_block_runs`) is listed only when that frame
+evaluates the block at most once per activation -- in none of its inlined
+loops, and as no loop's condition or body -- and the block's frame shows,
+evaluates in and assigns it only while that frame runs and stands where its
+own entry for the place is in scope (`stack::shown_variables`), so that the
+one evaluation running is the one the block was made in. A split block's
+temporary is listed at both places, its register and its vector slot, each
+shown where the lowering frame stands in the copy that keeps it there. A
+debugger's restart of that frame begins the activation again, the same one,
+so a block made before the restart and run after it, while the frame stands
+in the block again, shows that later evaluation's temporary: a restart is the
+debugger's own rewriting of the frame, which no program makes.
 
 A frame without metadata keeps its name, which comes from its
 declaration, not from the text: a frame of an image without source shows
@@ -1232,11 +1247,16 @@ temporaries of the blocks the body lowers inline first, each in scope over
 its block's instructions only (`VariableEntry::scope`), the innermost
 block's first, then the body's own, parameters before temporaries, then each
 enclosing scope's outward, an enclosing frame's inlined blocks around the
-body before its own, each temporary of them only where the body or a frame
-between it and that frame was handed it: the frame's own register holds the
-evaluation running now, which need not be the one the body was made in -- a
-frame shows, evaluates in and assigns only the
-variables in scope at its program counter (`BodyMetadata::variables_at`) --, and, for a factory, the header's factory pattern
+body before its own, each temporary of them where the body or a frame
+between it and that frame was handed it, and otherwise read in that frame's
+own register or vector only for a block it evaluates at most once per
+activation, while it stands there (`VariableEntry::while_its_block_runs`):
+the frame's own register holds the evaluation running now, which need not
+be the one the body was made in -- a frame shows, evaluates in and assigns
+only the variables in scope at its program counter
+(`BodyMetadata::variables_at`) and, of those, the ones of the second kind
+only while the frame that lowers their block stands in it
+(`stack::shown_variables`) --, and, for a factory, the header's factory pattern
 (`factory_pattern`), for an initializer body the same, where its header
 stop stands (`header_pattern`). Every span is in the module's current text (decision
 11).

@@ -1,0 +1,191 @@
+/// An inlined block with temporaries as an inlined loop's condition, inside
+/// or around another such block, a conditional in it whose receiver is not
+/// a Boolean in some turns: its arm is sent as a real closure that reads
+/// and writes the temporaries of the evaluation that made it, kept by the
+/// receiver and run once more after the loop. Every shape answers as the
+/// blocks were real closures.
+///
+/// conditionInside: the inner block is a unary `whileFalse`'s condition,
+/// after a conditional of the outer block. conditionOutside: the outer
+/// block is a unary `whileTrue`'s condition. conditionAndBody: the inner
+/// loop's condition and body each have temporaries and a conditional.
+class InlinedTemporariesSplitInALoopsCondition = Object new (
+  |
+    transcript ::= nil.
+  |
+) (
+  class NotABoolean = Object new (
+    |
+      public kept ::= nil.
+    |
+  ) (
+    /// Keeps `block` and answers its value.
+    public ifTrue: block ifFalse: other = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public ifFalse: other ifTrue: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public ifTrue: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public ifFalse: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public and: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public or: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Answers the value of the block kept last, run again, or nil.
+    public again = (
+      ^kept isNil ifTrue: [nil] ifFalse: [kept value].
+    )
+  )
+
+  conditionInside: receiver = (
+    |
+      turn ::= 0.
+    |
+    [turn >= 3] whileFalse: [
+      |
+        total
+        answer
+      |
+      total:: turn.
+      answer:: (turn = 1 ifTrue: [receiver] ifFalse: [false]) ifFalse: [
+        total:: total + 50.
+        total.
+      ] ifTrue: [
+        total:: total - 50.
+        total.
+      ].
+      [
+        |
+          inner
+        |
+        inner:: total.
+        (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+          inner:: inner + 1.
+          total:: total + inner.
+        ].
+        inner < 1000.
+      ] whileFalse.
+      transcript
+          show: total printString;
+          show: ' ';
+          show: answer printString;
+          newLine.
+      turn:: turn + 1.
+    ].
+  )
+
+  conditionOutside: receiver = (
+    |
+      turn ::= 0.
+    |
+    [
+      |
+        total
+        step
+      |
+      total:: turn.
+      step:: 0.
+      [step > 0] whileFalse: [
+        |
+          inner
+        |
+        inner:: total.
+        (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+          inner:: inner + 1.
+          total:: total + inner.
+        ].
+        step:: 1.
+      ].
+      transcript
+          show: total printString;
+          newLine.
+      turn:: turn + 1.
+      turn < 4.
+    ] whileTrue.
+  )
+
+  conditionAndBody: receiver = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        total
+        step
+      |
+      total:: turn.
+      step:: 0.
+      [
+        |
+          inner
+        |
+        inner:: step.
+        (turn = 1 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+          inner:: inner + 1.
+          total:: total + inner.
+        ].
+        inner < 3.
+      ] whileTrue: [
+        |
+          other
+        |
+        other:: total.
+        (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+          other:: other + 10.
+          total:: other.
+        ].
+        step:: step + 1.
+      ].
+      transcript
+          show: total printString;
+          newLine.
+      turn:: turn + 1.
+    ].
+  )
+
+  public main: platform args: arguments = (
+    |
+      receiver
+    |
+    transcript:: platform transcript.
+    receiver:: NotABoolean new.
+    self conditionInside: receiver.
+    transcript
+        show: receiver again printString;
+        newLine.
+    receiver:: NotABoolean new.
+    self conditionOutside: receiver.
+    transcript
+        show: receiver again printString;
+        newLine.
+    receiver:: NotABoolean new.
+    self conditionAndBody: receiver.
+    transcript
+        show: receiver again printString;
+        newLine.
+  )
+)

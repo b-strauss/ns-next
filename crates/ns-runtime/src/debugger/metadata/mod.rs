@@ -228,6 +228,17 @@ pub(crate) struct VariableEntry {
     /// send that ends the block stands at. `None` for every other variable,
     /// in scope over the whole body.
     pub(crate) scope: Option<Range<u32>>,
+    /// Whether the variable is shown only while the frame `depth` hops
+    /// out runs and stands where its own entry for the same place is in
+    /// scope (`stack::shown_variables`): a temporary of an inlined block
+    /// that frame lowers and this body was not handed, read in that
+    /// frame's own register or vector, which hold whichever evaluation of
+    /// the block runs now. The frame evaluates the block at most once per
+    /// activation -- in none of its inlined loops, and as no loop's
+    /// condition or body -- so while it stands in the block that
+    /// evaluation is the one this body was made in. False for every other
+    /// variable.
+    pub(crate) while_its_block_runs: bool,
 }
 
 impl VariableEntry {

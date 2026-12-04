@@ -1,0 +1,232 @@
+/// Inlined blocks with temporaries side by side inside another, each
+/// behind an inlined loop, their conditionals' receivers not Booleans in
+/// some turns: each arm is sent as a real closure that reads and writes the
+/// temporaries of the evaluation that made it, kept by the receiver and run
+/// once more after the loop. Every shape answers as the blocks were real
+/// closures.
+///
+/// siblings: two loops, each with its own block. outerOnly: one conditional
+/// writes only the outer block's temporary, a later one both, and one
+/// after the loop the outer block's. andOr: `and:` and `or:` arms.
+/// innerRead: the inner block's temporary is read after the conditional.
+class InlinedTemporariesSplitSiblingsBehindLoops = Object new (
+  |
+    transcript ::= nil.
+  |
+) (
+  class NotABoolean = Object new (
+    |
+      public kept ::= nil.
+    |
+  ) (
+    /// Keeps `block` and answers its value.
+    public ifTrue: block ifFalse: other = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public ifFalse: other ifTrue: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public ifTrue: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public ifFalse: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public and: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Keeps `block` and answers its value.
+    public or: block = (
+      kept:: block.
+      ^block value.
+    )
+
+    /// Answers the value of the block kept last, run again, or nil.
+    public again = (
+      ^kept isNil ifTrue: [nil] ifFalse: [kept value].
+    )
+  )
+
+  siblings: receiver = (
+    |
+      turn ::= 0.
+    |
+    [turn < 4] whileTrue: [
+      |
+        total
+        step
+      |
+      total:: turn.
+      step:: 0.
+      [step > 0] whileFalse: [
+        |
+          inner
+        |
+        inner:: total.
+        (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+          inner:: inner + 1.
+          total:: total + inner.
+        ].
+        step:: 1.
+      ].
+      [step > 1] whileFalse: [
+        |
+          second
+        |
+        second:: total.
+        (turn = 3 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+          second:: second + 100.
+          total:: total + second.
+        ].
+        (turn = 1 ifTrue: [receiver] ifFalse: [false]) ifFalse: [
+          second:: second + 1000.
+          total:: total + second.
+        ].
+        step:: 2.
+      ].
+      transcript
+          show: total printString;
+          newLine.
+      turn:: turn + 1.
+    ].
+  )
+
+  outerOnly: receiver = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        total
+        step
+      |
+      total:: turn.
+      step:: 0.
+      [step > 1] whileFalse: [
+        |
+          inner
+        |
+        inner:: step.
+        (turn = 1 ifTrue: [receiver] ifFalse: [true]) ifTrue: [total:: total + 10].
+        (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+          inner:: inner + 1.
+          total:: total + inner.
+        ].
+        step:: step + 1.
+      ].
+      (turn = 0 ifTrue: [receiver] ifFalse: [true]) ifTrue: [total:: total + 1000].
+      transcript
+          show: total printString;
+          newLine.
+      turn:: turn + 1.
+    ].
+  )
+
+  andOr: receiver = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        total
+        step
+      |
+      total:: turn.
+      step:: 0.
+      [step > 0] whileFalse: [
+        |
+          inner
+        |
+        inner:: total.
+        (turn = 1 ifTrue: [receiver] ifFalse: [true]) and: [
+          inner:: inner + 1.
+          total:: total + inner.
+          true.
+        ].
+        (turn = 2 ifTrue: [receiver] ifFalse: [false]) or: [
+          inner:: inner + 5.
+          total:: total + inner.
+          true.
+        ].
+        step:: 1.
+      ].
+      transcript
+          show: total printString;
+          newLine.
+      turn:: turn + 1.
+    ].
+  )
+
+  innerRead: receiver = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        total
+        step
+      |
+      total:: turn.
+      step:: 0.
+      [step > 0] whileFalse: [
+        |
+          inner
+        |
+        inner:: total * 10.
+        (turn = 1 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+          inner:: inner + 1.
+          total:: total + inner.
+        ].
+        transcript
+            show: inner printString;
+            show: ' '.
+        step:: 1.
+      ].
+      transcript
+          show: total printString;
+          newLine.
+      turn:: turn + 1.
+    ].
+  )
+
+  public main: platform args: arguments = (
+    |
+      receiver
+    |
+    transcript:: platform transcript.
+    receiver:: NotABoolean new.
+    self siblings: receiver.
+    transcript
+        show: receiver again printString;
+        newLine.
+    receiver:: NotABoolean new.
+    self outerOnly: receiver.
+    transcript
+        show: receiver again printString;
+        newLine.
+    receiver:: NotABoolean new.
+    self andOr: receiver.
+    transcript
+        show: receiver again printString;
+        newLine.
+    receiver:: NotABoolean new.
+    self innerRead: receiver.
+    transcript
+        show: receiver again printString;
+        newLine.
+  )
+)

@@ -59,17 +59,19 @@ impl Place {
     }
 }
 
-/// The most expression nodes a split block's code may hold once lowered
-/// twice -- its own and those of every block inside it, a block split
-/// inside it counted twice too. Splitting a block
-/// (`r[vm.compiler.inlined-temporaries-split]`) saves an allocation and a
-/// memory access per access on its Boolean path, at the price of a second
-/// copy of the block's code; past this size that copy costs more -- in
-/// the code a body carries, in the instruction cache and in the time the
-/// JIT compiles it -- than the one vector per evaluation the block falls
-/// back to, which stays as correct. 256 holds a loop body of some thirty
-/// statements twice; the loops that motivated the split hold a tenth of
-/// it.
+/// The most expression nodes a split block's code may hold as the
+/// lowering emits it: both copies, each with every block inside it, a
+/// block split inside it twice too, and in a second copy every inlined
+/// loop around a conditional whose fallback path may jump there once more,
+/// as the fragment the jump lands in (`Walker::lowered_size`, which counts
+/// the second copy whole and so bounds the code from above). Splitting a
+/// block (`r[vm.compiler.inlined-temporaries-split]`) saves an allocation
+/// and a memory access per access on its Boolean path, at the price of
+/// that code; past this size it costs more -- in the code a body carries,
+/// in the instruction cache and in the time the JIT compiles it -- than
+/// the one vector per evaluation the block falls back to, which stays as
+/// correct. 256 holds a loop body of some thirty statements twice; the
+/// loops that motivated the split hold a tenth of it.
 pub(crate) const SPLIT_SIZE_LIMIT: usize = 256;
 
 /// Whether the analysis may split an inlined block's temporaries
@@ -206,18 +208,21 @@ pub(crate) fn analyze(
         inlined_scopes: HashMap::new(),
         splitting,
         nodes: 0,
-        open_inlined: Vec::new(),
-        inlined_blocks: Vec::new(),
+        open_regions: Vec::new(),
     };
     walker.declare(BodyKey::Root, argument_count, root.temporaries);
     walker.scopes.push(Scope::Frame { key: BodyKey::Root });
+    walker.open_region(OpenKind::Frame);
     walker.local_initializers(BodyKey::Root, argument_count, root.temporaries);
     for initializer in &root.slot_initializers {
         walker.expression(initializer);
     }
     walker.statements(root.statements);
+    let root_region = walker
+        .close_region()
+        .expect("internal: the root body's region is the outermost");
     walker.scopes.pop();
-    walker.finish()
+    walker.finish(&root_region)
 }
 
 #[derive(Clone, Copy)]
@@ -286,23 +291,49 @@ struct Walker<'a> {
     /// See `Captures::inlined_scopes`.
     inlined_scopes: HashMap<BodyKey, Vec<Span>>,
     splitting: Splitting,
-    /// The expression nodes walked so far: what sizes a block.
+    /// The expression nodes walked so far: what sizes a region.
     nodes: usize,
-    /// The inlined blocks with temporaries open now, outermost first,
-    /// across frames.
-    open_inlined: Vec<Span>,
-    /// Every inlined block with temporaries, in the order the walk leaves
-    /// them -- a block after every block inside it.
-    inlined_blocks: Vec<InlinedBlock>,
+    /// The regions open now, the root body's outermost.
+    open_regions: Vec<OpenRegion>,
 }
 
-/// An inlined block with temporaries, sized for the split's limit.
-struct InlinedBlock {
-    span: Span,
-    /// Its expression nodes, every block's inside it included.
-    size: usize,
-    /// The nearest inlined block with temporaries around it.
-    around: Option<Span>,
+/// A part of the root body's code that the split's size measure weighs
+/// apart (`Walker::lowered_size`): what the lowering may emit more than
+/// once.
+enum Region {
+    /// An inlined block with temporaries, which a split lowers twice.
+    Block {
+        span: Span,
+        nodes: usize,
+        regions: Vec<Region>,
+    },
+    /// An inlined loop -- its condition and body -- which a split block's
+    /// second copy lowers twice, as a fragment and a loop, around a
+    /// conditional a jump lands at.
+    Loop { nodes: usize, regions: Vec<Region> },
+    /// A real block: a body of its own, which the frame's jumps never
+    /// enter, compiled again with every copy of the code around it.
+    Frame { nodes: usize, regions: Vec<Region> },
+    /// An inlined conditional, by its arms: one whose fallback path may
+    /// jump into a split block's second copy.
+    Conditional { arms: Vec<Span> },
+}
+
+/// A region being walked: its kind, the nodes walked before it, the
+/// regions inside it and their nodes. Its own nodes are those it holds
+/// outside them.
+struct OpenRegion {
+    kind: OpenKind,
+    start: usize,
+    regions: Vec<Region>,
+    inner_nodes: usize,
+}
+
+#[derive(Clone, Copy)]
+enum OpenKind {
+    Block(Span),
+    Loop,
+    Frame,
 }
 
 impl<'a> Walker<'a> {
@@ -618,6 +649,7 @@ impl<'a> Walker<'a> {
         match form {
             InlineForm::IfTrueIfFalse(first, second) => {
                 self.expression(&send.receiver);
+                self.note_conditional(vec![first.span, second.span]);
                 self.inlined_block(first, true, None);
                 self.inlined_block(second, true, None);
             }
@@ -626,22 +658,74 @@ impl<'a> Walker<'a> {
             | InlineForm::And(block)
             | InlineForm::Or(block) => {
                 self.expression(&send.receiver);
+                self.note_conditional(vec![block.span]);
                 self.inlined_block(block, true, None);
             }
             InlineForm::WhileTrue { condition, body }
             | InlineForm::WhileFalse { condition, body } => {
                 let number = self.next_loop;
                 self.next_loop += 1;
+                self.open_region(OpenKind::Loop);
                 self.inlined_block(condition, false, Some(number));
                 if let Some(body) = body {
                     self.inlined_block(body, false, Some(number));
                 }
+                self.close_region();
             }
             InlineForm::Repeat { body } => {
                 let number = self.next_loop;
                 self.next_loop += 1;
+                self.open_region(OpenKind::Loop);
                 self.inlined_block(body, false, Some(number));
+                self.close_region();
             }
+        }
+    }
+
+    /// Opens a region of the split's size measure where the walk stands.
+    fn open_region(&mut self, kind: OpenKind) {
+        self.open_regions.push(OpenRegion {
+            kind,
+            start: self.nodes,
+            regions: Vec::new(),
+            inner_nodes: 0,
+        });
+    }
+
+    /// Closes the innermost region, which joins the one around it, and
+    /// answers it where none is around it: the root body's.
+    fn close_region(&mut self) -> Option<Region> {
+        let open = self
+            .open_regions
+            .pop()
+            .expect("internal: a region closed that was never opened");
+        let total = self.nodes - open.start;
+        let nodes = total - open.inner_nodes;
+        let regions = open.regions;
+        let region = match open.kind {
+            OpenKind::Block(span) => Region::Block {
+                span,
+                nodes,
+                regions,
+            },
+            OpenKind::Loop => Region::Loop { nodes, regions },
+            OpenKind::Frame => Region::Frame { nodes, regions },
+        };
+        match self.open_regions.last_mut() {
+            Some(around) => {
+                around.inner_nodes += total;
+                around.regions.push(region);
+                None
+            }
+            None => Some(region),
+        }
+    }
+
+    /// An inlined conditional whose arms are `arms`, in the region the
+    /// walk stands in.
+    fn note_conditional(&mut self, arms: Vec<Span>) {
+        if let Some(around) = self.open_regions.last_mut() {
+            around.regions.push(Region::Conditional { arms });
         }
     }
 
@@ -692,9 +776,7 @@ impl<'a> Walker<'a> {
             loop_number,
             span: block.span,
         });
-        let start = self.nodes;
         let with_temporaries = !lowering_bodies.is_empty();
-        let around = self.open_inlined.last().copied();
         if with_temporaries {
             // The gate admits only temporaries that fit
             // (`control_flow::as_inlinable_block`).
@@ -706,17 +788,12 @@ impl<'a> Walker<'a> {
                     .or_default()
                     .push(block.span);
             }
-            self.open_inlined.push(block.span);
+            self.open_region(OpenKind::Block(block.span));
             self.local_initializers(key, 0, &block.body.temporaries);
         }
         self.statements(&block.body.statements);
         if with_temporaries {
-            self.open_inlined.pop();
-            self.inlined_blocks.push(InlinedBlock {
-                span: block.span,
-                size: self.nodes - start,
-                around,
-            });
+            self.close_region();
         }
         self.scopes.pop();
     }
@@ -733,47 +810,142 @@ impl<'a> Walker<'a> {
         let argument_count = super::saturated_count(block.parameters.len());
         self.declare(key, argument_count, &block.body.temporaries);
         self.scopes.push(Scope::Frame { key });
+        self.open_region(OpenKind::Frame);
         self.local_initializers(key, argument_count, &block.body.temporaries);
         self.statements(&block.body.statements);
+        self.close_region();
         self.scopes.pop();
     }
 
     /// The inlined blocks whose temporaries are split: each whose every
     /// temporary that needs a vector is reached by no real block, and
-    /// whose code, lowered twice, stays within `SPLIT_SIZE_LIMIT` -- the
-    /// blocks inside it weighed first, a split one twice.
-    fn split_blocks(&self) -> Vec<Span> {
+    /// whose code, lowered as `lowered_size` measures it, stays within
+    /// `SPLIT_SIZE_LIMIT` -- the blocks inside it decided first.
+    fn split_blocks(&self, root: &Region) -> Vec<Span> {
         let mut split = Vec::new();
-        if self.splitting == Splitting::Refused {
-            return split;
-        }
-        let mut grown: HashMap<Span, usize> = HashMap::new();
-        for block in &self.inlined_blocks {
-            let key = BodyKey::Inlined(block.span);
-            let mutable = &self.locals[&key];
-            let needing: Vec<&Facts> = (0..mutable.len())
-                .filter(|index| mutable[*index])
-                .filter_map(|index| self.facts.get(&(key, super::local_index(index))))
-                .filter(|facts| needs_vector(facts))
-                .collect();
-            let candidate =
-                !needing.is_empty() && needing.iter().all(|facts| !facts.reached_by_a_real_block);
-            let weight = block.size + grown.get(&block.span).copied().unwrap_or(0);
-            let doubled = weight.saturating_mul(2);
-            let splits = candidate && doubled <= SPLIT_SIZE_LIMIT;
-            if splits {
-                split.push(block.span);
-            }
-            if let Some(around) = block.around {
-                let lowered = if splits { doubled } else { weight };
-                *grown.entry(around).or_default() += lowered - block.size;
-            }
+        if self.splitting == Splitting::Allowed {
+            self.decide_splits(root, &mut split);
         }
         split
     }
 
-    fn finish(self) -> Captures {
-        let split = self.split_blocks();
+    /// `split_blocks` for the blocks in `region`, innermost first.
+    fn decide_splits(&self, region: &Region, split: &mut Vec<Span>) {
+        let (Region::Block { regions, .. }
+        | Region::Loop { regions, .. }
+        | Region::Frame { regions, .. }) = region
+        else {
+            return;
+        };
+        for inner in regions {
+            self.decide_splits(inner, split);
+        }
+        if let Region::Block { span, .. } = region
+            && self.splittable(*span)
+        {
+            split.push(*span);
+            if self.lowered_size(region, false, split) > SPLIT_SIZE_LIMIT {
+                split.pop();
+            }
+        }
+    }
+
+    /// Whether the inlined block `span` has a temporary that needs a
+    /// vector, and no such temporary a real block reaches: whether only
+    /// fallback paths need its vector.
+    fn splittable(&self, span: Span) -> bool {
+        let key = BodyKey::Inlined(span);
+        let mutable = &self.locals[&key];
+        let needing: Vec<&Facts> = (0..mutable.len())
+            .filter(|index| mutable[*index])
+            .filter_map(|index| self.facts.get(&(key, super::local_index(index))))
+            .filter(|facts| needs_vector(facts))
+            .collect();
+        !needing.is_empty() && needing.iter().all(|facts| !facts.reached_by_a_real_block)
+    }
+
+    /// Whether the fallback path of the conditional whose arms are `arms`
+    /// may jump into a split block's second copy: whether an arm needs a
+    /// temporary that may be split.
+    fn may_jump(&self, arms: &[Span]) -> bool {
+        arms.iter().any(|arm| {
+            self.needs.get(&BodyKey::Block(*arm)).is_some_and(|needs| {
+                needs.iter().any(|(body, index)| match body {
+                    BodyKey::Inlined(span) => {
+                        self.locals[body][*index as usize]
+                            && self.facts.get(&(*body, *index)).is_some_and(needs_vector)
+                            && self.splittable(*span)
+                    }
+                    _ => false,
+                })
+            })
+        })
+    }
+
+    /// Whether `regions` hold, in their own frame, a conditional whose
+    /// fallback path may jump into a split block's second copy.
+    fn holds_a_jump(&self, regions: &[Region]) -> bool {
+        regions.iter().any(|region| match region {
+            Region::Conditional { arms } => self.may_jump(arms),
+            Region::Block { regions, .. } | Region::Loop { regions, .. } => {
+                self.holds_a_jump(regions)
+            }
+            Region::Frame { .. } => false,
+        })
+    }
+
+    /// The expression nodes of the code the lowering emits for `region`
+    /// where the blocks `split` are split -- at most, so that a block
+    /// within the limit is one whose code is: a split block's code twice,
+    /// its second copy whole, and in a second copy, where `active`, each
+    /// inlined loop around a conditional that may jump once more, as the
+    /// fragment `Lowerer::lower_while` lowers in front of it -- the loop
+    /// itself lowered as outside every second copy, the fragment as inside
+    /// --, so that the code inside `d` such nested loops counts `d + 2`
+    /// times. A real block is compiled again with every copy of the code
+    /// around it, as outside every second copy. Past `SPLIT_SIZE_LIMIT`
+    /// the count stops early: the measure only decides a comparison.
+    fn lowered_size(&self, region: &Region, active: bool, split: &[Span]) -> usize {
+        match region {
+            Region::Block {
+                span,
+                nodes,
+                regions,
+            } => {
+                let first = self.lowered_sum(*nodes, regions, active, split);
+                if split.contains(span) {
+                    first.saturating_add(self.lowered_sum(*nodes, regions, true, split))
+                } else {
+                    first
+                }
+            }
+            Region::Loop { nodes, regions } => {
+                if active && self.holds_a_jump(regions) {
+                    let fragment = self.lowered_sum(*nodes, regions, true, split);
+                    fragment.saturating_add(self.lowered_sum(*nodes, regions, false, split))
+                } else {
+                    self.lowered_sum(*nodes, regions, active, split)
+                }
+            }
+            Region::Frame { nodes, regions } => self.lowered_sum(*nodes, regions, false, split),
+            Region::Conditional { .. } => 0,
+        }
+    }
+
+    /// `nodes` and the `lowered_size` of each of `regions`.
+    fn lowered_sum(&self, nodes: usize, regions: &[Region], active: bool, split: &[Span]) -> usize {
+        let mut total = nodes;
+        for region in regions {
+            if total > SPLIT_SIZE_LIMIT {
+                break;
+            }
+            total = total.saturating_add(self.lowered_size(region, active, split));
+        }
+        total
+    }
+
+    fn finish(self, root: &Region) -> Captures {
+        let split = self.split_blocks(root);
         let mut bodies: HashMap<BodyKey, BodyCaptures> = HashMap::new();
         for (key, mutable) in &self.locals {
             let mut places = vec![Place::Register; mutable.len()];
@@ -1035,6 +1207,28 @@ mod tests {
             "| i ::= 0. | [i < 3] whileTrue: [ | t ::= i. | i > 1 ifTrue: [t:: t + 1]. t:: t + 1. i:: i + 1 ]",
         );
         assert_eq!(only_inlined(&small).1.places, vec![Place::Split(0)]);
+    }
+
+    // spec: vm.compiler.inlined-temporaries-split
+    #[test]
+    fn a_loop_around_a_jumping_conditional_counts_once_more_in_the_second_copy() {
+        // The same loop and conditional, both within the limit lowered
+        // twice: around the conditional, the second copy lowers the loop
+        // once more as the fragment the jump lands in, which passes the
+        // limit; after the loop, nothing is lowered a third time.
+        let filler = " t:: t + 1.".repeat(24);
+        let around = analyze_method(&format!(
+            "| i ::= 0. j ::= 0. | [i < 3] whileTrue: [ | t ::= i. | [j < 1] whileTrue: [ i > 1 ifTrue: [t:: t + 1].{filler} j:: j + 1 ]. i:: i + 1 ]"
+        ));
+        assert_eq!(
+            only_inlined(&around).1.places,
+            vec![Place::Vector(0)],
+            "the fragment counted"
+        );
+        let after = analyze_method(&format!(
+            "| i ::= 0. j ::= 0. | [i < 3] whileTrue: [ | t ::= i. | [j < 1] whileTrue: [{filler} j:: j + 1 ]. i > 1 ifTrue: [t:: t + 1]. i:: i + 1 ]"
+        ));
+        assert_eq!(only_inlined(&after).1.places, vec![Place::Split(0)]);
     }
 
     #[test]

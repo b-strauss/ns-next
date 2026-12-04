@@ -261,6 +261,13 @@ ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::crates/ns-runt
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::crates/ns-runtime/core-library/Kernel.ns::bytes_98304_102400
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_0_4096
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_4096_8192
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_split_in_a_loops_condition.ns::bytes_0_4096
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_split_in_a_loops_condition.ns::bytes_4096_8192
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_split_siblings_behind_loops.ns::bytes_0_4096
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_split_siblings_behind_loops.ns::bytes_4096_8192
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_0_4096
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_4096_8192
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_8192_12288
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_0_4096
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_4096_8192
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/class/mixin/spec_6_a_body_less_declarations_clause_resolves_in_its_own_scope.ns::bytes_0_4096
@@ -420,6 +427,13 @@ ns-analyzer::corpus no_truncated_module_declares_an_empty_name::crates/ns-runtim
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::crates/ns-runtime/core-library/Kernel.ns::bytes_98304_102400
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_split_in_a_loops_condition.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_split_in_a_loops_condition.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_split_siblings_behind_loops.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_split_siblings_behind_loops.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_8192_12288
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/class/mixin/spec_6_a_body_less_declarations_clause_resolves_in_its_own_scope.ns::bytes_0_4096
@@ -578,6 +592,13 @@ ns-analyzer::corpus no_truncated_module_produces_an_internal_error::crates/ns-ru
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::crates/ns-runtime/core-library/Kernel.ns::bytes_98304_102400
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_split_in_a_loops_condition.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_split_in_a_loops_condition.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_split_siblings_behind_loops.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_split_siblings_behind_loops.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_4096_8192
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns::bytes_8192_12288
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/class/mixin/spec_6_a_body_less_declarations_clause_resolves_in_its_own_scope.ns::bytes_0_4096
@@ -1097,6 +1118,7 @@ ns-runtime compiler::capture::tests::a_block_compiled_again_unsplit_keeps_its_te
 ns-runtime compiler::capture::tests::a_block_past_the_split_limit_keeps_its_temporaries_in_the_vector
 ns-runtime compiler::capture::tests::a_block_that_only_writes_is_handed_the_vector
 ns-runtime compiler::capture::tests::a_fallback_closure_is_handed_the_inlined_temporaries_it_reads
+ns-runtime compiler::capture::tests::a_loop_around_a_jumping_conditional_counts_once_more_in_the_second_copy
 ns-runtime compiler::capture::tests::a_middle_block_carries_a_vector_an_inner_block_only_writes
 ns-runtime compiler::capture::tests::a_middle_block_carries_what_an_inner_block_needs
 ns-runtime compiler::capture::tests::a_parameter_and_an_immutable_local_are_never_in_the_vector
@@ -2843,6 +2865,7 @@ ns-runtime heap::tests::two_ephemerons_sharing_a_key_reached_late_are_both_kept_
 ns-runtime heap::tests::two_frames_are_never_the_same_activation
 ns-runtime heap::tests::whether_an_object_is_a_class_is_read_from_its_format
 ns-runtime heap::tests::while_allocating_old_no_fast_bump_succeeds
+ns-runtime interpreter::inline_cache::cells::tests::a_room_is_taken_by_its_size_and_freed_for_its_size
 ns-runtime interpreter::inline_cache::cells::tests::the_cells_lie_where_machine_code_computes_them
 ns-runtime interpreter::inline_cache::tests::a_second_trap_at_a_site_says_it_trapped_before
 ns-runtime interpreter::inline_cache::tests::a_slot_level_verification_answers_its_own_pair_until_invalidated
