@@ -1664,14 +1664,14 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             *call_site,
         ),
         Instruction::InitializeAppliedLevel {
+            steps,
             argument_base,
             argument_sources,
             destination,
             call_site,
-            ..
         } => sends::initialize(
             body,
-            sends::InitializerStart::AppliedLevel,
+            sends::InitializerStart::AppliedLevel { steps: *steps },
             Some((*argument_base, argument_sources)),
             *destination,
             *call_site,

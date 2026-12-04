@@ -14714,20 +14714,26 @@ sends and the inline caches in machine code.
   `InitializeAppliedLevel` place their arguments on their slots, and
   `InitializeInstance` copies the factory's own above its window, where
   `Mutator::push_above` pushes the initializer, once the stack has room for
-  them; then, for `InitializeInstance` in a factory's body and for
-  `InitializeSuperclass`, the invocation reads its initializer cell
+  them; then the invocation -- an `InitializeInstance` only in a factory's
+  body -- reads its initializer cell
   ([dispatch.md](dispatch.md), "The initializer cell"): it finds the class
   object the decision starts at -- the factory's receiver, or the class
-  `steps` superclasses above the frame's current class -- compares its
-  application word with the cell's guard, walks the cell's level count up
-  from it, and calls the cell's entry with that level, the instance and the
-  cell's kind word stored into `CalleeKind` as the leaf stores them, calling
-  no leaf. A cell whose guard is vacant -- a decision that read a class
-  object of an irregular application, which machine code does not read
-  again (`inline_cache::initializers::INLINE_REREAD_LEVELS`, 0) -- or whose
-  entry is none, and every `InitializeAppliedLevel`, call the initializer
-  leaf (`Leaf::Initializer`), which takes the invocation from its cell in
-  Rust where the cell stands for it, or decides it through the interpreter's
+  `steps` superclasses above the frame's current class, for
+  `InitializeAppliedLevel` the level its `<:` clause added -- compares its
+  application word with the cell's guard, reads again, from the cell's
+  walk, every level of the chain whose application is not `Regular`
+  (`MacroAssembler::compare_initializer_walk`, at most
+  `cells::WALK_LEVELS`, 8, levels, each word compared alone), walks the
+  cell's level count up from the start, and calls the cell's entry with
+  that level, the instance and the cell's kind word stored into
+  `CalleeKind` as the leaf stores them, or, for a decision that runs no
+  code, stores the instance into the invocation's destination, calling
+  nothing. A cell whose guard is vacant -- a decision over a chain of more
+  irregular levels than a walk holds, or one of whose levels has no
+  metaclass word machine code can compare -- or whose entry is none calls
+  the initializer leaf (`Leaf::Initializer`), which takes the invocation
+  from its cell in Rust where the cell stands for it, or decides it
+  through the interpreter's
   own decision and records it there, counts and compiles the callee as the
   miss leaf does, writes the cell afresh once its body is compiled, and
   answers its machine entry with the receiver, the level and the body's kind

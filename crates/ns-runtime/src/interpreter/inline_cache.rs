@@ -9,7 +9,7 @@
 //! not (`resolve.rs`).
 
 pub(crate) mod cells;
-mod initializers;
+pub(crate) mod initializers;
 #[cfg(debug_assertions)]
 mod verify;
 
@@ -424,6 +424,11 @@ pub(crate) struct InlineCaches {
     initializer_records: Vec<Option<Rc<InitializerRecord>>>,
     /// The stamp the next initializer entry carries.
     next_initializer_stamp: u32,
+    /// The walks a record dropped, taken again first
+    /// (`initializers::take_walk`).
+    free_walks: Vec<u32>,
+    /// How many walks were ever taken since the records were last cleared.
+    walks_taken: u32,
     /// Whether a full collection slides whenever any range is free, not
     /// only once a quarter of the table is: the collect stress mode's
     /// (`Interpreter::set_stress_collect`), so that its collections
@@ -463,6 +468,8 @@ impl InlineCaches {
             initializer_hits: 0,
             initializer_records: Vec::new(),
             next_initializer_stamp: 0,
+            free_walks: Vec::new(),
+            walks_taken: 0,
             #[cfg(debug_assertions)]
             eager_slides: false,
         }
@@ -697,6 +704,7 @@ impl InlineCaches {
             freed.push((FeedbackBase(*start), *size));
             false
         });
+        let mut dropped_records = Vec::new();
         let InlineCaches {
             sites,
             executed,
@@ -715,6 +723,7 @@ impl InlineCaches {
                 continue;
             }
             let range = base.index()..base.index() + size as usize;
+            dropped_records.push(range.clone());
             for entry in &mut sites[range.clone()] {
                 if let Target::Polymorphic { block, .. } = entry.target
                     && let Some(slots) = pool.get_mut(block as usize)
@@ -738,6 +747,14 @@ impl InlineCaches {
         sites.truncate(end as usize);
         executed.resize(sites.len());
         trapped.resize(sites.len());
+        // A record of a vacated site would hold its callee's code, whose
+        // family `strong_count` then keeps, and its walk.
+        for range in dropped_records {
+            for index in range {
+                self.drop_initializer_record(index);
+            }
+        }
+        self.truncate_initializer_records(self.sites.len());
     }
 
     /// A range of `size` sites: the first free one that fits, else a new one
@@ -903,7 +920,7 @@ impl InlineCaches {
             }
             remap_target(&mut entry.target);
         }
-        self.initializer_records.clear();
+        self.clear_initializer_records();
         for slots in &mut self.pool {
             for slot in slots {
                 remap_target(&mut slot.target);
@@ -1330,7 +1347,7 @@ impl InlineCaches {
         self.free_blocks.clear();
         self.global.clear(&mut self.cells);
         self.verified_slot_level = None;
-        self.initializer_records.clear();
+        self.clear_initializer_records();
     }
 
     /// Vacates exactly the entries that name an id a collection freed
@@ -1361,6 +1378,7 @@ impl InlineCaches {
         let names_stale = |entry: &CacheEntry| {
             stale.guards.contains(&entry.guard) || target_names(&entry.target, stale)
         };
+        let mut stale_records = Vec::new();
         for (index, entry) in self.sites.iter_mut().enumerate() {
             match entry.target {
                 Target::Vacant | Target::Megamorphic { .. } => {}
@@ -1374,6 +1392,14 @@ impl InlineCaches {
                         }
                     }
                 }
+                // Every initializer entry names every application
+                // (`target_names`); its record, which holds its callee's
+                // code, is dropped with it.
+                Target::Initializer { .. } => {
+                    *entry = CacheEntry::vacant();
+                    self.cells.write_site(index, Cell::VACANT);
+                    stale_records.push(index);
+                }
                 _ => {
                     if names_stale(entry) {
                         *entry = CacheEntry::vacant();
@@ -1381,6 +1407,9 @@ impl InlineCaches {
                     }
                 }
             }
+        }
+        for index in stale_records {
+            self.drop_initializer_record(index);
         }
         self.global.retain(&mut self.cells, |entry| {
             let lexical_stale =
@@ -3823,6 +3852,23 @@ impl InlineCaches {
         jit: &JitState,
         visit: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
+        // A record outlives no entry: it holds its callee's code and its
+        // walk (`drop_initializer_record`).
+        if self.initializer_records.len() > self.sites.len() {
+            return Err("an initializer record lies past the site table".to_owned());
+        }
+        for (index, record) in self.initializer_records.iter().enumerate() {
+            if let Some(record) = record
+                && !matches!(
+                    self.sites[index].target,
+                    Target::Initializer { stamp } if stamp == record.stamp
+                )
+            {
+                return Err(format!(
+                    "site {index}: an initializer record outlived its entry"
+                ));
+            }
+        }
         let site_words = self.cells.site_words(self.sites.len());
         let block_words = self.cells.block_words(self.pool.len());
         let global_words = self.cells.global_words(self.global.entries.len());
@@ -3892,6 +3938,13 @@ impl InlineCaches {
                 if !alike || application_of(record.application_word) != Some(entry.guard) {
                     return Err(format!(
                         "site {index}: the initializer cell reads {found:?}, its entry's is {expected:?}"
+                    ));
+                }
+                if let Some(walk) = record.walk
+                    && !initializers::walk_holds(&self.cells.walk(walk), record)
+                {
+                    return Err(format!(
+                        "site {index}: the initializer cell's walk is not its record's"
                     ));
                 }
                 continue;

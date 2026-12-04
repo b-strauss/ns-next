@@ -878,6 +878,15 @@ pub(crate) struct MachineLayout {
     /// A class object's application field's displacement from its offset
     /// (`Heap::class_application_word`).
     pub(crate) application_displacement: i32,
+    /// A class object's applied-clause field's displacement from its
+    /// offset (`Heap::class_applied_clause_word`).
+    pub(crate) applied_clause_displacement: i32,
+    /// A class object's named-class field's displacement from its offset
+    /// (`Heap::class_named`).
+    pub(crate) named_class_displacement: i32,
+    /// A class object's this-class field's displacement from its offset
+    /// (`Heap::class_this_class`), which names a metaclass's class.
+    pub(crate) this_class_displacement: i32,
     /// A word's tag bits, 0 for an object.
     pub(crate) tag_mask: i32,
     /// A `SmallInteger`'s tag bit.
@@ -2387,6 +2396,11 @@ pub struct Heap<'gc> {
     /// the initializer cells were last vacated for it
     /// (`Mutator::vacate_for_irregular_applications`).
     irregular_pending: bool,
+    /// While an install commits, the applications whose class objects a
+    /// setter changed in place, judged again at the commit's end
+    /// (`rejudge_changed_applications`) instead of made `Irregular` for
+    /// good: an install changes every class object of a class together.
+    changed_in_commit: Option<Vec<ApplicationIndex>>,
     /// How many collections a table's limit requested and the space's
     /// did not.
     table_collections: u64,
@@ -2816,6 +2830,13 @@ fn suspended_word(row: usize) -> Word {
 }
 
 /// `count_word`'s value, for a field written through `set_pointer_word`.
+/// `nil`'s word, an immediate, which means the same in every heap: what
+/// an initializer cell's walk holds for a level whose `<:` clause named no
+/// class (`initializers::WalkedLevel`).
+pub(crate) fn nil_word() -> u64 {
+    Word::NIL.bits()
+}
+
 fn count_value<'gc>(count: usize) -> Value<'gc> {
     let count = i64::try_from(count).unwrap_or(SMALL_INTEGER_MAX);
     Value::small_integer(count.min(SMALL_INTEGER_MAX))
@@ -2890,6 +2911,7 @@ impl<'gc> Heap<'gc> {
             table_collection_requested: false,
             judging_regularity: false,
             irregular_pending: false,
+            changed_in_commit: None,
             table_collections: 0,
             shrink_pairs: limits::ShrinkPairs::default(),
             decommits: 0,
@@ -6777,15 +6799,92 @@ impl<'gc> Heap<'gc> {
     /// A setter changed `class` in place -- its superclass, its applied
     /// clause, its named class or its application: its application, and
     /// for a new one the old one too, is `Irregular` for good once judging
-    /// is on, since its other class objects were not changed with it.
+    /// is on, since its other class objects were not changed with it; in
+    /// an install's commit it is noted instead, to be judged afresh at the
+    /// commit's end (`rejudge_changed_applications`).
     fn class_changed_in_place(&mut self, class: ClassReference<'gc>) {
         if !self.judging_regularity {
+            return;
+        }
+        let index = self
+            .class_application_entry(class)
+            .map(|application| application.index());
+        if let Some(changed) = &mut self.changed_in_commit {
+            changed.extend(index);
             return;
         }
         let turned = self
             .class_application_entry(class)
             .is_some_and(|application| application.regularity.make_irregular());
         self.irregular_pending |= turned;
+    }
+
+    /// Begins an install's commit: until `rejudge_changed_applications`,
+    /// a class object changed in place leaves its application as it is
+    /// and is noted instead.
+    pub(crate) fn begin_commit_changes(&mut self) {
+        self.changed_in_commit = Some(Vec::new());
+    }
+
+    /// Ends an install's commit: every application whose class objects
+    /// the commit changed in place -- and every one whose class objects'
+    /// metaclass's application it changed, which decides their factory --
+    /// is judged afresh over its class objects as they are now, so that a
+    /// commit that changed a class's class objects alike leaves its
+    /// application `Regular`. Answers whether one that was `Regular` is no
+    /// longer so, or has another factory, which vacates the initializer
+    /// cells; one left with no class object stays unjudged, as no chain
+    /// reaches it.
+    pub(crate) fn rejudge_changed_applications(&mut self) -> bool {
+        let Some(changed) = self.changed_in_commit.take() else {
+            return false;
+        };
+        if changed.is_empty() || !self.judging_regularity {
+            return false;
+        }
+        let mut judged: std::collections::HashSet<ApplicationIndex> = changed.into_iter().collect();
+        let classes = self.class_objects();
+        for class in &classes {
+            let metaclass_changed = self
+                .class_metaclass(*class)
+                .and_then(|metaclass| self.class_application_entry(metaclass))
+                .is_some_and(|application| judged.contains(&application.index()));
+            if metaclass_changed && let Some(application) = self.class_application_entry(*class) {
+                judged.insert(application.index());
+            }
+        }
+        let before: Vec<(
+            Rc<crate::mixin::MixinApplication>,
+            crate::mixin::Regularity,
+            _,
+        )> = judged
+            .iter()
+            .filter_map(|index| self.application(*index))
+            .map(|application| {
+                let state = application.regularity.state();
+                let factory = application.regularity.judged_factory();
+                application.regularity.reset();
+                (application, state, factory)
+            })
+            .collect();
+        for class in classes {
+            if self
+                .class_application_entry(class)
+                .is_some_and(|application| judged.contains(&application.index()))
+            {
+                self.judge_class_object(class);
+            }
+        }
+        before.iter().any(|(application, state, factory)| {
+            *state == crate::mixin::Regularity::Regular
+                && match application.regularity.state() {
+                    crate::mixin::Regularity::Unjudged => false,
+                    crate::mixin::Regularity::Regular => {
+                        application.regularity.judged_factory() != *factory
+                    }
+                    crate::mixin::Regularity::Irregular => true,
+                }
+        })
     }
 
     /// Turns judging on or off (`judging_regularity`), answering what it
@@ -10967,6 +11066,9 @@ impl<'gc> Heap<'gc> {
             enclosing_displacement: displacement(FIELDS + class_field::ENCLOSING),
             declaring_class_displacement: displacement(FIELDS + class_field::DECLARING_CLASS),
             application_displacement: displacement(FIELDS + class_field::APPLICATION),
+            applied_clause_displacement: displacement(FIELDS + class_field::APPLIED_CLAUSE),
+            named_class_displacement: displacement(FIELDS + class_field::NAMED_CLASS),
+            this_class_displacement: displacement(FIELDS + class_field::THIS_CLASS),
             tag_mask: small(value::machine::TAG_MASK),
             small_integer_tag: small(value::machine::SMALL_INTEGER_TAG),
             small_float_tag: small(value::machine::SMALL_FLOAT_TAG),

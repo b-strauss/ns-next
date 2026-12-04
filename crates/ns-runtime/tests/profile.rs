@@ -1662,6 +1662,116 @@ fn an_instantiation_in_a_loop_calls_no_initializer_leaf() {
     assert_eq!(run_answer(LEAVES_MADE, true), interpreted);
 }
 
+/// A class whose `<:` clause adds a level, instantiated two thousand
+/// times: the added level shares its application with the class its
+/// clause names, which is irregular, so that every cell of the chain
+/// records the level and machine code reads it again at every hit.
+const APPLIED_LEVELS_MADE: &str = indoc! {"
+    class AppliedLevelsMade = Object new () (
+      class Marker withTag: aTag = Object new (| public tag = aTag. |) ()
+
+      class Tagged label: aLabel = Object new <: Marker withTag: aLabel () ()
+
+      public run = (
+        | sum ::= 0. |
+        Marker withTag: 0.
+        1 to: 2000 do: [:index | sum:: sum + (Tagged label: index) tag].
+        ^sum
+      )
+    )
+"};
+
+/// A subclass of a class whose `<:` clause adds a level, instantiated two
+/// thousand times: its superclass initialization's cell records the
+/// added level below its start.
+const SUBCLASSES_OF_APPLIED_LEVELS_MADE: &str = indoc! {"
+    class SubclassesOfAppliedLevelsMade = Object new () (
+      class Marker withTag: aTag = Object new (| public tag = aTag. |) ()
+
+      class Tagged label: aLabel = Object new <: Marker withTag: aLabel () ()
+
+      class Subtagged number: aNumber = Tagged label: aNumber (| public number = aNumber. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        Marker withTag: 0.
+        1 to: 2000 do: [:index | sum:: sum + (Subtagged number: index) tag].
+        ^sum
+      )
+    )
+"};
+
+/// A program's subclass of `Array`, instantiated two thousand times:
+/// `Array`'s chain holds the level its `Collection <: IndexedCollection`
+/// adds, whose application `IndexedCollection`'s class object shares.
+const ARRAY_SUBCLASSES_MADE: &str = indoc! {"
+    class ArraySubclassesMade = Object new () (
+      class Row tagged: aTag = Array new (| public tag = aTag. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + (Row tagged: index) tag].
+        ^sum
+      )
+    )
+"};
+
+/// An instantiation of a class whose `<:` clause adds a level, in a loop,
+/// runs in machine code: the cells of its factory, its superclass
+/// initialization and its applied level record the level, which machine
+/// code reads again inline, so that the initializer leaf is called only
+/// before the cells are filled and the bodies compiled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_over_an_applied_level_in_a_loop_calls_no_initializer_leaf() {
+    let profile = profile_of(APPLIED_LEVELS_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(APPLIED_LEVELS_MADE, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2);
+    assert_eq!(run_answer(APPLIED_LEVELS_MADE, true), interpreted);
+}
+
+/// The same for a subclass of such a class, whose superclass
+/// initialization's start is the class over the applied level.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_of_a_subclass_over_an_applied_level_calls_no_initializer_leaf() {
+    let profile = profile_of(SUBCLASSES_OF_APPLIED_LEVELS_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(SUBCLASSES_OF_APPLIED_LEVELS_MADE, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2);
+    assert_eq!(
+        run_answer(SUBCLASSES_OF_APPLIED_LEVELS_MADE, true),
+        interpreted
+    );
+}
+
+/// The same for a program's subclass of `Array`.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_of_an_array_subclass_in_a_loop_calls_no_initializer_leaf() {
+    let profile = profile_of(ARRAY_SUBCLASSES_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(ARRAY_SUBCLASSES_MADE, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2);
+    assert_eq!(run_answer(ARRAY_SUBCLASSES_MADE, true), interpreted);
+}
+
 /// The calls of the row `selector`'s mirror method leaf `profile` counted.
 fn mirror_method_calls(profile: &Profiled, selector: &str) -> u64 {
     let name = format!("mirror-method:{selector}");

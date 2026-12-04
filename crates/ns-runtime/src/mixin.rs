@@ -1621,7 +1621,10 @@ pub struct MixinApplication {
 /// `Unjudged` until the first of its class objects is judged after the
 /// boot made the metaclasses (`Mutator::judge_class_object`), `Regular`
 /// while every one judged since conformed, and `Irregular` for good once
-/// one did not or a setter changed one of its class objects in place.
+/// one did not or a setter changed one of its class objects in place --
+/// but for an install's commit, which changes every class object of a
+/// class together and judges the applications it changed afresh at its
+/// end (`Heap::rejudge_changed_applications`).
 /// Only a decision that read class objects of `Regular` applications
 /// alone is recorded as one compare of its starting class's application
 /// (`InlineCaches::record_initializer`); the first application to turn
@@ -1676,6 +1679,14 @@ impl ApplicationRegularity {
             self.state.set(Regularity::Irregular);
             state == Regularity::Regular
         }
+    }
+
+    /// Makes the application `Unjudged` again, its judged factory
+    /// forgotten: an install changed its class objects, which are judged
+    /// afresh (`Heap::rejudge_changed_applications`).
+    pub(crate) fn reset(&self) {
+        self.state.set(Regularity::Unjudged);
+        self.factory.set(None);
     }
 
     /// Makes the application `Irregular` for good: a setter changed one of

@@ -885,6 +885,96 @@ mod tests {
         })
     }
 
+    const MAKER: &str = indoc! {"
+        Newspeak3
+        'Test'
+        class Maker = (
+        ) (
+          public class Made = (
+            | public tag = 7. |
+          ) (
+          )
+          public make = (
+            | sum ::= 0. |
+            1 to: 10 do: [:index | sum:: sum + Made new tag].
+            ^sum
+          )
+        )
+    "};
+
+    /// A body an initializer cell entered dies once an install replaced
+    /// its class and a full collection ran: the cell's record, vacated by
+    /// the install, holds it no longer, so that its family, its range and
+    /// its machine code are freed with it (`drop_initializer_record`).
+    #[cfg(debug_assertions)]
+    // spec: vm.dispatch.invalidation-after-change
+    #[test]
+    fn a_body_an_initializer_cell_entered_dies_after_its_class_is_replaced() {
+        let (mut interpreter, maker) = load(MAKER);
+        let instance = expect_ok(interpreter.instantiate(&maker, &[]), "a Maker");
+        let made = send(&mut interpreter, &instance, "Made");
+        let answer = send(&mut interpreter, &instance, "make");
+        assert_eq!(integer(&mut interpreter, &answer), Some(70));
+        let (id, entered) = interpreter.enter(|mutator| {
+            let mixin = mixin_of(mutator, &made);
+            let code = mixin
+                .initializer_code
+                .as_ref()
+                .expect("Made's initializer runs its slot's");
+            // A stress mode may vacate the cell at any safepoint since.
+            let stressed = std::env::vars_os().any(|(name, value)| {
+                name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
+                    && !value.is_empty()
+                    && value != "0"
+            });
+            assert!(stressed || mutator.caches.initializer_records_holding(code) == 1);
+            (mutator.heap.mixin_id(&mixin), Rc::downgrade(code))
+        });
+        install(&mut interpreter, id, &add_method("public added = ( ^3 )"));
+        interpreter.enter(|mutator| {
+            let code = entered
+                .upgrade()
+                .expect("the activations' code is held until collected");
+            assert_eq!(mutator.caches.initializer_records_holding(&code), 0);
+        });
+        drop(answer);
+        interpreter.collect_now();
+        assert!(
+            entered.upgrade().is_none(),
+            "the replaced initializer outlived its class"
+        );
+        let answer = send(&mut interpreter, &instance, "make");
+        assert_eq!(integer(&mut interpreter, &answer), Some(70));
+    }
+
+    /// A class whose method an install added is instantiated as before it:
+    /// the commit re-applied every class object of the class alike, so
+    /// that its applications are judged `Regular` again, and the cell
+    /// filled afresh records one compare, no level read again
+    /// (`Heap::rejudge_changed_applications`).
+    #[cfg(debug_assertions)]
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_method_added_by_an_install_leaves_the_class_regular() {
+        let (mut interpreter, maker) = load(MAKER);
+        let instance = expect_ok(interpreter.instantiate(&maker, &[]), "a Maker");
+        let made = send(&mut interpreter, &instance, "Made");
+        drop(send(&mut interpreter, &instance, "make"));
+        let id = id_of(&mut interpreter, &made);
+        install(&mut interpreter, id, &add_method("public added = ( ^3 )"));
+        let answer = send(&mut interpreter, &instance, "make");
+        assert_eq!(integer(&mut interpreter, &answer), Some(70));
+        interpreter.enter(|mutator| {
+            let class = mutator.fetch(&made).as_object().expect("a class object");
+            let application = mutator
+                .heap
+                .class_application(class)
+                .expect("Made has an application");
+            assert!(application.regularity.is_regular());
+            assert_eq!(mutator.caches.initializer_records_walking(), 0);
+        });
+    }
+
     const OUTER: &str = indoc! {"
         Newspeak3
         'Test'
@@ -1397,15 +1487,17 @@ mod tests {
     /// left it, and the hundredth ends at exactly the second's: each
     /// round's dead version, body, family and ids are given back and taken
     /// again by the next. The second round, not the first, begins the
-    /// measure: from it on, each round's body is given its range while the
-    /// previous round's still holds one -- the collection that frees it
-    /// comes after the call -- so the family alternates between two
-    /// ranges, the first round's having had no predecessor, and an even
-    /// round's range and an odd round's leave the cache table at two
-    /// lengths, which of them the longer decided by the holes the boot
-    /// left; and the first round's applications fill holes the boot's
+    /// measure: the first round's applications fill holes the boot's
     /// collection left, which the second round's give back from the
-    /// table's end.
+    /// table's end. From the second round on, each round's `value` body is
+    /// given its range while the previous round's still holds one -- the
+    /// collection that frees it comes after the call -- so the body's
+    /// one-site family alternates between two ranges, the last site of the
+    /// site table and the one below it, which the first fit takes in every
+    /// other round: the site table alone ends at two lengths, 35 sites
+    /// after an even round and 36 after an odd one, whichever round two
+    /// takes decided by the holes the boot left, and every other table at
+    /// one size.
     #[cfg(debug_assertions)]
     #[test]
     fn a_hundred_edits_grow_no_table_past_its_second_round_size() {
@@ -1430,6 +1522,19 @@ mod tests {
                 2 => after_second_round = Some(sizes),
                 3 => {
                     let second = after_second_round.as_ref().expect("the second round ran");
+                    assert_eq!(
+                        TableSizes {
+                            cache_sites: second.cache_sites,
+                            ..sizes
+                        },
+                        *second,
+                        "the site table alone alternates"
+                    );
+                    assert_eq!(
+                        sizes.cache_sites.abs_diff(second.cache_sites),
+                        1,
+                        "by the `value` body's one-site family"
+                    );
                     bound = Some(second.larger(&sizes));
                 }
                 _ => {

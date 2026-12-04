@@ -206,10 +206,49 @@ const SITE_REGION_BYTES: usize = 192 << 20;
 /// pool can hold, since a block is taken only by a site that names it and
 /// a freed one is reused first.
 const BLOCK_REGION_BYTES: usize = SITE_REGION_BYTES / CELL_BYTES * BLOCK_BYTES;
-/// The whole reservation: 1 GiB of address space, committed as it grows.
-const RESERVATION_BYTES: usize = GLOBAL_REGION_BYTES + SITE_REGION_BYTES + BLOCK_REGION_BYTES;
+/// How many levels of a chain an initializer cell's walk holds: the
+/// levels of applications that are not `Regular`, which machine code
+/// reads again at every hit (`initializers::INLINE_REREAD_LEVELS`).
+pub(crate) const WALK_LEVELS: usize = 8;
+/// The words of one level of a walk: how many superclasses above the
+/// level before it -- or above the start, for the first -- it lies, then
+/// the words of it a hit compares (`initializers::WalkedLevel::words`).
+pub(crate) const WALK_LEVEL_WORDS: usize = 5;
+/// A walked level's word: how many superclasses above the level before it
+/// -- or the start -- it lies.
+pub(crate) const WALK_STEPS: usize = 0;
+/// A walked level's word: its applied-clause word.
+pub(crate) const WALK_APPLIED: usize = 1;
+/// A walked level's word: the application word of the metaclass of the
+/// class its `<:` clause named, `nil`'s word where none is named.
+pub(crate) const WALK_NAMED_METACLASS: usize = 2;
+/// A walked level's word: the application word of its own metaclass.
+pub(crate) const WALK_METACLASS: usize = 3;
+/// A walked level's word: its superclass's application word,
+/// `VACANT_GUARD` where it has none.
+pub(crate) const WALK_SUPERCLASS: usize = 4;
+/// One walk: `WALK_LEVELS` levels.
+pub(crate) const WALK_BYTES: usize = WALK_LEVELS * WALK_LEVEL_WORDS * 8;
+/// The initializer cells' walks: room for 209,715 of them, one for each
+/// initializer entry whose record holds levels.
+const WALK_REGION_BYTES: usize = 64 << 20;
+/// The whole reservation: 1 GiB and 64 MiB of address space, committed as
+/// it grows.
+const RESERVATION_BYTES: usize =
+    GLOBAL_REGION_BYTES + SITE_REGION_BYTES + BLOCK_REGION_BYTES + WALK_REGION_BYTES;
 
-const _: () = assert!(RESERVATION_BYTES == 1 << 30);
+const _: () = assert!(RESERVATION_BYTES == (1 << 30) + (64 << 20));
+
+/// The most walks the region holds.
+pub(crate) const MAXIMUM_WALKS: usize = WALK_REGION_BYTES / WALK_BYTES;
+
+/// The walks region's start, counted from the site cells' start: what an
+/// initializer cell's level word adds a walk's offset to
+/// (`Cells::walk_offset`), so that machine code finds a walk from the
+/// site cells' address it already holds.
+const WALKS_FROM_SITES: usize = SITE_REGION_BYTES + BLOCK_REGION_BYTES;
+
+const _: () = assert!(WALKS_FROM_SITES + WALK_REGION_BYTES <= u32::MAX as usize);
 
 /// The most sites the table may hold: one cell each.
 pub(crate) const MAXIMUM_SITES: usize = SITE_REGION_BYTES / CELL_BYTES;
@@ -252,6 +291,9 @@ pub(crate) struct Cells {
     global: Region,
     sites: Region,
     blocks: Region,
+    /// The initializer cells' walks, which never shrinks: a walk is taken
+    /// only by a record that holds levels, and a freed one is reused first.
+    walks: Region,
     /// How far the next shrink of the site and block regions goes
     /// (`shrink`).
     damping: crate::heap::limits::ShrinkDamping,
@@ -268,13 +310,14 @@ impl Cells {
             global: Region::new(0, GLOBAL_REGION_BYTES),
             sites: Region::new(GLOBAL_REGION_BYTES, SITE_REGION_BYTES),
             blocks: Region::new(GLOBAL_REGION_BYTES + SITE_REGION_BYTES, BLOCK_REGION_BYTES),
+            walks: Region::new(GLOBAL_REGION_BYTES + WALKS_FROM_SITES, WALK_REGION_BYTES),
             damping: crate::heap::limits::ShrinkDamping::default(),
         }
     }
 
     /// How many bytes of the reservation are committed, every region's.
     pub(crate) fn committed_bytes(&self) -> usize {
-        self.global.committed + self.sites.committed + self.blocks.committed
+        self.global.committed + self.sites.committed + self.blocks.committed + self.walks.committed
     }
 
     /// Gives back the committed pages of the site cells above the first
@@ -334,6 +377,44 @@ impl Cells {
     /// from (`jit::stubs::BlockWord::PolymorphicBlocks`).
     pub(crate) fn block_address(&self, block: u32) -> usize {
         self.reservation.base_address() + self.blocks.start + block as usize * BLOCK_BYTES
+    }
+
+    /// The byte offset of walk `walk` from the site cells' start, which an
+    /// initializer cell's level word carries (`initializers::level_word`).
+    pub(crate) fn walk_offset(walk: u32) -> u64 {
+        (WALKS_FROM_SITES + walk as usize * WALK_BYTES) as u64
+    }
+
+    /// Walk `walk`'s words, every level's, zero past the levels written;
+    /// all zero for one never written.
+    pub(crate) fn walk(&self, walk: u32) -> [u64; WALK_LEVELS * WALK_LEVEL_WORDS] {
+        let offset = walk as usize * WALK_BYTES;
+        let mut words = [0; WALK_LEVELS * WALK_LEVEL_WORDS];
+        if offset + WALK_BYTES <= self.walks.committed {
+            let start = self.walks.start + offset;
+            if let Some(read) = self.reservation.words(start..start + WALK_BYTES) {
+                words.copy_from_slice(read);
+            }
+        }
+        words
+    }
+
+    /// Writes walk `walk`, `words` from its first level on and zero past
+    /// them, committing what it needs first.
+    pub(crate) fn write_walk(&mut self, walk: u32, words: &[u64]) {
+        let offset = walk as usize * WALK_BYTES;
+        let end = offset + WALK_BYTES;
+        if words.len() > WALK_LEVELS * WALK_LEVEL_WORDS
+            || !ensure_committed(&mut self.reservation, &mut self.walks, end)
+        {
+            debug_assert!(false, "internal: a walk holds at most `WALK_LEVELS` levels");
+            return;
+        }
+        let range = self.walks.start + offset..self.walks.start + end;
+        if let Some(slot) = self.reservation.words_mut(range) {
+            slot.fill(0);
+            slot[..words.len()].copy_from_slice(words);
+        }
     }
 
     /// The address of the global cache's mirror: row `index` lies `index`
@@ -651,7 +732,21 @@ mod tests {
         assert_eq!(cells.block_address(1) - cells.block_address(0), BLOCK_BYTES);
         assert_eq!(
             cells.block_address(u32::try_from(MAXIMUM_BLOCKS).expect("a u32")),
-            base + RESERVATION_BYTES
+            base + RESERVATION_BYTES - WALK_REGION_BYTES
+        );
+        let walk_offset = |walk: usize| {
+            usize::try_from(Cells::walk_offset(u32::try_from(walk).expect("a u32")))
+                .expect("an offset")
+        };
+        assert_eq!(
+            cells.site_address(0) + walk_offset(0),
+            cells.block_address(u32::try_from(MAXIMUM_BLOCKS).expect("a u32")),
+            "the walks' region begins where the blocks' ends"
+        );
+        assert_eq!(
+            cells.site_address(0) + walk_offset(MAXIMUM_WALKS),
+            base + RESERVATION_BYTES - WALK_REGION_BYTES % WALK_BYTES,
+            "the walks' region ends the reservation"
         );
         assert_eq!(
             cells.site_address(MAXIMUM_SITES),

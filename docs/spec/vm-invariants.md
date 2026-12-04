@@ -1868,8 +1868,9 @@ format, builtin field and value refusal at an instantiation, a
 primitive's payload check, and a method's fast path read off the method.
 An initializer cell's record covers what its key does not -- the applied
 clause, named class, superclass and primary factory of each class object
-of the chain -- by the regularity of the chain's applications or by
-reading the chain again at every hit.
+of the chain -- by the regularity of the chain's applications and by
+reading again, at every hit, every level of the chain whose application
+does not hold its class objects alike.
 
 Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 [`runtime.instantiate`](runtime.md#r-runtime.instantiate),

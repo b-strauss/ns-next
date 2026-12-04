@@ -15,12 +15,19 @@
 //! gives it. A decision that read class objects of `Regular` applications
 //! alone (`mixin::ApplicationRegularity`), whose class objects differ in
 //! none of those, is recorded as the one compare of the start's
-//! application word; any other also records what it read of every class
-//! object of the chain from the start, which every hit reads again.
+//! application word; any other also records what it read of the class
+//! objects of the chain whose applications are not `Regular`, each by its
+//! distance above the level before it, which every hit reads again: a
+//! `Regular` application's class objects are alike, so that the level
+//! above one is of its application's superclass application, and an
+//! irregular level's superclass application is one of the words read
+//! again. Machine code reads them inline from the cell's walk, a copy in
+//! the cells' reservation (`cells::WALK_LEVELS` levels at most), as the
+//! interpreter and the initializer leaf read the record.
 
 use std::rc::Rc;
 
-use super::cells::{Cell, VACANT_GUARD};
+use super::cells::{self, Cell, VACANT_GUARD};
 use super::{CacheEntry, FeedbackBase, InlineCaches, Target};
 use crate::bytecode::CompiledCode;
 use crate::heap::Heap;
@@ -42,9 +49,12 @@ pub(crate) struct InitializerRecord {
     pub(crate) application_word: u64,
     pub(crate) outcome: InitializerOutcome,
     /// What the decision read of every class object of the chain from the
-    /// start, the start first, for a decision that read a class object of
-    /// an application that is not `Regular`; empty otherwise.
+    /// start whose application is not `Regular`, in the chain's order;
+    /// empty for a decision that read `Regular` applications alone.
     pub(crate) walked: Box<[WalkedLevel]>,
+    /// The walk machine code reads `walked` from (`Cells::walk`), for a
+    /// record machine code may take that holds levels.
+    pub(crate) walk: Option<u32>,
 }
 
 /// What a decision answered.
@@ -68,29 +78,72 @@ pub(crate) enum InitializerOutcome {
     },
 }
 
-/// What a decision reads of one class object beside its identity, as a
-/// hit reads it again: its application and applied-clause words, its
-/// primary factory, the primary factory of the class a `<:` clause named,
-/// and its superclass's application word.
+/// What a decision reads of one class object of an application that is
+/// not `Regular`, as a hit reads it again: how far above the level walked
+/// before it -- or the start -- it lies, then its applied-clause word, the
+/// application word of the metaclass of the class a `<:` clause named
+/// (`nil`'s word where none is named), its own metaclass's application
+/// word, which decide their primary factories, and its superclass's
+/// application word; and, read again only in Rust, the two primary
+/// factories themselves. A metaclass's application word is
+/// `VACANT_GUARD` for a class object whose header is no metaclass of its
+/// own, which machine code never compares (`machine_hit`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WalkedLevel {
-    application: u64,
+    steps: u16,
     applied: u64,
+    named_metaclass: u64,
+    metaclass: u64,
+    superclass_application: u64,
     factory: Option<Factory>,
     named_factory: Option<Option<Factory>>,
-    superclass_application: u64,
 }
 
-/// How many levels of a record of an irregular chain machine code reads
-/// again before it calls the initializer leaf: none, so that only a record
-/// of regular applications, one compare, is taken inline
-/// (`jit::sends::initialize`). A record of an irregular chain stands for a
-/// chain with a level a `<:` clause added or a body-less declaration's
-/// class object, whose instantiations none of the measured programs runs
-/// hot (`docs/design/dispatch.md`, "The initializer cell"); the leaf takes
-/// it from the cell all the same, after reading the chain again in Rust,
-/// without deciding.
-pub(crate) const INLINE_REREAD_LEVELS: usize = 0;
+impl WalkedLevel {
+    /// The level's words as its walk holds them, in the order machine code
+    /// compares them (`MacroAssembler::compare_initializer_walk`).
+    fn words(&self) -> [u64; cells::WALK_LEVEL_WORDS] {
+        let mut words = [0; cells::WALK_LEVEL_WORDS];
+        words[cells::WALK_STEPS] = u64::from(self.steps);
+        words[cells::WALK_APPLIED] = self.applied;
+        words[cells::WALK_NAMED_METACLASS] = self.named_metaclass;
+        words[cells::WALK_METACLASS] = self.metaclass;
+        words[cells::WALK_SUPERCLASS] = self.superclass_application;
+        words
+    }
+
+    /// Whether machine code can compare the level: each class whose
+    /// factory it decides has a metaclass of its own.
+    fn machine_comparable(&self) -> bool {
+        self.named_metaclass != VACANT_GUARD && self.metaclass != VACANT_GUARD
+    }
+}
+
+/// How many levels of applications that are not `Regular` machine code
+/// reads again before it calls the initializer leaf: a whole chain's, to
+/// `Top`, of a class whose superclass adds a level by a `<:` clause and
+/// whose levels' applications are all shared -- `D = C <: M` walks D, the
+/// level M adds, C, `Object` and `Top` -- with room to spare. A record of
+/// more is taken by the leaf, which reads it again in Rust.
+pub(crate) const INLINE_REREAD_LEVELS: usize = cells::WALK_LEVELS;
+
+/// The bit of an initializer cell's level word that says the record
+/// answers the instance (`InitializerOutcome::Passes`), which machine code
+/// stores without a call.
+pub(crate) const LEVEL_PASSES: i32 = 1 << 16;
+/// Where an initializer cell's level word holds its walk's level count.
+pub(crate) const LEVEL_WALKED_SHIFT: u8 = 24;
+/// Where an initializer cell's level word holds its walk's offset from
+/// the site cells' start (`Cells::walk_offset`).
+pub(crate) const LEVEL_WALK_SHIFT: u8 = 32;
+/// The bits of an initializer cell's level word that hold the entered
+/// level's steps above the start.
+pub(crate) const LEVEL_STEPS_MASK: i32 = 0xFFFF;
+/// The bits of an initializer cell's level word that hold the walk's
+/// level count, once shifted down.
+pub(crate) const LEVEL_WALKED_MASK: u64 = 0xFF;
+
+const _: () = assert!(cells::WALK_LEVELS as u64 <= LEVEL_WALKED_MASK);
 
 /// The longest chain a record walks: a superclass chain is far shorter,
 /// and a longer one -- only a crafted image could build one -- is decided
@@ -115,16 +168,13 @@ impl InitializerRecord {
         }
     }
 
-    /// Whether machine code may take the record from its cell: it read
-    /// `Regular` applications alone, so one compare of the start's
-    /// application word stands for it, and it answers the instance or
-    /// enters a body that takes the arguments the invocation placed.
-    #[expect(
-        clippy::absurd_extreme_comparisons,
-        reason = "the bound is named where a record is judged for machine code; at 0 it admits records of regular applications alone"
-    )]
+    /// Whether machine code may take the record from its cell: the levels
+    /// it reads again lie in its walk -- `INLINE_REREAD_LEVELS` at most,
+    /// each comparable (`WalkedLevel::machine_comparable`) -- and it
+    /// answers the instance or enters a body that takes the arguments the
+    /// invocation placed.
     pub(crate) fn machine_hit(&self) -> bool {
-        self.walked.len() <= INLINE_REREAD_LEVELS
+        (self.walked.is_empty() || self.walk.is_some())
             && match self.outcome {
                 InitializerOutcome::Passes => true,
                 InitializerOutcome::Enters {
@@ -175,9 +225,32 @@ pub(crate) fn initializer_cell_noting(
             VACANT_GUARD
         },
         entry: initializer_entry(state, record, noting),
-        level: u64::from(record.steps()),
+        level: level_word(record),
         chain_start: crate::heap::Heap::initializer_kind_word(record.body()),
     }
+}
+
+/// An initializer cell's level word: the entered level's steps above the
+/// start, `LEVEL_PASSES` for a record that answers the instance, and its
+/// walk's level count and offset from the site cells' start.
+fn level_word(record: &InitializerRecord) -> u64 {
+    let passes = match record.outcome {
+        InitializerOutcome::Passes => u64::from(LEVEL_PASSES.cast_unsigned()),
+        InitializerOutcome::Enters { .. } => 0,
+    };
+    let walk = record.walk.map_or(0, |walk| {
+        (record.walked.len() as u64) << LEVEL_WALKED_SHIFT
+            | cells::Cells::walk_offset(walk) << LEVEL_WALK_SHIFT
+    });
+    u64::from(record.steps()) | passes | walk
+}
+
+/// Whether `walk`'s words are `record`'s levels', zero past them.
+pub(crate) fn walk_holds(walk: &[u64], record: &InitializerRecord) -> bool {
+    let words: Vec<u64> = record.walked.iter().flat_map(WalkedLevel::words).collect();
+    walk.len() >= words.len()
+        && walk[..words.len()] == words[..]
+        && walk[words.len()..].iter().all(|word| *word == 0)
 }
 
 impl InlineCaches {
@@ -212,7 +285,96 @@ impl InlineCaches {
                 self.cells.write_site(index, Cell::VACANT);
             }
         }
+        self.clear_initializer_records();
+    }
+
+    /// How many records -- read or not -- hold `code` as the body they
+    /// enter.
+    #[cfg(test)]
+    pub(crate) fn initializer_records_holding(&self, code: &Rc<CompiledCode>) -> usize {
+        self.initializer_records
+            .iter()
+            .flatten()
+            .filter(|record| {
+                matches!(&record.outcome, InitializerOutcome::Enters { code: entered, .. }
+                    if Rc::ptr_eq(entered, code))
+            })
+            .count()
+    }
+
+    /// Writes word `index` of every walk's first level with one bit
+    /// changed, the records left as they are: what a class object whose
+    /// word differs from its level's record reads to machine code.
+    #[cfg(test)]
+    pub(crate) fn disturb_walks(&mut self, index: usize) -> usize {
+        let walks: Vec<u32> = self
+            .initializer_records
+            .iter()
+            .flatten()
+            .filter_map(|record| record.walk)
+            .collect();
+        for walk in &walks {
+            let mut words = self.cells.walk(*walk);
+            words[index] ^= 1 << 8;
+            self.cells.write_walk(*walk, &words);
+        }
+        walks.len()
+    }
+
+    /// How many records read levels again at a hit (`walked`).
+    #[cfg(test)]
+    pub(crate) fn initializer_records_walking(&self) -> usize {
+        self.initializer_records
+            .iter()
+            .flatten()
+            .filter(|record| !record.walked.is_empty())
+            .count()
+    }
+
+    /// Drops every record and frees every walk: no entry names one any
+    /// more.
+    pub(crate) fn clear_initializer_records(&mut self) {
         self.initializer_records.clear();
+        self.free_walks.clear();
+        self.walks_taken = 0;
+    }
+
+    /// Drops site `index`'s record, if it holds one, and frees its walk:
+    /// its entry was vacated, so that neither the callee's code the record
+    /// holds nor its walk outlives it.
+    pub(crate) fn drop_initializer_record(&mut self, index: usize) {
+        if let Some(record) = self
+            .initializer_records
+            .get_mut(index)
+            .and_then(Option::take)
+            && let Some(walk) = record.walk
+        {
+            self.free_walks.push(walk);
+        }
+    }
+
+    /// Drops the records of the sites from `end` on, as the site table is
+    /// truncated to `end`.
+    pub(crate) fn truncate_initializer_records(&mut self, end: usize) {
+        while self.initializer_records.len() > end {
+            let index = self.initializer_records.len() - 1;
+            self.drop_initializer_record(index);
+            self.initializer_records.pop();
+        }
+    }
+
+    /// A walk for a record that holds levels: a freed one first; `None`
+    /// once the region holds `MAXIMUM_WALKS`.
+    fn take_walk(&mut self) -> Option<u32> {
+        if let Some(walk) = self.free_walks.pop() {
+            return Some(walk);
+        }
+        let walk = self.walks_taken;
+        if walk as usize >= cells::MAXIMUM_WALKS {
+            return None;
+        }
+        self.walks_taken += 1;
+        Some(walk)
     }
 
     /// Writes site `index`'s cell afresh from its record when it holds an
@@ -237,6 +399,17 @@ impl InlineCaches {
         let stamp = self.next_initializer_stamp;
         self.next_initializer_stamp = stamp.wrapping_add(1);
         record.stamp = stamp;
+        self.drop_initializer_record(index);
+        if !record.walked.is_empty()
+            && record.walked.len() <= INLINE_REREAD_LEVELS
+            && record.walked.iter().all(WalkedLevel::machine_comparable)
+        {
+            record.walk = self.take_walk();
+            if let Some(walk) = record.walk {
+                let words: Vec<u64> = record.walked.iter().flat_map(WalkedLevel::words).collect();
+                self.cells.write_walk(walk, &words);
+            }
+        }
         let cell = initializer_cell(state, &record);
         if self.initializer_records.len() <= index {
             self.initializer_records.resize(index + 1, None);
@@ -313,16 +486,19 @@ impl<'gc> Mutator<'gc> {
             return;
         };
         let mut chain = Vec::new();
-        let mut regular = true;
+        let mut irregular = Vec::new();
         let mut current = Some(start);
         while let Some(class) = current {
             if chain.len() == WALK_LIMIT {
                 return;
             }
-            regular &= self
+            if !self
                 .heap
                 .class_application(class)
-                .is_some_and(|application| application.regularity.is_regular());
+                .is_some_and(|application| application.regularity.is_regular())
+            {
+                irregular.push(chain.len());
+            }
             chain.push(class);
             current = self.heap.class_superclass(class);
         }
@@ -359,14 +535,15 @@ impl<'gc> Mutator<'gc> {
             }
             _ => return,
         };
-        let walked = if regular {
-            Box::default()
-        } else {
-            chain
-                .iter()
-                .map(|class| walked_level(&self.heap, *class))
-                .collect()
-        };
+        let mut walked = Vec::with_capacity(irregular.len());
+        let mut previous = 0;
+        for position in irregular {
+            let Ok(steps) = u16::try_from(position - previous) else {
+                return;
+            };
+            walked.push(walked_level(&self.heap, chain[position], steps));
+            previous = position;
+        }
         let guard = self.heap.class_dispatch_ids(start).instances;
         // A base minted for the callee above may have grown the table,
         // never moved it.
@@ -374,7 +551,8 @@ impl<'gc> Mutator<'gc> {
             stamp: 0,
             application_word,
             outcome,
-            walked,
+            walked: walked.into_boxed_slice(),
+            walk: None,
         };
         self.caches
             .fill_initializer(index, guard, record, &self.jit);
@@ -423,35 +601,142 @@ fn level_above<'gc>(
     Some(level)
 }
 
-/// What a decision reads of `class` (`WalkedLevel`).
-fn walked_level<'gc>(heap: &Heap<'gc>, class: ClassReference<'gc>) -> WalkedLevel {
+/// The application word of `class`'s metaclass, which decides its primary
+/// factory (`Heap::class_factory`); `VACANT_GUARD` for a class object whose
+/// header is no metaclass of its own.
+fn metaclass_word<'gc>(heap: &Heap<'gc>, class: ClassReference<'gc>) -> u64 {
+    heap.class_metaclass(class)
+        .map_or(VACANT_GUARD, |metaclass| {
+            heap.class_application_word_or_vacant(metaclass)
+        })
+}
+
+/// What a decision reads of `class`, `steps` above the level walked
+/// before it (`WalkedLevel`).
+fn walked_level<'gc>(heap: &Heap<'gc>, class: ClassReference<'gc>, steps: u16) -> WalkedLevel {
+    let named = heap.class_named(class);
     WalkedLevel {
-        application: heap.class_application_word_or_vacant(class),
+        steps,
         applied: heap.class_applied_clause_word(class),
-        factory: heap.class_factory(class),
-        named_factory: heap
-            .class_named(class)
-            .map(|named| heap.class_factory(named)),
+        named_metaclass: named.map_or(crate::heap::nil_word(), |named| metaclass_word(heap, named)),
+        metaclass: metaclass_word(heap, class),
         superclass_application: heap
             .class_superclass(class)
             .map_or(VACANT_GUARD, |superclass| {
                 heap.class_application_word_or_vacant(superclass)
             }),
+        factory: heap.class_factory(class),
+        named_factory: named.map(|named| heap.class_factory(named)),
     }
 }
 
-/// Whether the chain from `start` reads as `walked` recorded it, level by
-/// level, to its end.
+/// Whether every level `walked` holds reads, in the chain from `start`, as
+/// it did when recorded.
 fn walks_alike<'gc>(heap: &Heap<'gc>, start: ClassReference<'gc>, walked: &[WalkedLevel]) -> bool {
-    let mut current = Some(start);
+    let mut class = start;
     for recorded in walked {
-        let Some(class) = current else {
+        let Some(level) = level_above(heap, class, recorded.steps) else {
             return false;
         };
-        if walked_level(heap, class) != *recorded {
+        if walked_level(heap, level, recorded.steps) != *recorded {
             return false;
         }
-        current = heap.class_superclass(class);
+        class = level;
     }
-    current.is_none()
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::interpreter::inline_cache::cells;
+    use crate::interpreter::{HostResult, HostSignal, Interpreter};
+    use crate::types::SourceOrigin;
+    use crate::{Root, Symbol};
+    use indoc::indoc;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    /// `Tagged`'s level, which its `<:` clause adds, shares its
+    /// application with `Marker`'s class object, so that the cells of
+    /// `make:`'s instantiations record it.
+    const APPLIED: &str = indoc! {"
+        class Applied = Object new () (
+          class Marker withTag: aTag = Object new (| public tag = aTag. |) ()
+
+          class Tagged label: aLabel = Object new <: Marker withTag: aLabel () ()
+
+          public make: count = (
+            | sum ::= 0. |
+            Marker withTag: 0.
+            1 to: count do: [:index | sum:: sum + (Tagged label: index) tag].
+            ^sum
+          )
+        )
+    "};
+
+    fn expect_ok(result: HostResult, what: &str) -> Root {
+        match result {
+            Ok(root) => root,
+            Err(HostSignal::Return) => panic!("{what}: a non-local return escaped"),
+            Err(HostSignal::Error(error)) => {
+                panic!("{what}: unexpected Newspeak error: {}", error.message)
+            }
+        }
+    }
+
+    fn make(interpreter: &mut Interpreter, instance: &Root, count: i64) -> u64 {
+        let before = interpreter.enter(|mutator| mutator.caches.initializer_hits);
+        let argument = interpreter.stash(crate::heap::Value::small_integer(count));
+        let answer = expect_ok(
+            interpreter.send(instance, Symbol::intern("make:"), &[argument]),
+            "make:",
+        );
+        let sum = interpreter.enter(|mutator| mutator.fetch(&answer).as_small_integer());
+        assert_eq!(sum, Some(count * (count + 1) / 2));
+        interpreter.enter(|mutator| mutator.caches.initializer_hits) - before
+    }
+
+    /// Each word machine code reads again of a walked level is compared:
+    /// a walk whose word differs from what the class object holds misses,
+    /// so that every invocation goes to the initializer leaf, which reads
+    /// the record -- left as it was -- in Rust and takes it there.
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_walked_word_that_differs_is_a_miss_in_machine_code() {
+        if std::env::vars_os().any(|(name, value)| {
+            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
+                && !value.is_empty()
+                && value != "0"
+        }) {
+            // A stress mode vacates and fills the cells afresh, walks and
+            // all, between the disturbance and the run.
+            return;
+        }
+        for index in [
+            cells::WALK_APPLIED,
+            cells::WALK_NAMED_METACLASS,
+            cells::WALK_METACLASS,
+            cells::WALK_SUPERCLASS,
+        ] {
+            let module = ns_syntax::parse(APPLIED).expect("parse");
+            let resolved = crate::resolve(
+                module,
+                Rc::from(APPLIED),
+                SourceOrigin::File(PathBuf::from("applied.ns")),
+            )
+            .expect("resolve");
+            let mut interpreter = Interpreter::bootstrap();
+            let class = interpreter.load_module(&resolved);
+            let instance = expect_ok(interpreter.instantiate(&class, &[]), "an Applied");
+            make(&mut interpreter, &instance, 2000);
+            let warm = make(&mut interpreter, &instance, 1000);
+            let disturbed = interpreter.enter(|mutator| mutator.caches.disturb_walks(index));
+            assert!(disturbed > 0, "the cells hold walks");
+            let cold = make(&mut interpreter, &instance, 1000);
+            assert!(
+                cold >= warm + 1000,
+                "word {index}: {cold} invocations taken in Rust, {warm} before the walks changed"
+            );
+        }
+    }
 }

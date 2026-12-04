@@ -183,6 +183,7 @@ impl<'gc> Mutator<'gc> {
             })
             .collect();
         let stale = self.stale_after(&prepared, &old_applications);
+        self.heap.begin_commit_changes();
         self.replace_versions(&prepared);
         // Each module declared from source joins the heap with its tree of
         // ids, its text its current text, as a module's load registers it.
@@ -280,8 +281,13 @@ impl<'gc> Mutator<'gc> {
         // epoch tells a commit so, and the one cached is dropped.
         self.install_epoch += 1;
         self.prepared_install = None;
-        // The class objects the commit changed in place made their
-        // applications irregular (`Heap::class_changed_in_place`).
+        // The class objects the commit changed in place are judged afresh
+        // with their applications' others; one that was `Regular` and is
+        // no longer so, or decides another factory, vacates every
+        // initializer cell, as its first turn would.
+        if self.heap.rejudge_changed_applications() {
+            self.caches.vacate_initializer_cells();
+        }
         self.vacate_for_irregular_applications();
         // The install stress mode: every entry the scoped vacate kept is
         // what a lookup decides now, and every cell still copies its entry.

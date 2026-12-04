@@ -23,6 +23,7 @@ use crate::bytecode::{CallSite, CompiledCode, HEADER_REGISTERS};
 use crate::heap::machine_words::MachineWord;
 use crate::heap::{Heap, Immediate};
 use crate::interpreter::inline_cache::cells::{CELL_BYTES, CELL_WORDS, ChainStart};
+use crate::interpreter::inline_cache::initializers::{LEVEL_PASSES, LEVEL_STEPS_MASK};
 use crate::interpreter::inline_cache::{CacheRule, RULE_TAG_BITS, rule_tag, site_index};
 use crate::mixin::DispatchId;
 use crate::trace_events::Annotation;
@@ -885,10 +886,12 @@ pub(super) fn initialize(
         // Only a factory's body runs on a class object for certain: a
         // crafted image's `InitializeInstance` elsewhere calls the leaf.
         (InitializerStart::Receiver { .. }, BodyRole::Factory)
-        | (InitializerStart::Superclass { .. }, _) => cell.map(|cell| (start, cell)),
+        | (InitializerStart::Superclass { .. } | InitializerStart::AppliedLevel { .. }, _) => {
+            cell.map(|cell| (start, cell))
+        }
         _ => None,
     };
-    let call = start.map(|(start, cell)| initializer_hit(body, start, cell));
+    let labels = start.map(|(start, cell)| initializer_hit(body, start, cell));
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     macro_assembler.call_leaf(
@@ -905,8 +908,18 @@ pub(super) fn initialize(
         count,
         destination,
         INITIALIZER_CALLEE,
-        call,
+        labels.map(|(call, _)| call),
     );
+    if let Some((_, passes)) = labels {
+        let macro_assembler = &mut body.macro_assembler;
+        let roles = macro_assembler.roles();
+        let assembler = macro_assembler.assembler();
+        let done = assembler.label();
+        assembler.jump(done);
+        assembler.bind(passes);
+        macro_assembler.store_frame_register(destination, roles.callee_receiver());
+        macro_assembler.assembler().bind(done);
+    }
     Lowering::Transfer
 }
 
@@ -921,9 +934,9 @@ pub(super) enum InitializerStart {
     /// `InitializeSuperclass`'s: `steps` above the frame's current class;
     /// its instance is the frame's receiver.
     Superclass { steps: u16 },
-    /// `InitializeAppliedLevel`'s, a level a `<:` clause added, whose
-    /// application is never regular: the leaf alone reads its cell.
-    AppliedLevel,
+    /// `InitializeAppliedLevel`'s, a level a `<:` clause added: `steps`
+    /// above the frame's current class, as `Superclass`'s.
+    AppliedLevel { steps: u16 },
 }
 
 /// The initializer cell's hit, laid out before the leaf's call: the
@@ -932,7 +945,7 @@ pub(super) enum InitializerStart {
 /// one, then the callee's receiver, level and kind set as the leaf sets
 /// them and a jump to the call; every miss falls through to the leaf.
 /// Answers the label of the call.
-fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32) -> Label {
+fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32) -> (Label, Label) {
     let argument_count = body.argument_count;
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
@@ -949,13 +962,13 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
         displacement: cell + displacement,
     };
     let assembler = macro_assembler.assembler();
-    let (call, missed) = (assembler.label(), assembler.label());
+    let (call, passes, missed) = (assembler.label(), assembler.label(), assembler.label());
     match start {
         InitializerStart::Receiver { instance } => {
             macro_assembler.load_receiver(class, argument_count);
             macro_assembler.load_frame_register(receiver, instance);
         }
-        InitializerStart::Superclass { steps } => {
+        InitializerStart::Superclass { steps } | InitializerStart::AppliedLevel { steps } => {
             let layout = Heap::machine_layout();
             let current_class =
                 frame_slot(roles.frame, Heap::current_class_register(argument_count));
@@ -967,15 +980,19 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
             macro_assembler.walk_superclasses(class, level, missed);
             macro_assembler.load_receiver(receiver, argument_count);
         }
-        InitializerStart::AppliedLevel => {
-            unreachable!("internal: an applied level's invocation reads no cell inline")
-        }
     }
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, cells, cells_word);
     macro_assembler.compare_application_word(guard, class, cell_word(CELL_GUARD), missed);
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, level, cell_word(CELL_LEVEL));
+    macro_assembler.compare_initializer_walk(class, cell_word(CELL_LEVEL), missed);
+    // A record that answers the instance runs no code: stored without a
+    // call (`initialize`).
+    let assembler = macro_assembler.assembler();
+    assembler.test_immediate(level, LEVEL_PASSES);
+    assembler.jump_if(Condition::NotEqual, passes);
+    assembler.and_immediate(level, LEVEL_STEPS_MASK);
     macro_assembler.walk_superclasses(class, level, missed);
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, entry, cell_word(CELL_ENTRY));
@@ -994,7 +1011,7 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
     let assembler = macro_assembler.assembler();
     assembler.jump(call);
     assembler.bind(missed);
-    call
+    (call, passes)
 }
 
 /// The call of the callee a leaf decided and answered in `leaf_result`

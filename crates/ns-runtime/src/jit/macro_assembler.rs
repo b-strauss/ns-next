@@ -248,6 +248,12 @@ pub(crate) struct Roles {
     pub(crate) lookup_rule: Register,
     /// The megamorphic stub's hash of its key, then the group it picks.
     pub(crate) lookup_hash: Register,
+    /// An initializer invocation's walk of its cell
+    /// (`compare_initializer_walk`): the level read again, the walk's
+    /// address, and a word read off a class object. Free there: the
+    /// invocation placed its arguments before, and a hit's callee, its
+    /// receiver and class are in registers no other role takes.
+    pub(crate) initializer_walk: [Register; 3],
     /// In the getter stub, the field its entry names, from the entry to
     /// the field's load: entered after the send, whose level and key it
     /// shares a register with, is done with both.
@@ -363,6 +369,7 @@ impl Roles {
                 lookup_rule: RDX,
                 lookup_hash: RAX,
                 accessor_field: R10,
+                initializer_walk: [RAX, RDX, R12],
                 depth_count: RCX,
                 frame_extent: RAX,
                 stack_end: RDX,
@@ -401,6 +408,7 @@ impl Roles {
                 lookup_rule: X2,
                 lookup_hash: X0,
                 accessor_field: X7,
+                initializer_walk: [X0, X2, X8],
                 depth_count: X1,
                 frame_extent: X0,
                 stack_end: X2,
@@ -3743,6 +3751,134 @@ impl MacroAssembler {
         self.assembler.jump_if(Condition::NotEqual, missed);
     }
 
+    /// Jumps to `missed` unless every level of the initializer cell's walk
+    /// reads, in the chain from the class object in `start`, as its walk
+    /// holds it (`inline_cache::initializers::WalkedLevel`): `send_level`
+    /// holds the cell's level word, whose walk's level count and offset
+    /// from the site cells in `send_cells` it reads, and each level is
+    /// found its steps above the one before, then its applied-clause word,
+    /// the application word of the metaclass of the class its `<:` clause
+    /// named -- or that field's `nil` -- its own metaclass's, and its
+    /// superclass's application word -- `VACANT_GUARD` for none --
+    /// compared with the walk's. A class whose header is no metaclass of
+    /// its own misses, as the walk never holds one. `start` is kept, and
+    /// `send_level` holds the level word again, read from `level_word`,
+    /// after a walk; clobbers the flags, `send_guard`, the idiom scratch
+    /// register and `initializer_walk`.
+    pub(crate) fn compare_initializer_walk(
+        &mut self,
+        start: Register,
+        level_word: Memory,
+        missed: Label,
+    ) {
+        use crate::interpreter::inline_cache::{cells, initializers};
+        let layout = crate::heap::Heap::machine_layout();
+        let roles = self.roles;
+        let [class, walk, word] = roles.initializer_walk;
+        let (count, other, cells_register) = (roles.send_level, roles.send_guard, roles.send_cells);
+        let walk_word = |index: usize| Memory {
+            base: walk,
+            displacement: i32::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_mul(WORD_BYTES))
+                .expect("internal: a walk's word lies within a load's reach"),
+        };
+        let level_bytes = i32::try_from(cells::WALK_LEVEL_WORDS)
+            .ok()
+            .and_then(|words| words.checked_mul(WORD_BYTES))
+            .expect("internal: a walked level's size fits an immediate");
+        let walked_mask = i32::try_from(initializers::LEVEL_WALKED_MASK)
+            .expect("internal: the walked mask fits an immediate");
+        let assembler = &mut self.assembler;
+        let (step, done) = (assembler.label(), assembler.label());
+        // The bits from the level count up, sign-extended: a record
+        // without a walk holds none of them, and every one with a walk
+        // holds its offset there.
+        assembler.test_immediate(count, WALKED_BITS);
+        assembler.jump_if(Condition::Equal, done);
+        assembler.move_register(walk, count);
+        assembler.shift_right_logical(walk, initializers::LEVEL_WALK_SHIFT);
+        assembler.add(walk, cells_register);
+        assembler.shift_right_logical(count, initializers::LEVEL_WALKED_SHIFT);
+        assembler.and_immediate(count, walked_mask);
+        assembler.move_register(class, start);
+        assembler.bind(step);
+        assembler.load(Width::Word64, other, walk_word(cells::WALK_STEPS));
+        self.walk_superclasses(class, other, missed);
+        self.load_class_word(word, class, layout.applied_clause_displacement);
+        let assembler = &mut self.assembler;
+        assembler.compare_memory(word, walk_word(cells::WALK_APPLIED));
+        assembler.jump_if(Condition::NotEqual, missed);
+        let named_read = assembler.label();
+        self.load_class_word(word, class, layout.named_class_displacement);
+        let assembler = &mut self.assembler;
+        // `nil`, which the walk holds as it is where no class was named.
+        assembler.test_immediate(word, layout.tag_mask);
+        assembler.jump_if(Condition::NotEqual, named_read);
+        self.load_metaclass_word(word, other, missed);
+        let assembler = &mut self.assembler;
+        assembler.bind(named_read);
+        assembler.compare_memory(word, walk_word(cells::WALK_NAMED_METACLASS));
+        assembler.jump_if(Condition::NotEqual, missed);
+        assembler.move_register(word, class);
+        self.load_metaclass_word(word, other, missed);
+        let assembler = &mut self.assembler;
+        assembler.compare_memory(word, walk_word(cells::WALK_METACLASS));
+        assembler.jump_if(Condition::NotEqual, missed);
+        let (has_superclass, superclass_read) = (assembler.label(), assembler.label());
+        self.load_class_word(word, class, layout.superclass_displacement);
+        let assembler = &mut self.assembler;
+        assembler.test_immediate(word, layout.tag_mask);
+        assembler.jump_if(Condition::Equal, has_superclass);
+        assembler.move_immediate(word, cells::VACANT_GUARD);
+        assembler.jump(superclass_read);
+        assembler.bind(has_superclass);
+        self.load_application_word(word, word);
+        let assembler = &mut self.assembler;
+        assembler.bind(superclass_read);
+        assembler.compare_memory(word, walk_word(cells::WALK_SUPERCLASS));
+        assembler.jump_if(Condition::NotEqual, missed);
+        assembler.add_immediate(walk, level_bytes);
+        assembler.add_immediate(count, -1);
+        assembler.compare_immediate(count, 0);
+        assembler.jump_if(Condition::NotEqual, step);
+        assembler.load(Width::Word64, count, level_word);
+        assembler.bind(done);
+    }
+
+    /// `target :=` the word at `displacement` of the class object in
+    /// `class`. `target` may be `class`.
+    fn load_class_word(&mut self, target: Register, class: Register, displacement: i32) {
+        let object_space = self.roles.object_space;
+        let assembler = &mut self.assembler;
+        assembler.move_register(target, class);
+        assembler.add(target, object_space);
+        assembler.load(
+            Width::Word64,
+            target,
+            Memory {
+                base: target,
+                displacement,
+            },
+        );
+    }
+
+    /// `class :=` the application word of the metaclass of the class
+    /// object in `class` (`Heap::class_metaclass`): its header class, whose
+    /// this-class field names it; a jump to `missed` for a class object
+    /// whose header is no metaclass of its own. Clobbers the flags, `other`
+    /// and the idiom scratch register.
+    fn load_metaclass_word(&mut self, class: Register, other: Register, missed: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let scratch = self.roles.idiom_scratch;
+        self.load_class_word(other, class, layout.class_word_displacement);
+        self.load_class_word(scratch, other, layout.this_class_displacement);
+        let assembler = &mut self.assembler;
+        assembler.compare(scratch, class);
+        assembler.jump_if(Condition::NotEqual, missed);
+        self.load_application_word(class, other);
+    }
+
     /// Jumps to `missed` unless the application field of the class object
     /// in `class` (`Heap::class_application_word`) holds the word at
     /// `cell_guard`, `guard` its register. Clobbers the flags; `class` is
@@ -4386,6 +4522,13 @@ const WORD_SHIFT: u8 = 3;
 
 /// A word's bytes, as an immediate operand.
 const WORD_BYTES: i32 = 8;
+
+/// An initializer cell's level word's bits from its walk's level count up
+/// (`inline_cache::initializers::LEVEL_WALKED_SHIFT`), as an immediate a
+/// test sign-extends: `0xFF00_0000`, every bit above too.
+const WALKED_BITS: i32 = -(1 << 24);
+
+const _: () = assert!(crate::interpreter::inline_cache::initializers::LEVEL_WALKED_SHIFT == 24);
 
 /// The sign of a 64-bit word spread over all of it by an arithmetic
 /// shift: 0 for a word of zero or more, -1 for a negative one.
