@@ -356,6 +356,9 @@ pub(crate) struct InlineCaches {
     /// How many initializer invocations the interpreter or the initializer
     /// leaf took from their cells without deciding (`CacheStatistics`).
     pub(crate) initializer_hits: u64,
+    /// How many initializer invocations were decided afresh
+    /// (`CacheStatistics`).
+    pub(crate) initializer_decisions: u64,
     /// The records of each initializer entry, at its site's index, with
     /// the stamp its target carries; stale ones, at a site vacated or
     /// filled since, are never read (`initializers::InitializerSite`).
@@ -399,6 +402,7 @@ impl InlineCaches {
             site_slides: 0,
             sites_moved: 0,
             initializer_hits: 0,
+            initializer_decisions: 0,
             initializer_sites: Vec::new(),
             next_initializer_stamp: 0,
             #[cfg(debug_assertions)]
@@ -1386,6 +1390,7 @@ impl InlineCaches {
             site_slides: self.site_slides,
             sites_moved: self.sites_moved,
             initializer_hits: self.initializer_hits,
+            initializer_decisions: self.initializer_decisions,
         }
     }
 
@@ -1466,6 +1471,10 @@ pub struct CacheStatistics {
     /// without deciding; machine code's inline hits are not counted
     /// (`docs/design/dispatch.md`, "The initializer cell").
     pub initializer_hits: u64,
+    /// How many initializer invocations a decision ran for -- the
+    /// interpreter's or the initializer leaf's -- whether or not its record
+    /// was kept: every one no cell stood for, in any tier.
+    pub initializer_decisions: u64,
 }
 
 /// One live range of a slide: where it starts, how many sites it has, and

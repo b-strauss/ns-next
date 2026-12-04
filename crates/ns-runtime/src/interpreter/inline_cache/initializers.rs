@@ -899,6 +899,7 @@ impl<'gc> Mutator<'gc> {
         placed: u16,
         reads: DecisionReads,
     ) {
+        self.caches.initializer_decisions += 1;
         if index >= self.caches.sites.len() || self.caches.initializer_megamorphic(index) {
             return;
         }
@@ -1445,11 +1446,10 @@ mod tests {
         }
     }
 
-    /// A class without code of its own over two `<:` clauses, the nearer
-    /// one's level without code and the farther one's with a slot: `X`'s
-    /// class object is the level its last clause added, and the decision
-    /// would pass it but for the level one above, which it reads to enter
-    /// `X`.
+    /// A class with a level of its own without code over two `<:`
+    /// clauses: `M2`'s level one above `X` has no code and `M1`'s two
+    /// above has a slot, whose read decides that `X` is entered rather
+    /// than passed.
     const ENTERED_FOR_ITS_CLAUSE: &str = indoc! {"
         class EnteredForItsClause = Object new () (
           class M1 = Object new (| public m1 ::= 2. |) ()
@@ -1467,8 +1467,8 @@ mod tests {
     /// A record of a decision that entered a level holds that level's own
     /// clause levels its decision read to enter rather than pass it, above
     /// the entered level: `X new` enters `X` at its start, having read the
-    /// irregular level `M1`'s clause added one above it, both levels read
-    /// again at a hit.
+    /// clause levels `M2`'s and `M1`'s clauses added, one and two above it,
+    /// both of which a hit reads again.
     // spec: vm.dispatch.cache-records-lookup
     #[test]
     fn a_record_holds_the_clause_levels_that_decided_its_entry() {
@@ -1481,6 +1481,43 @@ mod tests {
         assert!(
             records.contains(&(Some(0), 2)),
             "no record entering at its start reads its clause level: {records:?}"
+        );
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+    }
+
+    /// A body-less declaration over two `<:` clauses: `X`'s class object is
+    /// the level its last clause, `M2`'s, added, without code, and `M1`'s
+    /// level one above has a slot, whose read decides that `X` is entered.
+    const BODY_LESS_ENTERED_FOR_ITS_CLAUSE: &str = indoc! {"
+        class BodyLessEnteredForItsClause = Object new () (
+          class M1 = Object new (| public m1 ::= 2. |) ()
+          class M2 = Object new () ()
+          class X = Object new <: M1 new <: M2 new.
+
+          public run = (
+            | sum ::= 0. |
+            1 to: 20 do: [:index | sum:: sum + X new m1].
+            ^sum
+          )
+        )
+    "};
+
+    /// A record of a decision that entered a body-less declaration's class
+    /// object, whose clause levels start at that level itself, holds the
+    /// clause level above it that its decision read: `X new` enters `X`,
+    /// `M2`'s level, at its start, and reads `M1`'s one above it again.
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_body_less_record_holds_the_clause_level_above_it() {
+        if stressed() {
+            return;
+        }
+        let (mut interpreter, instance) = loaded(BODY_LESS_ENTERED_FOR_ITS_CLAUSE);
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 40);
+        let records = interpreter.enter(|mutator| mutator.caches.initializer_records_entering());
+        assert!(
+            records.contains(&(Some(0), 2)),
+            "no record entering at its start reads the clause level above it: {records:?}"
         );
         assert_eq!(interpreter.verify_cells(), Ok(()));
     }
@@ -1528,11 +1565,17 @@ mod tests {
                 .any(|(records, _)| records.contains(&(1, true)))
         );
         let before = interpreter.enter(|mutator| mutator.caches.initializer_hits);
+        let decisions_before = interpreter.enter(|mutator| mutator.caches.initializer_decisions);
         for _ in 0..20 {
             assert_eq!(answer(&mut interpreter, &instance, "run"), 50);
         }
         let taken = interpreter.enter(|mutator| mutator.caches.initializer_hits) - before;
         assert!(taken < 50, "{taken} of 1000 invocations taken in Rust");
+        // A record both tiers missed would be decided at every invocation
+        // and recorded again alike.
+        let decisions =
+            interpreter.enter(|mutator| mutator.caches.initializer_decisions) - decisions_before;
+        assert!(decisions < 50, "{decisions} decisions in 1000 invocations");
         assert_eq!(interpreter.verify_cells(), Ok(()));
     }
 
