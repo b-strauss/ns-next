@@ -2354,3 +2354,24 @@ fn a_string_literal_in_a_loop_calls_no_step_leaf() {
     assert_eq!(interpreted, 2000 * (3 + 7 + 1 + 1));
     assert_eq!(run_answer(LITERALS_LOADED, true), interpreted);
 }
+
+/// An instantiation over a chain forty subclasses deep calls no own-slots
+/// leaf in optimized code either: every initializer of the chain is
+/// optimized, a copy per receiver application entered through the
+/// prologue every compiled initializer shares, which records the guard
+/// from the receiver's display, and the plan inlines no initializer
+/// invocation, so no inlined scope resets a guard the leaf would then
+/// record.
+// spec: vm.dispatch.class-chain-is-application-chain
+// spec: vm.machine.own-slot-access-guarded
+#[test]
+fn an_optimized_instantiation_of_a_deep_chain_calls_no_own_slots_leaf() {
+    let forty = subclass_chain(40, 2000);
+    let profile = profile_of(&forty, |interpreter| interpreter.set_optimize_stress(true));
+    let calls = own_slots_calls(&profile);
+    assert!(
+        calls < 200,
+        "the own-slots leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+}
