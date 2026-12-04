@@ -7480,6 +7480,7 @@ fn compile(
     _state: &mut JitState,
     _code: &Rc<CompiledCode>,
     _feedback_base: FeedbackBase,
+    _literal_base: Option<u32>,
     _method: Option<&Rc<MixinMethod>>,
 ) -> Result<Compiled, Refusal> {
     Err(Refusal::Unassembled(None))
