@@ -1775,7 +1775,8 @@ fn an_instantiation_of_an_array_subclass_in_a_loop_calls_no_initializer_leaf() {
 /// Nine `<:` clauses over three declarations, each level adding a slot:
 /// `Z new` enters `Z`'s own initializer, and each applied level's own
 /// part is entered at the level its clause added, so that every record
-/// holds the levels up to the one it enters -- none, or that level alone
+/// holds the levels up to the one it enters and that level's own clause
+/// levels, whose checks it verifies -- three, or the applied level alone
 /// -- however many lie above.
 const NINE_CLAUSES_MADE: &str = indoc! {"
     class NineClausesMade = Object new () (
@@ -1819,6 +1820,54 @@ fn an_instantiation_over_nine_clauses_in_a_loop_calls_no_initializer_leaf() {
     let interpreted = run_answer(NINE_CLAUSES_MADE, false);
     assert_eq!(interpreted, 6000);
     assert_eq!(run_answer(NINE_CLAUSES_MADE, true), interpreted);
+}
+
+/// T8's shape: eight `<:` clauses over three declarations, each level
+/// adding a slot.
+const EIGHT_CLAUSES_MADE: &str = indoc! {"
+    class EightClausesMade = Object new () (
+      class A = Object new (| public a ::= 1. |) ()
+      class M1 = Object new (| public m1 ::= 2. |) ()
+      class M2 = Object new (| public m2 ::= 2. |) ()
+      class M3 = Object new (| public m3 ::= 2. |) ()
+      class M4 = Object new (| public m4 ::= 2. |) ()
+      class M5 = Object new (| public m5 ::= 2. |) ()
+      class M6 = Object new (| public m6 ::= 2. |) ()
+      class M7 = Object new (| public m7 ::= 2. |) ()
+      class M8 = Object new (| public m8 ::= 2. |) ()
+      class X = A new <: M1 new <: M2 new <: M3 new (| public x ::= 3. |) ()
+      class Y = X new <: M4 new <: M5 new <: M6 new (| public y ::= 3. |) ()
+      class Z = Y new <: M7 new <: M8 new (| public z ::= 3. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + Z new z].
+        ^sum
+      )
+    )
+"};
+
+/// An instantiation over eight or nine `<:` clauses, in a loop, runs no
+/// `CheckAppliedClause` in machine code: the record of each invocation
+/// that enters a full initializer verified its checks, and the body's
+/// prologue goes on past them, so that the step leaf, which runs each
+/// check machine code runs, is called only
+/// before the cells are filled and the bodies compiled, where it was
+/// called once per clause per `new`.
+// spec: vm.dispatch.clause-checks-skipped-only-when-verified
+#[test]
+fn an_instantiation_over_eight_or_nine_clauses_runs_no_clause_check_in_machine_code() {
+    for (source, expected) in [(EIGHT_CLAUSES_MADE, 6000), (NINE_CLAUSES_MADE, 6000)] {
+        let profile = profile_of(source, |_| {});
+        let calls = step_calls(&profile);
+        assert!(
+            calls < 100,
+            "the step leaf was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+        assert_eq!(run_answer(source, false), expected);
+        assert_eq!(run_answer(source, true), expected);
+    }
 }
 
 /// A class over forty `<:` clauses, no level of which runs code: `X new`

@@ -1661,6 +1661,42 @@ passing running the same checks. A class with a slot or an initializer
 expression is entered where its decision starts, its facts deciding it
 alone, its record one compare however many `<:` clauses lie above it.
 
+**The record verifies the entered body's clause checks** (decided with
+the user on 2026-12-04). A full initializer opens with a run of
+`CheckAppliedClause`, §6.1's check of each of its `<:` clauses against
+the primary factory of the class it named, nearest level first, which
+`r[runtime.instantiate]` puts in the instantiation and which machine
+code ran as a call of the generic step leaf each -- one per clause per
+`new`, about a third of an instantiation over eight or nine clauses. A
+decision that enters such a body also runs the checks as a test that
+never raises (`Mutator::clauses_verified`), and its record holds every
+class object they read -- the levels the clauses added above the entered
+one, each irregular by its applied clause -- which a hit reads again
+with the rest of the walk. Where every check passed, the record says so,
+and machine code's hit hands the callee `Heap::CLAUSES_VERIFIED` in the
+kind word its prologue already records; the initializer leaf hands it
+from its decision likewise. The prologue strips the bit from the frame's
+flags and, finding it, goes on past the run (`jit::sends::prologue`: at
+the run's end in baseline code, and in optimized code where the entry
+block opens with the run and the allocation moves nothing up to its
+end, `emit::clause_checks_end`). Every other way into the body -- a
+push, a resumption, the interpreter and the reference lowering -- runs
+the checks; a decision that found one failing records the clauses
+unverified, so that the body raises the error itself while the
+instantiation runs; and a breakpoint or step patched into the run
+leaves no skip (`BodyFacts::clause_checks`;
+`r[vm.dispatch.clause-checks-skipped-only-when-verified]`). Every system
+of the prior art answers the check through the cached dispatch of the
+initializer invocation itself -- Squeak's and Primordial Soup's
+compilers make each `<:` clause a self send whose lookup is the check,
+SOMns dispatches it through a class-keyed cache -- and this is that
+shape here: no new holder, the walk already freed and remapped with its
+record. A class with `<:` clauses enters its full initializer with a
+walk of its clause levels where a one-compare record stood before, which
+the step leaf calls it saves outweigh by far. `Step` does not carry the
+bit, which would change its niche, as a field on `Step::Block` once did,
+measured 4-8% slower: the record and the leaf ask the one predicate.
+
 **A hit reads what the key does not cover.** A decision that read class
 objects of `Regular` applications alone is recorded as one compare: its hit
 compares the start's application word with the record's and takes the

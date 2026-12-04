@@ -1140,6 +1140,34 @@ impl<'gc> Mutator<'gc> {
         self.enter_or_pass(target, level, instance)
     }
 
+    /// Whether every check of the run of `CheckAppliedClause` that `code`,
+    /// a full initializer entered at `level`, opens with
+    /// (`clause_check_run`) would pass: the same test as
+    /// `check_applied_clause`'s, which never raises. A record of a decision
+    /// that entered such a body holds the class objects the checks read
+    /// (`clause_checks_reach`), so that a hit verifies them again and
+    /// machine code may let the body skip the run
+    /// (`docs/design/dispatch.md`, "The initializer cell"); a check that
+    /// would fail answers `false`, and the body raises its error itself,
+    /// from its frame, as it does without a record. `false` for a body
+    /// without the run.
+    pub(crate) fn clauses_verified(
+        &self,
+        level: ClassReference<'gc>,
+        code: &crate::bytecode::CompiledCode,
+    ) -> bool {
+        let mut checks = clause_check_run(code).peekable();
+        checks.peek().is_some()
+            && checks.all(|(steps, selector)| {
+                self.level_above(level, steps)
+                    .filter(|applied| self.heap.class_is_applied_level(*applied))
+                    .is_some_and(|applied| {
+                        self.check_clause_names_the_factory(level, applied, selector)
+                            .is_ok()
+                    })
+            })
+    }
+
     /// `CheckAppliedClause`'s work, step 1 of the running initializer: §6.1's
     /// check of a `<:` clause, before anything runs. §6.2 gives the level the
     /// clause adds "a primary factory method with the same selector as" the
@@ -1479,6 +1507,32 @@ impl<'gc> Mutator<'gc> {
         }
         Ok(())
     }
+}
+
+/// The run of `CheckAppliedClause` a full initializer opens with -- its
+/// steps and selector each, in order -- empty for a body without one
+/// (`Lowerer::lower_instance_initialization_prologue`).
+pub(crate) fn clause_check_run(
+    code: &crate::bytecode::CompiledCode,
+) -> impl Iterator<Item = (u16, Symbol)> + '_ {
+    (0..code.instruction_count())
+        .map(|index| code.instruction(index))
+        .map_while(|instruction| match instruction {
+            crate::bytecode::Instruction::CheckAppliedClause { steps, selector } => {
+                Some((steps, selector))
+            }
+            _ => None,
+        })
+}
+
+/// How many superclasses above the level it runs at the checks of
+/// `code`'s run of `CheckAppliedClause` read (`clause_check_run`): the
+/// farthest check's steps, 0 for a body without the run.
+pub(crate) fn clause_checks_reach(code: &crate::bytecode::CompiledCode) -> usize {
+    clause_check_run(code)
+        .map(|(steps, _)| usize::from(steps))
+        .max()
+        .unwrap_or(0)
 }
 
 /// The body the initializer of the level `view` shows runs and which of

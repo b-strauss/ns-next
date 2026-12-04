@@ -244,8 +244,20 @@ pub(in crate::jit) fn emit(
     if let Some(positions) = positions.as_mut() {
         positions.record(body, Some((ScopeId::ROOT, first_program_counter)));
     }
-    sends::prologue(body, &root.snapshot.facts);
+    // A verified entry goes on past the body's run of `CheckAppliedClause`
+    // where nothing the allocation moves lies between the entry block's
+    // top and the run's end, so that the frame and the registers are
+    // there what the run leaves them; elsewhere it runs the checks.
+    let past_checks =
+        clause_checks_end(graph, allocation, first, root.snapshot.facts.clause_checks)
+            .map(|last| (last, body.macro_assembler.assembler().label()));
+    sends::prologue(
+        body,
+        &root.snapshot.facts,
+        past_checks.map(|(_, label)| label),
+    );
     let mut emitter = Emitter {
+        past_checks: past_checks.map(|(last, label)| (first, last, label)),
         positions,
         graph,
         allocation,
@@ -297,6 +309,46 @@ pub(in crate::jit) fn emit(
             .positions
             .map_or_else(Vec::new, |positions| positions.recorded),
     })
+}
+
+/// The index of the last of the `count` nodes of the root's run of
+/// `CheckAppliedClause` that the entry block `entry` opens with, where the
+/// allocation makes no move from the block's top to the run's end: a jump
+/// from the prologue there finds the frame and the registers as the run
+/// leaves them. `None` for a body without the run, or one laid out
+/// otherwise.
+fn clause_checks_end(
+    graph: &Graph,
+    allocation: &Allocation,
+    entry: BlockId,
+    count: u32,
+) -> Option<usize> {
+    let count = usize::try_from(count).ok().filter(|count| *count > 0)?;
+    let block = graph.block(entry);
+    let positions = &allocation.positions;
+    let opens_with_the_run = block.scope == ScopeId::ROOT
+        && block.program_counter == 0
+        && block.nodes.len() > count
+        && block.nodes[..count]
+            .iter()
+            .enumerate()
+            .all(|(index, node)| {
+                matches!(
+                    node,
+                    Node::Frame {
+                        scope: ScopeId::ROOT,
+                        program_counter,
+                        instruction: SnapshotInstruction::CheckAppliedClause { .. },
+                        ..
+                    } if usize::try_from(*program_counter).ok() == Some(index)
+                )
+            });
+    let unmoved = positions.entry(entry)..=positions.node_use(entry, count - 1) + 1;
+    (opens_with_the_run
+        && unmoved
+            .into_iter()
+            .all(|position| allocation.moves_at(position).is_empty()))
+    .then_some(count - 1)
 }
 
 /// The instruction a node of a block of `scope` lowers, if it lowers one
@@ -454,6 +506,10 @@ struct Trap {
 struct Emitter<'graph> {
     /// The code's positions, when a listing is printed (`Positions`).
     positions: Option<Positions>,
+    /// Where a verified entry goes on past the root's run of
+    /// `CheckAppliedClause`: after the node at the index of the block
+    /// (`clause_checks_end`), whose label the prologue jumps to.
+    past_checks: Option<(BlockId, usize, Label)>,
     graph: &'graph Graph,
     allocation: &'graph Allocation,
     metadata: &'graph Metadata,
@@ -620,6 +676,12 @@ impl Emitter<'_> {
             self.moves(body, use_position);
             self.node(body, block_id, index, node, use_position);
             self.moves(body, use_position + 1);
+            if let Some((_, _, label)) = self
+                .past_checks
+                .filter(|(block, last, _)| *block == block_id && *last == index)
+            {
+                body.macro_assembler.assembler().bind(label);
+            }
         }
         let end_use = positions.end_use(block_id);
         if let Some(position) = end_position(&block.end, block.scope) {

@@ -96,7 +96,7 @@ const _: () = assert!(
 /// (`Heap::synchronize_depth_limit`); a stress
 /// mode's hold leaves it, and the frames it lets nest take the hold at
 /// their polls.
-pub(super) fn prologue(body: &mut BodyAssembler, facts: &BodyFacts) {
+pub(super) fn prologue(body: &mut BodyAssembler, facts: &BodyFacts, past_checks: Option<Label>) {
     let role = body.role;
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
@@ -216,6 +216,26 @@ pub(super) fn prologue(body: &mut BodyAssembler, facts: &BodyFacts) {
     // nothing in a scratch register that the budget leaf's call could
     // clobber.
     body.spend_budget(facts.instruction_count, 0);
+    // An initializer whose cell's record verified the checks its body
+    // opens with -- or whose leaf did -- goes on past them: the kind word
+    // the call handed over says so (`Heap::CLAUSES_VERIFIED`), read after
+    // the budget leaf, which writes no machine word a call hands over.
+    // Every other way into the body -- a push, a resumption -- enters
+    // past the prologue, before the checks, and runs them.
+    if let Some(past_checks) = past_checks
+        && role == BodyRole::Initializer
+        && facts.clause_checks > 0
+    {
+        let macro_assembler = &mut body.macro_assembler;
+        let kind = macro_assembler.roles().frame_extent;
+        macro_assembler.load_machine_words(machine_words);
+        let assembler = macro_assembler.assembler();
+        assembler.load(Width::Word64, kind, word(MachineWord::CalleeKind));
+        let verified = i32::try_from(Heap::CLAUSES_VERIFIED)
+            .expect("internal: the verified bit is a small constant");
+        assembler.test_immediate(kind, verified);
+        assembler.jump_if(Condition::NotEqual, past_checks);
+    }
 }
 
 /// What `Step::Block`'s push writes into a block's frame besides what

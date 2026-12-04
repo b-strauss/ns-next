@@ -39,6 +39,11 @@ pub(crate) struct BodyFacts {
     pub(crate) unwind_marker: bool,
     pub(crate) frame_register_count: usize,
     pub(crate) instruction_count: u32,
+    /// How many `CheckAppliedClause` the body opens with, which its
+    /// prologue lets a verified entry skip (`sends::prologue`); 0 where a
+    /// breakpoint or a step patched one of them, whose stop no entry may
+    /// skip.
+    pub(crate) clause_checks: u32,
 }
 
 impl BodyFacts {
@@ -58,6 +63,14 @@ impl BodyFacts {
             // instruction, so the count always fits.
             instruction_count: u32::try_from(code.instruction_count())
                 .expect("internal: a body holds at most INSTRUCTION_LIMIT instructions"),
+            clause_checks: {
+                let run = crate::interpreter::instantiate::clause_check_run(code).count();
+                if (0..run).any(|index| code.is_patched(index)) {
+                    0
+                } else {
+                    u32::try_from(run).expect("internal: a run of checks is a body's instructions")
+                }
+            },
         }
     }
 

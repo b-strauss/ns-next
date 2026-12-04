@@ -1333,7 +1333,12 @@ pub(crate) fn compile(
         (start, rows_word)
     });
     if copy == BodyCopy::Lean {
-        sends::prologue(&mut body, &BodyFacts::of_code(code));
+        let facts = BodyFacts::of_code(code);
+        // A verified entry goes on at the instruction past the run of
+        // `CheckAppliedClause`, whose start every body has, a return at
+        // least following the run.
+        let past_checks = body.starts.get(facts.clause_checks as usize).copied();
+        sends::prologue(&mut body, &facts, past_checks);
     }
     let mut exits = Vec::with_capacity(usize::from(count));
     let mut transfers = Vec::with_capacity(usize::from(count));

@@ -26,6 +26,12 @@ use crate::bytecode::IntegerOperation;
 use crate::heap::machine_words::{MachineWord, MachineWords};
 use crate::trace_events::{Annotation, Architecture};
 
+/// The mask that strips `Heap::CLAUSES_VERIFIED` from the kind word an
+/// initializer is handed, every other bit kept: an immediate a 32-bit
+/// operand sign-extends to the whole word.
+const CLAUSES_KEPT_MASK: i32 = !1;
+const _: () = assert!(crate::heap::Heap::CLAUSES_VERIFIED == 1);
+
 /// The platform calling convention the stubs and leaf calls cross.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Abi {
@@ -4297,8 +4303,10 @@ impl MacroAssembler {
     /// (`MachineWord::CalleeKind`) into the flags word of a frame whose
     /// code takes `argument_count` arguments, as the walk reads it back
     /// (`Heap::write_machine_frame`): added to the flags a debug build's
-    /// generation was just written with, or to a method's constant flags.
-    /// Clobbers `kind` and the idiom scratch register.
+    /// generation was just written with, or to a method's constant flags
+    /// -- without `Heap::CLAUSES_VERIFIED`, which the prologue reads
+    /// afresh (`jit::sends::prologue`). Clobbers `kind` and the idiom
+    /// scratch register.
     pub(crate) fn record_frame_kind(&mut self, argument_count: u16, kind: Register) {
         let machine_words = self.roles.idiom_scratch;
         self.load_machine_words(machine_words);
@@ -4309,6 +4317,7 @@ impl MacroAssembler {
             kind,
             Self::machine_word(machine_words, MachineWord::CalleeKind),
         );
+        assembler.and_immediate(kind, CLAUSES_KEPT_MASK);
         #[cfg(debug_assertions)]
         assembler.load(Width::Word64, machine_words, flags);
         #[cfg(not(debug_assertions))]

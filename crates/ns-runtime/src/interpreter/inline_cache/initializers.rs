@@ -6,9 +6,10 @@
 //!
 //! A decision reads class objects: the one it starts at and those above
 //! it up to the level it enters, with the levels that level's own `<:`
-//! clauses added where they decided that it is entered -- the whole chain
-//! for one that passes to its top -- and the classes the `<:` clauses of a
-//! level it checks named; `InitializeAppliedLevel`'s reads the start alone
+//! clauses added where they decided that it is entered or where its
+//! full initializer's clause checks read them -- the whole chain for one
+//! that passes to its top -- and the classes the `<:` clauses of a level
+//! it checks named; `InitializeAppliedLevel`'s reads the start alone
 //! (`DecisionReads`). The application chain above the start is fixed by
 //! the start's application (`Mutator::apply_mixin` keys an application by
 //! its mixin and its superclass's application), so two class objects of
@@ -103,6 +104,12 @@ pub(crate) enum InitializerOutcome {
         /// invocation places, so that machine code may call it.
         callee_base: FeedbackBase,
         machine_callable: bool,
+        /// Whether every check of the run of `CheckAppliedClause` the body
+        /// opens with passed (`Mutator::clauses_verified`), which the
+        /// record's walk verifies again at every hit: the cell then tells
+        /// the body's machine code to skip the run
+        /// (`Heap::initializer_kind_word`).
+        clauses_verified: bool,
     },
 }
 
@@ -117,8 +124,11 @@ pub(crate) enum DecisionReads {
     /// lie below that one; and, where the entered level's own facts would
     /// let it pass, the levels its own `<:` clauses added, up to the first
     /// that runs code, which decide that it is entered
-    /// (`Mutator::levels_read_above_entered`); nothing above those. A
-    /// decision that passes to the chain's top reads the whole chain.
+    /// (`Mutator::levels_read_above_entered`); and, where it enters a full
+    /// initializer that opens with `<:` clause checks, every level those
+    /// checks read, which it verifies (`Mutator::clauses_verified`);
+    /// nothing above those. A decision that passes to the chain's top
+    /// reads the whole chain.
     ToEnteredLevel,
     /// `InitializeAppliedLevel`'s: the level the clause added, the start,
     /// which it enters or passes by its mixin alone.
@@ -198,6 +208,18 @@ impl InitializerRecord {
 
     /// The body kind a hit hands machine code, `Full` for a record that
     /// enters none.
+    /// Whether the body the record enters may skip its run of
+    /// `CheckAppliedClause` (`InitializerOutcome::Enters`).
+    pub(crate) fn clauses_verified(&self) -> bool {
+        matches!(
+            self.outcome,
+            InitializerOutcome::Enters {
+                clauses_verified: true,
+                ..
+            }
+        )
+    }
+
     pub(crate) fn body(&self) -> InitializerBody {
         match self.outcome {
             InitializerOutcome::Passes => InitializerBody::Full,
@@ -272,7 +294,10 @@ pub(crate) fn initializer_cell_noting(
         },
         entry: initializer_entry(state, record, noting),
         level: level_word(record),
-        chain_start: crate::heap::Heap::initializer_kind_word(record.body()),
+        chain_start: crate::heap::Heap::initializer_kind_word(
+            record.body(),
+            record.clauses_verified(),
+        ),
     }
 }
 
@@ -908,16 +933,17 @@ impl<'gc> Mutator<'gc> {
         };
         let entered = match step {
             Step::Value(_) => None,
-            Step::Initializer { level, .. } => Some(*level),
+            Step::Initializer { level, code, .. } => Some((*level, code)),
             _ => return,
         };
         // The class objects the decision read: from the start up to the
         // level it entered and the levels above that one its decision to
-        // enter rather than pass read (`levels_read_above_entered`) or, for
-        // one that passed, the chain's top -- the start alone for an
-        // applied level's. No chain closes on itself: the decoder refuses
-        // one (`DecodeError::SuperclassCycle`), and so does an install's
-        // re-parenting.
+        // enter rather than pass read (`levels_read_above_entered`) and its
+        // verification of the entered body's run of `CheckAppliedClause`
+        // (`clause_checks_reach`) or, for one that passed, the chain's top
+        // -- the start alone for an applied level's. No chain closes on
+        // itself: the decoder refuses one (`DecodeError::SuperclassCycle`),
+        // and so does an install's re-parenting.
         let mut irregular = Vec::new();
         let mut entered_steps = None;
         let mut last = None;
@@ -931,9 +957,14 @@ impl<'gc> Mutator<'gc> {
             {
                 irregular.push((position, class));
             }
-            if entered_steps.is_none() && entered.is_some_and(|level| class.same(level)) {
+            if let Some((_, code)) = entered.filter(|(level, _)| class.same(*level))
+                && entered_steps.is_none()
+            {
                 entered_steps = Some(position);
-                last = Some(position + self.levels_read_above_entered(class));
+                let reach = self
+                    .levels_read_above_entered(class)
+                    .max(super::super::instantiate::clause_checks_reach(code));
+                last = Some(position + reach);
             }
             if reads == DecisionReads::Start || last.is_some_and(|last| position >= last) {
                 break;
@@ -946,6 +977,7 @@ impl<'gc> Mutator<'gc> {
                 arguments,
                 body,
                 code,
+                level,
                 ..
             } => {
                 let owned = match arguments {
@@ -967,6 +999,8 @@ impl<'gc> Mutator<'gc> {
                     owned,
                     callee_base: self.feedback_base_for(code),
                     machine_callable: taken == code.argument_count,
+                    clauses_verified: reads == DecisionReads::ToEnteredLevel
+                        && self.clauses_verified(*level, code),
                 }
             }
             _ => InitializerOutcome::Passes,
@@ -1247,10 +1281,11 @@ mod tests {
     "};
 
     /// A record holds the class objects its decision read and no more:
-    /// up to the level it enters, so that `Z new`, entering `Z` itself,
-    /// reads no level again although nine irregular ones lie above it, and
-    /// an applied level's own part, entered at the level its clause
-    /// added, reads that level alone.
+    /// up to the level it enters and that level's own clause levels, whose
+    /// checks the decision verifies (`Mutator::clauses_verified`), so that
+    /// `Z new`, entering `Z` itself, reads the three levels `Z`'s clauses
+    /// added and none of the six above them, and an applied level's own
+    /// part, entered at the level its clause added, reads that level alone.
     // spec: vm.dispatch.cache-records-lookup
     #[test]
     fn a_record_holds_the_levels_up_to_the_one_it_enters() {
@@ -1259,19 +1294,16 @@ mod tests {
         }
         let (mut interpreter, instance) = loaded(NINE_CLAUSES);
         assert_eq!(answer(&mut interpreter, &instance, "run"), 60);
-        let shapes = shapes(&mut interpreter);
-        let records: Vec<(usize, bool)> = shapes
-            .iter()
-            .flat_map(|(records, _)| records.iter().copied())
-            .collect();
+        let records = interpreter.enter(|mutator| mutator.caches.initializer_records_entering());
         assert!(
-            records.iter().all(|(walked, _)| *walked <= 1),
-            "a record read levels above the one it entered: {shapes:?}"
+            records.iter().all(|(_, walked)| *walked <= 3),
+            "a record read levels above the entered level's clause levels: {records:?}"
         );
         assert!(
-            records.contains(&(1, true)) && records.contains(&(0, false)),
-            "the applied levels' records read their level, the others none: {shapes:?}"
+            records.contains(&(Some(0), 3)) && records.contains(&(Some(0), 1)),
+            "the full initializers' records read their three clause levels, the applied              levels' their own: {records:?}"
         );
+        assert_eq!(interpreter.verify_cells(), Ok(()));
     }
 
     /// A class over forty `<:` clauses no level of which runs code.
@@ -1400,6 +1432,90 @@ mod tests {
         assert_eq!(interpreter.verify_cells(), Ok(()));
     }
 
+    /// Installs `header` as the header of the class `instance` answers to
+    /// `accessor`, panicking where the install is refused.
+    fn install_header(
+        interpreter: &mut Interpreter,
+        instance: &Root,
+        accessor: &str,
+        header: &str,
+    ) {
+        let class = expect_ok(
+            interpreter.send(instance, Symbol::intern(accessor), &[]),
+            accessor,
+        );
+        let id = interpreter.enter(|mutator| {
+            let class = mutator.fetch(&class).as_object().expect("a class object");
+            let mixin = mutator
+                .heap
+                .class_application(class)
+                .expect("the class has an application")
+                .mixin
+                .clone();
+            mutator.heap.mixin_id(&mixin)
+        });
+        let edit = crate::interpreter::edit::Edit {
+            header: Some(header.to_owned()),
+            instance_side: Vec::new(),
+            class_side: Vec::new(),
+            new_name: None,
+        };
+        if let Err(diagnostic) = interpreter.enter(|mutator| mutator.install_one(id, &edit)) {
+            panic!("the install was refused: {diagnostic}");
+        }
+    }
+
+    /// A class whose `<:` clause names `M1`'s primary factory, `new`.
+    const CLAUSE_CHANGED: &str = indoc! {"
+        class ClauseChanged = Object new () (
+          public class M1 = Object new (| public m1 ::= 2. |) ()
+          class X = Object new <: M1 new (| public x ::= 3. |) ()
+
+          public run = (
+            | sum ::= 0. |
+            1 to: 20 do: [:index | sum:: sum + X new x].
+            ^sum
+          )
+        )
+    "};
+
+    /// A clause a change made wrong is still refused where the class is
+    /// instantiated, in machine code too, after the cells verified its
+    /// check at every invocation: an install that renames `M1`'s primary
+    /// factory vacates them, the decision finds the check failing and
+    /// records the clauses unverified, and `X`'s initializer runs its
+    /// check, which raises §6.1's error.
+    // spec: vm.dispatch.clause-checks-skipped-only-when-verified
+    // spec: semantics.mixin.clause-order
+    #[test]
+    fn a_clause_made_wrong_after_its_check_was_verified_is_refused() {
+        let (mut interpreter, instance) = loaded(CLAUSE_CHANGED);
+        interpreter.set_jit_enabled(true);
+        for _ in 0..20 {
+            assert_eq!(answer(&mut interpreter, &instance, "run"), 60);
+        }
+        install_header(
+            &mut interpreter,
+            &instance,
+            "M1",
+            "public class M1 withValue: value = Object new (| public m1 ::= value. |) ",
+        );
+        for _ in 0..3 {
+            match interpreter.send(&instance, Symbol::intern("run"), &[]) {
+                Err(HostSignal::Error(error)) => assert!(
+                    error
+                        .message
+                        .contains("a mixin application clause of class X sends #new"),
+                    "{}",
+                    error.message
+                ),
+                Ok(_) => panic!("a wrong clause was instantiated"),
+                Err(HostSignal::Return) => panic!("a non-local return escaped"),
+            }
+        }
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+    }
+
     /// An install that changes one base's slot between two runs over two
     /// bases vacates every initializer site, the polymorphic ones with
     /// their records and rooms, so that the next run initializes the
@@ -1410,26 +1526,12 @@ mod tests {
     fn an_install_vacates_a_site_of_several_records() {
         let (mut interpreter, instance) = loaded(&nested_over_bases(2));
         assert_eq!(answer(&mut interpreter, &instance, "run"), 30);
-        let base = expect_ok(interpreter.send(&instance, Symbol::intern("B1"), &[]), "B1");
-        let id = interpreter.enter(|mutator| {
-            let class = mutator.fetch(&base).as_object().expect("a class object");
-            let mixin = mutator
-                .heap
-                .class_application(class)
-                .expect("B1 has an application")
-                .mixin
-                .clone();
-            mutator.heap.mixin_id(&mixin)
-        });
-        let edit = crate::interpreter::edit::Edit {
-            header: Some("public class B1 = Object new (| public b ::= 10. |) ".to_owned()),
-            instance_side: Vec::new(),
-            class_side: Vec::new(),
-            new_name: None,
-        };
-        if let Err(diagnostic) = interpreter.enter(|mutator| mutator.install_one(id, &edit)) {
-            panic!("the install was refused: {diagnostic}");
-        }
+        install_header(
+            &mut interpreter,
+            &instance,
+            "B1",
+            "public class B1 = Object new (| public b ::= 10. |) ",
+        );
         if !stressed() {
             assert!(
                 shapes(&mut interpreter).is_empty(),

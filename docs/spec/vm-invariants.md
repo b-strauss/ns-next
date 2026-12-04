@@ -1954,9 +1954,11 @@ the start up to the level it enters, the first that runs code -- a
 passed level's own `<:` levels, the classes they named and the factory
 of the class above them all lying below it -- and, where the entered
 level's own facts would let it pass, the levels its own `<:` clauses
-added up to the first that runs code; the whole chain for a decision
-that passes to the top, and the start alone for an applied level's own
-part. It is taken by one compare only where every class
+added up to the first that runs code, and, where the level it enters
+runs a full initializer that opens with `<:` clause checks, every level
+those checks read; the whole chain for a decision that passes to the
+top, and the start alone for an applied level's own part. It is taken
+by one compare only where every class
 object it holds belongs to an application all of whose class objects
 read alike, and otherwise only where every one of them that does not
 reads again as recorded, however many there are. A site holds a record
@@ -1971,6 +1973,23 @@ Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 [`runtime.outer-send`](runtime.md#r-runtime.outer-send),
 [`runtime.does-not-understand`](runtime.md#r-runtime.does-not-understand),
 [`semantics.send.super`](language/semantics.md#r-semantics.send.super)
+
+r[vm.dispatch.clause-checks-skipped-only-when-verified]
+A full initializer's opening run of `<:` clause checks is skipped only
+by its machine code entered at its prologue with the clauses-verified
+bit, which an initializer cell hands over only from a record whose
+decision found every check of the run passing and which holds every
+class object those checks read, read again at the hit, and which the
+initializer leaf hands over only from such a record or from a decision
+that found every check passing. Every other entry -- a push, a
+resumption, the interpreter, the reference lowering -- runs the checks;
+a decision that found one failing hands over no bit, so that the check
+raises its error from the initializer's frame while the instantiation
+runs, as it does without a record; and a breakpoint or a step patched
+into the run leaves the body's machine code no skip.
+
+Protects: [`runtime.instantiate`](runtime.md#r-runtime.instantiate),
+[`semantics.mixin.clause-order`](language/semantics.md#r-semantics.mixin.clause-order)
 
 r[vm.dispatch.key-covers-every-dependency]
 Everything a send's target depends on is covered by its entry's key --

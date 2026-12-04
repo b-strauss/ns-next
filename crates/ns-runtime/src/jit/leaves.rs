@@ -760,7 +760,15 @@ fn initializer_in(
             if let Some(index) = slot.index() {
                 mutator.caches.refresh_initializer_cell(index, &mutator.jit);
             }
-            mutator.heap.hand_machine_initializer(receiver, level, body);
+            // The decision's verification of the body's run of
+            // `CheckAppliedClause`, which the record holds where the cell
+            // stood for the invocation, made again where it did not.
+            let clauses_verified =
+                matches!(body, crate::interpreter::instantiate::InitializerBody::Full)
+                    && mutator.clauses_verified(level, &code);
+            mutator
+                .heap
+                .hand_machine_initializer(receiver, level, body, clauses_verified);
             address
         }
         _ => 0,

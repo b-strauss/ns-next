@@ -12017,29 +12017,50 @@ impl<'gc> Heap<'gc> {
     /// `MachineWord::CalleeKind`, as the amount its flags word, written
     /// with a method's tag of 0, grows by: the callee's prologue adds it
     /// (`jit::sends::prologue`), so that the frame records which of its
-    /// mixin's bodies it runs, which its code does not say.
+    /// mixin's bodies it runs, which its code does not say -- with
+    /// `CLAUSES_VERIFIED` where `clauses_verified`
+    /// (`initializer_kind_word`).
     #[cfg(ns_jit)]
     pub(crate) fn hand_machine_initializer(
         &self,
         receiver: Value<'gc>,
         level: ClassReference<'gc>,
         body: InitializerBody,
+        clauses_verified: bool,
     ) {
         self.hand_machine_callee(receiver, level);
-        self.machine_words
-            .set(MachineWord::CalleeKind, Heap::initializer_kind_word(body));
+        self.machine_words.set(
+            MachineWord::CalleeKind,
+            Heap::initializer_kind_word(body, clauses_verified),
+        );
     }
 
+    /// The bit of `MachineWord::CalleeKind` that tells the callee's
+    /// prologue that every check of the run of `CheckAppliedClause` its
+    /// body opens with passed (`Mutator::clauses_verified`), so that it
+    /// goes on past the run: bit 0, which no kind tag's amount sets, since
+    /// a number word's payload lies above its tag bits. The prologue
+    /// strips it before it adds the kind to the flags word.
+    pub(crate) const CLAUSES_VERIFIED: u64 = 1;
+
     /// The word `MachineWord::CalleeKind` holds for an initializer of
-    /// `body`'s kind: what the leaf hands over, and what an initializer
-    /// cell keeps for machine code's hit to hand over itself.
-    pub(crate) fn initializer_kind_word(body: InitializerBody) -> u64 {
+    /// `body`'s kind, with `CLAUSES_VERIFIED` where `clauses_verified`:
+    /// what the leaf hands over, and what an initializer cell keeps for
+    /// machine code's hit to hand over itself.
+    pub(crate) fn initializer_kind_word(body: InitializerBody, clauses_verified: bool) -> u64 {
         let tag = match body {
             InitializerBody::Full => kind_tag::INITIALIZER_FULL,
             InitializerBody::OwnPart => kind_tag::INITIALIZER_OWN_PART,
             InitializerBody::Standalone => kind_tag::INITIALIZER_STANDALONE,
         };
-        frames::number_word(u64::from(tag)).bits() - frames::number_word(0).bits()
+        let amount = frames::number_word(u64::from(tag)).bits() - frames::number_word(0).bits();
+        debug_assert!(amount & Heap::CLAUSES_VERIFIED == 0);
+        amount
+            | if clauses_verified {
+                Heap::CLAUSES_VERIFIED
+            } else {
+                0
+            }
     }
 
     /// The receiver machine code handed a leaf in the machine words
