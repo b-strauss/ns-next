@@ -14847,6 +14847,112 @@ mod evaluation {
         assert_eq!(written, "unused is not available here");
         assert_eq!(set, "unused is not available here");
     }
+
+    /// A block made in a loop's first turn and run in its third, which
+    /// reads none of the loop body's temporaries: the frame running it is
+    /// stopped while the loop's third turn has its own `turn`.
+    const KEPT_FROM_AN_EARLIER_TURN: &str = indoc! {"
+        class Turns = Object new () (
+          public run = (
+            | index kept |
+            index:: 0.
+            [index < 3] whileTrue: [
+              | turn |
+              turn:: index.
+              index = 0 ifTrue: [
+                kept:: [
+                  | spin |
+                  spin:: 0.
+                  [true] whileTrue: [spin:: spin + 1].
+                  0
+                ]
+              ].
+              index = 2 ifTrue: [kept value].
+              index:: index + 1
+            ].
+            ^index
+          )
+        ) : ()
+    "};
+
+    /// `KEPT_FROM_AN_EARLIER_TURN` with a kept block that reads `turn`,
+    /// and so is handed the first turn's.
+    const KEPT_READING_ITS_TURN: &str = indoc! {"
+        class Turns = Object new () (
+          public run = (
+            | index kept |
+            index:: 0.
+            [index < 3] whileTrue: [
+              | turn |
+              turn:: index.
+              index = 0 ifTrue: [
+                kept:: [
+                  | spin |
+                  spin:: turn.
+                  [true] whileTrue: [spin:: spin + 1].
+                  0
+                ]
+              ].
+              index = 2 ifTrue: [kept value].
+              index:: index + 1
+            ].
+            ^index
+          )
+        ) : ()
+    "};
+
+    /// The variables of the kept block's frame of `source` -- the one
+    /// whose own variable is `spin` -- and, under the optimized lowering,
+    /// why a `SetVariable` of `turn` there was refused.
+    fn kept_block_variables(
+        lowering: Lowering,
+        source: &'static str,
+    ) -> (Vec<Variable>, Option<String>) {
+        while_stopped_under(lowering, source, move |remote| {
+            let frames = stack_trace(remote);
+            let frame = (0..frames.len())
+                .find(|frame| {
+                    names(&variables(remote, Command::Variables { frame: *frame }))
+                        .contains(&"spin")
+                })
+                .unwrap_or_else(|| {
+                    panic!("a frame of the kept block in {:?}", frame_names(&frames))
+                });
+            let shown = variables(remote, Command::Variables { frame });
+            let set = (lowering == Lowering::Optimized && !names(&shown).contains(&"turn"))
+                .then(|| set_refusal(remote, frame, "turn", "40"));
+            (shown, set)
+        })
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A block made in one evaluation of an inlined block and run in a
+        /// later one never shows or writes the later evaluation's
+        /// temporary. Handed none of the inlined block's temporaries, it
+        /// names none under the optimized lowering, whose frame holds only
+        /// the running evaluation's, and a `SetVariable` of one is refused;
+        /// the reference lowering's frame of the first turn kept its
+        /// registers and shows that turn's own `turn`. Handed `turn`, it
+        /// shows the first turn's under both.
+        // spec: vm.compiler.inlined-temporaries-fresh
+        fn a_block_of_an_earlier_evaluation_names_no_later_temporary(lowering) {
+            let (variables, set) = kept_block_variables(lowering, KEPT_FROM_AN_EARLIER_TURN);
+            assert_eq!(value_of(&variables, "index").label, "2");
+            match lowering {
+                Lowering::Optimized => {
+                    assert!(
+                        !names(&variables).contains(&"turn"),
+                        "a later turn's turn is shown: {:?}",
+                        names(&variables)
+                    );
+                    assert_eq!(set.as_deref(), Some("turn is not assignable"));
+                }
+                Lowering::Reference => assert_eq!(value_of(&variables, "turn").label, "0"),
+            }
+            let (reading, _) = kept_block_variables(lowering, KEPT_READING_ITS_TURN);
+            assert_eq!(value_of(&reading, "turn").label, "0");
+        }
+    }
 }
 
 /// Conditional breakpoints and logpoints, decided by the VM

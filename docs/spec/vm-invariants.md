@@ -1619,7 +1619,10 @@ vector register are nil, so that the frame keeps nothing an ended
 evaluation held, as a block's activation keeps nothing once it returned
 (`runtime.memory.weak`); a loop sets them once, where it is left, never
 at each turn. The debugger names each temporary over its block's
-instructions only.
+instructions only, and in a block made inside it only where that block,
+or a frame between it and the frame that lowers the inlined block, was
+handed the temporary: a block made in one evaluation never shows,
+evaluates in or assigns another's.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),

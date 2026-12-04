@@ -1232,7 +1232,10 @@ temporaries of the blocks the body lowers inline first, each in scope over
 its block's instructions only (`VariableEntry::scope`), the innermost
 block's first, then the body's own, parameters before temporaries, then each
 enclosing scope's outward, an enclosing frame's inlined blocks around the
-body before its own -- a frame shows, evaluates in and assigns only the
+body before its own, each temporary of them only where the body or a frame
+between it and that frame was handed it: the frame's own register holds the
+evaluation running now, which need not be the one the body was made in -- a
+frame shows, evaluates in and assigns only the
 variables in scope at its program counter (`BodyMetadata::variables_at`) --, and, for a factory, the header's factory pattern
 (`factory_pattern`), for an initializer body the same, where its header
 stop stands (`header_pattern`). Every span is in the module's current text (decision

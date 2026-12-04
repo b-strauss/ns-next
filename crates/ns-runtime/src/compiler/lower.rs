@@ -3323,7 +3323,9 @@ impl<'a> Lowerer<'a> {
     /// block that starts last first, so that of two nested blocks the inner
     /// one's come first; and before each enclosing frame's own variables
     /// stand those of its inlined blocks around this body, innermost first,
-    /// read where `inlined_variable_access` reads them.
+    /// read where `inlined_variable_access` reads them -- only those this
+    /// body or a frame between was handed, never the enclosing frame's own
+    /// register of another evaluation.
     fn collected_variables(
         &self,
         names: &[DeclaredVariable],
@@ -3422,23 +3424,32 @@ impl<'a> Lowerer<'a> {
                     .expect("internal: more block nesting than the parser admits");
                 // The frame's inlined blocks around this body, innermost
                 // first; this body's copied values are no copies its own
-                // `MakeClosure`s make.
+                // `MakeClosure`s make. Only a temporary this body, or a frame
+                // between it and this one, was handed is listed: the frame's
+                // own register holds whichever evaluation runs now, which
+                // need not be the one this body was made in, and a body
+                // handed none of them names none, so nothing reads or writes
+                // another evaluation's temporary through it.
                 let around: Vec<VariableEntry> = inlined_names
                     .iter()
                     .rev()
                     .flat_map(|block| {
-                        block.names.iter().enumerate().map(|(index, declared)| {
-                            let access =
-                                self.inlined_variable_access(block.span, super::local_index(index));
-                            VariableEntry {
-                                name: declared.name,
-                                assignable: declared.assignable,
-                                depth: hops,
-                                place: variable_place(access),
-                                copied_by: Box::new([]),
-                                scope: None,
-                            }
-                        })
+                        block
+                            .names
+                            .iter()
+                            .enumerate()
+                            .filter_map(move |(index, declared)| {
+                                let access = self
+                                    .inlined_variable_access(block.span, super::local_index(index));
+                                (access_hops(access) < hops).then(|| VariableEntry {
+                                    name: declared.name,
+                                    assignable: declared.assignable,
+                                    depth: hops,
+                                    place: variable_place(access),
+                                    copied_by: Box::new([]),
+                                    scope: None,
+                                })
+                            })
                     })
                     .collect();
                 around
@@ -3490,6 +3501,23 @@ impl<'a> Lowerer<'a> {
                     ))
             });
         own_inlined.chain(own).chain(enclosing).collect()
+    }
+}
+
+/// How many frames out of the body `access` reads from: 0 for its own
+/// registers.
+fn access_hops(access: Access) -> u16 {
+    match access {
+        Access::Register(_)
+        | Access::Vector {
+            vector: VectorAccess::Register(_),
+            ..
+        } => 0,
+        Access::OuterRegister { hops, .. }
+        | Access::Vector {
+            vector: VectorAccess::Outer { hops, .. },
+            ..
+        } => hops,
     }
 }
 
