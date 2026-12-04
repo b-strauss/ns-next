@@ -2974,8 +2974,10 @@ other strong reference holds it (pinned by
 The table is one `Reservation` of 2^24 rows of a word each, 128 MiB of
 address space, committed as it grows. A body is given a range of rows
 -- one per entry of its literal table, which a narrow `LoadLiteral`
-names, then one per wide instruction (`EncodedBody::literal_row_count`)
--- the first time one of its literals is made or its machine code
+names, then one per wide `LoadLiteral` of a String, Symbol,
+`LargeInteger` or boxed `Float`, numbered in the order of the wide table,
+so that a body with no such literal has no range in any encoding
+(`EncodedBody::literal_row_count`) -- the first time one of its literals is made or its machine code
 compiled (`Heap::literal_base`), and the range is keyed by the body's
 address and holds the body weakly, never by its code id, which a full
 collection frees while the body lives on in its mixin. Each body keeps

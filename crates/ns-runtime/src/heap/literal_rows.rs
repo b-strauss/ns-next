@@ -10,7 +10,7 @@
 //!
 //! A body is given a range of rows the first time one of its literals is
 //! made, or its machine code compiled (`Heap::literal_base`): one row per
-//! entry of its literal table, then one per wide instruction
+//! entry of its literal table, then one per wide `LoadLiteral` of an allocated literal
 //! (`EncodedBody::literal_row_count`). The range is keyed by the body
 //! itself, never by its code id, which a full collection frees while the
 //! body lives on in its mixin: the range lasts as long as the body does,

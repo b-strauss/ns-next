@@ -576,6 +576,10 @@ pub struct EncodedBody {
     initializer_sites: Box<[InitializerSite]>,
     register_lists: Box<[Box<[u16]>]>,
     wide: Box<[Instruction]>,
+    /// The index in `wide` of each wide `LoadLiteral` of an allocated
+    /// literal, ascending: the literal rows past `literals`' are theirs,
+    /// in this order (`literal_row_count`).
+    wide_literals: Box<[u32]>,
 }
 
 /// A copy is another body, in which no breakpoint was set: its slots are
@@ -596,6 +600,7 @@ impl Clone for EncodedBody {
             initializer_sites,
             register_lists,
             wide,
+            wide_literals,
         } = self;
         EncodedBody {
             slots: (0..slots.len())
@@ -611,6 +616,7 @@ impl Clone for EncodedBody {
             initializer_sites: initializer_sites.clone(),
             register_lists: register_lists.clone(),
             wide: wide.clone(),
+            wide_literals: wide_literals.clone(),
         }
     }
 }
@@ -635,6 +641,7 @@ pub struct CodeBuilder {
     initializer_sites: Vec<InitializerSite>,
     register_lists: Vec<Box<[u16]>>,
     wide: Vec<Instruction>,
+    wide_literals: Vec<u32>,
     always_wide: bool,
 }
 
@@ -749,6 +756,7 @@ impl CodeBuilder {
             initializer_sites: Vec::new(),
             register_lists: Vec::new(),
             wide: Vec::new(),
+            wide_literals: Vec::new(),
             always_wide,
         }
     }
@@ -1022,6 +1030,11 @@ impl CodeBuilder {
             other => {
                 let index = u32::try_from(self.wide.len())
                     .expect("internal: a body holds at most INSTRUCTION_LIMIT instructions");
+                if let Instruction::LoadLiteral { literal, .. } = &other
+                    && matches!(literal_form(literal), LiteralForm::Allocated)
+                {
+                    self.wide_literals.push(index);
+                }
                 self.wide.push(other);
                 CompactInstruction::Wide { index }
             }
@@ -1611,6 +1624,7 @@ impl CodeBuilder {
             initializer_sites: self.initializer_sites.into_boxed_slice(),
             register_lists: self.register_lists.into_boxed_slice(),
             wide: self.wide.into_boxed_slice(),
+            wide_literals: self.wide_literals.into_boxed_slice(),
         }
     }
 }
@@ -1946,40 +1960,38 @@ impl EncodedBody {
 
     /// How many rows the heap's literal table gives the body
     /// (`heap::literal_rows`): one per entry of `literals`, which a narrow
-    /// `LoadLiteral` names by its index, then one per `Wide` slot, which a
-    /// wide `LoadLiteral` names by its index past them. Each loaded
+    /// `LoadLiteral` names by its index, then one per wide `LoadLiteral` of
+    /// an allocated literal, in the order of the wide table. Each loaded
     /// literal has a row of its own, so that one object per literal is
-    /// decided by the site alone.
+    /// decided by the site alone, and a body without such a literal has no
+    /// row in every encoding, the wide forms of the stress mode included.
     ///
-    /// A deliberate upper bound: a deferred error literal's entry and a
-    /// wide slot that loads no literal get a row no evaluation fills. A
-    /// row named by the literal's own index is what lets the run loop's
-    /// `LoadLiteral` add its operand to the body's base and read, with no
-    /// table from literal to row on the hot path, and a count read off two
-    /// lengths, which every counted entry before a compile asks for. The
-    /// rows left empty cost a word each, and a body with neither an entry
-    /// in `literals` nor a wide slot -- almost every body without a String,
-    /// Symbol, `LargeInteger` or boxed `Float` -- gets none.
+    /// A deliberate upper bound: a deferred error literal's entry gets a
+    /// row no evaluation fills. A row named by the literal's own index is
+    /// what lets the run loop's `LoadLiteral` add its operand to the
+    /// body's base and read, with no table from literal to row on the hot
+    /// path, and a count read off two lengths, which every counted entry
+    /// before a compile asks for. The rows left empty cost a word each,
+    /// and a body with no String, Symbol, `LargeInteger` or boxed `Float`
+    /// literal -- almost every body -- gets none.
     pub(crate) fn literal_row_count(&self) -> usize {
-        self.literals.len() + self.wide.len()
+        self.literals.len() + self.wide_literals.len()
     }
 
     /// The row of the literal the instruction at `index` loads, by
     /// `literal_row_count`'s numbering, read off the instruction without
-    /// its breakpoint; `None` for any instruction but a `LoadLiteral` that
-    /// names an entry of `literals`, narrow or wide: a literal loaded by
-    /// an opcode of its own or a constant is a word, made by nothing.
+    /// its breakpoint; `None` for any instruction but a `LoadLiteral` of
+    /// an allocated literal, narrow or wide: a literal loaded by an opcode
+    /// of its own or a constant is a word, made by nothing. A wide one's
+    /// row is found by a search of `wide_literals`, off the narrow path.
     pub(crate) fn literal_row(&self, index: usize) -> Option<usize> {
         match self.original(index) {
             CompactInstruction::LoadLiteral { literal, .. } => Some(usize::from(literal)),
-            CompactInstruction::Wide { index: wide } => match &self.wide[wide as usize] {
-                Instruction::LoadLiteral { literal, .. }
-                    if matches!(literal_form(literal), LiteralForm::Allocated) =>
-                {
-                    Some(self.literals.len() + wide as usize)
-                }
-                _ => None,
-            },
+            CompactInstruction::Wide { index: wide } => self
+                .wide_literals
+                .binary_search(&wide)
+                .ok()
+                .map(|position| self.literals.len() + position),
             _ => None,
         }
     }
@@ -1989,10 +2001,13 @@ impl EncodedBody {
     pub(crate) fn literal_of_row(&self, row: usize) -> &Literal {
         match self.literals.get(row) {
             Some(literal) => literal,
-            None => match &self.wide[row - self.literals.len()] {
-                Instruction::LoadLiteral { literal, .. } => literal,
-                _ => unreachable!("internal: a literal row names a `LoadLiteral`"),
-            },
+            None => {
+                let wide = self.wide_literals[row - self.literals.len()];
+                match &self.wide[wide as usize] {
+                    Instruction::LoadLiteral { literal, .. } => literal,
+                    _ => unreachable!("internal: a literal row names a `LoadLiteral`"),
+                }
+            }
         }
     }
 
@@ -3690,6 +3705,53 @@ mod tests {
                 }
             ));
         }
+    }
+
+    /// The literal rows are the allocated literals' alone, in every
+    /// encoding: a wide body numbers its wide `LoadLiteral`s of a String
+    /// past the narrow literals' and gives its other wide instructions --
+    /// a `Return`, a constant -- no row, so a body loading no such literal
+    /// has none at all.
+    // spec: bytecode.instruction.load-literal
+    #[test]
+    fn only_an_allocated_literal_has_a_row_in_every_encoding() {
+        for mut builder in [
+            CodeBuilder::never_wide_by_stress(),
+            CodeBuilder::always_wide(),
+        ] {
+            builder.emit(Instruction::LoadLiteral {
+                destination: 1,
+                literal: Literal::SmallInteger(3),
+            });
+            builder.emit(Instruction::LoadLiteral {
+                destination: 1,
+                literal: Literal::String("first".to_owned()),
+            });
+            builder.emit(Instruction::LoadLiteral {
+                destination: 1,
+                literal: Literal::Nil,
+            });
+            builder.emit(Instruction::LoadLiteral {
+                destination: 1,
+                literal: Literal::String("second".to_owned()),
+            });
+            builder.emit(Instruction::Return { register: 1 });
+            let body = builder.finish();
+            assert_eq!(body.literal_row_count(), 2);
+            let rows: Vec<Option<usize>> = (0..body.len())
+                .map(|index| body.literal_row(index))
+                .collect();
+            assert_eq!(rows, [None, Some(0), None, Some(1), None]);
+            assert!(matches!(body.literal_of_row(0), Literal::String(text) if text == "first"));
+            assert!(matches!(body.literal_of_row(1), Literal::String(text) if text == "second"));
+        }
+        let mut builder = CodeBuilder::always_wide();
+        builder.emit(Instruction::LoadLiteral {
+            destination: 1,
+            literal: Literal::SmallInteger(3),
+        });
+        builder.emit(Instruction::Return { register: 1 });
+        assert_eq!(builder.finish().literal_row_count(), 0);
     }
 
     // spec: bytecode.compact.choice
