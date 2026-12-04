@@ -1855,43 +1855,63 @@ not.
   send entry a send of exactly its call site and every send named by
   one, every variable's registers below the reading body's `local_count`
   and every hop within its lexical depth, every span within the module's
-  text. Each copy of an inline block -- a split block's or a loop
-  fragment's lowering it again -- is held to the block's items as its
-  own text, parsed again, declares them (`inline_items`: each
+  text, no statement recorded twice. The statement records are held to
+  the declaration's text, parsed again, never to themselves, and they
+  tile the code they describe. Each copy of an inline block -- a split
+  block's or a loop fragment's lowering it again -- is held to the
+  block's items as its own text declares them (`inline_block`: each
   initializer, each simultaneous temporary's resolution, each
-  statement), never to the records themselves: its records, in the
-  order they were made at rising instructions none share, are one or
-  more runs -- a copy of a block with items recording none is refused --
-  each of the items from one on to the block's end, the first the copy
-  itself, each later one a split block's second copy lowered inside the
-  first's range; a run that does not start at the first item starts
-  with a record a jump lands in from another record of the same item --
-  the fallback path's, from that statement's lowering in the other copy
-  -- never from the record before it, whose join or loop exit jumps to
-  the next statement too (`check_inline_copy`); some copy starts at the
-  first item; and every send of the block in a copy lies in a record of
-  its innermost statement in that copy. A body's own records -- in no
-  block it lowers inline -- are those of exactly the items its text,
-  parsed again, declares (`body_items`), in the order it runs them, each
-  the range of the code's statement it lowered: a method's and a real
-  block's temporaries' initializers, each simultaneous temporary's
-  resolution, the one item that repeats a span, and its statements; a
-  lazy slot's getter's declaration; a future's block's initializer; an
-  initializer body's (`initializer_items`) clause checks, superclass
-  clause and `<:` clauses -- the full body's all, the standalone body's
-  the superclass clause alone --, then its slots' initializers, the
-  simultaneous ones' resolutions and its `initExprs`; a superclass
-  clause's one statement; and no item of a factory. Every record is an
-  item of the body or of a block it lowers inline. So a record moved
-  onto another's instructions, dropped, swapped with another or labelled
-  with another statement is refused, with or without a send, in a block
-  lowered inline or in the body itself
-  (`a_statement_recorded_in_another_copy_of_its_block_fails_the_check`
-  tries every such change of three methods with split blocks, two whose
-  split block starts with a conditional or a loop that sends nothing,
-  and `a_statement_record_dropped_moved_swapped_or_relabelled_fails_the_check`
-  every such change of every body of a level with methods, real blocks,
-  a lazy slot, simultaneous clauses and the three initializer bodies).
+  statement): its records, in the order they were made at rising
+  instructions none share, are one or more runs -- a copy of a block
+  with items recording none is refused -- each of the items from one on
+  to the block's end, each record ending where the next of its run
+  begins, the first run the copy itself, each later one a split block's
+  second copy, lowered right after the first and its `Jump` over it; a
+  run that does not start at the first item starts with a record a jump
+  lands in from another record of the same item -- the fallback path's,
+  from that statement's lowering in the other copy -- never from the
+  record before it, whose join or loop exit jumps to the next statement
+  too. The copy holds nothing outside its records but the glue the
+  lowering emits around the items, where it emits it
+  (`check_inline_copy`, `is_copy_glue`): before the first run the
+  temporaries made fresh -- their nils and their vector --, a run of a
+  block with temporaries starting where their scope does and one of a
+  block without at the copy's start; between two runs the one `Jump`
+  over the second copy; after the last, the nil that drops a second
+  copy's vector and the nil a block that answers no statement's value
+  answers. None of these is a statement's: no step stops at one, none
+  sends and none raises. Some copy starts at the first item, and every
+  send of the block in a copy lies in a record of its innermost
+  statement in that copy. A body's own records -- in no block it lowers
+  inline -- are those of exactly the items its text declares
+  (`body_items`), in the order it runs them, each the range of the
+  code's statement it lowered, abutting, with only a body's start before
+  them -- a vector of captured locals, a lazy getter's test
+  (`is_body_start`) -- and its end after them (`is_body_end`): a
+  method's and a real block's temporaries' initializers, each
+  simultaneous temporary's resolution, the one item that repeats a span,
+  and its statements; a lazy slot's getter's declaration; a future's
+  block's initializer; an initializer body's (`initializer_items`)
+  clause checks, superclass clause and `<:` clauses -- the full body's
+  all, the standalone body's the superclass clause alone --, then its
+  slots' initializers, the simultaneous ones' resolutions and its
+  `initExprs`; a superclass clause's one statement; and no item of a
+  factory, whose body is synthesized whole. Every record is an item of
+  the body or of a block it lowers inline. So a record dropped,
+  duplicated, its start or end moved by one, emptied, moved onto
+  another's instructions -- a nested statement's among them --,
+  labelled with another statement or swapped with another is refused,
+  with or without a send, in a block lowered inline, nested or not, or
+  in the body itself: both
+  `a_statement_recorded_in_another_copy_of_its_block_fails_the_check`
+  -- over three methods with split blocks, two whose split block starts
+  with a conditional or a loop that sends nothing, and one whose inline
+  blocks nest -- and
+  `a_statement_record_dropped_moved_swapped_or_relabelled_fails_the_check`
+  -- over every body of a level with methods, real blocks, a lazy slot,
+  simultaneous clauses and the three initializer bodies -- try every
+  one of these changes of every record of every body, under both
+  lowerings.
   Only a body past a compiler limit, which raises
   `Literal::BodyTooLarge` first and records no tables, may have none.
   `crates/ns-cli/tests/debug_metadata.rs` runs it over every golden under

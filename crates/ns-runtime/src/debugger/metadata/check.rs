@@ -33,8 +33,23 @@ impl Interpreter {
     /// every `Outer` hop within its lexical depth; a variable copied by
     /// closures one of the body's own registers, named by exactly the
     /// `MakeClosure`s that copy that register; every span within the
-    /// module's text. Answers how many bodies it checked, or the first
-    /// failure.
+    /// module's text; no statement recorded twice.
+    ///
+    /// The statement records are held to the declaration's text, parsed
+    /// again, never to themselves. A body's own records -- in no block it
+    /// lowers inline -- are those of exactly the items its text declares,
+    /// in the order it runs them (`body_items`), each the range of the
+    /// statement the code lowered, abutting, with nothing around them
+    /// but a body's start and end (`is_body_start`, `is_body_end`); each
+    /// copy of an inline block holds runs of its items' records that tile
+    /// the copy, with nothing between or around them but the glue its
+    /// lowering emits where it emits it (`check_inline_copy`), some copy
+    /// holding the block from its first item, and every send of a copy
+    /// in a record of its innermost statement there; and every record is
+    /// an item of the body or of a block it lowers inline. A temporary
+    /// shown while its inlined block runs is followed by the claim that
+    /// hides it elsewhere. Answers how many bodies it checked, or the
+    /// first failure.
     ///
     /// A level is compiled again under the interpreter's lowering, and
     /// under the other one only when the first leaves one of its bodies
@@ -306,11 +321,22 @@ fn describe(level: &str, body: &Checked) -> String {
     format!("{level}{side}{member}{block}")
 }
 
-/// The items of the inline block whose literal stands at `block` in
-/// `text`, by their spans (`code_body_items`). Read from the block's own
-/// text, parsed again, so that what a copy must record never comes from
-/// the records.
-fn inline_items(text: &str, block: Span) -> Result<Vec<Span>, String> {
+/// What the text of an inline block says its copies hold.
+struct InlineBlock {
+    /// Its items, by their spans (`code_body_items`).
+    items: Vec<Span>,
+    /// The names of its temporaries.
+    temporaries: Vec<String>,
+    /// Whether it answers no value of a statement -- it has none, or its
+    /// last returns -- so that each copy ends in the nil its evaluation
+    /// answers instead (`Lowerer::lower_inline_block_body`).
+    answers_nil: bool,
+}
+
+/// The inline block whose literal stands at `block` in `text`, read from
+/// its own text, parsed again, so that what a copy must record never
+/// comes from the records.
+fn inline_block(text: &str, block: Span) -> Result<InlineBlock, String> {
     let unparsed = || format!("the inline block at {block:?} does not parse alone");
     // Between the brackets: an inlined block takes no parameters.
     let body_start = block.start + 1;
@@ -319,7 +345,18 @@ fn inline_items(text: &str, block: Span) -> Result<Vec<Span>, String> {
         .get(body_start as usize..body_end as usize)
         .ok_or_else(unparsed)?;
     let body = ns_syntax::parse_code_body(source).map_err(|_| unparsed())?;
-    Ok(code_body_items(&body, body_start))
+    Ok(InlineBlock {
+        items: code_body_items(&body, body_start),
+        temporaries: body
+            .temporaries
+            .iter()
+            .map(|temporary| temporary.name.name.clone())
+            .collect(),
+        answers_nil: body
+            .statements
+            .last()
+            .is_none_or(|statement| matches!(statement.kind, ast::StatementKind::Return(_))),
+    })
 }
 
 /// The items of the code body `body`, its spans `offset` bytes before
@@ -535,29 +572,41 @@ fn initializer_items(declaration: &ast::ClassDeclaration, kind: InitializerBody)
     items
 }
 
-/// Checks the records of `items`, an inline block's items
-/// (`inline_items`), that start in its copy at `instructions`: taken in
-/// the order they were recorded, at rising instructions none of which
-/// two of them share, they are one or more runs -- none where the block
-/// has no item -- each the items from one on to the block's end. The
-/// first run is the copy itself, from the block's first item or from
-/// where a jump into the copy lands; each later one is a split block's
-/// second copy lowered inside the first's range, from where its fallback
-/// paths' jumps land. A run that does not start at the first item starts
-/// with a record holding the target of a jump from another lowering of
-/// the same item -- the fallback path of the conditional the copy goes on
-/// from, in a record of that statement's elsewhere -- so that a run is
-/// never cut short at its start: a join's or a loop's exit jump into the
-/// next statement comes from the statement's own record, not another's. A
-/// record that lowers to no instruction, the block's value read in place,
-/// stands at the copy's end or where the next begins. Answers whether a
-/// run starts at the first item.
+/// Checks the records of `block`'s items that start in its copy at
+/// `instructions`: taken in the order they were recorded, at rising
+/// instructions none of which two of them share, they are one or more
+/// runs -- none where the block has no item -- each the items from one on
+/// to the block's end, each record ending where the next of its run
+/// begins. The first run is the copy itself, from the block's first item
+/// or from where a jump into the copy lands; each later one is a split
+/// block's second copy, lowered right after the first and the `Jump` over
+/// it, from where its fallback paths' jumps land. A run that does not
+/// start at the first item starts with a record holding the target of a
+/// jump from another lowering of the same item -- the fallback path of
+/// the conditional the copy goes on from, in a record of that statement's
+/// elsewhere -- so that a run is never cut short at its start: a join's or
+/// a loop's exit jump into the next statement comes from the statement's
+/// own record, not another's. A record that lowers to no instruction, the
+/// block's value read in place, stands where the next begins or at the
+/// run's end.
+///
+/// So the records tile the copy, which holds nothing else but the glue
+/// the lowering emits around the items (`is_copy_glue`), where it emits
+/// it: before the first run, the block's temporaries made fresh, a run
+/// of a block with temporaries starting where their scope does, one of
+/// a block without at the copy's start; between two runs the one `Jump`;
+/// and after the last, the nil that drops a second copy's vector and the
+/// nil a block that answers no statement's value answers. A record's
+/// start or end moved, a record emptied, or one moved onto another's
+/// instructions leaves a gap, an overlap or glue where none stands.
+/// Answers whether a run starts at the first item.
 fn check_inline_copy(
     code: &CompiledCode,
     metadata: &BodyMetadata,
-    items: &[Span],
+    block: &InlineBlock,
     instructions: &std::ops::Range<u32>,
 ) -> Result<bool, String> {
+    let items = &block.items[..];
     let mut records: Vec<&super::StatementEntry> = metadata
         .statements
         .iter()
@@ -601,8 +650,26 @@ fn check_inline_copy(
                 })
         })
     };
+    // Where the block's temporaries' scope starts in this copy: each
+    // copy's evaluation, after they were made fresh.
+    let scope_starts: Vec<u32> = metadata
+        .variables
+        .iter()
+        .filter_map(|variable| {
+            let scope = variable.scope.as_ref()?;
+            (variable.depth == 0
+                && block
+                    .temporaries
+                    .iter()
+                    .any(|name| name.as_str() == variable.name.as_str())
+                && instructions.start <= scope.start
+                && scope.end <= instructions.end)
+                .then_some(scope.start)
+        })
+        .collect();
     let mut from_the_first = false;
     let mut position = 0;
+    let mut runs: Vec<(u32, u32)> = Vec::new();
     while position < records.len() {
         let rest: Vec<Span> = records[position..]
             .iter()
@@ -620,9 +687,112 @@ fn check_inline_copy(
         } else if !landed_in(records[position]) {
             return refused("starts a run past the block's first item where no jump lands");
         }
+        let run = &records[position..position + items.len() - from];
+        if run
+            .windows(2)
+            .any(|pair| pair[0].instructions.end != pair[1].instructions.start)
+        {
+            return refused("holds a run whose records do not abut");
+        }
+        let (Some(first), Some(last)) = (run.first(), run.last()) else {
+            return refused("holds an empty run");
+        };
+        runs.push((first.instructions.start, last.instructions.end));
         position += items.len() - from;
     }
+    let glue_at = |index: u32| is_copy_glue(&code.instruction(index as usize));
+    let first_start = runs.first().map_or(instructions.end, |run| run.0);
+    if !(instructions.start..first_start).all(glue_at) {
+        return refused("holds an instruction of no record before its first");
+    }
+    for (index, run) in runs.iter().enumerate() {
+        let starts_right = if block.temporaries.is_empty() {
+            index == 0 && run.0 == instructions.start
+        } else {
+            scope_starts.contains(&run.0)
+        };
+        if !starts_right {
+            return refused("starts a run where the block's evaluation does not");
+        }
+    }
+    for pair in runs.windows(2) {
+        let jumps_over = pair[1].0 == pair[0].1 + 1
+            && matches!(
+                code.instruction(pair[0].1 as usize),
+                Instruction::Jump { .. }
+            );
+        if !jumps_over {
+            return refused("holds more than a jump over its second copy between two runs");
+        }
+    }
+    let last_end = runs.last().map_or(instructions.start, |run| run.1);
+    let nils = usize::from(runs.len() > 1) + usize::from(block.answers_nil);
+    let trailing = (last_end..instructions.end).collect::<Vec<_>>();
+    let nil_at = |index: &u32| {
+        matches!(
+            code.instruction(*index as usize),
+            Instruction::LoadLiteral {
+                literal: Literal::Nil,
+                ..
+            }
+        )
+    };
+    if trailing.len() != nils || !trailing.iter().all(nil_at) {
+        return refused("holds an instruction of no record after its last");
+    }
     Ok(from_the_first || items.is_empty())
+}
+
+/// Whether `instruction`, in an inline block's copy, may lie in none of
+/// the copy's statement records: what the lowering emits around the
+/// block's items rather than within one (`Lowerer::lower_inline_block_body`,
+/// `Lowerer::begin_inlined_temporaries`) -- the nil each temporary in a
+/// register starts an evaluation with, and the nil that drops a split
+/// block's vector after its second copy; the `MakeVector` of the
+/// temporaries' vector; and a split block's `Jump` over its second copy
+/// from the end of its first. None of them is a statement's: no step
+/// stops at one, none sends, and none can raise.
+fn is_copy_glue(instruction: &Instruction) -> bool {
+    matches!(
+        instruction,
+        Instruction::LoadLiteral {
+            literal: Literal::Nil,
+            ..
+        } | Instruction::MakeVector { .. }
+            | Instruction::Jump { .. }
+    )
+}
+
+/// Whether `instruction` may stand before a body's first statement: the
+/// vector of the locals a block captures and writes, which the body makes
+/// before anything runs, and a lazy slot's getter's test, which answers
+/// the filled slot before its one statement (`Lowerer::lower_lazy_slot_getter`).
+fn is_body_start(instruction: &Instruction) -> bool {
+    matches!(
+        instruction,
+        Instruction::MakeVector { .. } | Instruction::ReturnSlotIfFilled { .. }
+    )
+}
+
+/// Whether `end`, the instructions after a body's last statement -- or
+/// after its start, where it has none --, is a body's end
+/// (`Lowerer::finish_body`): nothing, for a lazy slot's getter, whose
+/// statement returns; the `ImplicitReturn` of the last statement's value;
+/// or the value fallen off the end answers, `self` or nil, and its
+/// `ImplicitReturn`.
+fn is_body_end(end: &[Instruction]) -> bool {
+    match end {
+        [] | [Instruction::ImplicitReturn { .. }] => true,
+        [value, Instruction::ImplicitReturn { .. }] => matches!(
+            value,
+            Instruction::LoadSelf { .. }
+                | Instruction::LoadLiteral {
+                    literal: Literal::Nil,
+                    ..
+                }
+        ),
+        _ => false,
+    }
 }
 
 /// `check_body` for a body of the root declaration of the module `text`.
@@ -798,8 +968,8 @@ fn check_body(
                             statement.instructions
                         ));
                     }
-                    let items = inline_items(text, taken.span)?;
-                    if check_inline_copy(code, metadata, &items, instructions)? {
+                    let block = inline_block(text, taken.span)?;
+                    if check_inline_copy(code, metadata, &block, instructions)? {
                         complete.insert(taken.span);
                     }
                     for send in &metadata.sends {
@@ -894,6 +1064,14 @@ fn check_body(
         .filter(|taken| matches!(taken.place, BlockPlace::Inline(_)))
         .map(|taken| taken.span)
         .collect();
+    for (index, statement) in metadata.statements.iter().enumerate() {
+        if metadata.statements[index + 1..].contains(statement) {
+            return Err(format!(
+                "the statement at {:?} is recorded twice at {:?}",
+                statement.span, statement.instructions
+            ));
+        }
+    }
     let mut own: Vec<&super::StatementEntry> = metadata
         .statements
         .iter()
@@ -904,6 +1082,40 @@ fn check_body(
         })
         .collect();
     own.sort_by_key(|statement| statement.instructions.start);
+    if own
+        .windows(2)
+        .any(|pair| pair[0].instructions.end != pair[1].instructions.start)
+    {
+        return Err("the body's own statement records do not abut".to_string());
+    }
+    // Around them the body holds only what its lowering emits outside a
+    // statement (`is_body_start`, `is_body_end`); a factory's body is
+    // synthesized whole.
+    if !factory {
+        let instruction_at = |index: u32| code.instruction(index as usize);
+        let mut index = 0;
+        while index < length && is_body_start(&instruction_at(index)) {
+            index += 1;
+        }
+        let own_start = own
+            .first()
+            .map_or(index, |statement| statement.instructions.start);
+        if index != own_start {
+            return Err(format!(
+                "the body holds {:?} at {index}, before its first statement, in none",
+                instruction_at(index.min(length.saturating_sub(1)))
+            ));
+        }
+        let own_end = own
+            .last()
+            .map_or(own_start, |statement| statement.instructions.end);
+        let end: Vec<Instruction> = (own_end..length).map(instruction_at).collect();
+        if !is_body_end(&end) {
+            return Err(format!(
+                "the body holds {end:?} after its last statement, which is no body's end"
+            ));
+        }
+    }
     let recorded: Vec<Span> = own.iter().map(|statement| statement.span).collect();
     if recorded != expected {
         return Err(format!(
@@ -927,7 +1139,7 @@ fn check_body(
     }
     let mut declared: HashSet<Span> = expected.into_iter().collect();
     for block in &inline_blocks {
-        declared.extend(inline_items(text, *block)?);
+        declared.extend(inline_block(text, *block)?.items);
     }
     if let Some(statement) = metadata
         .statements
@@ -1440,99 +1652,6 @@ mod tests {
         ) : ()
     "};
 
-    /// Every alteration of the statement records of `Root>>m:` of
-    /// `source` the check accepts: each record moved onto a twin's
-    /// instructions -- the same statement lowered in another copy --,
-    /// dropped, or swapped with another statement's instructions.
-    fn accepted_alterations(source: &str) -> Vec<String> {
-        let mut interpreter = loaded_from(source, Lowering::Optimized);
-        interpreter.enter(|mutator| {
-            let root = mutator
-                .heap
-                .mixin_ids()
-                .into_iter()
-                .filter_map(|id| Some((id, mutator.heap.mixin(id)?)))
-                .find(|(_, mixin)| mixin.name.as_str() == "Root" && !mixin.shipped)
-                .expect("the module's root");
-            let method = level_bodies(mutator, root.0, &root.1)
-                .into_iter()
-                .find(|body| matches!(&body.member, Member::Method(selector) if selector.as_str() == "m:"))
-                .expect("the method");
-            let origin = BodyOrigin {
-                mixin: Rc::clone(&method.side),
-                member: method.member.clone(),
-            };
-            let metadata = (*Cache::metadata(mutator, &method.code, &origin).expect("the tables")).clone();
-            assert_eq!(check_tables(&method, &metadata, source), Ok(()));
-            let altered = |statements: Vec<super::super::StatementEntry>| {
-                let mut altered = metadata.clone();
-                altered.statements = statements.into();
-                check_tables(&method, &altered, source)
-            };
-            let records = metadata.statements.to_vec();
-            let named = |index: usize| {
-                format!(
-                    "{:?} at {:?}",
-                    records[index].span.text(source),
-                    records[index].instructions
-                )
-            };
-            let mut accepted = Vec::new();
-            for (index, record) in records.iter().enumerate() {
-                for (twin, other) in records.iter().enumerate() {
-                    if twin != index
-                        && other.span == record.span
-                        && other.instructions != record.instructions
-                    {
-                        let mut moved = records.clone();
-                        moved[index].instructions = other.instructions.clone();
-                        if altered(moved).is_ok() {
-                            accepted.push(format!("{} moved onto {}", named(index), named(twin)));
-                        }
-                    }
-                }
-                let mut dropped = records.clone();
-                dropped.remove(index);
-                if altered(dropped).is_ok() {
-                    accepted.push(format!("{} dropped", named(index)));
-                }
-                // Two records of one statement swapped are the same records.
-                for (other_index, other) in records.iter().enumerate().skip(index + 1) {
-                    if other.span != record.span {
-                        let mut swapped = records.clone();
-                        swapped[index].instructions = other.instructions.clone();
-                        swapped[other_index].instructions = record.instructions.clone();
-                        if altered(swapped).is_ok() {
-                            accepted.push(format!(
-                                "{} swapped with {}",
-                                named(index),
-                                named(other_index)
-                            ));
-                        }
-                    }
-                }
-            }
-            accepted
-        })
-    }
-
-    // spec: vm.compiler.debug-tables-describe-their-body
-    // spec: vm.compiler.inlined-temporaries-split
-    #[test]
-    fn a_statement_recorded_in_another_copy_of_its_block_fails_the_check() {
-        // The inner block is lowered in each copy of the split loop body,
-        // a copy of its own each, and twice in the second: every
-        // statement record moved onto a twin's instructions, dropped, or
-        // swapped with another's instructions is refused, whether the
-        // statement sends or not, whether a jump into the next statement
-        // ends it, and whether it lies in a block lowered inline or in the
-        // method itself.
-        for source in [NESTED_SPLIT, PREFIXED_SPLIT, LOOP_PREFIXED_SPLIT] {
-            let accepted = accepted_alterations(source);
-            assert!(accepted.is_empty(), "accepted: {accepted:#?}");
-        }
-    }
-
     /// Methods, real blocks, a lazy slot's getter, a simultaneous clause
     /// of temporaries and of slots, and the three initializer bodies of a
     /// declaration with a superclass clause, a `<:` clause and a body.
@@ -1593,156 +1712,246 @@ mod tests {
         ) : ()
     "};
 
+    /// Inline blocks nested in inline blocks: a conditional in a loop's
+    /// body, conditionals in a conditional's arm, and an arm that answers
+    /// nil.
+    const NESTED_INLINE: &str = indoc! {"
+        class Root = Object new (
+        ) (
+          public between: receiver = (
+            | total ::= 0. |
+            [total < 5] whileTrue: [
+              total:: total + 1.
+              receiver ifFalse: [total:: total + 2].
+            ].
+            receiver
+                ifTrue: [
+                  receiver ifFalse: [total:: 3].
+                  [total > 9] whileFalse: [total:: total + 4].
+                ]
+                ifFalse: [nil].
+            ^total
+          )
+        ) : ()
+    "};
+
+    /// Every alteration of `records` the check is tried on, named: each
+    /// record dropped, duplicated, its start or its end moved by one,
+    /// emptied at its start or its end, moved onto every other record's
+    /// instructions, labelled with every other record's statement, and
+    /// swapped with every record of another statement.
+    fn alterations(
+        records: &[super::super::StatementEntry],
+        text: &str,
+    ) -> Vec<(String, Vec<super::super::StatementEntry>)> {
+        let named = |index: usize| {
+            format!(
+                "{:?} at {:?}",
+                records[index].span.text(text),
+                records[index].instructions
+            )
+        };
+        let mut altered = Vec::new();
+        let mut with = |what: String, change: &dyn Fn(&mut Vec<super::super::StatementEntry>)| {
+            let mut statements = records.to_vec();
+            change(&mut statements);
+            altered.push((what, statements));
+        };
+        for index in 0..records.len() {
+            let range = records[index].instructions.clone();
+            with(format!("{} dropped", named(index)), &|statements| {
+                statements.remove(index);
+            });
+            with(format!("{} duplicated", named(index)), &|statements| {
+                statements.insert(index, statements[index].clone());
+            });
+            let shifted: [(&str, Option<std::ops::Range<u32>>); 6] = [
+                (
+                    "start moved back",
+                    range.start.checked_sub(1).map(|start| start..range.end),
+                ),
+                (
+                    "start moved on",
+                    (range.start < range.end).then(|| range.start + 1..range.end),
+                ),
+                (
+                    "end moved back",
+                    (range.start < range.end).then(|| range.start..range.end - 1),
+                ),
+                ("end moved on", Some(range.start..range.end + 1)),
+                ("emptied at its start", Some(range.start..range.start)),
+                ("emptied at its end", Some(range.end..range.end)),
+            ];
+            for (what, moved) in shifted {
+                if let Some(moved) = moved {
+                    with(format!("{} {what}", named(index)), &|statements| {
+                        statements[index].instructions = moved.clone();
+                    });
+                }
+            }
+            for other in 0..records.len() {
+                if other == index {
+                    continue;
+                }
+                with(
+                    format!("{} moved onto {}", named(index), named(other)),
+                    &|statements| {
+                        statements[index].instructions = records[other].instructions.clone();
+                    },
+                );
+                with(
+                    format!("{} relabelled as {}", named(index), named(other)),
+                    &|statements| {
+                        statements[index].span = records[other].span;
+                    },
+                );
+                if other > index && records[other].span != records[index].span {
+                    with(
+                        format!("{} swapped with {}", named(index), named(other)),
+                        &|statements| {
+                            statements[index].instructions = records[other].instructions.clone();
+                            statements[other].instructions = records[index].instructions.clone();
+                        },
+                    );
+                }
+            }
+        }
+        altered
+    }
+
+    /// Every alteration (`alterations`) of the statement records of every
+    /// body of every level of the module `source`, under `lowering`, that
+    /// the check accepts, and the bodies it tried, described.
+    fn accepted_alterations(source: &str, lowering: Lowering) -> (Vec<String>, HashSet<String>) {
+        let module = ns_syntax::parse(source).expect("parse");
+        let mut interpreter = loaded_from(source, lowering);
+        interpreter.enter(|mutator| {
+            let mut accepted = Vec::new();
+            let mut tried = HashSet::new();
+            for id in mutator.heap.mixin_ids() {
+                let Some(mixin) = mutator.heap.mixin(id) else {
+                    continue;
+                };
+                if mixin.is_class_side() {
+                    continue;
+                }
+                let (module_root, path) = mutator.path_from_module_root(id);
+                let in_the_module = mutator
+                    .heap
+                    .mixin(module_root)
+                    .is_some_and(|root| root.name.as_str() == "Root" && !root.shipped);
+                if !in_the_module {
+                    continue;
+                }
+                let declaration =
+                    find_declaration(&module.root_class, &path).expect("the declaration");
+                for body in level_bodies(mutator, id, &mixin) {
+                    let origin = BodyOrigin {
+                        mixin: Rc::clone(&body.side),
+                        member: body.member.clone(),
+                    };
+                    let described = describe(mixin.name.as_str(), &body);
+                    let Some(metadata) = Cache::metadata(mutator, &body.code, &origin) else {
+                        panic!("{described} has no tables");
+                    };
+                    let metadata = (*metadata).clone();
+                    assert_eq!(check_body(&body, &metadata, source, declaration), Ok(()));
+                    let records = metadata.statements.to_vec();
+                    if !records.is_empty() {
+                        tried.insert(described.clone());
+                    }
+                    let ordered = |statements: &[super::super::StatementEntry]| {
+                        let mut keys: Vec<_> = statements
+                            .iter()
+                            .map(|statement| {
+                                (
+                                    statement.instructions.start,
+                                    statement.instructions.end,
+                                    statement.span.start,
+                                    statement.span.end,
+                                )
+                            })
+                            .collect();
+                        keys.sort_unstable();
+                        keys
+                    };
+                    let original = ordered(&records);
+                    for (what, statements) in alterations(&records, source) {
+                        // The same records in another order are the same
+                        // tables.
+                        if ordered(&statements) == original {
+                            continue;
+                        }
+                        let mut altered = metadata.clone();
+                        altered.statements = statements.into();
+                        if check_body(&body, &altered, source, declaration).is_ok() {
+                            accepted.push(format!("{lowering:?} {described}: {what}"));
+                        }
+                    }
+                }
+            }
+            (accepted, tried)
+        })
+    }
+
+    // spec: vm.compiler.debug-tables-describe-their-body
+    // spec: vm.compiler.inlined-temporaries-split
+    #[test]
+    fn a_statement_recorded_in_another_copy_of_its_block_fails_the_check() {
+        // The inner block is lowered in each copy of the split loop body,
+        // a copy of its own each, and twice in the second: every
+        // alteration of a statement record (`alterations`) is refused,
+        // whether the statement sends or not, whether a jump into the
+        // next statement ends it, whether it lies in a block lowered
+        // inline, nested in another, or in the method itself.
+        for source in [
+            NESTED_SPLIT,
+            PREFIXED_SPLIT,
+            LOOP_PREFIXED_SPLIT,
+            NESTED_INLINE,
+        ] {
+            for lowering in [Lowering::Optimized, Lowering::Reference] {
+                let (accepted, _) = accepted_alterations(source, lowering);
+                assert!(accepted.is_empty(), "accepted: {accepted:#?}");
+            }
+        }
+    }
+
     // spec: vm.compiler.debug-tables-describe-their-body
     #[test]
     fn a_statement_record_dropped_moved_swapped_or_relabelled_fails_the_check() {
         // Every body of every level -- methods, real blocks, a lazy slot's
         // getter, a future's block, the three initializer bodies and the
-        // superclass clause --, each record of its tables dropped, moved
-        // onto another record's instructions, swapped with a record of
-        // another statement, or labelled with another record's statement:
-        // each is refused, under both lowerings.
-        let module = ns_syntax::parse(EVERY_BODY).expect("parse");
+        // superclass clause --, each record of its tables altered
+        // (`alterations`): each is refused, under both lowerings.
         for lowering in [Lowering::Optimized, Lowering::Reference] {
-            let mut interpreter = loaded_from(EVERY_BODY, lowering);
-            interpreter.enter(|mutator| {
-                let mut accepted = Vec::new();
-                let mut kinds = HashSet::new();
-                for id in mutator.heap.mixin_ids() {
-                    let Some(mixin) = mutator.heap.mixin(id) else {
-                        continue;
-                    };
-                    if mixin.is_class_side() {
-                        continue;
-                    }
-                    let (module_root, path) = mutator.path_from_module_root(id);
-                    let in_the_module = mutator
-                        .heap
-                        .mixin(module_root)
-                        .is_some_and(|root| root.name.as_str() == "Root" && !root.shipped);
-                    if !in_the_module {
-                        continue;
-                    }
-                    let declaration =
-                        find_declaration(&module.root_class, &path).expect("the declaration");
-                    for body in level_bodies(mutator, id, &mixin) {
-                        let origin = BodyOrigin {
-                            mixin: Rc::clone(&body.side),
-                            member: body.member.clone(),
-                        };
-                        let Some(metadata) = Cache::metadata(mutator, &body.code, &origin) else {
-                            panic!("{} has no tables", describe(mixin.name.as_str(), &body));
-                        };
-                        let metadata = (*metadata).clone();
-                        assert_eq!(
-                            check_body(&body, &metadata, EVERY_BODY, declaration),
-                            Ok(())
-                        );
-                        let records = metadata.statements.to_vec();
-                        if !records.is_empty() {
-                            kinds.insert(describe(mixin.name.as_str(), &body));
-                        }
-                        let ordered = |statements: &[super::super::StatementEntry]| {
-                            let mut keys: Vec<_> = statements
-                                .iter()
-                                .map(|statement| {
-                                    (
-                                        statement.instructions.start,
-                                        statement.instructions.end,
-                                        statement.span.start,
-                                        statement.span.end,
-                                    )
-                                })
-                                .collect();
-                            keys.sort_unstable();
-                            keys
-                        };
-                        let original = ordered(&records);
-                        let mut try_altered =
-                            |statements: Vec<super::super::StatementEntry>, what: String| {
-                                // The same records in another order are the
-                                // same tables.
-                                if ordered(&statements) == original {
-                                    return;
-                                }
-                                let mut altered = metadata.clone();
-                                altered.statements = statements.into();
-                                if check_body(&body, &altered, EVERY_BODY, declaration).is_ok() {
-                                    accepted.push(format!(
-                                        "{lowering:?} {}: {what}",
-                                        describe(mixin.name.as_str(), &body)
-                                    ));
-                                }
-                            };
-                        let named = |index: usize| {
-                            format!(
-                                "{:?} at {:?}",
-                                records[index].span.text(EVERY_BODY),
-                                records[index].instructions
-                            )
-                        };
-                        for index in 0..records.len() {
-                            let mut dropped = records.clone();
-                            dropped.remove(index);
-                            try_altered(dropped, format!("{} dropped", named(index)));
-                            for other in 0..records.len() {
-                                if other == index {
-                                    continue;
-                                }
-                                let mut moved = records.clone();
-                                moved[index].instructions = records[other].instructions.clone();
-                                try_altered(
-                                    moved,
-                                    format!("{} moved onto {}", named(index), named(other)),
-                                );
-                                let mut relabelled = records.clone();
-                                relabelled[index].span = records[other].span;
-                                try_altered(
-                                    relabelled,
-                                    format!("{} relabelled as {}", named(index), named(other)),
-                                );
-                                if other > index {
-                                    let mut swapped = records.clone();
-                                    swapped[index].instructions =
-                                        records[other].instructions.clone();
-                                    swapped[other].instructions =
-                                        records[index].instructions.clone();
-                                    try_altered(
-                                        swapped,
-                                        format!("{} swapped with {}", named(index), named(other)),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                assert!(accepted.is_empty(), "accepted: {accepted:#?}");
-                for kind in [
-                    "Applied>>m:",
-                    "Applied>>n:",
-                    "Applied>>counted",
-                    "Applied class>>make:",
-                    "Applied superclass clause",
-                ] {
-                    assert!(
-                        kinds.contains(kind),
-                        "{lowering:?}: no {kind} among {kinds:?}"
-                    );
-                }
-                let initializers = kinds
-                    .iter()
-                    .filter(|kind| kind.starts_with("Applied ") && kind.contains("initializer"))
-                    .count();
-                assert_eq!(initializers, 3, "{lowering:?}: {kinds:?}");
+            let (accepted, kinds) = accepted_alterations(EVERY_BODY, lowering);
+            assert!(accepted.is_empty(), "accepted: {accepted:#?}");
+            for kind in [
+                "Applied>>m:",
+                "Applied>>n:",
+                "Applied>>counted",
+                "Applied class>>make:",
+                "Applied superclass clause",
+            ] {
                 assert!(
-                    kinds
-                        .iter()
-                        .filter(|kind| kind.contains("(a block at depth"))
-                        .count()
-                        >= 3,
-                    "{lowering:?}: too few blocks among {kinds:?}"
+                    kinds.contains(kind),
+                    "{lowering:?}: no {kind} among {kinds:?}"
                 );
-            });
+            }
+            let initializers = kinds
+                .iter()
+                .filter(|kind| kind.starts_with("Applied ") && kind.contains("initializer"))
+                .count();
+            assert_eq!(initializers, 3, "{lowering:?}: {kinds:?}");
+            assert!(
+                kinds
+                    .iter()
+                    .filter(|kind| kind.contains("(a block at depth"))
+                    .count()
+                    >= 3,
+                "{lowering:?}: too few blocks among {kinds:?}"
+            );
         }
     }
 }
