@@ -5,56 +5,83 @@
 //! decision starts at (`docs/design/dispatch.md`, "The initializer cell").
 //!
 //! A decision reads class objects: the one it starts at and those above
-//! it, and the classes the `<:` clauses of a level it checks named. The
-//! application chain above the start is fixed by the start's application
-//! (`Mutator::apply_mixin` keys an application by its mixin and its
-//! superclass's application), so two class objects of one application
-//! differ, for the decision, only in what is per class object: an applied
-//! clause, a named class, a superclass of another application than the
-//! application's own -- or none -- and the primary factory its metaclass
-//! gives it. A decision that read class objects of `Regular` applications
-//! alone (`mixin::ApplicationRegularity`), whose class objects differ in
-//! none of those, is recorded as the one compare of the start's
-//! application word; any other also records what it read of the class
-//! objects of the chain whose applications are not `Regular`, each by its
+//! it up to the level it enters -- the whole chain for one that passes to
+//! its top -- and the classes the `<:` clauses of a level it checks
+//! named; `InitializeAppliedLevel`'s reads the start alone
+//! (`DecisionReads`). The application chain above the start is fixed by
+//! the start's application (`Mutator::apply_mixin` keys an application by
+//! its mixin and its superclass's application), so two class objects of
+//! one application differ, for the decision, only in what is per class
+//! object: an applied clause, a named class, a superclass of another
+//! application than the application's own -- or none -- and the primary
+//! factory its metaclass gives it. A decision that read class objects of
+//! `Regular` applications alone (`mixin::ApplicationRegularity`), whose
+//! class objects differ in none of those, is recorded as the one compare
+//! of the start's application word; any other also records what it read
+//! of the class objects whose applications are not `Regular`, each by its
 //! distance above the level before it, which every hit reads again: a
 //! `Regular` application's class objects are alike, so that the level
 //! above one is of its application's superclass application, and an
 //! irregular level's superclass application is one of the words read
-//! again. Machine code reads them inline from the cell's walk, a copy in
-//! the cells' reservation (`cells::WALK_LEVELS` levels at most), as the
-//! interpreter and the initializer leaf read the record.
+//! again. Machine code reads them inline from the record's walk, a copy
+//! of any length in the cells' initializer region, as the interpreter and
+//! the initializer leaf read the record.
+//!
+//! A site holds a record for each application its starts had, up to
+//! `POLYMORPHIC_WIDTH` in the order first seen, compared in that order, as
+//! a send's polymorphic block is; past that it is megamorphic, decided
+//! afresh at every invocation and recording nothing, until its entry is
+//! vacated.
 
 use std::rc::Rc;
 
-use super::cells::{self, Cell, VACANT_GUARD};
-use super::{CacheEntry, FeedbackBase, InlineCaches, Target};
+use super::cells::{self, Cell, Cells, Room, VACANT_GUARD};
+use super::{CacheEntry, FeedbackBase, InlineCaches, POLYMORPHIC_WIDTH, Target};
 use crate::bytecode::CompiledCode;
 use crate::heap::Heap;
 use crate::interpreter::instantiate::InitializerBody;
 use crate::interpreter::{Mutator, Step, StepArguments};
 use crate::jit::{self, JitState};
-use crate::mixin::Factory;
+use crate::mixin::{DispatchId, Factory};
 use crate::types::*;
 
-/// What an initializer cell records beside its guard, behind one
-/// reference, so that a target stays the 16 bytes the caches were
-/// measured at.
+/// One decision a site recorded, beside the site table at the site's
+/// index (`InitializerSite`).
 pub(crate) struct InitializerRecord {
-    /// The stamp of the entry this is the record of (`Target::Initializer`).
-    pub(crate) stamp: u32,
+    /// The instances id of the start's application: the entry's guard
+    /// while the site holds this record alone.
+    pub(crate) guard: DispatchId,
     /// The application word of the class object the decision started at
     /// (`Heap::class_application_word`), which a hit compares first and
     /// machine code's cell holds as its guard.
     pub(crate) application_word: u64,
     pub(crate) outcome: InitializerOutcome,
-    /// What the decision read of every class object of the chain from the
-    /// start whose application is not `Regular`, in the chain's order;
-    /// empty for a decision that read `Regular` applications alone.
+    /// What the decision read of every class object it read whose
+    /// application is not `Regular`, in the chain's order; empty for a
+    /// decision that read `Regular` applications alone.
     pub(crate) walked: Box<[WalkedLevel]>,
-    /// The walk machine code reads `walked` from (`Cells::walk`), for a
-    /// record machine code may take that holds levels.
-    pub(crate) walk: Option<u32>,
+    /// The room machine code reads `walked` from (`walk_words`), for a
+    /// record machine code may take that holds levels; `None` where the
+    /// initializer region had no room left.
+    pub(crate) walk: Option<Room>,
+}
+
+/// What an initializer entry records, at its site's index, and the
+/// stamp its target carries (`Target::Initializer`): the records of the
+/// applications its starts had, in the order first seen -- one for a
+/// monomorphic site, up to `POLYMORPHIC_WIDTH` -- and for several the
+/// room holding their cells, which the site's own cell names; or none,
+/// for a megamorphic site.
+pub(crate) struct InitializerSite {
+    pub(crate) stamp: u32,
+    pub(crate) records: Vec<InitializerRecord>,
+    /// The cells of the records of a site that holds several, in their
+    /// order, `POLYMORPHIC_WIDTH` of them; `None` for one, and where the
+    /// initializer region had no room left.
+    pub(crate) block: Option<Room>,
+    /// Whether more applications than a block holds started here: the
+    /// site records nothing more, and every invocation is decided.
+    pub(crate) megamorphic: bool,
 }
 
 /// What a decision answered.
@@ -65,7 +92,7 @@ pub(crate) enum InitializerOutcome {
     /// start, entered with the invocation's arguments or, `owned`, with
     /// none.
     Enters {
-        steps: u16,
+        steps: u32,
         body: InitializerBody,
         code: Rc<CompiledCode>,
         owned: bool,
@@ -76,6 +103,22 @@ pub(crate) enum InitializerOutcome {
         callee_base: FeedbackBase,
         machine_callable: bool,
     },
+}
+
+/// Which class objects of the chain from the start a decision reads, and
+/// so which of them its record holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecisionReads {
+    /// `InitializeInstance`'s and `InitializeSuperclass`'s
+    /// (`Mutator::enter_or_pass`): each level from the start up to the one
+    /// it enters, the first that runs code, whose own initializer it
+    /// answers, and the levels a passed level's `<:` clauses added, which
+    /// lie below that one; nothing above it. A decision that passes to
+    /// the chain's top reads the whole chain.
+    ToEnteredLevel,
+    /// `InitializeAppliedLevel`'s: the level the clause added, the start,
+    /// which it enters or passes by its mixin alone.
+    Start,
 }
 
 /// What a decision reads of one class object of an application that is
@@ -90,7 +133,7 @@ pub(crate) enum InitializerOutcome {
 /// own, which machine code never compares (`machine_hit`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WalkedLevel {
-    steps: u16,
+    steps: u32,
     applied: u64,
     named_metaclass: u64,
     metaclass: u64,
@@ -119,40 +162,30 @@ impl WalkedLevel {
     }
 }
 
-/// How many levels of applications that are not `Regular` machine code
-/// reads again before it calls the initializer leaf: a whole chain's, to
-/// `Top`, of a class whose superclass adds a level by a `<:` clause and
-/// whose levels' applications are all shared -- `D = C <: M` walks D, the
-/// level M adds, C, `Object` and `Top` -- with room to spare. A record of
-/// more is taken by the leaf, which reads it again in Rust.
-pub(crate) const INLINE_REREAD_LEVELS: usize = cells::WALK_LEVELS;
-
 /// The bit of an initializer cell's level word that says the record
 /// answers the instance (`InitializerOutcome::Passes`), which machine code
 /// stores without a call.
-pub(crate) const LEVEL_PASSES: i32 = 1 << 16;
-/// Where an initializer cell's level word holds its walk's level count.
-pub(crate) const LEVEL_WALKED_SHIFT: u8 = 24;
-/// Where an initializer cell's level word holds its walk's offset from
-/// the site cells' start (`Cells::walk_offset`).
-pub(crate) const LEVEL_WALK_SHIFT: u8 = 32;
+pub(crate) const LEVEL_PASSES: i32 = 1 << 30;
 /// The bits of an initializer cell's level word that hold the entered
-/// level's steps above the start.
-pub(crate) const LEVEL_STEPS_MASK: i32 = 0xFFFF;
-/// The bits of an initializer cell's level word that hold the walk's
-/// level count, once shifted down.
-pub(crate) const LEVEL_WALKED_MASK: u64 = 0xFF;
-
-const _: () = assert!(cells::WALK_LEVELS as u64 <= LEVEL_WALKED_MASK);
-
-/// The longest chain a record walks: a superclass chain is far shorter,
-/// and a longer one -- only a crafted image could build one -- is decided
-/// afresh at every invocation.
-const WALK_LIMIT: usize = 4096;
+/// level's steps above the start. A chain is far shorter: the object
+/// space's 64 GiB holds no 2^30 class objects of 14 words, and a record
+/// whose steps would pass the mask is never made.
+pub(crate) const LEVEL_STEPS_MASK: i32 = LEVEL_PASSES - 1;
+/// Where an initializer cell's level word holds the offset of its room
+/// from the site cells' start (`Cells::room_offset`) -- its record's walk,
+/// or the cells of a site that holds several records -- 0 for none.
+pub(crate) const LEVEL_ROOM_SHIFT: u8 = 32;
+/// The chain-start word of the cell of a site that holds several records,
+/// whose level word names their cells: a word no kind word is
+/// (`Heap::initializer_kind_word`), which machine code tells such a cell
+/// by.
+pub(crate) const SEVERAL_RECORDS: u64 = u64::MAX;
+/// The words of a site's room for several records: a cell each.
+const BLOCK_WORDS: usize = POLYMORPHIC_WIDTH * cells::CELL_WORDS;
 
 impl InitializerRecord {
     /// The level a hit enters and how far above the start it is.
-    pub(crate) fn steps(&self) -> u16 {
+    pub(crate) fn steps(&self) -> u32 {
         match self.outcome {
             InitializerOutcome::Passes => 0,
             InitializerOutcome::Enters { steps, .. } => steps,
@@ -169,10 +202,10 @@ impl InitializerRecord {
     }
 
     /// Whether machine code may take the record from its cell: the levels
-    /// it reads again lie in its walk -- `INLINE_REREAD_LEVELS` at most,
-    /// each comparable (`WalkedLevel::machine_comparable`) -- and it
-    /// answers the instance or enters a body that takes the arguments the
-    /// invocation placed.
+    /// it reads again lie in its walk -- each comparable
+    /// (`WalkedLevel::machine_comparable`), and a room taken for them --
+    /// and it answers the instance or enters a body that takes the
+    /// arguments the invocation placed.
     pub(crate) fn machine_hit(&self) -> bool {
         (self.walked.is_empty() || self.walk.is_some()) && self.machine_takes_outcome()
     }
@@ -188,6 +221,14 @@ impl InitializerRecord {
                 machine_callable, ..
             } => machine_callable,
         }
+    }
+
+    /// Whether machine code would read the record's walk: it holds levels,
+    /// every one comparable, and machine code may take its outcome.
+    fn wants_walk(&self) -> bool {
+        !self.walked.is_empty()
+            && self.machine_takes_outcome()
+            && self.walked.iter().all(WalkedLevel::machine_comparable)
     }
 }
 
@@ -208,18 +249,12 @@ pub(crate) fn initializer_entry(state: &JitState, record: &InitializerRecord, no
     }
 }
 
-/// The cell of an initializer entry whose record is `record`: the start's
-/// application word as its guard where machine code may take it,
-/// `VACANT_GUARD` otherwise; its entry (`initializer_entry`); the entered
-/// level's steps above the start; and the kind word machine code hands the
-/// callee (`Heap::initializer_kind_word`).
-pub(crate) fn initializer_cell(state: &JitState, record: &InitializerRecord) -> Cell {
-    initializer_cell_noting(state, record, true)
-}
-
-/// `initializer_cell`, raising the usage of the body it names only when
-/// `noting`: the verification of the cells reads it without
-/// (`InlineCaches::verify_cells`).
+/// The cell of `record`, raising the usage of the body it names only when
+/// `noting` -- the verification of the cells reads it without
+/// (`InlineCaches::verify_cells`): the start's application word as its
+/// guard where machine code may take it, `VACANT_GUARD` otherwise; its
+/// entry (`initializer_entry`); its level word (`level_word`); and the
+/// kind word machine code hands the callee (`Heap::initializer_kind_word`).
 pub(crate) fn initializer_cell_noting(
     state: &JitState,
     record: &InitializerRecord,
@@ -239,47 +274,97 @@ pub(crate) fn initializer_cell_noting(
 
 /// An initializer cell's level word: the entered level's steps above the
 /// start, `LEVEL_PASSES` for a record that answers the instance, and its
-/// walk's level count and offset from the site cells' start.
+/// walk's offset from the site cells' start.
 fn level_word(record: &InitializerRecord) -> u64 {
     let passes = match record.outcome {
         InitializerOutcome::Passes => u64::from(LEVEL_PASSES.cast_unsigned()),
         InitializerOutcome::Enters { .. } => 0,
     };
-    let walk = record.walk.map_or(0, |walk| {
-        (record.walked.len() as u64) << LEVEL_WALKED_SHIFT
-            | cells::Cells::walk_offset(walk) << LEVEL_WALK_SHIFT
-    });
+    let walk = record
+        .walk
+        .map_or(0, |walk| Cells::room_offset(walk) << LEVEL_ROOM_SHIFT);
     u64::from(record.steps()) | passes | walk
 }
 
-/// Whether `walk`'s words are `record`'s levels', zero past them.
-pub(crate) fn walk_holds(walk: &[u64], record: &InitializerRecord) -> bool {
-    let words: Vec<u64> = record.walked.iter().flat_map(WalkedLevel::words).collect();
-    walk.len() >= words.len()
-        && walk[..words.len()] == words[..]
-        && walk[words.len()..].iter().all(|word| *word == 0)
+/// The cells of `site`: its own, and for a site holding several records
+/// the room their cells lie in with its words -- each record's cell in
+/// their order, vacant past them. A megamorphic site's own cell is
+/// vacant, and so is that of a site holding several without a room: the
+/// initializer leaf decides there.
+fn site_cells(
+    state: &JitState,
+    site: &InitializerSite,
+    noting: bool,
+) -> (Cell, Option<(Room, Vec<u64>)>) {
+    match site.records.as_slice() {
+        [] => (Cell::VACANT, None),
+        [record] => (initializer_cell_noting(state, record, noting), None),
+        records => {
+            let Some(block) = site.block else {
+                return (Cell::VACANT, None);
+            };
+            let mut words = Vec::with_capacity(BLOCK_WORDS);
+            for slot in 0..POLYMORPHIC_WIDTH {
+                let cell = records.get(slot).map_or(Cell::VACANT, |record| {
+                    initializer_cell_noting(state, record, noting)
+                });
+                words.extend_from_slice(&cell.words());
+            }
+            let cell = Cell {
+                guard: VACANT_GUARD,
+                entry: 0,
+                level: Cells::room_offset(block) << LEVEL_ROOM_SHIFT,
+                chain_start: SEVERAL_RECORDS,
+            };
+            (cell, Some((block, words)))
+        }
+    }
+}
+
+/// The words of `record`'s walk: its levels', then `cells::WALK_END`.
+fn walk_words(record: &InitializerRecord) -> Vec<u64> {
+    let mut words: Vec<u64> = record.walked.iter().flat_map(WalkedLevel::words).collect();
+    words.push(cells::WALK_END);
+    words
+}
+
+/// Whether `room`'s words are `record`'s walk, zero past it.
+fn walk_holds(room: &[u64], record: &InitializerRecord) -> bool {
+    let words = walk_words(record);
+    room.len() >= words.len()
+        && room[..words.len()] == words[..]
+        && room[words.len()..].iter().all(|word| *word == 0)
+}
+
+/// Whether `found` reads as `expected`, its entry word allowed to be 0
+/// where `expected`'s names a body: compiled since the cell was written,
+/// which the initializer leaf writes when it finds it
+/// (`InlineCaches::refresh_initializer_cell`).
+fn cell_alike(found: Cell, expected: Cell) -> bool {
+    Cell {
+        entry: expected.entry,
+        ..found
+    } == expected
+        && (found.entry == expected.entry || found.entry == 0)
 }
 
 impl InlineCaches {
-    /// The record of site `index`'s initializer entry, whose target
-    /// carries `stamp`; `None` for a stale one.
-    pub(crate) fn initializer_record(
-        &self,
-        index: usize,
-        stamp: u32,
-    ) -> Option<&Rc<InitializerRecord>> {
-        self.initializer_records
+    /// Site `index`'s initializer records, whose target carries `stamp`;
+    /// `None` for stale ones.
+    fn initializer_site(&self, index: usize, stamp: u32) -> Option<&InitializerSite> {
+        self.initializer_sites
             .get(index)?
             .as_ref()
-            .filter(|record| record.stamp == stamp)
+            .filter(|site| site.stamp == stamp)
     }
 
-    /// The record of site `index`'s entry when it is an initializer's.
-    fn initializer_record_at(&self, index: usize) -> Option<&Rc<InitializerRecord>> {
+    /// Site `index`'s initializer records when its entry is an
+    /// initializer's.
+    fn initializer_site_at(&self, index: usize) -> Option<&InitializerSite> {
         let Target::Initializer { stamp } = self.sites.get(index)?.target else {
             return None;
         };
-        self.initializer_record(index, stamp)
+        self.initializer_site(index, stamp)
     }
 
     /// Vacates every initializer entry with its cell: an application
@@ -299,9 +384,10 @@ impl InlineCaches {
     /// enter.
     #[cfg(test)]
     pub(crate) fn initializer_records_holding(&self, code: &Rc<CompiledCode>) -> usize {
-        self.initializer_records
+        self.initializer_sites
             .iter()
             .flatten()
+            .flat_map(|site| &site.records)
             .filter(|record| {
                 matches!(&record.outcome, InitializerOutcome::Enters { code: entered, .. }
                     if Rc::ptr_eq(entered, code))
@@ -314,16 +400,17 @@ impl InlineCaches {
     /// word differs from its level's record reads to machine code.
     #[cfg(test)]
     pub(crate) fn disturb_walks(&mut self, index: usize) -> usize {
-        let walks: Vec<u32> = self
-            .initializer_records
+        let walks: Vec<Room> = self
+            .initializer_sites
             .iter()
             .flatten()
+            .flat_map(|site| &site.records)
             .filter_map(|record| record.walk)
             .collect();
         for walk in &walks {
-            let mut words = self.cells.walk(*walk);
+            let mut words = self.cells.room(*walk);
             words[index] ^= 1 << 8;
-            self.cells.write_walk(*walk, &words);
+            self.cells.write_room(*walk, &words);
         }
         walks.len()
     }
@@ -331,102 +418,343 @@ impl InlineCaches {
     /// How many records read levels again at a hit (`walked`).
     #[cfg(test)]
     pub(crate) fn initializer_records_walking(&self) -> usize {
-        self.initializer_records
+        self.initializer_sites
             .iter()
             .flatten()
+            .flat_map(|site| &site.records)
             .filter(|record| !record.walked.is_empty())
             .count()
     }
 
-    /// Drops every record and frees every walk: no entry names one any
-    /// more.
-    pub(crate) fn clear_initializer_records(&mut self) {
-        self.initializer_records.clear();
-        self.free_walks.clear();
-        self.walks_taken = 0;
+    /// The initializer sites that hold an entry: for each, how many levels
+    /// each of its records reads again and whether machine code reads them
+    /// from a walk, in the site's order, and whether it is megamorphic.
+    #[cfg(test)]
+    pub(crate) fn initializer_site_shapes(&self) -> Vec<(Vec<(usize, bool)>, bool)> {
+        (0..self.sites.len())
+            .filter_map(|index| self.initializer_site_at(index))
+            .map(|site| {
+                let walked = site
+                    .records
+                    .iter()
+                    .map(|record| (record.walked.len(), record.walk.is_some()));
+                (walked.collect(), site.megamorphic)
+            })
+            .collect()
     }
 
-    /// Drops site `index`'s record, if it holds one, and frees its walk:
-    /// its entry was vacated, so that neither the callee's code the record
-    /// holds nor its walk outlives it.
+    /// Drops every record and frees every room: no entry names one any
+    /// more.
+    pub(crate) fn clear_initializer_records(&mut self) {
+        self.initializer_sites.clear();
+        self.cells.clear_rooms();
+    }
+
+    /// Drops site `index`'s records, if it holds any, and frees their
+    /// rooms: its entry was vacated, so that neither the callees' code the
+    /// records hold nor their rooms outlive it.
     pub(crate) fn drop_initializer_record(&mut self, index: usize) {
-        if let Some(record) = self
-            .initializer_records
-            .get_mut(index)
-            .and_then(Option::take)
-            && let Some(walk) = record.walk
-        {
-            self.free_walks.push(walk);
+        if let Some(site) = self.initializer_sites.get_mut(index).and_then(Option::take) {
+            for record in &site.records {
+                if let Some(walk) = record.walk {
+                    self.cells.free_room(walk);
+                }
+            }
+            if let Some(block) = site.block {
+                self.cells.free_room(block);
+            }
         }
     }
 
     /// Drops the records of the sites from `end` on, as the site table is
     /// truncated to `end`.
     pub(crate) fn truncate_initializer_records(&mut self, end: usize) {
-        while self.initializer_records.len() > end {
-            let index = self.initializer_records.len() - 1;
+        while self.initializer_sites.len() > end {
+            let index = self.initializer_sites.len() - 1;
             self.drop_initializer_record(index);
-            self.initializer_records.pop();
+            self.initializer_sites.pop();
         }
     }
 
-    /// A walk for a record that holds levels: a freed one first; `None`
-    /// once the region holds `MAXIMUM_WALKS`.
-    fn take_walk(&mut self) -> Option<u32> {
-        if let Some(walk) = self.free_walks.pop() {
-            return Some(walk);
-        }
-        let walk = self.walks_taken;
-        if walk as usize >= cells::MAXIMUM_WALKS {
-            return None;
-        }
-        self.walks_taken += 1;
-        Some(walk)
-    }
-
-    /// Writes site `index`'s cell afresh from its record when it holds an
-    /// initializer entry: the initializer leaf found its body compiled
-    /// since, or the body was freed or abandoned.
+    /// Writes site `index`'s cells afresh from its records when it holds
+    /// an initializer entry: the initializer leaf found a body compiled
+    /// since, or a body was freed or abandoned.
     pub(crate) fn refresh_initializer_cell(&mut self, index: usize, state: &JitState) {
-        if let Some(record) = self.initializer_record_at(index) {
-            let cell = initializer_cell(state, record);
+        if let Some(site) = self.initializer_site_at(index) {
+            let (cell, block) = site_cells(state, site, true);
+            if let Some((room, words)) = block {
+                self.cells.write_room(room, &words);
+            }
             self.cells.write_site(index, cell);
         }
     }
 
-    /// Fills site `index` with an initializer entry guarded by `guard`
-    /// for `record`, and its cell.
-    fn fill_initializer(
+    /// The entry words of site `index`'s cells: its own or, for several
+    /// records, theirs.
+    fn initializer_entries(&self, index: usize) -> Vec<u64> {
+        let Some(site) = self.initializer_site_at(index) else {
+            return Vec::new();
+        };
+        match site.block {
+            Some(block) if site.records.len() > 1 => self
+                .cells
+                .room(block)
+                .as_chunks::<{ cells::CELL_WORDS }>()
+                .0
+                .iter()
+                .map(|words| Cell::from_words(words).entry)
+                .collect(),
+            _ => vec![self.cells.site(index).entry],
+        }
+    }
+
+    /// Whether a cell of initializer site `index` names an address `named`
+    /// answers for (`refresh_cells_entering_any`).
+    pub(crate) fn initializer_cells_name(&self, index: usize, named: &dyn Fn(u64) -> bool) -> bool {
+        self.initializer_entries(index)
+            .into_iter()
+            .any(|entry| entry != 0 && named(entry))
+    }
+
+    /// Rewrites the entry address of every cell of initializer site
+    /// `index` through `plan` (`remap_cell_entries`): a freed body's cell
+    /// names no stub, so that the initializer leaf decides its invocation.
+    pub(crate) fn remap_initializer_cells(
         &mut self,
         index: usize,
-        guard: crate::mixin::DispatchId,
-        mut record: InitializerRecord,
-        state: &JitState,
+        plan: &crate::jit::zone::CompactionPlan,
     ) {
-        let stamp = self.next_initializer_stamp;
-        self.next_initializer_stamp = stamp.wrapping_add(1);
-        record.stamp = stamp;
-        self.drop_initializer_record(index);
-        if !record.walked.is_empty()
-            && record.machine_takes_outcome()
-            && record.walked.len() <= INLINE_REREAD_LEVELS
-            && record.walked.iter().all(WalkedLevel::machine_comparable)
-        {
-            record.walk = self.take_walk();
-            if let Some(walk) = record.walk {
-                let words: Vec<u64> = record.walked.iter().flat_map(WalkedLevel::words).collect();
-                self.cells.write_walk(walk, &words);
+        let Some(site) = self.initializer_site_at(index) else {
+            return;
+        };
+        match site.block {
+            Some(block) if site.records.len() > 1 => {
+                let mut words = self.cells.room(block);
+                let mut changed = false;
+                for cell in words.as_chunks_mut::<{ cells::CELL_WORDS }>().0 {
+                    let entry = plan.remap_row(cell[1]);
+                    changed |= entry != cell[1];
+                    cell[1] = entry;
+                }
+                if changed {
+                    self.cells.write_room(block, &words);
+                }
+            }
+            _ => {
+                let cell = self.cells.site(index);
+                let entry = plan.remap_row(cell.entry);
+                if entry != cell.entry {
+                    self.cells.write_site(index, Cell { entry, ..cell });
+                }
             }
         }
-        let cell = initializer_cell(state, &record);
-        if self.initializer_records.len() <= index {
-            self.initializer_records.resize(index + 1, None);
+    }
+
+    /// Checks initializer site `index`, whose entry is `entry` and whose
+    /// own cell reads `found`, against its records: the entry's guard,
+    /// every cell and every walk as the records write them
+    /// (`verify_cells`), adding the entry word of each cell of its
+    /// records' room to `entries`, which `verify_cells_visiting` hands its
+    /// visitor.
+    pub(crate) fn verify_initializer_site(
+        &self,
+        index: usize,
+        entry: &CacheEntry,
+        found: Cell,
+        application_of: &dyn Fn(u64) -> Option<DispatchId>,
+        jit: &JitState,
+        entries: &mut Vec<u64>,
+    ) -> Result<(), String> {
+        let Target::Initializer { stamp } = entry.target else {
+            return Ok(());
+        };
+        let Some(site) = self.initializer_site(index, stamp) else {
+            return Err(format!(
+                "site {index}: an initializer entry without its record"
+            ));
+        };
+        let guard = match site.records.as_slice() {
+            [record] => record.guard,
+            _ => DispatchId::VACANT,
+        };
+        if entry.guard != guard
+            || site.megamorphic != site.records.is_empty()
+            || site.records.len() > POLYMORPHIC_WIDTH
+            || (site.block.is_some() && site.records.len() < 2)
+        {
+            return Err(format!(
+                "site {index}: the initializer entry is not its records'"
+            ));
         }
-        self.initializer_records[index] = Some(Rc::new(record));
+        for record in &site.records {
+            if application_of(record.application_word) != Some(record.guard) {
+                return Err(format!(
+                    "site {index}: an initializer record's guard is not its application's"
+                ));
+            }
+            if let Some(walk) = record.walk
+                && !walk_holds(&self.cells.room(walk), record)
+            {
+                return Err(format!(
+                    "site {index}: an initializer record's walk is not its record's"
+                ));
+            }
+        }
+        let (expected, block) = site_cells(jit, site, false);
+        let alike = match site.records.len() {
+            1 => cell_alike(found, expected),
+            _ => found == expected,
+        };
+        if !alike {
+            return Err(format!(
+                "site {index}: the initializer cell reads {found:?}, its entry's is {expected:?}"
+            ));
+        }
+        if let Some((room, words)) = block {
+            let read = self.cells.room(room);
+            let expected_cells = words.as_chunks::<{ cells::CELL_WORDS }>().0;
+            let read_cells = read.as_chunks::<{ cells::CELL_WORDS }>().0;
+            for cell in read_cells {
+                entries.push(Cell::from_words(cell).entry);
+            }
+            let cells_alike = read.len() >= words.len()
+                && expected_cells
+                    .iter()
+                    .zip(read_cells)
+                    .all(|(expected, read)| {
+                        cell_alike(Cell::from_words(read), Cell::from_words(expected))
+                    })
+                && read[words.len()..].iter().all(|word| *word == 0);
+            if !cells_alike {
+                return Err(format!(
+                    "site {index}: the cells of its initializer records read {read:?}, theirs are {words:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails where a site's records outlive its entry: they hold their
+    /// callees' code and their rooms (`drop_initializer_record`).
+    pub(crate) fn verify_initializer_records(&self) -> Result<(), String> {
+        if self.initializer_sites.len() > self.sites.len() {
+            return Err("an initializer record lies past the site table".to_owned());
+        }
+        for (index, site) in self.initializer_sites.iter().enumerate() {
+            if let Some(site) = site
+                && !matches!(
+                    self.sites[index].target,
+                    Target::Initializer { stamp } if stamp == site.stamp
+                )
+            {
+                return Err(format!(
+                    "site {index}: an initializer record outlived its entry"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether site `index` is a megamorphic initializer site, which
+    /// records nothing more.
+    fn initializer_megamorphic(&self, index: usize) -> bool {
+        self.initializer_site_at(index)
+            .is_some_and(|site| site.megamorphic)
+    }
+
+    /// Takes a room for `record`'s walk and writes it there, where machine
+    /// code would read one.
+    fn take_walk(&mut self, record: &mut InitializerRecord) {
+        if !record.wants_walk() {
+            return;
+        }
+        let words = walk_words(record);
+        record.walk = self.cells.take_room(words.len());
+        if let Some(walk) = record.walk {
+            self.cells.write_room(walk, &words);
+        }
+    }
+
+    /// Records `record` at site `index`, as `advance` moves a send's site
+    /// on: a vacant site -- or one holding anything but an initializer's
+    /// records -- takes it alone; a site holding a record of its
+    /// application replaces that one in its place; one holding fewer than
+    /// `POLYMORPHIC_WIDTH` adds it after them, their cells in a room the
+    /// site's own cell names; a full one turns megamorphic, dropping them
+    /// all; a megamorphic one records nothing. The site's cells are
+    /// written with its records.
+    fn fill_initializer(&mut self, index: usize, mut record: InitializerRecord, state: &JitState) {
+        let held = match self.sites.get(index).map(|entry| &entry.target) {
+            Some(Target::Initializer { stamp }) => self.initializer_site(index, *stamp).is_some(),
+            Some(_) => false,
+            None => return,
+        };
+        let current = if held {
+            self.initializer_sites[index].take()
+        } else {
+            self.drop_initializer_record(index);
+            None
+        };
+        let site = match current {
+            None => {
+                self.take_walk(&mut record);
+                let stamp = self.next_initializer_stamp;
+                self.next_initializer_stamp = stamp.wrapping_add(1);
+                InitializerSite {
+                    stamp,
+                    records: vec![record],
+                    block: None,
+                    megamorphic: false,
+                }
+            }
+            Some(site) if site.megamorphic => site,
+            Some(mut site) => {
+                let same = site
+                    .records
+                    .iter()
+                    .position(|held| held.application_word == record.application_word);
+                if let Some(position) = same {
+                    self.take_walk(&mut record);
+                    let replaced = std::mem::replace(&mut site.records[position], record);
+                    if let Some(walk) = replaced.walk {
+                        self.cells.free_room(walk);
+                    }
+                } else if site.records.len() < POLYMORPHIC_WIDTH {
+                    self.take_walk(&mut record);
+                    site.records.push(record);
+                    if site.block.is_none() {
+                        site.block = self.cells.take_room(BLOCK_WORDS);
+                    }
+                } else {
+                    for held in site.records.drain(..) {
+                        if let Some(walk) = held.walk {
+                            self.cells.free_room(walk);
+                        }
+                    }
+                    if let Some(block) = site.block.take() {
+                        self.cells.free_room(block);
+                    }
+                    site.megamorphic = true;
+                }
+                site
+            }
+        };
+        let guard = match site.records.as_slice() {
+            [record] => record.guard,
+            _ => DispatchId::VACANT,
+        };
+        let (cell, block) = site_cells(state, &site, true);
+        if let Some((room, words)) = block {
+            self.cells.write_room(room, &words);
+        }
+        if self.initializer_sites.len() <= index {
+            self.initializer_sites.resize_with(index + 1, || None);
+        }
         self.sites[index] = CacheEntry {
             guard,
-            target: Target::Initializer { stamp },
+            target: Target::Initializer { stamp: site.stamp },
         };
+        self.initializer_sites[index] = Some(site);
         self.cells.write_site(index, cell);
     }
 }
@@ -434,8 +762,8 @@ impl InlineCaches {
 impl<'gc> Mutator<'gc> {
     /// The step site `index` recorded for an invocation starting at
     /// `start` on `instance`, when it holds one recorded for `start`'s
-    /// application and, for a record of an irregular chain, every class
-    /// object of the chain from `start` reads as it did.
+    /// application and, for a record of irregular levels, every class
+    /// object it read reads as it did.
     pub(crate) fn initializer_hit(
         &mut self,
         index: usize,
@@ -446,10 +774,13 @@ impl<'gc> Mutator<'gc> {
             self.vacate_for_irregular_applications();
             return None;
         }
-        let record = self.caches.initializer_record_at(index)?;
-        if self.heap.class_application_word(start)? != record.application_word
-            || (!record.walked.is_empty() && !walks_alike(&self.heap, start, &record.walked))
-        {
+        let site = self.caches.initializer_site_at(index)?;
+        let application_word = self.heap.class_application_word(start)?;
+        let record = site
+            .records
+            .iter()
+            .find(|record| record.application_word == application_word)?;
+        if !record.walked.is_empty() && !walks_alike(&self.heap, start, &record.walked) {
             return None;
         }
         let step = match &record.outcome {
@@ -477,43 +808,58 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// Records at site `index` what an invocation starting at `start` with
-    /// `placed` arguments decided, `step`: nothing for a decision the
-    /// cell cannot stand for -- arguments it computed, a level it entered
-    /// that is not above `start`, a chain past `WALK_LIMIT`.
+    /// `placed` arguments decided, `step`, having read what `reads` says:
+    /// nothing for a decision the cell cannot stand for -- arguments it
+    /// computed, a level it entered that is not above `start` -- nor at a
+    /// megamorphic site.
     pub(crate) fn record_initializer(
         &mut self,
         index: usize,
         start: ClassReference<'gc>,
         step: &Step<'gc>,
         placed: u16,
+        reads: DecisionReads,
     ) {
-        if index >= self.caches.sites.len() {
+        if index >= self.caches.sites.len() || self.caches.initializer_megamorphic(index) {
             return;
         }
         let Some(application_word) = self.heap.class_application_word(start) else {
             return;
         };
-        let mut chain = Vec::new();
+        let entered = match step {
+            Step::Value(_) => None,
+            Step::Initializer { level, .. } => Some(*level),
+            _ => return,
+        };
+        // The class objects the decision read: from the start up to the
+        // level it entered or, for one that passed, the chain's top -- the
+        // start alone for an applied level's. No chain closes on itself:
+        // the decoder refuses one (`DecodeError::SuperclassCycle`), and so
+        // does an install's re-parenting.
         let mut irregular = Vec::new();
+        let mut entered_steps = None;
+        let mut position = 0usize;
         let mut current = Some(start);
         while let Some(class) = current {
-            if chain.len() == WALK_LIMIT {
-                return;
-            }
             if !self
                 .heap
                 .class_application(class)
                 .is_some_and(|application| application.regularity.is_regular())
             {
-                irregular.push(chain.len());
+                irregular.push((position, class));
             }
-            chain.push(class);
+            if entered.is_some_and(|level| class.same(level)) {
+                entered_steps = Some(position);
+                break;
+            }
+            if reads == DecisionReads::Start {
+                break;
+            }
             current = self.heap.class_superclass(class);
+            position += 1;
         }
         let outcome = match step {
-            Step::Value(_) => InitializerOutcome::Passes,
             Step::Initializer {
-                level,
                 arguments,
                 body,
                 code,
@@ -524,10 +870,9 @@ impl<'gc> Mutator<'gc> {
                     StepArguments::Owned(values) if values.is_empty() => true,
                     _ => return,
                 };
-                let Some(steps) = chain
-                    .iter()
-                    .position(|class| class.same(*level))
-                    .and_then(|steps| u16::try_from(steps).ok())
+                let Some(steps) = entered_steps
+                    .and_then(|steps| u32::try_from(steps).ok())
+                    .filter(|steps| *steps <= LEVEL_STEPS_MASK.cast_unsigned())
                 else {
                     return;
                 };
@@ -541,29 +886,28 @@ impl<'gc> Mutator<'gc> {
                     machine_callable: taken == code.argument_count,
                 }
             }
-            _ => return,
+            _ => InitializerOutcome::Passes,
         };
         let mut walked = Vec::with_capacity(irregular.len());
         let mut previous = 0;
-        for position in irregular {
-            let Ok(steps) = u16::try_from(position - previous) else {
+        for (position, class) in irregular {
+            let Ok(steps) = u32::try_from(position - previous) else {
                 return;
             };
-            walked.push(walked_level(&self.heap, chain[position], steps));
+            walked.push(walked_level(&self.heap, class, steps));
             previous = position;
         }
         let guard = self.heap.class_dispatch_ids(start).instances;
         // A base minted for the callee above may have grown the table,
         // never moved it.
         let record = InitializerRecord {
-            stamp: 0,
+            guard,
             application_word,
             outcome,
             walked: walked.into_boxed_slice(),
             walk: None,
         };
-        self.caches
-            .fill_initializer(index, guard, record, &self.jit);
+        self.caches.fill_initializer(index, record, &self.jit);
     }
 
     /// Vacates the initializer cells once an application turned
@@ -600,7 +944,7 @@ impl<'gc> Mutator<'gc> {
 fn level_above<'gc>(
     heap: &Heap<'gc>,
     class: ClassReference<'gc>,
-    steps: u16,
+    steps: u32,
 ) -> Option<ClassReference<'gc>> {
     let mut level = class;
     for _ in 0..steps {
@@ -621,7 +965,7 @@ fn metaclass_word<'gc>(heap: &Heap<'gc>, class: ClassReference<'gc>) -> u64 {
 
 /// What a decision reads of `class`, `steps` above the level walked
 /// before it (`WalkedLevel`).
-fn walked_level<'gc>(heap: &Heap<'gc>, class: ClassReference<'gc>, steps: u16) -> WalkedLevel {
+fn walked_level<'gc>(heap: &Heap<'gc>, class: ClassReference<'gc>, steps: u32) -> WalkedLevel {
     let named = heap.class_named(class);
     WalkedLevel {
         steps,
@@ -656,11 +1000,12 @@ fn walks_alike<'gc>(heap: &Heap<'gc>, start: ClassReference<'gc>, walked: &[Walk
 
 #[cfg(test)]
 mod tests {
+    #[cfg(ns_jit)]
     use crate::interpreter::inline_cache::cells;
     use crate::interpreter::{HostResult, HostSignal, Interpreter};
     use crate::types::SourceOrigin;
     use crate::{Root, Symbol};
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use std::path::PathBuf;
     use std::rc::Rc;
 
@@ -708,14 +1053,11 @@ mod tests {
     /// a walk whose word differs from what the class object holds misses,
     /// so that every invocation goes to the initializer leaf, which reads
     /// the record -- left as it was -- in Rust and takes it there.
+    #[cfg(ns_jit)]
     // spec: vm.dispatch.cache-records-lookup
     #[test]
     fn a_walked_word_that_differs_is_a_miss_in_machine_code() {
-        if std::env::vars_os().any(|(name, value)| {
-            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
-                && !value.is_empty()
-                && value != "0"
-        }) {
+        if stressed() {
             // A stress mode vacates and fills the cells afresh, walks and
             // all, between the disturbance and the run.
             return;
@@ -734,6 +1076,9 @@ mod tests {
             )
             .expect("resolve");
             let mut interpreter = Interpreter::bootstrap();
+            // Machine code is what reads a walk, under `NS_NEXT_NO_JIT=1`
+            // too.
+            interpreter.set_jit_enabled(true);
             let class = interpreter.load_module(&resolved);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "an Applied");
             make(&mut interpreter, &instance, 2000);
@@ -745,6 +1090,274 @@ mod tests {
                 cold >= warm + 1000,
                 "word {index}: {cold} invocations taken in Rust, {warm} before the walks changed"
             );
+        }
+    }
+
+    /// Whether a stress mode is on, which vacates and fills the cells
+    /// afresh at its safepoints, so that what a cell holds after a run is
+    /// not what the run's last invocations left.
+    fn stressed() -> bool {
+        std::env::vars_os().any(|(name, value)| {
+            name.to_string_lossy().starts_with("NS_NEXT_STRESS_")
+                && !value.is_empty()
+                && value != "0"
+        })
+    }
+
+    /// An instance of the module `source` declares, in a fresh
+    /// interpreter.
+    fn loaded(source: &str) -> (Interpreter, Root) {
+        let module = ns_syntax::parse(source).expect("parse");
+        let resolved = crate::resolve(
+            module,
+            Rc::from(source),
+            SourceOrigin::File(PathBuf::from("test.ns")),
+        )
+        .expect("resolve");
+        let mut interpreter = Interpreter::bootstrap();
+        let class = interpreter.load_module(&resolved);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "the module");
+        (interpreter, instance)
+    }
+
+    /// What `selector` sent to `instance` answers, a `SmallInteger`.
+    fn answer(interpreter: &mut Interpreter, instance: &Root, selector: &str) -> i64 {
+        let answer = expect_ok(
+            interpreter.send(instance, Symbol::intern(selector), &[]),
+            selector,
+        );
+        interpreter
+            .enter(|mutator| mutator.fetch(&answer).as_small_integer())
+            .expect("a SmallInteger")
+    }
+
+    /// The shapes of the initializer sites (`initializer_site_shapes`).
+    fn shapes(interpreter: &mut Interpreter) -> Vec<(Vec<(usize, bool)>, bool)> {
+        interpreter.enter(|mutator| mutator.caches.initializer_site_shapes())
+    }
+
+    /// Nine `<:` clauses over three declarations, each level adding a
+    /// slot, so that every invocation of the chain enters the level it
+    /// starts at or the one its clause names.
+    const NINE_CLAUSES: &str = indoc! {"
+        class NineClauses = Object new () (
+          class A = Object new (| public a ::= 1. |) ()
+          class M1 = Object new (| public m1 ::= 2. |) ()
+          class M2 = Object new (| public m2 ::= 2. |) ()
+          class M3 = Object new (| public m3 ::= 2. |) ()
+          class M4 = Object new (| public m4 ::= 2. |) ()
+          class M5 = Object new (| public m5 ::= 2. |) ()
+          class M6 = Object new (| public m6 ::= 2. |) ()
+          class M7 = Object new (| public m7 ::= 2. |) ()
+          class M8 = Object new (| public m8 ::= 2. |) ()
+          class M9 = Object new (| public m9 ::= 2. |) ()
+          class X = A new <: M1 new <: M2 new <: M3 new (| public x ::= 3. |) ()
+          class Y = X new <: M4 new <: M5 new <: M6 new (| public y ::= 3. |) ()
+          class Z = Y new <: M7 new <: M8 new <: M9 new (| public z ::= 3. |) ()
+
+          public run = (
+            | sum ::= 0. |
+            1 to: 20 do: [:index | sum:: sum + Z new z].
+            ^sum
+          )
+        )
+    "};
+
+    /// A record holds the class objects its decision read and no more:
+    /// up to the level it enters, so that `Z new`, entering `Z` itself,
+    /// reads no level again although nine irregular ones lie above it, and
+    /// an applied level's own part, entered at the level its clause
+    /// added, reads that level alone.
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_record_holds_the_levels_up_to_the_one_it_enters() {
+        if stressed() {
+            return;
+        }
+        let (mut interpreter, instance) = loaded(NINE_CLAUSES);
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 60);
+        let shapes = shapes(&mut interpreter);
+        let records: Vec<(usize, bool)> = shapes
+            .iter()
+            .flat_map(|(records, _)| records.iter().copied())
+            .collect();
+        assert!(
+            records.iter().all(|(walked, _)| *walked <= 1),
+            "a record read levels above the one it entered: {shapes:?}"
+        );
+        assert!(
+            records.contains(&(1, true)) && records.contains(&(0, false)),
+            "the applied levels' records read their level, the others none: {shapes:?}"
+        );
+    }
+
+    /// A class over forty `<:` clauses no level of which runs code.
+    fn forty_clauses() -> String {
+        let mixins: String = (1..=40)
+            .map(|number| format!("  class M{number} = Object new () ()\n"))
+            .collect();
+        let clauses: String = (1..=40)
+            .map(|number| format!(" <: M{number} new"))
+            .collect();
+        formatdoc! {"
+            class FortyClauses = Object new () (
+            {mixins}  class X = Object new{clauses} () ()
+
+              public run = (
+                | count ::= 0. |
+                1 to: 20 do: [:index | X new == nil ifFalse: [count:: count + 1]].
+                ^count
+              )
+            )
+        "}
+    }
+
+    /// A decision that passes the whole chain records every irregular
+    /// level of it, however many: the forty a class's `<:` clauses add,
+    /// in one walk machine code reads, no level count bounding it.
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_pass_over_forty_clauses_reads_every_level_from_one_walk() {
+        if stressed() {
+            return;
+        }
+        let (mut interpreter, instance) = loaded(&forty_clauses());
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 20);
+        let shapes = shapes(&mut interpreter);
+        assert!(
+            shapes
+                .iter()
+                .any(|(records, _)| records.iter().any(|(walked, walk)| *walked >= 40 && *walk)),
+            "no record walks the forty levels: {shapes:?}"
+        );
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+    }
+
+    /// A nested class whose superclass is its enclosing object's slot,
+    /// over the first `width` of five bases taken in turn, `make` and
+    /// `run` sending `N new b` from each.
+    fn nested_over_bases(width: usize) -> String {
+        formatdoc! {"
+            class NestedOverBases = Object new (|
+              bases = {{B1. B2. B3. B4. B5}}.
+              outers = Array new: {width}.
+            |) (
+              public class B1 = Object new (| public b ::= 1. |) ()
+              class B2 = Object new (| public b ::= 2. |) ()
+              class B3 = Object new (| public b ::= 3. |) ()
+              class B4 = Object new (| public b ::= 4. |) ()
+              class B5 = Object new (| public b ::= 5. |) ()
+              class Outer withBase: aBase = Object new (| public base = aBase. |) (
+                class N = base new (| public n ::= 1. |) ()
+
+                public make = (
+                  ^N new b
+                )
+              )
+
+              public run = (
+                | sum ::= 0. |
+                (outers at: 1) == nil ifTrue: [
+                  1 to: {width} do: [:index | outers at: index put: (Outer withBase: (bases at: index))]].
+                1 to: 20 do: [:index | sum:: sum + (outers at: (index rem: {width}) + 1) make].
+                ^sum
+              )
+            )
+        "}
+    }
+
+    /// The records of the sites that hold more than one, as `shapes`
+    /// gives them.
+    fn polymorphic(shapes: &[(Vec<(usize, bool)>, bool)]) -> Vec<usize> {
+        shapes
+            .iter()
+            .filter(|(records, _)| records.len() > 1)
+            .map(|(records, _)| records.len())
+            .collect()
+    }
+
+    /// A site whose starts had two or three applications holds a record of
+    /// each, in the order first seen, its cells in a room of their own, and
+    /// a site of more than a block holds is megamorphic, recording
+    /// nothing: the factory's `InitializeInstance`, whose start is `N`'s
+    /// class object of each base, and `N`'s `InitializeSuperclass`, whose
+    /// start is the base.
+    // spec: vm.dispatch.cache-records-lookup
+    #[test]
+    fn a_site_holds_a_record_for_each_application_up_to_a_block() {
+        if stressed() {
+            return;
+        }
+        for width in [2, 3, 4] {
+            let (mut interpreter, instance) = loaded(&nested_over_bases(width));
+            answer(&mut interpreter, &instance, "run");
+            let shapes = shapes(&mut interpreter);
+            assert_eq!(
+                polymorphic(&shapes),
+                vec![width, width],
+                "over {width} bases: {shapes:?}"
+            );
+            assert!(shapes.iter().all(|(_, megamorphic)| !megamorphic));
+            assert_eq!(interpreter.verify_cells(), Ok(()));
+        }
+        let (mut interpreter, instance) = loaded(&nested_over_bases(5));
+        answer(&mut interpreter, &instance, "run");
+        let shapes = shapes(&mut interpreter);
+        let megamorphic = shapes
+            .iter()
+            .filter(|(_, megamorphic)| *megamorphic)
+            .count();
+        assert_eq!(megamorphic, 2, "over five bases: {shapes:?}");
+        assert!(
+            shapes
+                .iter()
+                .all(|(records, megamorphic)| !megamorphic || records.is_empty()),
+            "a megamorphic site records nothing: {shapes:?}"
+        );
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+    }
+
+    /// An install that changes one base's slot between two runs over two
+    /// bases vacates every initializer site, the polymorphic ones with
+    /// their records and rooms, so that the next run initializes the
+    /// changed base's instances by its new initializer and fills the
+    /// sites afresh, a record for each base again.
+    // spec: vm.dispatch.invalidation-after-change
+    #[test]
+    fn an_install_vacates_a_site_of_several_records() {
+        let (mut interpreter, instance) = loaded(&nested_over_bases(2));
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 30);
+        let base = expect_ok(interpreter.send(&instance, Symbol::intern("B1"), &[]), "B1");
+        let id = interpreter.enter(|mutator| {
+            let class = mutator.fetch(&base).as_object().expect("a class object");
+            let mixin = mutator
+                .heap
+                .class_application(class)
+                .expect("B1 has an application")
+                .mixin
+                .clone();
+            mutator.heap.mixin_id(&mixin)
+        });
+        let edit = crate::interpreter::edit::Edit {
+            header: Some("public class B1 = Object new (| public b ::= 10. |) ".to_owned()),
+            instance_side: Vec::new(),
+            class_side: Vec::new(),
+            new_name: None,
+        };
+        if let Err(diagnostic) = interpreter.enter(|mutator| mutator.install_one(id, &edit)) {
+            panic!("the install was refused: {diagnostic}");
+        }
+        if !stressed() {
+            assert!(
+                shapes(&mut interpreter).is_empty(),
+                "the install left an initializer entry"
+            );
+        }
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+        assert_eq!(answer(&mut interpreter, &instance, "run"), 120);
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+        if !stressed() {
+            assert_eq!(polymorphic(&shapes(&mut interpreter)), vec![2, 2]);
         }
     }
 }

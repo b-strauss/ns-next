@@ -13,7 +13,7 @@ pub(crate) mod initializers;
 #[cfg(debug_assertions)]
 mod verify;
 
-pub(crate) use initializers::InitializerRecord;
+pub(crate) use initializers::{DecisionReads, InitializerSite};
 
 use super::Arguments;
 use std::collections::{BTreeMap, BTreeSet};
@@ -356,17 +356,12 @@ pub(crate) struct InlineCaches {
     /// How many initializer invocations the interpreter or the initializer
     /// leaf took from their cells without deciding (`CacheStatistics`).
     pub(crate) initializer_hits: u64,
-    /// The record of each initializer entry, at its site's index, with the
-    /// stamp its target carries; a stale one, at a site vacated or filled
-    /// since, is never read (`initializer_record`).
-    initializer_records: Vec<Option<Rc<InitializerRecord>>>,
+    /// The records of each initializer entry, at its site's index, with
+    /// the stamp its target carries; stale ones, at a site vacated or
+    /// filled since, are never read (`initializers::InitializerSite`).
+    initializer_sites: Vec<Option<InitializerSite>>,
     /// The stamp the next initializer entry carries.
     next_initializer_stamp: u32,
-    /// The walks a record dropped, taken again first
-    /// (`initializers::take_walk`).
-    free_walks: Vec<u32>,
-    /// How many walks were ever taken since the records were last cleared.
-    walks_taken: u32,
     /// Whether a full collection slides whenever any range is free, not
     /// only once a quarter of the table is: the collect stress mode's
     /// (`Interpreter::set_stress_collect`), so that its collections
@@ -404,10 +399,8 @@ impl InlineCaches {
             site_slides: 0,
             sites_moved: 0,
             initializer_hits: 0,
-            initializer_records: Vec::new(),
+            initializer_sites: Vec::new(),
             next_initializer_stamp: 0,
-            free_walks: Vec::new(),
-            walks_taken: 0,
             #[cfg(debug_assertions)]
             eager_slides: false,
         }
@@ -1020,12 +1013,14 @@ impl InlineCaches {
         }
         let named = |address: u64| addresses.binary_search(&address).is_ok();
         for index in 0..self.sites.len() {
+            if matches!(self.sites[index].target, Target::Initializer { .. }) {
+                if self.initializer_cells_name(index, &named) {
+                    self.refresh_initializer_cell(index, jit);
+                }
+                continue;
+            }
             let cell = self.cells.site(index);
             if named(cell.entry) {
-                if matches!(self.sites[index].target, Target::Initializer { .. }) {
-                    self.refresh_initializer_cell(index, jit);
-                    continue;
-                }
                 let entry = jit::cell_entry(jit, &self.sites[index]);
                 self.cells.write_site(index, Cell { entry, ..cell });
             }
@@ -1071,19 +1066,16 @@ impl InlineCaches {
     /// compaction at every safepoint read each of them.
     pub(crate) fn remap_cell_entries(&mut self, plan: &crate::jit::zone::CompactionPlan) {
         for index in 0..self.sites.len() {
-            let initializer = match self.sites[index].target {
+            match self.sites[index].target {
                 Target::Vacant => continue,
-                Target::Initializer { .. } => true,
-                _ => false,
-            };
+                Target::Initializer { .. } => {
+                    self.remap_initializer_cells(index, plan);
+                    continue;
+                }
+                _ => {}
+            }
             let cell = self.cells.site(index);
-            // A freed body's initializer cell names no stub: the
-            // initializer leaf decides its invocation instead.
-            let entry = if initializer {
-                plan.remap_row(cell.entry)
-            } else {
-                plan.remap(cell.entry)
-            };
+            let entry = plan.remap(cell.entry);
             if entry != cell.entry {
                 self.cells.write_site(index, Cell { entry, ..cell });
             }
@@ -3761,7 +3753,8 @@ impl InlineCaches {
 
     /// `verify_cells`, handing `visit` the entry address of every cell of
     /// an entry that is not vacant -- a site's own, a polymorphic block's,
-    /// a global row -- in that order, as the cells hold them: what a debug
+    /// an initializer room's, a global row -- in that order, as the cells
+    /// hold them: what a debug
     /// build's check after a compaction or a slide holds to naming no twin
     /// (`Mutator::verify_code_zone_holders`), with no second walk of the
     /// cells. A vacant entry's cell is held to `Cell::VACANT` whole, its
@@ -3799,23 +3792,8 @@ impl InlineCaches {
         jit: &JitState,
         visit: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
-        // A record outlives no entry: it holds its callee's code and its
-        // walk (`drop_initializer_record`).
-        if self.initializer_records.len() > self.sites.len() {
-            return Err("an initializer record lies past the site table".to_owned());
-        }
-        for (index, record) in self.initializer_records.iter().enumerate() {
-            if let Some(record) = record
-                && !matches!(
-                    self.sites[index].target,
-                    Target::Initializer { stamp } if stamp == record.stamp
-                )
-            {
-                return Err(format!(
-                    "site {index}: an initializer record outlived its entry"
-                ));
-            }
-        }
+        self.verify_initializer_records()?;
+        let mut room_entries = Vec::new();
         let site_words = self.cells.site_words(self.sites.len());
         let block_words = self.cells.block_words(self.pool.len());
         let global_words = self.cells.global_words(self.global.entries.len());
@@ -3866,34 +3844,15 @@ impl InlineCaches {
             .enumerate()
         {
             let checked = check_cell(entry, words, &|| format!("site {index}"))?;
-            if let (Target::Initializer { stamp }, Some(found)) = (&entry.target, checked) {
-                let stamp = *stamp;
-                let Some(record) = self.initializer_record(index, stamp) else {
-                    return Err(format!(
-                        "site {index}: an initializer entry without its record"
-                    ));
-                };
-                // Its entry word may still be 0 for a body compiled since,
-                // which the initializer leaf writes when it finds it
-                // (`refresh_initializer_cell`).
-                let expected = initializers::initializer_cell_noting(jit, record, false);
-                let alike = Cell {
-                    entry: expected.entry,
-                    ..found
-                } == expected
-                    && (found.entry == expected.entry || found.entry == 0);
-                if !alike || application_of(record.application_word) != Some(entry.guard) {
-                    return Err(format!(
-                        "site {index}: the initializer cell reads {found:?}, its entry's is {expected:?}"
-                    ));
-                }
-                if let Some(walk) = record.walk
-                    && !initializers::walk_holds(&self.cells.walk(walk), record)
-                {
-                    return Err(format!(
-                        "site {index}: the initializer cell's walk is not its record's"
-                    ));
-                }
+            if let (Target::Initializer { .. }, Some(found)) = (&entry.target, checked) {
+                self.verify_initializer_site(
+                    index,
+                    entry,
+                    found,
+                    application_of,
+                    jit,
+                    &mut room_entries,
+                )?;
                 continue;
             }
             if let Some(found) = checked {
@@ -3921,6 +3880,10 @@ impl InlineCaches {
                     return Err(format!("{}: a block holds a site state", place()));
                 }
             }
+        }
+        // An initializer site's room of cells, after the blocks'.
+        for entry in room_entries {
+            visit(entry);
         }
         let rows = global_words.as_chunks::<{ cells::ROW_WORDS }>().0;
         for (index, (entry, words)) in self.global.entries.iter().zip(rows).enumerate() {

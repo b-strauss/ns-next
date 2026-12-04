@@ -14891,18 +14891,21 @@ sends and the inline caches in machine code.
   object the decision starts at -- the factory's receiver, or the class
   `steps` superclasses above the frame's current class, for
   `InitializeAppliedLevel` the level its `<:` clause added -- compares its
-  application word with the cell's guard, reads again, from the cell's
-  walk, every level of the chain whose application is not `Regular`
-  (`MacroAssembler::compare_initializer_walk`, at most
-  `cells::WALK_LEVELS`, 8, levels, each word compared alone), walks the
-  cell's level count up from the start, and calls the cell's entry with
-  that level, the instance and the cell's kind word stored into
-  `CalleeKind` as the leaf stores them, or, for a decision that runs no
-  code, stores the instance into the invocation's destination, calling
-  nothing. A cell whose guard is vacant -- a decision over a chain of more
-  irregular levels than a walk holds, or one of whose levels has no
-  metaclass word machine code can compare -- or whose entry is none calls
-  the initializer leaf (`Leaf::Initializer`), which takes the invocation
+  application word with the guard of the site's cell or, for a site that
+  holds several records, of their cells in order
+  (`MacroAssembler::select_initializer_cell`), reads again, from the
+  record's walk, every level up to the one it enters whose application
+  is not `Regular` (`MacroAssembler::compare_initializer_walk`, one loop
+  over a walk of any length, each word compared alone), walks the cell's
+  steps up from the start, and calls the cell's entry with that level,
+  the instance and the cell's kind word stored into `CalleeKind` as the
+  leaf stores them, or, for a decision that runs no code, stores the
+  instance into the invocation's destination, calling nothing. A cell
+  whose guard is vacant -- a record one of whose levels has no metaclass
+  word machine code can compare, or one the cells' initializer region had
+  no room left for -- no cell of the start's application, a megamorphic
+  site, or a cell whose entry is none calls the initializer leaf
+  (`Leaf::Initializer`), which takes the invocation
   from its cell in Rust where the cell stands for it, or decides it
   through the interpreter's
   own decision and records it there, counts and compiles the callee as the

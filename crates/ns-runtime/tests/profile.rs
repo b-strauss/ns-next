@@ -1772,6 +1772,177 @@ fn an_instantiation_of_an_array_subclass_in_a_loop_calls_no_initializer_leaf() {
     assert_eq!(run_answer(ARRAY_SUBCLASSES_MADE, true), interpreted);
 }
 
+/// Nine `<:` clauses over three declarations, each level adding a slot:
+/// `Z new` enters `Z`'s own initializer, and each applied level's own
+/// part is entered at the level its clause added, so that every record
+/// holds the levels up to the one it enters -- none, or that level alone
+/// -- however many lie above.
+const NINE_CLAUSES_MADE: &str = indoc! {"
+    class NineClausesMade = Object new () (
+      class A = Object new (| public a ::= 1. |) ()
+      class M1 = Object new (| public m1 ::= 2. |) ()
+      class M2 = Object new (| public m2 ::= 2. |) ()
+      class M3 = Object new (| public m3 ::= 2. |) ()
+      class M4 = Object new (| public m4 ::= 2. |) ()
+      class M5 = Object new (| public m5 ::= 2. |) ()
+      class M6 = Object new (| public m6 ::= 2. |) ()
+      class M7 = Object new (| public m7 ::= 2. |) ()
+      class M8 = Object new (| public m8 ::= 2. |) ()
+      class M9 = Object new (| public m9 ::= 2. |) ()
+      class X = A new <: M1 new <: M2 new <: M3 new (| public x ::= 3. |) ()
+      class Y = X new <: M4 new <: M5 new <: M6 new (| public y ::= 3. |) ()
+      class Z = Y new <: M7 new <: M8 new <: M9 new (| public z ::= 3. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + Z new z].
+        ^sum
+      )
+    )
+"};
+
+/// An instantiation of a class over nine `<:` clauses, in a loop, runs in
+/// machine code: every initializer invocation of the chain hits its cell
+/// inline, the start's application compared and the irregular levels up
+/// to the entered one read again, so that the initializer leaf is called
+/// only before the cells are filled and the bodies compiled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_over_nine_clauses_in_a_loop_calls_no_initializer_leaf() {
+    let profile = profile_of(NINE_CLAUSES_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 100,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(NINE_CLAUSES_MADE, false);
+    assert_eq!(interpreted, 6000);
+    assert_eq!(run_answer(NINE_CLAUSES_MADE, true), interpreted);
+}
+
+/// A class over forty `<:` clauses, no level of which runs code: `X new`
+/// passes the whole chain to its top, every clause's level read again.
+fn forty_clauses_passed() -> String {
+    let mixins: String = (1..=40)
+        .map(|number| format!("  class M{number} = Object new () ()\n"))
+        .collect();
+    let clauses: String = (1..=40)
+        .map(|number| format!(" <: M{number} new"))
+        .collect();
+    formatdoc! {"
+        class FortyClausesPassed = Object new () (
+        {mixins}  class X = Object new{clauses} () ()
+
+          public run = (
+            | count ::= 0. |
+            1 to: 2000 do: [:index | X new == nil ifFalse: [count:: count + 1]].
+            ^count
+          )
+        )
+    "}
+}
+
+/// A pass over forty irregular levels runs in machine code: the cell's
+/// walk holds all forty, which machine code reads again inline, so that
+/// the initializer leaf is called only before the cell is filled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn a_pass_over_forty_clauses_in_a_loop_calls_no_initializer_leaf() {
+    let source = forty_clauses_passed();
+    let profile = profile_of(&source, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(&source, false);
+    assert_eq!(interpreted, 2000);
+    assert_eq!(run_answer(&source, true), interpreted);
+}
+
+/// A nested class whose superclass is its enclosing object's slot, over
+/// the first `width` of five bases, the enclosing objects taken in turn:
+/// each of its initializer invocations starts at as many applications.
+fn nested_over_bases(width: usize) -> String {
+    formatdoc! {"
+        class NestedOverBases = Object new () (
+          class B1 = Object new (| public b ::= 1. |) ()
+          class B2 = Object new (| public b ::= 2. |) ()
+          class B3 = Object new (| public b ::= 3. |) ()
+          class B4 = Object new (| public b ::= 4. |) ()
+          class B5 = Object new (| public b ::= 5. |) ()
+          class Outer withBase: aBase = Object new (| public base = aBase. |) (
+            class N = base new (| public n ::= 1. |) ()
+
+            public make = (
+              ^N new b
+            )
+          )
+
+          public run = (
+            |
+              bases = {{B1. B2. B3. B4. B5}}.
+              outers = Array new: {width}.
+              sum ::= 0.
+            |
+            1 to: {width} do: [:index | outers at: index put: (Outer withBase: (bases at: index))].
+            1 to: 2000 do: [:index | sum:: sum + (outers at: (index rem: {width}) + 1) make].
+            ^sum
+          )
+        )
+    "}
+}
+
+/// The sum `nested_over_bases(width)`'s `run` answers: the `b` of the
+/// base each turn takes, its number.
+fn bases_sum(width: i64) -> i64 {
+    (1..=2000).map(|index| index % width + 1).sum()
+}
+
+/// A nested class over two and over three bases taken in turn runs in
+/// machine code: each initializer cell holds a record for each base's
+/// application, compared in order, so that the initializer leaf is
+/// called only before the cells are filled and the bodies compiled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_over_alternating_bases_calls_no_initializer_leaf() {
+    for width in [2u8, 3] {
+        let source = nested_over_bases(usize::from(width));
+        let profile = profile_of(&source, |_| {});
+        let calls = initializer_calls(&profile);
+        assert!(
+            calls < 50,
+            "over {width} bases the leaf was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+        let interpreted = run_answer(&source, false);
+        assert_eq!(interpreted, bases_sum(i64::from(width)));
+        assert_eq!(run_answer(&source, true), interpreted);
+    }
+}
+
+/// Over five bases, more than a cell holds records for, the cells turn
+/// megamorphic, as a send's site does past its polymorphic block: every
+/// invocation is decided by the initializer leaf, none overwrites a
+/// record, and the answer is the interpreter's.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_over_more_bases_than_a_cell_holds_is_decided_every_time() {
+    let source = nested_over_bases(5);
+    let profile = profile_of(&source, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls >= 2 * 2000 - 100,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(&source, false);
+    assert_eq!(interpreted, bases_sum(5));
+    assert_eq!(run_answer(&source, true), interpreted);
+}
+
 /// The calls of the row `selector`'s mirror method leaf `profile` counted.
 fn mirror_method_calls(profile: &Profiled, selector: &str) -> u64 {
     let name = format!("mirror-method:{selector}");

@@ -3774,31 +3774,96 @@ impl MacroAssembler {
         self.assembler.jump_if(Condition::NotEqual, missed);
     }
 
+    /// `cell :=` the address of the initializer cell whose guard is the
+    /// application word of the class object in `start`, which `guard`
+    /// takes (`Heap::class_application_word`): the site's own cell, `cell`
+    /// bytes past `cells`, the site cells' address, where its guard is
+    /// that word; else, where the site's cell names the cells of a site
+    /// that holds several records (`initializers::SEVERAL_RECORDS`), the
+    /// first of them whose guard is, in their order, as
+    /// `Mutator::initializer_hit` finds the record; a jump to `missed`
+    /// otherwise. `start` and `cells` are kept; clobbers the flags and
+    /// `level`.
+    pub(crate) fn select_initializer_cell(
+        &mut self,
+        [cell, cells, guard, level]: [Register; 4],
+        start: Register,
+        displacement: i32,
+        missed: Label,
+    ) {
+        use crate::interpreter::inline_cache::{
+            POLYMORPHIC_WIDTH, cells as cell_layout, initializers,
+        };
+        let cell_bytes = i32::try_from(cell_layout::CELL_BYTES)
+            .expect("internal: a cell's size fits an immediate");
+        let word = |base: Register, index: usize| Memory {
+            base,
+            displacement: i32::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_mul(WORD_BYTES))
+                .expect("internal: a cell's word lies within a load's reach"),
+        };
+        self.load_application_word(guard, start);
+        let assembler = &mut self.assembler;
+        let found = assembler.label();
+        assembler.move_register(cell, cells);
+        assembler.add_immediate(cell, displacement);
+        assembler.compare_memory(guard, word(cell, CELL_GUARD_WORD));
+        assembler.jump_if(Condition::Equal, found);
+        // `SEVERAL_RECORDS`, all ones, sign-extended from the immediate.
+        assembler.load(Width::Word64, level, word(cell, CELL_CHAIN_START_WORD));
+        assembler.compare_immediate(level, -1);
+        assembler.jump_if(Condition::NotEqual, missed);
+        assembler.load(Width::Word64, cell, word(cell, CELL_LEVEL_WORD));
+        assembler.shift_right_logical(cell, initializers::LEVEL_ROOM_SHIFT);
+        assembler.add(cell, cells);
+        let slots: Vec<Label> = (0..POLYMORPHIC_WIDTH).map(|_| assembler.label()).collect();
+        for (slot, label) in (0..).zip(&slots) {
+            assembler.compare_memory(
+                guard,
+                Memory {
+                    base: cell,
+                    displacement: slot * cell_bytes,
+                },
+            );
+            assembler.jump_if(Condition::Equal, *label);
+        }
+        assembler.jump(missed);
+        for (slot, label) in (0..).zip(&slots).skip(1) {
+            assembler.bind(*label);
+            assembler.add_immediate(cell, slot * cell_bytes);
+            assembler.jump(found);
+        }
+        assembler.bind(slots[0]);
+        assembler.bind(found);
+    }
+
     /// Jumps to `missed` unless every level of the initializer cell's walk
     /// reads, in the chain from the class object in `start`, as its walk
-    /// holds it (`inline_cache::initializers::WalkedLevel`): `send_level`
-    /// holds the cell's level word, whose walk's level count and offset
-    /// from the site cells in `send_cells` it reads, and each level is
-    /// found its steps above the one before, then its applied-clause word,
-    /// the application word of the metaclass of the class its `<:` clause
-    /// named -- or that field's `nil` -- its own metaclass's, and its
-    /// superclass's application word -- `VACANT_GUARD` for none --
-    /// compared with the walk's. A class whose header is no metaclass of
-    /// its own misses, as the walk never holds one. `start` is kept, and
-    /// `send_level` holds the level word again, read from `level_word`,
-    /// after a walk; clobbers the flags, `send_guard`, the idiom scratch
-    /// register and `initializer_walk`.
+    /// holds it (`inline_cache::initializers::WalkedLevel`): `level` holds
+    /// the cell's level word, whose walk's offset from the site cells in
+    /// `send_cells` it reads -- 0 for a record without one -- and each
+    /// level is found its steps above the one before, then its
+    /// applied-clause word, the application word of the metaclass of the
+    /// class its `<:` clause named -- or that field's `nil` -- its own
+    /// metaclass's, and its superclass's application word --
+    /// `VACANT_GUARD` for none -- compared with the walk's, until the
+    /// walk's end (`cells::WALK_END`), so that a walk of any length is
+    /// read in one loop. A class whose header is no metaclass of its own
+    /// misses, as the walk never holds one. `start` and `level` are kept;
+    /// clobbers the flags, `send_guard`, the idiom scratch register and
+    /// `initializer_walk`.
     pub(crate) fn compare_initializer_walk(
         &mut self,
         start: Register,
-        level_word: Memory,
+        level: Register,
         missed: Label,
     ) {
         use crate::interpreter::inline_cache::{cells, initializers};
         let layout = crate::heap::Heap::machine_layout();
         let roles = self.roles;
         let [class, walk, word] = roles.initializer_walk;
-        let (count, other, cells_register) = (roles.send_level, roles.send_guard, roles.send_cells);
+        let (other, cells_register) = (roles.send_guard, roles.send_cells);
         let walk_word = |index: usize| Memory {
             base: walk,
             displacement: i32::try_from(index)
@@ -3810,23 +3875,19 @@ impl MacroAssembler {
             .ok()
             .and_then(|words| words.checked_mul(WORD_BYTES))
             .expect("internal: a walked level's size fits an immediate");
-        let walked_mask = i32::try_from(initializers::LEVEL_WALKED_MASK)
-            .expect("internal: the walked mask fits an immediate");
         let assembler = &mut self.assembler;
         let (step, done) = (assembler.label(), assembler.label());
-        // The bits from the level count up, sign-extended: a record
-        // without a walk holds none of them, and every one with a walk
-        // holds its offset there.
-        assembler.test_immediate(count, WALKED_BITS);
+        assembler.move_register(walk, level);
+        assembler.shift_right_logical(walk, initializers::LEVEL_ROOM_SHIFT);
+        assembler.compare_immediate(walk, 0);
         assembler.jump_if(Condition::Equal, done);
-        assembler.move_register(walk, count);
-        assembler.shift_right_logical(walk, initializers::LEVEL_WALK_SHIFT);
         assembler.add(walk, cells_register);
-        assembler.shift_right_logical(count, initializers::LEVEL_WALKED_SHIFT);
-        assembler.and_immediate(count, walked_mask);
         assembler.move_register(class, start);
         assembler.bind(step);
         assembler.load(Width::Word64, other, walk_word(cells::WALK_STEPS));
+        // `WALK_END`, all ones, sign-extended from the immediate.
+        assembler.compare_immediate(other, -1);
+        assembler.jump_if(Condition::Equal, done);
         self.walk_superclasses(class, other, missed);
         self.load_class_word(word, class, layout.applied_clause_displacement);
         let assembler = &mut self.assembler;
@@ -3862,10 +3923,7 @@ impl MacroAssembler {
         assembler.compare_memory(word, walk_word(cells::WALK_SUPERCLASS));
         assembler.jump_if(Condition::NotEqual, missed);
         assembler.add_immediate(walk, level_bytes);
-        assembler.add_immediate(count, -1);
-        assembler.compare_immediate(count, 0);
-        assembler.jump_if(Condition::NotEqual, step);
-        assembler.load(Width::Word64, count, level_word);
+        assembler.jump(step);
         assembler.bind(done);
     }
 
@@ -4546,12 +4604,15 @@ const WORD_SHIFT: u8 = 3;
 /// A word's bytes, as an immediate operand.
 const WORD_BYTES: i32 = 8;
 
-/// An initializer cell's level word's bits from its walk's level count up
-/// (`inline_cache::initializers::LEVEL_WALKED_SHIFT`), as an immediate a
-/// test sign-extends: `0xFF00_0000`, every bit above too.
-const WALKED_BITS: i32 = -(1 << 24);
+/// A cell's words, as `inline_cache::cells::Cell` lays them out.
+const CELL_GUARD_WORD: usize = 0;
+const CELL_LEVEL_WORD: usize = 2;
+const CELL_CHAIN_START_WORD: usize = 3;
 
-const _: () = assert!(crate::interpreter::inline_cache::initializers::LEVEL_WALKED_SHIFT == 24);
+const _: () = assert!(
+    crate::interpreter::inline_cache::initializers::SEVERAL_RECORDS == u64::MAX
+        && crate::interpreter::inline_cache::cells::WALK_END == u64::MAX
+);
 
 /// The sign of a 64-bit word spread over all of it by an arithmetic
 /// shift: 0 for a word of zero or more, -1 for a negative one.

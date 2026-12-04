@@ -3,6 +3,7 @@
 //! steps the factory body and the initializers' instructions decide here.
 
 use super::Arguments;
+use super::inline_cache::DecisionReads;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -998,7 +999,13 @@ impl<'gc> Mutator<'gc> {
         }
         let decided = self.decide_instance_initializer(class, instance, arguments);
         if let (Some(index), Ok(step)) = (index, &decided) {
-            self.record_initializer(index, class, step, placed_count(arguments));
+            self.record_initializer(
+                index,
+                class,
+                step,
+                placed_count(arguments),
+                DecisionReads::ToEnteredLevel,
+            );
         }
         decided
     }
@@ -1026,7 +1033,13 @@ impl<'gc> Mutator<'gc> {
         }
         let decided = self.decide_superclass_initializer(activation, steps, selector, arguments);
         if let (Some(start), Ok(step)) = (start, &decided) {
-            self.record_initializer(index, start, step, placed_count(arguments));
+            self.record_initializer(
+                index,
+                start,
+                step,
+                placed_count(arguments),
+                DecisionReads::ToEnteredLevel,
+            );
         }
         decided
     }
@@ -1053,7 +1066,13 @@ impl<'gc> Mutator<'gc> {
         }
         let decided = self.decide_applied_level_initializer(activation, steps, arguments);
         if let (Some(start), Ok(step)) = (start, &decided) {
-            self.record_initializer(index, start, step, placed_count(arguments));
+            self.record_initializer(
+                index,
+                start,
+                step,
+                placed_count(arguments),
+                DecisionReads::Start,
+            );
         }
         decided
     }

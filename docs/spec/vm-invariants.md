@@ -1924,10 +1924,20 @@ target is decided at a hit that the lookup did not decide, a resolution
 that answers nothing is never recorded, and neither is a key whose guard
 is none. An initializer invocation's cell likewise records the step its
 decision answered, keyed by the application of the class object the
-decision starts at, never a decision that raised; it is taken by one
-compare only where every class object the decision read belongs to an
-application all of whose class objects read alike, and otherwise only
-where every level of the chain from the start reads again as recorded.
+decision starts at, never a decision that raised. A record holds the
+class objects its decision read and nothing above them: the chain from
+the start up to the level it enters, the first that runs code -- a
+passed level's own `<:` levels, the classes they named and the factory
+of the class above them all lying below it -- the whole chain for a
+decision that passes to the top, and the start alone for an applied
+level's own part. It is taken by one compare only where every class
+object it holds belongs to an application all of whose class objects
+read alike, and otherwise only where every one of them that does not
+reads again as recorded, however many there are. A site holds a record
+for each application its starts had, at most as many as a send's
+polymorphic block holds, each taken only for its own application, and
+past that records nothing until its entry is vacated, every invocation
+decided.
 
 Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 [`runtime.send`](runtime.md#r-runtime.send),
@@ -1946,9 +1956,9 @@ format, builtin field and value refusal at an instantiation, a
 primitive's payload check, and a method's fast path read off the method.
 An initializer cell's record covers what its key does not -- the applied
 clause, named class, superclass and primary factory of each class object
-of the chain -- by the regularity of the chain's applications and by
-reading again, at every hit, every level of the chain whose application
-does not hold its class objects alike.
+its decision read -- by the regularity of their applications and by
+reading again, at every hit, every one of them whose application does
+not hold its class objects alike.
 
 Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 [`runtime.instantiate`](runtime.md#r-runtime.instantiate),
@@ -2665,7 +2675,10 @@ megamorphic stub probing exactly as the global cache does through rows
 written and swapped with its entries. An initializer cell's entry may name
 none, so that the initializer leaf decides, where its body has no machine
 code or was freed, and until the leaf finds the body compiled and writes
-the cell afresh.
+the cell afresh. An initializer site holding several records has a cell
+for each, in their order, written with them in a room its own cell
+names, and each record's irregular levels a walk written with the record;
+a room is freed only with the records that name it.
 
 Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 [`runtime.send`](runtime.md#r-runtime.send)
@@ -2673,8 +2686,9 @@ Protects: [`runtime.lookup`](runtime.md#r-runtime.lookup),
 r[vm.machine.cell-addresses-fixed]
 A cell's address is fixed for the life of its reservation, every cell a
 table grows by is written vacant before machine code can read it, and
-machine code reads a site's cell only for a live range and a block's
-only for one a site names.
+machine code reads a site's cell only for a live range, a block's only
+for one a site names, and an initializer room only for one a site's
+cell or one of its records' cells names.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.lookup`](runtime.md#r-runtime.lookup)

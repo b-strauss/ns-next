@@ -1587,11 +1587,11 @@ level, or that none does ([object-model.md](object-model.md),
 "Instantiation"). Each takes a call site among its family's sends
 (`r[bytecode.call-site]`; `Instruction::feedback_site`), so its decision has
 a slot of the site table, the *initializer cell*, an entry whose target is
-`Target::Initializer` and whose record (`inline_cache/initializers.rs`,
-`InitializerRecord`) lies beside the site table at the site's index,
-stamped with the stamp the target carries -- a reference in the target
+`Target::Initializer` and whose records (`inline_cache/initializers.rs`,
+`InitializerSite`, an `InitializerRecord` each) lie beside the site table
+at the site's index, stamped with the stamp the target carries -- a reference in the target
 would make every write of any entry drop it, which grew `vm::run` by about
-450 instructions past the codegen gate's budget -- and is what the
+450 instructions past the codegen gate's budget -- each what a
 decision answered: the instance -- the
 chain runs no code -- or the body, how many superclasses above the start
 its level is, whether it takes the invocation's arguments or none, the
@@ -1637,11 +1637,28 @@ another factory, which
 the first use of a cell also does, since an application can turn while a
 cell is warm.
 
+**A record holds what its decision read, and no more** (decided with the
+user on 2026-12-04). `InitializeInstance`'s and `InitializeSuperclass`'s
+decision (`Mutator::enter_or_pass`) reads each level from the start up to
+the first that runs code, whose own initializer it answers: of a level it
+passes, its facts, the levels its own `<:` clauses added
+(`applied_levels_run_nothing`), the classes they named
+(`check_applied_clauses`) and the primary factory of the class above
+them, every one below the level it enters; of the level it enters, its
+body (`level_initializer_of`) and nothing above. One that passes to the
+chain's top reads the whole chain. `InitializeAppliedLevel`'s reads the
+start alone, the level its clause added, by its mixin. So a record holds
+the class objects from the start up to the level it enters -- the whole
+chain for a pass, the start alone for an applied level's
+(`initializers::DecisionReads`) -- and a class with a slot or an
+initializer expression is entered where its decision starts, its record
+one compare however many `<:` clauses lie above it.
+
 **A hit reads what the key does not cover.** A decision that read class
 objects of `Regular` applications alone is recorded as one compare: its hit
 compares the start's application word with the record's and takes the
 record. Any other also records what the decision reads of each class object
-of the chain whose application is not `Regular` -- its distance above the
+it read whose application is not `Regular` -- its distance above the
 level before it, its applied-clause word -- its application is not
 recorded, being the start's or the superclass application the walked level
 below it records, through `Regular` levels whose superclass applications
@@ -1659,40 +1676,66 @@ whose `Super` is `C` in one enclosing object and the body-less `D = Object
 answering `new` to §6.1's check, which raises (`vm_initializer.rs`,
 `CHOSEN`). A decision that raised is never recorded, so the error is raised
 again at every invocation; nor is one that computed its arguments (a passed
-level's own), one whose entered level is not above the start, or one over a
-chain longer than `WALK_LIMIT`. The hit is the step the decision would
+level's own) or one whose entered level is not above the start. The hit is the step the decision would
 answer, built afresh -- the level found again its steps above the start --
 so the interpreter, the initializer leaf and the cell's machine code all run
 the same step (`r[vm.dispatch.cache-records-lookup]`).
 
-**Machine code takes every record of up to eight irregular levels inline.**
-The cell of a record machine code may take holds the start's application
-word as its guard, the body's machine entry -- or the stub answering the
-receiver for a pass -- a level word and the kind word the callee's prologue
-records (`initializer_cell`); any other record's guard is vacant. The level
-word holds the level count, a bit for a decision that runs no code, and,
-for a record of irregular levels, their number and the offset of the cell's
-*walk*: a copy of the walked levels' words, five a level, in a region of the
-cells' reservation of its own (`cells::WALK_LEVELS`, 8, levels a walk;
-`Cells::write_walk`), taken from a free list and given back with the record.
-Every initializer invocation -- an `InitializeInstance` in a factory's body,
-an `InitializeSuperclass` and an `InitializeAppliedLevel` -- finds the start,
-compares its application word with the guard, reads every walked level
-again, word by word, missing at the first that differs
-(`MacroAssembler::compare_initializer_walk`), walks the level count and
-calls the entry without the leaf, or, for a decision that runs no code,
-stores the instance into its destination and calls nothing
-(`jit::sends::initialize`). The bound covers a whole chain's irregular
-levels in every program measured; a record of more, or one of whose levels
-has a metaclass that is not one machine code compares by its application
-word, is read again in Rust by the initializer leaf, which takes it from the
-cell without deciding. Reading only the irregular levels again was chosen
-over reading every level of the chain: a `Regular` level costs nothing at a
-hit, where reading it would cost five loads and compares. A cell's entry is
-0 -- the leaf decides -- where the body has no machine code compiled against
-the base it was recorded with; the leaf writes the cell afresh once it finds
-one (`InlineCaches::refresh_initializer_cell`), and freed code's initializer
-cells name none rather than the miss stub
+**A site holds a record for each application its starts had** (decided
+with the user on 2026-12-04), as a send's site holds a polymorphic block:
+a record of the start's application is replaced in its place, one of
+another is added after the others up to `POLYMORPHIC_WIDTH`, four, the
+send caches' width, in the order first seen, and a fifth turns the site
+megamorphic -- its records dropped, nothing recorded again and every
+invocation decided, as a send past its block no longer fills its site --
+until its entry is vacated. A nested class whose superclass is an
+expression of its enclosing object, `class N = base new ()`, has an
+application for each base, and so each of its invocations' starts as many;
+a monomorphic cell overwritten at every other one took the leaf at half
+the instantiations. A send's megamorphic site probes the global cache; no
+such cache stands behind an initializer site, whose decision the leaf
+makes there.
+
+**Machine code takes every record inline, however many irregular levels it
+holds** (decided with the user on 2026-12-04). The cell of a record machine
+code may take holds the start's application word as its guard, the body's
+machine entry -- or the stub answering the receiver for a pass -- a level
+word and the kind word the callee's prologue records (`initializer_cell`);
+any other record's guard is vacant. The level word holds the entered
+level's steps above the start, a bit for a decision that runs no code, and
+the offset of the record's *walk*: a copy of the words of its irregular
+levels, five a level, ended by `cells::WALK_END`, in a *room* of the
+cells' initializer region (`cells::Room`, `Cells::take_room`). A site that
+holds several records has a room of their four cells, which its own cell
+names by the same offset, its guard vacant and its chain-start word
+`initializers::SEVERAL_RECORDS`. Every initializer invocation -- an
+`InitializeInstance` in a factory's body, an `InitializeSuperclass` and an
+`InitializeAppliedLevel` -- finds the start, compares its application word
+with the guard of the site's cell, else, for a site of several records,
+with each of theirs in order (`MacroAssembler::select_initializer_cell`),
+reads every walked level again, word by word, missing at the first that
+differs, in one loop to the walk's end
+(`MacroAssembler::compare_initializer_walk`), walks the steps and calls the
+entry without the leaf, or, for a decision that runs no code, stores the
+instance into its destination and calls nothing
+(`jit::sends::initialize`). Nothing bounds a walk's length: a room is any
+power of two words, eight at least -- size classes, chosen over chained
+fixed chunks, keep a walk contiguous so that the loop reads one word after
+another with no link to follow and a short walk takes one room of eight
+words, at the price of at most twice the words a walk needs; the steps
+field holds 2^30 levels, more than the object space's 64 GiB holds class
+objects of a chain. A walk the region has no room left for -- 64 MiB of
+them -- leaves its record to the leaf, as a site the table has no room for
+runs uncached; so does a record one of whose levels has a metaclass that is
+not one machine code compares by its application word: the initializer
+leaf reads it again in Rust and takes it from the cell without deciding.
+Reading only the irregular levels again was chosen over reading every
+level of the chain: a `Regular` level costs nothing at a hit, where reading
+it would cost five loads and compares. A cell's entry is 0 -- the leaf
+decides -- where the body has no machine code compiled against the base it
+was recorded with; the leaf writes the site's cells afresh once it finds
+one (`InlineCaches::refresh_initializer_cell`), and freed code's
+initializer cells name none rather than the miss stub
 (`r[vm.machine.cells-follow-entries]`).
 
 **Invalidation.** Every install vacates every initializer cell through the
@@ -1701,13 +1744,14 @@ every application (`inline_cache::target_names`); so do the vacating of
 every cache, an application turning `Irregular`, a collection that frees an
 id an entry names, and a slide, which vacates initializer entries rather
 than rebasing their records' callee ranges. Wherever an entry is vacated
-its record is dropped with it, its walk freed, and the records past a
+its records are dropped with it, their walks and its room of cells freed,
+and the records past a
 family the table forgets go with the table, so that no record keeps the
 code of a body nothing else reaches alive (`interpreter/reclaim.rs`,
 `a_body_an_initializer_cell_entered_dies_after_its_class_is_replaced`). The
 debug check of the cells (`Interpreter::verify_cells`, the install stress
-mode) also verifies that no record outlives its entry and that every walk
-reads as its record, and every `Regular` application's class objects
+mode) also verifies that no record outlives its entry, that every cell
+and every walk reads as its record, and every `Regular` application's class objects
 against it (`Heap::verify_regular_applications`).
 
 #### Invalidation

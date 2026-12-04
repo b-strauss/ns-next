@@ -206,13 +206,11 @@ const SITE_REGION_BYTES: usize = 192 << 20;
 /// pool can hold, since a block is taken only by a site that names it and
 /// a freed one is reused first.
 const BLOCK_REGION_BYTES: usize = SITE_REGION_BYTES / CELL_BYTES * BLOCK_BYTES;
-/// How many levels of a chain an initializer cell's walk holds: the
-/// levels of applications that are not `Regular`, which machine code
-/// reads again at every hit (`initializers::INLINE_REREAD_LEVELS`).
-pub(crate) const WALK_LEVELS: usize = 8;
 /// The words of one level of a walk: how many superclasses above the
 /// level before it -- or above the start, for the first -- it lies, then
 /// the words of it a hit compares (`initializers::WalkedLevel::words`).
+/// A walk is its levels' words, one level after another, then
+/// `WALK_END`.
 pub(crate) const WALK_LEVEL_WORDS: usize = 5;
 /// A walked level's word: how many superclasses above the level before it
 /// -- or the start -- it lies.
@@ -227,28 +225,40 @@ pub(crate) const WALK_METACLASS: usize = 3;
 /// A walked level's word: its superclass's application word,
 /// `VACANT_GUARD` where it has none.
 pub(crate) const WALK_SUPERCLASS: usize = 4;
-/// One walk: `WALK_LEVELS` levels.
-pub(crate) const WALK_BYTES: usize = WALK_LEVELS * WALK_LEVEL_WORDS * 8;
-/// The initializer cells' walks: room for 209,715 of them, one for each
-/// initializer entry whose record holds levels.
-const WALK_REGION_BYTES: usize = 64 << 20;
+/// The word that ends a walk where the next level's steps would stand: no
+/// chain is that long, so that a walk holds any number of levels and
+/// machine code's loop over it needs no count.
+pub(crate) const WALK_END: u64 = u64::MAX;
+/// The initializer region: the walks of the initializer cells' records
+/// and the cells of their polymorphic sites, each a room of a power of
+/// two words (`Room`).
+const INITIALIZER_REGION_BYTES: usize = 64 << 20;
 /// The whole reservation: 1 GiB and 64 MiB of address space, committed as
 /// it grows.
 const RESERVATION_BYTES: usize =
-    GLOBAL_REGION_BYTES + SITE_REGION_BYTES + BLOCK_REGION_BYTES + WALK_REGION_BYTES;
+    GLOBAL_REGION_BYTES + SITE_REGION_BYTES + BLOCK_REGION_BYTES + INITIALIZER_REGION_BYTES;
 
 const _: () = assert!(RESERVATION_BYTES == (1 << 30) + (64 << 20));
 
-/// The most walks the region holds.
-pub(crate) const MAXIMUM_WALKS: usize = WALK_REGION_BYTES / WALK_BYTES;
+/// The initializer region's words.
+const INITIALIZER_REGION_WORDS: usize = INITIALIZER_REGION_BYTES / 8;
+/// The smallest room: eight words, a walk of one level and its end.
+const SMALLEST_ROOM_CLASS: u32 = 3;
+/// How many sizes of room there are, from the smallest to the whole
+/// region.
+const ROOM_CLASSES: usize =
+    (INITIALIZER_REGION_WORDS.trailing_zeros() - SMALLEST_ROOM_CLASS + 1) as usize;
 
-/// The walks region's start, counted from the site cells' start: what an
-/// initializer cell's level word adds a walk's offset to
-/// (`Cells::walk_offset`), so that machine code finds a walk from the
-/// site cells' address it already holds.
-const WALKS_FROM_SITES: usize = SITE_REGION_BYTES + BLOCK_REGION_BYTES;
+const _: () = assert!(INITIALIZER_REGION_WORDS.is_power_of_two());
 
-const _: () = assert!(WALKS_FROM_SITES + WALK_REGION_BYTES <= u32::MAX as usize);
+/// The initializer region's start, counted from the site cells' start:
+/// what an initializer cell's level word adds a room's offset to
+/// (`Cells::room_offset`), so that machine code finds a walk or a
+/// polymorphic site's cells from the site cells' address it already
+/// holds.
+const INITIALIZER_FROM_SITES: usize = SITE_REGION_BYTES + BLOCK_REGION_BYTES;
+
+const _: () = assert!(INITIALIZER_FROM_SITES + INITIALIZER_REGION_BYTES <= u32::MAX as usize);
 
 /// The most sites the table may hold: one cell each.
 pub(crate) const MAXIMUM_SITES: usize = SITE_REGION_BYTES / CELL_BYTES;
@@ -284,17 +294,55 @@ impl Region {
     }
 }
 
+/// A room of the initializer region: `1 << class` words from word
+/// `offset` of the region, taken by one initializer record's walk or one
+/// polymorphic initializer site's cells (`Cells::take_room`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Room {
+    offset: u32,
+    class: u32,
+}
+
+impl Room {
+    /// How many words the room holds.
+    pub(crate) fn words(self) -> usize {
+        1 << self.class
+    }
+}
+
+/// The rooms of the initializer region: one free list a size, every room
+/// a power of two words, the region's untaken rest past `taken` words. A
+/// size class keeps a walk of any length contiguous, so that machine
+/// code's loop over its levels reads one word after another, and at most
+/// doubles what a room holds; a freed room is taken again first by a
+/// record of its size.
+struct Rooms {
+    free: [Vec<u32>; ROOM_CLASSES],
+    taken: usize,
+}
+
+impl Rooms {
+    fn new() -> Rooms {
+        Rooms {
+            free: std::array::from_fn(|_| Vec::new()),
+            taken: 0,
+        }
+    }
+}
+
 /// The cell reservation: the global cache's mirror, the site cells, the
-/// polymorphic blocks' cells and the initializer cells' walks, each region
+/// polymorphic blocks' cells and the initializer region, each region
 /// committed as its table grows.
 pub(crate) struct Cells {
     reservation: Reservation,
     global: Region,
     sites: Region,
     blocks: Region,
-    /// The initializer cells' walks, which never shrinks: a walk is taken
-    /// only by a record that holds levels, and a freed one is reused first.
-    walks: Region,
+    /// The initializer region, which never shrinks: a room is taken only
+    /// by a record that holds levels or a polymorphic initializer site,
+    /// and a freed one is taken again first.
+    initializers: Region,
+    rooms: Rooms,
     /// How far the next shrink of the site and block regions goes
     /// (`shrink`).
     damping: crate::heap::limits::ShrinkDamping,
@@ -311,14 +359,21 @@ impl Cells {
             global: Region::new(0, GLOBAL_REGION_BYTES),
             sites: Region::new(GLOBAL_REGION_BYTES, SITE_REGION_BYTES),
             blocks: Region::new(GLOBAL_REGION_BYTES + SITE_REGION_BYTES, BLOCK_REGION_BYTES),
-            walks: Region::new(GLOBAL_REGION_BYTES + WALKS_FROM_SITES, WALK_REGION_BYTES),
+            initializers: Region::new(
+                GLOBAL_REGION_BYTES + INITIALIZER_FROM_SITES,
+                INITIALIZER_REGION_BYTES,
+            ),
+            rooms: Rooms::new(),
             damping: crate::heap::limits::ShrinkDamping::default(),
         }
     }
 
     /// How many bytes of the reservation are committed, every region's.
     pub(crate) fn committed_bytes(&self) -> usize {
-        self.global.committed + self.sites.committed + self.blocks.committed + self.walks.committed
+        self.global.committed
+            + self.sites.committed
+            + self.blocks.committed
+            + self.initializers.committed
     }
 
     /// Gives back the committed pages of the site cells above the first
@@ -380,39 +435,87 @@ impl Cells {
         self.reservation.base_address() + self.blocks.start + block as usize * BLOCK_BYTES
     }
 
-    /// The byte offset of walk `walk` from the site cells' start, which an
+    /// The byte offset of `room` from the site cells' start, which an
     /// initializer cell's level word carries (`initializers::level_word`).
-    pub(crate) fn walk_offset(walk: u32) -> u64 {
-        (WALKS_FROM_SITES + walk as usize * WALK_BYTES) as u64
+    pub(crate) fn room_offset(room: Room) -> u64 {
+        (INITIALIZER_FROM_SITES + room.offset as usize * 8) as u64
     }
 
-    /// Walk `walk`'s words, every level's, zero past the levels written;
-    /// all zero for one never written.
-    pub(crate) fn walk(&self, walk: u32) -> [u64; WALK_LEVELS * WALK_LEVEL_WORDS] {
-        let offset = walk as usize * WALK_BYTES;
-        let mut words = [0; WALK_LEVELS * WALK_LEVEL_WORDS];
-        if offset + WALK_BYTES <= self.walks.committed {
-            let start = self.walks.start + offset;
-            if let Some(read) = self.reservation.words(start..start + WALK_BYTES) {
-                words.copy_from_slice(read);
-            }
+    /// A room of at least `words` words: a freed one of its size first,
+    /// else the next of the region's untaken rest; `None` once the region
+    /// has no room of that size left, which leaves the record or site
+    /// that asked to the initializer leaf, as a site the table has no room
+    /// for runs uncached.
+    pub(crate) fn take_room(&mut self, words: usize) -> Option<Room> {
+        let class = words
+            .max(1)
+            .checked_next_power_of_two()?
+            .trailing_zeros()
+            .max(SMALLEST_ROOM_CLASS);
+        let index = (class - SMALLEST_ROOM_CLASS) as usize;
+        let free = self.rooms.free.get_mut(index)?;
+        if let Some(offset) = free.pop() {
+            return Some(Room { offset, class });
         }
-        words
+        let offset = self.rooms.taken;
+        let end = offset.checked_add(1 << class)?;
+        if end > INITIALIZER_REGION_WORDS {
+            return None;
+        }
+        self.rooms.taken = end;
+        Some(Room {
+            offset: u32::try_from(offset).ok()?,
+            class,
+        })
     }
 
-    /// Writes walk `walk`, `words` from its first level on and zero past
-    /// them, committing what it needs first.
-    pub(crate) fn write_walk(&mut self, walk: u32, words: &[u64]) {
-        let offset = walk as usize * WALK_BYTES;
-        let end = offset + WALK_BYTES;
-        if words.len() > WALK_LEVELS * WALK_LEVEL_WORDS
-            || !ensure_committed(&mut self.reservation, &mut self.walks, end)
+    /// Gives `room` back, to be taken again by a record or site of its
+    /// size.
+    pub(crate) fn free_room(&mut self, room: Room) {
+        if let Some(free) = self
+            .rooms
+            .free
+            .get_mut((room.class - SMALLEST_ROOM_CLASS) as usize)
         {
-            debug_assert!(false, "internal: a walk holds at most `WALK_LEVELS` levels");
+            free.push(room.offset);
+        }
+    }
+
+    /// Gives every room back: no record or site holds one any more.
+    pub(crate) fn clear_rooms(&mut self) {
+        for free in &mut self.rooms.free {
+            free.clear();
+        }
+        self.rooms.taken = 0;
+    }
+
+    /// `room`'s words, zero past what was written; all zero for a room
+    /// never written.
+    pub(crate) fn room(&self, room: Room) -> Vec<u64> {
+        let offset = room.offset as usize * 8;
+        let end = offset + room.words() * 8;
+        if end > self.initializers.committed {
+            return vec![0; room.words()];
+        }
+        let start = self.initializers.start;
+        self.reservation
+            .words(start + offset..start + end)
+            .map_or_else(|| vec![0; room.words()], <[u64]>::to_vec)
+    }
+
+    /// Writes `room`, `words` from its start and zero past them,
+    /// committing what it needs first.
+    pub(crate) fn write_room(&mut self, room: Room, words: &[u64]) {
+        let offset = room.offset as usize * 8;
+        let end = offset + room.words() * 8;
+        if words.len() > room.words()
+            || !ensure_committed(&mut self.reservation, &mut self.initializers, end)
+        {
+            debug_assert!(false, "internal: a room holds what was taken for it");
             return;
         }
-        let range = self.walks.start + offset..self.walks.start + end;
-        if let Some(slot) = self.reservation.words_mut(range) {
+        let start = self.initializers.start;
+        if let Some(slot) = self.reservation.words_mut(start + offset..start + end) {
             slot.fill(0);
             slot[..words.len()].copy_from_slice(words);
         }
@@ -719,11 +822,11 @@ mod tests {
 
     /// The four tables lie where machine code computes them from the
     /// reservation: the global mirror at its base, the site cells after
-    /// it, a block's four cells after the sites', the walks after the
-    /// blocks', and every region inside the 1 GiB and 64 MiB.
+    /// it, a block's four cells after the sites', the initializer region
+    /// after the blocks', and every region inside the 1 GiB and 64 MiB.
     #[test]
     fn the_cells_lie_where_machine_code_computes_them() {
-        let cells = Cells::new();
+        let mut cells = Cells::new();
         let base = cells.global_address();
         assert_eq!(cells.site_address(0), base + GLOBAL_REGION_BYTES);
         assert_eq!(
@@ -733,28 +836,61 @@ mod tests {
         assert_eq!(cells.block_address(1) - cells.block_address(0), BLOCK_BYTES);
         assert_eq!(
             cells.block_address(u32::try_from(MAXIMUM_BLOCKS).expect("a u32")),
-            base + RESERVATION_BYTES - WALK_REGION_BYTES
+            base + RESERVATION_BYTES - INITIALIZER_REGION_BYTES
         );
-        let walk_offset = |walk: usize| {
-            usize::try_from(Cells::walk_offset(u32::try_from(walk).expect("a u32")))
-                .expect("an offset")
-        };
+        let first = cells.take_room(1).expect("a room");
         assert_eq!(
-            cells.site_address(0) + walk_offset(0),
+            cells.site_address(0) + usize::try_from(Cells::room_offset(first)).expect("an offset"),
             cells.block_address(u32::try_from(MAXIMUM_BLOCKS).expect("a u32")),
-            "the walks' region begins where the blocks' ends"
+            "the initializer region begins where the blocks' ends"
         );
+        let mut cells = Cells::new();
+        let base = cells.global_address();
+        let whole = cells
+            .take_room(INITIALIZER_REGION_WORDS)
+            .expect("the whole region");
         assert_eq!(
-            cells.site_address(0) + walk_offset(MAXIMUM_WALKS),
-            base + RESERVATION_BYTES - WALK_REGION_BYTES % WALK_BYTES,
-            "the walks' region ends the reservation"
+            cells.site_address(0)
+                + usize::try_from(Cells::room_offset(whole)).expect("an offset")
+                + whole.words() * 8,
+            base + RESERVATION_BYTES,
+            "the initializer region ends the reservation"
         );
+        assert_eq!(cells.take_room(1), None, "the region is taken whole");
         assert_eq!(
             cells.site_address(MAXIMUM_SITES),
             cells.block_address(0),
             "the sites' region ends where the blocks' begins"
         );
         assert_eq!(std::mem::size_of::<Cell>(), CELL_BYTES);
+    }
+
+    /// A room is a power of two words, at least eight, a freed one taken
+    /// again first by a request of its size and none past the region.
+    #[test]
+    fn a_room_is_taken_by_its_size_and_freed_for_its_size() {
+        let mut cells = Cells::new();
+        let small = cells.take_room(6).expect("a room");
+        assert_eq!(small.words(), 8);
+        let larger = cells.take_room(41).expect("a room");
+        assert_eq!(larger.words(), 64);
+        cells.free_room(small);
+        assert_eq!(cells.take_room(16).map(Room::words), Some(16));
+        assert_eq!(cells.take_room(3), Some(small), "the freed room again");
+        cells.write_room(larger, &[7; 41]);
+        let words = cells.room(larger);
+        assert_eq!(words[..41], [7; 41]);
+        assert!(words[41..].iter().all(|word| *word == 0));
+        assert_eq!(cells.take_room(INITIALIZER_REGION_WORDS + 1), None);
+        cells.clear_rooms();
+        assert_eq!(
+            cells.take_room(1),
+            Some(Room {
+                offset: 0,
+                class: SMALLEST_ROOM_CLASS
+            }),
+            "every room given back"
+        );
     }
 
     /// A global row moves with its entry: the second way's key, read,

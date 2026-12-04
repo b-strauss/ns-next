@@ -839,15 +839,17 @@ pub(super) fn send_super(
 ///
 /// Before the leaf, an invocation whose start `start` names reads its
 /// initializer cell (`docs/design/dispatch.md`, "The initializer cell"):
-/// where the start's application word is the cell's guard -- a decision
-/// that read regular applications alone, whose body takes the arguments
-/// placed -- and the cell names an entry, it calls that entry on the
-/// level the cell's steps above the start, the kind the cell holds handed
-/// over in the machine words as the leaf hands it, and calls no leaf.
-/// Every other invocation, and one whose cell does not match, calls the
-/// leaf, which reads the cell again in Rust: a record of an irregular
-/// chain, whose levels it reads again, is taken there (no level of one is
-/// read inline: the bound is `inline_cache::initializers::INLINE_REREAD_LEVELS`).
+/// where the start's application word is the guard of the site's cell, or
+/// of one of the cells of a site that holds several records, in their
+/// order -- a record whose body takes the arguments placed -- every level
+/// the record's walk holds reads again as it does, and the cell names an
+/// entry, it calls that entry on the level the cell's steps above the
+/// start, the kind the cell holds handed over in the machine words as the
+/// leaf hands it, and calls no leaf. Every other invocation calls the
+/// leaf, which reads the records again in Rust and decides where none
+/// stands for the invocation: a record machine code may not take, one
+/// whose levels read otherwise, a site of an application it holds no
+/// record of, and a megamorphic site.
 pub(super) fn initialize(
     body: &mut BodyAssembler,
     start: InitializerStart,
@@ -940,16 +942,18 @@ pub(super) enum InitializerStart {
 }
 
 /// The initializer cell's hit, laid out before the leaf's call: the
-/// start found, its application word compared with the cell's guard, the
-/// level found the cell's steps above it, the cell's entry checked to be
-/// one, then the callee's receiver, level and kind set as the leaf sets
-/// them and a jump to the call; every miss falls through to the leaf.
-/// Answers the label of the call.
+/// start found, the cell whose guard is its application word selected
+/// (`MacroAssembler::select_initializer_cell`), its walk read again, the
+/// level found the cell's steps above the start, the cell's entry checked
+/// to be one, then the callee's receiver, level and kind set as the leaf
+/// sets them and a jump to the call; every miss falls through to the
+/// leaf. Answers the label of the call and that of a pass's store.
 fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32) -> (Label, Label) {
     let argument_count = body.argument_count;
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     let (receiver, class) = (roles.callee_receiver(), roles.callee_class());
+    // The selected cell's address lies in `entry` until the entry's load.
     let (guard, cells, level, entry) = (
         roles.send_guard,
         roles.send_cells,
@@ -958,8 +962,8 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
     );
     let cells_word = macro_assembler.block_word(BlockWord::Cells);
     let cell_word = |displacement: i32| Memory {
-        base: cells,
-        displacement: cell + displacement,
+        base: entry,
+        displacement,
     };
     let assembler = macro_assembler.assembler();
     let (call, passes, missed) = (assembler.label(), assembler.label(), assembler.label());
@@ -983,10 +987,10 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
     }
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, cells, cells_word);
-    macro_assembler.compare_application_word(guard, class, cell_word(CELL_GUARD), missed);
+    macro_assembler.select_initializer_cell([entry, cells, guard, level], class, cell, missed);
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, level, cell_word(CELL_LEVEL));
-    macro_assembler.compare_initializer_walk(class, cell_word(CELL_LEVEL), missed);
+    macro_assembler.compare_initializer_walk(class, level, missed);
     // A record that answers the instance runs no code: stored without a
     // call (`initialize`).
     let assembler = macro_assembler.assembler();
@@ -994,13 +998,14 @@ fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32)
     assembler.jump_if(Condition::NotEqual, passes);
     assembler.and_immediate(level, LEVEL_STEPS_MASK);
     macro_assembler.walk_superclasses(class, level, missed);
+    // The kind the callee's prologue records, as the leaf hands it over
+    // (`Heap::hand_machine_initializer`), read before the entry's load
+    // takes the cell's register.
     let assembler = macro_assembler.assembler();
+    assembler.load(Width::Word64, level, cell_word(CELL_CHAIN_START));
     assembler.load(Width::Word64, entry, cell_word(CELL_ENTRY));
     assembler.compare_immediate(entry, 0);
     assembler.jump_if(Condition::Equal, missed);
-    // The kind the callee's prologue records, as the leaf hands it over
-    // (`Heap::hand_machine_initializer`).
-    assembler.load(Width::Word64, level, cell_word(CELL_CHAIN_START));
     macro_assembler.load_machine_words(guard);
     macro_assembler.assembler().store(
         Width::Word64,
