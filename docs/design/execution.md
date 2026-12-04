@@ -14669,7 +14669,20 @@ sends and the inline caches in machine code.
   it; Havlak 772.1 to 783.0 ms, 602.7 to 609.0 ms and 377.8 to 379.2
   ms; `bench_send.ns` and `bench_loop.ns` at `--iterations 15` within
   the rounds' spread on all three builds. No `bench_new*` source exists
-  in the repository, so none was timed.
+  in the repository, so none was timed. Reading a record's irregular
+  levels again inline, `InitializeAppliedLevel` inline and a pass stored
+  without a call (the same measurement, a fourth build that takes a pass
+  through the stub answering the receiver, and two programs written for
+  it, an instantiation loop over a `<:` level, a subclass of one and a
+  plain class, and one of a class whose initializer runs no code): the
+  `<:` loop at `--iterations 5` 895.7 to 905.4 ms on `master`, 1.085 to
+  1.095 s with the cell before, 248.9 to 251.1 ms with the inline read
+  and 259.3 to 262.1 ms with the pass through the stub; the pass loop
+  224.3 to 231.0 ms, 55.2 to 56.1 ms, 54.5 to 55.4 ms and 56.1 to
+  56.8 ms, so the pass is stored inline; the Splay driver 1.872 to
+  1.917 s against 1.853 to 1.907 s before, Havlak 375.8 to 380.9 ms
+  against 374.4 to 376.6 ms, the benchmarks' profiles unchanged, as none
+  instantiates through an irregular chain.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
