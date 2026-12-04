@@ -2130,6 +2130,9 @@ impl<'a> Lowerer<'a> {
                     slot,
                 }
             }
+            VariablePlace::Nowhere => {
+                unreachable!("internal: an evaluation never reads a variable not available")
+            }
         }
     }
 
@@ -4003,7 +4006,10 @@ impl<'a> Lowerer<'a> {
                 // only while the frame stands in it -- in either copy of a
                 // split block, each copy's place listed -- so that nothing
                 // reads or writes another evaluation's temporary through it
-                // (`VariableEntry::while_its_block_runs`).
+                // (`VariableEntry::while_its_block_runs`). Wherever such a
+                // temporary is not shown, an entry of it `Nowhere` claims
+                // its name, so that no variable further out of the same
+                // name stands in for it.
                 let around: Vec<VariableEntry> = inlined_names
                     .iter()
                     .rev()
@@ -4028,8 +4034,12 @@ impl<'a> Lowerer<'a> {
                                 if access_hops(access) < hops {
                                     return vec![entry(access, false)];
                                 }
+                                let claimed = VariableEntry {
+                                    place: VariablePlace::Nowhere,
+                                    ..entry(access, false)
+                                };
                                 if !block.once {
-                                    return Vec::new();
+                                    return vec![claimed];
                                 }
                                 let vectorized = layout
                                     .inlined_scope(block.span)
@@ -4041,6 +4051,7 @@ impl<'a> Lowerer<'a> {
                                 std::iter::once(access)
                                     .chain(vectorized)
                                     .map(|access| entry(access, true))
+                                    .chain(std::iter::once(claimed))
                                     .collect()
                             })
                     })

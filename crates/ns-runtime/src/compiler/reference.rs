@@ -467,6 +467,9 @@ impl<'a> Body<'a> {
                 };
                 FrameAccess::Vector { depth, index, slot }
             }
+            VariablePlace::Nowhere => {
+                unreachable!("internal: an evaluation never reads a variable not available")
+            }
         }
     }
 

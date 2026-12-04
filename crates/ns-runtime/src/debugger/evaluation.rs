@@ -454,7 +454,8 @@ fn assignabilities(
                 return Assignability::NotMade;
             }
             let captured = match entry.place {
-                VariablePlace::Vector { .. } => false,
+                // Refused as not available, whatever is answered here.
+                VariablePlace::Vector { .. } | VariablePlace::Nowhere => false,
                 VariablePlace::Register(_) if entry.depth == 0 => {
                     !entry.copied_by.is_empty()
                         && may_have_run(code, &entry.copied_by, program_counter)

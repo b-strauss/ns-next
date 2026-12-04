@@ -15095,7 +15095,7 @@ mod evaluation {
 
     /// The variables of the kept block's frame of `source` -- the one
     /// whose own variable is `spin` -- and, under the optimized lowering,
-    /// why a `SetVariable` of `turn` there was refused.
+    /// why a `SetVariable` of `turn`, shown as not available, was refused.
     fn kept_block_variables(
         lowering: Lowering,
         source: &'static str,
@@ -15111,8 +15111,11 @@ mod evaluation {
                     panic!("a frame of the kept block in {:?}", frame_names(&frames))
                 });
             let shown = variables(remote, Command::Variables { frame });
-            let set = (lowering == Lowering::Optimized && !names(&shown).contains(&"turn"))
-                .then(|| set_refusal(remote, frame, "turn", "40"));
+            let set = (lowering == Lowering::Optimized
+                && shown
+                    .iter()
+                    .any(|variable| variable.name == "turn" && variable.value.shown().is_none()))
+            .then(|| set_refusal(remote, frame, "turn", "40"));
             (shown, set)
         })
     }
@@ -15121,8 +15124,9 @@ mod evaluation {
         /// A block made in one evaluation of an inlined block and run in a
         /// later one never shows or writes the later evaluation's
         /// temporary. Handed none of the inlined block's temporaries, it
-        /// names none under the optimized lowering, whose frame holds only
-        /// the running evaluation's, and a `SetVariable` of one is refused;
+        /// names each as not available under the optimized lowering, whose
+        /// frame holds only the running evaluation's, and a `SetVariable`
+        /// of one is refused;
         /// the reference lowering's frame of the first turn kept its
         /// registers and shows that turn's own `turn`. Handed `turn`, it
         /// shows the first turn's under both.
@@ -15133,11 +15137,10 @@ mod evaluation {
             match lowering {
                 Lowering::Optimized => {
                     assert!(
-                        !names(&variables).contains(&"turn"),
-                        "a later turn's turn is shown: {:?}",
-                        names(&variables)
+                        named(&variables, "turn").value.shown().is_none(),
+                        "a later turn's turn is shown"
                     );
-                    assert_eq!(set.as_deref(), Some("turn is not assignable"));
+                    assert_eq!(set.as_deref(), Some("turn is not available here"));
                 }
                 Lowering::Reference => assert_eq!(value_of(&variables, "turn").label, "0"),
             }
@@ -15199,10 +15202,10 @@ mod evaluation {
         /// still stands in it: the method's own register holds the one
         /// evaluation's, which the block shows and sets, and which the
         /// method then shows as set. Run once the evaluation ended, the
-        /// block names it no more under the optimized lowering, whose
-        /// frame set it to nil; the reference lowering's frame of the
-        /// evaluation returned without keeping its registers, and its
-        /// `turn` is named as not available.
+        /// block names it as not available under both lowerings: the
+        /// optimized lowering's frame set it to nil, and the reference
+        /// lowering's frame of the evaluation returned without keeping
+        /// its registers.
         // spec: vm.compiler.inlined-temporaries-fresh
         fn a_block_of_an_evaluation_run_once_names_its_temporary_while_it_runs(lowering) {
             let (shown, set, in_the_method) =
@@ -15245,17 +15248,149 @@ mod evaluation {
                     .expect("the block's frame");
                 variables(remote, Command::Variables { frame: block })
             });
+            assert!(
+                named(&after, "turn").value.shown().is_none(),
+                "an ended evaluation's turn is shown"
+            );
+        }
+    }
+
+    /// A method whose inlined loop body declares a temporary of the name
+    /// of one of the method's own, and in its second turn runs a block
+    /// that does not read it.
+    const SHADOWED_IN_A_LOOP: &str = indoc! {"
+        class Shadow = Object new () (
+          public run = (
+            | x turn |
+            x:: 1.
+            turn:: 0.
+            [turn < 2] whileTrue: [
+              | x |
+              x:: turn + 10.
+              turn = 1 ifTrue: [
+                [
+                  | spin |
+                  spin:: 0.
+                  [true] whileTrue: [spin:: spin + 1].
+                  0
+                ] value
+              ].
+              turn:: turn + 1
+            ].
+            ^x
+          )
+        ) : ()
+    "};
+
+    /// A method whose inlined block, evaluated once, declares a temporary
+    /// of the name of one of the method's own and keeps a block that does
+    /// not read it, run once the evaluation ended.
+    const SHADOWED_AFTER_ITS_EVALUATION: &str = indoc! {"
+        class Shadow = Object new () (
+          public run = (
+            | x kept |
+            x:: 1.
+            true ifTrue: [
+              | x |
+              x:: 20.
+              kept:: [
+                | spin |
+                spin:: 0.
+                [true] whileTrue: [spin:: spin + 1].
+                0
+              ].
+              x
+            ].
+            kept value.
+            ^x
+          )
+        ) : ()
+    "};
+
+    /// In the frame of the block of `source` that declares `spin`: what
+    /// `x` shows, what evaluating it answers, what setting it to 40
+    /// answers, and what the method's frame then shows as its `x`.
+    fn shadowed(
+        lowering: Lowering,
+        source: &str,
+    ) -> (
+        Option<String>,
+        Result<String, String>,
+        Result<String, String>,
+        String,
+    ) {
+        while_stopped_under(lowering, source, |remote| {
+            let frames = stack_trace(remote);
+            let has = |frame: usize, name: &str| {
+                names(&variables(remote, Command::Variables { frame })).contains(&name)
+            };
+            let block = (0..frames.len())
+                .find(|frame| has(*frame, "spin"))
+                .expect("the block's frame");
+            let showing = named(&variables(remote, Command::Variables { frame: block }), "x")
+                .value
+                .shown()
+                .map(|value| value.label.clone());
+            let evaluated = match request(
+                remote,
+                Command::Evaluate {
+                    frame: block,
+                    expression: String::from("x"),
+                    checked: false,
+                },
+            ) {
+                Event::Evaluated(Evaluation::Value(value)) => Ok(value.label),
+                Event::Refused { reason, .. } => Err(reason),
+                other => panic!("an evaluation of x answered {other:?}"),
+            };
+            let set = match set_variable(remote, block, "x", "40") {
+                Event::VariableSet(variable) => Ok(shown(&variable).label.clone()),
+                Event::Refused { reason, .. } => Err(reason),
+                other => panic!("setting x answered {other:?}"),
+            };
+            let method = frame_named(&stack_trace(remote), "Shadow>>run");
+            let in_the_method = value_of(
+                &variables(remote, Command::Variables { frame: method }),
+                "x",
+            )
+            .label
+            .clone();
+            (showing, evaluated, set, in_the_method)
+        })
+    }
+
+    ns_runtime::for_each_lowering! {
+        /// A temporary of an inlined block that shadows a variable of the
+        /// method keeps its name in a block made inside it that does not
+        /// read it, also where the block cannot reach it: in a loop's
+        /// turn, and once the evaluation it was made in ended. The block's
+        /// frame shows it as not available and refuses to read or set it,
+        /// rather than showing and setting the method's own `x`, under
+        /// the optimized lowering; the reference lowering's block reads
+        /// it in its loop turn's frame, and not once that frame returned.
+        // spec: vm.compiler.inlined-temporaries-fresh
+        fn a_shadowing_inlined_temporary_keeps_its_name_where_it_is_not_shown(lowering) {
+            let not_available = Err(String::from("x is not available here"));
+            let (shown, evaluated, set, in_the_method) = shadowed(lowering, SHADOWED_IN_A_LOOP);
             match lowering {
-                Lowering::Optimized => assert!(
-                    !names(&after).contains(&"turn"),
-                    "an ended evaluation's turn is shown: {:?}",
-                    names(&after)
-                ),
-                Lowering::Reference => assert!(
-                    named(&after, "turn").value.shown().is_none(),
-                    "a returned frame's turn is shown"
-                ),
+                Lowering::Optimized => {
+                    assert_eq!(shown, None);
+                    assert_eq!(evaluated, not_available);
+                    assert_eq!(set, not_available);
+                    assert_eq!(in_the_method, "11");
+                }
+                Lowering::Reference => {
+                    assert_eq!(shown.as_deref(), Some("11"));
+                    assert_eq!(evaluated, Ok(String::from("11")));
+                    assert_eq!(set, Ok(String::from("40")));
+                }
             }
+            let (shown, evaluated, set, in_the_method) =
+                shadowed(lowering, SHADOWED_AFTER_ITS_EVALUATION);
+            assert_eq!(shown, None);
+            assert_eq!(evaluated, not_available);
+            assert_eq!(set, not_available);
+            assert_eq!(in_the_method, "1");
         }
     }
 }
@@ -16499,11 +16634,11 @@ mod restarting {
     "};
 
     ns_runtime::for_each_lowering! {
-        /// A block made before its home was restarted names no temporary
-        /// of the inlined block it was made in once the restarted run
-        /// stands in that block again: the frame's register holds the
-        /// restarted run's evaluation, not the block's. Before the
-        /// restart, the block shows its own evaluation's.
+        /// A block made before its home was restarted shows no value of a
+        /// temporary of the inlined block it was made in once the
+        /// restarted run stands in that block again: the frame's register
+        /// holds the restarted run's evaluation, not the block's. Before
+        /// the restart, the block shows its own evaluation's.
         // spec: vm.compiler.inlined-temporaries-fresh
         fn a_block_made_before_a_restart_names_no_later_evaluation_s_temporary(lowering) {
             let ((before, after), answer) =
@@ -16527,16 +16662,10 @@ mod restarting {
                     .map(|value| value.label.clone())
             };
             match lowering {
-                Lowering::Optimized => {
-                    assert_eq!(shown(&before).as_deref(), Some("11"));
-                    assert!(
-                        !names(&after).contains(&"turn"),
-                        "a later evaluation's turn is shown: {:?}",
-                        names(&after)
-                    );
-                }
-                Lowering::Reference => assert_eq!(shown(&after), None),
+                Lowering::Optimized => assert_eq!(shown(&before).as_deref(), Some("11")),
+                Lowering::Reference => {}
             }
+            assert_eq!(shown(&after), None, "a later evaluation's turn is shown");
         }
     }
 

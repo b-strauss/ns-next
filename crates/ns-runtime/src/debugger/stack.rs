@@ -463,7 +463,9 @@ impl OuterFrame {
                 vector: VectorHolder::Register(register),
                 slot,
             },
-            VariablePlace::Register(_) | VariablePlace::Vector { .. } => return false,
+            VariablePlace::Register(_) | VariablePlace::Vector { .. } | VariablePlace::Nowhere => {
+                return false;
+            }
         };
         metadata.variables.iter().any(|candidate| {
             candidate.depth == 0
@@ -480,7 +482,8 @@ impl OuterFrame {
 /// (`BodyMetadata::variables_at`), in the table's order, but a temporary
 /// of an inlined block it reads in the frame that lowers the block only
 /// while that frame stands in the block
-/// (`VariableEntry::while_its_block_runs`).
+/// (`VariableEntry::while_its_block_runs`); where it does not, the entry
+/// `Nowhere` that follows claims the name, shown as not available.
 pub(crate) fn shown_variables<'metadata>(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
@@ -1308,10 +1311,11 @@ impl<'gc> Reader<'_, 'gc> {
     }
 
     /// The variable at `place`; `None` where it lives nowhere any more:
-    /// its register, or its vector's holder, is not available. A holder
-    /// that holds no vector yet answers nil.
+    /// its register, or its vector's holder, is not available, or its
+    /// place is `Nowhere`. A holder that holds no vector yet answers nil.
     fn place(&self, place: VariablePlace) -> Option<Value<'gc>> {
         match place {
+            VariablePlace::Nowhere => None,
             VariablePlace::Register(register) => self.own(register),
             VariablePlace::Outer { hops, register } => self.outer(hops, register),
             VariablePlace::Vector { vector, slot } => {

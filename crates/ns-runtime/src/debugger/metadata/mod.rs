@@ -236,8 +236,10 @@ pub(crate) struct VariableEntry {
     /// the block runs now. The frame evaluates the block at most once per
     /// activation -- in none of its inlined loops, and as no loop's
     /// condition or body -- so while it stands in the block that
-    /// evaluation is the one this body was made in. False for every other
-    /// variable.
+    /// evaluation is the one this body was made in. An entry of the same
+    /// name whose place is `VariablePlace::Nowhere` follows such entries,
+    /// and claims the name where they are not shown. False for every
+    /// other variable.
     pub(crate) while_its_block_runs: bool,
 }
 
@@ -259,6 +261,15 @@ pub(crate) enum VariablePlace {
     Outer { hops: u16, register: u16 },
     /// In a slot of an indirection vector.
     Vector { vector: VectorHolder, slot: u16 },
+    /// Nowhere the frame may read it: a temporary of an inlined block an
+    /// enclosing frame lowers, which this body was not handed and which
+    /// the frame's register holds for another evaluation than the one this
+    /// body was made in -- or may, past the entries for it this body shows
+    /// only while that frame stands in the block
+    /// (`VariableEntry::while_its_block_runs`). It claims the name, shown
+    /// as not available and refused to an evaluation, so that no variable
+    /// further out of the same name stands in for it.
+    Nowhere,
 }
 
 /// The register an indirection vector is read from.

@@ -1630,7 +1630,11 @@ own register or vector, only for an inlined block that frame evaluates
 at most once per activation -- in none of its inlined loops, and as no
 loop's condition or body -- and only while that frame runs and stands
 in the block and no debugger restarted it: a block made in one
-evaluation never shows, evaluates in or assigns another's.
+evaluation never shows, evaluates in or assigns another's. Wherever
+such a block does not name the temporary so, the name stays the
+temporary's, shown as not available and refused to an evaluation and an
+assignment, so that no variable further out of the same name, which the
+temporary shadows, stands in for it.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
@@ -1663,8 +1667,9 @@ it, as the rest of the turn the jump left, so that the jump enters no
 loop past its head. Each conditional's fallback path jumps at most once,
 into the copy of the outermost block whose vector it makes, and lands at
 the fallback path lowered in that very copy -- in the fragment of every
-loop between, never in a copy of a block inside it lowered within a
-loop -- whatever the blocks between lower again; the copies
+loop between, and so in the copies of the blocks between that the
+fragment lowers, never in those the loop itself lowers -- whatever the
+blocks between lower again; the copies
 join where the evaluation ends, both nilling the temporaries and the
 vector register there. A body that grows past the instruction limit with
 its blocks split is compiled again with none split. A statement lowered

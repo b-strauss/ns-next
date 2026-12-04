@@ -252,7 +252,7 @@ mod tests {
             .expect("the variable");
         match entry.place {
             VariablePlace::Register(register) => register,
-            VariablePlace::Outer { .. } | VariablePlace::Vector { .. } => {
+            VariablePlace::Outer { .. } | VariablePlace::Vector { .. } | VariablePlace::Nowhere => {
                 panic!("{name} is not in a register of the frame")
             }
         }
