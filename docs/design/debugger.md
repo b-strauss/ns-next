@@ -1870,16 +1870,29 @@ not.
   -- never from the record before it, whose join or loop exit jumps to
   the next statement too (`check_inline_copy`); some copy starts at the
   first item; and every send of the block in a copy lies in a record of
-  its innermost statement in that copy. A method's or a
-  block's own statements are recorded at rising instructions in source
-  order, a simultaneous temporary's resolution the one record that
-  repeats a span. So a record moved onto another copy, dropped, or
-  swapped with another is refused, with or without a send
+  its innermost statement in that copy. A body's own records -- in no
+  block it lowers inline -- are those of exactly the items its text,
+  parsed again, declares (`body_items`), in the order it runs them, each
+  the range of the code's statement it lowered: a method's and a real
+  block's temporaries' initializers, each simultaneous temporary's
+  resolution, the one item that repeats a span, and its statements; a
+  lazy slot's getter's declaration; a future's block's initializer; an
+  initializer body's (`initializer_items`) clause checks, superclass
+  clause and `<:` clauses -- the full body's all, the standalone body's
+  the superclass clause alone --, then its slots' initializers, the
+  simultaneous ones' resolutions and its `initExprs`; a superclass
+  clause's one statement; and no item of a factory. Every record is an
+  item of the body or of a block it lowers inline. So a record moved
+  onto another's instructions, dropped, swapped with another or labelled
+  with another statement is refused, with or without a send, in a block
+  lowered inline or in the body itself
   (`a_statement_recorded_in_another_copy_of_its_block_fails_the_check`
-  tries every such change of three methods, two whose split block starts
-  with a conditional or a loop that sends nothing); a dropped record of the body's
-  own statement is refused where one of the code's statement ranges
-  starts at it. Only a body past a compiler limit, which raises
+  tries every such change of three methods with split blocks, two whose
+  split block starts with a conditional or a loop that sends nothing,
+  and `a_statement_record_dropped_moved_swapped_or_relabelled_fails_the_check`
+  every such change of every body of a level with methods, real blocks,
+  a lazy slot, simultaneous clauses and the three initializer bodies).
+  Only a body past a compiler limit, which raises
   `Literal::BodyTooLarge` first and records no tables, may have none.
   `crates/ns-cli/tests/debug_metadata.rs` runs it over every golden under
   each lowering, from source and without running it, in the default

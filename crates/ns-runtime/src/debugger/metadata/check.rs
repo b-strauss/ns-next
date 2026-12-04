@@ -6,15 +6,16 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use ns_syntax::Span;
+use ns_syntax::{Span, ast};
 
 use super::again::{BodyOrigin, Member, compile_level_again};
 use super::{BlockPlace, BodyMetadata, Cache, VariablePlace, VectorHolder, address};
-use crate::bytecode::{CodeKind, CompiledCode, Instruction, Literal};
+use crate::bytecode::{CompiledCode, Instruction, Literal};
 use crate::compiler::Lowering;
 use crate::heap::MixinId;
 use crate::interpreter::Mutator;
 use crate::interpreter::core_library::{LAZY_SHIPPED_MODULES, shipped_module_text};
+use crate::interpreter::edit::find_declaration;
 use crate::interpreter::instantiate::{InitializerBody, initializer_member};
 use crate::mixin::{MethodEntry, Mixin};
 use crate::{Interpreter, Symbol};
@@ -65,6 +66,9 @@ impl Interpreter {
 /// `check_debug_metadata`'s walk over the heap's mixins, inside an entry.
 fn check_every_level(mutator: &mut Mutator<'_>, shipped: bool) -> Result<usize, String> {
     let mut count = 0;
+    // Each module's text parsed again once, the declarations its levels'
+    // bodies must record the items of read from it.
+    let mut parsed: HashMap<MixinId, Rc<ast::Module>> = HashMap::new();
     for id in mutator.heap.mixin_ids() {
         let Some(mixin) = mutator.heap.mixin(id) else {
             continue;
@@ -79,7 +83,7 @@ fn check_every_level(mutator: &mut Mutator<'_>, shipped: bool) -> Result<usize, 
         if mutator.heap.is_obsolete(id) {
             continue;
         }
-        let (module_root, _) = mutator.path_from_module_root(id);
+        let (module_root, path) = mutator.path_from_module_root(id);
         let Some(root) = mutator.heap.mixin(module_root) else {
             return Err(format!("{}'s module has no root", mixin.name));
         };
@@ -106,7 +110,24 @@ fn check_every_level(mutator: &mut Mutator<'_>, shipped: bool) -> Result<usize, 
                 None => return Err(format!("{}'s module has no text", mixin.name)),
             }
         };
-        count += check_level(mutator, &mixin, &bodies, &text)?;
+        let module = match parsed.get(&module_root) {
+            Some(module) => Rc::clone(module),
+            None => {
+                let module = Rc::new(
+                    ns_syntax::parse(&text)
+                        .map_err(|_| format!("{}'s module's text does not parse", mixin.name))?,
+                );
+                parsed.insert(module_root, Rc::clone(&module));
+                module
+            }
+        };
+        let Some(declaration) = find_declaration(&module.root_class, &path) else {
+            return Err(format!(
+                "{}: its declaration is not found in its module's text",
+                mixin.name
+            ));
+        };
+        count += check_level(mutator, &mixin, &bodies, &text, declaration)?;
     }
     Ok(count)
 }
@@ -144,6 +165,7 @@ fn check_level(
     mixin: &Rc<Mixin>,
     bodies: &[Checked],
     text: &str,
+    declaration: &ast::ClassDeclaration,
 ) -> Result<usize, String> {
     let level = format!("{}", mixin.name);
     let first = mutator.lowering;
@@ -182,7 +204,7 @@ fn check_level(
         };
         let metadata = Cache::metadata(mutator, &body.code, &origin);
         match metadata {
-            Some(metadata) => check_tables(body, &metadata, text)
+            Some(metadata) => check_body(body, &metadata, text, declaration)
                 .map_err(|failure| format!("{}: {failure}", describe(&level, body)))?,
             None if too_large(&body.code) => {}
             None => {
@@ -285,11 +307,9 @@ fn describe(level: &str, body: &Checked) -> String {
 }
 
 /// The items of the inline block whose literal stands at `block` in
-/// `text`, by their spans, in the order `Lowerer::lower_inline_items`
-/// lowers them: the initializer of each temporary that has one, in
-/// declaration order, then the resolution of each simultaneous one among
-/// them, then each statement. Read from the block's own text, parsed
-/// again, so that what a copy must record never comes from the records.
+/// `text`, by their spans (`code_body_items`). Read from the block's own
+/// text, parsed again, so that what a copy must record never comes from
+/// the records.
 fn inline_items(text: &str, block: Span) -> Result<Vec<Span>, String> {
     let unparsed = || format!("the inline block at {block:?} does not parse alone");
     // Between the brackets: an inlined block takes no parameters.
@@ -299,7 +319,17 @@ fn inline_items(text: &str, block: Span) -> Result<Vec<Span>, String> {
         .get(body_start as usize..body_end as usize)
         .ok_or_else(unparsed)?;
     let body = ns_syntax::parse_code_body(source).map_err(|_| unparsed())?;
-    let placed = |span: Span| Span::new(span.start + body_start, span.end + body_start);
+    Ok(code_body_items(&body, body_start))
+}
+
+/// The items of the code body `body`, its spans `offset` bytes before
+/// the text's, in the order the lowerings record them
+/// (`Lowerer::lower_local_initializers`, `Lowerer::lower_inline_items`):
+/// the initializer of each temporary that has one, in declaration order,
+/// then the resolution of each simultaneous one among them (§6.3.2) --
+/// the one item that repeats a span --, then each statement.
+fn code_body_items(body: &ast::CodeBody, offset: u32) -> Vec<Span> {
+    let placed = |span: Span| Span::new(span.start + offset, span.end + offset);
     let initialized: Vec<_> = body
         .temporaries
         .iter()
@@ -320,7 +350,189 @@ fn inline_items(text: &str, block: Span) -> Result<Vec<Span>, String> {
             .iter()
             .map(|statement| placed(statement.span)),
     );
-    Ok(items)
+    items
+}
+
+/// The items `body` records as its own -- outside every block it lowers
+/// inline -- in the order it runs them, read from `declaration`, its
+/// level's declaration parsed again from `text`, and from the text
+/// itself: a method's code body's (`code_body_items`), a lazy slot's
+/// getter's declaration, a real block's code body's, read again from
+/// its literal, a simultaneous declaration's future block's initializer,
+/// an initializer body's (`initializer_items`), a superclass clause's
+/// one statement, and none of a factory, whose body is synthesized.
+fn body_items(
+    body: &Checked,
+    declaration: &ast::ClassDeclaration,
+    text: &str,
+) -> Result<Vec<Span>, String> {
+    if !body.enclosing.is_empty() {
+        return block_items(declaration, text, body.code.source);
+    }
+    match &body.member {
+        Member::Factory => Ok(Vec::new()),
+        Member::Method(selector) => {
+            let side = if body.side.is_class_side() {
+                declaration.class_side.as_ref()
+            } else {
+                Some(&declaration.instance_side)
+            };
+            let method = side.and_then(|side| {
+                side.methods()
+                    .find(|method| pattern_selector(&method.pattern) == selector.as_str())
+            });
+            if let Some(method) = method {
+                return Ok(code_body_items(&method.body, 0));
+            }
+            // A lazy slot's getter, whose one statement is the slot's
+            // declaration (§6.3.3).
+            declaration
+                .instance_side
+                .lazy_slots()
+                .find(|slot| !body.side.is_class_side() && slot.name.name == selector.as_str())
+                .map(|slot| vec![slot.span])
+                .ok_or_else(|| format!("no method {selector} is declared in the text"))
+        }
+        Member::Initializer(kind) => Ok(if body.side.is_class_side() {
+            // A class side writes no slot and no clause.
+            Vec::new()
+        } else {
+            initializer_items(declaration, *kind)
+        }),
+        Member::SuperclassClause => {
+            let clause = declaration
+                .superclass
+                .as_ref()
+                .ok_or("a superclass clause's body without a clause in the text")?;
+            // The clause's expression, one returned statement: its
+            // receiver alone, or with the `<:` clauses' an array of them
+            // at the clause's span (`superclass_clause_expression`).
+            Ok(vec![if declaration.mixin_applications.is_empty() {
+                clause.receiver.span
+            } else {
+                clause.span
+            }])
+        }
+    }
+}
+
+/// A pattern's full selector, `at:put:` for a keyword pattern.
+fn pattern_selector(pattern: &ast::MessagePattern) -> String {
+    match pattern {
+        ast::MessagePattern::Unary { selector, .. }
+        | ast::MessagePattern::Binary { selector, .. } => selector.name.clone(),
+        ast::MessagePattern::Keyword { parts } => parts
+            .iter()
+            .map(|part| format!("{}:", part.keyword.name))
+            .collect(),
+    }
+}
+
+/// The items of the real block whose code's source is `block` in
+/// `text`: a block literal's code body's, parsed again from its text, or,
+/// for a simultaneous declaration's future block
+/// (`simultaneous::future_block`), whose source is the declaration's,
+/// the declaration's initializer, its one statement -- a slot of the
+/// header read from `declaration`, a temporary parsed again alone in a
+/// simultaneous clause.
+fn block_items(
+    declaration: &ast::ClassDeclaration,
+    text: &str,
+    block: Span,
+) -> Result<Vec<Span>, String> {
+    let unparsed = || format!("the block at {block:?} does not parse alone");
+    let source = text
+        .get(block.start as usize..block.end as usize)
+        .ok_or_else(unparsed)?;
+    if source.starts_with('[') {
+        let body = ns_syntax::parse_code_body(source).map_err(|_| unparsed())?;
+        let [statement] = &body.statements[..] else {
+            return Err(unparsed());
+        };
+        let ast::StatementKind::Expression(expression) = &statement.kind else {
+            return Err(unparsed());
+        };
+        let ast::ExpressionKind::Block(literal) = &expression.kind else {
+            return Err(unparsed());
+        };
+        return Ok(code_body_items(&literal.body, block.start));
+    }
+    if let Some(slot) = declaration
+        .instance_side
+        .header_slots
+        .iter()
+        .find(|slot| slot.span == block)
+    {
+        return Ok(slot
+            .initializer
+            .iter()
+            .map(|initializer| initializer.span)
+            .collect());
+    }
+    const OPENING: &str = "|| ";
+    let clause = format!("{OPENING}{source} ||");
+    let body = ns_syntax::parse_code_body(&clause).map_err(|_| unparsed())?;
+    let [temporary] = &body.temporaries[..] else {
+        return Err(unparsed());
+    };
+    let opening = u32::try_from(OPENING.len()).map_err(|_| unparsed())?;
+    Ok(temporary
+        .initializer
+        .iter()
+        .map(|initializer| {
+            Span::new(
+                initializer.span.start - opening + block.start,
+                initializer.span.end - opening + block.start,
+            )
+        })
+        .collect())
+}
+
+/// The items of the instance side's initializer body `kind` of
+/// `declaration`, in the order it runs them
+/// (`compiler.md`, "The three initializer bodies";
+/// `Lowerer::lower_instance_initialization_prologue`): the full body's
+/// check of every `<:` clause, at their spans merged, then the
+/// superclass clause's initialization at its span -- the declaration's
+/// name where it writes none --, then each `<:` clause's level; the
+/// standalone body's superclass alone; then, in every body, the own
+/// part: each header slot with an initializer, in declaration order,
+/// then each simultaneous one's resolution (§6.3.2) again, then each
+/// `initExpr`.
+fn initializer_items(declaration: &ast::ClassDeclaration, kind: InitializerBody) -> Vec<Span> {
+    let mut items = Vec::new();
+    let applied: &[ast::SuperclassClause] = match kind {
+        InitializerBody::Full => &declaration.mixin_applications,
+        InitializerBody::OwnPart | InitializerBody::Standalone => &[],
+    };
+    if kind != InitializerBody::OwnPart {
+        if let (Some(first), Some(last)) = (applied.first(), applied.last()) {
+            items.push(first.span.merge(last.span));
+        }
+        items.push(
+            declaration
+                .superclass
+                .as_ref()
+                .map_or(declaration.name.span, |clause| clause.span),
+        );
+        items.extend(applied.iter().map(|clause| clause.span));
+    }
+    let slots = &declaration.instance_side.header_slots;
+    let initialized = || slots.iter().filter(|slot| slot.initializer.is_some());
+    items.extend(initialized().map(|slot| slot.span));
+    items.extend(
+        initialized()
+            .filter(|slot| slot.simultaneous)
+            .map(|slot| slot.span),
+    );
+    items.extend(
+        declaration
+            .instance_side
+            .initializer_expressions
+            .iter()
+            .map(|statement| statement.span),
+    );
+    items
 }
 
 /// Checks the records of `items`, an inline block's items
@@ -413,8 +625,21 @@ fn check_inline_copy(
     Ok(from_the_first || items.is_empty())
 }
 
-/// Holds `metadata`, the tables of `body`, to their invariants.
+/// `check_body` for a body of the root declaration of the module `text`.
+#[cfg(test)]
 fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(), String> {
+    let module = ns_syntax::parse(text).map_err(|_| "the module's text does not parse")?;
+    check_body(body, metadata, text, &module.root_class)
+}
+
+/// Holds `metadata`, the tables of `body`, to their invariants;
+/// `declaration` is its level's, parsed again from `text`.
+fn check_body(
+    body: &Checked,
+    metadata: &BodyMetadata,
+    text: &str,
+    declaration: &ast::ClassDeclaration,
+) -> Result<(), String> {
     let code = &body.code;
     let length = u32::try_from(code.instruction_count()).map_err(|_| "too many instructions")?;
     let within_text = |span: Span, what: &str| -> Result<(), String> {
@@ -654,47 +879,65 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
             }
         }
     }
-    // A method's or a block's own statements -- in no block it lowers
-    // inline -- are lowered once each, its temporaries' initializers and
-    // then its statements, in source order: recorded at rising
-    // instructions, they never go back in the source. The resolution of a
-    // simultaneous temporary (§6.3.2), recorded again at its declaration
-    // once every initializer ran, is the one record that repeats an
-    // earlier one's span, and is passed by. An initializer body runs its
-    // levels' parts in initialization order, which is not the text's.
-    if matches!(code.kind, CodeKind::Method | CodeKind::Block) {
-        let inline_spans: Vec<Span> = metadata
-            .block_sends
-            .iter()
-            .flat_map(|entry| entry.blocks.iter())
-            .filter(|taken| matches!(taken.place, BlockPlace::Inline(_)))
-            .map(|taken| taken.span)
-            .collect();
-        let mut own: Vec<&super::StatementEntry> = metadata
-            .statements
-            .iter()
-            .filter(|statement| {
-                !inline_spans.iter().any(|block| {
-                    block.start <= statement.span.start && statement.span.end <= block.end
-                })
-            })
-            .collect();
-        own.sort_by_key(|statement| statement.instructions.start);
-        let mut seen: Vec<Span> = Vec::new();
-        for statement in own {
-            if seen.contains(&statement.span) {
-                continue;
-            }
-            if let Some(last) = seen.last()
-                && statement.span.start <= last.start
-            {
-                return Err(format!(
-                    "the body's statement {:?} at {:?} is recorded after {last:?}",
-                    statement.span, statement.instructions
-                ));
-            }
-            seen.push(statement.span);
-        }
+    // A body's own records -- in no block it lowers inline -- are those
+    // of exactly the items its text declares, each lowered once, in the
+    // order it runs them, at rising instructions: so a record dropped,
+    // moved onto another's instructions or labelled with another's span
+    // is refused. And every record is one of the body's items or of a
+    // block it lowers inline, whose copies `check_inline_copy` held to
+    // its items.
+    let expected = body_items(body, declaration, text)?;
+    let inline_blocks: Vec<Span> = metadata
+        .block_sends
+        .iter()
+        .flat_map(|entry| entry.blocks.iter())
+        .filter(|taken| matches!(taken.place, BlockPlace::Inline(_)))
+        .map(|taken| taken.span)
+        .collect();
+    let mut own: Vec<&super::StatementEntry> = metadata
+        .statements
+        .iter()
+        .filter(|statement| {
+            !inline_blocks
+                .iter()
+                .any(|block| block.start <= statement.span.start && statement.span.end <= block.end)
+        })
+        .collect();
+    own.sort_by_key(|statement| statement.instructions.start);
+    let recorded: Vec<Span> = own.iter().map(|statement| statement.span).collect();
+    if recorded != expected {
+        return Err(format!(
+            "the body records {recorded:?} as its own, where its text declares {expected:?}"
+        ));
+    }
+    // Each of them is the statement the lowering ran, the range a step
+    // stops at: the body's statement ranges, one each, in order.
+    let lowered = lowered_ranges.iter().map(|(_, range)| range.clone());
+    let own_ranges = own.iter().map(|statement| {
+        statement.instructions.start as usize..statement.instructions.end as usize
+    });
+    if !own_ranges.eq(lowered) {
+        return Err(format!(
+            "the body's own statement records {:?} are not its statement ranges {:?}",
+            own.iter()
+                .map(|statement| statement.instructions.clone())
+                .collect::<Vec<_>>(),
+            lowered_ranges
+        ));
+    }
+    let mut declared: HashSet<Span> = expected.into_iter().collect();
+    for block in &inline_blocks {
+        declared.extend(inline_items(text, *block)?);
+    }
+    if let Some(statement) = metadata
+        .statements
+        .iter()
+        .find(|statement| !declared.contains(&statement.span))
+    {
+        return Err(format!(
+            "the statement record at {:?} names {:?}, an item of neither the body nor a block it lowers inline",
+            statement.instructions, statement.span
+        ));
     }
     let incomplete = metadata
         .block_sends
@@ -1287,6 +1530,219 @@ mod tests {
         for source in [NESTED_SPLIT, PREFIXED_SPLIT, LOOP_PREFIXED_SPLIT] {
             let accepted = accepted_alterations(source);
             assert!(accepted.is_empty(), "accepted: {accepted:#?}");
+        }
+    }
+
+    /// Methods, real blocks, a lazy slot's getter, a simultaneous clause
+    /// of temporaries and of slots, and the three initializer bodies of a
+    /// declaration with a superclass clause, a `<:` clause and a body.
+    const EVERY_BODY: &str = indoc! {"
+        class Root = Object new (
+        ) (
+          class Base start: value = Object new (
+            ||
+              public left = [right + 1].
+              public right = value * 2.
+            ||
+          ) (
+          ) : ()
+
+          class Marker withTag: aTag = Object new (
+            |
+              public tag = aTag.
+              public size ::= tag size.
+            |
+            tag printString.
+            size printString.
+          ) (
+          ) : ()
+
+          class Applied factor: factor = Base start: factor + 1 <: Marker withTag: factor printString (
+            |
+              plain = factor + 3.
+              other ::= plain + 4.
+            |
+            plain printString.
+            other printString.
+          ) (
+            lazy public counted = plain + 5.
+
+            public n: receiver = (
+              ||
+                first = [second + 1].
+                second = receiver.
+              ||
+              first printString.
+              ^second
+            )
+
+            public m: receiver = (
+              | total ::= 0. turn |
+              turn:: receiver.
+              [:each | each printString. total:: total + each. turn:: each] value: receiver.
+              receiver ifTrue: [total:: 1. turn:: 2].
+              ^total
+            )
+          ) : (
+            public make: count = (
+              | made |
+              made:: self factor: count.
+              ^made
+            )
+          )
+        ) : ()
+    "};
+
+    // spec: vm.compiler.debug-tables-describe-their-body
+    #[test]
+    fn a_statement_record_dropped_moved_swapped_or_relabelled_fails_the_check() {
+        // Every body of every level -- methods, real blocks, a lazy slot's
+        // getter, a future's block, the three initializer bodies and the
+        // superclass clause --, each record of its tables dropped, moved
+        // onto another record's instructions, swapped with a record of
+        // another statement, or labelled with another record's statement:
+        // each is refused, under both lowerings.
+        let module = ns_syntax::parse(EVERY_BODY).expect("parse");
+        for lowering in [Lowering::Optimized, Lowering::Reference] {
+            let mut interpreter = loaded_from(EVERY_BODY, lowering);
+            interpreter.enter(|mutator| {
+                let mut accepted = Vec::new();
+                let mut kinds = HashSet::new();
+                for id in mutator.heap.mixin_ids() {
+                    let Some(mixin) = mutator.heap.mixin(id) else {
+                        continue;
+                    };
+                    if mixin.is_class_side() {
+                        continue;
+                    }
+                    let (module_root, path) = mutator.path_from_module_root(id);
+                    let in_the_module = mutator
+                        .heap
+                        .mixin(module_root)
+                        .is_some_and(|root| root.name.as_str() == "Root" && !root.shipped);
+                    if !in_the_module {
+                        continue;
+                    }
+                    let declaration =
+                        find_declaration(&module.root_class, &path).expect("the declaration");
+                    for body in level_bodies(mutator, id, &mixin) {
+                        let origin = BodyOrigin {
+                            mixin: Rc::clone(&body.side),
+                            member: body.member.clone(),
+                        };
+                        let Some(metadata) = Cache::metadata(mutator, &body.code, &origin) else {
+                            panic!("{} has no tables", describe(mixin.name.as_str(), &body));
+                        };
+                        let metadata = (*metadata).clone();
+                        assert_eq!(
+                            check_body(&body, &metadata, EVERY_BODY, declaration),
+                            Ok(())
+                        );
+                        let records = metadata.statements.to_vec();
+                        if !records.is_empty() {
+                            kinds.insert(describe(mixin.name.as_str(), &body));
+                        }
+                        let ordered = |statements: &[super::super::StatementEntry]| {
+                            let mut keys: Vec<_> = statements
+                                .iter()
+                                .map(|statement| {
+                                    (
+                                        statement.instructions.start,
+                                        statement.instructions.end,
+                                        statement.span.start,
+                                        statement.span.end,
+                                    )
+                                })
+                                .collect();
+                            keys.sort_unstable();
+                            keys
+                        };
+                        let original = ordered(&records);
+                        let mut try_altered =
+                            |statements: Vec<super::super::StatementEntry>, what: String| {
+                                // The same records in another order are the
+                                // same tables.
+                                if ordered(&statements) == original {
+                                    return;
+                                }
+                                let mut altered = metadata.clone();
+                                altered.statements = statements.into();
+                                if check_body(&body, &altered, EVERY_BODY, declaration).is_ok() {
+                                    accepted.push(format!(
+                                        "{lowering:?} {}: {what}",
+                                        describe(mixin.name.as_str(), &body)
+                                    ));
+                                }
+                            };
+                        let named = |index: usize| {
+                            format!(
+                                "{:?} at {:?}",
+                                records[index].span.text(EVERY_BODY),
+                                records[index].instructions
+                            )
+                        };
+                        for index in 0..records.len() {
+                            let mut dropped = records.clone();
+                            dropped.remove(index);
+                            try_altered(dropped, format!("{} dropped", named(index)));
+                            for other in 0..records.len() {
+                                if other == index {
+                                    continue;
+                                }
+                                let mut moved = records.clone();
+                                moved[index].instructions = records[other].instructions.clone();
+                                try_altered(
+                                    moved,
+                                    format!("{} moved onto {}", named(index), named(other)),
+                                );
+                                let mut relabelled = records.clone();
+                                relabelled[index].span = records[other].span;
+                                try_altered(
+                                    relabelled,
+                                    format!("{} relabelled as {}", named(index), named(other)),
+                                );
+                                if other > index {
+                                    let mut swapped = records.clone();
+                                    swapped[index].instructions =
+                                        records[other].instructions.clone();
+                                    swapped[other].instructions =
+                                        records[index].instructions.clone();
+                                    try_altered(
+                                        swapped,
+                                        format!("{} swapped with {}", named(index), named(other)),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                assert!(accepted.is_empty(), "accepted: {accepted:#?}");
+                for kind in [
+                    "Applied>>m:",
+                    "Applied>>n:",
+                    "Applied>>counted",
+                    "Applied class>>make:",
+                    "Applied superclass clause",
+                ] {
+                    assert!(
+                        kinds.contains(kind),
+                        "{lowering:?}: no {kind} among {kinds:?}"
+                    );
+                }
+                let initializers = kinds
+                    .iter()
+                    .filter(|kind| kind.starts_with("Applied ") && kind.contains("initializer"))
+                    .count();
+                assert_eq!(initializers, 3, "{lowering:?}: {kinds:?}");
+                assert!(
+                    kinds
+                        .iter()
+                        .filter(|kind| kind.contains("(a block at depth"))
+                        .count()
+                        >= 3,
+                    "{lowering:?}: too few blocks among {kinds:?}"
+                );
+            });
         }
     }
 }
