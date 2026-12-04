@@ -10,6 +10,7 @@
 //! reference lowering reaches every variable by reference and never calls
 //! this.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use ns_syntax::Span;
@@ -37,6 +38,49 @@ pub(crate) enum Place {
     Register,
     /// Slot `0..vector_size` of the body's indirection vector.
     Vector(u16),
+    /// A temporary of an inlined block that only the fallback closures of
+    /// conditionals inside the block reach and that one of them would
+    /// otherwise put in a vector: in its register on the Boolean paths,
+    /// where no such closure exists, and in slot `0..vector_size` of the
+    /// block's vector from the fallback path that makes one on
+    /// (`r[vm.compiler.inlined-temporaries-split]`). Only a block's
+    /// temporaries are ever split, and a block's needing ones all are, or
+    /// none.
+    Split(u16),
+}
+
+impl Place {
+    /// The vector slot of a local a closure is handed the vector of.
+    pub(crate) fn slot(self) -> Option<u16> {
+        match self {
+            Place::Register => None,
+            Place::Vector(slot) | Place::Split(slot) => Some(slot),
+        }
+    }
+}
+
+/// The most expression nodes a split block's code may hold once lowered
+/// twice -- its own and those of every block inside it, a block split
+/// inside it counted twice too. Splitting a block
+/// (`r[vm.compiler.inlined-temporaries-split]`) saves an allocation and a
+/// memory access per access on its Boolean path, at the price of a second
+/// copy of the block's code; past this size that copy costs more -- in
+/// the code a body carries, in the instruction cache and in the time the
+/// JIT compiles it -- than the one vector per evaluation the block falls
+/// back to, which stays as correct. 256 holds a loop body of some thirty
+/// statements twice; the loops that motivated the split hold a tenth of
+/// it.
+pub(crate) const SPLIT_SIZE_LIMIT: usize = 256;
+
+/// Whether the analysis may split an inlined block's temporaries
+/// (`Place::Split`). Refused only for a family compiled again because a
+/// body of it grew past the instruction limit with its blocks split
+/// (`super::lower_family`), so that splitting makes no body too large that
+/// was not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Splitting {
+    Allowed,
+    Refused,
 }
 
 /// One entry of a block's copied values: a variable's value, or the whole
@@ -72,6 +116,12 @@ pub(crate) struct BodyCaptures {
 #[derive(Debug, Default)]
 pub(crate) struct Captures {
     bodies: HashMap<BodyKey, BodyCaptures>,
+    /// Whether any inlined block's temporaries are split.
+    splits: bool,
+    /// Set by a body of the family that passed the instruction limit:
+    /// with `splits`, the family is compiled again without splitting
+    /// (`super::lower_family`).
+    instruction_limit_passed: Cell<bool>,
     /// Per body that lowers them -- a root or a real block, and a fallback
     /// closure an inlined conditional's arm becomes -- the spans of the
     /// inlined blocks with temporaries lowered into it, in the order the
@@ -98,6 +148,21 @@ impl Captures {
         self.inlined_scopes.get(&key).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether any inlined block's temporaries are split.
+    pub(crate) fn splits(&self) -> bool {
+        self.splits
+    }
+
+    /// Records that a body of the family passed the instruction limit.
+    pub(crate) fn note_instruction_limit_passed(&self) {
+        self.instruction_limit_passed.set(true);
+    }
+
+    /// Whether a body of the family passed the instruction limit.
+    pub(crate) fn instruction_limit_passed(&self) -> bool {
+        self.instruction_limit_passed.get()
+    }
+
     #[cfg(test)]
     pub(crate) fn keys(&self) -> impl Iterator<Item = BodyKey> {
         self.bodies.keys().copied()
@@ -107,6 +172,7 @@ impl Captures {
 /// A root body, in the order the optimized lowering lowers it: the local
 /// initializers, then a slot initializer per initialized slot (an instance
 /// initializer only), then the statements.
+#[derive(Clone)]
 pub(crate) struct RootBody<'a> {
     pub(crate) argument_count: usize,
     pub(crate) temporaries: &'a [ast::SlotDeclaration],
@@ -119,7 +185,11 @@ pub(crate) struct RootBody<'a> {
 /// lowering compiles it to `super::body_too_large` without asking for its
 /// layout, and the resolver's indices for its locals past `u16::MAX` name
 /// nothing.
-pub(crate) fn analyze(root: RootBody<'_>, bindings: &HashMap<Span, Binding>) -> Captures {
+pub(crate) fn analyze(
+    root: RootBody<'_>,
+    bindings: &HashMap<Span, Binding>,
+    splitting: Splitting,
+) -> Captures {
     if !super::named_locals_fit(root.argument_count, root.temporaries.len()) {
         return Captures::default();
     }
@@ -134,6 +204,10 @@ pub(crate) fn analyze(root: RootBody<'_>, bindings: &HashMap<Span, Binding>) -> 
         locals: HashMap::new(),
         needs: HashMap::new(),
         inlined_scopes: HashMap::new(),
+        splitting,
+        nodes: 0,
+        open_inlined: Vec::new(),
+        inlined_blocks: Vec::new(),
     };
     walker.declare(BodyKey::Root, argument_count, root.temporaries);
     walker.scopes.push(Scope::Frame { key: BodyKey::Root });
@@ -171,6 +245,9 @@ type LocalKey = (BodyKey, u16);
 struct Facts {
     /// A block other than the declaring body assigns it: always shared.
     written_by_block: bool,
+    /// A real block reaches it -- not only the fallback closures of
+    /// conditionals in its declaring frame -- so it cannot be split.
+    reached_by_a_real_block: bool,
     /// The earliest position at which a real block that reads it is created.
     first_capture: Option<u32>,
     /// The inlined loops of the declaring body that were open at each such
@@ -208,6 +285,24 @@ struct Walker<'a> {
     needs: HashMap<BodyKey, Vec<LocalKey>>,
     /// See `Captures::inlined_scopes`.
     inlined_scopes: HashMap<BodyKey, Vec<Span>>,
+    splitting: Splitting,
+    /// The expression nodes walked so far: what sizes a block.
+    nodes: usize,
+    /// The inlined blocks with temporaries open now, outermost first,
+    /// across frames.
+    open_inlined: Vec<Span>,
+    /// Every inlined block with temporaries, in the order the walk leaves
+    /// them -- a block after every block inside it.
+    inlined_blocks: Vec<InlinedBlock>,
+}
+
+/// An inlined block with temporaries, sized for the split's limit.
+struct InlinedBlock {
+    span: Span,
+    /// Its expression nodes, every block's inside it included.
+    size: usize,
+    /// The nearest inlined block with temporaries around it.
+    around: Option<Span>,
 }
 
 impl<'a> Walker<'a> {
@@ -326,6 +421,16 @@ impl<'a> Walker<'a> {
     ) -> Option<BodyKey> {
         let blocks = self.blocks_between(declaring_key, declaring_position);
         let outermost = blocks.first().copied()?;
+        if matches!(declaring_key, BodyKey::Inlined(_))
+            && self.scopes[declaring_position + 1..]
+                .iter()
+                .any(|scope| matches!(scope, Scope::Frame { .. }))
+        {
+            self.facts
+                .entry((declaring_key, index))
+                .or_default()
+                .reached_by_a_real_block = true;
+        }
         for block in &blocks {
             let needs = self
                 .needs
@@ -452,6 +557,7 @@ impl<'a> Walker<'a> {
     }
 
     fn expression(&mut self, expression: &Expression) {
+        self.nodes += 1;
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => self.reference(identifier),
             ExpressionKind::Literal(_) => {}
@@ -586,7 +692,10 @@ impl<'a> Walker<'a> {
             loop_number,
             span: block.span,
         });
-        if !lowering_bodies.is_empty() {
+        let start = self.nodes;
+        let with_temporaries = !lowering_bodies.is_empty();
+        let around = self.open_inlined.last().copied();
+        if with_temporaries {
             // The gate admits only temporaries that fit
             // (`control_flow::as_inlinable_block`).
             let key = BodyKey::Inlined(block.span);
@@ -597,9 +706,18 @@ impl<'a> Walker<'a> {
                     .or_default()
                     .push(block.span);
             }
+            self.open_inlined.push(block.span);
             self.local_initializers(key, 0, &block.body.temporaries);
         }
         self.statements(&block.body.statements);
+        if with_temporaries {
+            self.open_inlined.pop();
+            self.inlined_blocks.push(InlinedBlock {
+                span: block.span,
+                size: self.nodes - start,
+                around,
+            });
+        }
         self.scopes.pop();
     }
 
@@ -620,12 +738,48 @@ impl<'a> Walker<'a> {
         self.scopes.pop();
     }
 
+    /// The inlined blocks whose temporaries are split: each whose every
+    /// temporary that needs a vector is reached by no real block, and
+    /// whose code, lowered twice, stays within `SPLIT_SIZE_LIMIT` -- the
+    /// blocks inside it weighed first, a split one twice.
+    fn split_blocks(&self) -> Vec<Span> {
+        let mut split = Vec::new();
+        if self.splitting == Splitting::Refused {
+            return split;
+        }
+        let mut grown: HashMap<Span, usize> = HashMap::new();
+        for block in &self.inlined_blocks {
+            let key = BodyKey::Inlined(block.span);
+            let mutable = &self.locals[&key];
+            let needing: Vec<&Facts> = (0..mutable.len())
+                .filter(|index| mutable[*index])
+                .filter_map(|index| self.facts.get(&(key, super::local_index(index))))
+                .filter(|facts| needs_vector(facts))
+                .collect();
+            let candidate =
+                !needing.is_empty() && needing.iter().all(|facts| !facts.reached_by_a_real_block);
+            let weight = block.size + grown.get(&block.span).copied().unwrap_or(0);
+            let doubled = weight.saturating_mul(2);
+            let splits = candidate && doubled <= SPLIT_SIZE_LIMIT;
+            if splits {
+                split.push(block.span);
+            }
+            if let Some(around) = block.around {
+                let lowered = if splits { doubled } else { weight };
+                *grown.entry(around).or_default() += lowered - block.size;
+            }
+        }
+        split
+    }
+
     fn finish(self) -> Captures {
+        let split = self.split_blocks();
         let mut bodies: HashMap<BodyKey, BodyCaptures> = HashMap::new();
         for (key, mutable) in &self.locals {
             let mut places = vec![Place::Register; mutable.len()];
             let mut branch_assigned = vec![false; mutable.len()];
             let mut vector_size = 0;
+            let splits = matches!(key, BodyKey::Inlined(span) if split.contains(span));
             for index in 0..mutable.len() {
                 // Every declared body's locals fit a `u16` (`analyze`).
                 let Some(facts) = self.facts.get(&(*key, super::local_index(index))) else {
@@ -633,7 +787,11 @@ impl<'a> Walker<'a> {
                 };
                 branch_assigned[index] = facts.writes.iter().any(|write| write.conditional);
                 if mutable[index] && needs_vector(facts) {
-                    places[index] = Place::Vector(vector_size);
+                    places[index] = if splits {
+                        Place::Split(vector_size)
+                    } else {
+                        Place::Vector(vector_size)
+                    };
                     // At most one slot per local, and the locals fit.
                     vector_size = vector_size
                         .checked_add(1)
@@ -659,7 +817,9 @@ impl<'a> Walker<'a> {
                         body: *body,
                         index: *index,
                     },
-                    Place::Vector(_) => Captured::Vector { body: *body },
+                    // Only a conditional's fallback closure reaches a split
+                    // temporary, and it is made only once the vector is.
+                    Place::Vector(_) | Place::Split(_) => Captured::Vector { body: *body },
                 };
                 if !copied.contains(&entry) {
                     copied.push(entry);
@@ -672,6 +832,8 @@ impl<'a> Walker<'a> {
         }
         Captures {
             bodies,
+            splits: !split.is_empty(),
+            instruction_limit_passed: Cell::new(false),
             inlined_scopes: self.inlined_scopes,
         }
     }
@@ -705,6 +867,11 @@ mod tests {
 
     /// Analyses the first instance-side method of a one-method module.
     fn analyze_method(body: &str) -> Captures {
+        analyze_method_splitting(body, Splitting::Allowed)
+    }
+
+    /// `analyze_method`, splitting as `splitting` says.
+    fn analyze_method_splitting(body: &str, splitting: Splitting) -> Captures {
         let source = formatdoc! {"
             class X = Object new (
             ) (
@@ -734,6 +901,7 @@ mod tests {
                 statements: &method.body.statements,
             },
             &resolved.bindings,
+            splitting,
         )
     }
 
@@ -809,23 +977,64 @@ mod tests {
     }
 
     // spec: vm.compiler.inlined-temporaries-fresh
+    // spec: vm.compiler.inlined-temporaries-split
     // spec: vm.compiler.fallback-closure-by-reference
     #[test]
     fn a_fallback_closure_is_handed_the_inlined_temporaries_it_reads() {
         // The conditional's fallback closure would read the frame's register
         // by reference, which a later turn overwrites: it is handed `t`, and
-        // `t`, written inside the conditional, lives in the turn's vector.
+        // `t`, written inside the conditional, lives in the turn's vector --
+        // on the fallback path only, the block split.
         let captures = analyze_method(
             "| i ::= 0. | [i < 3] whileTrue: [ | t ::= i. | i > 1 ifTrue: [t:: t + 1]. i:: i + 1 ]",
         );
         let (key, inlined) = only_inlined(&captures);
-        assert_eq!(inlined.places, vec![Place::Vector(0)]);
+        assert_eq!(inlined.places, vec![Place::Split(0)]);
+        assert_eq!(inlined.vector_size, 1);
         let arm = captures
             .keys()
             .find(|candidate| matches!(candidate, BodyKey::Block(_)))
             .map(|candidate| captures.body(candidate))
             .expect("the conditional's arm");
         assert_eq!(arm.copied, vec![Captured::Vector { body: key }]);
+    }
+
+    // spec: vm.compiler.inlined-temporaries-split
+    #[test]
+    fn a_block_compiled_again_unsplit_keeps_its_temporaries_in_the_vector() {
+        let captures = analyze_method_splitting(
+            "| i ::= 0. | [i < 3] whileTrue: [ | t ::= i. | i > 1 ifTrue: [t:: t + 1]. i:: i + 1 ]",
+            Splitting::Refused,
+        );
+        let (_, inlined) = only_inlined(&captures);
+        assert_eq!(inlined.places, vec![Place::Vector(0)]);
+    }
+
+    // spec: vm.compiler.inlined-temporaries-split
+    #[test]
+    fn a_temporary_a_real_block_reaches_keeps_its_block_unsplit() {
+        // The real block `[t]` is made on the Boolean path too, so the
+        // vector it is handed must exist there: no split.
+        let captures = analyze_method(
+            "| i ::= 0. r ::= nil. | [i < 3] whileTrue: [ | t ::= i. | r:: [t]. i > 1 ifTrue: [t:: t + 1]. i:: i + 1 ]",
+        );
+        let (_, inlined) = only_inlined(&captures);
+        assert_eq!(inlined.places, vec![Place::Vector(0)]);
+    }
+
+    // spec: vm.compiler.inlined-temporaries-split
+    #[test]
+    fn a_block_past_the_split_limit_keeps_its_temporaries_in_the_vector() {
+        let filler = " t:: t + 1.".repeat(SPLIT_SIZE_LIMIT / 2);
+        let captures = analyze_method(&format!(
+            "| i ::= 0. | [i < 3] whileTrue: [ | t ::= i. | i > 1 ifTrue: [t:: t + 1].{filler} i:: i + 1 ]"
+        ));
+        let (_, inlined) = only_inlined(&captures);
+        assert_eq!(inlined.places, vec![Place::Vector(0)]);
+        let small = analyze_method(
+            "| i ::= 0. | [i < 3] whileTrue: [ | t ::= i. | i > 1 ifTrue: [t:: t + 1]. t:: t + 1. i:: i + 1 ]",
+        );
+        assert_eq!(only_inlined(&small).1.places, vec![Place::Split(0)]);
     }
 
     #[test]
@@ -985,6 +1194,7 @@ mod tests {
                 statements: &method.body.statements,
             },
             &resolved.bindings,
+            Splitting::Allowed,
         );
         assert_eq!(place(&captures, 0), Place::Register);
         assert!(!captures.body(BodyKey::Root).branch_assigned[0]);

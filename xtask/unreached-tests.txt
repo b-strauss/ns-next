@@ -259,6 +259,8 @@ ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::crates/ns-runt
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::crates/ns-runtime/core-library/Kernel.ns::bytes_90112_94208
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::crates/ns-runtime/core-library/Kernel.ns::bytes_94208_98304
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::crates/ns-runtime/core-library/Kernel.ns::bytes_98304_102400
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_0_4096
+ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_4096_8192
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_0_4096
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_4096_8192
 ns-analyzer::corpus every_symbol_selection_lies_inside_its_range::goldens/language/class/mixin/spec_6_a_body_less_declarations_clause_resolves_in_its_own_scope.ns::bytes_0_4096
@@ -416,6 +418,8 @@ ns-analyzer::corpus no_truncated_module_declares_an_empty_name::crates/ns-runtim
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::crates/ns-runtime/core-library/Kernel.ns::bytes_90112_94208
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::crates/ns-runtime/core-library/Kernel.ns::bytes_94208_98304
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::crates/ns-runtime/core-library/Kernel.ns::bytes_98304_102400
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_declares_an_empty_name::goldens/language/class/mixin/spec_6_a_body_less_declarations_clause_resolves_in_its_own_scope.ns::bytes_0_4096
@@ -572,6 +576,8 @@ ns-analyzer::corpus no_truncated_module_produces_an_internal_error::crates/ns-ru
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::crates/ns-runtime/core-library/Kernel.ns::bytes_90112_94208
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::crates/ns-runtime/core-library/Kernel.ns::bytes_94208_98304
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::crates/ns-runtime/core-library/Kernel.ns::bytes_98304_102400
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_0_4096
+ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/block/inlined_temporaries_kept_and_run_later.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_0_4096
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/class/mixin/mixin_ordinary_subclass_of_an_applying_class.ns::bytes_4096_8192
 ns-analyzer::corpus no_truncated_module_produces_an_internal_error::goldens/language/class/mixin/spec_6_a_body_less_declarations_clause_resolves_in_its_own_scope.ns::bytes_0_4096
@@ -1049,6 +1055,7 @@ ns-runtime bytecode::compact::tests::a_literal_takes_the_form_its_value_needs
 ns-runtime bytecode::compact::tests::a_patched_target_round_trips_narrow_and_wide
 ns-runtime bytecode::compact::tests::each_instantiation_instruction_round_trips_through_its_compact_form
 ns-runtime bytecode::compact::tests::every_literal_round_trips
+ns-runtime bytecode::compact::tests::only_an_allocated_literal_has_a_row_in_every_encoding
 ns-runtime bytecode::compact::tests::past_sixteen_bits_a_table_index_takes_the_wide_form
 ns-runtime bytecode::compact::tests::sends_of_up_to_two_arguments_are_narrow_and_wider_ones_wide
 ns-runtime bytecode::leftovers::tests::a_body_past_the_instruction_limit_is_past_the_bound
@@ -1086,12 +1093,15 @@ ns-runtime code_points::tests::only_scalar_values_are_code_points
 ns-runtime code_points::tests::the_hash_is_the_hash_of_the_utf8_text
 ns-runtime code_points::tests::the_text_survives_the_round_trip
 ns-runtime code_points::tests::units_read_back_into_the_canonical_width
+ns-runtime compiler::capture::tests::a_block_compiled_again_unsplit_keeps_its_temporaries_in_the_vector
+ns-runtime compiler::capture::tests::a_block_past_the_split_limit_keeps_its_temporaries_in_the_vector
 ns-runtime compiler::capture::tests::a_block_that_only_writes_is_handed_the_vector
 ns-runtime compiler::capture::tests::a_fallback_closure_is_handed_the_inlined_temporaries_it_reads
 ns-runtime compiler::capture::tests::a_middle_block_carries_a_vector_an_inner_block_only_writes
 ns-runtime compiler::capture::tests::a_middle_block_carries_what_an_inner_block_needs
 ns-runtime compiler::capture::tests::a_parameter_and_an_immutable_local_are_never_in_the_vector
 ns-runtime compiler::capture::tests::a_simultaneous_temporary_a_sibling_reads_goes_into_the_vector
+ns-runtime compiler::capture::tests::a_temporary_a_real_block_reaches_keeps_its_block_unsplit
 ns-runtime compiler::capture::tests::a_variable_a_block_writes_goes_into_the_vector
 ns-runtime compiler::capture::tests::a_variable_read_only_in_an_inlined_block_is_not_captured
 ns-runtime compiler::capture::tests::a_variable_written_after_capture_goes_into_the_vector

@@ -88,6 +88,10 @@ struct InlinedScope {
     places: Vec<Place>,
     vector_register: Option<u16>,
     vector_size: u16,
+    /// Whether the block's temporaries are split (`Place::Split`): no
+    /// vector at the start of an evaluation, one made where a fallback
+    /// path needs it.
+    split: bool,
 }
 
 /// Where one frame keeps a variable, in that frame's own registers -- the
@@ -102,8 +106,24 @@ enum Location {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
     Register(u16),
-    OuterRegister { hops: u16, index: u16 },
-    Vector { vector: VectorAccess, slot: u16 },
+    OuterRegister {
+        hops: u16,
+        index: u16,
+    },
+    Vector {
+        vector: VectorAccess,
+        slot: u16,
+    },
+    /// A split temporary in the copy of its block's code past a split
+    /// (`r[vm.compiler.inlined-temporaries-split]`): it lives in `slot` of
+    /// the vector in `vector_register`, and a read loads it into
+    /// `register`, its register on the Boolean paths, so that both copies
+    /// leave a read's value in the same register and allocate alike.
+    Split {
+        register: u16,
+        vector_register: u16,
+        slot: u16,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,9 +191,11 @@ struct Collected {
     /// drops them, drops their tables too
     /// (`MetadataCollector::forget_family`).
     blocks: Vec<Rc<CompiledCode>>,
-    /// Each inlined block with temporaries the body lowered, and the
-    /// instructions over which its temporaries are in scope.
-    inlined: Vec<(InlinedNames, Range<u32>)>,
+    /// Each inlined block with temporaries the body lowered, the
+    /// instructions over which its temporaries are in scope, and whether
+    /// those are a split block's second copy, where its split temporaries
+    /// live in its vector.
+    inlined: Vec<(InlinedNames, Range<u32>, bool)>,
     /// The inlined blocks with temporaries being lowered right now,
     /// outermost first: what a block made here sees around it.
     open_inlined: Vec<InlinedNames>,
@@ -281,6 +303,10 @@ impl Layout {
                 places: body.places.clone(),
                 vector_register,
                 vector_size: body.vector_size,
+                split: body
+                    .places
+                    .iter()
+                    .any(|place| matches!(place, Place::Split(_))),
             });
         }
         Some((scopes, next))
@@ -301,14 +327,15 @@ impl Layout {
             return Some(scope.location(index));
         }
         let body = BodyKey::Inlined(span);
-        match captures.body(body).places[usize::from(index)] {
-            Place::Register => {
+        match captures.body(body).places[usize::from(index)].slot() {
+            None => {
                 let entry = Captured::Variable { body, index };
                 self.copied
                     .contains(&entry)
                     .then(|| Location::Register(self.register_holding(entry)))
             }
-            Place::Vector(slot) => {
+            // A split temporary is handed only as its vector.
+            Some(slot) => {
                 let entry = Captured::Vector { body };
                 self.copied.contains(&entry).then(|| Location::Vector {
                     vector_register: self.register_holding(entry),
@@ -403,6 +430,7 @@ impl Layout {
     fn own_location(&self, index: u16) -> Location {
         match self.places[usize::from(index)] {
             Place::Register => Location::Register(self.local_register(index)),
+            Place::Split(_) => unreachable!("internal: a frame's own local split"),
             Place::Vector(slot) => Location::Vector {
                 vector_register: self
                     .vector_register
@@ -421,6 +449,7 @@ impl Layout {
                 index,
             },
             Place::Vector(_) => Captured::Vector { body: self.key },
+            Place::Split(_) => unreachable!("internal: a frame's own local split"),
         }
     }
 
@@ -431,6 +460,7 @@ impl Layout {
             Place::Register => {
                 Location::Register(self.register_holding(Captured::Variable { body, index }))
             }
+            Place::Split(_) => unreachable!("internal: a frame's own local split"),
             Place::Vector(slot) => Location::Vector {
                 vector_register: self.register_holding(Captured::Vector { body }),
                 slot,
@@ -441,10 +471,12 @@ impl Layout {
 
 impl InlinedScope {
     /// Where the temporary at `index` lives: its register, or its slot of
-    /// the block's vector.
+    /// the block's vector. A split temporary's register, which holds it
+    /// on the Boolean paths (`vectorized_location` says where it lives
+    /// past a split).
     fn location(&self, index: u16) -> Location {
         match self.places[usize::from(index)] {
-            Place::Register => Location::Register(
+            Place::Register | Place::Split(_) => Location::Register(
                 self.first_register
                     .checked_add(index)
                     .expect("internal: an inlined temporary's register past the body's base"),
@@ -456,6 +488,38 @@ impl InlinedScope {
                 slot,
             },
         }
+    }
+
+    /// Where the temporary at `index` lives in the copy of the block's
+    /// code a fallback path goes on in, which makes the block's vector:
+    /// a split temporary in its slot, every other where `location` says.
+    fn vectorized_location(&self, index: u16) -> Location {
+        match self.places[usize::from(index)] {
+            Place::Split(slot) => Location::Vector {
+                vector_register: self
+                    .vector_register
+                    .expect("internal: a split temporary in an inlined block with no vector"),
+                slot,
+            },
+            Place::Register | Place::Vector(_) => self.location(index),
+        }
+    }
+
+    /// Each split temporary's register and slot.
+    fn split_temporaries(&self) -> Vec<(u16, u16)> {
+        (0..self.places.len())
+            .filter_map(|index| {
+                let index = super::local_index(index);
+                match (self.location(index), self.vectorized_location(index)) {
+                    (Location::Register(register), Location::Vector { slot, .. })
+                        if matches!(self.places[usize::from(index)], Place::Split(_)) =>
+                    {
+                        Some((register, slot))
+                    }
+                    _ => None,
+                }
+            })
+            .collect()
     }
 }
 
@@ -621,6 +685,60 @@ pub(crate) struct Lowerer<'a> {
     /// form that lowered each nils them where the block's evaluation ends,
     /// once its value was read (`end_inlined_temporaries`).
     ended_inlined: Vec<Span>,
+    /// The split blocks whose copy past a split is being lowered right
+    /// now, outermost first: their split temporaries live in their
+    /// vectors here (`r[vm.compiler.inlined-temporaries-split]`).
+    vectorized: Vec<Span>,
+    /// The split blocks whose first copy is being lowered right now,
+    /// innermost last, each with the fallback paths that make its vector
+    /// and jump into its second copy.
+    split_blocks: Vec<SplitBlock>,
+    /// Where each conditional's fallback path starts, by the conditional's
+    /// send's span and the split blocks vectorized there, in source order:
+    /// what a fallback path's jump into a second copy lands at.
+    fallback_labels: HashMap<(Span, Vec<Span>), u32>,
+    /// The conditionals, by their send's span, whose fallback paths a
+    /// split block's first copy jumps into the second copy being lowered
+    /// now at: their fallback paths here are where those jumps land, and
+    /// a loop around one of them is lowered as a fragment and a loop
+    /// (`lower_while`).
+    resuming: Vec<Span>,
+}
+
+/// A loop `Lowerer::lower_loop` lowered: the register it answers, its
+/// head, its back edge, its exit branch and where that lands in its own
+/// code, and the blocks it lowered inline.
+struct LoweredLoop {
+    destination: u16,
+    loop_start: u32,
+    back_edge: usize,
+    exit_jump: Option<usize>,
+    exit_label: Option<u32>,
+    blocks: Vec<TakenBlock>,
+}
+
+/// A split block whose first copy is being lowered
+/// (`Lowerer::split_blocks`).
+struct SplitBlock {
+    span: Span,
+    /// The item of the block -- an initializer, a simultaneous
+    /// temporary's resolution or a statement, numbered as
+    /// `Lowerer::lower_inline_items` numbers them -- being lowered.
+    item: usize,
+    jumps: Vec<SplitJump>,
+}
+
+/// A fallback path's jump into a split block's second copy, patched once
+/// that copy is lowered.
+struct SplitJump {
+    jump: usize,
+    /// The conditional's send's span and the split blocks vectorized at
+    /// the conditional it lands at: those at this one, and the block.
+    conditional: Span,
+    mode: Vec<Span>,
+    /// The block's item it jumps from, at which the second copy starts at
+    /// the latest.
+    item: usize,
 }
 
 impl<'a> Lowerer<'a> {
@@ -726,7 +844,7 @@ impl<'a> Lowerer<'a> {
         for scope in &layout.inlined {
             let mutable = captures.mutable(BodyKey::Inlined(scope.span));
             for (index, place) in scope.places.iter().enumerate() {
-                if *place == Place::Register && mutable[index] {
+                if matches!(place, Place::Register | Place::Split(_)) && mutable[index] {
                     let Location::Register(register) = scope.location(super::local_index(index))
                     else {
                         unreachable!("internal: a register temporary that is no register");
@@ -794,6 +912,10 @@ impl<'a> Lowerer<'a> {
             enclosing_inlined_variable_names,
             frame_variables,
             ended_inlined: Vec::new(),
+            vectorized: Vec::new(),
+            split_blocks: Vec::new(),
+            fallback_labels: HashMap::new(),
+            resuming: Vec::new(),
         }
     }
 
@@ -814,6 +936,9 @@ impl<'a> Lowerer<'a> {
 
     /// Records that the body passed `limit`, unless it passed one before.
     fn pass_a_limit(&mut self, limit: BodyLimit) {
+        if matches!(limit, BodyLimit::Instructions) {
+            self.captures.note_instruction_limit_passed();
+        }
         self.too_large.get_or_insert(limit);
     }
 
@@ -1608,10 +1733,33 @@ impl<'a> Lowerer<'a> {
         // the block reads: no operand lowered before the block is one.
         let depth = depth.checked_sub(inlined_depth)?;
         match self.resolve_variable(depth, index) {
-            Access::Register(register) => Some(register),
+            // A split temporary's register, which a read of it writes past
+            // a split, as the first copy writes it: both copies take the
+            // same protective copies.
+            Access::Register(register) | Access::Split { register, .. } => Some(register),
             // Another frame's register, or a vector slot: neither is a
             // register of this body.
             Access::OuterRegister { .. } | Access::Vector { .. } => None,
+        }
+    }
+
+    /// The register of a split temporary `identifier` reads, which a read
+    /// past a split loads it into (`Access::Split`): asked of both copies
+    /// alike, so that they take the same protective copies.
+    fn split_register_read(&self, identifier: &ast::Identifier, inlined_depth: u16) -> Option<u16> {
+        let (depth, index) = match self.bindings.get(&identifier.span)? {
+            Binding::Local(index) => (0, *index),
+            Binding::OuterLocal { depth, index } => (*depth, *index),
+            _ => return None,
+        };
+        let depth = depth.checked_sub(inlined_depth)?;
+        let ScopeKind::Inlined { span } = declaring_scope(&self.scopes, depth).1 else {
+            return None;
+        };
+        let scope = self.layout.inlined_scope(span)?;
+        match (scope.places[usize::from(index)], scope.location(index)) {
+            (Place::Split(_), Location::Register(register)) => Some(register),
+            _ => None,
         }
     }
 
@@ -1631,7 +1779,8 @@ impl<'a> Lowerer<'a> {
             // here, and the body it compiles to writes its own registers.
             ExpressionKind::Literal(_) | ExpressionKind::Block(_) => false,
             ExpressionKind::Identifier(identifier) => {
-                self.identifier_sends(identifier) && self.a_send_can_write(register)
+                (self.identifier_sends(identifier) && self.a_send_can_write(register))
+                    || self.split_register_read(identifier, inlined_depth) == Some(register)
             }
             ExpressionKind::Assign { target, value, .. } => {
                 self.writes_register(value, register, inlined_depth)
@@ -1895,6 +2044,22 @@ impl<'a> Lowerer<'a> {
     /// (`capture::Walker::blocks_between`) but a conditional's fallback
     /// closure past a real block, which reaches it through that block.
     fn inlined_variable_access(&self, span: Span, index: u16) -> Access {
+        if self.vectorized.contains(&span)
+            && let Some(scope) = self.layout.inlined_scope(span)
+            && let (
+                Location::Register(register),
+                Location::Vector {
+                    vector_register,
+                    slot,
+                },
+            ) = (scope.location(index), scope.vectorized_location(index))
+        {
+            return Access::Split {
+                register,
+                vector_register,
+                slot,
+            };
+        }
         let frames = self.layouts.len();
         (0..=frames)
             .find_map(|hops| {
@@ -1978,6 +2143,21 @@ impl<'a> Lowerer<'a> {
                 });
                 destination
             }
+            // Into the temporary's own register, which the first copy
+            // answers: the two copies allocate alike, and a read is what
+            // writes the register here, which `writes_register` counts.
+            Access::Split {
+                register,
+                vector_register,
+                slot,
+            } => {
+                self.emit(Instruction::LoadVector {
+                    destination: register,
+                    vector: vector_register,
+                    index: slot,
+                });
+                register
+            }
         }
     }
 
@@ -2004,6 +2184,17 @@ impl<'a> Lowerer<'a> {
                 let vector = self.emit_vector_register(vector);
                 self.emit(Instruction::StoreVector {
                     vector,
+                    index: slot,
+                    source,
+                });
+            }
+            Access::Split {
+                vector_register,
+                slot,
+                ..
+            } => {
+                self.emit(Instruction::StoreVector {
+                    vector: vector_register,
                     index: slot,
                     source,
                 });
@@ -2118,7 +2309,7 @@ impl<'a> Lowerer<'a> {
                 self.enclosing_read_only_locals
                     [self.enclosing_read_only_locals.len() - hops as usize][index as usize]
             }
-            Access::Vector { .. } => false,
+            Access::Vector { .. } | Access::Split { .. } => false,
         };
         debug_assert!(
             !read_only,
@@ -2518,12 +2709,12 @@ impl<'a> Lowerer<'a> {
                 InlineForm::And(block) => self.lower_and_or(send, block, true, use_, into),
                 InlineForm::Or(block) => self.lower_and_or(send, block, false, use_, into),
                 InlineForm::WhileTrue { condition, body } => {
-                    self.lower_while(Some((condition, true)), body)
+                    self.lower_while(send.span, Some((condition, true)), body)
                 }
                 InlineForm::WhileFalse { condition, body } => {
-                    self.lower_while(Some((condition, false)), body)
+                    self.lower_while(send.span, Some((condition, false)), body)
                 }
-                InlineForm::Repeat { body } => self.lower_while(None, Some(body)),
+                InlineForm::Repeat { body } => self.lower_while(send.span, None, Some(body)),
             };
         }
         if let Some(operation) = control_flow::recognize_integer_binary(send) {
@@ -2659,40 +2850,117 @@ impl<'a> Lowerer<'a> {
     /// which every inlined form reads before anything evaluates the block
     /// again: a conditional and a mirror send move it into their result, a
     /// loop's guard tests it.
-    fn lower_inline_block_body(&mut self, block: &ast::BlockExpression, use_: ValueUse) -> u16 {
+    ///
+    /// A split block's code is lowered twice when a fallback path inside it
+    /// makes its vector: once with its split temporaries in their
+    /// registers, which every evaluation starts in, and once more, from
+    /// the first of its items such a path jumps from, with them in the
+    /// vector, which those paths jump into at their own conditional's
+    /// fallback path. Both copies allocate alike, so that every register
+    /// holds there what it holds at the jump, and they join where the
+    /// evaluation ends -- at `continue_at` for the first copy where the
+    /// caller goes on with a jump, a loop body's back edge
+    /// (`r[vm.compiler.inlined-temporaries-split]`).
+    fn lower_inline_block_body(
+        &mut self,
+        block: &ast::BlockExpression,
+        use_: ValueUse,
+        continue_at: Option<u32>,
+    ) -> u16 {
         debug_assert!(
             block.parameters.is_empty(),
             "internal: the inlining gate admits only parameterless blocks"
         );
         self.scopes.push(ScopeKind::Inlined { span: block.span });
         let mark = self.next_scratch;
-        let in_scope = (!block.body.temporaries.is_empty())
-            .then(|| self.begin_inlined_temporaries(block, mark));
-        let mut result = None;
-        for (index, statement) in block.body.statements.iter().enumerate() {
-            self.next_scratch = mark;
-            let statement_use = if index + 1 == block.body.statements.len() {
-                use_
-            } else {
-                ValueUse::Discarded
-            };
-            // A statement start of the debugger's metadata, though no
-            // `statement_program_counter` range: a step stops inside an
-            // inlined block too (`docs/design/debugger.md`, decision 4).
-            let opened = self.open_statement(statement.span);
-            result = self.lower_statement_inner(statement, statement_use);
-            self.close_statement(opened);
+        let scope = (!block.body.temporaries.is_empty()).then(|| {
+            self.layout
+                .inlined_scope(block.span)
+                .cloned()
+                .expect("internal: an inlined block with temporaries the layout did not lay out")
+        });
+        let start = scope
+            .as_ref()
+            .map(|scope| self.begin_inlined_temporaries(block, scope));
+        let split = scope.as_ref().is_some_and(|scope| scope.split);
+        if split {
+            self.split_blocks.push(SplitBlock {
+                span: block.span,
+                item: 0,
+                jumps: Vec::new(),
+            });
         }
-        let end = self.here();
-        if in_scope.is_some() {
+        let result = self.lower_inline_items(block, use_, mark, 0);
+        let mut ranges = Vec::new();
+        if let Some(start) = start {
+            ranges.push((start..self.here(), false));
+        }
+        if split {
+            let split_block = self
+                .split_blocks
+                .pop()
+                .expect("internal: a split block's first copy was not opened");
+            if let Some(from) = split_block.jumps.iter().map(|jump| jump.item).min() {
+                let over = self.emit(Instruction::Jump { target: 0 });
+                let second_start = self.here();
+                // A label of an earlier copy of this block -- inside a loop
+                // lowered twice, or an enclosing block's two copies -- is
+                // no jump's from this one.
+                self.fallback_labels
+                    .retain(|(_, mode), _| !mode.contains(&block.span));
+                self.vectorized.push(block.span);
+                let resuming = std::mem::replace(
+                    &mut self.resuming,
+                    split_block
+                        .jumps
+                        .iter()
+                        .map(|jump| jump.conditional)
+                        .collect(),
+                );
+                let second = self.lower_inline_items(block, use_, mark, from);
+                self.resuming = resuming;
+                debug_assert!(
+                    self.too_large.is_some() || second == result,
+                    "internal: the two copies of a split block answer different registers"
+                );
+                // The evaluation's vector is the copy's alone: a later
+                // evaluation starts in the first copy, which keeps nothing
+                // in it.
+                if let Some(Some(destination)) = scope.as_ref().map(|scope| scope.vector_register) {
+                    self.emit(Instruction::LoadLiteral {
+                        destination,
+                        literal: BytecodeLiteral::Nil,
+                    });
+                }
+                self.vectorized.pop();
+                let join = self.here();
+                self.patch_target(over, continue_at.unwrap_or(join));
+                for jump in split_block.jumps {
+                    match self.fallback_labels.get(&(jump.conditional, jump.mode)) {
+                        Some(target) => {
+                            let target = *target;
+                            self.patch_target(jump.jump, target);
+                        }
+                        None => debug_assert!(
+                            self.too_large.is_some(),
+                            "internal: a split jump lands at no fallback path of the second copy"
+                        ),
+                    }
+                }
+                ranges.push((second_start..join, true));
+            }
+        }
+        if start.is_some() {
             self.ended_inlined.push(block.span);
         }
-        if let (Some(start), Some(collected)) = (in_scope, self.collected.as_mut()) {
+        if let (Some(_), Some(collected)) = (start, self.collected.as_mut()) {
             let names = collected
                 .open_inlined
                 .pop()
                 .expect("internal: an inlined block's names were not opened");
-            collected.inlined.push((names, start..end));
+            for (range, vectorized) in ranges {
+                collected.inlined.push((names.clone(), range, vectorized));
+            }
         }
         self.scopes.pop();
         match result {
@@ -2703,22 +2971,19 @@ impl<'a> Lowerer<'a> {
 
     /// The start of an evaluation of an inlined block with temporaries,
     /// whose `ScopeKind::Inlined` was just pushed: a new indirection vector
-    /// when one of its temporaries lives in one, each temporary in a
-    /// register set to nil, then each initializer in declaration order --
-    /// a simultaneous clause's futures and their resolution at its end --
-    /// as a real block's activation starts (`lower_local_initializers`),
-    /// each a statement start of the debugger's metadata but no statement of
-    /// the body. So no evaluation sees a temporary of another, nor does a
-    /// block made in one (`r[vm.compiler.inlined-temporaries-fresh]`).
-    /// `mark` is the scratch watermark the block's statements reset to.
-    /// Answers the first instruction at which the temporaries are in scope.
-    fn begin_inlined_temporaries(&mut self, block: &ast::BlockExpression, mark: u16) -> u32 {
-        let scope = self
-            .layout
-            .inlined_scope(block.span)
-            .cloned()
-            .expect("internal: an inlined block with temporaries the layout did not lay out");
-        if let Some(destination) = scope.vector_register {
+    /// when one of its temporaries lives in one, and each temporary in a
+    /// register set to nil -- a split block's vector is made only where a
+    /// fallback path needs it. Its initializers follow as its first items
+    /// (`lower_inline_items`). So no evaluation sees a temporary of
+    /// another, nor does a block made in one
+    /// (`r[vm.compiler.inlined-temporaries-fresh]`). Answers the first
+    /// instruction at which the temporaries are in scope.
+    fn begin_inlined_temporaries(
+        &mut self,
+        block: &ast::BlockExpression,
+        scope: &InlinedScope,
+    ) -> u32 {
+        if let (Some(destination), false) = (scope.vector_register, scope.split) {
             self.emit(Instruction::MakeVector {
                 destination,
                 size: scope.vector_size,
@@ -2741,11 +3006,37 @@ impl<'a> Lowerer<'a> {
                 names: declared_variables(Vec::new(), &block.body.temporaries),
             });
         }
+        start
+    }
+
+    /// An inlined block's items from the item `from` on: its initializers
+    /// in declaration order -- a simultaneous clause's futures and their
+    /// resolution at its end -- as a real block's activation starts
+    /// (`lower_local_initializers`), each a statement start of the
+    /// debugger's metadata but no statement of the body, and then its
+    /// statements. Item `position` is the initializer of the temporary at
+    /// `position`, `count + position` its resolution, for `count`
+    /// temporaries, and `2 * count + index` the statement at `index`.
+    /// `mark` is the scratch watermark every item resets to. Answers the
+    /// last statement's value register, `None` where there is none or it
+    /// returned.
+    fn lower_inline_items(
+        &mut self,
+        block: &ast::BlockExpression,
+        use_: ValueUse,
+        mark: u16,
+        from: usize,
+    ) -> Option<u16> {
         let temporaries = &block.body.temporaries;
+        let count = temporaries.len();
         for (position, temporary) in temporaries.iter().enumerate() {
             let Some(initializer) = &temporary.initializer else {
                 continue;
             };
+            if position < from {
+                continue;
+            }
+            self.enter_item(block.span, position);
             self.next_scratch = mark;
             let opened = self.open_statement(temporary.span);
             let source = match simultaneous::future_block(temporary) {
@@ -2765,9 +3056,11 @@ impl<'a> Lowerer<'a> {
             self.close_statement(opened);
         }
         for (position, temporary) in temporaries.iter().enumerate() {
-            if !temporary.simultaneous || temporary.initializer.is_none() {
+            if !temporary.simultaneous || temporary.initializer.is_none() || count + position < from
+            {
                 continue;
             }
+            self.enter_item(block.span, count + position);
             self.next_scratch = mark;
             let opened = self.open_statement(temporary.span);
             let access = self.resolve_variable(0, super::local_index(position));
@@ -2783,7 +3076,133 @@ impl<'a> Lowerer<'a> {
             self.emit_store(access, resolved);
             self.close_statement(opened);
         }
-        start
+        let mut result = None;
+        for (index, statement) in block.body.statements.iter().enumerate() {
+            if 2 * count + index < from {
+                continue;
+            }
+            self.enter_item(block.span, 2 * count + index);
+            self.next_scratch = mark;
+            let statement_use = if index + 1 == block.body.statements.len() {
+                use_
+            } else {
+                ValueUse::Discarded
+            };
+            // A statement start of the debugger's metadata, though no
+            // `statement_program_counter` range: a step stops inside an
+            // inlined block too (`docs/design/debugger.md`, decision 4).
+            let opened = self.open_statement(statement.span);
+            result = self.lower_statement_inner(statement, statement_use);
+            self.close_statement(opened);
+        }
+        result
+    }
+
+    /// Notes that the item `item` of the inlined block `span` is being
+    /// lowered, when that block's first copy is: where a fallback path's
+    /// jump into its second copy comes from.
+    fn enter_item(&mut self, span: Span, item: usize) {
+        if let Some(split_block) = self.split_blocks.last_mut()
+            && split_block.span == span
+        {
+            split_block.item = item;
+        }
+    }
+
+    /// The fallback path of the conditional `send`, whose arms are
+    /// `arms`, at `guard_register`: the real send with closures made of
+    /// the arms (`lower_fallback_send`), or, where an arm reaches a split
+    /// temporary whose block's vector is not made here, the vector of the
+    /// outermost such block made and filled from the temporaries'
+    /// registers and a jump into that block's second copy, at this
+    /// conditional's fallback path there, which goes on as this one would
+    /// (`r[vm.compiler.inlined-temporaries-split]`). Answers the send's
+    /// value register and whether the path jumped instead.
+    fn lower_fallback_or_split(
+        &mut self,
+        guard_register: u16,
+        send: &ast::Send,
+        arms: &[&ast::BlockExpression],
+    ) -> (u16, bool) {
+        let mode = self.vectorized_mode();
+        if self.resuming.contains(&send.span) {
+            let here = self.here();
+            self.fallback_labels.insert((send.span, mode.clone()), here);
+        }
+        let needed: Vec<Span> = arms
+            .iter()
+            .flat_map(|arm| self.captures.body(BodyKey::Block(arm.span)).copied.iter())
+            .filter_map(|entry| match entry {
+                Captured::Vector {
+                    body: BodyKey::Inlined(span),
+                } => Some(*span),
+                _ => None,
+            })
+            .filter(|span| {
+                !self.vectorized.contains(span)
+                    && self
+                        .layout
+                        .inlined_scope(*span)
+                        .is_some_and(|scope| scope.split)
+            })
+            .collect();
+        let outermost = self.scopes.iter().find_map(|scope| match scope {
+            ScopeKind::Inlined { span } if needed.contains(span) => Some(*span),
+            _ => None,
+        });
+        let Some(outermost) = outermost else {
+            let result = self.lower_fallback_send(guard_register, &send.receiver, &send.message);
+            return (result, false);
+        };
+        let mut target = mode;
+        for span in &needed {
+            if target.contains(span) {
+                continue;
+            }
+            target.push(*span);
+            let scope = self
+                .layout
+                .inlined_scope(*span)
+                .cloned()
+                .expect("internal: a split block the layout did not lay out");
+            let vector = scope
+                .vector_register
+                .expect("internal: a split block with no vector register");
+            self.emit(Instruction::MakeVector {
+                destination: vector,
+                size: scope.vector_size,
+            });
+            for (register, slot) in scope.split_temporaries() {
+                self.emit(Instruction::StoreVector {
+                    vector,
+                    index: slot,
+                    source: register,
+                });
+            }
+        }
+        target.sort_by_key(|span| (span.start, span.end));
+        let jump = self.emit(Instruction::Jump { target: 0 });
+        let split_block = self
+            .split_blocks
+            .iter_mut()
+            .rev()
+            .find(|split_block| split_block.span == outermost)
+            .expect("internal: a split block neither vectorized nor in its first copy");
+        let item = split_block.item;
+        split_block.jumps.push(SplitJump {
+            jump,
+            conditional: send.span,
+            mode: target,
+            item,
+        });
+        (guard_register, true)
+    }
+
+    /// The split blocks vectorized here, in source order.
+    fn vectorized_mode(&self) -> Vec<Span> {
+        let mut mode = self.vectorized.clone();
+        mode.sort_by_key(|span| (span.start, span.end));
+        mode
     }
 
     /// The end of the evaluations of the inlined blocks with temporaries
@@ -2832,8 +3251,21 @@ impl<'a> Lowerer<'a> {
         use_: ValueUse,
         blocks: &mut Vec<TakenBlock>,
     ) -> u16 {
+        self.lower_inline_block_continuing(block, use_, blocks, None)
+    }
+
+    /// `lower_inline_block_measured`, the first copy of a split block
+    /// going on at `continue_at` where it ends, as the caller's next
+    /// instruction would jump (`lower_inline_block_body`).
+    fn lower_inline_block_continuing(
+        &mut self,
+        block: &ast::BlockExpression,
+        use_: ValueUse,
+        blocks: &mut Vec<TakenBlock>,
+        continue_at: Option<u32>,
+    ) -> u16 {
         let start = self.here();
-        let result = self.lower_inline_block_body(block, use_);
+        let result = self.lower_inline_block_body(block, use_, continue_at);
         if self.collected.is_some() {
             blocks.push(TakenBlock {
                 span: block.span,
@@ -2936,6 +3368,8 @@ impl<'a> Lowerer<'a> {
         let mut true_blocks = Vec::new();
         let mut false_blocks = Vec::new();
         let mut fallback_index = 0;
+        let mut split = false;
+        let arms: Vec<&ast::BlockExpression> = true_block.into_iter().chain(false_block).collect();
         self.emit_guarded_branch(
             guard_register,
             destination,
@@ -2948,21 +3382,22 @@ impl<'a> Lowerer<'a> {
                 None => lowerer.emit_nil(),
             },
             |lowerer| {
-                let result =
-                    lowerer.lower_fallback_send(guard_register, &send.receiver, &send.message);
+                let (result, jumped) = lowerer.lower_fallback_or_split(guard_register, send, &arms);
                 fallback_index = lowerer.here().saturating_sub(1);
+                split = jumped;
                 result
             },
         );
         let mut blocks = true_blocks;
         blocks.append(&mut false_blocks);
-        // The fallback send runs the same literals as closures.
-        blocks.extend(
-            true_block
-                .into_iter()
-                .chain(false_block)
-                .filter_map(|block| self.called_block(block.span, fallback_index)),
-        );
+        // The fallback send runs the same literals as closures; a fallback
+        // path that jumps into a split block's second copy makes none here.
+        if !split {
+            blocks.extend(
+                arms.iter()
+                    .filter_map(|block| self.called_block(block.span, fallback_index)),
+            );
+        }
         let after = self.here();
         self.record_block_send(blocks, after, true);
         destination
@@ -3129,11 +3564,13 @@ impl<'a> Lowerer<'a> {
         let destination = self.target_register(into);
         let mut blocks = Vec::new();
         let mut fallback_index = 0;
+        let mut split = false;
         let evaluate =
             |lowerer: &mut Self| lowerer.lower_inline_block_measured(block, use_, &mut blocks);
         let fallback = |lowerer: &mut Self| {
-            let result = lowerer.lower_fallback_send(guard_register, &send.receiver, &send.message);
+            let (result, jumped) = lowerer.lower_fallback_or_split(guard_register, send, &[block]);
             fallback_index = lowerer.here().saturating_sub(1);
+            split = jumped;
             result
         };
         if is_and {
@@ -3153,8 +3590,11 @@ impl<'a> Lowerer<'a> {
                 fallback,
             );
         }
-        // The fallback send runs the same literal as a closure.
-        blocks.extend(self.called_block(block.span, fallback_index));
+        // The fallback send runs the same literal as a closure, unless the
+        // fallback path jumped into a split block's second copy.
+        if !split {
+            blocks.extend(self.called_block(block.span, fallback_index));
+        }
         let after = self.here();
         self.record_block_send(blocks, after, true);
         destination
@@ -3166,15 +3606,71 @@ impl<'a> Lowerer<'a> {
     /// leaves `nil` in `destination`. The guard reads the condition's value on
     /// every iteration, whatever reads the loop's; nothing reads the body's.
     ///
-    /// `condition` is the condition block and whether the loop runs while
-    /// it answers true -- `None` for `repeat`, whose body is the receiver
-    /// and which has no exit but a return or a signal -- and `body` is
-    /// `None` for the unary `whileTrue` and `whileFalse`.
+    /// `span` is the loop's send's, `condition` is the condition block and
+    /// whether the loop runs while it answers true -- `None` for `repeat`,
+    /// whose body is the receiver and which has no exit but a return or a
+    /// signal -- and `body` is `None` for the unary `whileTrue` and
+    /// `whileFalse`.
+    ///
+    /// In a split block's second copy, a loop around a conditional whose
+    /// fallback path the first copy jumps in at (`resuming`) is lowered
+    /// twice: first a fragment, no loop at all, entered only at that
+    /// fallback path, which runs the rest of the turn the jump left and
+    /// goes on at the loop's head -- or leaves at its exit -- of the second,
+    /// the loop itself, entered at its head. So no jump enters a loop past
+    /// its head (`bytecode::leftovers`), and the two allocate alike
+    /// (`r[vm.compiler.inlined-temporaries-split]`).
     fn lower_while(
         &mut self,
+        span: Span,
         condition: Option<(&ast::BlockExpression, bool)>,
         body: Option<&ast::BlockExpression>,
     ) -> u16 {
+        let resumes = self
+            .resuming
+            .iter()
+            .any(|conditional| span.start <= conditional.start && conditional.end <= span.end);
+        if !resumes {
+            let lowered = self.lower_loop(condition, body, true);
+            let end_label = self.here();
+            self.record_block_send(lowered.blocks, end_label, true);
+            return lowered.destination;
+        }
+        let over = self.emit(Instruction::Jump { target: 0 });
+        let mark = self.next_scratch;
+        let fragment = self.lower_loop(condition, body, false);
+        self.next_scratch = mark;
+        let entry = self.here();
+        self.patch_target(over, entry);
+        // The jumps land in the fragment: the loop's own conditionals are
+        // fallback paths of its own turns.
+        let resuming = std::mem::take(&mut self.resuming);
+        let lowered = self.lower_loop(condition, body, true);
+        self.resuming = resuming;
+        debug_assert!(
+            self.too_large.is_some() || fragment.destination == lowered.destination,
+            "internal: a loop's fragment and the loop answer different registers"
+        );
+        self.patch_target(fragment.back_edge, lowered.loop_start);
+        if let (Some(exit_jump), Some(exit_label)) = (fragment.exit_jump, lowered.exit_label) {
+            self.patch_target(exit_jump, exit_label);
+        }
+        let end_label = self.here();
+        self.record_block_send(fragment.blocks, end_label, true);
+        self.record_block_send(lowered.blocks, end_label, true);
+        lowered.destination
+    }
+
+    /// `lower_while`'s loop, its back edge to its own head and its exit to
+    /// its own end where `own`, and otherwise, for a fragment, both left
+    /// for the caller to patch, and no temporary nilled at its end, which
+    /// no path reaches.
+    fn lower_loop(
+        &mut self,
+        condition: Option<(&ast::BlockExpression, bool)>,
+        body: Option<&ast::BlockExpression>,
+        own: bool,
+    ) -> LoweredLoop {
         let destination = self.emit_nil();
         let loop_start = self.here();
         let mut blocks = Vec::new();
@@ -3200,9 +3696,18 @@ impl<'a> Lowerer<'a> {
             (guard_register, not_boolean_jump, exit_jump)
         });
         if let Some(body) = body {
-            self.lower_inline_block_measured(body, ValueUse::Discarded, &mut blocks);
+            // A split body's first copy goes straight to the back edge.
+            self.lower_inline_block_continuing(
+                body,
+                ValueUse::Discarded,
+                &mut blocks,
+                own.then_some(loop_start),
+            );
         }
-        self.emit(Instruction::Jump { target: loop_start });
+        let back_edge = self.emit(Instruction::Jump {
+            target: if own { loop_start } else { 0 },
+        });
+        let mut exit_label = None;
         if let Some((guard_register, not_boolean_jump, exit_jump)) = guard {
             let fallback_label = self.here();
             self.patch_target(not_boolean_jump, fallback_label);
@@ -3210,15 +3715,23 @@ impl<'a> Lowerer<'a> {
             // `destination` after it, and the end label is reached only by
             // the exit branch.
             self.emit_signal_non_boolean(guard_register);
-            let end_label = self.here();
-            self.patch_target(exit_jump, end_label);
+            let label = self.here();
+            if own {
+                self.patch_target(exit_jump, label);
+            }
+            exit_label = Some(label);
         }
         // Once, where the loop is left: a turn's temporaries are set afresh
         // at the next turn's start, so nothing is nilled per turn.
-        self.end_inlined_temporaries(ended, guard.is_some());
-        let end_label = self.here();
-        self.record_block_send(blocks, end_label, true);
-        destination
+        self.end_inlined_temporaries(ended, guard.is_some() && own);
+        LoweredLoop {
+            destination,
+            loop_start,
+            back_edge,
+            exit_jump: guard.map(|(_, _, exit_jump)| exit_jump),
+            exit_label,
+            blocks,
+        }
     }
 
     /// Answers the body, and records its debugger metadata when it is
@@ -3329,7 +3842,7 @@ impl<'a> Lowerer<'a> {
     fn collected_variables(
         &self,
         names: &[DeclaredVariable],
-        inlined: &[(InlinedNames, Range<u32>)],
+        inlined: &[(InlinedNames, Range<u32>, bool)],
     ) -> Vec<VariableEntry> {
         // A layout holds one place per local the resolver numbers, and the
         // names are the same locals': a list that fell short would drop a
@@ -3367,16 +3880,23 @@ impl<'a> Lowerer<'a> {
                 .collect(),
             _ => Box::new([]) as Box<[u32]>,
         };
-        let mut lowered: Vec<&(InlinedNames, Range<u32>)> = inlined.iter().collect();
-        lowered.sort_by_key(|(_, range)| std::cmp::Reverse(range.start));
-        let own_inlined = lowered.into_iter().flat_map(|(block, range)| {
+        let mut lowered: Vec<&(InlinedNames, Range<u32>, bool)> = inlined.iter().collect();
+        lowered.sort_by_key(|(_, range, _)| std::cmp::Reverse(range.start));
+        let own_inlined = lowered.into_iter().flat_map(|(block, range, vectorized)| {
             block
                 .names
                 .iter()
                 .enumerate()
                 .map(|(index, declared)| {
-                    let access =
-                        self.inlined_variable_access(block.span, super::local_index(index));
+                    let index = super::local_index(index);
+                    // In a split block's second copy a split temporary is
+                    // read from its vector, in the first from its register.
+                    let access = match self.layout.inlined_scope(block.span) {
+                        Some(scope) if *vectorized => {
+                            access_through(0, scope.vectorized_location(index))
+                        }
+                        _ => self.inlined_variable_access(block.span, index),
+                    };
                     VariableEntry {
                         name: declared.name,
                         assignable: declared.assignable,
@@ -3509,6 +4029,7 @@ impl<'a> Lowerer<'a> {
 fn access_hops(access: Access) -> u16 {
     match access {
         Access::Register(_)
+        | Access::Split { .. }
         | Access::Vector {
             vector: VectorAccess::Register(_),
             ..
@@ -3538,6 +4059,14 @@ fn variable_place(access: Access) -> VariablePlace {
                     register: index,
                 },
             },
+            slot,
+        },
+        Access::Split {
+            vector_register,
+            slot,
+            ..
+        } => VariablePlace::Vector {
+            vector: VectorHolder::Register(vector_register),
             slot,
         },
     }
@@ -3679,7 +4208,7 @@ mod tests {
         reason = "a test's values are small literals and lengths it built"
     )]
 
-    use super::super::capture::{RootBody, analyze};
+    use super::super::capture::{RootBody, Splitting, analyze};
     use super::*;
     use indoc::{formatdoc, indoc};
     use std::path::PathBuf;
@@ -3702,6 +4231,7 @@ mod tests {
                 statements,
             },
             bindings,
+            Splitting::Allowed,
         ));
         Lowerer::new(
             kind,
@@ -6261,6 +6791,7 @@ mod tests {
                 statements: &[],
             },
             &bindings,
+            Splitting::Allowed,
         ));
         let mut lowerer = Lowerer::new(
             CodeKind::Method,

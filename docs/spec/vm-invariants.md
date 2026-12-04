@@ -1612,7 +1612,8 @@ evaluation, the fallback closure of a conditional inside the block
 among them, holds that evaluation's temporaries -- a copy, or that
 evaluation's vector -- and never the next one's; a temporary written
 inside such a conditional, or written after such a closure was made,
-lives in the vector. Where an evaluation of the block ends -- once a
+lives in the vector wherever such a closure is made
+(`vm.compiler.inlined-temporaries-split`). Where an evaluation of the block ends -- once a
 loop is left, and once a conditional's arm or a mirror send's failure
 block has given its value -- every register of its temporaries and its
 vector register are nil, so that the frame keeps nothing an ended
@@ -1628,6 +1629,35 @@ Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
 [`semantics.slot.simultaneous`](language/semantics.md#r-semantics.slot.simultaneous)
+
+r[vm.compiler.inlined-temporaries-split]
+An inlined block whose temporaries need the indirection vector only for
+the fallback closures of the conditionals inside it -- no real block
+reaches one of them -- is split, while its code lowered twice stays
+within a fixed size, and is otherwise given its vector at every
+evaluation (`vm.compiler.inlined-temporaries-fresh`). Its first copy keeps
+the temporaries in their registers and makes no vector; a conditional's
+fallback path in it makes the evaluation's vector, stores every split
+temporary's register into it and goes on in the second copy, at the same
+conditional's fallback path, where the temporaries live in the vector
+until the evaluation ends. The two copies allocate every register alike,
+so the jump finds every value where the first copy left it; a loop
+around such a conditional in the second copy is lowered once more before
+it, as the rest of the turn the jump left, so that the jump enters no
+loop past its head. Each conditional's fallback path jumps at most once,
+into the copy of the outermost block whose vector it makes; the copies
+join where the evaluation ends, both nilling the temporaries and the
+vector register there. A body that grows past the instruction limit with
+its blocks split is compiled again with none split. A statement lowered
+in both copies keeps its source position in each, so a breakpoint patches
+both and a step stops in whichever runs, and the debugger names each
+split temporary at its register in the first copy and at its vector slot
+in the second.
+
+Protects:
+[`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
+[`semantics.value.conditions`](language/semantics.md#r-semantics.value.conditions),
+[`bytecode.limit.instructions`](bytecode.md#r-bytecode.limit.instructions)
 
 r[vm.compiler.copied-values-order]
 A block's copied values are in first-reference order, transitively

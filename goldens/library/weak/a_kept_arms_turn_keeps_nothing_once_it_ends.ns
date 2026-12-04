@@ -1,0 +1,48 @@
+/// A loop body's temporary that a conditional's arm writes holds its
+/// object only while its turn runs, also in a turn whose conditional's
+/// receiver was no Boolean and ran the arm as a real closure that nothing
+/// kept: in a later turn of the same loop, an object only that turn's
+/// temporary reached is reached by nothing, and a collection clears the
+/// WeakArray element that names it.
+///
+/// The runner runs the block it is given at once and keeps nothing.
+class AKeptArmsTurnKeepsNothingOnceItEnds = Object new () (
+  class Runner = Object new () (
+    /// Answers the value of `block`, kept by nothing.
+    public ifTrue: block = (
+      ^block value.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 1.
+      runner = Runner new.
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        held
+        receiver
+      |
+      held:: Object new.
+      turn = 0 ifTrue: [self store: held in: weak at: 1].
+      receiver:: turn = 0 ifTrue: [runner] ifFalse: [true].
+      receiver ifTrue: [held:: held].
+      turn = 2 ifTrue: [
+        kernel garbageCollect.
+        transcript
+            show: (weak at: 1) printString;
+            newLine.
+      ].
+      turn:: turn + 1.
+    ].
+  )
+
+  /// Stores `object` in `weak` at `index`.
+  store: object in: weak at: index = (
+    weak at: index put: object.
+  )
+)

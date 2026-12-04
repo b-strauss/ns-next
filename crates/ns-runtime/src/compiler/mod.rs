@@ -36,7 +36,7 @@ use crate::debugger::metadata::MetadataCollector;
 use crate::mixin::Mixin;
 use crate::types::Binding;
 
-use capture::{BodyKey, RootBody};
+use capture::{BodyKey, Captures, RootBody, Splitting};
 use lower::{Collecting, Enclosing, Lowerer};
 
 /// A method's parameter count, `instantiate::pattern_parameter_count`'s one
@@ -358,6 +358,33 @@ fn parameters_of(mut parameters: Vec<Symbol>, code: &CompiledCode) -> Vec<Symbol
     parameters
 }
 
+/// The optimized lowering of one code family, whose root `lower` lowers
+/// against the family's capture analysis: with its inlined blocks split
+/// (`r[vm.compiler.inlined-temporaries-split]`), and once more without
+/// when a body of the family passed the instruction limit with them split,
+/// so that a split never makes a body too large that would not be without
+/// it. The tables the first compilation recorded are dropped with it.
+fn lower_family(
+    root: RootBody<'_>,
+    bindings: &HashMap<Span, Binding>,
+    collector: Option<&MetadataCollector>,
+    lower: impl Fn(Rc<Captures>) -> CompiledCode,
+) -> CompiledCode {
+    let captures = Rc::new(capture::analyze(root.clone(), bindings, Splitting::Allowed));
+    let code = lower(Rc::clone(&captures));
+    if !(captures.splits() && captures.instruction_limit_passed()) {
+        return code;
+    }
+    if let Some(collector) = collector {
+        collector.forget_family(&Rc::new(code));
+    }
+    lower(Rc::new(capture::analyze(
+        root,
+        bindings,
+        Splitting::Refused,
+    )))
+}
+
 /// `collector`, when given, collects the debugger's metadata of the method
 /// and every block in it (`docs/design/debugger.md`, "Compiling the
 /// metadata again"); the code is the same either way.
@@ -371,32 +398,31 @@ pub(crate) fn compile_method(
         return reference::compile_method(method, bindings, collector);
     }
     let argument_count = argument_count_of(&method.pattern);
-    let captures = Rc::new(capture::analyze(
-        RootBody {
-            argument_count,
-            temporaries: &method.body.temporaries,
-            slot_initializers: Vec::new(),
-            statements: &method.body.statements,
-        },
-        bindings,
-    ));
-    let mut lowerer = Lowerer::new(
-        CodeKind::Method,
-        BodyKey::Root,
+    let root = RootBody {
         argument_count,
-        &method.body.temporaries,
-        bindings,
-        captures,
-        false,
-        Enclosing::default(),
-        0,
-        collecting(collector, || {
-            crate::resolver::pattern_parameter_names(&method.pattern)
-        }),
-    );
-    lowerer.lower_local_initializers(&method.body.temporaries);
-    lowerer.lower_body(&method.body.statements);
-    lowerer.finish(method.span)
+        temporaries: &method.body.temporaries,
+        slot_initializers: Vec::new(),
+        statements: &method.body.statements,
+    };
+    lower_family(root, bindings, collector, |captures| {
+        let mut lowerer = Lowerer::new(
+            CodeKind::Method,
+            BodyKey::Root,
+            argument_count,
+            &method.body.temporaries,
+            bindings,
+            captures,
+            false,
+            Enclosing::default(),
+            0,
+            collecting(collector, || {
+                crate::resolver::pattern_parameter_names(&method.pattern)
+            }),
+        );
+        lowerer.lower_local_initializers(&method.body.temporaries);
+        lowerer.lower_body(&method.body.statements);
+        lowerer.finish(method.span)
+    })
 }
 
 /// Compiles `mixin`'s per-mixin bodies onto it: the full instance
@@ -528,15 +554,35 @@ fn compile_initializer_body(
                 }),
         )
         .collect();
-    let captures = Rc::new(capture::analyze(
-        RootBody {
+    let root = RootBody {
+        argument_count,
+        temporaries: &[],
+        slot_initializers,
+        statements: &mixin.initializer_expressions,
+    };
+    lower_family(root, bindings, collector, |captures| {
+        lower_initializer_body(
+            mixin,
+            bindings,
+            prologue,
+            collector,
             argument_count,
-            temporaries: &[],
-            slot_initializers,
-            statements: &mixin.initializer_expressions,
-        },
-        bindings,
-    ));
+            &future_blocks,
+            captures,
+        )
+    })
+}
+
+/// `compile_initializer_body`'s lowering against `captures`.
+fn lower_initializer_body(
+    mixin: &Mixin,
+    bindings: &Rc<HashMap<Span, Binding>>,
+    prologue: Option<Prologue<'_>>,
+    collector: Option<&MetadataCollector>,
+    argument_count: usize,
+    future_blocks: &[Option<Expression>],
+    captures: Rc<Captures>,
+) -> CompiledCode {
     let mut lowerer = Lowerer::new(
         CodeKind::Initializer,
         BodyKey::Root,
@@ -625,29 +671,28 @@ pub(crate) fn compile_lazy_slot_getter(
             collector,
         );
     }
-    let captures = Rc::new(capture::analyze(
-        RootBody {
-            argument_count: 0,
-            temporaries: &[],
-            slot_initializers: vec![initializer],
-            statements: &[],
-        },
-        bindings,
-    ));
-    let mut lowerer = Lowerer::new(
-        CodeKind::Method,
-        BodyKey::Root,
-        0,
-        &[],
-        bindings,
-        captures,
-        false,
-        Enclosing::default(),
-        0,
-        collecting(collector, Vec::new),
-    );
-    lowerer.lower_lazy_slot_getter(initializer, own_index, span);
-    lowerer.finish(span)
+    let root = RootBody {
+        argument_count: 0,
+        temporaries: &[],
+        slot_initializers: vec![initializer],
+        statements: &[],
+    };
+    lower_family(root, bindings, collector, |captures| {
+        let mut lowerer = Lowerer::new(
+            CodeKind::Method,
+            BodyKey::Root,
+            0,
+            &[],
+            bindings,
+            captures,
+            false,
+            Enclosing::default(),
+            0,
+            collecting(collector, Vec::new),
+        );
+        lowerer.lower_lazy_slot_getter(initializer, own_index, span);
+        lowerer.finish(span)
+    })
 }
 
 /// A mixin's superclass clause as executable code: the expression
@@ -674,29 +719,28 @@ fn compile_superclass_clause(
             &declaration.mixin_applications,
         ),
     )];
-    let captures = Rc::new(capture::analyze(
-        RootBody {
-            argument_count: 0,
-            temporaries: &[],
-            slot_initializers: Vec::new(),
-            statements: &statements,
-        },
-        bindings,
-    ));
-    let mut lowerer = Lowerer::new(
-        CodeKind::SuperclassClause,
-        BodyKey::Root,
-        0,
-        &[],
-        bindings,
-        captures,
-        false,
-        Enclosing::default(),
-        0,
-        collecting(collector, Vec::new),
-    );
-    lowerer.lower_body(&statements);
-    Some(lowerer.finish(clause.span))
+    let root = RootBody {
+        argument_count: 0,
+        temporaries: &[],
+        slot_initializers: Vec::new(),
+        statements: &statements,
+    };
+    Some(lower_family(root, bindings, collector, |captures| {
+        let mut lowerer = Lowerer::new(
+            CodeKind::SuperclassClause,
+            BodyKey::Root,
+            0,
+            &[],
+            bindings,
+            captures,
+            false,
+            Enclosing::default(),
+            0,
+            collecting(collector, Vec::new),
+        );
+        lowerer.lower_body(&statements);
+        lowerer.finish(clause.span)
+    }))
 }
 
 fn merge_span(accumulator: Option<Span>, next: Span) -> Span {

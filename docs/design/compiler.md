@@ -596,7 +596,15 @@ locals by reference, which would read a later evaluation's temporary, so it is
 handed the temporaries it needs as a converted block would be, and a temporary
 written inside such a conditional, or after such a closure was made, lives in
 the vector ([execution.md](execution.md), "Fallback blocks", "Inlined blocks
-with temporaries"; `capture::Walker::blocks_between`). The
+with temporaries"; `capture::Walker::blocks_between`). Where only fallback
+closures need the vector, the block is split
+(`r[vm.compiler.inlined-temporaries-split]`; `Place::Split`): lowered twice
+from the same tree with the same registers, the first copy keeps the
+temporaries in their registers, and a conditional's fallback path makes the
+vector, stores them into it and jumps to the same conditional's fallback path
+in the second copy, which reads and writes them there
+(`lower_inline_block_body`, `lower_fallback_or_split`; [execution.md](execution.md),
+"Splitting a block at its fallback paths"). The
 debugger names each temporary over its block's instructions only
 ([debugger.md](debugger.md), "The metadata").
 

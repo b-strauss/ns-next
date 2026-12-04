@@ -10641,9 +10641,9 @@ frame's own locals by reference, and a kept fallback closure run after the
 turn would otherwise read or write the next turn's temporary. So it is
 handed the temporaries it needs when it is made, and a temporary written
 inside such a conditional, or after such a closure was made, lives in the
-turn's vector -- an allocation per turn wherever an inlined block writes its
-temporary inside a conditional, which the fallback path alone needs
-(`goldens/language/block/inlined_temporaries_in_fallback_closures.ns`).
+turn's vector wherever such a closure is made
+(`goldens/language/block/inlined_temporaries_in_fallback_closures.ns`), and
+only there where the block splits (below).
 
 Every body that lowers the block inline keeps its temporaries in a run of
 registers after its own vector register (`Layout::inlined`): the frame, and
@@ -10662,6 +10662,71 @@ it the frame would keep the last evaluation's objects alive until the
 method returns, a `WeakArray` element the reference lowering clears
 surviving a collection
 (`goldens/library/weak/an_inlined_block_keeps_nothing_once_it_ends.ns`).
+
+### Splitting a block at its fallback paths
+
+A vector made at every evaluation is an allocation per turn, and a
+`LoadVector` or `StoreVector` at every access, on the paths on which every
+conditional's receiver is a Boolean, which make no closure and need none
+of it. So a block whose temporaries need the vector only for the fallback
+closures of the conditionals inside it -- no real block reaches one of them,
+which would be made on those paths too -- is split
+(`r[vm.compiler.inlined-temporaries-split]`): the capture analysis places
+those temporaries `Place::Split(slot)` (`capture::Walker::split_blocks`), and
+`lower_inline_block_body` lowers the block twice from the same tree. The
+first copy keeps every split temporary in its register and makes no
+vector. A conditional's fallback path in it (`lower_fallback_or_split`)
+makes the vector of each split block around it whose vector is not made
+yet, stores each split temporary's register into its slot and jumps to the
+same conditional's fallback path in the second copy of the outermost such
+block, where the temporaries live in the vector until the evaluation ends:
+a read there is a `LoadVector` into the temporary's own register, a write a
+`StoreVector`. The second copy begins with the first statement, initializer
+or resolution a jump comes from, so that it is no larger than it must be;
+the first copy jumps over it to the join, or, as a loop's body, straight to
+the loop's head, and both nil the temporaries and the vector register where
+the evaluation ends. A fallback path jumps at most once, so at most one
+second copy follows each split block, whatever the conditionals inside it.
+
+The jump lands mid-copy, so the two copies must agree on every register: both
+are lowered from the same tree with the same scratch marks, and the clobber
+analysis counts a read of a split temporary as a write of its register
+(`split_register_read`) in both, so both take the same protective copies.
+The landing label is keyed by the conditional's send and the set of blocks
+whose vectors exist (`fallback_labels`), since a fallback path inside nested
+split blocks exists once per combination. A loop in the second copy around
+such a conditional would have the jump enter it past its head, which the
+leftover analysis refuses (`bytecode::leftovers`): `lower_while` lowers it
+once more before the loop, as a fragment that runs the rest of the turn the
+jump left and goes on at the loop's head or its exit, the jump landing in the
+fragment.
+
+The size limit, `SPLIT_SIZE_LIMIT`, bounds the code the second copy adds:
+a block whose syntax nodes, those of the split blocks inside it counted
+twice, come to more than 128 keeps the vector at every evaluation, a turn
+of many statements gaining little from the vector's one allocation
+(`goldens/language/block/inlined_temporaries_kept_past_the_split_limit.ns`).
+A body that grows past the instruction limit with its blocks split is
+compiled again with none split (`compiler::lower_family`,
+`Splitting::Refused`), so that splitting never makes a body too large that
+was not. Both copies of a statement keep its source position: a breakpoint
+patches each slot whose entry carries the statement, a step stops in
+whichever copy runs, and the debugger names each split temporary at its
+register over the first copy and at its vector slot over the second
+(`Collected::inlined`). The reference lowering inlines nothing and needs no
+split. A kept arm, run later in the same evaluation or in a later one, reads
+and writes the temporary of the evaluation that made it
+(`goldens/language/block/inlined_temporaries_kept_and_run_later.ns`), and a
+turn that ran the fallback path keeps nothing once it ends
+(`goldens/library/weak/a_kept_arms_turn_keeps_nothing_once_it_ends.ns`).
+
+What it moved (an interim measurement, one pinned release build a side,
+three rounds, affinity to the performance cores): `bench_running_maximum`
+at `--iterations 15`, whose loop body's temporary a conditional's arm
+writes, 4.64 to 5.25 ms before and 3.52 to 3.59 ms after (-24%); CD and
+Havlak at `--iterations 3`, 320 to 323 ms and 334 to 346 ms before, 321 to
+323 ms and 338 to 344 ms after, within their spread; `bench_while` and
+`bench_loop` unchanged.
 
 What it moved, on CD, whose `RedBlackTree>>findNode:` and `treeAt:insert:`
 loop over `[current notNil] whileTrue: [ | comparisonResult | … ]` and

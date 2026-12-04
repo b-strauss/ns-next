@@ -1,0 +1,26 @@
+/// A running maximum of absolute values, the loop body's temporary written
+/// in a conditional's arm: the shape whose inlined block splits, so that
+/// the paths on which every receiver is a Boolean make no vector.
+class BenchRunningMaximum = Object new (
+  |
+    largest ::= 0.
+  |
+) (
+  public main: p args: a = (
+    |
+      index ::= 0.
+    |
+    [index < 500000] whileTrue: [
+      |
+        value
+      |
+      value:: index * 7919 \\ 100003 - 50000.
+      value < 0 ifTrue: [value:: value negated].
+      value > largest ifTrue: [largest:: value].
+      index:: index + 1.
+    ].
+    p transcript
+        show: largest printString;
+        newLine.
+  )
+)

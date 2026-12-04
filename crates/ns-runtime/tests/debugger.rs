@@ -1826,6 +1826,110 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A loop body whose temporary `seen` a conditional's arm writes: the
+/// receiver is `true` on the first turn and, on the second, a keeper that
+/// runs the arm as a real closure -- so that under the optimized lowering
+/// the first turn runs the block's first copy, `seen` in its register,
+/// and the second the copy the fallback path goes on in, `seen` in the
+/// turn's vector.
+const SPLIT_TEMPORARY: &str = indoc! {"
+    class Splitting = Object new () (
+      class Keeper = Object new () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      public run = (
+        | turn ::= 0. keeper = Keeper new. total ::= 0. |
+        [turn < 2] whileTrue: [
+          | seen receiver |
+          seen:: turn.
+          receiver:: turn = 0 ifTrue: [true] ifFalse: [keeper].
+          receiver ifTrue: [seen:: seen + 100].
+          total:: total + seen.
+          turn:: turn + 1
+        ].
+        ^total
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A breakpoint on a statement of a split block stops in both of its
+    /// copies, and each stop names the temporary where that copy keeps
+    /// it: its value is shown and an assignment to it is what the turn
+    /// goes on with.
+    // spec: vm.compiler.inlined-temporaries-split
+    fn a_split_blocks_temporary_is_shown_and_set_in_both_copies(lowering) {
+        let (mut interpreter, class) = interpreted(SPLIT_TEMPORARY, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let offset = line_start(SPLIT_TEMPORARY, "total:: total + seen.");
+        let (shown_values, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Splitting", vec![offset]),
+            |remote| {
+                let (id, _) = resolved(&expect_breakpoints(remote, "Splitting"));
+                let mut shown_values = Vec::new();
+                for written in ["1000", "2000"] {
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let shown = variables(remote, Command::Variables { frame: 0 });
+                    shown_values.push(value_of(&shown, "seen").label.clone());
+                    match request(
+                        remote,
+                        Command::SetVariable {
+                            frame: 0,
+                            name: String::from("seen"),
+                            expression: String::from(written),
+                        },
+                    ) {
+                        Event::VariableSet(_) => {}
+                        other => panic!("seen was expected to be set, not {other:?}"),
+                    }
+                    continue_stopped(remote);
+                }
+                shown_values
+            },
+        );
+        assert_eq!(shown_values, ["100", "101"]);
+        assert_eq!(answered(&mut interpreter, result), 3000);
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A step over the conditional of a split block stops in its arm, and
+    /// the next at the statement after it in the copy the turn goes on in:
+    /// the first copy on the turn whose receiver is a Boolean, the second
+    /// on the one whose fallback path jumped there.
+    // spec: vm.compiler.inlined-temporaries-split
+    fn a_step_over_a_split_blocks_conditional_stops_in_the_copy_it_goes_on_in(lowering) {
+        let (mut interpreter, class) = interpreted(SPLIT_TEMPORARY, lowering);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let offset = line_start(SPLIT_TEMPORARY, "receiver ifTrue:");
+        let (statements, result) = debugged_in(
+            &mut interpreter,
+            &instance,
+            |remote| set_breakpoints(remote, "Splitting", vec![offset]),
+            |remote| {
+                let (id, _) = resolved(&expect_breakpoints(remote, "Splitting"));
+                let mut statements = Vec::new();
+                for _ in 0..2 {
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    for _ in 0..2 {
+                        step(remote, Command::StepOver);
+                        statements.push(top_statement(remote, SPLIT_TEMPORARY));
+                    }
+                    continue_stopped(remote);
+                }
+                statements
+            },
+        );
+        let turn = ["seen:: seen + 100", "total:: total + seen"];
+        assert_eq!(statements, [turn, turn].concat());
+        assert_eq!(answered(&mut interpreter, result), 201);
+    }
+}
+
 /// A block stored by a method that returned, evaluated afterwards and
 /// stopped in a loop inside it. It reads `limit`, which the optimized
 /// lowering copies into it and the reference lowering reads from the

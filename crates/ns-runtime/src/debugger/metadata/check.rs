@@ -419,11 +419,28 @@ fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(
                         ));
                     }
                     // Its statements are the ones a step out of it passes.
+                    // A block inside a split block is lowered once in each
+                    // of its copies (`r[vm.compiler.inlined-temporaries-split]`),
+                    // so a statement of it may lie in another copy's
+                    // range of the same block instead.
+                    let held_by_a_copy = |start: u32| {
+                        metadata
+                            .block_sends
+                            .iter()
+                            .flat_map(|entry| entry.blocks.iter())
+                            .any(|other| {
+                                other.span == taken.span
+                                    && matches!(
+                                        &other.place,
+                                        BlockPlace::Inline(range) if range.contains(&start)
+                                    )
+                            })
+                    };
                     let outside = metadata.statements.iter().find(|statement| {
                         taken.span.start <= statement.span.start
                             && statement.span.end <= taken.span.end
                             && !statement.instructions.is_empty()
-                            && !instructions.contains(&statement.instructions.start)
+                            && !held_by_a_copy(statement.instructions.start)
                     });
                     if let Some(statement) = outside {
                         return Err(format!(

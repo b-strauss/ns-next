@@ -749,4 +749,99 @@ fn a_while_loop_with_block_temporaries_is_inlined() {
     );
 }
 
+/// The instructions of `instructions` control reaches from the entry when
+/// every guard of an inlined form finds a Boolean: a `JumpIfNotBoolean`'s
+/// target, the fallback path, is never followed.
+fn boolean_path(instructions: &[Instruction]) -> Vec<usize> {
+    let mut reached = vec![false; instructions.len()];
+    let mut pending = vec![0usize];
+    while let Some(index) = pending.pop() {
+        if index >= instructions.len() || reached[index] {
+            continue;
+        }
+        reached[index] = true;
+        let (target, falls) = match &instructions[index] {
+            Instruction::Jump { target } => (Some(*target), false),
+            Instruction::JumpIfNotBoolean { .. } => (None, true),
+            Instruction::BranchIfFalse { target, .. }
+            | Instruction::BranchIfTrue { target, .. }
+            | Instruction::IntegerBinary { target, .. } => (Some(*target), true),
+            Instruction::SendMirror { failure, .. } => (Some(*failure), true),
+            Instruction::Return { .. }
+            | Instruction::ImplicitReturn { .. }
+            | Instruction::NonLocalReturn { .. }
+            | Instruction::SignalNonBoolean { .. } => (None, false),
+            _ => (None, true),
+        };
+        if falls {
+            pending.push(index + 1);
+        }
+        if let Some(target) = target {
+            pending.push(target as usize);
+        }
+    }
+    (0..instructions.len())
+        .filter(|index| reached[*index])
+        .collect()
+}
+
+/// A running maximum of absolute values: the loop body's temporary is
+/// written in a conditional's arm, which a receiver that is no Boolean
+/// runs as a real closure. Its block splits: the paths on which every
+/// receiver is a Boolean keep the temporary in its register and make no
+/// vector, and only the fallback path makes the turn's vector and goes on
+/// in the block's second copy, which reads it there.
+// spec: vm.compiler.inlined-temporaries-split
+#[test]
+fn a_split_blocks_boolean_path_makes_and_reads_no_vector() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          largestOf: items = (
+            | index ::= 1. largest ::= 0. |
+            [index <= items size] whileTrue: [
+              | value |
+              value:: items at: index.
+              value < 0 ifTrue: [value:: value negated].
+              value > largest ifTrue: [largest:: value].
+              index:: index + 1.
+            ].
+            ^largest
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let code = method_code(&mut interpreter, &class, "largestOf:");
+    let instructions = code.instructions();
+    let is_vector = |instruction: &Instruction| {
+        matches!(
+            instruction,
+            Instruction::MakeVector { .. }
+                | Instruction::LoadVector { .. }
+                | Instruction::StoreVector { .. }
+        )
+    };
+    let on_the_path: Vec<&Instruction> = boolean_path(&instructions)
+        .into_iter()
+        .map(|index| &instructions[index])
+        .filter(|instruction| is_vector(instruction))
+        .collect();
+    assert!(
+        on_the_path.is_empty(),
+        "the Boolean path touches a vector: {on_the_path:?} in {instructions:?}"
+    );
+    assert!(
+        instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::MakeVector { .. })),
+        "the fallback path makes the turn's vector: {instructions:?}"
+    );
+    assert!(
+        instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::LoadVector { .. })),
+        "the second copy reads the temporary from the vector: {instructions:?}"
+    );
+}
+
 mod support;

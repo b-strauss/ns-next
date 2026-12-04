@@ -1,0 +1,4 @@
+rules = ["runtime.memory.weak", "vm.compiler.inlined-temporaries-fresh", "vm.compiler.inlined-temporaries-split"]
+stdout = '''
+nil
+'''
