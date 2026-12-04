@@ -587,6 +587,10 @@ simultaneous clause's futures resolved at its end. The capture analysis keys suc
 a block `BodyKey::Inlined(span)` and decides its temporaries' places as a frame's
 locals', counting only the loops inside the block, since each evaluation has its
 own; a block made in one evaluation is handed a copy or that evaluation's vector.
+Where an evaluation ends -- a loop left, a conditional's arm or a mirror send's
+failure block having given its value -- `end_inlined_temporaries` sets every
+temporary's register and the vector register to `nil`, so that the frame keeps
+nothing an ended evaluation held.
 The fallback closure of a conditional inside the block reaches its frame's own
 locals by reference, which would read a later evaluation's temporary, so it is
 handed the temporaries it needs as a converted block would be, and a temporary

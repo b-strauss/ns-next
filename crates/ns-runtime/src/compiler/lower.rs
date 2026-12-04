@@ -616,6 +616,11 @@ pub(crate) struct Lowerer<'a> {
     /// The stopped frame's variable places, for an evaluated expression
     /// and every block in it (`Enclosing::frame_variables`).
     frame_variables: Option<Rc<[VariablePlace]>>,
+    /// The inlined blocks with temporaries whose evaluation was lowered but
+    /// whose temporaries are not nilled yet, innermost last: the inlined
+    /// form that lowered each nils them where the block's evaluation ends,
+    /// once its value was read (`end_inlined_temporaries`).
+    ended_inlined: Vec<Span>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -788,6 +793,7 @@ impl<'a> Lowerer<'a> {
             enclosing_variable_names,
             enclosing_inlined_variable_names,
             frame_variables,
+            ended_inlined: Vec::new(),
         }
     }
 
@@ -2678,6 +2684,9 @@ impl<'a> Lowerer<'a> {
             self.close_statement(opened);
         }
         let end = self.here();
+        if in_scope.is_some() {
+            self.ended_inlined.push(block.span);
+        }
         if let (Some(start), Some(collected)) = (in_scope, self.collected.as_mut()) {
             let names = collected
                 .open_inlined
@@ -2777,6 +2786,43 @@ impl<'a> Lowerer<'a> {
         start
     }
 
+    /// The end of the evaluations of the inlined blocks with temporaries
+    /// lowered since `mark` (`ended_inlined`), where the inlined form that
+    /// lowered them has read their value: each temporary's register and
+    /// each block's vector register set to nil, so that the frame keeps
+    /// nothing an ended evaluation held, as a real block's activation keeps
+    /// nothing once it returned (`r[vm.compiler.inlined-temporaries-fresh]`,
+    /// `r[runtime.memory.weak]`). `emit` is false where no path reaches the
+    /// end, after a `repeat`. No operand is pending in one of these
+    /// registers: nothing outside a block names its temporaries, and its
+    /// value was moved or tested before.
+    fn end_inlined_temporaries(&mut self, mark: usize, emit: bool) {
+        let ended: Vec<Span> = self.ended_inlined.drain(mark..).collect();
+        if !emit {
+            return;
+        }
+        for span in ended {
+            let scope =
+                self.layout.inlined_scope(span).cloned().expect(
+                    "internal: an inlined block with temporaries the layout did not lay out",
+                );
+            for index in 0..scope.places.len() {
+                if let Location::Register(destination) = scope.location(super::local_index(index)) {
+                    self.emit(Instruction::LoadLiteral {
+                        destination,
+                        literal: BytecodeLiteral::Nil,
+                    });
+                }
+            }
+            if let Some(destination) = scope.vector_register {
+                self.emit(Instruction::LoadLiteral {
+                    destination,
+                    literal: BytecodeLiteral::Nil,
+                });
+            }
+        }
+    }
+
     /// `lower_inline_block_body`, the instructions the block lowered to
     /// pushed onto `blocks` as an inline block of the inlined form being
     /// lowered, when the metadata is collected.
@@ -2835,11 +2881,13 @@ impl<'a> Lowerer<'a> {
             target: 0,
         });
         self.next_scratch = mark;
+        let ended = self.ended_inlined.len();
         let true_result = on_true(self);
         self.emit(Instruction::Move {
             destination,
             source: true_result,
         });
+        self.end_inlined_temporaries(ended, true);
         let after_true_jump = self.emit(Instruction::Jump { target: 0 });
         let false_label = self.here();
         self.patch_target(false_jump, false_label);
@@ -2849,6 +2897,7 @@ impl<'a> Lowerer<'a> {
             destination,
             source: false_result,
         });
+        self.end_inlined_temporaries(ended, true);
         let after_false_jump = self.emit(Instruction::Jump { target: 0 });
         let fallback_label = self.here();
         self.patch_target(not_boolean_jump, fallback_label);
@@ -3050,11 +3099,13 @@ impl<'a> Lowerer<'a> {
         let failure_label = self.here();
         self.patch_target(failure_jump, failure_label);
         let mut blocks = Vec::new();
+        let ended = self.ended_inlined.len();
         let failure_result = self.lower_inline_block_measured(block, use_, &mut blocks);
         self.emit(Instruction::Move {
             destination,
             source: failure_result,
         });
+        self.end_inlined_temporaries(ended, true);
         let end_label = self.here();
         self.patch_target(after_send_jump, end_label);
         self.record_block_send(blocks, end_label, true);
@@ -3127,6 +3178,7 @@ impl<'a> Lowerer<'a> {
         let destination = self.emit_nil();
         let loop_start = self.here();
         let mut blocks = Vec::new();
+        let ended = self.ended_inlined.len();
         let guard = condition.map(|(condition, while_true)| {
             let guard_register =
                 self.lower_inline_block_measured(condition, ValueUse::Read, &mut blocks);
@@ -3161,6 +3213,9 @@ impl<'a> Lowerer<'a> {
             let end_label = self.here();
             self.patch_target(exit_jump, end_label);
         }
+        // Once, where the loop is left: a turn's temporaries are set afresh
+        // at the next turn's start, so nothing is nilled per turn.
+        self.end_inlined_temporaries(ended, guard.is_some());
         let end_label = self.here();
         self.record_block_send(blocks, end_label, true);
         destination

@@ -10650,7 +10650,18 @@ registers after its own vector register (`Layout::inlined`): the frame, and
 each conditional's fallback closure between the frame and the block, which
 lowers the block inline in turn. `lower_inline_block_body` starts each
 evaluation with the new vector, each other temporary set to `nil` and each
-initializer in declaration order (`begin_inlined_temporaries`).
+initializer in declaration order (`begin_inlined_temporaries`). Where an
+evaluation ends, each inlined form sets the block's temporaries' registers
+and its vector register to `nil` (`end_inlined_temporaries`): a conditional
+after its arm's `Move` into the result, a mirror send after its failure
+block's, and a loop once at its exit, which both its condition's and its
+body's reach -- nothing per turn, since the next turn sets them afresh. A
+real block's activation keeps nothing once it returned, and the collector's
+pre-pass never nils a named register (`bytecode::leftovers`), so without
+it the frame would keep the last evaluation's objects alive until the
+method returns, a `WeakArray` element the reference lowering clears
+surviving a collection
+(`goldens/library/weak/an_inlined_block_keeps_nothing_once_it_ends.ns`).
 
 What it moved, on CD, whose `RedBlackTree>>findNode:` and `treeAt:insert:`
 loop over `[current notNil] whileTrue: [ | comparisonResult | … ]` and

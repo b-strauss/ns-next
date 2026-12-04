@@ -1612,7 +1612,13 @@ evaluation, the fallback closure of a conditional inside the block
 among them, holds that evaluation's temporaries -- a copy, or that
 evaluation's vector -- and never the next one's; a temporary written
 inside such a conditional, or written after such a closure was made,
-lives in the vector. The debugger names each temporary over its block's
+lives in the vector. Where an evaluation of the block ends -- once a
+loop is left, and once a conditional's arm or a mirror send's failure
+block has given its value -- every register of its temporaries and its
+vector register are nil, so that the frame keeps nothing an ended
+evaluation held, as a block's activation keeps nothing once it returned
+(`runtime.memory.weak`); a loop sets them once, where it is left, never
+at each turn. The debugger names each temporary over its block's
 instructions only.
 
 Protects:

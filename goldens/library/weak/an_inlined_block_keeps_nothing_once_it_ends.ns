@@ -1,0 +1,96 @@
+/// A temporary of a block a loop, a conditional or `and:` evaluates holds
+/// its object only while the block runs: once the block has ended, an
+/// object only that temporary reached is reached by nothing, and a
+/// collection clears the WeakArray element and the Ephemeron key that
+/// name it. Each case stores its object through a method of its own, so
+/// that no register of `main:` but the block's temporary holds it: a loop
+/// body's temporary, a loop condition's, each arm of a conditional's, a
+/// temporary a block writes, which lives in a vector, and `and:`'s
+/// argument's.
+class AnInlinedBlockKeepsNothingOnceItEnds = Object new () (
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 6.
+      ephemeron = kernel Ephemeron new.
+      done ::= false.
+      turns ::= 0.
+    |
+    [done] whileFalse: [
+      |
+        body
+      |
+      body:: Object new.
+      self store: body in: weak at: 1.
+      done:: true.
+    ].
+    [
+      |
+        condition
+      |
+      condition:: Object new.
+      self store: condition in: weak at: 2.
+      turns:: turns + 1.
+      turns < 2.
+    ] whileTrue: [].
+    true ifTrue: [
+      |
+        chosen
+      |
+      chosen:: Object new.
+      self store: chosen in: weak at: 3.
+      nil.
+    ] ifFalse: [
+      nil.
+    ].
+    false ifTrue: [
+      nil.
+    ] ifFalse: [
+      |
+        other
+      |
+      other:: Object new.
+      self store: other in: weak at: 4.
+      nil.
+    ].
+    done ifTrue: [
+      |
+        boxed
+      |
+      [:object | boxed:: object] value: Object new.
+      self store: boxed in: weak at: 5.
+      nil.
+    ].
+    done and: [
+      |
+        key
+      |
+      key:: Object new.
+      self store: key in: weak at: 6.
+      self keyed: ephemeron by: key.
+      true.
+    ].
+    kernel garbageCollect.
+    1 to: 6 do: [:index |
+      transcript
+          show: (weak at: index) printString;
+          newLine.
+    ].
+    transcript
+        show: ephemeron key printString;
+        newLine.
+  )
+
+  /// Stores `object` in `weak` at `index`.
+  store: object in: weak at: index = (
+    weak at: index put: object.
+  )
+
+  /// Gives `ephemeron` the key `key` and a value made at run time.
+  keyed: ephemeron by: key = (
+    ephemeron
+        key: key;
+        value: 'the' , ' value'.
+  )
+)
