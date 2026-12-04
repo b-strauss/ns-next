@@ -972,6 +972,20 @@ pub(crate) struct MachineLayout {
     pub(crate) application_value_slots_flag: i32,
     /// A row's instance header word's displacement from the row.
     pub(crate) application_instance_header_displacement: i32,
+    /// A row's display length's displacement from the row.
+    pub(crate) application_length_displacement: i32,
+    /// A row's own application word's displacement from the row.
+    pub(crate) application_own_word_displacement: i32,
+    /// A row's superclass application word's displacement from the row.
+    pub(crate) application_parent_displacement: i32,
+    /// A row's jump pointer's displacement from the row.
+    pub(crate) application_jump_displacement: i32,
+    /// A row's jump length's displacement from the row.
+    pub(crate) application_jump_length_displacement: i32,
+    /// A row's primary display address's displacement from the row.
+    pub(crate) application_primary_displacement: i32,
+    /// How many ancestors a primary display holds at most.
+    pub(crate) application_primary_length: i32,
     /// The header word's format bits of a class object, under
     /// `instance_format_bits`.
     pub(crate) class_format: i32,
@@ -2844,6 +2858,12 @@ pub(crate) fn nil_word() -> u64 {
     Word::NIL.bits()
 }
 
+/// The word a class object's application field holds for the application
+/// at `index`, which a display's entries are (`MixinApplication::display`).
+fn application_word(index: ApplicationIndex) -> u64 {
+    count_word(index.index()).bits()
+}
+
 fn count_value<'gc>(count: usize) -> Value<'gc> {
     let count = i64::try_from(count).unwrap_or(SMALL_INTEGER_MAX);
     Value::small_integer(count.min(SMALL_INTEGER_MAX))
@@ -3613,6 +3633,10 @@ impl<'gc> Heap<'gc> {
         metaclass: ClassReference<'gc>,
         class: NewClass<'gc>,
     ) -> ClassReference<'gc> {
+        debug_assert!(
+            self.chain_step_conforms(&class.application, class.superclass),
+            "internal: a class object's superclass belongs to its application's superclass              (`r[vm.dispatch.class-chain-is-application-chain]`)"
+        );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
         let (object, fields) =
@@ -3634,6 +3658,10 @@ impl<'gc> Heap<'gc> {
         class: NewClass<'gc>,
         named: ClassReference<'gc>,
     ) -> ClassReference<'gc> {
+        debug_assert!(
+            self.chain_step_conforms(&class.application, class.superclass),
+            "internal: a class object's superclass belongs to its application's superclass              (`r[vm.dispatch.class-chain-is-application-chain]`)"
+        );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
         let named = self.store(Value::object(named));
@@ -3712,6 +3740,10 @@ impl<'gc> Heap<'gc> {
     pub fn allocate_self_referential_class(&mut self, class: NewClass<'gc>) -> ClassReference<'gc> {
         // It is an instance of itself, so its id is its own instances id.
         let dispatch_id = class.application.dispatch_ids.instances;
+        debug_assert!(
+            self.chain_step_conforms(&class.application, class.superclass),
+            "internal: a class object's superclass belongs to its application's superclass              (`r[vm.dispatch.class-chain-is-application-chain]`)"
+        );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
         let (object, fields) =
@@ -6232,6 +6264,32 @@ impl<'gc> Heap<'gc> {
         let index =
             ApplicationIndex::from_index(row).expect("more than u32::MAX applications in one heap");
         application.index = index;
+        // From the superclass's display: the superclass is registered,
+        // since every caller applies over an application it took from the
+        // table, and stays so while this one lives -- the collection keeps
+        // a live application's superclass links, and so every ancestor its
+        // display or its jump pointer names -- so that no display names an
+        // index freed and minted again (`docs/design/object-model.md`, "The
+        // display").
+        application.display = match &application.superclass {
+            Some(superclass) => {
+                debug_assert!(
+                    self.tables
+                        .applications
+                        .get(superclass.index().index())
+                        .and_then(Option::as_ref)
+                        .is_some_and(|entry| Rc::ptr_eq(entry, superclass)),
+                    "internal: an application is registered over a registered superclass"
+                );
+                self.display_over(superclass, index)
+            }
+            None => crate::mixin::Display {
+                length: 1,
+                primary: Rc::from([application_word(index)]),
+                jump: None,
+                jump_length: 0,
+            },
+        };
         application.instance_header = InstanceHeader::for_slots(
             application.dispatch_ids.instances,
             application.slot_count,
@@ -6294,6 +6352,49 @@ impl<'gc> Heap<'gc> {
             .flatten()
     }
 
+    /// The display of the application at `index` over `superclass`
+    /// (`mixin::Display`): one deeper, its own word appended to the
+    /// primary display while it lies there, the superclass's shared past
+    /// it, and Myers' jump pointer -- the
+    /// superclass's jump's jump where the superclass's jump spans as many
+    /// depths as that jump's own, the superclass otherwise.
+    fn display_over(
+        &self,
+        superclass: &MixinApplication,
+        index: ApplicationIndex,
+    ) -> crate::mixin::Display {
+        let parent = &superclass.display;
+        let length = parent.length + 1;
+        let primary = if parent.primary.len() < crate::mixin::PRIMARY_DISPLAY {
+            parent
+                .primary
+                .iter()
+                .copied()
+                .chain(std::iter::once(application_word(index)))
+                .collect()
+        } else {
+            Rc::clone(&parent.primary)
+        };
+        let skipped = parent
+            .jump
+            .and_then(|jump| self.application_ref(jump))
+            .filter(|jump| {
+                jump.display.jump.is_some()
+                    && parent.length - parent.jump_length
+                        == jump.display.length - jump.display.jump_length
+            });
+        let (jump, jump_length) = match skipped {
+            Some(jump) => (jump.display.jump, jump.display.jump_length),
+            None => (Some(superclass.index()), parent.length),
+        };
+        crate::mixin::Display {
+            length,
+            primary,
+            jump,
+            jump_length,
+        }
+    }
+
     /// What the application id table records of `application`, or of a row
     /// that holds none (`heap/application_ids.rs`).
     fn application_row(application: Option<&MixinApplication>) -> application_ids::Row {
@@ -6303,6 +6404,10 @@ impl<'gc> Heap<'gc> {
                 instance_header: 0,
                 slot_base: 0,
                 value_slots: false,
+                display: crate::mixin::Display::default(),
+                own_word: 0,
+                parent_word: 0,
+                jump_word: 0,
             },
             |application| application_ids::Row {
                 dispatch_id: application.dispatch_ids.instances,
@@ -6315,6 +6420,13 @@ impl<'gc> Heap<'gc> {
                 },
                 slot_base: application.own_slot_base,
                 value_slots: application.inherits_value,
+                display: application.display.clone(),
+                own_word: application_word(application.index()),
+                parent_word: application
+                    .superclass
+                    .as_ref()
+                    .map_or(0, |superclass| application_word(superclass.index())),
+                jump_word: application.display.jump.map_or(0, application_word),
             },
         )
     }
@@ -6756,6 +6868,42 @@ impl<'gc> Heap<'gc> {
     pub(crate) fn class_application_word_or_vacant(&self, class: ClassReference<'gc>) -> u64 {
         self.class_application_word(class)
             .unwrap_or(crate::interpreter::inline_cache::cells::VACANT_GUARD)
+    }
+
+    /// Whether a class object of `application` whose superclass is
+    /// `superclass` keeps the class objects' chain the applications'
+    /// chain at its step: `superclass`'s application is `application`'s
+    /// superclass, or both are none
+    /// (`r[vm.dispatch.class-chain-is-application-chain]`).
+    fn chain_step_conforms(
+        &self,
+        application: &crate::mixin::MixinApplication,
+        superclass: Option<ClassReference<'gc>>,
+    ) -> bool {
+        let held = superclass.map(|superclass| self.class_application_index(superclass));
+        match (&application.superclass, held) {
+            (None, None) => true,
+            (Some(expected), Some(held)) => held == Some(expected.index()),
+            _ => false,
+        }
+    }
+
+    /// A debug build's check, where a class object was made or changed,
+    /// that its step of the chain conforms (`chain_step_conforms`): the
+    /// receiver's display answers for the class objects' chain only so
+    /// (`receiver_has_level`). A class object without an application has
+    /// no step yet.
+    #[track_caller]
+    pub(crate) fn debug_check_class_chain(&self, class: ClassReference<'gc>) {
+        if cfg!(debug_assertions)
+            && let Some(application) = self.class_application_entry(class)
+        {
+            assert!(
+                self.chain_step_conforms(application, self.class_superclass(class)),
+                "internal: the superclass of a class object of {} belongs to another                  application than its application's superclass                  (`r[vm.dispatch.class-chain-is-application-chain]`)",
+                application.mixin.name
+            );
+        }
     }
 
     /// Whether `class` conforms to its application as a `Regular`
@@ -8173,6 +8321,11 @@ impl<'gc> Heap<'gc> {
     ) -> bool {
         if !self.class_install_application(class, application) {
             return false;
+        }
+        // A caller that sets both sets the superclass first; a placeholder
+        // without one has no step to check yet.
+        if self.class_superclass(class).is_some() {
+            self.debug_check_class_chain(class);
         }
         let dispatch_id = self.header_dispatch_id(class);
         let ranges = self.space.occupied();
@@ -10157,13 +10310,19 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Whether `receiver`'s application chain -- its class's application
-    /// and every superclass's, read through the class words -- contains the
-    /// application whose full-width index is `level`: whether it still has
-    /// the slots of the level some code was compiled against. An immediate
-    /// has no such chain and answers `false`, as does `UNREGISTERED`. The
-    /// one walk of the cold checks of every slot access whose index was
-    /// decided without looking at the receiver (`docs/design/object-model.md`,
-    /// "what a slot access checks").
+    /// and every superclass's -- contains the application whose
+    /// full-width index is `level`: whether it still has the slots of the
+    /// level some code was compiled against. An immediate has no such
+    /// chain and answers `false`, as does `UNREGISTERED`. The one test of
+    /// the cold checks of every slot access whose index was decided
+    /// without looking at the receiver (`docs/design/object-model.md`,
+    /// "what a slot access checks"), and of the push's guard.
+    ///
+    /// One compare of the receiver's application's display
+    /// (`MixinApplication::display`) at `level`'s depth, whatever the
+    /// chain's length: the class objects' chain and the applications'
+    /// chain are one (`r[vm.dispatch.class-chain-is-application-chain]`),
+    /// so the display answers what a walk of the class objects would.
     ///
     /// The level's successor passes as well: an activation entered before
     /// an edit holds the old level, and an edit that reached the install
@@ -10176,16 +10335,48 @@ impl<'gc> Heap<'gc> {
         if level == ApplicationIndex::UNREGISTERED {
             return false;
         }
-        let successor = self.successor(level);
-        let mut current = Some(self.object_class(object));
-        while let Some(class) = current {
-            let held = self.class_application_index(class);
-            if held == Some(level) || (successor.is_some() && held == successor) {
-                return true;
-            }
-            current = self.class_superclass(class);
+        let Some(held) = self.class_application_index(self.object_class(object)) else {
+            return false;
+        };
+        if held == level {
+            return true;
         }
-        false
+        let Some(application) = self.application_ref(held) else {
+            return false;
+        };
+        let has = |level: ApplicationIndex| {
+            self.application_ref(level).is_some_and(|ancestor| {
+                self.ancestor_at(application, ancestor.display.length)
+                    == Some(application_word(level))
+            })
+        };
+        has(level) || self.successor(level).is_some_and(has)
+    }
+
+    /// The application word of the ancestor of `application`, itself
+    /// included, whose display's length is `length`, `None` where it is
+    /// deeper than `application`:
+    /// the primary display's entry below `PRIMARY_DISPLAY`, past it a walk
+    /// that takes the jump pointer wherever it lands no shallower than the
+    /// target and the superclass otherwise, O(log depth) hops
+    /// (`mixin::Display`).
+    fn ancestor_at(&self, application: &MixinApplication, length: u32) -> Option<u64> {
+        if length == 0 || length > application.display.length {
+            return None;
+        }
+        if let Some(entry) = application.display.primary.get(length as usize - 1) {
+            return Some(*entry);
+        }
+        let mut current = application;
+        while current.display.length > length {
+            current = match current.display.jump {
+                Some(jump) if current.display.jump_length >= length => {
+                    self.application_ref(jump)?
+                }
+                _ => current.superclass.as_deref()?,
+            };
+        }
+        (current.display.length == length).then(|| application_word(current.index()))
     }
 
     /// The absolute field index a compiled `InitializeSlot`'s mixin-relative
@@ -11148,6 +11339,15 @@ impl<'gc> Heap<'gc> {
             application_value_slots_flag: small(application_ids::ROW_FLAG_VALUE_SLOTS),
             application_instance_header_displacement: application_ids::RowWord::InstanceHeader
                 .displacement(),
+            application_length_displacement: application_ids::RowWord::Length.displacement(),
+            application_own_word_displacement: application_ids::RowWord::OwnWord.displacement(),
+            application_parent_displacement: application_ids::RowWord::Parent.displacement(),
+            application_jump_displacement: application_ids::RowWord::Jump.displacement(),
+            application_jump_length_displacement: application_ids::RowWord::JumpLength
+                .displacement(),
+            application_primary_displacement: application_ids::RowWord::Primary.displacement(),
+            application_primary_length: i32::try_from(crate::mixin::PRIMARY_DISPLAY)
+                .expect("internal: the primary display's length is small"),
             class_format: small(header::CLASS_BITS),
             closure_format: small(header::CLOSURE_BITS),
             frame_format: small(header::FRAME_BITS),
@@ -14501,6 +14701,7 @@ mod tests {
         let level_facts = crate::mixin::LevelFacts::of_mixin(&mixin);
         let application = heap.register_application(crate::mixin::MixinApplication {
             index: crate::heap::ApplicationIndex::UNREGISTERED,
+            display: Default::default(),
             mixin,
             superclass: None,
             inherits_value: false,

@@ -4093,6 +4093,7 @@ fn rebuild_applications<'gc>(
             {
                 unreachable!("this object was filled in as a class record");
             }
+            context.mutator.heap.debug_check_class_chain(object);
             installed_order.push(pending_index);
             done[pending_index] = true;
             on_chain[pending_index] = false;
@@ -4227,6 +4228,7 @@ fn rebuild_metaclasses<'gc>(
         {
             unreachable!("this object was filled in as a metaclass record");
         }
+        heap.debug_check_class_chain(metaclass);
     }
     Ok(())
 }

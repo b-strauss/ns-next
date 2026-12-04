@@ -1488,6 +1488,63 @@ pub enum InstantiationRefusal {
     ClassObject,
 }
 
+/// How many ancestors an application's display holds by depth at most:
+/// those at depths 0 to 31 (`docs/design/object-model.md`, "The
+/// display"). HotSpot's primary display holds eight, for Java's flat
+/// hierarchies; a Newspeak chain spends two levels on `Top` and `Object`
+/// and one more on every `<:` clause, and the check reads one entry
+/// whatever the bound, while memory stays linear for any constant one.
+pub(crate) const PRIMARY_DISPLAY: usize = 32;
+
+/// An application's place in its chain (`MixinApplication::display`): its
+/// depth, the application words -- the `SmallInteger` a class object's
+/// application field holds -- of its ancestors at the first
+/// `PRIMARY_DISPLAY` depths, itself included where it lies among them, as
+/// many as its own chain has, and
+/// a jump pointer to an ancestor deeper ones are found through. An
+/// application has `level` among its ancestors exactly when `level`'s
+/// length is no greater than its own and the ancestor at `level`'s depth
+/// is `level`: read from `primary` below `PRIMARY_DISPLAY`, found by
+/// following jump pointers and superclass links past it. The jump
+/// pointers are Myers' skew-binary ones (Myers, "An applicative
+/// random-access stack", 1983), so that the ancestor at any depth is
+/// O(log depth) hops away, and the display is a constant number of words
+/// per application: an image chooses how deep its chains go, and what a
+/// load derives from one must stay linear in it
+/// (`r[image.bound.linear]`).
+#[derive(Debug, Clone)]
+pub(crate) struct Display {
+    /// The depth plus one: 1 for an application without a superclass, 0
+    /// for one never registered.
+    pub(crate) length: u32,
+    /// The ancestors' application words at depths 0 to the least of its
+    /// own depth and `PRIMARY_DISPLAY - 1`: `min(length, PRIMARY_DISPLAY)`
+    /// entries, so that a shallow application pays for its own depth
+    /// only, and those past `PRIMARY_DISPLAY` share their superclass's.
+    /// Machine code reads them through the address its row records, which
+    /// stays valid while the application lives and is never written.
+    pub(crate) primary: Rc<[u64]>,
+    /// The ancestor the jump pointer names, `None` for a root: the
+    /// superclass's jump's jump where the superclass's jump spans as many
+    /// depths as its own jump does, and the superclass otherwise.
+    pub(crate) jump: Option<crate::heap::ApplicationIndex>,
+    /// The length of the application `jump` names, 0 for none.
+    pub(crate) jump_length: u32,
+}
+
+impl Default for Display {
+    /// The display of an application never registered: no depth and no
+    /// ancestors.
+    fn default() -> Display {
+        Display {
+            length: 0,
+            primary: Rc::from([]),
+            jump: None,
+            jump_length: 0,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct MixinApplication {
     /// Its index in its heap's table, the full-width identity every class
@@ -1497,6 +1554,12 @@ pub struct MixinApplication {
     pub(crate) index: crate::heap::ApplicationIndex,
     pub mixin: Rc<Mixin>,
     pub superclass: Option<Rc<MixinApplication>>,
+    /// Where the application stands in its chain, from which whether it
+    /// has a level among its ancestors is decided without walking the
+    /// chain (`Display`; `docs/design/object-model.md`, "The display").
+    /// Set by `Heap::register_application`, never changed after, and never
+    /// written to an image.
+    pub(crate) display: Display,
     /// §3.1.1: whether this application's superclass chain reaches `Value`,
     /// which is what makes its instances value objects -- deeply immutable,
     /// equal by their state and free to be copied across an actor boundary.
@@ -2339,6 +2402,7 @@ mod application_chain_tests {
                 for _ in 0..DEPTH {
                     chain = Some(Rc::new(MixinApplication {
                         index: ApplicationIndex::UNREGISTERED,
+                        display: Default::default(),
                         mixin: Rc::clone(&mixin),
                         superclass: chain.take(),
                         inherits_value: false,

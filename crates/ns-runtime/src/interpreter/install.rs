@@ -725,6 +725,7 @@ impl<'gc> Mutator<'gc> {
             if !self.heap.class_install_application(class, Rc::clone(&new)) {
                 unreachable!("internal: the walk collects class objects");
             }
+            self.heap.debug_check_class_chain(class);
             // The applied mixin's code walks out from the named class's
             // context (§6.2), which a re-parenting that gave the named
             // class a body, or took it away, changed.

@@ -4057,6 +4057,7 @@ impl<'gc> Mutator<'gc> {
             .heap
             .register_application(crate::mixin::MixinApplication {
                 index: crate::heap::ApplicationIndex::UNREGISTERED,
+                display: Default::default(),
                 mixin: mixin.clone(),
                 superclass: superclass.cloned(),
                 inherits_value,
@@ -4704,6 +4705,96 @@ mod tests {
             assert_eq!(mutator.heap().successor(second), Some(third));
             assert_eq!(mutator.heap().successor(third), None);
             assert!(mutator.heap().receiver_has_level(receiver, first.index()));
+        });
+    }
+
+    /// A receiver's display answers every level of a chain a thousand
+    /// classes deep as a walk of its class objects does -- the levels in
+    /// the primary display and the ones past it, found through the jump
+    /// pointers: an instance of the deepest class has every level, one at
+    /// depth 40 only those up to its own, and none has the level of a
+    /// sibling, in the primary display's depths or past them.
+    // spec: vm.dispatch.class-chain-is-application-chain
+    #[test]
+    fn a_receivers_display_answers_every_level_of_a_deep_chain() {
+        const DEPTH: usize = 1001;
+        const MIDDLE: usize = 40;
+        let mut source = String::from(
+            "class Chain = Object new () (
+  public class C0 = Object new (| public s0 = 0. |) ()
+",
+        );
+        for level in 1..DEPTH {
+            source.push_str(&format!(
+                "  public class C{level} = C{} new (| public s{level} = {level}. |) ()
+",
+                level - 1
+            ));
+        }
+        source.push_str(&format!(
+            "  public class Sibling = C{} new (| public t = 0. |) ()
+",
+            MIDDLE - 1
+        ));
+        source.push_str(
+            "  public class ShallowSibling = C13 new (| public u = 0. |) ()
+) : ()
+",
+        );
+        let (mut interpreter, chain) = load(&source);
+        let module = expect_ok(interpreter.instantiate(&chain, &[]), "a Chain");
+        let mut classes = Vec::new();
+        for level in 0..DEPTH {
+            classes.push(expect_ok(
+                interpreter.send(&module, Symbol::intern(&format!("C{level}")), &[]),
+                "a level",
+            ));
+        }
+        let siblings = [
+            expect_ok(
+                interpreter.send(&module, Symbol::intern("Sibling"), &[]),
+                "a sibling",
+            ),
+            expect_ok(
+                interpreter.send(&module, Symbol::intern("ShallowSibling"), &[]),
+                "a shallow sibling",
+            ),
+        ];
+        let deepest = expect_ok(interpreter.instantiate(&classes[DEPTH - 1], &[]), "deepest");
+        let middle = expect_ok(interpreter.instantiate(&classes[MIDDLE], &[]), "middle");
+        interpreter.enter(|mutator| {
+            let level_of = |mutator: &Mutator<'_>, class: &Root| {
+                let class = mutator.fetch(class).as_object().expect("a class object");
+                mutator
+                    .heap()
+                    .class_application_index(class)
+                    .expect("an application")
+            };
+            let levels: Vec<_> = classes
+                .iter()
+                .map(|class| level_of(mutator, class))
+                .collect();
+            let (deepest, middle) = (mutator.fetch(&deepest), mutator.fetch(&middle));
+            for depth in [0, 14, 30, 31, 32, 33, 40, 41, 500, 999, 1000] {
+                let level = levels[depth];
+                assert!(mutator.heap().receiver_has_level(deepest, level), "{depth}");
+                assert_eq!(
+                    mutator.heap().receiver_has_level(middle, level),
+                    depth <= MIDDLE,
+                    "{depth}"
+                );
+            }
+            for (depth, level) in levels.iter().enumerate() {
+                assert!(
+                    mutator.heap().receiver_has_level(deepest, *level),
+                    "{depth}"
+                );
+            }
+            for sibling in &siblings {
+                let sibling = level_of(mutator, sibling);
+                assert!(!mutator.heap().receiver_has_level(deepest, sibling));
+                assert!(!mutator.heap().receiver_has_level(middle, sibling));
+            }
         });
     }
 

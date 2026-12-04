@@ -726,6 +726,7 @@ mod tests {
             let level_facts = LevelFacts::of_mixin(&mixin);
             let application = mutator.heap.register_application(MixinApplication {
                 index: crate::heap::ApplicationIndex::UNREGISTERED,
+                display: Default::default(),
                 mixin,
                 superclass: None,
                 inherits_value: false,

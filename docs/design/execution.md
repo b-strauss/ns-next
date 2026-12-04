@@ -14270,9 +14270,12 @@ the baseline JIT's foundation moved" that of the first two.
     overflow word -- a crafted image's index past them exits. A
     compiled call's prologue writes the frame's entered level, the
     current class's application, and the receiver's guard when the
-    receiver's own class is that level -- the push's first compare --
-    and `NONE` otherwise, which the cold check then records (`jit::sends`'
-    `own_slot_words`), so that a lazy getter called on an instance of
+    receiver's chain holds that level -- its own class's application,
+    the push's first compare, or the ancestor its application's display
+    names at the level's depth (`MacroAssembler::jump_unless_display_holds`;
+    object-model.md, "The display") -- and `NONE` otherwise, a
+    successor's level included, which the cold check then records
+    (`jit::sends`' `own_slot_words`), so that a lazy getter called on an instance of
     its own class calls no leaf. The
     exit's walk and a leaf's view of a frame leave both words alone for
     such code, which would otherwise throw a recorded guard away at

@@ -336,11 +336,12 @@ fn record_counted(macro_assembler: &mut MacroAssembler, argument_count: u16) {
 /// level is the current class's application, the class object's
 /// application word -- already the `SmallInteger` the header holds -- or
 /// `UNREGISTERED` for a class that names none; the guard is the
-/// receiver's when the receiver's own class is that level, the first
-/// compare of `Heap::receiver_has_level`, and none otherwise, so that the
-/// first own-slot access takes the cold check, which walks the receiver's
-/// chain for the level and records its guard (`jit::baseline`'s own-slot
-/// templates). Written here, once, rather than by the exit's walk, which
+/// receiver's when the receiver's chain holds that level -- its own
+/// class's application, or the entry of its application's display at
+/// the level's depth, as `Heap::receiver_has_level` decides -- and none
+/// otherwise, a successor's level included, so that the first own-slot
+/// access takes the cold check, which records its guard
+/// (`jit::baseline`'s own-slot templates). Written here, once, rather than by the exit's walk, which
 /// would throw a recorded guard away (`Heap::write_machine_frame`).
 /// Clobbers the flags, `scratch` and `spare`.
 fn own_slot_words(
@@ -381,9 +382,14 @@ fn own_slot_words(
         },
     );
     macro_assembler.load_application_word(spare, spare);
+    let matched = macro_assembler.assembler().label();
     let assembler = macro_assembler.assembler();
     assembler.compare(spare, scratch);
-    assembler.jump_if(Condition::NotEqual, recorded);
+    assembler.jump_if(Condition::Equal, matched);
+    // An inherited level: the receiver's display at the level's depth.
+    macro_assembler.jump_unless_display_holds(spare, scratch, entered_level, recorded);
+    let assembler = macro_assembler.assembler();
+    assembler.bind(matched);
     assembler.move_register(spare, receiver);
     assembler.add(spare, roles.object_space);
     assembler.load(

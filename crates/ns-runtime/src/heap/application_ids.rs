@@ -1,7 +1,7 @@
 //! What machine code reads of each application, by application index, in
 //! a reservation of its own (`docs/design/execution.md`, "Sends in machine
 //! code", "Stage 4: closures, non-local return, allocation and the
-//! barrier"): a row of four words (`RowWord`).
+//! barrier"): a row of sixteen words (`RowWord`), ten of them used.
 //!
 //! - The instances dispatch id. The megamorphic stub finds a `super` or
 //!   private lexical send's key -- S's or N's application, which its cell
@@ -16,6 +16,21 @@
 //!   own-slot instruction addresses the slots of the level its frame was
 //!   entered at, as `Heap::activation_slot_base` does.
 //! - The flags (`ROW_FLAG_VALUE_SLOTS`).
+//! - The display (`MixinApplication::display`): its length, the
+//!   application's own word, its superclass's, its jump pointer and that
+//!   pointer's length, and the address of the primary display, from
+//!   which a compiled prologue decides whether a receiver has the level
+//!   its frame is entered at as `Heap::receiver_has_level` does
+//!   (`docs/design/object-model.md`, "The display"). The primary
+//!   display stays in the application's own allocation, as long as its
+//!   chain up to `PRIMARY_DISPLAY` entries, which the application table's
+//!   `Rc` keeps for as long as the row names it and which nothing ever
+//!   writes: rows of a fixed size would make every application pay for
+//!   the longest, and machine code only reads it, through a pointer no
+//!   Rust reference to `Mutator` covers
+//!   (`r[vm.machine.machine-words-outside-mutator]`). A vacant row's
+//!   length is 0, which no display has, so that machine code follows no
+//!   word of one.
 //!
 //! The table is a copy of what the application table records, written
 //! wherever a row of it is: `Heap::register_application` writes the row
@@ -41,7 +56,7 @@
 
 use ns_memory::Reservation;
 
-use crate::mixin::DispatchId;
+use crate::mixin::{DispatchId, Display};
 
 /// The words of a row, in order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -54,6 +69,20 @@ pub(crate) enum RowWord {
     SlotBase = 2,
     /// The flags (`ROW_FLAG_VALUE_SLOTS`).
     Flags = 3,
+    /// The display's length, a plain number, or 0 for a vacant row.
+    Length = 4,
+    /// The application's own word, as a class object's application field
+    /// holds it.
+    OwnWord = 5,
+    /// The superclass application's word, or 0.
+    Parent = 6,
+    /// The jump pointer's application word, or 0.
+    Jump = 7,
+    /// The length of the jump pointer's application, a plain number.
+    JumpLength = 8,
+    /// The address of the primary display's first entry, or 0 for a
+    /// vacant row.
+    Primary = 9,
 }
 
 #[cfg(ns_jit)]
@@ -64,11 +93,12 @@ impl RowWord {
     }
 }
 
-/// The words of a row.
-const ROW_WORDS: usize = 4;
+/// The words of a row: the ten `RowWord`s and six unused, so that a row's
+/// offset is a shift of its index.
+const ROW_WORDS: usize = 16;
 
 /// How far an application index is shifted to be its row's byte offset.
-pub(crate) const ROW_SHIFT: u8 = 5;
+pub(crate) const ROW_SHIFT: u8 = 7;
 
 /// The bytes of one row.
 const ROW_BYTES: usize = ROW_WORDS * 8;
@@ -79,7 +109,9 @@ const _: () = assert!(
         && RowWord::DispatchId as usize == 0
         && RowWord::InstanceHeader as usize == 1
         && RowWord::SlotBase as usize == 2
-        && RowWord::Flags as usize == ROW_WORDS - 1
+        && RowWord::Flags as usize == 3
+        && RowWord::Length as usize == 4
+        && (RowWord::Primary as usize) < ROW_WORDS
 );
 
 /// The flag of an application whose instances' slots take §3.1.1's
@@ -89,7 +121,7 @@ const _: () = assert!(
 pub(crate) const ROW_FLAG_VALUE_SLOTS: u64 = 1;
 
 /// What a row records of an application -- or of none, the zeros.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Row {
     /// The instances dispatch id.
     pub(crate) dispatch_id: DispatchId,
@@ -106,12 +138,20 @@ pub(crate) struct Row {
     pub(crate) slot_base: usize,
     /// `MixinApplication::inherits_value`.
     pub(crate) value_slots: bool,
+    /// `MixinApplication::display`.
+    pub(crate) display: Display,
+    /// The application's own word.
+    pub(crate) own_word: u64,
+    /// The superclass application's word, or 0.
+    pub(crate) parent_word: u64,
+    /// The jump pointer's application word, or 0.
+    pub(crate) jump_word: u64,
 }
 
 impl Row {
     /// The row's words, in `RowWord` order.
     fn words(self) -> [u64; ROW_WORDS] {
-        [
+        let fixed = [
             u64::from(self.dispatch_id.bits()),
             self.instance_header,
             self.slot_base as u64,
@@ -120,11 +160,24 @@ impl Row {
             } else {
                 0
             },
-        ]
+        ];
+        let mut words = [0; ROW_WORDS];
+        words[..4].copy_from_slice(&fixed);
+        words[RowWord::Length as usize] = u64::from(self.display.length);
+        words[RowWord::OwnWord as usize] = self.own_word;
+        words[RowWord::Parent as usize] = self.parent_word;
+        words[RowWord::Jump as usize] = self.jump_word;
+        words[RowWord::JumpLength as usize] = u64::from(self.display.jump_length);
+        words[RowWord::Primary as usize] = if self.display.primary.is_empty() {
+            0
+        } else {
+            self.display.primary.as_ptr() as u64
+        };
+        words
     }
 }
 
-/// The most rows the table records: room for 4,194,304 applications, 128
+/// The most rows the table records: room for 4,194,304 applications, 512
 /// MiB of address space, past the ids the header word's 22-bit guard
 /// field can mint (`DispatchId::LIMIT`), so that only applications
 /// without an id of their own fall past it.

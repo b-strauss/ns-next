@@ -2175,6 +2175,27 @@ safepoint -- is rewritten within that same collection.
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.lookup`](runtime.md#r-runtime.lookup)
 
+r[vm.dispatch.class-chain-is-application-chain]
+A class object's superclass is a class object of its application's
+superclass application, and a class object whose application has no
+superclass has none, wherever a class object is made or its superclass
+or application changes -- by an instantiation of a declaration, a `<:`
+clause's level, a metaclass, the bootstrap, an install's re-application
+and re-parenting and a load -- once the change is whole; so that the
+chain of a class object's superclasses and the chain of its
+application's superclass applications name the same applications in the
+same order, and each application's display -- its depth, its ancestors
+at the first thirty-two depths, no more than its own chain has, and a
+jump pointer to an ancestor, at most a constant number of words, so that
+what a load derives stays linear in the image -- answers whether a receiver has a level as a walk of the
+receiver's class objects would. A display names only applications its
+own application keeps alive, so that no entry names an index freed and
+given to another application.
+
+Protects: [`runtime.slot.guard`](runtime.md#r-runtime.slot.guard),
+[`runtime.slot.read`](runtime.md#r-runtime.slot.read),
+[`runtime.slot.write`](runtime.md#r-runtime.slot.write)
+
 r[vm.dispatch.slot-guard-checked]
 Every slot access whose index was decided without looking at the
 receiver -- the own-slot instructions, a private or super slot accessor,
@@ -2183,7 +2204,8 @@ class slot, a nested class's hidden slot read by a private or `super`
 chain's stub -- first checks a guard recorded only for a receiver verified
 to have the level, against the level the activation was entered at by
 full-width index or that level's recorded successor, then the verified
-pair, then a walk of the receiver's chain; the slot base comes from that
+pair, then the receiver's application's display at the level's depth;
+the slot base comes from that
 same entered level, and a failed check raises an ordinary error rather
 than writing another layout. The nested-class stub's check is the one
 compare of the receiver's guard with the guard its entry recorded, and a
@@ -2803,7 +2825,10 @@ with relaxed order but for the request word's atomic changes, the entry
 block, eden's cursor, the cells, the id and entry tables, the budget
 rows and the reservations of the object space and the activation stack,
 whose addresses come from each reservation's own base, no view of a
-reservation alive while machine code runs.
+reservation alive while machine code runs; and the applications'
+primary displays, which machine code only reads, in allocations of
+their own that nothing writes while an application table's row names
+them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.object`](language/semantics.md#r-semantics.object)
@@ -3373,6 +3398,7 @@ rules whose breach it finds.
 | origin guard and move epoch | debug | Every handle carries the heap that minted it and the move epoch it was minted in; storing, comparing or reading one of another heap or an older epoch aborts. | `vm.heap.collection-only-at-safepoint`, `vm.handle.nothing-carried-across-safepoint`, `vm.handle.space-relative`, `vm.handle.stored-only-when-current`, `vm.handle.only-where-rewritable`, `vm.handle.debugger-holds-no-bare-handle` |
 | vacated nursery poison | debug | A scavenge fills the nursery space it vacated with poison, so a word left naming it reads poison where it is next used. | `vm.heap.barrier`, `vm.heap.no-forwarder-reached`, `vm.heap.weak-settled-before-compaction`, `vm.heap.weak-settled-before-nursery-vacated`, `vm.machine.allocation-as-interpreter` |
 | host entry checks | debug | The host entry asserts that the run loop is not already running, that the activation stack is as deep as it found it, that no suspension row is left and that no nested class's creation mark is outstanding. | `vm.heap.no-native-frame-below-safepoint`, `vm.activation.run-balanced`, `vm.activation.no-suspension-outlives-run`, `vm.activation.abandoned-continuation-undone` |
+| class chain check | debug | Every class object made, re-applied, re-parented or decoded, and every application a host sets on a class object with a superclass, is checked to have its superclass among the class objects of its application's superclass. | `vm.dispatch.class-chain-is-application-chain` |
 | mark bit check | debug | Every marking begins by checking that no object carries the mark bit. | `vm.heap.mark-bit-clear-outside-collection` |
 | forwarded survivor check | debug | Every handle a compaction forwards is checked to name a survivor. | `vm.heap.forwarding-table-exact` |
 | occupied-range check of marking | debug | Marking refuses every word it follows, and the clearing of weak slots every word it keeps, that names an offset outside the space's occupied ranges, so a stale or stray word is reported where it is first followed, not where it is next used. | `vm.heap.barrier`, `vm.heap.forwarding-table-exact`, `vm.handle.stored-only-when-current` |

@@ -6549,12 +6549,11 @@ const INHERITED_OWN_SLOTS: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// An own-slot instruction's cold check records the receiver's guard
-    /// in its frame, and the generic leaf's view of the frame keeps it: on
-    /// a `Base` each getter calls only the generic leaf, for its literal;
-    /// on a `Derived`, which the prologue does not verify, the first
-    /// own-slot instruction's cold check as well, and the second, after
-    /// the literal's leaf, hits.
+    /// The guard a frame records survives a leaf call: each getter calls
+    /// only the generic leaf, for its literal, on a `Base` and on a
+    /// `Derived` alike -- the prologue records a `Derived`'s guard from
+    /// its display, which holds the getter's level -- and the own-slot
+    /// instruction after the literal's leaf hits.
     // spec: vm.machine.own-slot-access-guarded
     fn an_own_slot_guard_survives_a_leaf_call(lowering) {
         let refused = |interpreter: &mut Interpreter| interpreter.set_literal_rows_refused(true);
@@ -6568,8 +6567,8 @@ ns_runtime::for_each_lowering! {
             assert_ran_in_machine_code(&statistics, "readAll:");
             assert_eq!(statistics.send_exits, 0, "every send stayed in machine code");
             assert_eq!(
-                statistics.leaf_calls, 3000,
-                "a literal's leaf per getter, and a cold check per `Derived` getter"
+                statistics.leaf_calls, 2000,
+                "a literal's leaf per getter, and no cold check"
             );
         }
     }
@@ -6639,14 +6638,13 @@ ns_runtime::for_each_lowering! {
                 statistics.compiled_calls
             );
             // The five initializer invocations a turn hit their cells
-            // inline; only the cold check of `Point`'s first own slot on a
-            // `Point3`, whose own class is not the level its frame was
-            // entered at, calls a leaf.
+            // inline, and `Point`'s initializer on a `Point3` records its
+            // guard from the receiver's display: no leaf is called.
             assert_eq!(
-                statistics.leaf_calls, 1000,
+                statistics.leaf_calls, 0,
                 concat!(
-                    "each instance is bumped inline and initialized through its cells, and only ",
-                    "one own-slot check a turn is called"
+                    "each instance is bumped inline and initialized through its cells, and no ",
+                    "own-slot check is called"
                 )
             );
         }

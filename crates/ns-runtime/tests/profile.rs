@@ -1870,6 +1870,76 @@ fn an_instantiation_over_eight_or_nine_clauses_runs_no_clause_check_in_machine_c
     }
 }
 
+/// A chain of `depth` subclasses, each adding a slot, the deepest made
+/// `iterations` times.
+fn subclass_chain(depth: usize, iterations: usize) -> String {
+    let mut classes = String::from(
+        "  class C0 = Object new (| public s0 ::= 0. |) ()
+",
+    );
+    for level in 1..depth {
+        classes.push_str(&format!(
+            "  class C{level} = C{previous} new (| public s{level} ::= {level}. |) ()
+",
+            previous = level - 1
+        ));
+    }
+    let last = depth - 1;
+    formatdoc! {"
+        class Chain = Object new () (
+        {classes}
+          public run = (
+            | sum ::= 0. |
+            1 to: {iterations} do: [:index | sum:: sum + C{last} new s{last}].
+            ^sum
+          )
+        )
+    "}
+}
+
+/// The own-slots leaf's calls `profile` counted.
+fn own_slots_calls(profile: &Profiled) -> u64 {
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::OwnSlots)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// An instantiation of a class twenty or forty subclasses deep, over
+/// eight `<:` clauses, or a thousand subclasses deep, calls no own-slots
+/// leaf per `new` in machine code: each inherited level's initializer is
+/// entered on a receiver whose own class is another, and its prologue
+/// records the receiver's guard from the receiver's application's
+/// display -- its primary display for the levels at the first
+/// thirty-two depths, a walk of jump pointers for the deeper ones -- where it once
+/// left the first own-slot access to the leaf, a call per inherited level
+/// per `new`.
+// spec: vm.dispatch.class-chain-is-application-chain
+// spec: vm.machine.own-slot-access-guarded
+#[test]
+fn an_instantiation_of_a_deep_chain_calls_no_own_slots_leaf() {
+    let twenty = subclass_chain(20, 2000);
+    let forty = subclass_chain(40, 2000);
+    let thousand = subclass_chain(1001, 40);
+    for (source, expected, bound) in [
+        (twenty.as_str(), 38_000, 100),
+        (forty.as_str(), 78_000, 200),
+        (EIGHT_CLAUSES_MADE, 6000, 100),
+        (thousand.as_str(), 40_000, 5000),
+    ] {
+        let profile = profile_of(source, |_| {});
+        let calls = own_slots_calls(&profile);
+        assert!(
+            calls < bound,
+            "the own-slots leaf was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+        assert_eq!(run_answer(source, false), expected);
+        assert_eq!(run_answer(source, true), expected);
+    }
+}
+
 /// A class over forty `<:` clauses, no level of which runs code: `X new`
 /// passes the whole chain to its top, every clause's level read again.
 fn forty_clauses_passed() -> String {

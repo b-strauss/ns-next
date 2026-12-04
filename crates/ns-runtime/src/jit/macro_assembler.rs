@@ -26,6 +26,13 @@ use crate::bytecode::IntegerOperation;
 use crate::heap::machine_words::{MachineWord, MachineWords};
 use crate::trace_events::{Annotation, Architecture};
 
+/// How far a display's depth is shifted to be its entry's byte offset:
+/// an entry is one word (`mixin::Display::primary`).
+const DISPLAY_ENTRY_SHIFT: u8 = 3;
+
+/// The bytes of one display entry.
+const DISPLAY_ENTRY_BYTES: i32 = 1 << DISPLAY_ENTRY_SHIFT;
+
 /// The mask that strips `Heap::CLAUSES_VERIFIED` from the kind word an
 /// initializer is handed, every other bit kept: an immediate a 32-bit
 /// operand sign-extends to the whole word.
@@ -4018,6 +4025,116 @@ impl MacroAssembler {
                 displacement: layout.application_dispatch_id_displacement,
             },
         );
+    }
+
+    /// Falls through when the application whose word -- the
+    /// `SmallInteger` a class object's application field holds --
+    /// `application` holds has the application whose word `level` holds,
+    /// which `level_word` holds too, among its ancestors, itself included,
+    /// and jumps to `missing` otherwise, as `Heap::receiver_has_level`
+    /// decides (`mixin::Display`): the level's length compared, then the
+    /// primary display's entry, or, for a level past it, a walk up the
+    /// rows (`heap/application_ids.rs`) that takes the jump pointer where
+    /// it lands no shallower than the level and the superclass otherwise,
+    /// O(log depth) hops. A word past the rows' bound, or a vacant row,
+    /// whose length is 0, jumps to `missing` before any word of it is
+    /// followed, and so does a row shallower than the level, so that the
+    /// walk ends whatever the rows hold. Clobbers the flags,
+    /// `application`, `level` and the idiom scratch register.
+    pub(crate) fn jump_unless_display_holds(
+        &mut self,
+        application: Register,
+        level: Register,
+        level_word: Memory,
+        missing: Label,
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let word_at = |base: Register, displacement: i32| Memory { base, displacement };
+        self.assembler
+            .shift_right_arithmetic(application, layout.tag_bits);
+        self.load_application_row(application, missing);
+        self.assembler
+            .shift_right_arithmetic(level, layout.tag_bits);
+        self.load_application_row(level, missing);
+        let assembler = &mut self.assembler;
+        let (deep, compare) = (assembler.label(), assembler.label());
+        assembler.load(
+            Width::Word64,
+            level,
+            word_at(level, layout.application_length_displacement),
+        );
+        assembler.compare_immediate(level, 0);
+        assembler.jump_if(Condition::Equal, missing);
+        // Unsigned: a level deeper than the application is none of its
+        // ancestors.
+        assembler.compare_memory(
+            level,
+            word_at(application, layout.application_length_displacement),
+        );
+        assembler.jump_if(Condition::Above, missing);
+        assembler.compare_immediate(level, layout.application_primary_length);
+        assembler.jump_if(Condition::Above, deep);
+        // The primary display's entry at the level's depth, its length
+        // less one: the application is at least as deep, so its display
+        // holds that entry.
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(application, layout.application_primary_displacement),
+        );
+        assembler.shift_left(level, DISPLAY_ENTRY_SHIFT);
+        assembler.add(application, level);
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(application, -DISPLAY_ENTRY_BYTES),
+        );
+        assembler.jump(compare);
+        assembler.bind(deep);
+        let (top, parent, next, found) = (
+            assembler.label(),
+            assembler.label(),
+            assembler.label(),
+            assembler.label(),
+        );
+        assembler.bind(top);
+        assembler.compare_memory(
+            level,
+            word_at(application, layout.application_length_displacement),
+        );
+        assembler.jump_if(Condition::Equal, found);
+        assembler.jump_if(Condition::Above, missing);
+        assembler.compare_memory(
+            level,
+            word_at(application, layout.application_jump_length_displacement),
+        );
+        assembler.jump_if(Condition::Above, parent);
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(application, layout.application_jump_displacement),
+        );
+        assembler.jump(next);
+        assembler.bind(parent);
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(application, layout.application_parent_displacement),
+        );
+        assembler.bind(next);
+        assembler.shift_right_arithmetic(application, layout.tag_bits);
+        self.load_application_row(application, missing);
+        let assembler = &mut self.assembler;
+        assembler.jump(top);
+        assembler.bind(found);
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(application, layout.application_own_word_displacement),
+        );
+        assembler.bind(compare);
+        assembler.compare_memory(application, level_word);
+        assembler.jump_if(Condition::NotEqual, missing);
     }
 
     /// `row :=` the address of the application id table's row

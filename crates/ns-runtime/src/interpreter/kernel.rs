@@ -293,9 +293,8 @@ impl<'gc> Mutator<'gc> {
                 (Some(top), Some(top_application))
             };
             let application = self.apply_mixin(&mixin, super_application.as_ref());
-            if !self.heap.class_set_application(class, application) {
-                unreachable!("internal: a builtin class is a class object");
-            }
+            // The superclass first, so that the application's set finds the
+            // chain's step whole and checks it.
             let linked = match superclass {
                 Some(superclass) => self.heap.class_set_superclass(class, superclass),
                 None => self.heap.class_clear_superclass(class),
@@ -303,6 +302,10 @@ impl<'gc> Mutator<'gc> {
             if !linked {
                 unreachable!("internal: a builtin class is a class object");
             }
+            if !self.heap.class_set_application(class, application) {
+                unreachable!("internal: a builtin class is a class object");
+            }
+            self.heap.debug_check_class_chain(class);
             filled.push(kind);
         }
         // Recorded once the classes are filled, because it is read off

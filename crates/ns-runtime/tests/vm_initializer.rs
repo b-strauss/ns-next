@@ -9,7 +9,6 @@ use ns_runtime::{
     BuiltinClass, FrameKind, HostResult, HostSignal, Interpreter, Mixin, MixinApplication,
     NewClass, Root, SourceOrigin, Symbol, Value, ValueKind,
 };
-use ns_syntax::Span;
 
 fn load(source: &str) -> (Interpreter, Root) {
     let module = ns_syntax::parse(source).expect("parse");
@@ -203,58 +202,36 @@ fn a_factory_arity_mismatch_is_still_the_shared_error() {
 // absolute at compile time.
 // ---------------------------------------------------------------------------
 
-/// A bare `SlotDeclaration` with no initializer -- only its presence (for the
-/// slot count) matters here, exactly like `tests/mixin.rs`'s own helper of the
-/// same shape.
-fn slot_declaration(name: &str) -> ns_runtime::mixin::MixinSlot {
-    ns_runtime::mixin::MixinSlot::from_declaration(raw_slot_declaration(name))
-}
-
-fn raw_slot_declaration(name: &str) -> Rc<ns_syntax::ast::SlotDeclaration> {
-    Rc::new(ns_syntax::ast::SlotDeclaration {
-        access: None,
-        name: ns_syntax::ast::Identifier {
-            name: name.to_string(),
-            span: Span::new(0, 0),
-        },
-        type_annotation: None,
-        mutability: ns_syntax::ast::SlotMutability::Immutable,
-        initializer: None,
-        lazy: false,
-        access_before_lazy: false,
-        simultaneous: false,
-        comments: Vec::new(),
-        span: Span::new(0, 0),
-    })
-}
-
-/// A class object wrapping `application` directly -- built without
-/// `load_module`/`load_root_class` because the point of this
-/// test is to apply *one* mixin to two different superclass shapes, which
-/// `load_module` cannot do (it always builds a fresh `Mixin` per module).
+/// A class object of `mixin` applied over `superclass`'s application,
+/// its superclass `superclass`, as every class object's chain is its
+/// application's (`vm.dispatch.class-chain-is-application-chain`) --
+/// built without `load_module` because the point of the test is to apply
+/// *one* mixin to two different superclasses, which `load_module` cannot
+/// do (it always builds a fresh `Mixin` per module).
 fn make_class(
     interpreter: &mut Interpreter,
     class_of_class: BuiltinClass,
-    application: Rc<MixinApplication>,
-) -> Root {
+    mixin: &Rc<Mixin>,
+    superclass: &Root,
+) -> (Root, Rc<MixinApplication>) {
     interpreter.enter(|mutator| {
         let class_of_class = mutator.builtin_class(class_of_class);
-        // Deliberately no class-object superclass link: this test only
-        // checks where the mixin's *own* slot lands, never a superclass
-        // level's own slots, so `climb_levels` (which walks this field, not
-        // the application's) finding no level above this one is exactly
-        // right.
+        let Some(superclass) = mutator.fetch(superclass).as_object() else {
+            panic!("the superclass is a class object")
+        };
+        let superclass_application = mutator.heap().class_application(superclass);
+        let application = mutator.apply_mixin(mixin, superclass_application.as_ref());
         let class = mutator.heap_mut().allocate_class(
             class_of_class,
             NewClass {
-                application,
+                application: application.clone(),
                 enclosing: None,
                 declaring_class: None,
-                superclass: None,
+                superclass: Some(superclass),
                 builtin: None,
             },
         );
-        mutator.stash(Value::object(class))
+        (mutator.stash(Value::object(class)), application)
     })
 }
 
@@ -312,33 +289,39 @@ fn a_mixin_applied_to_different_superclasses_initializes_its_own_slot_at_each_on
             .clone()
     });
 
-    // Two structurally different superclass shapes for the same mixin: one
-    // application inherits two slots (own_slot_base must be 2), the other
-    // inherits none (own_slot_base must be 0).
-    let (a_application, b_application) = interpreter.enter(|mutator| {
-        let two_slots = Rc::new(Mixin {
-            slots: vec![slot_declaration("p"), slot_declaration("q")],
-            ..Mixin::empty(Symbol::intern("TwoSlots"))
-        });
-        let two_slot_super = mutator.apply_mixin(&two_slots, None);
-        let a_application = mutator.apply_mixin(&shared_mixin, Some(&two_slot_super));
-        let b_application = mutator.apply_mixin(&shared_mixin, None);
-        (a_application, b_application)
+    // Two structurally different superclasses for the same mixin, each a
+    // class object of its own application: one has two slots (own_slot_base
+    // must be 2), the other, `Object`, none (own_slot_base must be 0).
+    let two_slots_source = indoc! {"
+        class TwoSlots = Object new (| p = 1. q = 2. |) () : ()
+    "};
+    let two_slots = interpreter.load_module(
+        &ns_runtime::resolve(
+            ns_syntax::parse(two_slots_source).expect("parse"),
+            Rc::from(two_slots_source),
+            SourceOrigin::File(PathBuf::from("two.ns")),
+        )
+        .expect("resolve"),
+    );
+    let object = interpreter.enter(|mutator| {
+        let object = mutator.builtin_class(BuiltinClass::Object);
+        mutator.stash(Value::object(object))
     });
+    let (a_class, a_application) = make_class(
+        &mut interpreter,
+        BuiltinClass::Object,
+        &shared_mixin,
+        &two_slots,
+    );
+    let (b_class, b_application) = make_class(
+        &mut interpreter,
+        BuiltinClass::Object,
+        &shared_mixin,
+        &object,
+    );
     assert_ne!(
         a_application.own_slot_base, b_application.own_slot_base,
         "the setup must actually give the two applications different bases"
-    );
-
-    let a_class = make_class(
-        &mut interpreter,
-        BuiltinClass::Object,
-        a_application.clone(),
-    );
-    let b_class = make_class(
-        &mut interpreter,
-        BuiltinClass::Object,
-        b_application.clone(),
     );
 
     let a_instance = expect_ok(

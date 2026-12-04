@@ -11432,20 +11432,24 @@ const NESTED_MODULE: &str = indoc! {"
 /// (not yet implemented) nested-class accessor will eventually do for
 /// `Inner`. Built by hand because there is no other way yet to reach a
 /// nested mixin's own class object.
+/// A class object of `mixin` applied over `superclass`'s application,
+/// whose superclass is `superclass`, as every class object's chain is its
+/// application's (`vm.dispatch.class-chain-is-application-chain`).
 fn apply_and_wrap<'gc>(
     mutator: &mut Mutator<'gc>,
     class_of_class: ClassReference<'gc>,
     mixin: &Rc<Mixin>,
-    superclass: Option<&Rc<MixinApplication>>,
+    superclass: ClassReference<'gc>,
 ) -> ClassReference<'gc> {
-    let application = mutator.apply_mixin(mixin, superclass);
+    let superclass_application = mutator.heap().class_application(superclass);
+    let application = mutator.apply_mixin(mixin, superclass_application.as_ref());
     mutator.heap_mut().allocate_class(
         class_of_class,
         NewClass {
             application,
             enclosing: None,
             declaring_class: None,
-            superclass: None,
+            superclass: Some(superclass),
             builtin: None,
         },
     )
@@ -11539,16 +11543,7 @@ fn a_send_reaches_a_nested_mixins_method_after_a_snapshot_and_load() {
         // code the decoded mixin actually carries, not code compiled fresh
         // just now.
         let object_class = mutator.builtin_class(BuiltinClass::Object);
-        let object_application = mutator
-            .heap()
-            .class_application(object_class)
-            .expect("Object is a class object");
-        let inner_class = apply_and_wrap(
-            mutator,
-            object_class,
-            &inner_mixin,
-            Some(&object_application),
-        );
+        let inner_class = apply_and_wrap(mutator, object_class, &inner_mixin, object_class);
         mutator.stash(Value::object(inner_class))
     });
     let inner_instance = expect_ok(
@@ -12949,8 +12944,10 @@ fn a_class_object_without_a_metaclass_is_refused() {
     let result = interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
         let mixin = root_mixin_of(mutator.heap(), class);
-        let application = mutator.apply_mixin(&mixin, None);
         let object_class = mutator.builtin_class(BuiltinClass::Object);
+        // Applied over `Object`'s application, as its superclass is `Object`.
+        let object_application = mutator.heap().class_application(object_class);
+        let application = mutator.apply_mixin(&mixin, object_application.as_ref());
         let without: ClassReference = mutator.heap_mut().allocate_class(
             object_class,
             NewClass {

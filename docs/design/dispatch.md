@@ -589,8 +589,8 @@ walks, so the reference lowering stays the uncached oracle. `act`'s slot
 arm, for `Chain::Private` and `Chain::Super`, calls
 `Mutator::slot_level_holds` before `decide_slot_accessor`: the entry's
 guard compared with the receiver's, then the caches' verified (guard,
-level) pair, then a walk of the receiver's chain
-(`Heap::receiver_has_level`), and a receiver whose chain lacks the level
+level) pair, then the receiver's application's display
+(`Heap::receiver_has_level`; object-model.md, "The display"), and a receiver whose chain lacks the level
 raises `<receiver> no longer has the slots of <class>, which the slot
 accessor <selector> addresses`. A slot accessor that is the handler of a
 super send nothing understands is checked before `act`
