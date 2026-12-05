@@ -152,7 +152,9 @@ fn stress_suite_arguments(
 /// How long each stress suite's tests ran, summed, in seconds, in the
 /// stress group's run of 2026-11-30 on the development machine's 24 cores
 /// (each suite at the threads these weights gave before; `.temp/stress-<MODE>.log`):
-/// the weights by which `stress_threads` shares the threads out. Only
+/// the weights by which `stress_threads` shares the threads out, but
+/// `SWITCH`'s, scaled from `OPTIMIZE`'s by the two suites' wall times
+/// run alone on every thread on 2026-12-05 (31.2 s against 29.9 s). Only
 /// their ratios matter; a mode missing here weighs as the heaviest.
 const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
     ("MOVES", 1577),
@@ -171,7 +173,7 @@ const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
     ("BREAKPOINTS", 555),
     ("STEP", 1144),
     ("INSTALL", 403),
-    ("SWITCH", 400),
+    ("SWITCH", 418),
     ("NO_JIT", 380),
 ];
 
