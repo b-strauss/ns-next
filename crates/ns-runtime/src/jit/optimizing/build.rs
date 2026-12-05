@@ -136,7 +136,8 @@ pub(crate) fn build_inlined(
 /// reified frame enters the copy's twin"): the body's own returns --
 /// `Return` and `ImplicitReturn` -- are frame nodes, whose template writes
 /// the frame back first and divorces it, as the interpreter's pop does,
-/// and each send of the body's own that the copy inlined stores its
+/// and each send of the body's own that the copy inlined -- tested by a
+/// type-case, always inlined or entered without a test -- stores its
 /// program counter first (`Node::StoreProgramCounter`), as the
 /// interpreter's send does, so that the frame object holds the one the
 /// interpreter's would. A `ReturnSlotIfFilled` stays the slot's return:
@@ -721,6 +722,12 @@ struct Entry {
     /// What the callee's frame lays over that it binds nothing in
     /// (`Node::Overlay`).
     overlay: Vec<Range<u16>>,
+    /// The send that enters it without a test -- a `super` send, a
+    /// private lexical one at depth 0 or a `value` of a block the compile
+    /// eliminated -- whose program counter a sender on a reified frame
+    /// stores first, as the interpreter's send stores it; `None` for an
+    /// arm of a type-case, which stored it before its test.
+    unguarded_send: Option<(ScopeId, u32)>,
 }
 
 /// One step of a flat body (`Flat`).
@@ -968,6 +975,7 @@ impl<'snapshot> Flat<'snapshot> {
             sends: HashMap::new(),
             arm_applications: Vec::new(),
             inlined_sites: 0,
+            unguarded: vec![false; snapshots.len()],
         };
         laying.lay_out();
         let Laying {
@@ -1225,6 +1233,9 @@ struct Laying<'plan, 'snapshot> {
     arm_applications: Vec<ApplicationIndex>,
     /// The sites laid out as their arms.
     inlined_sites: u32,
+    /// Whether each scope is entered at its send without a test
+    /// (`Entry::unguarded_send`).
+    unguarded: Vec<bool>,
 }
 
 impl Laying<'_, '_> {
@@ -1254,7 +1265,10 @@ impl Laying<'_, '_> {
                     let snapshot = self.snapshots[scope.0 as usize];
                     if program_counter == 0 && scope != ScopeId::ROOT {
                         self.entries[scope.0 as usize] = self.steps.len();
-                        let entry = self.entry(scope);
+                        let mut entry = self.entry(scope);
+                        if self.unguarded[scope.0 as usize] {
+                            entry.unguarded_send = self.plan.scopes[scope.0 as usize].parent;
+                        }
                         self.steps.push((scope, 0, Pending::Enter(Box::new(entry))));
                     }
                     let index = program_counter as usize;
@@ -1280,6 +1294,7 @@ impl Laying<'_, '_> {
                             self.steps.push((scope, program_counter, pending));
                         }
                         Some(Lowered::Unguarded(LaidArm::Scope(callee))) => {
+                            self.unguarded[callee.0 as usize] = true;
                             work.push(Work::Scope {
                                 scope: callee,
                                 program_counter: 0,
@@ -1751,6 +1766,7 @@ impl Laying<'_, '_> {
                 callee.exit_words(),
                 physical(callee.offset, named_end)..u16::MAX,
             ],
+            unguarded_send: None,
         }
     }
 
@@ -1822,6 +1838,7 @@ impl Laying<'_, '_> {
                 callee.exit_words(),
                 physical(callee.offset, named_end)..u16::MAX,
             ],
+            unguarded_send: None,
         }
     }
 }
@@ -3321,6 +3338,9 @@ impl<'flat> Builder<'flat> {
                 let Step::Enter(entry) = &step.step else {
                     unreachable!("internal: an entry's kind is its step's");
                 };
+                if let Some((sender, call)) = entry.unguarded_send {
+                    self.store_program_counter(block, sender, call);
+                }
                 self.enter(block, state, entry);
                 None
             }

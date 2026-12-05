@@ -10559,6 +10559,155 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A `Derived` whose three loops each make a block every turn, which
+/// reifies the frame, and leave it at 100,000 answering the block, through
+/// a send the copy inlines without a test -- a `super` send, a private
+/// lexical send at depth 0 and the `value:` of a block the copy
+/// eliminates -- whose program counter the frame's divorce records, the
+/// last the frame stored.
+const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
+    class Subject = Object new (
+      |
+        receiver = Derived new.
+      |
+    ) (
+      class Base = Object new () (
+        public reached: value = (
+          ^value >= 100000
+        )
+      )
+
+      class Derived = Base new () (
+        public reached: value = (
+          ^false
+        )
+
+        private stopped: value = (
+          ^value >= 100000
+        )
+
+        public bySuper = (
+          |
+            index ::= 0.
+            kept
+          |
+          [true] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+            (super reached: index) ifTrue: [^kept].
+          ].
+        )
+
+        public byPrivate = (
+          |
+            index ::= 0.
+            kept
+          |
+          [true] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+            (stopped: index) ifTrue: [^kept].
+          ].
+        )
+
+        public byBlock = (
+          |
+            index ::= 0.
+            kept
+          |
+          [true] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+            ([:value | value >= 100000] value: index) ifTrue: [^kept].
+          ].
+        )
+
+      )
+
+      public bySuper = (
+        ^receiver bySuper
+      )
+
+      public byPrivate = (
+        ^receiver byPrivate
+      )
+
+      public byBlock = (
+        ^receiver byBlock
+      )
+    ) : ()
+"};
+
+/// `selector` sent to an instance of `SENDS_WITHOUT_A_TEST_IN_THE_TWIN`'s
+/// class as `send_optimizing` sends it, with the JIT on or off: the
+/// program counter the frame of the method that made the returned block
+/// recorded at its divorce, and what the JIT did.
+fn divorced_program_counter(
+    lowering: Lowering,
+    selector: &str,
+    jit: bool,
+) -> (usize, JitStatistics) {
+    let (mut interpreter, class) = load_spending_with(SENDS_WITHOUT_A_TEST_IN_THE_TWIN, lowering);
+    interpreter.set_jit_enabled(jit);
+    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+    interpreter.set_jit_counting(true);
+    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let before = interpreter.jit_statistics();
+    let block = expect_ok(
+        interpreter.send(&subject, Symbol::intern(selector), &[]),
+        selector,
+    );
+    let statistics = since(interpreter.jit_statistics(), before);
+    let program_counter = interpreter.enter(|mutator| {
+        let heap = mutator.heap();
+        let closure = mutator.fetch(&block).as_object().expect("a closure");
+        // Under the reference lowering the block is made in the loop's
+        // body's closure, whose home is the method's frame.
+        let mut frame = heap
+            .closure_captured_frame(closure)
+            .expect("a captured frame");
+        while let Some(home) = heap.frame_home(frame) {
+            frame = home;
+        }
+        let record = heap.frame_record(frame);
+        assert!(
+            matches!(&record.kind, ns_runtime::FrameKind::Method(method) if method.selector.to_string() == selector),
+            "the block's frame is `{selector}`'s"
+        );
+        record.program_counter
+    });
+    (program_counter, statistics)
+}
+
+ns_runtime::for_each_lowering! {
+    /// The optimized twin stores the program counter of each send of its
+    /// own that its copy inlined without a test -- a `super` send, a
+    /// private lexical send at depth 0, a `value:` of a block the copy
+    /// eliminated -- as the interpreter's send stores it, so that the
+    /// frame's divorce records the one the interpreter's records.
+    // spec: vm.machine.reify-only-in-twin
+    fn the_twin_stores_the_program_counter_of_a_send_inlined_without_a_test(lowering) {
+        let mut differing = Vec::new();
+        for selector in ["bySuper", "byPrivate", "byBlock"] {
+            let (interpreted, _) = divorced_program_counter(lowering, selector, false);
+            let (compiled, statistics) = divorced_program_counter(lowering, selector, true);
+            if pins_the_tiers(lowering) {
+                assert!(
+                    statistics.optimized_switches_into_twins >= 1,
+                    "`{selector}` switches into the twin: {statistics:?}"
+                );
+            }
+            // A stress mode that holds the safepoint request makes the
+            // interpreter store the program counter it goes on at when it
+            // takes a safepoint at a return (`divorced_frames`).
+            if !a_stress_mode_polls_out() && compiled != interpreted {
+                differing.push(format!("`{selector}` at {compiled}, not {interpreted}"));
+            }
+        }
+        assert!(differing.is_empty(), "divorced frames: {differing:?}");
+    }
+}
+
 ns_runtime::for_each_lowering! {
     /// A block's loop switches as a method's does: the block is entered
     /// once, its 40th backward jump compiles it, records its machine entry

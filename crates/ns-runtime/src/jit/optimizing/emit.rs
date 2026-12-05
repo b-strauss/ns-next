@@ -1297,17 +1297,19 @@ impl Emitter<'_> {
 
     /// `Node::StoreProgramCounter`: the program counter of the body's own
     /// send at `program_counter`, stored where the send's template would
-    /// store it (`sends::store_program_counter`), the frame register at
-    /// the physical register 0, as every simple node finds it.
+    /// store it (`sends::store_program_counter`), into the root's header
+    /// wherever the frame register stands: an inlined scope's frame node
+    /// may have left it at that scope's register 0 before the entry of a
+    /// callee the root sends without a test.
     fn store_program_counter(body: &mut BodyAssembler, program_counter: u32) {
         debug_assert!(
             body.reifies,
             "internal: only an optimized twin's own scope stores its program counter"
         );
-        let before = body.program_counter;
-        body.program_counter = program_counter;
-        sends::store_program_counter(body);
-        body.program_counter = before;
+        let register = Heap::machine_divorce(body.argument_count).program_counter_register;
+        let word = Heap::machine_program_counter_word(program_counter);
+        body.macro_assembler
+            .store_physical_immediate(register, word);
     }
 
     /// A frame node: the write-back the allocation owes the frame there,

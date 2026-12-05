@@ -13851,9 +13851,12 @@ but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
   block the compile eliminated is live, still exits;
 - every send of its own stores its program counter: a frame node's
   template as the baseline twin's does, and a send the copy inlined --
-  a type-case or an arm always inlined -- by a `Node::StoreProgramCounter`
-  before it, so that the frame object, the divorce and the exit's walk
-  read the one the interpreter's send would have stored;
+  a type-case, an arm always inlined, or a callee entered without a
+  test: a `super` send, a private lexical send at depth 0, the `value`
+  of a block the compile eliminated (`build`'s `Entry::unguarded_send`)
+  -- by a `Node::StoreProgramCounter` before it, so that the frame
+  object, the divorce and the exit's walk read the one the
+  interpreter's send would have stored;
 - inlined scopes are lowered as the lean copy lowers them: their frames
   are laid only by an exit, unreified.
 
