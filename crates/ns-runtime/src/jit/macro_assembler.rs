@@ -581,6 +581,21 @@ impl Roles {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct LeafIndex(pub(crate) u32);
 
+/// Where a spend of a body's optimization budget stands
+/// (`MacroAssembler::spend_budget`): which leaf its run-out calls, so that
+/// the leaf knows whether the frame stands at a loop's head, where a
+/// switch into an optimized copy could follow
+/// (`jit::budget_spent`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Spend {
+    /// The prologue's spend of the body's length, where the frame stands
+    /// at no backward jump (`sends`).
+    Entry,
+    /// A backward jump's spend of the loop's length, before the jump's
+    /// poll, at the loop's head.
+    BackJump,
+}
+
 /// An argument of a leaf call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Operand {
@@ -3417,7 +3432,8 @@ impl MacroAssembler {
     /// Spends `amount` of the body's optimization budget
     /// (`heap/optimization_budgets.rs`): subtracts it from the word whose
     /// address the body's data word `word` holds, and out of line, when
-    /// the word fell below zero, calls `Leaf::Budget` with the address,
+    /// the word fell below zero, calls `Leaf::Budget` -- `Leaf::EntryBudget`
+    /// for the spend at the body's entry, `spend` -- with the address,
     /// the frame's -- whose header names the key a method's body is
     /// optimized for (`jit::budget_spent`) -- and the code's own address,
     /// then goes on where the spend ends, since the leaf changes nothing
@@ -3442,7 +3458,13 @@ impl MacroAssembler {
     ///
     /// On an amount past `i32::MAX`, which no body's length reaches: the
     /// compile refuses a body past `u16::MAX` instructions.
-    pub(crate) fn spend_budget(&mut self, word: usize, amount: u32, program_counter: u32) {
+    pub(crate) fn spend_budget(
+        &mut self,
+        word: usize,
+        amount: u32,
+        program_counter: u32,
+        spend: Spend,
+    ) {
         let scratch = self.roles.idiom_scratch;
         let amount = i32::try_from(amount).expect("internal: a body's length fits an immediate");
         let (cold, rejoin) = (self.assembler.label(), self.assembler.label());
@@ -3458,7 +3480,10 @@ impl MacroAssembler {
         self.assembler.bind(rejoin);
         self.push_cold_path(ColdPath::CheckedLeafCall {
             label: cold,
-            leaf: super::leaves::Leaf::Budget.index(),
+            leaf: match spend {
+                Spend::Entry => super::leaves::Leaf::EntryBudget.index(),
+                Spend::BackJump => super::leaves::Leaf::Budget.index(),
+            },
             arguments: [
                 Operand::Register(scratch),
                 Operand::Register(self.roles.frame),

@@ -44,7 +44,7 @@ use crate::vm::{
 };
 
 use super::cut::{cut, cut_frame};
-use super::macro_assembler::LeafIndex;
+use super::macro_assembler::{LeafIndex, Spend};
 use super::materialize;
 
 /// The leaves, each by its index in `table`.
@@ -106,6 +106,9 @@ pub(crate) enum Leaf {
     /// Records the optimization request of a body whose budget ran out,
     /// or points its spend at its row (`budget`).
     Budget = 19,
+    /// The budget leaf for the spend at a body's entry, where the frame
+    /// stands at no loop's backward jump (`entry_budget`).
+    EntryBudget = 20,
 }
 
 impl Leaf {
@@ -115,7 +118,7 @@ impl Leaf {
     }
 
     /// Every leaf, in index order.
-    const ALL: [Leaf; 20] = [
+    const ALL: [Leaf; 21] = [
         Leaf::Step,
         Leaf::Miss,
         Leaf::MaterializeFrame,
@@ -136,6 +139,7 @@ impl Leaf {
         Leaf::GrowStack,
         Leaf::Twin,
         Leaf::Budget,
+        Leaf::EntryBudget,
     ];
 
     /// The leaf's name, as a machine-code listing names a call of it:
@@ -162,6 +166,7 @@ impl Leaf {
             Leaf::GrowStack => "grow-stack",
             Leaf::Twin => "twin",
             Leaf::Budget => "budget",
+            Leaf::EntryBudget => "entry-budget",
         }
     }
 
@@ -182,7 +187,7 @@ const _: () = {
         assert!(Leaf::ALL[index] as usize == index);
         index += 1;
     }
-    assert!(Leaf::Budget as usize + 1 == Leaf::ALL.len());
+    assert!(Leaf::EntryBudget as usize + 1 == Leaf::ALL.len());
 };
 
 /// `leaf`, behind the count every call through the table takes
@@ -202,7 +207,7 @@ macro_rules! counted {
 /// The leaves, in `Leaf` order, each counted and handed the mutator the
 /// code was entered with: one table for the process, a constant the
 /// compiler promotes to a static, so that no entry builds it.
-pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
+pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] {
     // Each cast on its own: an array's elements meet at one type only by
     // the first element's, and a fn item generic over the mutator's brand
     // does not meet the pointer of one brand that way.
@@ -227,6 +232,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
         counted!(grow_stack),
         counted!(twin),
         counted!(budget),
+        counted!(entry_budget),
     ]
 }
 
@@ -240,7 +246,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
 /// and no inner function called from a second place, which the compiler
 /// would no longer inline into them. The miss leaf, whose count needs
 /// what its decision found, is a copy of its own instead.
-pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
+pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] {
     &[
         counting::<{ Leaf::Step as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counted!(counting_miss),
@@ -262,6 +268,7 @@ pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] 
         counting::<{ Leaf::GrowStack as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::Twin as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::Budget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::EntryBudget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
     ]
 }
 
@@ -322,7 +329,7 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
         Leaf::CutFrame => (ProfileKind::CutFrame, None),
         Leaf::GrowStack => (ProfileKind::GrowStack, None),
         Leaf::Twin => (ProfileKind::Twin, None),
-        Leaf::Budget => (ProfileKind::Budget, None),
+        Leaf::Budget | Leaf::EntryBudget => (ProfileKind::Budget, None),
         // Counted after the leaf, by what it answered.
         Leaf::Allocate | Leaf::Remember => return None,
         Leaf::Miss => unreachable!("internal: the miss leaf counts in its own copy"),
@@ -1230,11 +1237,26 @@ fn twin(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// the exit that follows (`stubs::ExitKind::BudgetSpent`), whose walk up
 /// the stack (`jit::find_recompilee`) reads activations a leaf may not.
 fn budget(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    spent(mutator, arguments, Spend::BackJump)
+}
+
+/// The budget leaf for the spend at a body's entry
+/// (`Spend::Entry`): `budget`'s, but that the frame stands at no loop's
+/// backward jump, so that a run-out that finds the frame's copy
+/// installed asks for no switch into it, which only a backward jump
+/// makes (`jit::budget_spent`).
+fn entry_budget(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    spent(mutator, arguments, Spend::Entry)
+}
+
+/// The budget leaves' one body, for a spend that stands where `spend`
+/// says.
+fn spent(mutator: &mut Mutator<'_>, arguments: [u64; 3], spend: Spend) -> u64 {
     let [spent_from, frame_address, code_address] = arguments;
     let Ok(code_address) = usize::try_from(code_address) else {
         unreachable!("internal: an address fits the pointer width");
     };
-    if jit::budget_spent(mutator, spent_from, frame_address, code_address) {
+    if jit::budget_spent(mutator, spent_from, frame_address, code_address, spend) {
         REFUSED
     } else {
         DONE

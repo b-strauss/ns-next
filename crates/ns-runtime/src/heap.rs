@@ -12345,24 +12345,45 @@ impl<'gc> Heap<'gc> {
         frame_address: u64,
         argument_count: u16,
     ) -> Option<(Value<'gc>, Option<ClassReference<'gc>>)> {
-        let base = self.stack.frames.base_address() as u64;
-        let word_at = |register: u16| {
-            let index = frame_address
-                .checked_sub(base)
-                .filter(|bytes| bytes % 8 == 0)
-                .and_then(|bytes| usize::try_from(bytes / 8).ok())?
-                .checked_add(usize::from(register))?;
-            (index < self.stack.frames.committed_words())
-                .then(|| Word::from_bits(self.stack.frames.committed_word(index)))
-        };
-        let receiver = word_at(Self::receiver_register(argument_count))?;
-        let current_class = word_at(Self::current_class_register(argument_count))?;
+        let receiver =
+            self.machine_frame_word(frame_address, Self::receiver_register(argument_count))?;
+        let current_class =
+            self.machine_frame_word(frame_address, Self::current_class_register(argument_count))?;
         Some((
             self.load(receiver),
             current_class
                 .object_offset()
                 .map(|class| self.object_handle(class)),
         ))
+    }
+
+    /// Whether the frame machine code runs whose register 0 lies at
+    /// `frame_address`, a body taking `argument_count` arguments, is
+    /// reified: its header's `frame_header::REIFIED` word names a frame
+    /// object, which the budget leaf reads for a frame no optimized copy
+    /// may take (`jit::budget_spent`). `false` for an address outside the
+    /// stack's committed words.
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_frame_reified(&self, frame_address: u64, argument_count: u16) -> bool {
+        let Ok(reified) = u16::try_from(frame_header::REIFIED) else {
+            unreachable!("internal: the header's words are numbered from 0 to 12");
+        };
+        self.machine_frame_word(frame_address, argument_count + reified)
+            .is_some_and(|word| word.object_offset().is_some())
+    }
+
+    /// The word of `register` of the frame whose register 0 lies at
+    /// `frame_address`, `None` outside the stack's committed words.
+    #[cfg(ns_jit)]
+    fn machine_frame_word(&self, frame_address: u64, register: u16) -> Option<Word> {
+        let base = self.stack.frames.base_address() as u64;
+        let index = frame_address
+            .checked_sub(base)
+            .filter(|bytes| bytes % 8 == 0)
+            .and_then(|bytes| usize::try_from(bytes / 8).ok())?
+            .checked_add(usize::from(register))?;
+        (index < self.stack.frames.committed_words())
+            .then(|| Word::from_bits(self.stack.frames.committed_word(index)))
     }
 
     /// The value machine code answered as the word `bits`

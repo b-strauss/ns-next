@@ -2025,9 +2025,9 @@ const THE_CONSTANT_METHODS_LISTING_CHECKED: &str = r"--- code {Demo>>answer} bas
     +0x0190  lea r11,[+0x0197]
     +0x0197  mov [rsp+20h],r11
     +0x019c  mov rcx,r14
-    +0x019f  mov edx,13h
+    +0x019f  mov edx,14h
     +0x01a4  mov r11,[r14+8]
-    +0x01a8  call r11  ; leaf budget
+    +0x01a8  call r11  ; leaf entry-budget
     +0x01ab  mov rsp,[r14+70h]
     +0x01af  cmp rax,0
     +0x01b3  je +0x008e
@@ -2135,9 +2135,9 @@ const THE_CONSTANT_METHODS_LISTING: &str = r"--- code {Demo>>answer} baseline x6
     +0x012c  lea r11,[+0x0133]
     +0x0133  mov [rsp+20h],r11
     +0x0138  mov rcx,r14
-    +0x013b  mov edx,13h
+    +0x013b  mov edx,14h
     +0x0140  mov r11,[r14+8]
-    +0x0144  call r11  ; leaf budget
+    +0x0144  call r11  ; leaf entry-budget
     +0x0147  mov rsp,[r14+70h]
     +0x014b  cmp rax,0
     +0x014f  je +0x0051

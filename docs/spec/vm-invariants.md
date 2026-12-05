@@ -2570,12 +2570,18 @@ listed by hand: each activation between is the scope the poll stops in --
 its body, instruction, register position, feedback base and delivering
 continuation -- none is reified, each scope's receiver, entered
 application and current class are those the copy was compiled for, the
-copy is the frame's own key's, every frame word bound to a value the
-copy took for a `SmallInteger`, a Boolean or a constant holds one, and
-every two words bound to one value hold the same word, and the room the
-copy's frame needs is there; a poll whose scopes hold a block the
-compile eliminated, or run one, takes no such frame. A refused frame
-goes on in baseline code, the copy kept, and tries again a budget later;
+copy is the one the outermost frame's key names, or the uncustomized
+one where the body has no customized copy installed for any key, every
+frame word bound to a value the copy took for a `SmallInteger`, a
+Boolean or a constant holds one, and every two words bound to one value
+hold the same word, and the room the copy's frame needs is there; a
+poll whose scopes hold a block the compile eliminated, or run one,
+takes no such frame, and a poll at a head that begins an inlined scope,
+which stops in the scope's sender at its send, matches no activation of
+the inlined body. A refused frame
+goes on in baseline code, the copy kept, and tries again a budget later
+-- but a reified frame, which no copy takes while it lives, is not sent to
+try, nor a frame at its body's entry, which stands at no loop's head;
 the activations the copy inlined are taken out of the stack's
 bookkeeping as a poll's re-entry takes them.
 

@@ -288,10 +288,19 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
             mutator.jit.profile.is_some(),
         )
     });
-    if counting {
-        return run_counting(interpreter, frame, floor);
-    }
-    run_from::<Plain>(interpreter, frame, floor)
+    // The switch into optimized code after an exit looks no further down
+    // than the run's base (`jit::switch_candidate`), as the switch itself
+    // (`jit::at_back_edge`), which is handed it.
+    #[cfg(ns_jit)]
+    let outer_floor = interpreter.enter(|mutator| mutator.jit.replace_run_floor(floor));
+    let result = if counting {
+        run_counting(interpreter, frame, floor)
+    } else {
+        run_from::<Plain>(interpreter, frame, floor)
+    };
+    #[cfg(ns_jit)]
+    interpreter.enter(|mutator| mutator.jit.replace_run_floor(outer_floor));
+    result
 }
 
 /// `run` while the trace's `profile` category is on: the same loop over

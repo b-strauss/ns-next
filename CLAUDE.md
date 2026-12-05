@@ -115,7 +115,9 @@ Rust 1.100.0, edition 2024, seven crates:
   holds every fact the code past the poll assumes, read off the compile
   (`metadata::entry_facts`), a refusal no trap but a retry a budget
   later, the install arming the budget so that a frame in baseline code
-  exits to the interpreter at its next spend (`jit::switched_into_optimized`,
+  exits to the interpreter at its next backward jump's spend -- never a
+  reified frame, which no copy takes (`OPEN-WORK.md`) --
+  (`jit::switched_into_optimized`,
   `jit::at_back_edge`; `r[vm.machine.switch-into-optimized-code]`;
   `execution.md`, "On-stack replacement into optimized code"); a method's body optimized a copy per receiver
   application and entered application (`jit/mod.rs`'s
@@ -981,16 +983,19 @@ carries on from any exit (`r[vm.machine.observers-after-exit]`,
   simple node through the baseline's own template, after writing back every
   value the frame word does not hold yet -- an inlined scope's receiver and
   current class among them -- and is entered only at its prologue, just past it
-  at a push, or at the entry of the poll a frame left it at, restoring what
+  at a push, at the entry of the poll a frame left it at, or at the poll of a
+  loop's head a frame interpreted at its backward jump switches into once a
+  check holds every fact the code past the poll assumes, restoring what
   `metadata::poll_restores` names. A frame that goes on mid-body otherwise goes
   on in the baseline code, at a send's destination or by running its
   instruction again, never inside one, and a frame the debugger may write goes
   on interpreted (`r[vm.machine.registers-held-between-frame-nodes]`,
   `r[vm.machine.inlined-scope-current-class]`, `r[vm.machine.exit-writes-every-scope]`,
   `r[vm.machine.entered-only-at-entries]`, `r[vm.machine.back-into-optimized-code]`,
-  `r[vm.machine.scope-resumes-at-boundary]`,
+  `r[vm.machine.switch-into-optimized-code]`, `r[vm.machine.scope-resumes-at-boundary]`,
   `r[vm.machine.written-frame-goes-on-interpreted]`;
-  `execution.md`, "The optimizing tier's foundation", "Inlining").
+  `execution.md`, "The optimizing tier's foundation", "Inlining", "On-stack
+  replacement into optimized code").
 - The run loop enters machine code through `jit::entered` and `jit::resumed`
   and delivers a send through `jit::called` and `jit::called_closure`
   (`mod.rs`), and every entry returns to the native frame that made it

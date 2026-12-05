@@ -226,7 +226,11 @@ pub(super) fn prologue(
     // After every word of the frame is written, where the call holds
     // nothing in a scratch register that the budget leaf's call could
     // clobber.
-    body.spend_budget(facts.instruction_count, 0);
+    body.spend_budget(
+        facts.instruction_count,
+        0,
+        super::macro_assembler::Spend::Entry,
+    );
     // An initializer whose cell's record verified the checks its body
     // opens with -- or whose leaf did -- goes on past them: the kind word
     // the call handed over says so (`Heap::CLAUSES_VERIFIED`), read after

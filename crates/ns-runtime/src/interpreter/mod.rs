@@ -1769,6 +1769,17 @@ impl Interpreter {
         });
     }
 
+    /// Lets a frame interpreted at a loop's backward jump switch into an
+    /// optimized copy there (on by default), or never: off, a frame of a
+    /// body whose copy is installed goes on in its baseline code until its
+    /// next push enters the copy, so that a test pins what the copies of
+    /// the bodies it calls do without its caller's copy taking them in. A
+    /// test hook, set before the code it is meant for runs.
+    #[doc(hidden)]
+    pub fn set_optimized_switch(&mut self, enabled: bool) {
+        self.enter(|mutator| mutator.jit.set_optimized_switch(enabled));
+    }
+
     /// Makes the JIT lower `MakeFuture` to an exit in the bodies it
     /// compiles from now on, so that a body that makes a future at once
     /// exits at once and is never compiled, while it still returns as

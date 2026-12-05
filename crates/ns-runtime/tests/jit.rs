@@ -5,11 +5,25 @@
 //! runs from, and what happens when the zone is full.
 #![cfg(ns_jit)]
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use indoc::{formatdoc, indoc};
 use ns_runtime::{
-    CallSiteState, HostResult, HostSignal, Interpreter, JitStatistics, Lowering, MethodSide, Root,
-    SourceOrigin, Symbol, Value, ValueKind,
+    CallSiteState, HostResult, HostSignal, Interpreter, JitStatistics, Lowering, MethodSide,
+    Printing, Root, SourceOrigin, Symbol, TraceCategories, TraceCategory, TraceEvent,
+    TraceEventKind, TraceFilter, TraceSettings, TraceSink, Value, ValueKind,
 };
+
+/// A trace sink that keeps every event it receives where the test reads
+/// it.
+struct Collector(Rc<RefCell<Vec<TraceEvent>>>);
+
+impl TraceSink for Collector {
+    fn event(&mut self, event: &TraceEvent) {
+        self.0.borrow_mut().push(event.clone());
+    }
+}
 
 /// `source` loaded under `lowering`, with every body's optimization
 /// budget parked: these pin what baseline code does, which a request for
@@ -1198,6 +1212,47 @@ ns_runtime::for_each_lowering! {
         assert_eq!(answers, vec![4_000 * (99 * 100 / 2)]);
         if pins_the_tiers(lowering) {
             assert!(statistics.optimized_switches_folding >= 1, "{statistics:?}");
+        }
+    }
+}
+
+/// `run`, sent once, whose loop makes a block a turn and calls it: its
+/// frame is reified at the first turn, so that no copy can take it in
+/// while it lives.
+const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 1.
+          block
+        |
+        [index <= 100000] whileTrue: [
+          block:: [sum:: sum + index].
+          block value.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A reified frame, which no optimized copy may take, is never sent to
+    /// the interpreter to try: once `run`'s copy is installed, its frame's
+    /// run-outs re-arm the plain wait and go on in its baseline code, with
+    /// no exit, rather than leave for the interpreter at each to be
+    /// refused. The one refusal is the frame's arrival in the interpreter
+    /// after the exit that asked for the copy, at its next backward jump,
+    /// which tries the switch as a frame interpreted for any reason does.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_reified_frame_is_not_sent_to_switch_into_its_copy(lowering) {
+        let (answers, statistics, _) = run_optimizing(A_LOOP_MAKING_A_BLOCK, lowering, 1);
+        assert_eq!(answers, vec![100_000 * 100_001 / 2]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_switches, 0, "{statistics:?}");
+            assert!(statistics.optimized_switch_refusals <= 1, "{statistics:?}");
+            assert!(statistics.budget_exits <= 2, "{statistics:?}");
         }
     }
 }
@@ -2435,7 +2490,6 @@ const A_PRIVATE_METHOD_ON_TWO_APPLICATIONS: &str = indoc! {"
       class A step: value = Object new (
         |
           step = value.
-          kept
         |
       ) (
         private sum = (
@@ -2455,7 +2509,6 @@ const A_PRIVATE_METHOD_ON_TWO_APPLICATIONS: &str = indoc! {"
             result ::= 0.
             index ::= 0.
           |
-          kept:: [result].
           [index < 10] whileTrue: [
             result:: result + sum.
             index:: index + 1.
@@ -2504,6 +2557,9 @@ ns_runtime::for_each_lowering! {
         let (mut interpreter, class) =
             load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
         interpreter.set_jit_counting(true);
+        // `total`'s frame never switches into its copy, which would inline
+        // `sum`, so that `sum` is called through the dispatching entry.
+        interpreter.set_optimized_switch(false);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         for _ in 0..3 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
@@ -3409,15 +3465,10 @@ ns_runtime::for_each_lowering! {
 /// ran, so its send is no trap: a send never executed is one, which
 /// counts against no budget. `self`'s `probe:` weighs more than the
 /// inlining plan inlines, so that the site stays its send rather than a
-/// type-case whose receiver it never saw traps. `run` keeps a block over
-/// its frame (`kept`), whose frame, reified, never switches into `run`'s
-/// copy, which would inline `step:at:`.
+/// type-case whose receiver it never saw traps.
 const EXITING_HOT_LOOP: &str = indoc! {"
     class Subject = Object new (
-      |
-        stranger = Stranger new.
-        kept
-      |
+      | stranger = Stranger new. |
     ) (
       class Stranger = () (
         public doesNotUnderstand: message = (
@@ -3435,7 +3486,6 @@ const EXITING_HOT_LOOP: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < 3100] whileTrue: [
           sum:: sum + (self step: (index < 3000 ifTrue: [self] ifFalse: [stranger]) at: index).
           index:: index + 1.
@@ -3450,6 +3500,9 @@ const EXITING_HOT_LOOP: &str = indoc! {"
 /// a body; and what the JIT did meanwhile.
 fn run_abandoning(source: &str, lowering: Lowering) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(source, lowering);
+    // `run`'s frame never switches into its copy, which would inline
+    // `step:at:`.
+    interpreter.set_optimized_switch(false);
     interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
     interpreter.set_jit_counting(true);
     let before = interpreter.jit_statistics();
@@ -10460,14 +10513,9 @@ ns_runtime::for_each_lowering! {
 /// Three methods `warm` runs a thousand times on `SmallInteger`s and
 /// Booleans alone, so that each is optimized with its fast paths'
 /// fallbacks and its conditional's non-Boolean way never run; each of
-/// the others then gives one of them, once, what it never saw. `warm`
-/// keeps a block over its frame (`kept`), whose frame, reified, never
-/// switches into `warm`'s copy, which would inline the three: each is
-/// optimized on its own, as from a caller in baseline code.
+/// the others then gives one of them, once, what it never saw.
 const SPECULATED: &str = indoc! {"
-    class Subject = Object new (
-      | kept |
-    ) (
+    class Subject = Object new () (
       class Maybe = () (
         public ifTrue: trueBlock ifFalse: falseBlock = (
           ^3
@@ -10495,7 +10543,6 @@ const SPECULATED: &str = indoc! {"
           sum ::= 0.
           index ::= 1.
         |
-        kept:: [sum].
         [index <= 1000] whileTrue: [
           sum:: sum + (self total: 1) + (self double: index) + (self choose: index < 500).
           index:: index + 1.
@@ -10524,6 +10571,10 @@ const SPECULATING_BUDGET: i64 = 1_000;
 /// its answer, and what the JIT did while it ran.
 fn after_warm_up(lowering: Lowering, selector: &str) -> (i64, JitStatistics) {
     let (mut interpreter, class) = load_spending_with(SPECULATED, lowering);
+    // `warm`'s frame never switches into its copy, which would inline the
+    // three: each is optimized on its own, as from a caller in baseline
+    // code.
+    interpreter.set_optimized_switch(false);
     interpreter.set_optimization_budget(SPECULATING_BUDGET);
     let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     // 100 for `total: 1`, twice the index for `double:`, and 1 or 2 for
@@ -10643,14 +10694,26 @@ ns_runtime::for_each_lowering! {
     /// enough for the copy made not entrant to be compiled again: each
     /// phase's site traps twice and makes the copy not entrant, until the
     /// copy past the last version, compiled without a trap, takes the
-    /// remaining phases as they come. The bound holds for each body whatever
-    /// the stress mode -- a stress mode that optimizes `phase:` before its
-    /// arguments vary, and switches its frame into that copy, retires
-    /// `phase:`'s copies too, within their own versions --; where the
-    /// tiers are pinned `over:and:and:and:and:and:`'s alone is reached.
+    /// remaining phases as they come. The bound holds for each body's copy
+    /// whatever the stress mode, read off the trace's retirements -- a
+    /// stress mode that optimizes `phase:` before its arguments vary, and
+    /// switches its frame into that copy, retires `phase:`'s copies too,
+    /// within their own versions --; where the tiers are pinned
+    /// `over:and:and:and:and:and:`'s alone is reached.
     fn alternating_types_settle_within_the_last_version(lowering) {
         let (mut interpreter, class) = load_spending_with(ONE_FLOAT_A_PHASE, lowering);
         interpreter.set_optimization_budget(SPECULATING_BUDGET);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        interpreter.set_trace(
+            TraceSettings {
+                categories: TraceCategories::default().with(TraceCategory::Deoptimize),
+                filter: TraceFilter::everything(),
+                printing: Printing::default(),
+                print_filter: TraceFilter::everything(),
+                describe_bodies: false,
+            },
+            Box::new(Collector(Rc::clone(&events))),
+        );
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         let before = interpreter.jit_statistics();
         for phase in 0..=6 {
@@ -10666,10 +10729,21 @@ ns_runtime::for_each_lowering! {
         }
         let statistics = since(interpreter.jit_statistics(), before);
         let last = u64::from(ns_runtime::LAST_VERSION);
-        assert!(statistics.made_not_entrant <= 2 * (last + 1), "{statistics:?}");
+        let mut retirements = std::collections::HashMap::<_, u64>::new();
+        for event in events.borrow().iter() {
+            if let TraceEventKind::Retired { key, .. } = &event.kind {
+                let body = event.body.as_ref().map(|body| body.name.clone());
+                *retirements.entry((body, key.clone())).or_default() += 1;
+            }
+        }
+        assert!(
+            retirements.values().all(|count| *count <= last + 1),
+            "{retirements:?}"
+        );
         assert_eq!(statistics.refused_for_good, 0, "{statistics:?}");
         if pins_the_tiers(lowering) {
             assert_eq!(statistics.made_not_entrant, last + 1, "{statistics:?}");
+            assert_eq!(retirements.len(), 1, "{retirements:?}");
             assert_eq!(statistics.traps, 2 * (last + 1), "{statistics:?}");
             assert_eq!(statistics.abandoned_optimized_bodies, 0, "{statistics:?}");
         }
@@ -10679,15 +10753,10 @@ ns_runtime::for_each_lowering! {
 /// `step:at:` sends `probe:` to a `Stranger`, which answers it in its
 /// own `doesNotUnderstand:`, whose handler machine code leaves to the
 /// interpreter: an exit of its optimized code at every call, and of its
-/// baseline code too. The site ran, so its send is no trap. `run:` keeps
-/// a block over its frame (`kept`), whose frame, reified, never switches
-/// into `run:`'s copy: only `step:at:`'s copies are entered.
+/// baseline code too. The site ran, so its send is no trap.
 const ALWAYS_EXITING: &str = indoc! {"
     class Subject = Object new (
-      |
-        stranger = Stranger new.
-        kept
-      |
+      | stranger = Stranger new. |
     ) (
       class Stranger = () (
         public doesNotUnderstand: message = (
@@ -10702,7 +10771,6 @@ const ALWAYS_EXITING: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (self step: stranger at: index).
           index:: index + 1.
@@ -10719,6 +10787,9 @@ ns_runtime::for_each_lowering! {
     /// second run enters no optimized code of it, and so leaves none.
     fn a_copy_abandoned_past_its_last_version_stays_in_baseline_code(lowering) {
         let (mut interpreter, class) = load_spending_with(ALWAYS_EXITING, lowering);
+        // `run:`'s frame never switches into its copy: only `step:at:`'s
+        // copies are entered.
+        interpreter.set_optimized_switch(false);
         interpreter.set_optimization_budget(100);
         interpreter.set_jit_revival_entries(64);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -10751,10 +10822,7 @@ ns_runtime::for_each_lowering! {
 /// exit, `value` itself: a `Float` sum only where `runBFloat:` gives
 /// one, and a `Float` answer only where `probeB:` gives one. `quietA:`
 /// gives an `A` the `Prober` too, so that its frames run its baseline
-/// code with no exit, spending the body's budget. Each `run…:`, `probeB:`
-/// and `mixed:` keeps a block over its frame (`kept`), whose frame,
-/// reified, never switches into its own copy, which would inline
-/// `step:with:probing:`: only that body's copies are entered.
+/// code with no exit, spending the body's budget.
 const ONE_KEY_REFUSED: &str = indoc! {"
     class Subject = Object new (
       |
@@ -10762,7 +10830,6 @@ const ONE_KEY_REFUSED: &str = indoc! {"
         prober = Prober new.
         a = A new.
         b = B new.
-        kept
       |
     ) (
       class Stranger = () (
@@ -10794,7 +10861,6 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (a step: stranger with: 1 probing: 1).
           index:: index + 1.
@@ -10806,7 +10872,6 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (b step: prober with: 1 probing: 1).
           index:: index + 1.
@@ -10818,7 +10883,6 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (b step: prober with: 0.5 probing: 1).
           index:: index + 1.
@@ -10830,7 +10894,6 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (b step: prober with: 1 probing: 0.5).
           index:: index + 1.
@@ -10853,7 +10916,6 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (self quietA: 10) + (b step: prober with: 1 probing: 1).
           index:: index + 1.
@@ -10873,6 +10935,9 @@ ns_runtime::for_each_lowering! {
     /// to trap at the probe's sum, which it still speculates on.
     fn a_key_refused_for_good_does_not_starve_another_key(lowering) {
         let (mut interpreter, class) = load_spending_with(ONE_KEY_REFUSED, lowering);
+        // The drivers' frames never switch into their copies, which would
+        // inline `step:with:probing:`: only that body's copies are entered.
+        interpreter.set_optimized_switch(false);
         interpreter.set_optimization_budget(100);
         interpreter.set_jit_revival_entries(64);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
@@ -12319,12 +12384,9 @@ ns_runtime::for_each_lowering! {
 /// copy, inlining `pick:at:`, is installed while its first activation
 /// goes on in baseline code, which pushes `pick:at:` as a frame of its
 /// own; `B>>weigh:` runs out under such a frame later in that activation.
-/// `run: 600` answers 180000. `run:` keeps a block over its frame
-/// (`kept`), whose frame, reified, never switches into `run:`'s copy.
+/// `run: 600` answers 180000.
 const A_SENDER_ITS_CALLERS_COPY_INLINES: &str = indoc! {"
-    class Subject = Object new (
-      | kept |
-    ) (
+    class Subject = Object new () (
       class A = Object new () (
         public weigh: value = (
           ^value + 1
@@ -12352,7 +12414,6 @@ const A_SENDER_ITS_CALLERS_COPY_INLINES: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < 600] whileTrue: [
           sum:: sum + (self pick: receivers at: index) + ((index * 3) + (index * 5) - (index * 8)).
           index:: index + 1.
@@ -12373,6 +12434,8 @@ ns_runtime::for_each_lowering! {
     fn the_walk_stops_at_a_sender_a_copy_below_inlines(lowering) {
         let (mut interpreter, class, subject) =
             walking(A_SENDER_ITS_CALLERS_COPY_INLINES, lowering);
+        // `run:`'s frame never switches into its copy mid-loop.
+        interpreter.set_optimized_switch(false);
         let receivers = class_answered(&mut interpreter, &subject, "receivers");
         assert_eq!(send_with(&mut interpreter, &subject, "run:", &receivers), 180_000);
         if !pins_the_tiers(lowering) {
@@ -12398,9 +12461,7 @@ ns_runtime::for_each_lowering! {
 /// index for an `H`; `run:count:` answers 0 for a count of 1 and 500250
 /// for 1000 with `second`.
 const A_SCOPE_WITH_A_COPY_OF_ITS_OWN: &str = indoc! {"
-    class Subject = Object new (
-      | kept |
-    ) (
+    class Subject = Object new () (
       class A = Object new () (
         public weigh: value = (
           ^value + 1
@@ -12443,7 +12504,6 @@ const A_SCOPE_WITH_A_COPY_OF_ITS_OWN: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
-        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (self pick: (receivers at: (index \\\\ receivers size) + 1) at: index).
           index:: index + 1.
@@ -12488,6 +12548,8 @@ ns_runtime::for_each_lowering! {
     fn the_walk_passes_a_copy_that_inlines_nothing_above(lowering) {
         let (mut interpreter, class, subject) =
             walking(A_SCOPE_WITH_A_COPY_OF_ITS_OWN, lowering);
+        // `run:count:`'s frame never switches into its copy mid-loop.
+        interpreter.set_optimized_switch(false);
         let heavy = class_answered(&mut interpreter, &subject, "heavy");
         let second = class_answered(&mut interpreter, &subject, "second");
         for index in 0..400 {

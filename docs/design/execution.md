@@ -13713,9 +13713,11 @@ outcomes: `poll_reentries`, `poll_deoptimizations` and
 2026-12-04): a frame interpreted at a backward jump -- the body's own, or
 that of a body the copy of a caller within `SWITCH_SEARCH_LENGTH`, 10,
 frames inlined -- enters the copy at the poll of that loop's head
-(`jit::switched_into_optimized`), the copy found through the frame's own
-key (`activation_key`, `JitState::copy_of`) or, for a body optimized as
-one copy, the uncustomized one. Without it, a body sent once with its
+(`jit::switched_into_optimized`), the copy found through the frame's
+key (`activation_key`, `JitState::copy_of`) or, for a body with no
+customized copy installed for any key -- a body optimized as one copy
+among them --, the uncustomized one, whose root assumes no receiver.
+Without it, a body sent once with its
 loop inside -- Mandelbrot's `mandelbrot:` -- never runs its copy: the
 copy is entered at the next call, which never comes, and a version
 retired for a trap waits for the next call again. It is the poll's
@@ -13734,9 +13736,25 @@ at its next spend; the budget leaf finds the frame's copy installed
 (`optimization_due`, `Due::Switch`) and the exit leaves the frame to the
 interpreter at the loop's head (`ExitKind::BudgetSpent`), where the next
 backward jump asks `at_back_edge`, which tries the switch before the
-baseline code's entry. A frame below a caller's copy that inlines it
-runs out as before and the walk's request is dropped; the exit's
-`switch_candidate` sends it the same way. A run-out the install armed
+baseline code's entry. Only a backward jump's spend asks: the prologue's
+spend calls a leaf of its own (`Leaf::EntryBudget`, `Spend::Entry`),
+whose run-out stands at no loop's head, so that a frame there runs its
+baseline code on rather than its whole call interpreted, and a body
+without a loop is never sent to the interpreter for a switch it cannot
+make. Nor is a reified frame, which no copy may take (below): the leaf
+reads the frame's header (`Heap::machine_frame_reified`) and arms the
+plain wait without an exit (`rearm_without_switch`), as before a copy
+could be switched into, so that such a frame pays one leaf call a wait
+and is refused only where it reaches the interpreter for another reason
+-- a safepoint, a refused push -- and tries the switch at its next
+backward jump there. A frame below a caller's copy that inlines it
+runs out as before and the walk's request is dropped where the exit's
+`switch_candidate` finds such a copy above the run's base
+(`JitState::run_floor`, as `at_back_edge`'s search), none of the frames
+between reified, and its poll taking frames at all; otherwise the walk
+goes on as for a frame below no copy. `Interpreter::set_optimized_switch`
+turns the switch off for a test that pins what the callees' own copies
+do. A run-out the install armed
 for a frame of another key counts against the plain wait it replaced
 (`armed_for_switch`), so that no key's wait is shortened by another's
 install. A switch refused is no trap -- the speculation did not fail, the
@@ -13791,6 +13809,42 @@ refuses where a fact does not hold, by its kind
 as the poll's re-entry does. The switch stress mode enters every copy
 wherever a frame can, so that every golden runs its copies from the
 middle of their loops.
+
+**A loop's head at an inlined body's first instruction takes no frame of
+that body.** A poll at a head that begins an inlined scope stops in the
+scope's sender, at the send (`metadata::point_of`, the head's
+`taint_point`): its exit leaves the sender to send again, and the callee's
+activation is not laid. Its facts therefore describe no activation of
+the callee, so that an interpreted frame of the callee whose loop begins
+at its first instruction -- `[index < limit] whileTrue: [...]` as a
+method's first statement over its arguments and slots -- never matches
+its chain, and goes on in its baseline code until the caller's next
+send of it enters the caller's copy at that send. Taking such a frame
+needs a poll that stops in the callee at its first instruction, with
+the callee's registers described, beside the one the exit takes
+(`OPEN-WORK.md`).
+
+**A reified frame is refused.** A frame that ran a `MakeClosure` is
+married to its frame object, which its blocks read and write the
+frame's registers through. Optimized code already keeps those registers
+current across every send (`r[vm.machine.registers-held-between-frame-nodes]`),
+so the values are not what refuses it, nor the blocks the copy
+eliminated, which are made afresh from the switch on. What refuses it is
+the code's end: optimized code is lean (`r[vm.machine.reify-only-in-twin]`),
+and its return pops the frame without the divorce the twin's return
+makes (`jit/sends.rs`, `divorce_if_reified`), so that a block still
+holding the frame object would read a popped activation's offset; and
+the cut's divorce and a leaf's view of the frame take lean code's frame
+for one never reified (`cut::divorce`, `materialize::release_leaf_frame`). A loop that makes a block it passes on -- `items do:
+[...]` in a long-running `main:args:` -- runs therefore in its twin
+until the activation ends, its copy serving the next push. Taking such
+a frame is a choice between finished systems, left to the user
+(`OPEN-WORK.md`): an optimized twin, compiled on demand for a reified
+frame, whose return divorces and whose `MakeClosure` makes the closure
+over the existing frame object, as the baseline's twin does; or a
+divorce check in every optimized return, one load and branch on the hot
+return path, with the cut and the leaves' views taught a reified
+optimized frame.
 
 ### Dependencies
 

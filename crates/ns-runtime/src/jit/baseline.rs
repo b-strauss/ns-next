@@ -17,7 +17,7 @@ use crate::interpreter::FeedbackBase;
 use super::closures;
 use super::leaves::Leaf;
 use super::macro_assembler::{
-    IntegerRegisters, KnownSmallIntegers, LeafIndex, MacroAssembler, ObjectSize, Operand,
+    IntegerRegisters, KnownSmallIntegers, LeafIndex, MacroAssembler, ObjectSize, Operand, Spend,
 };
 use super::optimizing::snapshot::BodyFacts;
 use super::sends;
@@ -439,9 +439,10 @@ impl BodyAssembler {
     /// Spends `amount` instructions of the body's optimization budget
     /// (`MacroAssembler::spend_budget`), through the one data word every
     /// spend of this copy shares, before the instruction at
-    /// `program_counter`, where the run-out's exit goes on. Clobbers the
+    /// `program_counter`, where the run-out's exit goes on, `spend` saying
+    /// whether at the body's entry or at a backward jump. Clobbers the
     /// flags and the idiom scratch register.
-    pub(super) fn spend_budget(&mut self, amount: u32, program_counter: u32) {
+    pub(super) fn spend_budget(&mut self, amount: u32, program_counter: u32, spend: Spend) {
         if self.optimized {
             return;
         }
@@ -454,7 +455,7 @@ impl BodyAssembler {
             }
         };
         self.macro_assembler
-            .spend_budget(word, amount, program_counter);
+            .spend_budget(word, amount, program_counter, spend);
     }
 
     /// The instructions a backward jump from the instruction being lowered
@@ -471,7 +472,7 @@ impl BodyAssembler {
     fn jump_to(&mut self, target: u32) {
         if target <= self.program_counter {
             self.macro_assembler.count_back_edge();
-            self.spend_budget(self.back_jump_distance(target), target);
+            self.spend_budget(self.back_jump_distance(target), target, Spend::BackJump);
             self.macro_assembler.poll(target);
         }
         let label = self.starts[target as usize];
@@ -504,7 +505,7 @@ impl BodyAssembler {
             // The jump's own instruction, the one the code after it
             // stands at.
             self.program_counter = target + distance - 1;
-            self.spend_budget(distance, target);
+            self.spend_budget(distance, target, Spend::BackJump);
             self.macro_assembler.poll(target);
             let start = self.starts[target as usize];
             self.macro_assembler.assembler().jump(start);

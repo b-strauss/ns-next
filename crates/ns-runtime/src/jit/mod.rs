@@ -67,6 +67,8 @@ use crate::trace_events::{
     OptimizedSwitchRefusal, PendingArm, PendingCode, PendingDecline, PendingInlining, PendingScope,
     RecompileWalkEnd, RetireReason,
 };
+#[cfg(ns_jit)]
+use macro_assembler::Spend;
 
 /// The code zone's size unless a test asks for another. A first guess
 /// within the 128 MiB bound: the size is chosen by measurement once
@@ -1884,6 +1886,16 @@ pub(crate) struct JitState {
     /// optimized copy (`budget_spent`): read and cleared by the exit it
     /// takes (`resumption_after_exit`).
     switch_exit: bool,
+    /// Whether a frame may switch into an optimized copy at a loop's head
+    /// at all (`set_optimized_switch`): off, a frame of a pair with its
+    /// copy installed goes on in its baseline code, as a frame of a
+    /// caller that never enters its copy mid-body. A test hook, on by
+    /// default.
+    switch_enabled: bool,
+    /// The activation stack position of the current run's base (`vm::run`),
+    /// below which no switch looks for a copy: the frames there are a
+    /// run's further out, which this run never returns into.
+    run_floor: usize,
     /// Each body's back-off under the invalidate stress mode, by its
     /// address, checked against the `Weak` it holds.
     #[cfg(ns_jit)]
@@ -2242,6 +2254,8 @@ impl JitState {
             invalidate_stress: stress_invalidate_from_env(),
             switch_stress: stress_switch_from_env(),
             switch_exit: false,
+            switch_enabled: true,
+            run_floor: 0,
             #[cfg(ns_jit)]
             stress_back_offs: IdentityMap::default(),
             #[cfg(ns_jit)]
@@ -2517,6 +2531,18 @@ impl JitState {
         };
         self.switch_stress = stress;
         budget
+    }
+
+    /// Lets a frame switch into an optimized copy at a loop's head, or not
+    /// (`switch_enabled`).
+    pub(crate) fn set_optimized_switch(&mut self, enabled: bool) {
+        self.switch_enabled = enabled;
+    }
+
+    /// Sets the base of the run the loop runs now (`run_floor`),
+    /// answering the one it replaces, which the run's end sets again.
+    pub(crate) fn replace_run_floor(&mut self, floor: usize) -> usize {
+        std::mem::replace(&mut self.run_floor, floor)
     }
 
     /// Whether the invalidate stress mode is on, under which optimized code
@@ -3495,6 +3521,8 @@ impl JitState {
             invalidate_stress: false,
             switch_stress: false,
             switch_exit: false,
+            switch_enabled: true,
+            run_floor: 0,
             #[cfg(ns_jit)]
             stress_back_offs: IdentityMap::default(),
             #[cfg(ns_jit)]
@@ -6011,11 +6039,19 @@ fn point_budget_word(
 /// afresh; the sink an id past the table spends from is parked again.
 ///
 /// A method's body is optimized per key (`CustomizationKey`), its budget
-/// still one per body: the run-out of a frame of a key that has its copy
-/// or a refused row, or of a body refused, asks for nothing
-/// (`optimization_due`) -- read off the header its call wrote for the
-/// spending frame, at `frame_address` -- so that a run-out a request
-/// would not follow walks nothing either.
+/// still one per body: the run-out of a frame of a key that has a refused
+/// row, or of a body refused, asks for nothing (`optimization_due`) --
+/// read off the header its call wrote for the spending frame, at
+/// `frame_address` -- so that a run-out a request would not follow walks
+/// nothing either. The run-out of a frame of a pair whose copy is
+/// installed asks for the switch into it, at a backward jump (`spend`)
+/// of a frame no copy is refused for whatever it holds: one not reified,
+/// since a reified frame's registers are the frame object's, which a
+/// block it made reads and writes by reference behind any send
+/// (`docs/design/execution.md`, "On-stack replacement into optimized
+/// code"), and the switch enabled. Any other such run-out asks for
+/// nothing, its budget armed at the plain wait, as before a copy could
+/// be switched into.
 ///
 /// Under the optimize stress mode, whose budgets are armed at 0 so that
 /// each body's first spend requests that body's optimization
@@ -6032,6 +6068,7 @@ pub(crate) fn budget_spent(
     spent_from: u64,
     frame_address: u64,
     code_address: usize,
+    spend: Spend,
 ) -> bool {
     let Some(index) = mutator.jit.installed_index_at(code_address) else {
         unreachable!("internal: a budget is spent by an installed body");
@@ -6096,10 +6133,20 @@ pub(crate) fn budget_spent(
     match due {
         // The frame leaves for the interpreter, whose next backward jump
         // switches it into the copy (`at_back_edge`), under any stress
-        // mode.
-        Due::Switch => {
+        // mode -- where it can switch at all.
+        Due::Switch
+            if spend == Spend::BackJump
+                && mutator.jit.switch_enabled
+                && !mutator
+                    .heap
+                    .machine_frame_reified(frame_address, code.argument_count) =>
+        {
             mutator.jit.switch_exit = true;
             true
+        }
+        Due::Switch => {
+            rearm_without_switch(mutator, &code);
+            false
         }
         // Under the switch stress mode the run-out leaves for the exit,
         // which switches the frame where a caller's copy inlined its body
@@ -6193,6 +6240,17 @@ fn rearm_for_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
     mutator.heap.arm_optimization_budget(budget.id, armed);
 }
 
+/// Arms `code`'s budget at the plain wait after a run-out of a frame of a
+/// pair whose copy is installed that cannot switch into it -- at the
+/// body's entry, reified, or with the switch off -- as before a copy could
+/// be switched into: the next run-out is another frame's, perhaps of
+/// another key, which has its own copy to ask for, so that under the
+/// optimize stress mode it is at once.
+#[cfg(ns_jit)]
+fn rearm_without_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
+    rearm_optimization_budget(mutator, code, 0);
+}
+
 /// Arms the budget of `code`, whose copy was just installed, to run out
 /// at once (`JitSlot::armed_for_switch`): a frame still running its
 /// baseline code -- the one whose run-out asked for the copy, mid-loop --
@@ -6208,13 +6266,21 @@ fn install_switch_arming(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 }
 
 /// Whether a frame of `innermost`'s, or a caller's within
-/// `SWITCH_SEARCH_LENGTH`, has an optimized copy with a poll at the loop
-/// head `target` of `innermost`'s body that stands for the frames between
-/// them: what a run-out at that head asks for before an optimization, the
-/// switch at the interpreter's next backward jump
-/// (`switch_into_optimized`), which checks the poll's facts.
+/// `SWITCH_SEARCH_LENGTH` and above the run's base, has an optimized copy
+/// with a poll at the loop head `target` of `innermost`'s body that
+/// stands for the frames between them and takes frames at all -- holding
+/// no eliminated block -- none of those frames reified: what a run-out at
+/// that head asks for before an optimization, the switch at the
+/// interpreter's next backward jump (`switch_into_optimized`), which
+/// checks the poll's facts. Every refusal it leaves to that check can
+/// change while the frames live -- a value, a class, the room -- so that
+/// a frame no copy can ever take is never sent there, but asks for the
+/// walk as a frame below no copy does.
 #[cfg(ns_jit)]
 fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, target: u32) -> bool {
+    if !mutator.jit.switch_enabled {
+        return false;
+    }
     let heap = &mutator.heap;
     let code_id = heap.activation_code_id(innermost);
     let mut frame = Some(innermost);
@@ -6222,6 +6288,13 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
         let Some(activation) = frame else {
             return false;
         };
+        // A reified frame is refused by every poll whose chain holds it,
+        // and every longer chain holds it too.
+        if heap.activation_position(activation) < mutator.jit.run_floor
+            || heap.activation_reified(activation).is_some()
+        {
+            return false;
+        }
         let code = heap.activation_code(activation);
         let copy = match activation_key(heap, &code, activation) {
             Some(key) => mutator.jit.copy_of(&code, key),
@@ -8265,6 +8338,9 @@ fn switched_into_optimized(
     target: u32,
     floor: usize,
 ) -> Option<(ActivationReference, Resumption)> {
+    if !mutator.jit.switch_enabled {
+        return None;
+    }
     let switch = match switch_into_optimized(mutator, innermost, target, floor) {
         Ok(switch) => switch,
         Err(None) => return None,
@@ -8364,6 +8440,11 @@ fn switch_into_optimized(
             None => mutator.jit.optimized(&code),
         };
         if let Some(body) = copy {
+            // A poll at a head that begins an inlined scope stops in its
+            // sender, at the send, and so matches no frame of the inlined
+            // body looping at its first instruction (`metadata::point_of`;
+            // `docs/design/execution.md`, "On-stack replacement into
+            // optimized code").
             let mut standing = body.polls.iter().filter(|poll| {
                 poll.facts.scopes.len() == chain.len()
                     && poll.facts.scopes.first().is_some_and(|scope| {
@@ -11564,11 +11645,23 @@ mod tests {
                 };
                 let unpointed = mutator.jit.unpointed_budget_address();
                 assert!(
-                    !crate::jit::budget_spent(mutator, unpointed, 0, inside),
+                    !crate::jit::budget_spent(
+                        mutator,
+                        unpointed,
+                        0,
+                        inside,
+                        crate::jit::macro_assembler::Spend::BackJump
+                    ),
                     "a spend from the unpointed budget"
                 );
                 assert_eq!(word(mutator), row, "pointed again");
-                assert!(crate::jit::budget_spent(mutator, row, 0, inside));
+                assert!(crate::jit::budget_spent(
+                    mutator,
+                    row,
+                    0,
+                    inside,
+                    crate::jit::macro_assembler::Spend::BackJump
+                ));
                 assert_eq!(
                     mutator.heap.armed_optimization_budget(&code),
                     Some(crate::heap::OPTIMIZATION_BUDGET_PARKED)
@@ -11579,7 +11672,13 @@ mod tests {
                 );
                 mutator.heap.forget_optimization_budget(&code);
                 assert!(
-                    !crate::jit::budget_spent(mutator, row, 0, inside),
+                    !crate::jit::budget_spent(
+                        mutator,
+                        row,
+                        0,
+                        inside,
+                        crate::jit::macro_assembler::Spend::BackJump
+                    ),
                     "a cleared row asks for nothing"
                 );
                 assert_eq!(
@@ -11700,8 +11799,57 @@ mod tests {
                     "the install arms the row to run out at once"
                 );
                 let row = mutator.heap.optimization_budget_of(&code).address;
-                assert!(crate::jit::budget_spent(mutator, row, 0, inside));
+                assert!(crate::jit::budget_spent(
+                    mutator,
+                    row,
+                    0,
+                    inside,
+                    crate::jit::macro_assembler::Spend::BackJump
+                ));
                 assert!(mutator.jit.switch_exit, "the exit asks for the switch");
+                assert!(mutator.jit.optimization_requests.is_empty());
+            });
+        }
+
+        /// The same run-out at the body's entry, where the frame stands at
+        /// no backward jump that could switch it, asks for nothing: no
+        /// exit, and the row armed at the plain wait, so that the frame
+        /// runs its baseline code on rather than the interpreter to its
+        /// end.
+        // spec: vm.machine.switch-into-optimized-code
+        #[test]
+        fn a_run_out_at_the_entry_asks_for_no_switch() {
+            let mut interpreter = pinning_the_budget();
+            interpreter.enter(|mutator| {
+                let code = body_with_a_loop();
+                enter_twice(&mut mutator.jit, &code);
+                crate::jit::after_compile_trigger(mutator);
+                mutator
+                    .jit
+                    .optimization_requests
+                    .push(crate::jit::OptimizationRequest::uncustomized(&code));
+                crate::jit::optimize_requested(mutator);
+                let index = code.jit.map.get();
+                let inside = {
+                    let body = &mutator.jit.bodies[index as usize];
+                    let zone = mutator.jit.zone.as_ref().expect("a zone");
+                    zone.writer
+                        .zone()
+                        .executable_address(CodeOffset(body.start + 1))
+                };
+                let row = mutator.heap.optimization_budget_of(&code).address;
+                assert!(!crate::jit::budget_spent(
+                    mutator,
+                    row,
+                    0,
+                    inside,
+                    crate::jit::macro_assembler::Spend::Entry
+                ));
+                assert!(!mutator.jit.switch_exit);
+                assert_eq!(
+                    mutator.heap.armed_optimization_budget(&code),
+                    Some(mutator.jit.optimization_budget)
+                );
                 assert!(mutator.jit.optimization_requests.is_empty());
             });
         }
@@ -11899,14 +12047,26 @@ mod tests {
                 };
                 let row = mutator.heap.optimization_budget_of(&code).address;
                 mutator.heap.forget_optimization_budget(&code);
-                crate::jit::budget_spent(mutator, row, 0, inside);
+                crate::jit::budget_spent(
+                    mutator,
+                    row,
+                    0,
+                    inside,
+                    crate::jit::macro_assembler::Spend::BackJump,
+                );
                 assert_eq!(
                     mutator.heap.armed_optimization_budget(&code),
                     Some(crate::jit::OPTIMIZATION_BUDGET),
                     "armed afresh"
                 );
                 let requests = mutator.jit.statistics.optimization_requests;
-                crate::jit::budget_spent(mutator, row, 0, inside);
+                crate::jit::budget_spent(
+                    mutator,
+                    row,
+                    0,
+                    inside,
+                    crate::jit::macro_assembler::Spend::BackJump,
+                );
                 assert!(mutator.jit.optimization_requests.is_empty());
                 assert_eq!(
                     mutator.jit.statistics.optimization_requests, requests,
