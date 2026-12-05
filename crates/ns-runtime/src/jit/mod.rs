@@ -8714,13 +8714,13 @@ fn switch_into_optimized(
             copy
         };
         if let Some(body) = copy {
-            // A loop's head is never its body's first instruction -- each
-            // lowering lays the loop's value, or its blocks, before it --
-            // so a poll's head is an instruction of the looping scope's
-            // own, never the entry of an inlined scope, which a poll
-            // describes at the sender's send (`metadata::point_of`;
-            // `docs/design/execution.md`, "On-stack replacement into
-            // optimized code").
+            // A poll's head is an instruction of the looping scope's own,
+            // its first included -- which neither lowering makes a loop's
+            // head, but a body an image carries may: a backward jump to a
+            // scope's first instruction stands past the inlined scope's
+            // entry, which a poll describes at the sender's send
+            // (`metadata::point_of`; `docs/design/execution.md`, "On-stack
+            // replacement into optimized code").
             let mut standing = body.polls.iter().filter(|poll| {
                 poll.facts.scopes.len() == chain.len()
                     && poll.facts.scopes.first().is_some_and(|scope| {

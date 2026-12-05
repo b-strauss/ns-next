@@ -2580,9 +2580,11 @@ frame word bound to a value the copy took for a `SmallInteger`, a
 Boolean or a constant holds one, and every two words bound to one value
 hold the same word, and the room the copy's frame needs is there; a
 poll whose scopes hold a block the compile eliminated, or run one,
-takes no such frame; a loop's head is never its body's first
-instruction, so that a poll's head is never an inlined scope's entry,
-which a poll describes at the sender's send. A refused frame goes on in
+takes no such frame; a poll at a loop's head describes the looping
+scope at the head's own instruction, its first included -- which
+neither lowering makes a loop's head, but a body an image carries may --
+since a backward jump to a scope's first instruction stands past the
+inlined scope's entry, which a poll describes at the sender's send. A refused frame goes on in
 baseline code, the copy kept, and tries again a budget later -- but a
 frame reified among the activations a copy would inline, which none
 takes while it lives, is not sent to try, nor a reified frame its own

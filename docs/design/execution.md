@@ -13815,18 +13815,22 @@ as the poll's re-entry does. The switch stress mode enters every copy
 wherever a frame can, so that every golden runs its copies from the
 middle of their loops.
 
-**A loop's head is never its body's first instruction.** Each lowering
-lays something before every loop's head -- the optimized lowering the
-loop's value, `nil` (`compiler/lower.rs`, `lower_loop`), and a split
-block's second copy a jump over the loop's fragment, the reference
-lowering the condition's and the body's closures (`compiler/reference.rs`,
-`while_loop`) -- so that no backward jump targets instruction 0: a
-probe over every body the suite compiles, the goldens under both
-lowerings among them, found none (2026-12-05). A poll's head is
-therefore an instruction of the looping scope's own, never an inlined
-scope's entry, which a poll describes at the sender's send
-(`metadata::point_of`, the head's `taint_point`), and a callee's frame
-that loops is matched at its own instruction.
+**A poll's head is an instruction of the looping scope's own.** An
+inlined scope's entry is a step of its own, which a poll would describe
+at the sender's send (`metadata::point_of`, the head's `taint_point`),
+but a backward jump to a scope's instruction 0 targets the step after
+that entry (`Laying::lay_out`'s `steps_of`), so that a poll at a loop's
+head describes the looping scope at the head's own instruction and a
+callee's frame that loops is matched there. Neither lowering makes such
+a jump -- each lays something before every loop's head, the optimized
+lowering the loop's value, `nil` (`compiler/lower.rs`, `lower_loop`),
+and a split block's second copy a jump over the loop's fragment, the
+reference lowering the condition's and the body's closures
+(`compiler/reference.rs`, `while_loop`): a probe over every body the
+suite compiles, the goldens under both lowerings among them, found none
+(2026-12-05) -- but a body an image carries is not held to it
+(`image::decode::verify_body` refuses no backward jump to 0), and its
+frame at such a head is taken as any other.
 
 **A reified frame enters the copy's twin**
 (`r[vm.machine.reify-only-in-twin]`; the user's choice, 2026-12-05). A
