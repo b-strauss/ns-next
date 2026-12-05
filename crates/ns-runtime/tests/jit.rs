@@ -183,6 +183,9 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         optimized_switches: after.optimized_switches - before.optimized_switches,
         optimized_switches_folding: after.optimized_switches_folding
             - before.optimized_switches_folding,
+        optimized_switches_into_twins: after.optimized_switches_into_twins
+            - before.optimized_switches_into_twins,
+        optimized_twins: after.optimized_twins - before.optimized_twins,
         optimized_switch_refusals: after.optimized_switch_refusals
             - before.optimized_switch_refusals,
     }
@@ -1238,21 +1241,196 @@ const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// A reified frame, which no optimized copy may take, is never sent to
-    /// the interpreter to try: once `run`'s copy is installed, its frame's
-    /// run-outs re-arm the plain wait and go on in its baseline code, with
-    /// no exit, rather than leave for the interpreter at each to be
-    /// refused. The one refusal is the frame's arrival in the interpreter
-    /// after the exit that asked for the copy, at its next backward jump,
-    /// which tries the switch as a frame interpreted for any reason does.
+    /// A frame reified by the block its loop makes every turn switches,
+    /// once `run`'s copy is installed, into the copy's optimized twin,
+    /// compiled for it -- whose `MakeClosure` makes the closure over the
+    /// frame and whose return divorces it -- and answers the
+    /// interpreter's sum, refused nothing.
     // spec: vm.machine.switch-into-optimized-code
-    fn a_reified_frame_is_not_sent_to_switch_into_its_copy(lowering) {
+    // spec: vm.machine.reify-only-in-twin
+    fn a_loop_making_a_block_switches_into_the_optimized_twin(lowering) {
         let (answers, statistics, _) = run_optimizing(A_LOOP_MAKING_A_BLOCK, lowering, 1);
         assert_eq!(answers, vec![100_000 * 100_001 / 2]);
         if pins_the_tiers(lowering) {
-            assert_eq!(statistics.optimized_switches, 0, "{statistics:?}");
-            assert!(statistics.optimized_switch_refusals <= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_twins, 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switches_into_twins, 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
             assert!(statistics.budget_exits <= 2, "{statistics:?}");
+        }
+    }
+}
+
+/// `run` makes two blocks over `sum` before its loop, which reifies its
+/// frame, keeps them in slots, and adds every index through one of them;
+/// `afterwards`, sent after `run` returned, adds through the one and
+/// reads through the other: the blocks reach `sum` wherever the frame
+/// keeps it -- its registers by reference, under the reference lowering,
+/// which the frame's divorce copies into the frame object -- before the
+/// switch into the optimized twin, after it, and after the return.
+const BLOCKS_OVER_A_SWITCHED_FRAME: &str = indoc! {"
+    class Subject = Object new (
+      |
+        writer
+        reader
+      |
+    ) (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 1.
+        |
+        writer:: [:value | sum:: sum + value].
+        reader:: [sum].
+        [index <= 100000] whileTrue: [
+          writer value: index.
+          index:: index + 1.
+        ].
+        ^reader value.
+      )
+      public afterwards = (
+        writer value: 1000.
+        ^reader value.
+      )
+    ) : ()
+"};
+
+/// `selectors`, each a unary send to one instance of `source`'s class, in
+/// order, as `run_optimizing` runs `run`: answers each answer and what the
+/// JIT did over all of them.
+fn send_optimizing(
+    source: &str,
+    lowering: Lowering,
+    selectors: &[&str],
+) -> (Vec<i64>, JitStatistics) {
+    let (mut interpreter, class) = load_spending_with(source, lowering);
+    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+    interpreter.set_jit_stress(true);
+    interpreter.set_jit_counting(true);
+    let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let before = interpreter.jit_statistics();
+    let answers = selectors
+        .iter()
+        .map(|selector| send_unary(&mut interpreter, &subject, selector))
+        .collect();
+    (answers, since(interpreter.jit_statistics(), before))
+}
+
+ns_runtime::for_each_lowering! {
+    /// Blocks made before the switch write and read the frame's variables
+    /// after the frame switched into its copy's optimized twin, and after
+    /// its return divorced it, as the interpreter's would.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.reify-only-in-twin
+    fn blocks_made_before_the_switch_see_the_twin_s_frame(lowering) {
+        let (answers, statistics) =
+            send_optimizing(BLOCKS_OVER_A_SWITCHED_FRAME, lowering, &["run", "afterwards"]);
+        let sum = 100_000 * 100_001 / 2;
+        assert_eq!(answers, vec![sum, sum + 1000]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_switches_into_twins, 1, "{statistics:?}");
+        }
+    }
+}
+
+/// `run` loops with a block that returns from it non-locally, made every
+/// turn, which reifies its frame: `check:ifFound:` runs the block at
+/// 99,999, whose `^` returns from `run`'s frame in the optimized twin;
+/// `around` is the home of a block `inner`'s loop runs at 99,999, whose
+/// `^` passes `inner`'s frame in the twin.
+const A_NON_LOCAL_RETURN_THROUGH_THE_TWIN: &str = indoc! {"
+    class Subject = Object new () (
+      check: value ifFound: block = (
+        value = 99999 ifTrue: [block value: value].
+      )
+      public run = (
+        | index ::= 1. |
+        [index <= 100000] whileTrue: [
+          self check: index ifFound: [:value | ^value * 2].
+          index:: index + 1.
+        ].
+        ^0.
+      )
+      inner: block = (
+        |
+          index ::= 1.
+          kept
+        |
+        [index <= 100000] whileTrue: [
+          kept:: [index].
+          self check: index ifFound: block.
+          index:: index + 1.
+        ].
+        ^0.
+      )
+      public around = (
+        self inner: [:value | ^value * 3].
+        ^1.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A non-local return whose home is a frame in its copy's optimized
+    /// twin returns from it, divorcing it, and one that passes a frame in
+    /// the twin pops it on the way, as the interpreter's unwinder would.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.cut-pops-as-returns-pop
+    fn a_non_local_return_goes_through_the_twin(lowering) {
+        let (answers, statistics) =
+            send_optimizing(A_NON_LOCAL_RETURN_THROUGH_THE_TWIN, lowering, &["run", "around"]);
+        assert_eq!(answers, vec![99_999 * 2, 99_999 * 3]);
+        if pins_the_tiers(lowering) {
+            assert!(statistics.optimized_switches_into_twins >= 2, "{statistics:?}");
+        }
+    }
+}
+
+/// `run` keeps a block made before its loop, which reifies its frame, and
+/// sends `step:` every turn, which its copy inlines: at 50,000 the inlined
+/// `step:` makes a block that escapes into a slot, which optimized code
+/// leaves to the interpreter, the exit materializing the inlined scope's
+/// frame above `run`'s, which goes on in its body's baseline twin until
+/// it switches again.
+const AN_EXIT_FROM_THE_TWIN: &str = indoc! {"
+    class Subject = Object new (
+      |
+        kept
+        last
+      |
+    ) (
+      step: value = (
+        value = 50000 ifTrue: [last:: [value]].
+        ^value.
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 1.
+        |
+        kept:: [sum].
+        [index <= 100000] whileTrue: [
+          sum:: sum + (self step: index).
+          index:: index + 1.
+        ].
+        ^kept value + last value.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An exit from an inlined scope of the optimized twin materializes
+    /// the scope's frame above the twin's reified one, which keeps the
+    /// program counter its inlined send stored, and the run goes on to the
+    /// interpreter's answer.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.exit-writes-every-scope
+    fn an_exit_from_the_twin_materializes(lowering) {
+        let (answers, statistics) = send_optimizing(AN_EXIT_FROM_THE_TWIN, lowering, &["run"]);
+        assert_eq!(answers, vec![100_000 * 100_001 / 2 + 50_000]);
+        if pins_the_tiers(lowering) {
+            // The frame switches into the twin again after the exit.
+            assert!(statistics.optimized_switches_into_twins >= 1, "{statistics:?}");
+            assert!(statistics.inlined_frames_materialized >= 1, "{statistics:?}");
         }
     }
 }

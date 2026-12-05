@@ -13741,18 +13741,16 @@ spend calls a leaf of its own (`Leaf::EntryBudget`, `Spend::Entry`),
 whose run-out stands at no loop's head, so that a frame there runs its
 baseline code on rather than its whole call interpreted, and a body
 without a loop is never sent to the interpreter for a switch it cannot
-make. Nor is a reified frame, which no copy may take (below): the leaf
-reads the frame's header (`Heap::machine_frame_reified`) and arms the
-plain wait without an exit (`rearm_without_switch`), as before a copy
-could be switched into, so that such a frame pays one leaf call a wait
-and is refused only where it reaches the interpreter for another reason
--- a safepoint, a refused push -- and tries the switch at its next
-backward jump there. A frame below a caller's copy that inlines it
-runs out as before and the walk's request is dropped where the exit's
-`switch_candidate` finds such a copy above the run's base
-(`JitState::run_floor`, as `at_back_edge`'s search), none of the frames
-between reified, and its poll taking frames at all; otherwise the walk
-goes on as for a frame below no copy. `Interpreter::set_optimized_switch`
+make; such a run-out arms the plain wait without an exit
+(`rearm_without_switch`), as before a copy could be switched into. A
+reified frame running its baseline twin runs out as any frame does and
+switches into its copy's optimized twin (below). A frame below a
+caller's copy that inlines it runs out as before and the walk's request
+is dropped where the exit's `switch_candidate` finds such a copy above
+the run's base (`JitState::run_floor`, as `at_back_edge`'s search), none
+of the frames between reified, the copy's own reified only where its
+optimized twin can take it, and its poll taking frames at all; otherwise
+the walk goes on as for a frame below no copy. `Interpreter::set_optimized_switch`
 turns the switch off for a test that pins what the callees' own copies
 do. A run-out the install armed
 for a frame of another key counts against the plain wait it replaced
@@ -13795,9 +13793,10 @@ only in four ways, and each is derived where the compile has it:
    application and current class (`ScopeFact`, from the plan's scopes
    and their snapshots), checked against the activations from the
    frame at the jump up to the copy's frame -- each delivering to the
-   next, none reified, `Heap::inlined_scopes_stand` as at a poll's
-   re-entry -- and the root's key guaranteed by the lookup through the
-   frame's own key.
+   next, none of those inlined reified, `Heap::inlined_scopes_stand` as
+   at a poll's re-entry, and the copy's own reified exactly where the
+   code is the copy's optimized twin -- and the root's key guaranteed by
+   the lookup through the frame's own key.
 4. **Dependencies** (`CopyDependencies`), which every change frees the
    copy for at once, so a copy still installed rests on them.
 
@@ -13810,41 +13809,74 @@ as the poll's re-entry does. The switch stress mode enters every copy
 wherever a frame can, so that every golden runs its copies from the
 middle of their loops.
 
-**A loop's head at an inlined body's first instruction takes no frame of
-that body.** A poll at a head that begins an inlined scope stops in the
-scope's sender, at the send (`metadata::point_of`, the head's
-`taint_point`): its exit leaves the sender to send again, and the callee's
-activation is not laid. Its facts therefore describe no activation of
-the callee, so that an interpreted frame of the callee whose loop begins
-at its first instruction -- `[index < limit] whileTrue: [...]` as a
-method's first statement over its arguments and slots -- never matches
-its chain, and goes on in its baseline code until the caller's next
-send of it enters the caller's copy at that send. Taking such a frame
-needs a poll that stops in the callee at its first instruction, with
-the callee's registers described, beside the one the exit takes
-(`OPEN-WORK.md`).
+**A loop's head is never its body's first instruction.** Each lowering
+lays something before every loop's head -- the optimized lowering the
+loop's value, `nil` (`compiler/lower.rs`, `lower_loop`), and a split
+block's second copy a jump over the loop's fragment, the reference
+lowering the condition's and the body's closures (`compiler/reference.rs`,
+`while_loop`) -- so that no backward jump targets instruction 0: a
+probe over every body the suite compiles, the goldens under both
+lowerings among them, found none (2026-12-05). A poll's head is
+therefore an instruction of the looping scope's own, never an inlined
+scope's entry, which a poll describes at the sender's send
+(`metadata::point_of`, the head's `taint_point`), and a callee's frame
+that loops is matched at its own instruction.
 
-**A reified frame is refused.** A frame that ran a `MakeClosure` is
-married to its frame object, which its blocks read and write the
-frame's registers through. Optimized code already keeps those registers
-current across every send (`r[vm.machine.registers-held-between-frame-nodes]`),
-so the values are not what refuses it, nor the blocks the copy
-eliminated, which are made afresh from the switch on. What refuses it is
-the code's end: optimized code is lean (`r[vm.machine.reify-only-in-twin]`),
-and its return pops the frame without the divorce the twin's return
-makes (`jit/sends.rs`, `divorce_if_reified`), so that a block still
-holding the frame object would read a popped activation's offset; and
-the cut's divorce and a leaf's view of the frame take lean code's frame
-for one never reified (`cut::divorce`, `materialize::release_leaf_frame`). A loop that makes a block it passes on -- `items do:
-[...]` in a long-running `main:args:` -- runs therefore in its twin
-until the activation ends, its copy serving the next push. Taking such
-a frame is a choice between finished systems, left to the user
-(`OPEN-WORK.md`): an optimized twin, compiled on demand for a reified
-frame, whose return divorces and whose `MakeClosure` makes the closure
-over the existing frame object, as the baseline's twin does; or a
-divorce check in every optimized return, one load and branch on the hot
-return path, with the cut and the leaves' views taught a reified
-optimized frame.
+**A reified frame enters the copy's twin**
+(`r[vm.machine.reify-only-in-twin]`; the user's choice, 2026-12-05). A
+frame that ran a `MakeClosure` is married to its frame object, which its
+blocks read and write the frame's registers through -- under the
+reference lowering by reference (`LoadOuterLocal`, `StoreOuterLocal`), a
+divorce copying them into the frame object for a block that outlives the
+frame. Optimized code already keeps those registers current across
+every send (`r[vm.machine.registers-held-between-frame-nodes]`); what the
+lean copy lacks is the end: its return pops the frame without the
+divorce, and the cut's divorce and a leaf's view take lean code's frame
+for one never reified. So a reified frame switches into the copy's
+**optimized twin**, compiled at the first such switch
+(`jit::optimized_twin`, `optimizing::compile_twin`) from the copy's own
+recipe -- the tree of snapshots, the role and the speculation the copy
+was compiled from (`OptimizedRecipe`, kept on the copy until the twin is
+compiled), so that the twin is the same plan and graph, its polls stand
+where the copy's do and it relies on exactly what the copy relies on --
+but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
+
+- its returns are frame nodes (`build::build_inlined_copy`), the
+  baseline's `Return` template after the write-back, whose
+  `divorce_if_reified` divorces the frame as the interpreter's pop does;
+- its `MakeClosure`s make the closure over the frame inline
+  (`closures::make_closure`, deciding the retained registers by the
+  snapshot's `retains`), as the baseline twin's do, where the lean copy
+  transfers into the baseline twin; one in an inlined scope, or where a
+  block the compile eliminated is live, still exits;
+- every send of its own stores its program counter: a frame node's
+  template as the baseline twin's does, and a send the copy inlined --
+  a type-case or an arm always inlined -- by a `Node::StoreProgramCounter`
+  before it, so that the frame object, the divorce and the exit's walk
+  read the one the interpreter's send would have stored;
+- inlined scopes are lowered as the lean copy lowers them: their frames
+  are laid only by an exit, unreified.
+
+The twin is installed beside the copy with `reifies` set, linked both
+ways (`InstalledBody::optimized_twin`, `twin_of_copy`), named by no cell,
+dispatching row or machine entry row, and freed whenever its copy is
+(`zone::mark_free`): retired, invalidated, freed with its lean body, for
+a patch, a dead body or a moved feedback base; a compaction moves it on
+its own and renumbers both links. Its exits and traps count against the
+copy's key, as the copy's own do, and a frame that left it at a poll
+goes back into it (`StoppedAtPoll::twin`), its physical frame reified
+(`Heap::inlined_scopes_stand`'s `physical_reified`). The search
+(`switch_into_optimized`) takes the twin for a reified frame and stops
+there, since every longer chain holds that frame among the inlined
+scopes, which optimized code keeps no reified word for; the refusal
+`frame-reified` remains for such a chain -- a reified frame a caller's
+copy would fold in, which still takes its own copy's twin -- and for a
+copy whose twin was refused or found no room, the zone then compacted as
+for any compile. A frame the debugger may write goes on interpreted, as
+every such frame does (`r[vm.machine.written-frame-goes-on-interpreted]`);
+a frame a debugger's stop only read, which the stop reified, switches
+into the twin. The lean copy's code, its return path among it, is
+unchanged.
 
 ### Dependencies
 
@@ -16854,6 +16886,14 @@ the second time only on demand (`jit::baseline::BodyCopy`):
   every transfer word after each compaction and slide, and that no cell
   and no machine entry row names a twin. A freed twin is counted in
   `JitStatistics::freed_twins`, apart from the bodies.
+- **Optimized code has a twin of its own for a reified frame.** A lean
+  copy's `MakeClosure` transfers into the baseline twin as the lean
+  body's does, but a frame reified before it reaches a copy -- one that
+  made a block in its loop, switched at that loop's head -- enters the
+  copy's optimized twin, compiled on that switch from the copy's own
+  recipe ("On-stack replacement into optimized code", "A reified frame
+  enters the copy's twin"); it is freed with its copy, never alone, and
+  no cell, dispatching row or machine entry row names it.
 
 Prior art: Cog compiles a method twice when only one path needs a frame
 (`compileTwoPathFrameBuild`, `cogitX64SysV.c:33416-33469`, whose comment

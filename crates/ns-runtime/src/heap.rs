@@ -12089,11 +12089,18 @@ impl<'gc> Heap<'gc> {
     /// Whether the stack still holds what a light exit of optimized code at
     /// a poll left (`jit::StoppedAtPoll`): `inlined` activations above
     /// `physical`, the innermost first, each the callee of the next, the
-    /// last `physical`'s, and none of them nor `physical` reified, since
-    /// optimized code keeps no reified word. Reads offsets only, so that a
+    /// last `physical`'s, and none of them reified, since optimized code
+    /// keeps no reified word for an inlined scope -- nor `physical`, but
+    /// where `physical_reified` says its code is an optimized twin, whose
+    /// own scope runs on a reified frame. Reads offsets only, so that a
     /// rebuilt stack answers `false` rather than a stale handle's check.
     #[cfg(ns_jit)]
-    pub(crate) fn inlined_scopes_stand(&self, physical: ActivationReference, inlined: u16) -> bool {
+    pub(crate) fn inlined_scopes_stand(
+        &self,
+        physical: ActivationReference,
+        inlined: u16,
+        physical_reified: bool,
+    ) -> bool {
         let reified = |offset: u32| {
             self.stack
                 .header_word(offset, frame_header::REIFIED)
@@ -12110,7 +12117,7 @@ impl<'gc> Heap<'gc> {
                 None => return false,
             }
         }
-        offset == physical.offset && !reified(offset)
+        offset == physical.offset && (physical_reified || !reified(offset))
     }
 
     /// Takes the `inlined` activations above `physical` -- the inlined
@@ -12126,7 +12133,7 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn fold_inlined_scopes(&mut self, physical: ActivationReference, inlined: u16) {
         debug_assert!(
-            self.inlined_scopes_stand(physical, inlined),
+            self.inlined_scopes_stand(physical, inlined, true),
             "internal: the scopes a poll's exit wrote stand above its frame"
         );
         let mut offset = self.stack.innermost;
@@ -12355,21 +12362,6 @@ impl<'gc> Heap<'gc> {
                 .object_offset()
                 .map(|class| self.object_handle(class)),
         ))
-    }
-
-    /// Whether the frame machine code runs whose register 0 lies at
-    /// `frame_address`, a body taking `argument_count` arguments, is
-    /// reified: its header's `frame_header::REIFIED` word names a frame
-    /// object, which the budget leaf reads for a frame no optimized copy
-    /// may take (`jit::budget_spent`). `false` for an address outside the
-    /// stack's committed words.
-    #[cfg(ns_jit)]
-    pub(crate) fn machine_frame_reified(&self, frame_address: u64, argument_count: u16) -> bool {
-        let Ok(reified) = u16::try_from(frame_header::REIFIED) else {
-            unreachable!("internal: the header's words are numbered from 0 to 12");
-        };
-        self.machine_frame_word(frame_address, argument_count + reified)
-            .is_some_and(|word| word.object_offset().is_some())
     }
 
     /// The word of `register` of the frame whose register 0 lies at

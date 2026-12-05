@@ -267,6 +267,12 @@ pub(crate) struct ScopeFacts {
     pub(super) frame_register_count: usize,
     pub(super) instruction_count: u32,
     pub(super) inlined_depth: u16,
+    /// Whether the scope's frame is reified while it runs: the body's own
+    /// scope in an optimized twin (`BodyCopy::Twin`), whose templates
+    /// store their program counter, divorce at their return and make a
+    /// closure over the frame, as the baseline twin's do. An inlined
+    /// scope's never is: the exit lays its frame, unreified.
+    pub(super) reifies: bool,
 }
 
 impl ScopeFacts {
@@ -288,6 +294,7 @@ impl ScopeFacts {
             frame_register_count: facts.frame_register_count,
             instruction_count: facts.instruction_count,
             inlined_depth,
+            reifies: false,
         }
     }
 }
@@ -344,16 +351,19 @@ impl BodyAssembler {
     /// The assembler of optimized code for a body of `facts` that runs as
     /// `role`, its sends' cells found from `feedback_base`
     /// (`optimizing::emit`): the lean copy's, which never reifies its
-    /// frame, spends no budget and takes no backward jump of its own. A
-    /// body past the program counters a map holds is refused as the
-    /// baseline refuses it. `MakeFuture` lowers as `futures_exit` says,
-    /// the setting the body's baseline code was compiled under.
+    /// frame, or, for `BodyCopy::Twin`, the optimized twin's, whose own
+    /// scope runs on a reified frame (`ScopeFacts::reifies`); neither
+    /// spends a budget or takes a backward jump of its own. A body past
+    /// the program counters a map holds is refused as the baseline refuses
+    /// it. `MakeFuture` lowers as `futures_exit` says, the setting the
+    /// body's baseline code was compiled under.
     pub(super) fn for_optimized(
         mut macro_assembler: MacroAssembler,
         facts: &BodyFacts,
         feedback_base: FeedbackBase,
         role: BodyRole,
         futures_exit: bool,
+        copy: BodyCopy,
     ) -> Result<BodyAssembler, Refusal> {
         let count =
             u16::try_from(facts.instruction_count).map_err(|_| Refusal::TooManyInstructions)?;
@@ -372,7 +382,7 @@ impl BodyAssembler {
             family_size: facts.family_size,
             window_end: facts.window_end(),
             role,
-            reifies: false,
+            reifies: copy == BodyCopy::Twin,
             twin_transfers: Vec::new(),
             frame_register_count: facts.frame_register_count,
             futures_exit,
@@ -402,6 +412,7 @@ impl BodyAssembler {
             instruction_count: u32::try_from(self.starts.len())
                 .expect("internal: a body's instructions are numbered in 32 bits"),
             inlined_depth: self.inlined_depth,
+            reifies: self.reifies,
         };
         self.argument_count = scope.argument_count;
         self.declaration_code = scope.declaration_code;
@@ -411,6 +422,7 @@ impl BodyAssembler {
         self.role = scope.role;
         self.frame_register_count = scope.frame_register_count;
         self.inlined_depth = scope.inlined_depth;
+        self.reifies = scope.reifies;
         // Optimized code points each jump's label at the block it enters
         // before the template that jumps (`set_start`), so a scope longer
         // than the body only needs the room.
@@ -1750,7 +1762,7 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             ..
         } => {
             if body.reifies {
-                closures::make_closure(body, *destination, code, copied)
+                closures::make_closure(body, *destination, code.outer_reach > 0, copied)
             } else {
                 closures::transfer_to_twin(body)
             }

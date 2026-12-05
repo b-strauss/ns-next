@@ -17,6 +17,9 @@ pub(crate) mod snapshot;
 pub(crate) mod tree;
 pub(crate) mod verify;
 
+#[cfg(ns_jit)]
+use crate::jit::baseline::BodyCopy;
+
 /// How far a compile speculates (`docs/design/execution.md`, "Speculation",
 /// "Guards and traps", "Versions and the refusal for good").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +93,31 @@ pub(crate) fn compile_tree(
     compile_planned(
         tree,
         macro_assembler,
-        (role, futures_exit, speculation),
+        (role, futures_exit, speculation, BodyCopy::Lean),
+        &mut decisions,
+    )
+}
+
+/// The optimized twin of the copy `tree` compiled to with the same
+/// `role`, `futures_exit` and `speculation` (`compile_tree_explained`):
+/// the same plan and graph, but that the body's own returns are frame
+/// nodes, whose template divorces a reified frame, and its own
+/// `MakeClosure`s make the closure over the frame, as the baseline's twin
+/// does (`docs/design/execution.md`, "On-stack replacement into optimized
+/// code", "A reified frame enters the copy's twin").
+#[cfg(ns_jit)]
+pub(crate) fn compile_twin(
+    tree: &tree::SnapshotTree,
+    macro_assembler: crate::jit::macro_assembler::MacroAssembler,
+    role: crate::jit::baseline::BodyRole,
+    futures_exit: bool,
+    speculation: Speculation,
+) -> Result<emit::OptimizedBody, crate::jit::Refusal> {
+    let mut decisions = None;
+    compile_planned(
+        tree,
+        macro_assembler,
+        (role, futures_exit, speculation, BodyCopy::Twin),
         &mut decisions,
     )
 }
@@ -115,7 +142,7 @@ pub(crate) fn compile_tree_explained(
     let compiled = compile_planned(
         tree,
         macro_assembler,
-        (role, futures_exit, speculation),
+        (role, futures_exit, speculation, BodyCopy::Lean),
         &mut decisions,
     );
     (compiled, decisions)
@@ -248,7 +275,12 @@ fn planned_arms(
 fn compile_planned(
     tree: &tree::SnapshotTree,
     macro_assembler: crate::jit::macro_assembler::MacroAssembler,
-    (role, futures_exit, speculation): (crate::jit::baseline::BodyRole, bool, Speculation),
+    (role, futures_exit, speculation, copy): (
+        crate::jit::baseline::BodyRole,
+        bool,
+        Speculation,
+        BodyCopy,
+    ),
     decisions: &mut Option<PlanDecisions>,
 ) -> Result<emit::OptimizedBody, crate::jit::Refusal> {
     use crate::jit::Refusal;
@@ -262,11 +294,12 @@ fn compile_planned(
         snapshot.feedback_base,
         role,
         futures_exit,
+        copy,
     )?;
     let mut plan = plan::plan(tree, speculation);
     body.deepest_chain = plan.deepest_chain;
     body.deepest_extent = plan.deepest_extent;
-    let graph = build::build_inlined(tree, &plan, speculation);
+    let graph = build::build_inlined_copy(tree, &plan, speculation, copy == BodyCopy::Twin);
     // The one answer to which scopes the copy inlined: what it keeps of
     // them, what it names in a collection, what it depends on and what
     // the trace reports are all read off it, so that none of them can
@@ -315,14 +348,16 @@ fn compile_planned(
             // and its `^` are jumps, its outer locals its homes' registers
             // and its `MakeClosure` an exit (`build`, `emit`).
             let scope_role = if index == 0 { role } else { BodyRole::Method };
+            let mut facts = ScopeFacts::of_body(
+                &scope_snapshot.facts,
+                scope_snapshot.feedback_base,
+                scope_role,
+                depth,
+            );
+            facts.reifies = index == 0 && copy == BodyCopy::Twin;
             emit::EmittedScope {
                 snapshot: scope_snapshot,
-                facts: ScopeFacts::of_body(
-                    &scope_snapshot.facts,
-                    scope_snapshot.feedback_base,
-                    scope_role,
-                    depth,
-                ),
+                facts,
                 offset: scope.offset,
             }
         })

@@ -275,6 +275,11 @@ pub(crate) enum SnapshotInstruction {
         block: CodeId,
         parameter_count: u16,
         copied: Vec<u16>,
+        /// Whether the block reads its creator's registers by reference
+        /// (`CompiledCode::outer_reach`), so that the frame it reifies
+        /// retains them past its return: what an optimized twin's
+        /// `MakeClosure` decides by (`closures::make_closure`).
+        retains: bool,
     },
 }
 
@@ -675,6 +680,7 @@ fn convert(
             parameter_count: u16::try_from(parameters.len())
                 .expect("internal: a block takes at most 255 parameters"),
             copied: copied.clone(),
+            retains: code.outer_reach > 0,
         },
         Instruction::LoadLiteral {
             destination,

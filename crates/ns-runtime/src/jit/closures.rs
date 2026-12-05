@@ -41,7 +41,7 @@
 
 use ns_assembler::{Condition, Label, Memory, Register, Width};
 
-use crate::bytecode::{CompiledCode, Instruction};
+use crate::bytecode::Instruction;
 use crate::heap::Heap;
 use crate::heap::machine_words::MachineWord;
 use crate::interpreter::Mutator;
@@ -149,7 +149,8 @@ impl ClosureRegisters {
 /// bump's limit -- and filled as `Heap::reify` fills it, from the frame's
 /// header and the body's constants, its code id from the site, every
 /// register nil, then the reified word; `retains_registers` set when the
-/// block reads its creator's registers by reference; then the closure,
+/// block reads its creator's registers by reference (`retains`, its
+/// `outer_reach` above 0); then the closure,
 /// allocated the same way, of the block's code id, the frame object, the
 /// body's feedback base and the copied values, and its word into
 /// `destination`. Every store into the two objects is a store into an
@@ -161,7 +162,7 @@ impl ClosureRegisters {
 pub(super) fn make_closure(
     body: &mut BodyAssembler,
     destination: u16,
-    block: &CompiledCode,
+    retains: bool,
     copied: &[u16],
 ) -> Lowering {
     let site = body.macro_assembler.take_body_words(SITE_WORDS);
@@ -174,7 +175,7 @@ pub(super) fn make_closure(
     store_program_counter(body);
     check_site(body, site, &registers);
     reify_frame(body, site, &registers);
-    if block.outer_reach > 0 {
+    if retains {
         retain_registers(body, &registers);
     }
     allocate_closure(body, site, destination, copied, &registers);

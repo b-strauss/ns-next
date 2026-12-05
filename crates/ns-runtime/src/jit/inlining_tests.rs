@@ -2833,7 +2833,9 @@ mod polls {
     /// once a frame among its scopes is reified, since optimized code keeps
     /// no reified word: the block the copy eliminated is made, in the frame
     /// that left, and every scope goes on in its baseline code, answering
-    /// the interpreter's sum.
+    /// the interpreter's sum. The switch is off, so that a frame the hook
+    /// reified does not enter its copy's optimized twin, whose polls take
+    /// it back (`a_twin_s_poll_takes_its_reified_frame_back`).
     // spec: vm.machine.back-into-optimized-code
     #[test]
     fn a_reified_scope_s_poll_deoptimizes() {
@@ -2842,7 +2844,15 @@ mod polls {
             recorder,
             statistics,
             ..
-        } = run_polling(2_000, Some(reify_the_innermost));
+        } = run_polling_with(
+            (AN_ALLOCATING_INLINED_LOOP, 10100),
+            2_000,
+            Some(reify_the_innermost),
+            (
+                |_| {},
+                |interpreter| interpreter.set_optimized_switch(false),
+            ),
+        );
         assert_eq!(answer, 2_000 * 2_001);
         if a_stress_mode_is_on() {
             return;
@@ -2857,6 +2867,35 @@ mod polls {
             "the poll's frame made its block: {:?}",
             recorder.blocks
         );
+    }
+
+    /// Reifies the frame about to go back into its optimized code.
+    fn reify_the_physical(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        let _ = mutator.heap.reify(stopped.physical());
+    }
+
+    /// A frame reified at the safepoint of a poll of its lean copy does
+    /// not go back in, the lean copy's code divorcing nothing; it goes on
+    /// in its baseline twin until its next backward jump switches it into
+    /// the copy's optimized twin, whose polls take it back, reified as it
+    /// is, answering the interpreter's sum.
+    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_twin_s_poll_takes_its_reified_frame_back() {
+        let Polled {
+            answer, statistics, ..
+        } = run_polling(2_000, Some(reify_the_physical));
+        assert_eq!(answer, 2_000 * 2_001);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
+        assert!(
+            statistics.optimized_switches_into_twins >= 1,
+            "{statistics:?}"
+        );
+        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
     }
 
     /// Frees every optimized copy there is.

@@ -2989,29 +2989,23 @@ constructs not built yet, each a rule whose identifier holds the segment
   without one, today Windows on ARM) and `#[inline(always)]` on the
   helpers -- worth taking up when interpreted speed is measured on such
   a target.
-- **A reified frame never switches into its optimized copy**
-  (2026-12-05), the user's choice between finished systems. A frame that
-  made a block runs its twin until it returns, its copy serving the next
-  push: a long-running loop that passes a block on -- `items do: [...]`
-  in `main:args:` -- never runs optimized, though its copy may eliminate
-  the block, nor does a frame a debugger's stop read, which reifies it. Optimized code keeps the block-visible registers current
-  already; what refuses the frame is that lean code's return, the cut and
-  a leaf's view do not divorce it. The options: an optimized twin,
-  compiled on demand for a reified frame, whose return divorces and whose
-  `MakeClosure` closes over the existing frame object; or a divorce
-  check in every optimized return, with the cut and the leaves' views
-  taught a reified optimized frame. Since the switch's first commit the
-  frame costs one budget leaf call a wait and no exit
-  ([execution.md](design/execution.md), "On-stack replacement into
-  optimized code", "A reified frame is refused").
-- **A loop whose head is an inlined body's first instruction takes no
-  frame of that body** (2026-12-05). The poll there stops in the
-  sender, at its send, so an interpreted frame of the callee looping at
-  its instruction 0 -- a method that begins with its loop -- never
-  switches into the caller's copy that inlined it. A poll that stops in
-  the callee at its first instruction, its registers described, beside
-  the one the exit takes, would take it ([execution.md](design/execution.md),
-  "On-stack replacement into optimized code").
+- **A reified frame is never folded into a caller's copy** (2026-12-05).
+  A reified frame switches into its own copy's optimized twin, but a
+  caller's copy that inlined its body cannot take it: optimized code
+  keeps no reified word for an inlined scope, so the search stops at the
+  first reified frame (`frame-reified`). A callee that makes a block in
+  its loop under a caller's copy therefore runs its own copy's twin, or
+  its baseline twin where it has no copy, rather than the caller's
+  inlined code; unmeasured ([execution.md](design/execution.md),
+  "On-stack replacement into optimized code", "A reified frame enters
+  the copy's twin").
+- **An optimized twin has no listing and no event of its own**
+  (2026-12-05). `--print-code` lists the copy at its install, never the
+  twin compiled later for a reified frame, and its compile is counted
+  (`JitStatistics::optimized_twins`) but traced by no event; a listing of
+  it needs a code tier of its own, which the trace file, the plugin and
+  the MCP server read ([execution.md](design/execution.md), "A reified
+  frame enters the copy's twin").
 - **A frame that cannot switch delays the other frames of its body**
   (2026-11-03). A body's count of back jumps is the body's, so a frame
   that cannot switch delays another frame of the same body by up to 39

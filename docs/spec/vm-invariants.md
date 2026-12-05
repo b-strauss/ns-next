@@ -2549,8 +2549,10 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 
 r[vm.machine.back-into-optimized-code]
 A frame goes back into its optimized code at a poll only if its inlined
-scopes are still the stack's innermost chain and none is reified, its
-code is the same copy by install serial, its feedback base unchanged,
+scopes are still the stack's innermost chain and none is reified -- nor
+the copy's own frame, unless the code it left is the copy's optimized
+twin -- its code is the same copy, or the same copy's twin, by install
+serial, its feedback base unchanged,
 and the native stack, the depth limit and the stack's end leave room;
 the poll's entry restores every value the code past it reads from a
 frame word the frame kept or a constant, and a poll that cannot restore
@@ -2568,7 +2570,9 @@ that head only if every fact the code past the poll assumes holds of it,
 read off the graph and allocation the code was emitted from rather than
 listed by hand: each activation between is the scope the poll stops in --
 its body, instruction, register position, feedback base and delivering
-continuation -- none is reified, each scope's receiver, entered
+continuation -- none of the activations inlined is reified, the copy's
+own frame enters the copy's optimized twin where it is reified and the
+copy itself where it is not, each scope's receiver, entered
 application and current class are those the copy was compiled for, the
 copy is the one the outermost frame's key names, or the uncustomized
 one where the body has no customized copy installed for any key, every
@@ -2576,14 +2580,15 @@ frame word bound to a value the copy took for a `SmallInteger`, a
 Boolean or a constant holds one, and every two words bound to one value
 hold the same word, and the room the copy's frame needs is there; a
 poll whose scopes hold a block the compile eliminated, or run one,
-takes no such frame, and a poll at a head that begins an inlined scope,
-which stops in the scope's sender at its send, matches no activation of
-the inlined body. A refused frame
-goes on in baseline code, the copy kept, and tries again a budget later
--- but a reified frame, which no copy takes while it lives, is not sent to
-try, nor a frame at its body's entry, which stands at no loop's head;
-the activations the copy inlined are taken out of the stack's
-bookkeeping as a poll's re-entry takes them.
+takes no such frame; a loop's head is never its body's first
+instruction, so that a poll's head is never an inlined scope's entry,
+which a poll describes at the sender's send. A refused frame goes on in
+baseline code, the copy kept, and tries again a budget later -- but a
+frame reified among the activations a copy would inline, which none
+takes while it lives, is not sent to try, nor a frame at its body's
+entry, which stands at no loop's head; the activations the copy inlined
+are taken out of the stack's bookkeeping as a poll's re-entry takes
+them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.unwind`](runtime.md#r-runtime.unwind),
@@ -2641,10 +2646,15 @@ A lean body's frame is never reified while it runs: its closure creation
 transfers the frame into the body's reifying twin -- optimized code's
 after its write-back, a block escaping an inlined scope having its
 callee sent instead -- no leaf reifies a frame, and a frame the
-interpreter reified runs only twin code; no cell and no machine entry
-row names a twin, a twin is freed whenever its lean body is and never
-alone, and the lean body's transfer words are written afresh wherever
-the twin moves.
+interpreter reified runs only twin code: the baseline twin, or, switched
+at a loop's head, the optimized twin of its copy, compiled from the
+copy's own plan, whose own scope's returns divorce the frame, whose own
+`MakeClosure`s make the closure over it and whose own sends, inlined or
+not, store their program counter as the interpreter's send does; no
+cell, no dispatching row and no machine entry row names a twin, a twin
+is freed whenever its lean body -- or, for an optimized twin, its copy
+-- is and never alone, and the lean body's transfer words are written
+afresh wherever the twin moves.
 
 Protects:
 [`semantics.literal.block`](language/semantics.md#r-semantics.literal.block),

@@ -413,6 +413,11 @@ impl JitState {
         body.dependencies = CopyDependencies::default();
         #[cfg(ns_jit)]
         body.polls.clear();
+        #[cfg(ns_jit)]
+        {
+            body.twin_recipe = None;
+        }
+        let optimized_twin = body.optimized_twin;
         let size = body.size();
         let customized_beside = body.key.and(body.baseline);
         let own_block = body.dispatching.map(|dispatching| dispatching.rows);
@@ -437,6 +442,15 @@ impl JitState {
         }
         #[cfg(not(ns_jit))]
         let _ = (customized_beside, own_block);
+        // A copy's optimized twin goes with it, its returns too: it is
+        // the copy's code for a reified frame, and relies on what the
+        // copy relied on.
+        if let Some(twin) = optimized_twin
+            && self.mark_free(twin, freed_by, cause)
+            && freed_by == FreedBy::BetweenCompactions
+        {
+            self.returns.retain(|_, site| site.body != twin);
+        }
         true
     }
 
@@ -467,8 +481,17 @@ impl JitState {
     /// a twin, whether its lean body is, unfreed, and still has it as its
     /// twin; for optimized code, whether its baseline body is, and its
     /// slot names it as the optimized code beside it -- its one copy, or
-    /// the copy its key's row names.
+    /// the copy its key's row names; for an optimized twin, whether its
+    /// copy is, unfreed, and still has it as its twin.
     fn still_named(&self, index: usize) -> bool {
+        if let Some(copy) = self.bodies[index].twin_of_copy {
+            let copy_body = &self.bodies[copy as usize];
+            return !copy_body.free
+                && copy_body
+                    .optimized_twin
+                    .is_some_and(|twin| twin as usize == index)
+                && self.still_named(copy as usize);
+        }
         if let Some(baseline) = self.bodies[index].baseline {
             return self
                 .optimized_copies_of(baseline)
@@ -1232,7 +1255,9 @@ impl JitState {
             // optimized code's slot names it beside the lean body, as its
             // one copy or in its key's row.
             let code = body.code.upgrade();
-            if let Some(code) = code.as_ref().filter(|_| body.baseline.is_some()) {
+            if body.twin_of_copy.is_some() {
+                // An optimized twin is named by its copy alone.
+            } else if let Some(code) = code.as_ref().filter(|_| body.baseline.is_some()) {
                 let named = match body.key {
                     Some(key) => code.jit.copy_row(key).map(|row| row.body),
                     None => Some(code.jit.optimized.get()),
@@ -1285,6 +1310,8 @@ impl JitState {
             body.twin = renumber(body.twin);
             body.lean = renumber(body.lean);
             body.baseline = renumber(body.baseline);
+            body.optimized_twin = renumber(body.optimized_twin);
+            body.twin_of_copy = renumber(body.twin_of_copy);
         }
         // Every byte the survivors no longer cover -- the gaps their
         // alignment leaves and the room freed past the last -- is filled

@@ -407,6 +407,7 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
         | Node::ResetOwnSlotGuard
+        | Node::StoreProgramCounter { .. }
         | Node::Overlay { .. }
         | Node::FieldLoad { .. }
         | Node::FieldStore { .. }
@@ -918,6 +919,9 @@ impl Emitter<'_> {
             // is never stored.
             Node::Overlay { .. } => {}
             Node::ResetOwnSlotGuard => self.reset_own_slot_guard(body, block_id),
+            Node::StoreProgramCounter { program_counter } => {
+                Self::store_program_counter(body, *program_counter);
+            }
             Node::CurrentClass {
                 value,
                 from,
@@ -1291,6 +1295,21 @@ impl Emitter<'_> {
             .store_physical_immediate(scope.offset + guard, none_word);
     }
 
+    /// `Node::StoreProgramCounter`: the program counter of the body's own
+    /// send at `program_counter`, stored where the send's template would
+    /// store it (`sends::store_program_counter`), the frame register at
+    /// the physical register 0, as every simple node finds it.
+    fn store_program_counter(body: &mut BodyAssembler, program_counter: u32) {
+        debug_assert!(
+            body.reifies,
+            "internal: only an optimized twin's own scope stores its program counter"
+        );
+        let before = body.program_counter;
+        body.program_counter = program_counter;
+        sends::store_program_counter(body);
+        body.program_counter = before;
+    }
+
     /// A frame node: the write-back the allocation owes the frame there,
     /// then the instruction by the template the baseline's arm for it
     /// emits, with nothing held, the frame register at the register 0 of
@@ -1384,16 +1403,24 @@ impl Emitter<'_> {
             body.set_start(target, label);
         }
         // The one instruction whose snapshot form lacks what its arm reads,
-        // the block's code: optimized code never reifies its frame, so its
-        // arm transfers into the twin, as a lean body's does -- the body's
-        // own frame's twin, which no inlined scope has: in one the
-        // interpreter makes the closure, once the exit has materialized
-        // the scopes. A transfer writes nothing of the frame but its
+        // the block's code: the lean copy never reifies its frame, so its
+        // arm transfers into the baseline twin, as a lean body's does --
+        // the body's own frame's twin, which no inlined scope has: in one
+        // the interpreter makes the closure, once the exit has
+        // materialized the scopes. The optimized twin's own frame is
+        // reified, so its arm makes the closure over it, as the baseline
+        // twin's does. A transfer writes nothing of the frame but its
         // header, so where a block the compile eliminated is live, whose
         // registers hold `nil` for it, the exit makes it instead.
         let eliminated = self.metadata.points[point_index].holds_eliminated_blocks();
         let lowering = match instruction {
             SnapshotInstruction::MakeClosure { .. } if inlined || eliminated => Lowering::Exit,
+            SnapshotInstruction::MakeClosure {
+                destination,
+                copied,
+                retains,
+                ..
+            } if body.reifies => closures::make_closure(body, *destination, *retains, copied),
             SnapshotInstruction::MakeClosure { .. } => closures::transfer_to_twin(body),
             other => lower(
                 &other

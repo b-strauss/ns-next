@@ -415,6 +415,12 @@ pub(crate) enum Node {
     /// addresses own slots: its own-slot templates check the receiver's
     /// level once and record it. Emits no call.
     ResetOwnSlotGuard,
+    /// The program counter of a send at `program_counter` of the body's
+    /// own scope, which the copy inlined, stored into the frame's program
+    /// counter word, as the interpreter's send stores it: only in an
+    /// optimized twin, whose reified frame's divorce, and the exit's walk,
+    /// read it (`build::build_inlined_copy`). Emits no call.
+    StoreProgramCounter { program_counter: u32 },
     /// The physical registers an inlined callee's frame is laid over, at
     /// its entry, or that it leaves, at its return: their bindings end
     /// unwritten, every one a register the leftover analysis taints there
@@ -649,6 +655,7 @@ impl Node {
             | Node::Frame { .. }
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
             | Node::FieldStore { .. }
             | Node::IndexedStore { .. }
             | Node::TrapIfNil { .. } => None,
@@ -682,6 +689,7 @@ impl Node {
             | Node::CurrentClass { .. }
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
             | Node::FieldStore { .. }
             | Node::ClassOf { .. }
@@ -754,6 +762,7 @@ impl Node {
             | Node::CurrentClass { .. }
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
             | Node::IdentityCompare { .. }
             | Node::ClassOf { .. }
@@ -776,6 +785,7 @@ impl Node {
             | Node::Receiver { .. }
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
             | Node::CurrentClass { from: source, .. }

@@ -122,10 +122,32 @@ pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
 /// A site whose arms the graph does not express yet -- an arm always
 /// inlined, a lexical send's past depth 0, whose receiver the enclosing
 /// object's walk finds -- is its send.
+#[cfg(test)]
 pub(crate) fn build_inlined(
     tree: &SnapshotTree,
     plan: &InliningPlan,
     speculation: Speculation,
+) -> Graph {
+    build_inlined_copy(tree, plan, speculation, false)
+}
+
+/// `build_inlined`, or, where `reifying` says, the graph of the copy's
+/// optimized twin, whose frame is reified (`docs/design/execution.md`, "A
+/// reified frame enters the copy's twin"): the body's own returns --
+/// `Return` and `ImplicitReturn` -- are frame nodes, whose template writes
+/// the frame back first and divorces it, as the interpreter's pop does,
+/// and each send of the body's own that the copy inlined stores its
+/// program counter first (`Node::StoreProgramCounter`), as the
+/// interpreter's send does, so that the frame object holds the one the
+/// interpreter's would. A `ReturnSlotIfFilled` stays the slot's return:
+/// it is a getter's first instruction, which no frame that entered at a
+/// loop's head runs, and its template divorces nothing in either copy
+/// (`BodyAssembler::return_slot_if_filled`).
+pub(crate) fn build_inlined_copy(
+    tree: &SnapshotTree,
+    plan: &InliningPlan,
+    speculation: Speculation,
+    reifying: bool,
 ) -> Graph {
     debug_assert!(
         speculation == Speculation::Traps
@@ -135,7 +157,9 @@ pub(crate) fn build_inlined(
                 .all(|site| site.fall_through != FallThrough::Trap),
         "internal: a copy that speculates nothing is planned with no trap"
     );
-    build_flat(&Flat::of_plan(tree, plan, speculation), speculation)
+    let mut flat = Flat::of_plan(tree, plan, speculation);
+    flat.reifying = reifying;
+    build_flat(&flat, speculation)
 }
 
 /// The graph of `flat`, built as `build` says.
@@ -413,17 +437,25 @@ enum Outcome {
 /// integer fast path's failure a trap rather than a way to its fallback,
 /// and a conditional's non-Boolean value a trap rather than its third way;
 /// a conditional whose condition is a known Boolean has no third way at
-/// all (`Choice::known_boolean`).
+/// all (`Choice::known_boolean`). A return of a scope whose frame is
+/// reified (`reifies_frame`, an optimized twin's own) is a frame node,
+/// whose template divorces the frame (`build_inlined_copy`).
 fn kind_of(
     instruction: &SnapshotInstruction,
     index: usize,
     choice: Choice,
     own_slot_base: Option<u32>,
+    reifies_frame: bool,
 ) -> Kind {
     if let Guard::Send { site } = choice.guard {
         return Kind::Trap { site };
     }
     match instruction {
+        SnapshotInstruction::Return { .. } | SnapshotInstruction::ImplicitReturn { .. }
+            if reifies_frame =>
+        {
+            Kind::Frame
+        }
         SnapshotInstruction::IntegerBinary { .. } if choice.send_only => Kind::Jump,
         SnapshotInstruction::LoadOwnSlot {
             destination,
@@ -828,6 +860,17 @@ struct Flat<'snapshot> {
     arm_applications: Vec<ApplicationIndex>,
     /// The sites laid out as their arms (`Graph::inlined_sites`).
     inlined_sites: u32,
+    /// Whether the graph is an optimized twin's (`build_inlined_copy`).
+    reifying: bool,
+}
+
+impl Flat<'_> {
+    /// Whether the steps of `scope` run on a reified frame: the body's own
+    /// scope in an optimized twin, whose returns divorce the frame and
+    /// whose inlined sends store their program counter.
+    fn reifies_frame_of(&self, scope: ScopeId) -> bool {
+        self.reifying && scope == ScopeId::ROOT
+    }
 }
 
 impl<'snapshot> Flat<'snapshot> {
@@ -873,6 +916,7 @@ impl<'snapshot> Flat<'snapshot> {
             register_count,
             arm_applications: Vec::new(),
             inlined_sites: 0,
+            reifying: false,
         }
     }
 
@@ -1036,6 +1080,7 @@ impl<'snapshot> Flat<'snapshot> {
             register_count,
             arm_applications,
             inlined_sites,
+            reifying: false,
         }
     }
 
@@ -2181,11 +2226,13 @@ fn relocate(
             block,
             parameter_count,
             copied,
+            retains,
         } => SnapshotInstruction::MakeClosure {
             destination: moved(destination),
             block,
             parameter_count,
             copied: all(&copied),
+            retains,
         },
     }
 }
@@ -2504,6 +2551,7 @@ impl<'flat> Builder<'flat> {
                 index,
                 self.choices[index],
                 self.flat.scope(step.scope).own_slot_base,
+                self.flat.reifies_frame_of(step.scope),
             ),
             Step::TypeCase { .. } => Kind::TypeCase,
             Step::Enter(_) => Kind::Enter,
@@ -3255,6 +3303,7 @@ impl<'flat> Builder<'flat> {
                     unreachable!("internal: a type-case's kind is its step's");
                 };
                 let receiver = self.receiver_value(block, state, *receiver);
+                self.store_program_counter(block, scope, program_counter);
                 let block_of = |step: usize| BlockId::of_index(self.block_at[&step]);
                 Some(End::TypeCase {
                     program_counter,
@@ -3308,6 +3357,7 @@ impl<'flat> Builder<'flat> {
                 let Step::Always(always) = &step.step else {
                     unreachable!("internal: an always-inlined callee's kind is its step's");
                 };
+                self.store_program_counter(block, scope, program_counter);
                 self.always(block, state, always, program_counter);
                 None
             }
@@ -3328,6 +3378,18 @@ impl<'flat> Builder<'flat> {
                 self.bind(state, destination, value);
                 None
             }
+        }
+    }
+
+    /// The program counter of the send at `program_counter` of `scope`,
+    /// which the copy inlined, stored into the frame where `scope` runs on
+    /// a reified frame -- an optimized twin's own -- as the interpreter's
+    /// send stores it (`build_inlined_copy`); nothing otherwise.
+    fn store_program_counter(&mut self, block: usize, scope: ScopeId, program_counter: u32) {
+        if self.flat.reifies_frame_of(scope) {
+            self.blocks[block]
+                .nodes
+                .push(Node::StoreProgramCounter { program_counter });
         }
     }
 
@@ -3609,7 +3671,8 @@ fn step_reads(flat: &Flat<'_>, step: &FlatStep, index: usize, choice: Choice) ->
                         physical,
                         index,
                         choice,
-                        flat.scope(step.scope).own_slot_base
+                        flat.scope(step.scope).own_slot_base,
+                        flat.reifies_frame_of(step.scope),
                     ),
                     Kind::Frame
                 )
@@ -3705,6 +3768,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
                 index,
                 choice,
                 flat.scope(step.scope).own_slot_base,
+                flat.reifies_frame_of(step.scope),
             );
             Edges {
                 next: falls_through.then_some(index + 1),

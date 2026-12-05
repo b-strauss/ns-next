@@ -115,8 +115,13 @@ Rust 1.100.0, edition 2024, seven crates:
   holds every fact the code past the poll assumes, read off the compile
   (`metadata::entry_facts`), a refusal no trap but a retry a budget
   later, the install arming the budget so that a frame in baseline code
-  exits to the interpreter at its next backward jump's spend -- never a
-  reified frame, which no copy takes (`OPEN-WORK.md`) --
+  exits to the interpreter at its next backward jump's spend, a reified
+  frame into the copy's optimized twin, compiled from the copy's own
+  recipe on its first such switch, whose own returns divorce the frame,
+  whose own `MakeClosure`s close over it and whose own sends store their
+  program counters, freed with the copy (`jit::optimized_twin`,
+  `optimizing::compile_twin`; `execution.md`, "A reified frame enters
+  the copy's twin")
   (`jit::switched_into_optimized`,
   `jit::at_back_edge`; `r[vm.machine.switch-into-optimized-code]`;
   `execution.md`, "On-stack replacement into optimized code"); a method's body optimized a copy per receiver
@@ -962,9 +967,11 @@ carries on from any exit (`r[vm.machine.observers-after-exit]`,
   body's reifying twin, so whether a frame reifies is decided by the copy it
   runs (`MachineFrame::reifies`) and no leaf reifies a frame running lean code;
   a twin is freed, abandoned and replaced with its lean body, never alone, the
-  lean body's transfer words written afresh wherever the twin moves
+  lean body's transfer words written afresh wherever the twin moves; a reified
+  frame switches into optimized code only through its copy's optimized twin,
+  freed with the copy and named by no cell or row
   (`r[vm.machine.reify-only-in-twin]`; `execution.md`, "A frame reifies only in
-  its body's twin").
+  its body's twin", "A reified frame enters the copy's twin").
 - The cut (`cut.rs`), machine code's non-local return, is the one routine that
   reads and pops activations other than its own: it changes nothing before it
   has found the home among the current stretch's compiled frames, pops each as

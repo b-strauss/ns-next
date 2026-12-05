@@ -527,6 +527,7 @@ fn replay(
                 | Node::OwnSlotLoad { .. }
                 | Node::CurrentClass { .. }
                 | Node::ResetOwnSlotGuard
+                | Node::StoreProgramCounter { .. }
                 | Node::Frame { .. }
                 | Node::FieldLoad { .. }
                 | Node::FieldStore { .. }
