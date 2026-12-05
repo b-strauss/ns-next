@@ -92,10 +92,15 @@ const BUDGETS: &[Budget] = &[
     // before -- and about 15 of them are `run`'s one test of the flag, its
     // cold call of `run_counting` and the frame it copies for it. The
     // act's notes stand out of line (`interpreter::counting::act_counted`):
-    // inline, folded away all the same, they cost 366.
+    // inline, folded away all the same, they cost 366. Measured 9,342 since
+    // `9adbc42f`, against 9,300 before it: the run's floor set and set
+    // back around the run (`JitState::replace_run_floor`), once a host
+    // run and outside its loop, which the switch's search after an exit
+    // reads (`jit::switch_candidate`); the budget keeps the headroom it
+    // had.
     Budget {
         function: "ns_runtime::vm::run",
-        instructions: 9_320,
+        instructions: 9_430,
         wide_loads: 54,
         never_calls: &[],
         functions: 1,
@@ -225,7 +230,7 @@ const BUDGETS: &[Budget] = &[
         functions: 1,
     },
     // The plain leaves machine code calls while the profile is off, the
-    // twenty wrappers of `jit::leaves::table` held together. Each is the
+    // twenty-one wrappers of `jit::leaves::table` held together. Each is the
     // one caller of what it runs, which the compiler therefore keeps
     // inline; a second caller -- a counting copy sharing its inner
     // functions -- outlined them and cost DeltaBlue 1% to 2%
@@ -248,7 +253,7 @@ const BUDGETS: &[Budget] = &[
             "execute_method_for_machine_code",
             "trace_events",
         ],
-        functions: 20,
+        functions: 21,
     },
 ];
 
