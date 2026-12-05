@@ -283,16 +283,24 @@ impl Cage {
     /// picks among the multiples of `size` below the end of the address
     /// space -- the system's end rounded up to a power of two, at most
     /// `USER_ADDRESS_SPACE_END`, so 2^47 on x64 Windows, Linux and macOS
-    /// and on macOS for AArch64 -- the lowest and the highest left out: the
+    /// and on macOS for AArch64 -- the lowest and the highest left out. The
     /// lowest holds the null page and, on Windows, macOS and in a program
-    /// not built position-independent, the executable and the first heap;
-    /// the highest holds or touches the system's end, where the stack,
-    /// Linux's mapping base and Windows' and macOS's system libraries lie,
-    /// so that a draw there would mostly be refused or crowd what grows
-    /// there. 1,022 positions for a cage of 128 GiB under 2^47. `None` -- and the system picks the base instead -- when the
-    /// address space's end is unknown or holds no candidate, the source
-    /// is not ready or fails, or every one of `RANDOM_ATTEMPTS` picks is
-    /// refused or occupied. The system's own pick spreads over few bases
+    /// not built position-independent, the executable and the first heap.
+    /// The highest holds the system's end: on Windows and macOS the end
+    /// lies below the power of two -- by 64 KiB on Windows, 2 MiB on x64
+    /// macOS and 32 MiB on AArch64 macOS -- so a larger cage there crosses
+    /// it and is refused, and on Linux the highest ends where the stack
+    /// does, the mapping base and the libraries just below it. What else
+    /// lies there differs: Windows' system libraries, and on x64 macOS the
+    /// shared region and the commpage; on AArch64 macOS nothing else, since
+    /// XNU puts the shared region, the commpage and the stack in the
+    /// lowest (`vm_map_range_configure`'s comment and `USRSTACK64`,
+    /// docs/design/memory.md, "What the cage costs"). 1,022 positions for
+    /// a cage of 128 GiB under 2^47.
+    /// `None` -- and the system picks the base instead -- when the address
+    /// space's end is unknown or holds no candidate, the source is not
+    /// ready or fails, or every one of `RANDOM_ATTEMPTS` picks is refused
+    /// or occupied. The system's own pick spreads over few bases
     /// (docs/design/memory.md, "What the cage costs").
     fn reserve_at_random(size: usize) -> Option<NonNull<u8>> {
         let end = platform::user_address_space_end()?
@@ -370,13 +378,17 @@ mod tests {
     #[test]
     fn a_random_base_is_a_multiple_of_the_size_inside_the_user_address_space() {
         let size = 32 * MEBIBYTE;
-        // Where the system tells no end -- Linux without `/proc` -- no base
-        // is drawn and the system picks.
+        // Where the system tells no end -- Linux without `/proc`, or a
+        // system other than Linux, Android, macOS and Windows -- no base is
+        // drawn and the system picks.
         let Some(reported) = platform::user_address_space_end() else {
             assert!(Cage::reserve_at_random(size).is_none());
             return;
         };
-        let end = reported.next_power_of_two().min(USER_ADDRESS_SPACE_END);
+        let end = reported
+            .checked_next_power_of_two()
+            .expect("an end below 2^63")
+            .min(USER_ADDRESS_SPACE_END);
         let mut bases = std::collections::BTreeSet::new();
         // Windows reserves a placeholder at the requested address or
         // refuses; Linux and macOS place a mapping without `MAP_FIXED` at a

@@ -3007,10 +3007,23 @@ space the system gives the process, rounded up to a power of two and
 at most 2^47 -- the lowest and the highest left out, since the lowest
 holds the null page and, on Windows, macOS and in a program not built
 position-independent, the executable and the first heap, and the
-highest holds or touches the system's end, where the stack and the
-system's libraries lie, so that a draw there would mostly be refused or
-crowd them: 1,022 positions for a cage of 128 GiB under 2^47 -- and
-reserved there (`Cage::reserve`; `VirtualAlloc2` at the requested
+highest holds the system's end: on Windows and macOS the end lies below
+the power of two -- by 64 KiB on Windows, 2 MiB on x64 macOS and 32 MiB
+on AArch64 macOS -- so that a larger cage there crosses it and is
+refused, and on Linux the highest ends where the main thread's stack
+does, the mapping base and the libraries just below it. What else lies
+there differs by system: Windows' system libraries, and on x64 macOS the
+shared region and the commpage, which XNU puts above 127 TiB; on AArch64
+macOS nothing else, since XNU puts the shared region at [6 GiB, 10 GiB),
+the commpage at [63 GiB, 64 GiB)
+([`vm_map_range_configure`'s comment](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map.c#L22328-L22355))
+and the main thread's stack below 6 GiB
+([`USRSTACK64`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/arm/vmparam.h#L17)),
+all in the lowest position, and the GPU carve-out, [64 GiB, 448 GiB),
+spans the positions 1 to 3 of a cage of 128 GiB, a draw into a reserved
+part of it refused and drawn again: 1,022 positions for a cage of
+128 GiB under 2^47 -- and reserved there (`Cage::reserve`;
+`VirtualAlloc2` at the requested
 address on Windows, an `mmap` hint checked afterwards and never
 `MAP_FIXED` elsewhere); a position that is occupied or refused is drawn
 again, up to eight times, and then the system picks the base, as it
@@ -3051,7 +3064,20 @@ the tag `xnu-12377.121.6`:
   or Apple's own drivers
   ([`imgact_setup_guard_objects`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_exec.c#L1741-L1762)),
   none of which `ns-next` is; in such a process a drawn hint below the
-  data range is moved, the check refuses it, and the system picks;
+  data range is moved, the check refuses it, and the system picks; the
+  kernels of the CI's macOS runners configure user ranges more narrowly
+  still: macOS 14 (`xnu-10002.81.5`) for a platform binary only
+  ([`kern_exec.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-10002.81.5/bsd/kern/kern_exec.c#L3366-L3374)),
+  and macOS 15 (`xnu-11215.81.4`) for a platform binary or a task
+  whose hardened runtime flag is set
+  ([`kern_exec.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/kern/kern_exec.c#L3487-L3500),
+  [`task_is_hardened_binary`](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/osfmk/kern/task.c#L731-L736)),
+  which exec sets only for the web browser entitlements
+  ([`kern_exec.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/kern/kern_exec.c#L1390-L1393),
+  [where it sets the flag](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/kern/kern_exec.c#L1731-L1739))
+  and a child inherits from its parent, never for codesign's hardened
+  runtime option -- and a binary `cargo` links is signed ad hoc,
+  without entitlements, and is no platform binary;
 - a 64-bit map ends at `MACH_VM_MAX_ADDRESS`: `0x7FFF_FE00_0000` for
   AArch64 macOS
   ([`osfmk/mach/arm/vm_param.h`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/mach/arm/vm_param.h#L134-L139),

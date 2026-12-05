@@ -707,8 +707,8 @@ pub(crate) unsafe fn divide_cage(
 ///
 /// # Safety
 /// `base` is a cage `reserve_cage` or `reserve_cage_at` made; each
-/// piece's start begins a placeholder of it or a region it claimed, and nothing refers into any
-/// of them.
+/// piece's start begins a placeholder of it or a region it claimed, and
+/// nothing refers into any of them.
 pub(crate) unsafe fn release_cage(
     base: NonNull<u8>,
     _size: usize,

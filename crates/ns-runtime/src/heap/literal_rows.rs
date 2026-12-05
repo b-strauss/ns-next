@@ -10,12 +10,12 @@
 //!
 //! A body is given a range of rows the first time one of its literals is
 //! made, or its machine code compiled (`Heap::literal_base`): one row per
-//! entry of its literal table, then one per wide `LoadLiteral` of an allocated literal
-//! (`EncodedBody::literal_row_count`). The range is keyed by the body
-//! itself, never by its code id, which a full collection frees while the
-//! body lives on in its mixin: the range lasts as long as the body does,
-//! so that machine code that reads a row by an offset compiled into it
-//! reads its own body's row for as long as the code can run. A full
+//! entry of its literal table, then one per wide `LoadLiteral` of an
+//! allocated literal (`EncodedBody::literal_row_count`). The range is keyed
+//! by the body itself, never by its code id, which a full collection frees
+//! while the body lives on in its mixin: the range lasts as long as the
+//! body does, so that machine code that reads a row by an offset compiled
+//! into it reads its own body's row for as long as the code can run. A full
 //! collection frees the ranges of the bodies that died
 //! (`free_dead_bodies`), whose rows no code can read any more: a body's
 //! machine code, and every optimized copy that inlined it, keep it alive
