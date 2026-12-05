@@ -98,7 +98,7 @@
 > stale), the run loop's `Breakpoint` arm in `vm.rs` and its decision in
 > `interpreter/breakpoint.rs`, the patchable slots in
 > `bytecode/compact.rs` (`EncodedBody::patch_all`, `restore_all`, `original`),
-> `heap/machine_words.rs` (the machine words, atomics behind an `Arc`,
+> `heap/machine_words.rs` (the machine words, atomics in place,
 > the safepoint request among them, which an attached debugger's remote
 > arms from its own thread; `crates/ns-runtime/src/debugger/` serves it at
 > the safepoint), `heap/machine_entries.rs` (the machine entry table the
@@ -15135,12 +15135,11 @@ goes on, with no pop and no second reading of the send.
   the exit is decoded.
 - **The entry block** (`ns_memory::EntryBlock`;
   `r[vm.machine.entry-block-current]`): the thirty-three words
-  machine code is entered with are `Cell`s behind an `Rc` that
-  `JitState` holds and keeps from one entry to the next, an allocation
-  of its own outside the mutator, as the machine words are ("The machine
-  words" below): Rust reads and writes them only through shared
-  references, and machine code through the `Rc`'s own pointer, which
-  `CodeZone::enter` hands it. An entry writes `RegisterBase`,
+  machine code is entered with are `Cell`s in place outside the
+  mutator, which `JitState` holds and keeps from one entry to the next,
+  as the machine words are ("The machine words" below, which gives the
+  argument): Rust reads and writes them only through shared references,
+  and machine code through the address `CodeZone::enter` hands it. An entry writes `RegisterBase`,
   `MachineEntry` and, while counting, the counters' zero
   (`prepared_block`). The lasting words -- the object space's and the
   activation stack's bases, the machine words' address, the exit stub,
@@ -15166,15 +15165,21 @@ before the entry, would make every such access a foreign one to the protected
 reference, undefined behaviour under the aliasing model once a leaf has
 written the word, though no processor notices and Miri cannot run machine code
 to find it. Such words are the heap's **machine words**
-(`heap/machine_words.rs`): an allocation of their own, `AtomicU64`s behind an
-`Arc` the heap holds, which Rust reads and writes only through shared
-references and never borrows mutably (`Arc::get_mut` is never called), and
-which machine code reaches through block word `MachineWords` (11), an address
-derived from the `Arc`'s own pointer. An `Arc` rather than a `Box`, since a
-`Box` is retagged as unique wherever it moves, and an `Arc` rather than an
-`Rc`, so that a clone crosses to another thread: an attached debugger's agent
-arms the safepoint request from its own ([debugger.md](debugger.md), "The poll
-words as atomics"). Every access of the mutator's to them is `Relaxed` -- on
+(`heap/machine_words.rs`): `AtomicU64`s in place (`ns_memory::SharedWords`,
+over `crates/ns-memory/src/in_place.rs`'s `InPlace`) -- in the cage's words
+page ([memory.md](memory.md), "The cage"), or apart in an `Arc` of their own
+where there is no cage -- which Rust reads and writes only through shared
+references and never borrows mutably, and which machine code reaches through
+block word `MachineWords` (11), an address derived from the memory's own
+pointer -- the cage mapping's, or `Arc::as_ptr`'s -- with no reference in
+between. That is the provenance argument for every word machine code reaches
+in place, the entry block's and eden's cursor's too: neither side's access
+retags the other's, since Rust holds only shared references to cells or
+atomics, which assert no uniqueness, and the address is not a child of any
+reference (not a `Box`, which is retagged as unique wherever it moves). Their
+clones may cross to another thread -- the owner is the cage's address space or
+an `Arc` -- since an attached debugger's agent arms the safepoint request from
+its own ([debugger.md](debugger.md), "The poll words as atomics"). Every access of the mutator's to them is `Relaxed` -- on
 x64 and AArch64 the plain load or store a `Cell`'s would be, so the
 interpreter's poll and machine code's are the same instructions as without
 another thread, and machine code's own plain stores stay correct -- with two
@@ -15245,8 +15250,8 @@ valid, and none of those slices is alive while machine code runs. An address
 taken from a slice instead would be a child of that `&mut` retag, invalidated
 by the next sibling's write. The argument is written where `CodeZone::enter`
 is documented, at `Reservation::base_address` and at the area's definition,
-since no tool checks it. The entry block is an allocation of the same kind
-(`ns_memory::EntryBlock`, `Cell`s behind an `Rc` that `JitState` holds),
+since no tool checks it. The entry block lies in place the same way
+(`ns_memory::EntryBlock`, `Cell`s that `JitState` holds a handle to),
 outside the mutator, its lasting words written only when what they name
 changes ("The entry at a send" above).
 
@@ -16250,9 +16255,9 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   through frames 4b's closures run in, and 4d frees what the three
   compile.
 - **Eden's bump cursor lies where machine code reaches it.** Its top and limit
-  leave the reservation's inline fields for an allocation of their own in
-  `ns-memory`, which the reservation and machine code both read and write, as
-  the machine words are; the entry block names its address. An allocation in
+  lie in place outside the reservation's inline fields, in the cage's words
+  page or apart (`ns_memory::SharedCursor`), which the reservation and machine
+  code both read and write, as the machine words are; the entry block names its address. An allocation in
   machine code bumps inline against the limit, as the interpreter's fast path
   does (`r[vm.machine.allocation-as-interpreter]`), and past the limit calls a
   leaf that does what the interpreter's cold path does, carrying on up to the

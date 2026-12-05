@@ -158,7 +158,7 @@
 > `DEBUGGER_COMMANDS`, `DEBUGGER_STEP`, `DEBUGGER_STOP`,
 > `LOWERS_DEPTH_LIMIT`, `Heap::synchronize_depth_limit`,
 > `Heap::clear_debugger_bits`), `heap/machine_words.rs` (the machine
-> words as atomics behind an `Arc`), `interpreter/safepoint.rs`
+> words as atomics in place), `interpreter/safepoint.rs`
 > (`Interpreter::safepoint`, which serves the debugger first,
 > `SafepointOutcome`, the pause stress mode's schedule), `vm.rs`
 > (`take_safepoint`, `unwind_at_safepoint`), `jit/mod.rs`
@@ -362,7 +362,7 @@ debugging API at the safepoint". What it and the later stages build on:
   when it restarts a frame or forces one to return ("Restart frame and
   force return").
 - **The words the poll reads** are two of the heap's machine words,
-  `Arc<[AtomicU64; WORD_COUNT]>` (`heap/machine_words.rs`), which machine
+  atomics in place (`ns_memory::SharedWords`, `heap/machine_words.rs`), which machine
   code addresses from one base (`BlockWord::MachineWords`) and a clone of
   which the debugger's remote holds on its own thread.
 - **Every declaration keeps its text**, the core library's source is in the
@@ -683,15 +683,15 @@ before the stop or the stop serves it.
 
 ### The poll words as atomics
 
-The heap's machine words are `Arc<[AtomicU64; WORD_COUNT]>`
-(`heap/machine_words.rs`; [execution.md](execution.md), "The machine
-words"), so that a clone of them crosses to the agent's thread; the words
-the poll reads cannot move to an area of their own, since machine code
-reaches every word from the one base. The argument that machine code's
-accesses do not alias the protected `&mut` the mutator is held by during
-an entry carries over: Rust reads and writes the words only through
-shared references to atomics, and machine code through the address
-derived from the `Arc`'s own pointer, which no retag covers. Every hot
+The heap's machine words are atomics in place, in the cage's words page
+or in an `Arc` apart (`ns_memory::SharedWords`, `heap/machine_words.rs`;
+[execution.md](execution.md), "The machine words"), so that a clone of
+them crosses to the agent's thread, and keeps the cage's address space
+reserved while it lives; the words the poll reads cannot move to an area
+of their own, since machine code reaches every word from the one base.
+That machine code's accesses do not alias the protected `&mut` the
+mutator is held by during an entry is argued in execution.md's "The
+machine words". Every hot
 access of the VM's is a `Relaxed` load or store, on x64 and AArch64 the
 plain instruction a `Cell`'s was, so neither the interpreter's poll nor
 machine code's changed.

@@ -79,6 +79,11 @@ impl EntryBlock {
         self.words.get()[index].set(word);
     }
 
+    /// The first word's address, its provenance exposed.
+    pub fn address(&self) -> usize {
+        self.words.address()
+    }
+
     /// The pointer machine code reads and writes the words through: the
     /// memory's own, whose provenance covers every word, cast to the
     /// words' representation -- a `Cell<u64>` is laid out as a `u64`.
@@ -242,10 +247,11 @@ impl CodeZone {
     /// that address, taken before the entry, would make the code's access
     /// a foreign one to the protected reference, undefined behaviour once
     /// a leaf wrote the word, though no processor notices and Miri cannot
-    /// run machine code to say so. Such words live in allocations the
-    /// context only points to, which no retag of it covers and which Rust
-    /// never borrows mutably while code runs: `ns-runtime`'s machine words
-    /// (`heap/machine_words.rs`, atomics behind an `Arc`), and the object
+    /// run machine code to say so. Such words live in place outside the
+    /// context, which only points to them, so no retag of it covers them,
+    /// and Rust never borrows them mutably while code runs: `ns-runtime`'s
+    /// machine words (`heap/machine_words.rs`, atomics in place --
+    /// `in_place.rs` -- in the cage's words page or apart), and the object
     /// space and the activation stack, reservations of this crate's that
     /// no leaf holds a mutable borrow of once it returns. Their addresses
     /// come from `Reservation::base_address`, the reservation's own
@@ -320,7 +326,7 @@ extern "C" fn leaf_shim<C>(block: *mut u64, leaf: u64, first: u64, second: u64, 
     // `EntryBlock`'s `ENTRY_BLOCK_WORDS` cells, which `enter` borrows until
     // the code returns, and the code calls the shim only before it returns;
     // the words are cells, which no shared reference Rust holds to them
-    // forbids reading through the `Rc`'s pointer.
+    // forbids reading through the memory's own pointer (`in_place.rs`).
     let (context, table, count) =
         unsafe { (block.read(), block.add(2).read(), block.add(3).read()) };
     if leaf >= count {

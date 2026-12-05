@@ -4,10 +4,11 @@
 //! the safepoint request, which a back edge polls, the depth count and
 //! limit, the end of the activation stack's ordinary room, the
 //! immediates' classes and guards, and what an allocation in machine code
-//! writes and counts -- held in an allocation of their own rather than
-//! inline in the heap (`docs/design/execution.md`, "The machine words").
-//! Eden's top and limit, which machine code bumps in place, lie in an
-//! allocation of `ns-memory`'s, the reservation's own cursor
+//! writes and counts -- held in place outside the heap
+//! (`ns_memory::SharedWords`): in the cage's words page, or apart where
+//! there is no cage (`docs/design/execution.md`, "The machine words";
+//! `memory.md`, "The cage"). Eden's top and limit, which machine code
+//! bumps in place, lie in place too, the reservation's own cursor
 //! (`ns_memory::SharedCursor`), for the same reason.
 //!
 //! # Why apart from the heap
@@ -19,19 +20,15 @@
 //! entry would be a foreign access to the protected reference -- undefined
 //! behaviour as soon as a leaf wrote it, though no processor would notice
 //! and Miri cannot run machine code to say so. So no such word lies in
-//! the mutator's own bytes: the area is an allocation the heap points to,
-//! which no retag of the mutator, the heap or any reference to them
-//! covers.
+//! the mutator's own bytes: the area lies in place, which the heap only
+//! points to, so no retag of the mutator, the heap or any reference to
+//! them covers it.
 //!
-//! The words are atomics behind an `Arc` that this module never lends
-//! mutably (`Arc::get_mut` is never called): Rust reads and writes them
-//! only through shared references to atomics, which assert no uniqueness,
-//! and machine code through the address `address` exposes, derived from
-//! the `Arc`'s own pointer without a reference in between. So no access
-//! from either side invalidates the other's, at any time -- the address
-//! does not even depend on being asked afresh. An `Arc` rather than a
-//! `Box`: a `Box` is retagged as unique wherever it moves, as a `&mut`
-//! is, an `Arc`'s pointer never.
+//! The words are atomics this module never lends mutably: Rust reads and
+//! writes them only through shared references to atomics, and machine
+//! code through the address `address` exposes, derived from the memory's
+//! own pointer -- the argument is `execution.md`'s, "The machine words".
+//! The address does not depend on being asked afresh.
 //!
 //! Atomics, so that a clone can cross to another thread, which may arm
 //! the safepoint request while the mutator runs. The mutator's own
@@ -267,7 +264,7 @@ impl MachineWord {
 
 /// The words the area holds: `MachineWord`'s, and room for the words the
 /// later stages put here, so that adding one moves none.
-const WORD_COUNT: usize = 40;
+pub(super) const WORD_COUNT: usize = 40;
 
 const _: () = assert!(MachineWord::FloatHeader.index() < WORD_COUNT);
 

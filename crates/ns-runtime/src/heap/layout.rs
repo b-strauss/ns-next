@@ -120,9 +120,10 @@ impl Region {
         bytes.next_multiple_of(CAGE_GRANULARITY)
     }
 
-    /// The region's value of bits 24 to 27, distinct for every region; the
-    /// activation stack's differs in bit 27 from that of every region but
-    /// the code zone's writable view, which only Rust writes through.
+    /// The region's value of bits 24 to 27, distinct for every region; every
+    /// region machine code reads or writes but the code zone's writable
+    /// view, which only Rust writes through, lies `STACK_CLEAR_NIBBLES` or
+    /// more past the activation stack's.
     const fn nibble(self) -> usize {
         match self {
             Region::ObjectSpace => 0,
@@ -203,6 +204,17 @@ pub(crate) struct Layout {
 const MACHINE_WORDS_OFFSET: usize = 0;
 const ENTRY_BLOCK_OFFSET: usize = 1024;
 const CURSOR_OFFSET: usize = 2048;
+
+/// The three places do not overlap, or the later users would fall back
+/// apart, silently, and the collision the page removes would return.
+const _: () = {
+    const WORD_BYTES: usize = 8;
+    assert!(
+        MACHINE_WORDS_OFFSET + super::machine_words::WORD_COUNT * WORD_BYTES <= ENTRY_BLOCK_OFFSET
+    );
+    assert!(ENTRY_BLOCK_OFFSET + ns_memory::ENTRY_BLOCK_WORDS * WORD_BYTES <= CURSOR_OFFSET);
+    assert!(CURSOR_OFFSET + 2 * WORD_BYTES <= 4096, "the smallest page");
+};
 
 impl Layout {
     /// A cage for one interpreter, or none where the system grants none --
@@ -361,7 +373,7 @@ mod tests {
             )
             .expect("a second stack, apart");
         assert!(!(base..base + size).contains(&again.base_address()));
-        let space = layout
+        let mut space = layout
             .reserve(
                 Region::ObjectSpace,
                 super::super::space::DEFAULT_RESERVATION,
@@ -369,10 +381,23 @@ mod tests {
             )
             .expect("the object space");
         assert_eq!(space.base_address(), base);
+        let committed = Reservation::page_size();
+        space.commit(0..committed).expect("commit");
+        space.set_bump(64, committed).expect("a cursor");
+        layout.place_cursor(&mut space);
+        assert_eq!(
+            space.bump_cursor_address(),
+            base + Region::Words.offset() + CURSOR_OFFSET
+        );
+        assert_eq!((space.bump_top(), space.bump_limit()), (64, committed));
+        let page = base + Region::Words.offset();
         let words = layout.machine_words::<4>();
-        assert_eq!(words.address(), base + Region::Words.offset());
+        assert_eq!(words.address(), page + MACHINE_WORDS_OFFSET);
         let apart = layout.machine_words::<4>();
         assert!(!(base..base + size).contains(&apart.address()));
+        let block = layout.entry_block();
+        assert_eq!(block.address(), page + ENTRY_BLOCK_OFFSET);
+        assert!(!(base..base + size).contains(&layout.entry_block().address()));
         let first = layout.reserve_code(16 << 20).expect("a zone");
         let second = layout.reserve_code(16 << 20).expect("a second zone, apart");
         let address =

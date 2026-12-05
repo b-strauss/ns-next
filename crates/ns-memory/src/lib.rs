@@ -174,8 +174,9 @@ impl SharedCursor {
     }
 
     /// The top word's address, its provenance exposed; the limit word lies
-    /// 8 bytes past it. The allocation never moves while the cursor lives,
-    /// so the address lasts as long as the reservation.
+    /// 8 bytes past it. The words never move while the cursor lives, so
+    /// the address lasts as long as the cursor: until the reservation goes
+    /// or `WordsPage::place_cursor` replaces the cursor.
     fn address(&self) -> usize {
         self.words.address()
     }
@@ -432,7 +433,8 @@ impl Reservation {
     /// the limit word 8 bytes past it (`SharedCursor`): machine code bumps
     /// the cursor in place there, as `bump` does, and the next `bump` goes
     /// on from wherever it left the top. It lasts as long as the
-    /// reservation.
+    /// reservation, or until `WordsPage::place_cursor` moves the cursor,
+    /// which is done before the address is first read.
     pub fn bump_cursor_address(&self) -> usize {
         self.cursor.address()
     }

@@ -2843,8 +2843,8 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 
 r[vm.machine.machine-words-outside-mutator]
 Every word machine code reads or writes between two leaf calls lies
-outside the mutator: the machine words in a shared allocation accessed
-with relaxed order but for the request word's atomic changes, the entry
+outside the mutator: the machine words, in place in the cage's words
+page or apart, accessed with relaxed order but for the request word's atomic changes, the entry
 block, eden's cursor, the cells, the id and entry tables, the budget
 rows and the reservations of the object space and the activation stack,
 whose addresses come from each reservation's own base, no view of a

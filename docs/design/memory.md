@@ -518,7 +518,8 @@ compare with zero of the request word the heap owns
 (`Heap::safepoint_requested`), a word of its machine words, which machine
 code's poll reads as well and which therefore lives apart from the heap's
 own bytes ([execution.md](execution.md), "The machine words"). The
-machine words are `AtomicU64`s behind an `Arc`, so that an attached
+machine words are `AtomicU64`s in place, in the cage's words page or in
+an `Arc` apart ("The cage"), so that an attached
 debugger's agent can arm the request from its own thread; the poll's load
 is `Relaxed`, the plain load it was before, so the poll costs what it
 did. The request word is a set of bits (`r[vm.machine.safepoint-request-bits]`),
@@ -543,8 +544,8 @@ counter of a debug build, the receiver and class handed between machine
 code and a leaf, and the application id table's address and bound ("The
 application id table" below). Beside it, and for the same reason, the
 entry block machine code is entered with (`ns_memory::EntryBlock`) is
-`Cell`s behind an `Rc` of its own, held by the JIT's state outside the
-mutator: its lasting words -- the object space's, the activation stack's
+`Cell`s in place, in the words page or apart, held by the JIT's state
+outside the mutator: its lasting words -- the object space's, the activation stack's
 and the machine words' addresses, eden's bump cursor's address, the
 stubs, the cells, the global cache's mask -- are written when
 `JitState::mark_block_stale` says what they name changed (a zone made
@@ -2806,9 +2807,10 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   "Representation").
 - **A bump cursor**: the reservation holds one cursor, a top and a limit
   in byte offsets, and eden's young allocations take their memory from
-  it ("Inline allocation"). Its two words lie in an allocation of their
-  own, `Cell`s behind an `Rc` (`SharedCursor`), the top word then the
-  limit word, whose address `bump_cursor_address` exposes: machine code
+  it ("Inline allocation"). Its two words lie in place, `Cell`s in the
+  cage's words page or apart (`SharedCursor`, moved there by
+  `WordsPage::place_cursor` before its address is first read), the top
+  word then the limit word, whose address `bump_cursor_address` exposes: machine code
   bumps the cursor in place between two calls into Rust, while its
   caller holds the reservation's owner by `&mut`, so the words cannot lie
   in the reservation's own bytes, for the reason the heap's machine words
@@ -2866,7 +2868,7 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   of code, which commits pages as code is installed and flushes the
   instruction cache over what it wrote and gives pages back above an
   end (`decommit_above`, "Giving committed memory back"), the entry, the block the entry
-  hands machine code (`EntryBlock`, `Cell`s behind an `Rc`, kept from
+  hands machine code (`EntryBlock`, `Cell`s in place, kept from
   one entry to the next), and the shim through which machine code calls
   Rust ([execution.md](execution.md), "The baseline JIT's foundation",
   "The entry at a send", "Executable memory"). The x64 Windows path

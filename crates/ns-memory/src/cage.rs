@@ -421,6 +421,15 @@ mod tests {
             page.shared_words::<1>(Reservation::page_size()),
             Err(MemoryError::InvalidRange)
         ));
+        for offset in [usize::MAX - 7, usize::MAX - 15, usize::MAX & !7] {
+            assert!(
+                matches!(
+                    page.shared_words::<4>(offset),
+                    Err(MemoryError::InvalidRange)
+                ),
+                "{offset:#x} wraps round below the page"
+            );
+        }
         let block = page.entry_block(64).expect("an entry block");
         block.set(3, 9);
         words.words()[3].store(5, std::sync::atomic::Ordering::Relaxed);

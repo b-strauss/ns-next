@@ -8,8 +8,10 @@
 //! with by `&mut`; so they never lie inside that context, and Rust reaches
 //! them only through shared references to interior-mutable cells or
 //! atomics, which assert no uniqueness, and machine code through the
-//! address derived from the memory's own pointer, with no reference in
-//! between: no access from either side invalidates the other's.
+//! address derived from the memory's own pointer -- the cage mapping's,
+//! or the `Rc`'s or `Arc`'s (`Rc::as_ptr`) -- with no reference in
+//! between: no access from either side invalidates the other's
+//! (docs/design/execution.md, "The machine words").
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -59,7 +61,8 @@ impl<T> InPlace<T> {
     pub(crate) fn shared(value: T) -> InPlace<T> {
         let shared = Rc::new(value);
         InPlace {
-            pointer: NonNull::from(&*shared),
+            pointer: NonNull::new(Rc::as_ptr(&shared).cast_mut())
+                .expect("an `Rc`'s pointer is never null"),
             owner: Owner::Shared(shared),
         }
     }
@@ -68,7 +71,8 @@ impl<T> InPlace<T> {
     pub(crate) fn synchronized(value: T) -> InPlace<T> {
         let synchronized = Arc::new(value);
         InPlace {
-            pointer: NonNull::from(&*synchronized),
+            pointer: NonNull::new(Arc::as_ptr(&synchronized).cast_mut())
+                .expect("an `Arc`'s pointer is never null"),
             owner: Owner::Synchronized(synchronized),
         }
     }
@@ -162,7 +166,9 @@ impl WordsPage {
     /// Takes `bytes` at `offset`: a multiple of 8, inside the page, and
     /// overlapping nothing taken before. Answers the pointer.
     fn take<T>(&self, offset: usize, bytes: usize) -> Result<NonNull<T>, MemoryError> {
-        let range = offset..offset + bytes;
+        // An end past the address space would wrap round below the page.
+        let end = offset.checked_add(bytes).ok_or(MemoryError::InvalidRange)?;
+        let range = offset..end;
         let mut taken = self.taken.borrow_mut();
         if !offset.is_multiple_of(8)
             || range.end > platform::page_size()
@@ -193,7 +199,9 @@ impl WordsPage {
     }
 
     /// Moves `reservation`'s bump cursor to `offset`, carrying its top
-    /// and limit over.
+    /// and limit over. An address of the cursor read before
+    /// (`Reservation::bump_cursor_address`) names the old words, which go
+    /// with it: the cursor is placed before its address is first read.
     pub fn place_cursor(
         &self,
         reservation: &mut Reservation,
