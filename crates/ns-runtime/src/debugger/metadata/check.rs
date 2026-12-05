@@ -41,12 +41,15 @@ impl Interpreter {
     /// in the order it runs them (`body_items`), each the range of the
     /// statement the code lowered, abutting, with nothing around them
     /// but a body's start and end (`is_body_start`, `is_body_end`); each
-    /// copy of an inline block holds runs of its items' records that tile
-    /// the copy, with nothing between or around them but the glue its
-    /// lowering emits where it emits it (`check_inline_copy`), some copy
-    /// holding the block from its first item, and every send of a copy
-    /// in a record of its innermost statement there; and every record is
-    /// an item of the body or of a block it lowers inline. A temporary
+    /// copy of an inline block holds runs of its items' records, each
+    /// record ending where the next begins, with nothing between or
+    /// around the runs but the glue its lowering emits where it emits it
+    /// (`check_inline_copy`), some copy holding the block from its first
+    /// item, and every send of a copy in a record of its innermost
+    /// statement there -- the boundary between two records of a run held
+    /// by those sends alone; every record of an inline block's item lies
+    /// in one of its copies; and every record is an item of the body or
+    /// of a block it lowers inline. A temporary
     /// shown while its inlined block runs is followed by the claim that
     /// hides it elsewhere. Answers how many bodies it checked, or the
     /// first failure.
@@ -590,16 +593,21 @@ fn initializer_items(declaration: &ast::ClassDeclaration, kind: InitializerBody)
 /// block's value read in place, stands where the next begins or at the
 /// run's end.
 ///
-/// So the records tile the copy, which holds nothing else but the glue
-/// the lowering emits around the items (`is_copy_glue`), where it emits
-/// it: before the first run, the block's temporaries made fresh, a run
-/// of a block with temporaries starting where their scope does, one of
-/// a block without at the copy's start; between two runs the one `Jump`;
-/// and after the last, the nil that drops a second copy's vector and the
-/// nil a block that answers no statement's value answers. A record's
-/// start or end moved, a record emptied, or one moved onto another's
-/// instructions leaves a gap, an overlap or glue where none stands.
-/// Answers whether a run starts at the first item.
+/// Outside its runs the copy holds nothing but what the lowering emits
+/// around the items, where it emits it: before the first run, the
+/// block's temporaries made fresh (`is_copy_glue`), a run of a block with
+/// temporaries starting where one of their scopes does and lying wholly
+/// in it -- its own evaluation's, not a nested block's that declares a
+/// name again -- and one of a block without at the copy's start; between
+/// two runs the one `Jump` over the second copy; and after the last --
+/// or after the evaluation's start, where the copy records nothing --
+/// the nil that drops a second copy's vector and the nil a block that
+/// answers no statement's value answers. A run's start and end are so
+/// held to the code; the boundary between two abutting records of a run
+/// is not: nothing but a send carries an item's span, so it is held only
+/// by the sends on each side, each in its own statement's record
+/// (`check_body`), and a boundary moved across instructions that send
+/// nothing is not seen. Answers whether a run starts at the first item.
 fn check_inline_copy(
     code: &CompiledCode,
     metadata: &BodyMetadata,
@@ -650,9 +658,11 @@ fn check_inline_copy(
                 })
         })
     };
-    // Where the block's temporaries' scope starts in this copy: each
-    // copy's evaluation, after they were made fresh.
-    let scope_starts: Vec<u32> = metadata
+    // The scopes of variables named as the block's temporaries in this
+    // copy: each evaluation's, from where they were made fresh to the end
+    // of its items -- and those of a nested inline block that declares one
+    // of the names again, which a run is told from by holding it whole.
+    let scopes: Vec<std::ops::Range<u32>> = metadata
         .variables
         .iter()
         .filter_map(|variable| {
@@ -664,9 +674,21 @@ fn check_inline_copy(
                     .any(|name| name.as_str() == variable.name.as_str())
                 && instructions.start <= scope.start
                 && scope.end <= instructions.end)
-                .then_some(scope.start)
+                .then(|| scope.clone())
         })
         .collect();
+    // Where the copy's first evaluation starts: past its temporaries made
+    // fresh, at the outermost of their scopes, which an empty copy is
+    // measured from too.
+    let evaluation_start = if block.temporaries.is_empty() {
+        instructions.start
+    } else {
+        scopes
+            .iter()
+            .map(|scope| scope.start)
+            .min()
+            .unwrap_or(instructions.start)
+    };
     let mut from_the_first = false;
     let mut position = 0;
     let mut runs: Vec<(u32, u32)> = Vec::new();
@@ -701,7 +723,7 @@ fn check_inline_copy(
         position += items.len() - from;
     }
     let glue_at = |index: u32| is_copy_glue(&code.instruction(index as usize));
-    let first_start = runs.first().map_or(instructions.end, |run| run.0);
+    let first_start = runs.first().map_or(evaluation_start, |run| run.0);
     if !(instructions.start..first_start).all(glue_at) {
         return refused("holds an instruction of no record before its first");
     }
@@ -709,12 +731,16 @@ fn check_inline_copy(
         let starts_right = if block.temporaries.is_empty() {
             index == 0 && run.0 == instructions.start
         } else {
-            scope_starts.contains(&run.0)
+            scopes
+                .iter()
+                .any(|scope| scope.start == run.0 && run.1 <= scope.end)
         };
         if !starts_right {
             return refused("starts a run where the block's evaluation does not");
         }
     }
+    // A split block's first copy ends in the `Jump` over its second, which
+    // follows it at once.
     for pair in runs.windows(2) {
         let jumps_over = pair[1].0 == pair[0].1 + 1
             && matches!(
@@ -725,7 +751,7 @@ fn check_inline_copy(
             return refused("holds more than a jump over its second copy between two runs");
         }
     }
-    let last_end = runs.last().map_or(instructions.start, |run| run.1);
+    let last_end = runs.last().map_or(evaluation_start, |run| run.1);
     let nils = usize::from(runs.len() > 1) + usize::from(block.answers_nil);
     let trailing = (last_end..instructions.end).collect::<Vec<_>>();
     let nil_at = |index: &u32| {
@@ -747,11 +773,10 @@ fn check_inline_copy(
 /// the copy's statement records: what the lowering emits around the
 /// block's items rather than within one (`Lowerer::lower_inline_block_body`,
 /// `Lowerer::begin_inlined_temporaries`) -- the nil each temporary in a
-/// register starts an evaluation with, and the nil that drops a split
-/// block's vector after its second copy; the `MakeVector` of the
-/// temporaries' vector; and a split block's `Jump` over its second copy
-/// from the end of its first. None of them is a statement's: no step
-/// stops at one, none sends, and none can raise.
+/// register starts an evaluation with, and the `MakeVector` of the
+/// temporaries' vector, which stand before a copy's first run. None of
+/// them is a statement's: no step stops at one, none sends, and none can
+/// raise.
 fn is_copy_glue(instruction: &Instruction) -> bool {
     matches!(
         instruction,
@@ -759,14 +784,16 @@ fn is_copy_glue(instruction: &Instruction) -> bool {
             literal: Literal::Nil,
             ..
         } | Instruction::MakeVector { .. }
-            | Instruction::Jump { .. }
     )
 }
 
-/// Whether `instruction` may stand before a body's first statement: the
-/// vector of the locals a block captures and writes, which the body makes
-/// before anything runs, and a lazy slot's getter's test, which answers
-/// the filled slot before its one statement (`Lowerer::lower_lazy_slot_getter`).
+/// Whether `instruction`, a body's first, stands before its first
+/// statement: the body's own vector of the locals a block captures and
+/// writes, which it makes before anything runs, or a lazy slot's getter's
+/// test, which answers the filled slot before its one statement
+/// (`Lowerer::lower_lazy_slot_getter`) -- one instruction at most, as the
+/// debugger reads a body's start past its vector
+/// (`stepping::first_statement`).
 fn is_body_start(instruction: &Instruction) -> bool {
     matches!(
         instruction,
@@ -1001,7 +1028,11 @@ fn check_body(
                             ));
                         }
                     }
-                    let held_by_a_copy = |start: u32| {
+                    // A record lies in a copy: it starts inside it, or,
+                    // lowering to nothing, at its end, as
+                    // `check_inline_copy` takes it.
+                    let held_by_a_copy = |held: &std::ops::Range<u32>| {
+                        let start = held.start;
                         metadata
                             .block_sends
                             .iter()
@@ -1010,15 +1041,16 @@ fn check_body(
                                 other.span == taken.span
                                     && matches!(
                                         &other.place,
-                                        BlockPlace::Inline(range) if range.contains(&start)
+                                        BlockPlace::Inline(range)
+                                            if range.contains(&start)
+                                                || held.is_empty() && start == range.end
                                     )
                             })
                     };
                     let outside = metadata.statements.iter().find(|statement| {
                         taken.span.start <= statement.span.start
                             && statement.span.end <= taken.span.end
-                            && !statement.instructions.is_empty()
-                            && !held_by_a_copy(statement.instructions.start)
+                            && !held_by_a_copy(&statement.instructions)
                     });
                     if let Some(statement) = outside {
                         return Err(format!(
@@ -1093,10 +1125,7 @@ fn check_body(
     // synthesized whole.
     if !factory {
         let instruction_at = |index: u32| code.instruction(index as usize);
-        let mut index = 0;
-        while index < length && is_body_start(&instruction_at(index)) {
-            index += 1;
-        }
+        let index = u32::from(length > 0 && is_body_start(&instruction_at(0)));
         let own_start = own
             .first()
             .map_or(index, |statement| statement.instructions.start);
@@ -1713,8 +1742,9 @@ mod tests {
     "};
 
     /// Inline blocks nested in inline blocks: a conditional in a loop's
-    /// body, conditionals in a conditional's arm, and an arm that answers
-    /// nil.
+    /// body, conditionals in a conditional's arm, an arm that answers nil,
+    /// an arm of a temporary and no statement, and a loop's condition that
+    /// declares again a temporary of the arm around it.
     const NESTED_INLINE: &str = indoc! {"
         class Root = Object new (
         ) (
@@ -1730,19 +1760,33 @@ mod tests {
                   [total > 9] whileFalse: [total:: total + 4].
                 ]
                 ifFalse: [nil].
+            receiver ifTrue: [ | unused | ].
+            receiver
+                ifTrue: [
+                  | shadowed |
+                  [
+                    | shadowed |
+                    shadowed:: 1.
+                    shadowed isNil
+                  ] whileTrue: [total:: total + 1].
+                  shadowed:: 2.
+                ].
             ^total
           )
         ) : ()
     "};
 
-    /// Every alteration of `records` the check is tried on, named: each
-    /// record dropped, duplicated, its start or its end moved by one,
-    /// emptied at its start or its end, moved onto every other record's
-    /// instructions, labelled with every other record's statement, and
-    /// swapped with every record of another statement.
+    /// Every alteration of `records`, the records of a body of `length`
+    /// instructions, the check is tried on, named: each record dropped,
+    /// duplicated, its start or its end moved by one or to every other
+    /// position, emptied at its start or its end, moved onto every other
+    /// record's instructions, labelled with every other record's
+    /// statement, and swapped with every record of another statement; and
+    /// an extra empty record of each record's statement at every position.
     fn alterations(
         records: &[super::super::StatementEntry],
         text: &str,
+        length: u32,
     ) -> Vec<(String, Vec<super::super::StatementEntry>)> {
         let named = |index: usize| {
             format!(
@@ -1788,6 +1832,29 @@ mod tests {
                         statements[index].instructions = moved.clone();
                     });
                 }
+            }
+            for position in 0..=length {
+                if position <= range.end {
+                    with(
+                        format!("{} its start set to {position}", named(index)),
+                        &|statements| statements[index].instructions.start = position,
+                    );
+                }
+                if position >= range.start {
+                    with(
+                        format!("{} its end set to {position}", named(index)),
+                        &|statements| statements[index].instructions.end = position,
+                    );
+                }
+                with(
+                    format!("{} recorded again empty at {position}", named(index)),
+                    &|statements| {
+                        statements.push(super::super::StatementEntry {
+                            instructions: position..position,
+                            span: records[index].span,
+                        });
+                    },
+                );
             }
             for other in 0..records.len() {
                 if other == index {
@@ -1876,7 +1943,9 @@ mod tests {
                         keys
                     };
                     let original = ordered(&records);
-                    for (what, statements) in alterations(&records, source) {
+                    let length =
+                        u32::try_from(body.code.instruction_count()).expect("a short body");
+                    for (what, statements) in alterations(&records, source, length) {
                         // The same records in another order are the same
                         // tables.
                         if ordered(&statements) == original {

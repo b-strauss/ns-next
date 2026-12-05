@@ -1856,8 +1856,8 @@ not.
   one, every variable's registers below the reading body's `local_count`
   and every hop within its lexical depth, every span within the module's
   text, no statement recorded twice. The statement records are held to
-  the declaration's text, parsed again, never to themselves, and they
-  tile the code they describe. Each copy of an inline block -- a split
+  the declaration's text, parsed again, never to themselves, and held to
+  the code they describe as far as the code tells their bounds. Each copy of an inline block -- a split
   block's or a loop fragment's lowering it again -- is held to the
   block's items as its own text declares them (`inline_block`: each
   initializer, each simultaneous temporary's resolution, each
@@ -1871,22 +1871,33 @@ not.
   lands in from another record of the same item -- the fallback path's,
   from that statement's lowering in the other copy -- never from the
   record before it, whose join or loop exit jumps to the next statement
-  too. The copy holds nothing outside its records but the glue the
-  lowering emits around the items, where it emits it
-  (`check_inline_copy`, `is_copy_glue`): before the first run the
-  temporaries made fresh -- their nils and their vector --, a run of a
-  block with temporaries starting where their scope does and one of a
-  block without at the copy's start; between two runs the one `Jump`
-  over the second copy; after the last, the nil that drops a second
-  copy's vector and the nil a block that answers no statement's value
-  answers. None of these is a statement's: no step stops at one, none
-  sends and none raises. Some copy starts at the first item, and every
+  too. The copy holds nothing outside its runs but what the lowering
+  emits around the items, where it emits it (`check_inline_copy`):
+  before the first run the temporaries made fresh -- their nils and
+  their vector (`is_copy_glue`) --, a run of a block with temporaries
+  starting where one of their scopes does and lying wholly in it, its
+  own evaluation's rather than a nested block's that declares a name
+  again, and one of a block without at the copy's start; between two
+  runs the one `Jump` over the second copy; after the last -- or after
+  the evaluation's start, in a copy that records nothing, as
+  `[ | t | ]` -- the nil that drops a second copy's vector and the nil a
+  block that answers no statement's value answers. None of these is a
+  statement's: no step stops at one, none sends and none raises. A
+  run's start and end are so held to the code, but the boundary between
+  two abutting records of a run is not: no instruction but a send
+  carries an item's span, so that boundary is held only by the sends on
+  each side, each in a record of its own statement, and a boundary moved
+  across instructions that send nothing is not seen. Every record of an
+  inline block's item lies in one of its copies -- it starts inside one,
+  or, empty, at its end. Some copy starts at the first item, and every
   send of the block in a copy lies in a record of its innermost
   statement in that copy. A body's own records -- in no block it lowers
   inline -- are those of exactly the items its text declares
   (`body_items`), in the order it runs them, each the range of the
   code's statement it lowered, abutting, with only a body's start before
-  them -- a vector of captured locals, a lazy getter's test
+  them -- one instruction at most, at index 0: the body's own vector of
+  captured locals, as the debugger reads a body's start
+  (`stepping::first_statement`), or a lazy getter's test
   (`is_body_start`) -- and its end after them (`is_body_end`): a
   method's and a real block's temporaries' initializers, each
   simultaneous temporary's resolution, the one item that repeats a span,
@@ -1898,15 +1909,19 @@ not.
   `initExprs`; a superclass clause's one statement; and no item of a
   factory, whose body is synthesized whole. Every record is an item of
   the body or of a block it lowers inline. So a record dropped,
-  duplicated, its start or end moved by one, emptied, moved onto
-  another's instructions -- a nested statement's among them --,
-  labelled with another statement or swapped with another is refused,
+  duplicated, its start or end moved by one or to any other position,
+  emptied, moved onto another's instructions -- a nested statement's
+  among them --, labelled with another statement or swapped with
+  another, and an extra empty record of a statement at any position, is
+  refused,
   with or without a send, in a block lowered inline, nested or not, or
   in the body itself: both
   `a_statement_recorded_in_another_copy_of_its_block_fails_the_check`
   -- over three methods with split blocks, two whose split block starts
   with a conditional or a loop that sends nothing, and one whose inline
-  blocks nest -- and
+  blocks nest, among them an arm of a temporary and no statement and a
+  loop condition that declares again a temporary of the arm around it
+  -- and
   `a_statement_record_dropped_moved_swapped_or_relabelled_fails_the_check`
   -- over every body of a level with methods, real blocks, a lazy slot,
   simultaneous clauses and the three initializer bodies -- try every
