@@ -2455,7 +2455,7 @@ are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
-There are sixteen stress modes, each a gate of its own, a job in the CI,
+There are seventeen stress modes, each a gate of its own, a job in the CI,
 each set by an environment variable to anything but empty or `0`, all of
 them debug builds only: `NS_NEXT_STRESS_MOVES` ("The move stress mode"),
 `NS_NEXT_STRESS_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),
@@ -2495,7 +2495,12 @@ optimize stress mode too and makes optimized code leave for a
 safepoint at every tenth interrupt point it passes, which frees every
 body's copies -- a body freed often sitting out ever more rounds --
 before it installs what was requested since
-([execution.md](execution.md), "Speculation", "Verification"), and
+([execution.md](execution.md), "Speculation", "Verification"),
+`NS_NEXT_STRESS_SWITCH`, which implies it too and keeps the budget of
+every body with an optimized copy armed at 0, so that every backward
+jump of its baseline code leaves for the interpreter and tries the
+switch into the copy at the loop's head ([execution.md](execution.md),
+"On-stack replacement into optimized code"), and
 `NS_NEXT_STRESS_INSTALL`, which holds no safepoint and, after every
 install's commit, checks every cache entry the install kept against a
 fresh lookup for its key and every cell against its entry, panicking on
@@ -3503,7 +3508,7 @@ after the last tenure, and never polls a safepoint, so the peak argument
 stands; the handle paragraphs describe a 64-bit byte offset and name no
 frame arena; "A cache records what the lookup decided" reads the builtin
 tag as a field of the class object, which `act` still reads afresh on every
-send; the end-of-batch gates name sixteen stress modes, `SCAVENGE` among them;
+send; the end-of-batch gates name seventeen stress modes, `SCAVENGE` among them;
 and "Every store into an existing object goes through `heap.rs`'s store
 accessors and their write barrier" is an invariant of its own; and "The
 VM mirror is a capability" says that the MirrorBuilder refuses every edit

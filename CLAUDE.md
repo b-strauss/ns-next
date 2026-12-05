@@ -23,7 +23,13 @@ Rust 1.100.0, edition 2024, seven crates:
   as source, `format` parses and reprints one) has one layout and no options
   (`docs/design/formatting.md`).
 - `crates/ns-runtime` — resolver, object model, dispatch, the compiler (`compiler/`,
-  checked against the reference lowering in `compiler/reference.rs`), the
+  checked against the reference lowering in `compiler/reference.rs`; a
+  parameterless block with temporaries inlined as control flow, its
+  temporaries fresh at each evaluation, a captured one in a vector made
+  afresh, and a block with a fallback path split -- the Boolean path in
+  registers, the fallback's tail duplicated with the temporaries boxed
+  (`compiler/control_flow.rs`; `execution.md`, "Inlined blocks with
+  temporaries", "Splitting a block at its fallback paths")), the
   instructions (`bytecode.rs`, stored and run in the eight-byte encoding of
   `bytecode/compact.rs`; what a callee leaves in a frame's registers is
   `bytecode/leftovers.rs`'s analysis), the VM (`vm.rs`), the baseline JIT
@@ -48,16 +54,26 @@ Rust 1.100.0, edition 2024, seven crates:
   safepoint is served (`vm::after_safepoint`); a cached send calls through its site's
   machine-readable cell (`interpreter/inline_cache/cells.rs`) into the
   callee's machine code or a stub the cell names (`jit/sends.rs`,
-  `jit/targets.rs`: polymorphic, megamorphic, accessor, mirror method,
+  `jit/targets.rs`: polymorphic, megamorphic, accessor, a nested class's
+  accessor -- on a private or `super` chain the guarded one, comparing
+  the receiver's guard with the one its entry recorded --, mirror method,
   leaf, refusing, and the closure stubs, which enter a block's machine
   code through the machine entry table, `heap/machine_entries.rs`; and
-  the row stubs, a `Float` row's -- and a `SmallInteger` receiver's
-  mixed row's -- computing its operation bit for bit as the row's leaf
-  does, a result outside the `SmallFloat64` range boxed in eden, by the
-  code `jit/floats.rs` writes once for them and for optimized code's
-  `Node::FloatOperation`, the rows it computes classified by
-  `jit/float_operations.rs`, compiled without a JIT too, and continuing at
-  the mirror method stub wherever it declines; `execution.md`, "Floats in machine code"), the
+  the row stubs, each answering what its row's leaf answers for the cases
+  it takes and continuing at the mirror method stub for every other
+  (`r[vm.machine.row-stub-as-leaf]`): a `Float` row's -- and a
+  `SmallInteger` receiver's mixed row's -- computing its operation bit
+  for bit as the row's leaf does, a result outside the `SmallFloat64`
+  range boxed in eden, by the code `jit/floats.rs` writes once for them
+  and for optimized code's `Node::FloatOperation`, the rows it computes
+  classified by `jit/float_operations.rs`, compiled without a JIT too;
+  `nil`, `true` and `false`'s `=`, Object's `==`, a Symbol's `=`, an
+  Array's and a String's `size` and a String's `at:`; and the
+  `SmallInteger` rows of `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\`
+  and `abs` (`jit/integer_operations.rs`); `execution.md`, "Floats in
+  machine code", "Sends, returns and the exit that materializes"); an
+  initializer instruction's decision recorded in its initializer cell,
+  machine code comparing the record's walk inline (below), the
   callee returns by `ret`, the miss leaf decides
   what the cell did not and may compile the callee, every body compiles
   lean and its `MakeClosure` transfers the frame into a reifying twin
@@ -76,7 +92,8 @@ Rust 1.100.0, edition 2024, seven crates:
   `execution.md`, "The baseline JIT's foundation", "Sends, returns and
   the exit that materializes", "The entry at a send", "Stage 4: closures,
   non-local return, allocation and the barrier", "The code zone"), the
-  optimizing JIT's first three stages beside it (`jit/optimizing/`: a body whose
+  optimizing JIT's first three stages and its on-stack replacement
+  beside it (`jit/optimizing/`: a body whose
   budget -- a row per code id in `heap/optimization_budgets.rs`, which
   its baseline code spends through a data word of each copy's -- runs
   out is snapshotted at the next safepoint (`snapshot.rs`), built into
@@ -90,7 +107,17 @@ Rust 1.100.0, edition 2024, seven crates:
   by a stress mode, or the safepoint rebuilt the stack, reified one of
   its scopes, freed or reinstalled its copy, slid its feedback base or
   left its scopes no room (`vm::after_safepoint`, `jit::resumed_at_poll`;
-  `execution.md`, "Inlining", "Back into optimized code at a poll"); a method's body optimized a copy per receiver
+  `execution.md`, "Inlining", "Back into optimized code at a poll"); a
+  frame interpreted at a loop's backward jump -- its body's own, or one
+  of a body a caller's copy within ten frames inlined -- switching into
+  the normal optimized copy at the poll of the loop's head, the poll's
+  re-entry for a frame that never left the copy, once a check in Rust
+  holds every fact the code past the poll assumes, read off the compile
+  (`metadata::entry_facts`), a refusal no trap but a retry a budget
+  later, the install arming the budget so that a frame in baseline code
+  exits to the interpreter at its next spend (`jit::switched_into_optimized`,
+  `jit::at_back_edge`; `r[vm.machine.switch-into-optimized-code]`;
+  `execution.md`, "On-stack replacement into optimized code"); a method's body optimized a copy per receiver
   application and entered application (`jit/mod.rs`'s
   `CustomizationKey`, `JitSlot::copies`), entered by a receiver-guarded
   cell, the push and, for a `super`, a private lexical or an
@@ -105,7 +132,12 @@ Rust 1.100.0, edition 2024, seven crates:
   (`tree.rs`, `plan.rs`), a cached send a type-case of inlined callees,
   accessors, quick methods, `==`, `class`, indexed access and tagged
   `Float` operation nodes (an `Integer` arm whose row also takes a
-  `Float` an `IntegerBinary` with its `mixed` operation), each
+  `Float` an `IntegerBinary` with its `mixed` operation), and the row
+  stubs' rows as nodes through their idioms -- `nil`, `true` and
+  `false`'s `=` an `IdentityCompare` of a constant receiver, the sizes,
+  a String's `at:`, the `SmallInteger` bit operations, `\\` and `abs`
+  --, factories, initializers and nested classes' accessors never
+  inlined (`tree.rs`'s `CalleeFacts::Other`), each
   inlined scope laid out where the interpreter would push its
   activation, a block compiled with its home and eliminated where
   nothing lets it escape, the exit writing every scope's header and
@@ -116,7 +148,16 @@ Rust 1.100.0, edition 2024, seven crates:
   foundation", "Speculation", "Inlining") and
   the send machinery it calls
   (`interpreter/`: inline caches in `inline_cache.rs` in front of the lookups
-  in `resolve.rs`, the one unwinder in `unwind.rs`, the VM mirror in
+  in `resolve.rs`, and the initializer cell, an initializer instruction's
+  decision recorded at a call site of its own, keyed by the application
+  of the class object it starts at -- one compare for a regular
+  application, a walk of every irregular level the decision read, of any
+  length, which machine code compares inline --, up to four records and
+  megamorphic past them, a record that verified its `<:` clauses
+  letting the body skip their checks, every cell vacated at an install
+  (`inline_cache/initializers.rs`;
+  `r[vm.dispatch.clause-checks-skipped-only-when-verified]`;
+  `dispatch.md`, "The initializer cell"), the one unwinder in `unwind.rs`, the VM mirror in
   `mirror.rs` and its leaves in `builtins/`, each row of an effect class
   -- pure, heap read, heap write, control, reflective, input, output or
   resource -- that says the most its leaf may do (`builtins/effect.rs`;
@@ -268,7 +309,14 @@ Rust 1.100.0, edition 2024, seven crates:
   `heap/records.rs`, the per-heap tables of mixins, applications and compiled
   code in `heap/tables.rs`, whose rows and ids a full collection reclaims
   (`heap/reclaim.rs`, `interpreter/reclaim.rs`; `object-model.md`, "An
-  application has two ids")) -- named by handles that are 64-bit byte
+  application has two ids"), each application's supertype display --
+  its depth and its ancestors' application words at the first
+  thirty-two depths inline in its row of the application id table,
+  HotSpot's primary supers, and Myers' jump pointers past them -- making
+  the level check of a push one compare in the interpreter and in
+  machine code (`mixin::Display`;
+  `r[vm.dispatch.class-chain-is-application-chain]`; `object-model.md`,
+  "The display")) -- named by handles that are 64-bit byte
   offsets; an activation stack of frames of tagged words in a reservation
   of its own (`heap/frames.rs`), reified on demand into frame objects; a
   Cheney scavenger with age-based tenuring (`heap/scavenge.rs`) beside a
@@ -280,6 +328,19 @@ Rust 1.100.0, edition 2024, seven crates:
   slots (format `WeakPointers`) and mourning an `Ephemeron` (format
   `Ephemeron`) whose key nothing else reaches; the symbols a program
   makes, numberless, in a weak table of their own (`heap/symbols.rs`);
+  each String, Symbol, `LargeInteger` and boxed `Float` literal made once,
+  at its first evaluation, into its body's row of the literal table,
+  which machine code loads and which lives with the body
+  (`heap/literal_rows.rs`; `r[vm.heap.literal-rows-live-with-body]`;
+  `memory.md`, "The literal table");
+  every region machine code reads or writes by address -- the object
+  space, the activation stack, the application id table, the cells, the
+  literal rows, the machine entry and optimized copies' tables, the
+  budgets, both views of the code zone and the words page of the machine
+  words, the entry block and eden's cursor -- at a fixed offset of one
+  aligned reservation, the cage, its base drawn from the operating
+  system's random source (`heap/layout.rs`, `ns_memory::Cage`;
+  `r[vm.heap.fixed-layout]`; `memory.md`, "The cage");
   every table beside the space held to a growth limit that requests a
   full collection, and the reservations beside it -- the stack, the
   cells, the two id tables of machine code, the code zone -- giving back
@@ -447,9 +508,16 @@ Rust 1.100.0, edition 2024, seven crates:
   and the JIT's code zone (`code_zone.rs`): one reservation mapped twice,
   an executable view and a writable one its one writer stores through, the
   entry into machine code and the shim through which machine code calls a
-  Rust leaf; and the native stack's remaining room, which every entry into
-  machine code checks (`native_stack.rs`); the operating system's
-  random source, for the debugger's token only (`random.rs`); and the reach record, in a debug
+  Rust leaf; the cage (`cage.rs`): one reservation aligned to its own
+  size, its base drawn from the random source among the aligned
+  positions, the system's pick where none is free, whose regions -- each
+  claimed whole by one `Reservation` or one zone, the words page by the
+  machine words, the entry block and eden's cursor (`WordsPage`,
+  `SharedWords`) -- lie at fixed offsets of one another
+  (`docs/design/memory.md`, "The cage"); the native stack's remaining
+  room, which every entry into machine code checks (`native_stack.rs`);
+  the operating system's random source, for the debugger's token and the
+  cage's base (`random.rs`); and the reach record, in a debug
   build, of what a test's process reaches -- the runtime, the compiler,
   platform-dependent code -- by which the stress and Docker gates leave
   tests out (`reach.rs`, re-exported as `ns_runtime::reach`). The only crate with `unsafe`; `ns-runtime`, `ns-assembler`,
@@ -1041,7 +1109,7 @@ share the machine's threads among them by their measured lengths
 | `memory` | `ns-memory`'s clippy for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-pc-windows-msvc`, a target whose tests take no code zone measurement | a commit touching `crates/ns-memory` |
 | `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | a pull request that changes the runtime, in the CI; when benchmarking |
 | `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime and every push to `master`, in the CI on Linux; nightly on macOS |
-| `stress` | the suite under the sixteen stress modes and once with `NS_NEXT_NO_JIT=1`, all at once, the machine's threads shared among them by each suite's measured length (34 on 24 cores, one to six a suite; `xtask/src/main.rs`'s `STRESS_SUITE_SECONDS`), in the nextest profile `stress` (`ns-syntax`, `ns-assembler` and `ns-memory` left out, the slowest tests started first) narrowed by the profiles `cargo xtask nextest-config` generates in `target/xtask/nextest.toml`: every mode but WIDE without the tests `xtask/unreached-tests.txt` lists, which make no interpreter and read no runtime switch, and without `debug_metadata`, WIDE without the listed tests that compile no body, each into `.temp/stress-<MODE>.log` (`NO_JIT` the last's), then `run-corpus` plain and under each mode (`docs/design/README.md`, "Gates"); `stress-optimized` the same with each suite's reference-lowered halves left out | in the CI, a job a run: a pull request that changes the runtime runs `stress-optimized` on Linux, and every night that `master` changed runs `stress` on Linux, macOS and Windows |
+| `stress` | the suite under the seventeen stress modes and once with `NS_NEXT_NO_JIT=1`, all at once, the machine's threads shared among them by each suite's measured length (36 on 24 cores, one to six a suite; `xtask/src/main.rs`'s `STRESS_SUITE_SECONDS`), in the nextest profile `stress` (`ns-syntax`, `ns-assembler` and `ns-memory` left out, the slowest tests started first) narrowed by the profiles `cargo xtask nextest-config` generates in `target/xtask/nextest.toml`: every mode but WIDE without the tests `xtask/unreached-tests.txt` lists, which make no interpreter and read no runtime switch, and without `debug_metadata`, WIDE without the listed tests that compile no body, each into `.temp/stress-<MODE>.log` (`NO_JIT` the last's), then `run-corpus` plain and under each mode (`docs/design/README.md`, "Gates"); `stress-optimized` the same with each suite's reference-lowered halves left out | in the CI, a job a run: a pull request that changes the runtime runs `stress-optimized` on Linux, and every night that `master` changed runs `stress` on Linux, macOS and Windows |
 | `codegen` | `cargo asm` (`cargo install cargo-show-asm --locked`) over `ns-runtime`'s lib in the `release` profile for `x86_64-pc-windows-msvc`, into `target/codegen`: each hot function of the send, push and return path held to a budget of instructions and of wide stack loads over narrower stores (`xtask/src/codegen.rs`; `execution.md`, "Keeping the hot path in registers") | a pull request that changes the runtime and every push to `master`, in the CI |
 | `linux` | in Docker, in an x86_64 container of the image `ns-next-gates` (`xtask/docker/Dockerfile`, built first, cached by Docker), the checkout mounted read-only and rsynced into a working-copy volume of its own, `ns-next-gates-<hash of the checkout's path>-work` (what a `.gitignore` names and `prior-art` excluded; `target`, cargo's registry and cargo's git checkouts in volumes of their own, so a second run builds incrementally and two checkouts never share one; a linked worktree's git metadata mounted read-only instead of copied): `cargo xtask shipped-code`, `cargo clippy --workspace --all-targets` warning-free, the default suite on as many threads as the container has CPUs without the tests `xtask/unreached-tests.txt` lists as reaching no platform-dependent code (the generated profile `platform`, written in the container by `cargo xtask nextest-config`), the doctests, and the Newspeak benchmark programs without their Java and Python counterparts, which run nothing that differs by platform (profile `benchmarks-newspeak`), all for `x86_64-unknown-linux-gnu` | when asked only: the CI's `commit` group covers Linux x64, Windows x64 and macOS on Apple silicon, the AArch64 JIT natively, at every pull request (decided with the user 2026-11-28) |
 | `aarch64` | in Docker, the same image and copy, then the shipped code, clippy for `aarch64-unknown-linux-gnu` warning-free, and the suite cross-compiled for it in the profile `platform`, as `linux` runs it, run through the image's own `qemu-aarch64`, a pinned QEMU release, as the target's runner, which also starts every `ns-next` and `ns-next-analyzer` a test starts (`aarch64-linux-gnu-gcc` the linker, `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER=qemu-aarch64`, `QEMU_LD_PREFIX=/usr/aarch64-linux-gnu`, `RUST_MIN_STACK=8388608`), no doctests (`docs/design/execution.md`, "Tests"); about 8 minutes | when asked only, as `linux` |

@@ -145,9 +145,11 @@ reads an immediate's dispatch id from a table indexed by its tag
 
 **Literals.** An integer literal beyond 61 bits keeps its digits in the
 Rust-side literal data of its code (`Literal::LargeInteger`, which holds no
-handle), and `LoadLiteral` allocates the `LargeInteger` each time it runs --
-a value needs no identity, so a fresh one per execution is correct
-([compiler.md](compiler.md), "Compilation cannot fail"). A float literal
+handle), and `LoadLiteral` allocates the `LargeInteger` at the literal's
+first evaluation and keeps it in the literal's row of the literal table --
+a value needs no identity, so one object per literal is as correct as a
+fresh one per execution ([compiler.md](compiler.md), "Compilation cannot
+fail"; [memory.md](memory.md), "The literal table"). A float literal
 outside the `SmallFloat64` range does the same with a boxed `Float`, through
 `Mutator::new_float`.
 

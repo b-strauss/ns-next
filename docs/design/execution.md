@@ -9890,6 +9890,148 @@ which would separate the compiler's share from the edition's and the
 refactors'. The JIT's machine code is the macro assembler's and the
 same on both sides, so what moved is the Rust that LLVM compiles.
 
+### What the profile's findings moved
+
+**Measured 2026-12-05, `8642a576` against `master` (`bdc965e5`)**, by
+the `measuring-performance` skill's final protocol: three pinned release
+builds a side with debug information, a, b and c laid out as there, the
+code zones at the same three paddings on both sides; `vm::run` spans
+44.3, 47.6 and 51.3 KB with 451 calls on `master` and 44.7, 48.0 and
+51.7 KB with 459 calls on the branch, and no build has a `run_stretch`
+or a `vm::run` closure of its own. Three rounds in one sitting, the
+order of the six binaries rotated each round, every process held to the
+eight performance cores (the mask `0xC03C03`) from its start;
+`--iterations 3` for CD, Havlak, Mandelbrot, NBody and DeltaBlue and
+`--iterations 8` for the rest. Each cell is a side's medians per build
+pooled by geometric mean, in milliseconds. The branch's builds are of
+`15825c1c`, whose runtime `8642a576` leaves unchanged (it changes only
+a stress suite's weight in `xtask`). Between the two trees lie
+[the plan](../superpowers/plans/2026-12-03-1000-profile-findings.md)'s
+tasks and what their reviews added: the guarded nested-class stub, the
+row stubs of `value:sameAs:ifFail:`, Object's `==`, a Symbol's `=`, the
+sizes, a String's `at:` and the `SmallInteger` bit operations, `\\` and
+`abs`, the optimizing tier's nodes for the same rows, the initializer
+cell, the literal table, blocks with temporaries inlined and split, the
+supertype display, the cage, and on-stack replacement into optimized
+code ("On-stack replacement into optimized code").
+
+| Program | master (ms) | master's builds | branch (ms) | builds | vs master | separated |
+|---|---|---|---|---|---|---|
+| `Bounce` | 0.107 | 0.105–0.109 | 0.078 | 0.076–0.082 | -26.5% | faster |
+| `CD` | 2578.494 | 2560.525–2588.957 | 319.686 | 319.087–320.726 | -87.6% | faster |
+| `DeltaBlue` | 167.828 | 166.088–169.475 | 46.202 | 45.838–46.830 | -72.5% | faster |
+| `DeltaBlueTon80` | 2.146 | 2.134–2.165 | 1.313 | 1.298–1.322 | -38.8% | faster |
+| `Havlak` | 781.534 | 777.952–784.096 | 338.960 | 338.467–339.779 | -56.6% | faster |
+| `Json` | 2.477 | 2.422–2.551 | 1.258 | 1.256–1.260 | -49.2% | faster |
+| `List` | 0.060 | 0.059–0.061 | 0.058 | 0.057–0.059 | -4.0% | faster |
+| `Mandelbrot` | 445.353 | 444.911–445.858 | 437.772 | 437.392–438.299 | -1.7% | faster |
+| `NBody` | 265.603 | 263.456–267.822 | 247.039 | 246.365–248.244 | -7.0% | faster |
+| `Permute` | 0.071 | 0.070–0.071 | 0.071 | 0.069–0.072 | +0.2% | no |
+| `Queens` | 0.076 | 0.075–0.077 | 0.074 | 0.074–0.074 | -1.8% | faster |
+| `Richards` | 9.511 | 9.349–9.728 | 3.120 | 3.083–3.149 | -67.2% | faster |
+| `RichardsTon80` | 1.328 | 1.320–1.340 | 0.430 | 0.426–0.435 | -67.6% | faster |
+| `Sieve` | 0.396 | 0.390–0.401 | 0.095 | 0.094–0.096 | -76.1% | faster |
+| `Storage` | 0.499 | 0.496–0.506 | 0.437 | 0.426–0.448 | -12.4% | faster |
+| `Towers` | 0.266 | 0.254–0.289 | 0.097 | 0.096–0.097 | -63.7% | faster |
+| `bench_block` | 0.288 | 0.283–0.295 | 0.278 | 0.276–0.280 | -3.6% | faster |
+| `bench_loop` | 0.080 | 0.079–0.083 | 0.082 | 0.080–0.083 | +2.1% | no |
+| `bench_megamorphic` | 0.717 | 0.713–0.725 | 0.259 | 0.256–0.262 | -63.8% | faster |
+| `bench_recursion` | 0.523 | 0.502–0.543 | 0.532 | 0.481–0.605 | +1.6% | no |
+| `bench_running_maximum` | 12.073 | 11.914–12.207 | 3.619 | 3.598–3.632 | -70.0% | faster |
+| `bench_send` | 0.081 | 0.079–0.084 | 0.076 | 0.074–0.077 | -6.3% | faster |
+| `bench_signal` | 18.092 | 17.903–18.307 | 17.757 | 17.467–17.973 | -1.9% | no |
+| `bench_while` | 3.198 | 3.150–3.285 | 3.156 | 3.151–3.165 | -1.3% | no |
+
+The geometric mean over the twenty-four sources is -41.8%, the
+branch's builds 1.424, 1.434 and 1.438 against `master`'s 2.463, 2.461
+and 2.452; over the sixteen Are We Fast Yet programs -48.6%, over the
+eight micro sources -25.2%. No row is separated slower; the four not
+separated -- Permute, `bench_loop`, `bench_recursion`, `bench_signal`
+-- lie within their builds' spread, `bench_recursion`'s branch builds
+0.481 to 0.605 ms, the bimodal program of "What floats in machine code
+moved". What each difference is:
+
+- **CD, 8.1 times faster**, from the guarded nested-class stub, which
+  ended its abandonment cascade (Task 1: 174,835 refused calls and
+  3,657 abandoned bodies an iteration before it, none after), the
+  `whileTrue:` loops of `RedBlackTree` with block temporaries inlined
+  (Task 10), and `Vector2D`'s instantiation through the initializer
+  cell (Task 8). Its time no longer goes to the interpreter: a timed
+  profile counts 2,450 interpreted sends where the tree before made 66.5
+  million cache hits alone ([OPEN-WORK.md](../OPEN-WORK.md), "CD runs
+  slower on ns-next than on CPython").
+- **DeltaBlue 3.6 times, Richards and RichardsTon80 3.1 times, Havlak
+  2.3 times and Json 2.0 times as fast**: the row stubs and their nodes
+  (`nil == x`, a Symbol's `=`, `==`, the sizes, the bit operations), the
+  initializer cell and the literal table, each task's interim
+  measurement in its own paragraph ("Sends, returns and the exit that
+  materializes"). Bounce, 27% faster, made its `abs` and `\\` through
+  leaves before (1,426 and 396 an iteration), which their stubs take.
+- **Sieve and Towers**, which none of the tasks aimed at, run 76% and
+  64% faster; their profiles before the branch counted the harness's
+  288 leaf calls and under a hundred others an iteration, so what moved
+  them lies in what every program shares and was not taken apart.
+- **`bench_megamorphic`, 64% faster, only with on-stack replacement
+  into optimized code**: the same three builds of `c9f8e42e`, the
+  branch before the switch, measured it -0.3%, not separated, in an
+  earlier sitting; its one loop runs in a body entered once, which now
+  switches into its copy at the loop's head.
+- **Mandelbrot**, 1.7% faster here and 2.1% in a run of it alone at
+  three iterations, 2.0% at ten, separated in each. In the first
+  sitting of this measurement, at `c9f8e42e`, it measured **+5.2%,
+  separated**, every build and round 467 to 479 ms against 444 to 456:
+  Task 10 inlined its `whileTrue:` loops, whose blocks declare
+  temporaries, so the whole loop nest ran in `mandelbrot:`, sent once a
+  run. The budget ran out in the warm-up run before the first row ended,
+  so the row's tail -- `byteAccumulator << (8 - bitNumber)` and its
+  `bitXor:`, sites the snapshot found never run -- trapped in version 1,
+  as it traps on `master`, where the loop is a block sent once a row and
+  version 2 is entered at the next row; on the branch both versions were
+  entered only at the next run, so two timed runs ran in baseline code,
+  about 470 ms, before 435 ms from the third on (at ten iterations the
+  branch was already 2.0% faster, separated). A build that did not trap
+  on a send never run ran 435 ms from the first timed run. On-stack
+  replacement into the normal optimized copy, decided with the user for
+  it, enters version 2 at the loop's head within the run.
+- **NBody 7.0% faster** from the sizes' row stubs and nodes (Task 6);
+  250,001 calls an iteration of `Array>>do:`'s `collectionSize:`, a
+  send to the mirror in the kernel's body, still go through the leaf
+  shim.
+
+**Against Java and CPython.** The same day, `--timed --warm-up 2000
+--measure 3000` of build a, pinned, three rounds, each cell the median
+of three scores (spread at most 2.6%, Havlak), set against the Java and
+CPython scores of "Against Java and CPython" (2026-11-10, the same
+machine and protocol, not measured again): CD 3.14 runs a second
+against CPython's 1.1 (2.9 times faster; 0.4 there), Storage 1.8 times,
+Mandelbrot 2.1 times, NBody 2.4 times, DeltaBlueTon80 2.8 times,
+Havlak 4.1 times, Json 4.5 times, Richards 4.6 times, DeltaBlue 5.4
+times, the geometric mean over the sixteen 4.5 times (2.2 there), and
+Java's lead 9.9 times on that mean (19.7 there), largest on NBody,
+32.8 times, and CD, 20.6 times.
+
+**What still leaves machine code**, from `--trace=profile` readings of
+a release build of `8642a576` (one iteration of each program, the four of
+[OPEN-WORK.md](../OPEN-WORK.md)'s measurement items also `--timed
+--warm-up 1000 --measure 5000`, and the Splay driver): `Array new:`
+through the leaf stub at the send of `Array` and the mirror method leaf
+of `arrayClass:new:ifFail:`, most of the calls left in CD, DeltaBlue,
+Havlak and Storage, at `Som`'s `Vector` initializer and `append:` and at
+Storage's `buildTreeDepth:with:` (22.2 million of each in Storage's
+timed reading, 10.6 million in DeltaBlue's); `String`'s `,` in the
+Splay driver, 5.6 million; `Float`'s `sin` and `cos` in CD, 25,000 an
+iteration each; `Object>>=` through `object:equals:ifFail:` in
+DeltaBlueTon80, 31,371; and Havlak's abandoned bodies, 74 abandoned
+and revived an iteration (147 before), `Som/Vector>>forEach:` entered
+interpreted 80,213 times. The items are in OPEN-WORK.md.
+
+**Not covered**: `bench_new`, `bench_new2`, `bench_newarg` and
+`bench_do`, which are not under `benchmarks/micro` (the initializer
+cell's own interim measurements in "Sends, returns and the exit that
+materializes" time instantiation); each task's share of a program's
+change, which only the tasks' interim measurements, one build a side,
+give; Linux x64 and AArch64; and Java and CPython measured again.
+
 ## The trampoline
 
 Sends do not recurse on the Rust stack. Every running activation lives on the

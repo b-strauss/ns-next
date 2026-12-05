@@ -1273,9 +1273,11 @@ most" and "implementation-defined").
 Every integer literal is representable (§5.1.1), so none is deferred. One that
 fits a `SmallInteger`'s 61 bits lowers to `Literal::SmallInteger`, any other to
 `Literal::LargeInteger`, which carries its value as an `ArbitraryInteger`, never
-its text; `LoadLiteral` makes a fresh `LargeInteger` of it through
-`Mutator::new_integer` each time it runs, and a float literal outside the
-`SmallFloat64` range a fresh boxed `Float` through `Mutator::new_float`. A radix
+its text; `LoadLiteral` makes the `LargeInteger` of it through
+`Mutator::new_integer` at its first evaluation and keeps it in the
+literal's row of the literal table, and a float literal outside the
+`SmallFloat64` range its boxed `Float` through `Mutator::new_float`
+likewise ([memory.md](memory.md), "The literal table"). A radix
 or digit that denotes nothing is a parse error, and a fraction or exponent makes
 a float, so `parse_integer_literal` (`interpreter/literals.rs`) refusing a
 literal the parser accepted is a compiler invariant, and `lower_literal` panics

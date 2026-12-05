@@ -2351,8 +2351,10 @@ exits on both sides, and a build without the exit handler's test, the
 entry's and `vm::run`'s measured within the noise of the build with
 them.
 
-Richards, whose time runs in 73 million calls of `Value>>==`'s mirror
-method leaf, measured +1.10% and +1.40% in the final measurements,
+Richards, whose time ran then in 73 million calls of `Value>>==`'s
+mirror method leaf -- which its row stub has since taken
+([execution.md](execution.md), "What the profile's findings moved") --,
+measured +1.10% and +1.40% in the final measurements,
 separated, and over the thirteen layouts in two sittings +0.38% and
 +0.06% at its medians, slower in 10 and 7 of 13, from -2.86% to +2.25%,
 and +0.18% and +0.43% at its minima, slower in 9 and 10 -- the two
@@ -2369,9 +2371,10 @@ cost DeltaBlue 1.0% to 2.1% in every build.
 
 **On: what the counting costs.** Each count is a hash-table insert in
 Rust, and the interpreter counts in its cold copy of the loop: CD, most
-of whose sends the interpreter makes, runs 0.171 times a second with
-the profile against 0.391 without it (2.3 times slower), and Richards,
-whose 73 million leaf calls each count, 33.1 against 113.1 (3.4 times).
+of whose sends the interpreter made when this was measured, ran 0.171
+times a second with the profile against 0.391 without it (2.3 times
+slower), and Richards, whose 73 million leaf calls each counted then,
+33.1 against 113.1 (3.4 times).
 The counts are of what ran, not of time; a timed run never traces the
 profile. `all` includes `profile` wherever it is taken -- `--trace=all`,
 the MCP server's `trace: "all"`, every category checked in the

@@ -90,6 +90,7 @@ first.
 | `Message` to Primordial Soup's protocol, from a trial run of its test suites -- `Message` immutable with the primary factory `selector:arguments:`, a String selector its Symbol, arguments in a Collection a new Array and nil `{}`, `Message selector:`; `MessageNotUnderstood receiver:message:`; a message sent with the wrong number of arguments not understood, where a leaf or a slot accessor read or dropped one at exit status 0 (`runtime.message-send`); `IndexedCollection` handed out by `platform kernel` and `platform collections`; no class over a metaclass (`semantics.class.metaclass-not-subclassed`) | Complete | 2026-12-01 | -- |
 | An effect class on every row of the VM mirror, and the editor's hover evaluated checked -- each of the 278 rows pure, heap read, heap write (of what it allocates, its subject or an identity hash), control, reflective, input, output or resource, by one exhaustive match (`builtins/effect.rs`, `vm.mirror.effect-classified`); a checked evaluation, interpreted in the run loop's second instantiation, writing only what it made since its allocation marks, running a leaf by its class, drawing identity hashes from a counter of its own, moving no object, and refused with the change it would make (`interpreter/checked.rs`, `vm.activation.evaluation-checked`); the DAP agent checking an `evaluate` of the context `hover`, the plugin's value hint sending it over the expression the language server's `newspeak/expressionAt` answers | Complete | 2026-12-02 | [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md) |
 | The profile of what leaves machine code -- the trace's eighth category, `profile`, counting every leaf call, exit and refused push by kind, call site and receiver application, the miss leaf's refusals and the stub that declined told apart, through a second table of counting leaves an entry hands machine code while the category is on, the plain leaves holding nothing of it; every send the interpreter makes counted by what decided it, and every push by its body's state, in a third instantiation of the run loop entered once per host run (`vm::RunMode`: `Plain`, `Checked`, `Counting`); the sums delivered at a host run's end and at every debugger stop, as lines, trace-file records, the MCP server's `profile` and `profile-sites` lists and a method's `profile` part, and the plugin's Profile tab, `counted` send hints and "Show in Profile"; a run without it within noise of one before it, Json within about 1% on a spread across sittings and Richards within about 0.5% on a spread across layouts, each straddling zero, on leaves that are `master`'s instruction for instruction | Complete | 2026-12-03 | [exit-profile](superpowers/plans/2026-12-02-2231-exit-profile.md) |
+| The profile's findings -- the guarded nested-class stub for private and `super` chains; row stubs and optimized nodes for `nil`, `true` and `false`'s `=`, `==`, a Symbol's `=`, the sizes, a String's `at:` and the `SmallInteger` bit operations, `\` and `abs`; the initializer cell, polymorphic up to four records and megamorphic beyond, a record walking the irregular levels it read and verifying the clauses; each String, Symbol, `LargeInteger` and boxed `Float` literal made once in the literal table; blocks with temporaries inlined and split at their fallback paths; the supertype display inline in the application id table's rows; the cage, every region machine code reads at a fixed offset of one aligned reservation at a random base; and on-stack replacement into the normal optimized copy at a loop's head -- CD 8.1 times, DeltaBlue 3.6 times and Richards 3.1 times faster, -48.6% on the geometric mean of the Are We Fast Yet programs, nothing slower | Complete | 2026-12-05 | [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9547,3 +9548,90 @@ decisions 40 to 44).
   Richards leaves machine code almost only for `nil == x` through a
   mirror method leaf; Splay for its initializers, `String`'s `,` and
   `nil = x`.
+
+## The profile's findings (2026-12-05)
+
+Plan: [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md).
+Branch `feature/profile-findings`. The causes the `profile` category
+found for what leaves machine code in CD, Richards, Splay, Havlak,
+DeltaBlue, Json, NBody and Mandelbrot, removed in the user's order of
+2026-12-03, with what their reviews and measurements added; the user's
+decisions are recorded in each task's note of the plan and in the
+design sections named.
+
+- **The guarded nested-class stub** ([execution.md](design/execution.md),
+  "Sends, returns and the exit that materializes"): a private or `super`
+  chain's nested-class accessor in machine code, its cell carrying the
+  guard the entry recorded above the chain start, so that CD's private
+  classes, which their siblings name by implicit-receiver sends, are no
+  longer refused: 174,835 refused calls and 3,657 abandoned bodies an
+  iteration before it, none after.
+- **Row stubs and their nodes** (the same section; "Inlining"):
+  `value:sameAs:ifFail:` (`nil`, `true` and `false`'s `=`),
+  `object:identicalTo:ifFail:`, `symbol:equals:ifFail:`, an Array's and a
+  String's `size`, a String's `at:`, and the `SmallInteger` rows of
+  `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\` and `abs`, each
+  answering what its row's leaf answers for the cases it takes and going
+  on to the leaf for every other (`vm.machine.row-stub-as-leaf`); the
+  optimizing tier expresses the same rows as nodes through the stubs'
+  idioms.
+- **The initializer cell** ([dispatch.md](design/dispatch.md), "The
+  initializer cell"): each initializer instruction's decision recorded
+  at a call site of its own, keyed by the application of the class object
+  it starts at -- one compare for a regular application, for an irregular
+  one a walk of the levels its decision read, word by word, of any
+  length --, up to four records and megamorphic past them, a record that
+  verified its `<:` clauses letting the prologue skip their checks
+  (`vm.dispatch.clause-checks-skipped-only-when-verified`), every cell
+  vacated at an install.
+- **Each literal's object made once** ([memory.md](design/memory.md),
+  "The literal table"): a String, Symbol, `LargeInteger` or boxed `Float`
+  literal made at its first evaluation into a row of its body's, the rows
+  living with the body (`vm.heap.literal-rows-live-with-body`), machine
+  code loading the row; a checked evaluation makes it afresh.
+- **Blocks with temporaries inlined** ([execution.md](design/execution.md),
+  "Inlined blocks with temporaries", "Splitting a block at its fallback
+  paths"): a parameterless block with temporaries inlined as control flow,
+  its temporaries fresh at every evaluation, a captured one in a vector
+  made afresh (`vm.compiler.inlined-temporaries-fresh`), and a block with
+  a fallback path split, the Boolean path in registers and the fallback's
+  tail duplicated with the temporaries boxed
+  (`vm.compiler.inlined-temporaries-split`); the debugger names the
+  inlined temporaries, and every body's statement records are held to
+  the declaration's text, parsed again ([debugger.md](design/debugger.md),
+  "Compiling the metadata again").
+- **The supertype display** ([object-model.md](design/object-model.md),
+  "The display"): every application's ancestors at the first thirty-two
+  depths inline in its row of the application id table and Myers' jump
+  pointers past them, so that the level check of an initializer's push
+  is one compare in the interpreter and in machine code, the chain of
+  class objects held to the chain of applications
+  (`vm.dispatch.class-chain-is-application-chain`).
+- **The cage** ([memory.md](design/memory.md), "The cage"): every region
+  machine code reads by address at a fixed offset of one 128 GiB
+  reservation, its base drawn from the operating system's random source,
+  the machine words, the entry block and eden's cursor in its words page
+  (`vm.heap.fixed-layout`), after a processor's store-to-load predictor
+  was found to make D40 2.8 times slower at some relative placements of
+  the activation stack and the application id table.
+- **On-stack replacement into optimized code**
+  ([execution.md](design/execution.md), "On-stack replacement into
+  optimized code"; decided with the user on 2026-12-05 for Mandelbrot,
+  which the final measurement found 5.2% slower at three iterations when
+  its loops, inlined, ran in a body sent once): a frame at a loop's
+  backward jump switches into its body's normal optimized copy at the
+  poll of the loop's head, once a check in Rust holds every fact the code
+  past the poll assumes, read off the compile
+  (`vm.machine.switch-into-optimized-code`); a refusal is no trap, traced
+  and counted; the seventeenth stress mode, `NS_NEXT_STRESS_SWITCH`.
+- **What it moved** ([execution.md](design/execution.md), "What the
+  profile's findings moved"): CD 87.6%, Sieve 76.1%, DeltaBlue 72.5%,
+  Richards 67.2%, Havlak 56.6% and Json 49.2% faster, -48.6% over the
+  sixteen Are We Fast Yet programs and -41.8% over the twenty-four
+  sources, nothing separated slower; CD 2.9 times CPython's score of
+  2026-11-10, which it was 0.4 times of.
+- **Left open** ([OPEN-WORK.md](OPEN-WORK.md)): the exit-budget rule,
+  implemented and reverted, behind a call into an interpreted callee as a
+  transition; `Array new:` and `String`'s `,` through leaves; the
+  optimizing tier inlining no factory or initializer; and the smaller
+  leaves the readings still show.

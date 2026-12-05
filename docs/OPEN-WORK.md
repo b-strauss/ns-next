@@ -657,17 +657,11 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
     about 3.4 ns (measured 2026-10-31, when 83 million of CD's 85 million
     leaf calls a run were `Float`'s); `Float`'s operations no longer make
     it, run by row stubs and nodes instead ("Floats in machine code" in
-    [execution.md](design/execution.md)), and of what still does,
-    `Integer`'s bit operations are the hottest left ("Templates for
-    `Integer`'s bit operations" under "Planned: performance and
-    representation").
-  - **Every initializer invocation calls a leaf.** `Leaf::Initializer`
-    decides the invocation afresh each time (`jit::sends::initialize`),
-    so an instantiation calls it once per level that runs code, and once
-    more for the instance, where a send's cell hits without one; a class
-    whose levels run code pays a leaf call per level. Whether the
-    decision should be cached per invocation -- the superclass level and
-    its body depend on the frame's class only -- is to be measured.
+    [execution.md](design/execution.md)), nor do `Integer`'s bit
+    operations, sizes, identities and a String's `at:` since their row
+    stubs (2026-12-05), and of what still does, `Array new:` is the
+    hottest left ("`Array new:` through two leaf calls" under "Planned:
+    performance and representation").
   - **`jit::entered` is `#[cold]`**, though every push of a compiled
     body that is no send -- a block the interpreter pushes itself among
     them -- enters through it, and so does the push that revives an
@@ -1195,23 +1189,32 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   pre-pass, the unwinder, the debugger, the image writer, the handler
   search -- would map a frame's code and program counter when it first
   looks), and `r[vm.machine.compaction-remaps-every-holder]` gains the
-  frame words. Prior art: Cog's `interpretMethodFromMachineCode`, which
-  gives the new interpreted frame the machine-code return address as its
-  saved instruction pointer, its return into a machine-code frame
-  (`maybeReturnToMachineCodeFrame`) and the remap of return addresses in
-  stack frames at a compaction (`updateStackZoneReferencesToCompiledCodePreCompaction`);
-  HotSpot's c2i adapters (`gen_c2i_adapter`, which builds an interpreter
-  frame and jumps to the interpreter entry under the compiled caller's
-  return address); V8 Sparkplug's `InterpreterEntryTrampoline`, a call
-  that is a call. The citations with their lines are sections B and A5
-  of `.temp/c2i-research.md`.
+  frame words. Prior art: Cog's `interpretMethodFromMachineCode`
+  (`prior-art/opensmalltalk-vm/src/spur64.sista/cointerp.c:26737-26830`),
+  which gives the new interpreted frame the machine-code return address
+  as its saved instruction pointer, its return into a machine-code frame
+  (`maybeReturnToMachineCodeFrame`, `cointerp.c:5304-5328`) and the remap
+  of return addresses in stack frames at a compaction
+  (`updateStackZoneReferencesToCompiledCodePreCompaction`,
+  `cointerp.c:31665-31700`); HotSpot's c2i adapters (`gen_c2i_adapter`,
+  `prior-art/jdk/src/hotspot/cpu/x86/sharedRuntime_x86_64.cpp:867-1096`,
+  which moves the compiled caller's arguments into interpreter slots
+  below its return address and jumps to the interpreter entry); V8
+  Sparkplug's `InterpreterEntryTrampoline`
+  (`prior-art/v8/src/builtins/x64/builtins-x64.cc:1147`), a call that is
+  a call. Each keeps the compiled caller's return address in a frame on
+  the stack the interpreter also runs on; ns-next keeps return addresses
+  on the thread stack and allows none at a safepoint, which is what
+  makes its call into an interpreted callee an exit.
 
   It enables the exit-budget rule (i): a refusal at a call that the
   callee caused spends no exit budget of the caller's. The user decided
   the rule; it was implemented once and reverted, because without the
   transition it costs `bench_signal` 17 to 20% (a caller no longer
   abandoned keeps exiting where running interpreted would be faster),
-  while it takes Havlak from 147 abandoned bodies to none. It is redone
+  while it took Havlak from 147 abandoned bodies an iteration to none;
+  74 are left since the profile's findings (2026-12-05), each revived,
+  `Som/Vector>>forEach:` entered interpreted 80,213 times. It is redone
   once the transition makes the exits cheap.
 
   Related and open: the activation mirror rows (`currentActivation:`,
@@ -1220,23 +1223,63 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   today, would run without one only if they read the activation stack
   from machine code (section C of the research file);
   `object:inheritsMixinOf:` could become a leaf independently of both.
-- **Templates for `Integer`'s bit operations** (decided with the user on
-  2026-11-09 to be an item of its own). `<<`, `>>`, `bitAnd:`, `bitOr:`
-  and `bitXor:` are mirror method leaf calls in machine code, about
-  3.4 ns each; they are the act-leaf calls Mandelbrot still makes,
-  1.27 million a run, `byteAccumulator << 1` once a pixel and `bitXor:`
-  once a byte ("What floats in machine code moved"). A row stub, as the
-  `Float` rows have ("Floats in machine code"), saves about 2.4 ns a
-  call, and a node in optimized code the call itself. BMI2's `shlx` and
+- **`Array new:` through two leaf calls** (2026-12-05, the profile's
+  readings after its findings; [execution.md](design/execution.md),
+  "What the profile's findings moved"). It is now the largest count of
+  calls leaving machine code in the object-heavy programs: the send of
+  the lexical name `Array` -- `Som`'s `Vector` initializer reaches it at
+  depth 0 (`SendLexical #Array`) -- goes through the leaf stub
+  (`Leaf::Act`), and the `new:` sent to the class through its mirror
+  method leaf (`arrayClass:new:ifFail:`), which allocates. Timed
+  readings (`--timed --warm-up 1000 --measure 5000`): Storage 22.2
+  million of each, DeltaBlue 10.6 million, CD 1.71 million; Havlak
+  737,276 an iteration. Why the send of `Array` is not served by a stub
+  -- which target its cell records -- was not established; the
+  allocation wants a row stub that allocates in eden, as a `Float` row's
+  box is allocated ("Floats in machine code"), and a node in optimized
+  code beside the existing `MakeArray`'s allocation.
+- **`String`'s `,` through a leaf** (2026-12-05). The Splay driver's
+  5.6 million calls of `string:concatenate:ifFail:`, two at each of
+  `Leaf`'s initializers, are 95% of what it does through a leaf after
+  the profile's findings ("ParserCombinators and Splay run slower than
+  Primordial Soup's interpreter" below); DeltaBlueTon80 makes 297 an
+  iteration. A row stub would allocate the result in eden and copy both
+  receivers' units, wide or byte, as the leaf does
+  (`builtins::text`), and go on to the leaf for any other argument.
+- **The optimizing tier inlines no factory, initializer or nested
+  class's accessor** (2026-12-05). The snapshot tree records each as a
+  callee no plan takes (`tree.rs`, `CalleeFacts::Other`), so an
+  instantiation in optimized code is a send of the factory, and its
+  initializers run through the initializer cell
+  ([dispatch.md](design/dispatch.md), "The initializer cell"): the
+  object's allocation and its slots' initialization stay out of the
+  copy's graph, where escape analysis and the allocation folding of
+  "Further JIT techniques" would want them. Splay's `Leaf withTag:`,
+  `Som`'s `Vector new:` and CD's `Vector2D x:y:` are the programs' hot
+  instantiations.
+- **What else still leaves machine code after the profile's findings**
+  (2026-12-05, one iteration's `--trace=profile` reading of each program
+  on a release build of `8642a576`):
+  `Float`'s `sin` and `cos` through their mirror method leaves, CD's
+  `Simulator>>simulate:` 25,000 calls each an iteration; `Object>>=`
+  through `object:equals:ifFail:`, DeltaBlueTon80's `Direction`
+  comparisons 31,371; `Array>>do:`'s `collectionSize:` sent to the
+  mirror in the kernel's own body, through the leaf shim, NBody 250,001;
+  Json's `endCapture`, `string:copyFrom:to:ifFail:` and
+  `string:equals:ifFail:` 2,660 each; and the remembered-set leaf, the
+  Splay driver 196,477 and Havlak 57,265. None was looked into.
+- **BMI2's shifts for the bit operations' stubs** (2026-11-09; the row
+  stubs and nodes of `<<`, `>>`, `bitAnd:`, `bitOr:`, `bitXor:`, `\\`
+  and `abs` are built, 2026-12-05, [execution.md](design/execution.md),
+  "Sends, returns and the exit that materializes"). BMI2's `shlx` and
   `sarx`, which shift without the flags and without `cl`, and `lzcnt`,
-  for the shift's overflow check, would save about 0.2 ns more, but lie
-  beyond x86-64-v2: they need a detection at start, a choice in the
+  for the shift's overflow check, would save about 0.2 ns a shift, but
+  lie beyond x86-64-v2: they need a detection at start, a choice in the
   macro assembler and a stress mode that forces the base forms, or no
   test on a machine with them runs the base forms -- the machinery the
   `Float` work decided not to build ("No extension form beyond v2").
-  Whether they pay for it is open; the shifts' base forms are the
-  template. [execution.md](design/execution.md), "Floats in machine
-  code".
+  Whether they pay for it is open. [execution.md](design/execution.md),
+  "Floats in machine code".
 - **Whether x86-64-v2 pays on the Rust side** (2026-11-09). Every
   x86_64 build is compiled with `target-cpu=x86-64-v2`, decided for the
   JIT's `roundsd` ("Floats in machine code"), which also lets LLVM use
@@ -1283,7 +1326,7 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
     the target is provably young, pretenuring by allocation site (V8's
     allocation-site feedback), and allocations folded into one bump --
     for CD and the allocating programs, once a profile shows where their
-    time goes ("CD runs slower on ns-next than on CPython", below).
+    time goes ("CD runs 20.6 times behind Java", below).
   - **Less warm-up**: machine code or profiles kept across runs, as V8's
     code cache, Java's class-data sharing and Leyden, or .NET's
     ReadyToRun do; an image ([image-format.md](design/image-format.md))
@@ -1365,7 +1408,7 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
     of its holder (Wimmer and Mössenböck, "Automatic Feedback-Directed
     Object Inlining in the Java HotSpot VM", VEE 2007, never in
     production for lack of immutability). CD lives on small vector
-    objects ("CD runs slower on ns-next than on CPython", below).
+    objects ("CD runs 20.6 times behind Java", below).
   - **An image that carries profiles and optimized code**, so that a
     program starts warm: HHVM's Jump-Start (Ottoni and Liu, CGO 2021)
     shares profiles across a server fleet and Java's Leyden works
@@ -1468,7 +1511,10 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   loads, a load no store forwards: the instruction after the first of
   them holds about 4% of `bench_new2`'s samples. Inline, or an answer
   in two scalars, would remove it, as inlining `JitState::body_of`
-  removed the same stall from `materialize::leaf_frame`.
+  removed the same stall from `materialize::leaf_frame`. Since the
+  initializer cell (2026-12-05; [dispatch.md](design/dispatch.md), "The
+  initializer cell") machine code calls the leaf only where the cell
+  misses, so how much of the 4% is left is unmeasured.
   [execution.md](design/execution.md), "What the optimizing tier's
   foundation moved".
 - **`bench_megamorphic.ns` since road step 5b1** (2026-10-18): +1.3-2.1%
@@ -1612,26 +1658,6 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   both. It relates to "Between steps 7 and 8, real Newspeak bodies for
   `whileTrue:`, `whileFalse:` and `do:`" above.
   [core-library.md](design/core-library.md), "What exists".
-- **A float literal outside the immediate range allocates each time it
-  runs.** `LoadLiteral` makes a fresh boxed `Float` through
-  `Mutator::new_float` on every execution of a literal such as `1.0e300`
-  (`vm.rs`, `Literal::Float`), as it makes a fresh `LargeInteger` of a
-  literal beyond 61 bits. Correct, since a value has no identity; hoisting
-  the object, or keeping one per literal, would save the allocation.
-  Unmeasured; noted 2026-10-02. [object-model.md](design/object-model.md),
-  "Values and objects" ("Literals").
-- **A symbol literal costs machine code a leaf call.** `LoadLiteral` of
-  a `Symbol` (and of a `String`, a `LargeInteger` and a boxed `Float`)
-  lowers to the step leaf (`jit::baseline`, `allocated_literal`), which
-  views the frame (`materialize::leaf_frame`) and runs the instruction
-  interpreted: about 17 ns where a template would take one or two. Nearly
-  every step leaf call DeltaBlue makes is `#forward` (about 4,200 of every
-  4,300 sampled), about 2.2 million a run of 247 ms, so a template that
-  loads an interned symbol's handle -- kept current across moves, as a
-  closure site's words are -- would save about a seventh of the run.
-  Measured 2026-11-01 (a profile and a sampled count of the step leaf's
-  instructions). [execution.md](design/execution.md), "The code zone"
-  (the lookup by a code address).
 - **Cascades through the integer fast path.** `lower_cascade` emits every
   message with `emit_ordinary_send_with_receiver`, so a cascade's binary
   integer sends never get `IntegerBinary` (`compiler/lower.rs:1514`).
@@ -2855,16 +2881,24 @@ constructs not built yet, each a rule whose identifier holds the segment
   ([developer-tool.md](design/developer-tool.md), "The profile"); on a
   release build, Splay's unmodified source
   (`prior-art/newspeak-benchmarks/Splay.ns`) run through `bench` 1,000
-  times leaves machine code most often for the initializer leaf, 12.1
-  million calls, most of them for `Leaf` and `Payload` (2.8 and 2.7
-  million), the step leaf, 5.6 million, and `String`'s `,` through a
-  mirror method leaf, 5.6 million -- the two concatenations of `Leaf`'s
-  initializer each a `,` and a step --, then `nil = x` through
-  `Value>>=`'s mirror method leaf (`value:sameAs:ifFail:`), 4.8 million,
-  up to 1.2 million at one site of `SplayTree>>splay:`, and the
-  `Integer` bit operations of `nextRandom` through their mirror method
-  leaves, 1.6 million together; the collector's share is not in it.
-  ParserCombinators was not profiled.
+  times (a driver project, `SplayDriver.ns`, beside it) left machine
+  code most often, at `master` of 2026-12-03, for the initializer leaf,
+  12.1 million calls, the step leaf, 5.6 million, `String`'s `,`, 5.6
+  million, `nil = x`, 4.8 million, and the `Integer` bit operations, 1.6
+  million. The profile's findings (2026-12-05;
+  [execution.md](design/execution.md), "What the profile's findings
+  moved") took all of them but `,`: the same reading at `8642a576`
+  counts 8 initializer and 21 step leaf calls and none of the others,
+  and of its 5.9 million calls in all, 5.6 million are `,`'s mirror
+  method leaf (`string:concatenate:ifFail:`), two at each of `Leaf`'s
+  initializers ("`String`'s `,` through a leaf" below), then 196,477
+  remembered-set leaf calls and 87,997 `Float>>printString`s; the
+  collector's share is not in it. One pinned build a side, `bench
+  --iterations 3` of the driver, three rounds: medians 2.94 to 3.79 s
+  on `master` against 1.97 to 2.37 s, each side's rounds spreading
+  widely. Whether that closes the gap to Primordial Soup is unmeasured:
+  the outside measurement has not been repeated. ParserCombinators was
+  not profiled.
 - **The interpreter runs at 0.2× to 0.6× Primordial Soup's** (the same
   measurement). With `NS_NEXT_NO_JIT=1`, ns-next made 24.5 against
   psoup's 65.7 on ClosureDefFibonacci (0.37×), 40.3 against 135 on
@@ -2891,56 +2925,51 @@ constructs not built yet, each a rule whose identifier holds the segment
   is the poll's cost inside machine code beyond what the benchmark
   programs exercise ([debugger.md](design/debugger.md), "What stage 1
   moved").
-- **CD runs slower on ns-next than on CPython** (2026-11-10). In the
-  three-language comparison CD made 0.4 runs a second on ns-next, 1.1 on
-  CPython 3.15's interpreter and 64.7 on the JVM: the one program ns-next
-  loses to an interpreter, and its largest gap to Java, 162×. Its `Float`
-  arithmetic is already in machine code, so the time goes elsewhere --
-  allocating its `Vector2D` and `Vector3D` objects, the red-black tree,
-  the SOM collections or its sends are guesses, since CD was not
-  profiled. It matters because the optimizing tier's remaining stages are
-  chosen by where the time goes, and a program an interpreter beats
-  points at a cost the stages may not address. What would settle it: a
-  profile of CD on a release build, the share of its time in optimized
-  code, baseline code, the interpreter, the leaves and the collector, and
-  the same program's profile under CPython for comparison
-  ([execution.md](design/execution.md), "Against Java and CPython").
+- **CD runs 20.6 times behind Java** (2026-11-10, narrowed 2026-12-05).
+  In the three-language comparison of 2026-11-10 CD made 0.4 runs a
+  second on ns-next, 1.1 on CPython 3.15's interpreter and 64.7 on the
+  JVM ([execution.md](design/execution.md), "Against Java and CPython").
   The trace's `profile` category, which counts what leaves machine code
   and the interpreter's sends but not time
-  ([developer-tool.md](design/developer-tool.md), "The profile"), shows
-  on a release build, `--timed --warm-up 1000 --measure 5000`, that
-  most of CD's sends are made by the interpreter: 66.5 million cache
-  hits, 21.0 million primitives, 22.7 million calls into machine code and
-  7.4 million polymorphic hits, and 18.2 million interpreted entries into
-  bodies whose machine code was abandoned beside 10.1 million into
-  compiled ones. The blocks of `RedBlackTree>>treeAt:insert:` and
-  `findNode:` are the abandoned bodies entered most, 4.6 and 2.3 million
-  times; `Closure>>whileTrue:` sends into machine code and runs a
-  primitive at its two sites 9.5 and 6.9 million times; `Vector2D`'s
-  initializer is entered 3.2 million times through the initializer
-  leaf.
-- **The send- and object-heavy programs are barely ahead of CPython**
-  (2026-11-10). Richards is 1.2×, DeltaBlue 1.4× and Storage 1.5× faster
-  on ns-next than on CPython's interpreter, Havlak, Json and Sieve 1.7×,
-  where the programs of `SmallInteger` arithmetic and small sends are
-  4.5× to 9.2× ahead. The cost per send, per allocation and per collection
-  operation in the code these programs run is high relative to CPython's
-  specializing interpreter, and how much of their time runs in optimized
-  code rather than baseline code or the interpreter was not measured.
-  What would settle it: profiles of Richards, DeltaBlue and Storage on a
-  release build, with `--jit-statistics` for the share of optimized code,
-  the per-send and per-allocation cost taken from them and set beside
-  CPython's on the same programs ([execution.md](design/execution.md),
-  "Against Java and CPython"). The trace's `profile` category, which
-  counts what leaves machine code but not time
-  ([developer-tool.md](design/developer-tool.md), "The profile"), shows
-  on a release build, `--timed --warm-up 1000 --measure 5000`, that
-  Richards leaves machine code almost only for mirror method leaves:
-  73.5 million calls of `Value>>==`'s (`value:sameAs:ifFail:`), each a
-  `nil == x` with `nil` the receiver, against 3 million for `Integer`'s
-  `bitAnd:` and `bitXor:` and under 13,000 for every other kind; the
-  interpreter makes under a thousand of its sends. DeltaBlue and
-  Storage were not profiled.
+  ([developer-tool.md](design/developer-tool.md), "The profile"), found
+  why: most of its sends ran interpreted, in bodies abandoned through
+  the refused calls of its private nested classes' accessors, its
+  `RedBlackTree` loops real `whileTrue:` sends since their blocks declare
+  temporaries, and every instantiation through the initializer leaf. The
+  profile's findings removed those causes (2026-12-05;
+  [execution.md](design/execution.md), "What the profile's findings
+  moved"): CD runs 8.1 times faster, 3.14 runs a second in the same
+  protocol, 2.9 times CPython's score of that comparison, which was not
+  measured again, and 20.6 times behind Java's. A release build's
+  reading, `--timed --warm-up 1000 --measure 5000`, counts 2,450 sends
+  the interpreter makes (66.5 million cache hits alone before) and 4.2
+  million calls that leave machine code: 1.71 million each of the leaf
+  stub at the send of `Array` and of `Array new:`'s mirror method leaf,
+  in `Som`'s `Vector>>append:` and `growTo:` ("`Array new:` through two
+  leaf calls" below), and 0.4 million each of `Float`'s `sin` and `cos`
+  through their mirror method leaves. What the reading cannot say is
+  where the time goes -- optimized code, baseline code, allocation, the
+  collector --, which a sampling profile of CD would, beside CPython's
+  and Java's on the same program.
+- **Storage is the one send- and object-heavy program still near
+  CPython** (2026-11-10, narrowed 2026-12-05). In the comparison of
+  2026-11-10 Richards was 1.2 times, DeltaBlue 1.4 times and Storage 1.5
+  times faster on ns-next than on CPython's interpreter, Havlak, Json and
+  Sieve 1.7 times. After the profile's findings, in the same protocol
+  against the same CPython scores, not measured again ([execution.md](design/execution.md),
+  "What the profile's findings moved"): Richards 4.6 times, DeltaBlue
+  5.4 times, Havlak 4.1 times, Json 4.5 times, Sieve 5.8 times, and
+  Storage 1.8 times. Release builds' readings, `--timed --warm-up 1000
+  --measure 5000`: Richards leaves machine code 37,809 times in all,
+  18,358 of them `Array new:` in its setup, and of its interpreter's
+  17,153 sends most are the harness's stopwatch's; DeltaBlue's 21.4 million are 10.8
+  million calls of the leaf stub and 10.6 million of `Array new:`'s
+  mirror method leaf, nearly all at `Som`'s `Vector` initializer;
+  Storage's 44.4 million are 22.2 million of each at
+  `buildTreeDepth:with:`'s two `Array new:` -- the whole of what Storage
+  does through a leaf ("`Array new:` through two leaf calls" below). What
+  an allocation costs in machine code beside CPython's, and the
+  collector's share, are not measured.
 
 - **The interpreter's eight helpers `vm::run` no longer inlines are
   not measured by the final protocol** (2026-11-03). Since road step 8's
