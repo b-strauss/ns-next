@@ -1317,7 +1317,15 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
     as one and moves no node across a loop's head
     ([execution.md](design/execution.md), "On-stack replacement into
     optimized code"), so a pass that does any of these adds the facts
-    it relies on at each poll, or refuses the switch there.
+    it relies on at each poll, or refuses the switch there. A send of a
+    mirror row that stays a leaf call takes part through its row's
+    effect class (`builtins/effect.rs`): a `Pure` call may be folded
+    over constant arguments and numbered as one with an equal call, a
+    `HeapRead` call numbered or hoisted only where no `HeapWrite`,
+    `Control` call or real send lies between, and either removed when
+    its answer is unused. A call folded at compile time must have
+    succeeded there, since a leaf that declines or fails keeps its
+    fallback path.
   - **A better register allocator**: a graph-colouring or SSA-based one
     (`regalloc2`, which "Planned: the optimizing JIT" keeps possible
     behind the same interface) if a measurement shows the linear scan
@@ -1400,7 +1408,33 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
     For such modules class-hierarchy assumptions, static resolution of
     sends and even ahead-of-time compilation need no invalidation.
     Optimization grounded in capability safety appears to be unexplored;
-    Smalltalk and JavaScript cannot offer it.
+    Smalltalk and JavaScript cannot offer it. Three things bound it:
+    - **It holds per program, not per module.** A mirror reflects on
+      every object its holder reaches, so a module handed none can still
+      have its classes changed by one that holds a mirror. What proves
+      the closed world is a platform handed to the program at its start
+      without the mirrors facet, a fact of the run checked once --
+      unlike GraalVM Native Image's closed world, an assumption of the
+      build with configuration files for reflection.
+    - **Changing code is not the only way code arrives.** A program that
+      loads modules through the manifest (`at:`) adds classes and
+      applications, which breaks whole-hierarchy assumptions without a
+      mirror; the closed world needs that capability withheld too, or
+      the loading invalidates as an install does.
+    - **The host stays outside the program.** The debugger patches
+      breakpoints, evaluates and writes variables, and hot swap would
+      change code, none of it through the platform object; the
+      invalidation that exists (`CopyDependencies`,
+      `jit::free_for_patch`) stays for these, so that a program runs
+      under the debugger as it runs without one.
+    Withholding the mirror removes more than edits: no bulk forward
+    (`become:`), whose precautions end every frame's optimized code
+    today, and no reflective read of slots and frames, so escape
+    analysis assumes no observer but the debugger; and an image of a
+    closed world may leave out what nothing reaches. The gain over the
+    JIT's speculation with dependencies is small; it is large for
+    ahead-of-time compilation and for images saved warm, which have no
+    way back.
   - **Value objects passed without a box.** A value object (§3.1.1) is
     deeply immutable and has no observable identity, so it may be
     passed across calls in registers (the scalarized calling convention
