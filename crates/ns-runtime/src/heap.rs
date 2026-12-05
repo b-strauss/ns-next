@@ -2869,7 +2869,6 @@ impl Heap<'_> {
     /// The word a class object of `application` holds in its application
     /// field, which machine code compares as a constant of a customized
     /// copy (`jit::optimizing::snapshot::Customization`).
-    #[cfg(ns_jit)]
     pub(crate) fn application_word_of(application: &crate::mixin::MixinApplication) -> u64 {
         application_word(application.index())
     }

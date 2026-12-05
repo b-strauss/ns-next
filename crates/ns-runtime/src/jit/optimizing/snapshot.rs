@@ -974,11 +974,23 @@ pub(crate) struct SiteFacts {
 /// application word and display length, which make the level the
 /// prologue's check of the receiver's display reads a constant
 /// (`MacroAssembler::jump_unless_display_holds`).
+/// The level a customized copy is entered at, whose word and display
+/// length its prologue's check of the receiver's display takes as
+/// constants (`MacroAssembler::jump_unless_display_holds`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct KnownLevel {
+    /// The application word, as a class object's application field holds
+    /// it.
+    pub(crate) word: u64,
+    /// The display's length, the application's depth plus one.
+    pub(crate) length: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Customization {
     pub(crate) key: CustomizationKey,
     pub(crate) own_slot_base: u32,
-    pub(crate) entered_level: crate::jit::macro_assembler::KnownLevel,
+    pub(crate) entered_level: KnownLevel,
 }
 
 impl Customization {
@@ -992,7 +1004,7 @@ impl Customization {
         Some(Customization {
             key,
             own_slot_base: u32::try_from(entered.own_slot_base).ok()?,
-            entered_level: crate::jit::macro_assembler::KnownLevel {
+            entered_level: KnownLevel {
                 word: crate::heap::Heap::application_word_of(entered),
                 length: entered.display.length,
             },

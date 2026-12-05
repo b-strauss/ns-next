@@ -624,17 +624,7 @@ pub(crate) enum FloatOperand {
     FloatOrSmallInteger,
 }
 
-/// The level a customized copy is entered at, whose word and display
-/// length its prologue's check of the receiver's display takes as
-/// constants (`MacroAssembler::jump_unless_display_holds`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct KnownLevel {
-    /// The application word, as a class object's application field holds
-    /// it.
-    pub(crate) word: u64,
-    /// The display's length, the application's depth plus one.
-    pub(crate) length: u32,
-}
+pub(crate) use crate::jit::optimizing::snapshot::KnownLevel;
 
 /// Code placed after the body's last instruction, out of the straight
 /// line: the paths a check takes only when it fails.
