@@ -327,6 +327,11 @@ fn a_loop_is_traced_switching_into_and_refused_its_optimized_copy() {
             interpreter.set_optimization_budget(5_000);
             #[cfg(debug_assertions)]
             interpreter.set_stress_suspend(false);
+            // The pause stress mode's stop reads the frame as a debugger
+            // does, which reifies it, and a reified frame never switches
+            // into a copy (`docs/OPEN-WORK.md`).
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_pause(false);
         },
     );
     let run = about(&events, "Test>>run");

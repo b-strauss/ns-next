@@ -2994,7 +2994,7 @@ constructs not built yet, each a rule whose identifier holds the segment
   made a block runs its twin until it returns, its copy serving the next
   push: a long-running loop that passes a block on -- `items do: [...]`
   in `main:args:` -- never runs optimized, though its copy may eliminate
-  the block. Optimized code keeps the block-visible registers current
+  the block, nor does a frame a debugger's stop read, which reifies it. Optimized code keeps the block-visible registers current
   already; what refuses the frame is that lean code's return, the cut and
   a leaf's view do not divorce it. The options: an optimized twin,
   compiled on demand for a reified frame, whose return divorces and whose
