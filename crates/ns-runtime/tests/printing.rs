@@ -1044,9 +1044,15 @@ mod code {
         let roomy = |interpreter: &mut Interpreter| {
             interpreter.set_jit_zone_bytes(1 << 20);
             // The zone stress mode's compactions and frees change what
-            // the zone holds when the copy is compiled.
+            // the zone holds when the copy is compiled; and the pause
+            // stress mode's stop reifies the looping frame, whose switch
+            // then compiles its copy's optimized twin, bytes no event
+            // counts.
             #[cfg(debug_assertions)]
-            interpreter.set_stress_zone(false);
+            {
+                interpreter.set_stress_zone(false);
+                interpreter.set_stress_pause(false);
+            }
         };
         // The zone the run fills with room for every copy, and the copies'
         // bytes: the architecture's, and the build's.

@@ -10774,6 +10774,12 @@ pub(crate) fn verify_inlined_code_ids(mutator: &Mutator<'_>) {
         let Some(metadata) = &body.metadata else {
             continue;
         };
+        // An optimized twin inlined what its copy did, whose ids name
+        // them, and is freed with it.
+        let dependencies = match body.twin_of_copy {
+            Some(copy) => &mutator.jit.bodies[copy as usize].dependencies,
+            None => &body.dependencies,
+        };
         let held = metadata
             .scopes
             .iter()
@@ -10782,7 +10788,7 @@ pub(crate) fn verify_inlined_code_ids(mutator: &Mutator<'_>) {
             .chain(metadata.blocks.iter().map(|block| &block.code));
         for held in held {
             assert!(
-                body.dependencies.code_ids.iter().any(|code_id| {
+                dependencies.code_ids.iter().any(|code_id| {
                     mutator
                         .heap
                         .code(*code_id)
