@@ -351,30 +351,37 @@ impl JitState {
     /// `jit::invalidate_copy`), whose free has no `cause` of its own,
     /// since the `deoptimize` event says why. Only between entries.
     pub(super) fn free_one(&mut self, index: u32, cause: Option<FreeCause>) {
-        if self.mark_free(index, FreedBy::BetweenCompactions, cause) {
+        if self
+            .mark_free(index, FreedBy::BetweenCompactions, cause)
+            .is_some()
+        {
             self.returns.retain(|_, site| site.body != index);
         }
     }
 
     /// Marks the body at `index` freed, counting it, and its bytes as
-    /// `freed_by` says, and answers whether it was not already; its returns
-    /// are the caller's. The one way a body is marked freed, so that every
-    /// caller asserts it runs between entries, and every free is traced
-    /// with its `cause` -- but a retired or invalidated copy's, which has
-    /// none, since its `deoptimize` event says why, and an optimized
-    /// twin's, which goes with its copy and whose copy's event names the
-    /// body and the key.
-    fn mark_free(&mut self, index: u32, freed_by: FreedBy, cause: Option<FreeCause>) -> bool {
+    /// `freed_by` says, with its optimized twin, and answers the bytes so
+    /// freed, the twin's included, or `None` if it was freed already; its
+    /// returns are the caller's, the twin's this function's. The one way a
+    /// body is marked freed, so that every caller asserts it runs between
+    /// entries, and every free is traced with its `cause` -- but a retired
+    /// or invalidated copy's, which has none, since its `deoptimize` event
+    /// says why, and an optimized twin's, which goes with its copy and
+    /// whose copy's event names the body and the key.
+    fn mark_free(
+        &mut self,
+        index: u32,
+        freed_by: FreedBy,
+        cause: Option<FreeCause>,
+    ) -> Option<u32> {
         #[cfg(debug_assertions)]
         assert_eq!(
             self.entries_in_progress, 0,
             "internal: machine code is freed only between entries"
         );
-        let Some(body) = self.bodies.get_mut(index as usize) else {
-            return false;
-        };
+        let body = self.bodies.get_mut(index as usize)?;
         if body.free {
-            return false;
+            return None;
         }
         body.free = true;
         if let Some(cause) = cause
@@ -447,13 +454,14 @@ impl JitState {
         // A copy's optimized twin goes with it, its returns too: it is
         // the copy's code for a reified frame, and relies on what the
         // copy relied on. Its free is the copy's, traced once.
-        if let Some(twin) = optimized_twin
-            && self.mark_free(twin, freed_by, None)
-            && freed_by == FreedBy::BetweenCompactions
-        {
-            self.returns.retain(|_, site| site.body != twin);
-        }
-        true
+        let twin_size = optimized_twin.and_then(|twin| {
+            let twin_size = self.mark_free(twin, freed_by, None)?;
+            if freed_by == FreedBy::BetweenCompactions {
+                self.returns.retain(|_, site| site.body != twin);
+            }
+            Some(twin_size)
+        });
+        Some(size + twin_size.unwrap_or(0))
     }
 
     /// Writes the block at `block`, the dispatching rows the lean body at
@@ -542,11 +550,14 @@ impl JitState {
             let Ok(number) = u32::try_from(index) else {
                 unreachable!("internal: a body's index fits its slot's map");
             };
-            if self.mark_free(
-                number,
-                FreedBy::BetweenCompactions,
-                Some(FreeCause::DeadBody),
-            ) {
+            if self
+                .mark_free(
+                    number,
+                    FreedBy::BetweenCompactions,
+                    Some(FreeCause::DeadBody),
+                )
+                .is_some()
+            {
                 freed.push(number);
             }
         }
@@ -582,11 +593,14 @@ impl JitState {
             // A twin, compiled against its lean body's base, is freed with
             // it; no cell and no machine entry row names it.
             if body.lean.is_some() {
-                if self.mark_free(
-                    number,
-                    FreedBy::BetweenCompactions,
-                    Some(FreeCause::MovedFeedbackBase),
-                ) {
+                if self
+                    .mark_free(
+                        number,
+                        FreedBy::BetweenCompactions,
+                        Some(FreeCause::MovedFeedbackBase),
+                    )
+                    .is_some()
+                {
                     indices.push(number);
                 }
                 continue;
@@ -601,11 +615,14 @@ impl JitState {
             {
                 code.jit.forget();
             }
-            if self.mark_free(
-                number,
-                FreedBy::BetweenCompactions,
-                Some(FreeCause::MovedFeedbackBase),
-            ) {
+            if self
+                .mark_free(
+                    number,
+                    FreedBy::BetweenCompactions,
+                    Some(FreeCause::MovedFeedbackBase),
+                )
+                .is_some()
+            {
                 indices.push(number);
                 freed.push(FreedBody {
                     code,
@@ -1118,19 +1135,21 @@ impl JitState {
                 if usage > freeable {
                     continue;
                 }
-                let (size, code, twin) = (body.size(), body.code.upgrade(), body.twin);
-                self.mark_free(number, FreedBy::TheCompaction, Some(FreeCause::Compaction));
+                let (code, twin) = (body.code.upgrade(), body.twin);
+                let size =
+                    self.mark_free(number, FreedBy::TheCompaction, Some(FreeCause::Compaction));
                 freed_any = true;
-                free_bytes += size;
+                free_bytes += size.unwrap_or(0);
                 // Alive: a body whose code died was freed in step 2.
                 if let Some(code) = code {
                     code.jit.forget();
                 }
+                // Each copy's bytes with its optimized twin's, which the
+                // copy's free frees.
                 for copy in twin.into_iter().chain(optimized) {
-                    let copy_size = self.bodies[copy as usize].size();
-                    if self.mark_free(copy, FreedBy::TheCompaction, Some(FreeCause::Compaction)) {
-                        free_bytes += copy_size;
-                    }
+                    free_bytes += self
+                        .mark_free(copy, FreedBy::TheCompaction, Some(FreeCause::Compaction))
+                        .unwrap_or(0);
                 }
             }
             if freeing == Freeing::EveryInactiveBody {
@@ -1794,6 +1813,50 @@ mod tests {
             assert!(!mutator.jit.bodies[hot_lean as usize].free);
             assert!(!mutator.jit.bodies[optimized as usize].free);
             assert!(mutator.jit.optimized(&hot).is_some());
+        });
+    }
+
+    /// A freeing by usage counts every byte it frees: a copy's with its
+    /// optimized twin's, which the copy's free frees, so that the count
+    /// is the room past the last body and every freed body's size.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.reify-only-in-twin
+    #[test]
+    fn a_usage_compaction_counts_the_optimized_twin_it_frees() {
+        use crate::jit::tests::machine::{body_with_a_loop, enter_twice};
+        let mut interpreter =
+            crate::interpreter::Interpreter::bootstrap_with(crate::Lowering::Optimized);
+        interpreter.set_jit_enabled(true);
+        interpreter.enter(|mutator| {
+            let code = body_with_a_loop();
+            enter_twice(&mut mutator.jit, &code);
+            crate::jit::after_compile_trigger(mutator);
+            mutator
+                .jit
+                .optimization_requests
+                .push(crate::jit::OptimizationRequest::uncustomized(&code));
+            crate::jit::optimize_requested(mutator);
+            let optimized = code.jit.optimized.get();
+            assert_ne!(optimized, crate::jit::NO_BODY, "the body is optimized");
+            let twin = crate::jit::optimized_twin(mutator, optimized).expect("its twin compiles");
+            for body in &mutator.jit.bodies {
+                body.usage.set(0);
+            }
+            let (freed_any, counted) = mutator
+                .jit
+                .free_by_usage(super::Freeing::EveryInactiveBody, 0);
+            assert!(freed_any);
+            assert!(mutator.jit.bodies[twin as usize].free, "the twin is freed");
+            let zone = mutator.jit.zone.as_ref().expect("a zone");
+            let room = zone.limit.saturating_sub(zone.next_offset);
+            let freed: u32 = mutator
+                .jit
+                .bodies
+                .iter()
+                .filter(|body| body.free)
+                .map(super::InstalledBody::size)
+                .sum();
+            assert_eq!(counted, room + freed);
         });
     }
 
