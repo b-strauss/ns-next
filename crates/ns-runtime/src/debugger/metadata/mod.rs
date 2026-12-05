@@ -279,6 +279,23 @@ pub(crate) enum VectorHolder {
     Outer { hops: u16, register: u16 },
 }
 
+/// Where the lowering lowered one item of an inline block -- a
+/// temporary's initializer, a simultaneous temporary's resolution, a
+/// statement -- in one of its copies: measured by the lowerer around the
+/// item's lowering (`Lowerer::lower_inline_items`), as it measures a
+/// body's own statements for `statement_program_counter`, not by the
+/// collector's statement starts it is the ground truth for. Kept only by
+/// a collector of the metadata oracle (`check_debug_metadata`), never in
+/// a body's tables or its code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemRange {
+    /// The inline block's span.
+    pub(crate) block: Span,
+    /// The item's span, its statement's in the debugger's metadata.
+    pub(crate) span: Span,
+    pub(crate) instructions: Range<u32>,
+}
+
 /// What one compilation collected, each body's tables keyed by the body
 /// (`EncodedBody::identity`), so that a family's blocks, which the
 /// compilation hands back only inside their creators' `MakeClosure`s, are
@@ -286,11 +303,42 @@ pub(crate) enum VectorHolder {
 #[derive(Default)]
 pub(crate) struct MetadataCollector {
     bodies: RefCell<HashMap<usize, BodyMetadata>>,
+    /// Each body's inline items' ranges, keyed as `bodies`, where the
+    /// collector keeps them (`keeping_item_ranges`): the oracle's alone.
+    item_ranges: Option<RefCell<HashMap<usize, Box<[ItemRange]>>>>,
 }
 
 impl MetadataCollector {
     pub(crate) fn new() -> MetadataCollector {
         MetadataCollector::default()
+    }
+
+    /// A collector that keeps each body's inline items' ranges beside its
+    /// tables, for the metadata oracle.
+    pub(crate) fn keeping_item_ranges() -> MetadataCollector {
+        MetadataCollector {
+            item_ranges: Some(RefCell::default()),
+            ..MetadataCollector::default()
+        }
+    }
+
+    /// Records `ranges` as the inline items' ranges of `code`, which was
+    /// just compiled, where the collector keeps them.
+    pub(crate) fn record_item_ranges(&self, code: &CompiledCode, ranges: Vec<ItemRange>) {
+        if let Some(item_ranges) = &self.item_ranges {
+            item_ranges
+                .borrow_mut()
+                .insert(code.body().identity(), ranges.into());
+        }
+    }
+
+    /// The inline items' ranges of `code`, taken out of the collector;
+    /// `None` where it keeps none or did not compile `code`.
+    pub(crate) fn take_item_ranges(&self, code: &CompiledCode) -> Option<Box<[ItemRange]>> {
+        self.item_ranges
+            .as_ref()?
+            .borrow_mut()
+            .remove(&code.body().identity())
     }
 
     /// Records `metadata` as the tables of `code`, which was just
@@ -314,6 +362,9 @@ impl MetadataCollector {
         let mut pending = vec![Rc::clone(block)];
         while let Some(body) = pending.pop() {
             bodies.remove(&body.body().identity());
+            if let Some(item_ranges) = &self.item_ranges {
+                item_ranges.borrow_mut().remove(&body.body().identity());
+            }
             pending.extend(
                 body.body()
                     .created_blocks()
@@ -328,6 +379,12 @@ impl MetadataCollector {
         let mut bodies = self.bodies.borrow_mut();
         if let Some(metadata) = bodies.remove(&from.body().identity()) {
             bodies.insert(onto.body().identity(), metadata);
+        }
+        if let Some(item_ranges) = &self.item_ranges {
+            let mut item_ranges = item_ranges.borrow_mut();
+            if let Some(ranges) = item_ranges.remove(&from.body().identity()) {
+                item_ranges.insert(onto.body().identity(), ranges);
+            }
         }
     }
 

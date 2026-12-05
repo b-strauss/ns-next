@@ -933,6 +933,13 @@ no image. The debugger compiles with one only, and only a declaration's
 level, through `Mutator::mixin_level`, the function that builds a level
 when a module loads; what it compiles is compared with the running body
 (`bytecode::compiles_alike`) and never registered, installed or run.
+The optimized lowerer also measures where it lowers each item of each
+copy of an inline block (`debugger::metadata::ItemRange`), as it
+measures its own statements for `statement_program_counter`, and hands
+the measures to a collector that keeps them -- the metadata oracle's
+alone (`MetadataCollector::keeping_item_ranges`), whose check holds every
+inline statement start to them ([debugger.md](debugger.md), "The
+oracle"); they are in no body's tables, no `CompiledCode` and no image.
 
 **A send's `CallSite` is its number within its code family**
 (`bytecode::CallSite { number: u32 }`). A family is one root body — a method,

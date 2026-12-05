@@ -1882,14 +1882,25 @@ not.
   the evaluation's start, in a copy that records nothing, as
   `[ | t | ]` -- the nil that drops a second copy's vector and the nil a
   block that answers no statement's value answers. None of these is a
-  statement's: no step stops at one, none sends and none raises. A
-  run's start and end are so held to the code, but the boundary between
-  two abutting records of a run is not: no instruction but a send
-  carries an item's span, so that boundary is held only by the sends on
-  each side, each in a record of its own statement, and a boundary moved
-  across instructions that send nothing is not seen. Every record of an
-  inline block's item lies in one of its copies -- it starts inside one,
-  or, empty, at its end. Some copy starts at the first item, and every
+  statement's: no step stops at one, none sends and none raises. Every
+  record of an inline block's item lies in one of its copies -- it
+  starts inside one, or, empty, at its end -- and is exactly the range
+  the lowering measured that item at there (`check_inline_records`): the
+  lowerer measures each item of each copy around its lowering
+  (`Lowerer::lower_inline_items`, `ItemRange`), as it measures a body's
+  own statements for `statement_program_counter`, never through the
+  statement starts the collector records, and only a collector of the
+  oracle's keeps the measures (`MetadataCollector::keeping_item_ranges`,
+  `again::compile_level_checked`), paired with the running body through
+  `compiles_alike`, so that no body's tables, no code, no image and no
+  shipped artifact holds them. The inline records and the measures are
+  one multiset of ranges and items, each item one its block's text
+  declares, so a record dropped, added, moved, widened or narrowed, its
+  boundary with the next among them, is refused. A record in an inline
+  block lies in a record of the statement around the block, as the
+  lowering nests it, and every jump from within a record lands in that
+  record, at its end or in another record of its statement -- a split
+  block's fallback path into the second copy. Some copy starts at the first item, and every
   send of the block in a copy lies in a record of its innermost
   statement in that copy. A body's own records -- in no block it lowers
   inline -- are those of exactly the items its text declares
@@ -1911,10 +1922,11 @@ not.
   the body or of a block it lowers inline. So a record dropped,
   duplicated, its start or end moved by one or to any other position,
   emptied, moved onto another's instructions -- a nested statement's
-  among them --, labelled with another statement or swapped with
-  another, and an extra empty record of a statement at any position, is
-  refused,
-  with or without a send, in a block lowered inline, nested or not, or
+  among them -- or at its width to any position, labelled with another
+  statement or swapped with another, an extra record of a statement,
+  empty or at its width, at any position, any two records dropped, and
+  any boundary between records moved to any position, the records on
+  both sides with it, is refused, with or without a send, in a block lowered inline, nested or not, or
   in the body itself: both
   `a_statement_recorded_in_another_copy_of_its_block_fails_the_check`
   -- over three methods with split blocks, two whose split block starts

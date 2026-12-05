@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use ns_syntax::{Span, ast};
 
-use super::again::{BodyOrigin, Member, compile_level_again};
-use super::{BlockPlace, BodyMetadata, Cache, VariablePlace, VectorHolder, address};
+use super::again::{BodyOrigin, Member, compile_level_checked};
+use super::{BlockPlace, BodyMetadata, Cache, ItemRange, VariablePlace, VectorHolder, address};
 use crate::bytecode::{CompiledCode, Instruction, Literal};
 use crate::compiler::Lowering;
 use crate::heap::MixinId;
@@ -46,10 +46,14 @@ impl Interpreter {
     /// around the runs but the glue its lowering emits where it emits it
     /// (`check_inline_copy`), some copy holding the block from its first
     /// item, and every send of a copy in a record of its innermost
-    /// statement there -- the boundary between two records of a run held
-    /// by those sends alone; every record of an inline block's item lies
-    /// in one of its copies; and every record is an item of the body or
-    /// of a block it lowers inline. A temporary
+    /// statement there; every record of an inline block's item lies in
+    /// one of its copies and is exactly the range the lowering measured
+    /// that item at there (`check_inline_records`, `ItemRange`), the
+    /// inline counterpart of `statement_program_counter`, held by a record
+    /// of the statement around its block, every jump from within a record
+    /// landing in it, at its end or in another record of its statement;
+    /// and every record is an item of the body or of a block it lowers
+    /// inline. A temporary
     /// shown while its inlined block runs is followed by the claim that
     /// hides it elsewhere. Answers how many bodies it checked, or the
     /// first failure.
@@ -192,13 +196,16 @@ fn check_level(
         Lowering::Reference => Lowering::Optimized,
     };
     let mut unpaired = None;
+    let mut item_ranges = HashMap::new();
     for lowering in [first, other] {
-        let Some(pairs) = compile_level_again(mutator, mixin, lowering) else {
+        let Some(again) = compile_level_checked(mutator, mixin, lowering) else {
             return Err(format!(
                 "{level}: its declaration is not found in its module's text"
             ));
         };
-        let paired: HashMap<usize, bool> = pairs
+        item_ranges = again.item_ranges;
+        let paired: HashMap<usize, bool> = again
+            .pairs
             .iter()
             .map(|(code, metadata)| (address(code), metadata.is_some()))
             .collect();
@@ -222,8 +229,16 @@ fn check_level(
         };
         let metadata = Cache::metadata(mutator, &body.code, &origin);
         match metadata {
-            Some(metadata) => check_body(body, &metadata, text, declaration)
-                .map_err(|failure| format!("{}: {failure}", describe(&level, body)))?,
+            Some(metadata) => check_body(
+                body,
+                &metadata,
+                text,
+                declaration,
+                item_ranges
+                    .get(&address(&body.code))
+                    .map_or(&[], |ranges| ranges),
+            )
+            .map_err(|failure| format!("{}: {failure}", describe(&level, body)))?,
             None if too_large(&body.code) => {}
             None => {
                 return Err(format!(
@@ -602,12 +617,9 @@ fn initializer_items(declaration: &ast::ClassDeclaration, kind: InitializerBody)
 /// two runs the one `Jump` over the second copy; and after the last --
 /// or after the evaluation's start, where the copy records nothing --
 /// the nil that drops a second copy's vector and the nil a block that
-/// answers no statement's value answers. A run's start and end are so
-/// held to the code; the boundary between two abutting records of a run
-/// is not: nothing but a send carries an item's span, so it is held only
-/// by the sends on each side, each in its own statement's record
-/// (`check_body`), and a boundary moved across instructions that send
-/// nothing is not seen. Answers whether a run starts at the first item.
+/// answers no statement's value answers. Each record's own bounds are
+/// held to the lowering's measure of its item (`check_inline_records`).
+/// Answers whether a run starts at the first item.
 fn check_inline_copy(
     code: &CompiledCode,
     metadata: &BodyMetadata,
@@ -822,11 +834,131 @@ fn is_body_end(end: &[Instruction]) -> bool {
     }
 }
 
+/// Holds the records of `metadata` in the blocks `code` lowers inline,
+/// `inline_blocks`, to the code: each is exactly the range the lowering
+/// measured its item at in one copy (`item_ranges`, the inline
+/// counterpart of `statement_program_counter`), one record for each, each
+/// an item the block's text declares -- so that no record is dropped,
+/// added, moved, widened or narrowed, its boundary with the next among
+/// them; each is held by a record of the statement around its block, as
+/// the lowering nests it; and every jump the code makes from within a
+/// record lands in that record, at its end, or in another record of the
+/// same statement -- a split block's fallback path, which goes on in the
+/// second copy.
+fn check_inline_records(
+    code: &CompiledCode,
+    metadata: &BodyMetadata,
+    text: &str,
+    inline_blocks: &[Span],
+    item_ranges: &[ItemRange],
+) -> Result<(), String> {
+    let innermost_block = |span: Span| {
+        inline_blocks
+            .iter()
+            .filter(|block| block.start <= span.start && span.end <= block.end)
+            .min_by_key(|block| block.end - block.start)
+            .copied()
+    };
+    let key = |instructions: &std::ops::Range<u32>, span: Span| {
+        (instructions.start, instructions.end, span.start, span.end)
+    };
+    let mut recorded: Vec<_> = metadata
+        .statements
+        .iter()
+        .filter(|statement| innermost_block(statement.span).is_some())
+        .map(|statement| key(&statement.instructions, statement.span))
+        .collect();
+    recorded.sort_unstable();
+    for range in item_ranges {
+        let declared = inline_blocks.contains(&range.block)
+            && inline_block(text, range.block)?.items.contains(&range.span);
+        if !declared {
+            return Err(format!(
+                "the lowering measured {:?} at {:?} as an item of the inline block {:?}, which declares no such item",
+                range.span, range.instructions, range.block
+            ));
+        }
+    }
+    let mut measured: Vec<_> = item_ranges
+        .iter()
+        .map(|range| key(&range.instructions, range.span))
+        .collect();
+    measured.sort_unstable();
+    if recorded != measured {
+        return Err(format!(
+            "the inline statement records {recorded:?} are not the items' ranges the lowering measured, {measured:?}"
+        ));
+    }
+    // A record in an inline block lies in a record of the statement around
+    // the block -- not of every statement whose span holds it: a `<:`
+    // clause's items hold each other's spans without being lowered nested.
+    for nested in metadata.statements.iter() {
+        let Some(block) = innermost_block(nested.span) else {
+            continue;
+        };
+        let around = metadata
+            .statements
+            .iter()
+            .map(|statement| statement.span)
+            .filter(|span| span.start <= block.start && block.end <= span.end && *span != block)
+            .min_by_key(|span| span.end - span.start);
+        let Some(around) = around else {
+            return Err(format!(
+                "the inline block {block:?} stands in no recorded statement"
+            ));
+        };
+        let held = metadata.statements.iter().any(|statement| {
+            statement.span == around
+                && statement.instructions.start <= nested.instructions.start
+                && nested.instructions.end <= statement.instructions.end
+        });
+        if !held {
+            return Err(format!(
+                "the record {:?} of {:?} lies in no record of {around:?}, the statement around its block",
+                nested.instructions, nested.span
+            ));
+        }
+    }
+    for index in 0..code.instruction_count() {
+        let Some(target) = crate::bytecode::jump_target(&code.instruction(index)) else {
+            continue;
+        };
+        let index_word = u32::try_from(index).map_err(|_| "too many instructions")?;
+        let innermost = metadata
+            .statements
+            .iter()
+            .filter(|statement| statement.instructions.contains(&index_word))
+            .min_by_key(|statement| statement.instructions.end - statement.instructions.start);
+        let Some(innermost) = innermost else {
+            continue;
+        };
+        let lands = innermost.instructions.contains(&target)
+            || target == innermost.instructions.end
+            || metadata.statements.iter().any(|other| {
+                other.span == innermost.span
+                    && other.instructions != innermost.instructions
+                    && other.instructions.contains(&target)
+            });
+        if !lands {
+            return Err(format!(
+                "the jump at {index} leaves its statement {:?} at {:?} for {target}",
+                innermost.span, innermost.instructions
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `check_body` for a body of the root declaration of the module `text`.
 #[cfg(test)]
-fn check_tables(body: &Checked, metadata: &BodyMetadata, text: &str) -> Result<(), String> {
+fn check_tables(
+    body: &Checked,
+    metadata: &BodyMetadata,
+    text: &str,
+    item_ranges: &[ItemRange],
+) -> Result<(), String> {
     let module = ns_syntax::parse(text).map_err(|_| "the module's text does not parse")?;
-    check_body(body, metadata, text, &module.root_class)
+    check_body(body, metadata, text, &module.root_class, item_ranges)
 }
 
 /// Holds `metadata`, the tables of `body`, to their invariants;
@@ -836,6 +968,7 @@ fn check_body(
     metadata: &BodyMetadata,
     text: &str,
     declaration: &ast::ClassDeclaration,
+    item_ranges: &[ItemRange],
 ) -> Result<(), String> {
     let code = &body.code;
     let length = u32::try_from(code.instruction_count()).map_err(|_| "too many instructions")?;
@@ -1180,6 +1313,7 @@ fn check_body(
             statement.instructions, statement.span
         ));
     }
+    check_inline_records(code, metadata, text, &inline_blocks, item_ranges)?;
     let incomplete = metadata
         .block_sends
         .iter()
@@ -1394,6 +1528,18 @@ mod tests {
         (block, (*metadata).clone())
     }
 
+    /// The inline items' ranges the lowering measured for `body`, compiled
+    /// again as the check compiles it.
+    fn item_ranges_of(mutator: &mut Mutator<'_>, body: &Checked) -> Rc<[ItemRange]> {
+        let lowering = mutator.lowering;
+        compile_level_checked(mutator, &body.side, lowering)
+            .expect("the level")
+            .item_ranges
+            .get(&address(&body.code))
+            .cloned()
+            .unwrap_or_else(|| Rc::from([]))
+    }
+
     crate::for_each_lowering! {
         // spec: vm.activation.debugger-reads-no-dead-register
         // spec: vm.compiler.debug-tables-describe-their-body
@@ -1414,7 +1560,8 @@ mod tests {
             let mut interpreter = loaded(lowering);
             interpreter.enter(|mutator| {
                 let (block, metadata) = the_block(mutator);
-                assert_eq!(check_tables(&block, &metadata, SOURCE), Ok(()));
+                let ranges = item_ranges_of(mutator, &block);
+                assert_eq!(check_tables(&block, &metadata, SOURCE, &ranges), Ok(()));
                 let length = u32::try_from(block.code.instruction_count()).expect("small");
                 let past_the_text = u32::try_from(SOURCE.len() + 1).expect("small");
                 let mut broken: Vec<(&str, BodyMetadata)> = Vec::new();
@@ -1518,7 +1665,7 @@ mod tests {
                 broken.push(("a block standing at a header", a_block_s_header));
 
                 for (what, metadata) in broken {
-                    assert!(check_tables(&block, &metadata, SOURCE).is_err(), "{what}");
+                    assert!(check_tables(&block, &metadata, SOURCE, &ranges).is_err(), "{what}");
                 }
             });
         }
@@ -1586,6 +1733,7 @@ mod tests {
                         && body.code.source.text(CLAIMED) == "[total:: total + 1]"
                 })
                 .expect("the block");
+            let ranges = item_ranges_of(mutator, &block);
             let origin = BodyOrigin {
                 mixin: Rc::clone(&block.side),
                 member: block.member.clone(),
@@ -1593,7 +1741,7 @@ mod tests {
             let metadata = (*Cache::metadata(mutator, &block.code, &origin)
                 .expect("the block's tables"))
             .clone();
-            assert_eq!(check_tables(&block, &metadata, CLAIMED), Ok(()));
+            assert_eq!(check_tables(&block, &metadata, CLAIMED, &ranges), Ok(()));
             let turn = Symbol::intern("turn");
             let shown = metadata
                 .variables
@@ -1630,7 +1778,10 @@ mod tests {
             broken.push(("a claim of the body's own", claimed_at_home));
 
             for (what, broken) in broken {
-                assert!(check_tables(&block, &broken, CLAIMED).is_err(), "{what}");
+                assert!(
+                    check_tables(&block, &broken, CLAIMED, &ranges).is_err(),
+                    "{what}"
+                );
             }
         });
     }
@@ -1781,8 +1932,13 @@ mod tests {
     /// duplicated, its start or its end moved by one or to every other
     /// position, emptied at its start or its end, moved onto every other
     /// record's instructions, labelled with every other record's
-    /// statement, and swapped with every record of another statement; and
-    /// an extra empty record of each record's statement at every position.
+    /// statement, swapped with every record of another statement, and
+    /// moved at its width to every position; an extra record of each
+    /// record's statement, empty or at its width, at every position; every
+    /// pair of records dropped; and every boundary -- a position some
+    /// record ends at -- moved to every position, the records that end and
+    /// those that start there moving together, with the empty records
+    /// there and without them.
     fn alterations(
         records: &[super::super::StatementEntry],
         text: &str,
@@ -1855,6 +2011,33 @@ mod tests {
                         });
                     },
                 );
+                let width = range.end - range.start;
+                if position + width <= length {
+                    with(
+                        format!("{} moved at its width to {position}", named(index)),
+                        &|statements| {
+                            statements[index].instructions = position..position + width;
+                        },
+                    );
+                    with(
+                        format!("{} recorded again at its width at {position}", named(index)),
+                        &|statements| {
+                            statements.push(super::super::StatementEntry {
+                                instructions: position..position + width,
+                                span: records[index].span,
+                            });
+                        },
+                    );
+                }
+            }
+            for other in index + 1..records.len() {
+                with(
+                    format!("{} and {} dropped", named(index), named(other)),
+                    &|statements| {
+                        statements.remove(other);
+                        statements.remove(index);
+                    },
+                );
             }
             for other in 0..records.len() {
                 if other == index {
@@ -1878,6 +2061,45 @@ mod tests {
                         &|statements| {
                             statements[index].instructions = records[other].instructions.clone();
                             statements[other].instructions = records[index].instructions.clone();
+                        },
+                    );
+                }
+            }
+        }
+        let mut boundaries: Vec<u32> = records
+            .iter()
+            .map(|record| record.instructions.end)
+            .collect();
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        for boundary in boundaries {
+            for position in 0..=length {
+                if position == boundary {
+                    continue;
+                }
+                for with_empty in [true, false] {
+                    with(
+                        format!(
+                            "the boundary at {boundary} moved to {position}{}",
+                            if with_empty {
+                                ", its empty records with it"
+                            } else {
+                                ""
+                            }
+                        ),
+                        &|statements| {
+                            for statement in statements.iter_mut() {
+                                let empty = statement.instructions.is_empty();
+                                if empty && !with_empty {
+                                    continue;
+                                }
+                                if statement.instructions.end == boundary {
+                                    statement.instructions.end = position;
+                                }
+                                if statement.instructions.start == boundary {
+                                    statement.instructions.start = position;
+                                }
+                            }
                         },
                     );
                 }
@@ -1912,7 +2134,13 @@ mod tests {
                 }
                 let declaration =
                     find_declaration(&module.root_class, &path).expect("the declaration");
+                let item_ranges = compile_level_checked(mutator, &mixin, lowering)
+                    .expect("the level")
+                    .item_ranges;
                 for body in level_bodies(mutator, id, &mixin) {
+                    let ranges = item_ranges
+                        .get(&address(&body.code))
+                        .map_or(&[][..], |ranges| ranges);
                     let origin = BodyOrigin {
                         mixin: Rc::clone(&body.side),
                         member: body.member.clone(),
@@ -1922,7 +2150,10 @@ mod tests {
                         panic!("{described} has no tables");
                     };
                     let metadata = (*metadata).clone();
-                    assert_eq!(check_body(&body, &metadata, source, declaration), Ok(()));
+                    assert_eq!(
+                        check_body(&body, &metadata, source, declaration, ranges),
+                        Ok(())
+                    );
                     let records = metadata.statements.to_vec();
                     if !records.is_empty() {
                         tried.insert(described.clone());
@@ -1953,7 +2184,7 @@ mod tests {
                         }
                         let mut altered = metadata.clone();
                         altered.statements = statements.into();
-                        if check_body(&body, &altered, source, declaration).is_ok() {
+                        if check_body(&body, &altered, source, declaration, ranges).is_ok() {
                             accepted.push(format!("{lowering:?} {described}: {what}"));
                         }
                     }

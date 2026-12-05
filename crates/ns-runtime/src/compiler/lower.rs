@@ -19,8 +19,9 @@ use crate::bytecode::{
     IntegerOperation, Literal as BytecodeLiteral, Unbuilt,
 };
 use crate::debugger::metadata::{
-    BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, MetadataCollector, SendEntry,
-    StatementEntry, TakenBlock, VariableEntry, VariablePlace, VectorHolder, declared_variables,
+    BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, ItemRange, MetadataCollector,
+    SendEntry, StatementEntry, TakenBlock, VariableEntry, VariablePlace, VectorHolder,
+    declared_variables,
 };
 use crate::interpreter::literals::{IntegerLiteral, parse_float_literal, parse_integer_literal};
 use crate::types::Binding;
@@ -632,6 +633,12 @@ pub(crate) struct Lowerer<'a> {
     max_register: u16,
     statement_index: usize,
     statement_program_counter: Vec<(usize, Range<usize>)>,
+    /// Where each item of each inline block was lowered, in every copy,
+    /// measured around the item's lowering as `statement_program_counter`
+    /// is around a statement's: the metadata oracle's ground truth for an
+    /// inline statement's record, handed to a collector that keeps it and
+    /// otherwise dropped (`MetadataCollector::record_item_ranges`).
+    item_ranges: Vec<ItemRange>,
     /// The next send's number within this family (`take_call_site`).
     next_call_site: u32,
     /// The most recent top-level `Statement::Expression`'s value register, for
@@ -915,6 +922,7 @@ impl<'a> Lowerer<'a> {
             max_register: base,
             statement_index: 0,
             statement_program_counter: Vec::new(),
+            item_ranges: Vec::new(),
             next_call_site: first_call_site,
             last_expression_register: None,
             read_only_locals: read_only_locals.into(),
@@ -3055,6 +3063,7 @@ impl<'a> Lowerer<'a> {
             }
             self.enter_item(block.span, position);
             self.next_scratch = mark;
+            let item_start = self.here();
             let opened = self.open_statement(temporary.span);
             let source = match simultaneous::future_block(temporary) {
                 Some(future_block) => {
@@ -3071,6 +3080,7 @@ impl<'a> Lowerer<'a> {
             let access = self.resolve_variable(0, super::local_index(position));
             self.emit_store(access, source);
             self.close_statement(opened);
+            self.measure_item(block.span, temporary.span, item_start);
         }
         for (position, temporary) in temporaries.iter().enumerate() {
             if !temporary.simultaneous || temporary.initializer.is_none() || count + position < from
@@ -3079,6 +3089,7 @@ impl<'a> Lowerer<'a> {
             }
             self.enter_item(block.span, count + position);
             self.next_scratch = mark;
+            let item_start = self.here();
             let opened = self.open_statement(temporary.span);
             let access = self.resolve_variable(0, super::local_index(position));
             // As in `lower_local_initializers`: `ResolveFuture` reads its
@@ -3092,6 +3103,7 @@ impl<'a> Lowerer<'a> {
             self.check_writable(access);
             self.emit_store(access, resolved);
             self.close_statement(opened);
+            self.measure_item(block.span, temporary.span, item_start);
         }
         let mut result = None;
         for (index, statement) in block.body.statements.iter().enumerate() {
@@ -3108,11 +3120,24 @@ impl<'a> Lowerer<'a> {
             // A statement start of the debugger's metadata, though no
             // `statement_program_counter` range: a step stops inside an
             // inlined block too (`docs/design/debugger.md`, decision 4).
+            let item_start = self.here();
             let opened = self.open_statement(statement.span);
             result = self.lower_statement_inner(statement, statement_use);
             self.close_statement(opened);
+            self.measure_item(block.span, statement.span, item_start);
         }
         result
+    }
+
+    /// Notes that the item `span` of the inline block `block` was lowered
+    /// from instruction `start` to here (`item_ranges`).
+    fn measure_item(&mut self, block: Span, span: Span, start: u32) {
+        let instructions = start..self.here();
+        self.item_ranges.push(ItemRange {
+            block,
+            span,
+            instructions,
+        });
     }
 
     /// Notes that the item `item` of the inlined block `span` is being
@@ -3852,6 +3877,7 @@ impl<'a> Lowerer<'a> {
                 self.max_register,
             );
         }
+        let item_ranges = std::mem::take(&mut self.item_ranges);
         let code = CompiledCode::from_builder(
             self.kind,
             self.code,
@@ -3866,6 +3892,7 @@ impl<'a> Lowerer<'a> {
         );
         if let (Some(collector), Some(metadata)) = (self.collector, metadata) {
             collector.record(&code, metadata);
+            collector.record_item_ranges(&code, item_ranges);
         }
         code
     }
