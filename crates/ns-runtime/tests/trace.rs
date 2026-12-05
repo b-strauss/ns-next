@@ -2024,6 +2024,81 @@ fn a_freed_copy_is_traced_with_its_key() {
     );
 }
 
+/// `run` makes a block every turn of its loop, which reifies its frame,
+/// so that the frame switches into its copy's optimized twin; the
+/// statement no turn reaches is where a breakpoint frees the copy.
+const HOT_LOOP_MAKING_BLOCKS: &str = indoc! {"
+    class Test = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          block
+        |
+        sum < 0 ifTrue: [
+          ^0].
+        [index < 1000000] whileTrue: [
+          block:: [sum:: sum + index].
+          block value.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A copy freed with its optimized twin is traced freed once: the twin,
+/// which goes with its copy, has no line of its own.
+// spec: vm.machine.reify-only-in-twin
+#[test]
+fn a_copy_freed_with_its_optimized_twin_is_traced_once() {
+    let mut remote: Option<DebugRemote> = None;
+    let mut twins = 0;
+    let events = traced_made_by(
+        HOT_LOOP_MAKING_BLOCKS,
+        Factory::Plain,
+        &[TraceCategory::CodeZone],
+        TraceFilter::everything(),
+        |interpreter| {
+            hot_loop_stress_off(interpreter);
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_zone(false);
+        },
+        |interpreter| {
+            twins = interpreter.jit_statistics().optimized_twins;
+            let attached = interpreter.attach_debugger();
+            let offset = HOT_LOOP_MAKING_BLOCKS
+                .find("^0].")
+                .expect("the statement no turn reaches");
+            attached.send(Command::SetBreakpoints {
+                module: ModuleName::named("Test"),
+                breakpoints: vec![LineBreakpoint::at_offset(
+                    u32::try_from(offset).expect("a small source"),
+                )],
+            });
+            remote = Some(attached);
+            true
+        },
+    );
+    drop(remote);
+    assert!(twins >= 1, "the frame switched into a twin");
+    let freed = about(&events, "Test>>run")
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                &event.kind,
+                TraceEventKind::Freed {
+                    key: Some(key),
+                    tier: CodeTier::Optimized,
+                    cause: FreeCause::Breakpoint,
+                    ..
+                } if key == "Test"
+            )
+        })
+        .count();
+    assert_eq!(freed, 1, "{events:?}");
+}
+
 /// `maker:` makes four closures, each its frame's, once it is told to:
 /// its twin, which reifies the frame at every one, is larger than its
 /// lean body. Its first two entries, which compile it, make none, so

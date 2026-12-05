@@ -361,7 +361,9 @@ impl JitState {
     /// are the caller's. The one way a body is marked freed, so that every
     /// caller asserts it runs between entries, and every free is traced
     /// with its `cause` -- but a retired or invalidated copy's, which has
-    /// none, since its `deoptimize` event says why.
+    /// none, since its `deoptimize` event says why, and an optimized
+    /// twin's, which goes with its copy and whose copy's event names the
+    /// body and the key.
     fn mark_free(&mut self, index: u32, freed_by: FreedBy, cause: Option<FreeCause>) -> bool {
         #[cfg(debug_assertions)]
         assert_eq!(
@@ -444,9 +446,9 @@ impl JitState {
         let _ = (customized_beside, own_block);
         // A copy's optimized twin goes with it, its returns too: it is
         // the copy's code for a reified frame, and relies on what the
-        // copy relied on.
+        // copy relied on. Its free is the copy's, traced once.
         if let Some(twin) = optimized_twin
-            && self.mark_free(twin, freed_by, cause)
+            && self.mark_free(twin, freed_by, None)
             && freed_by == FreedBy::BetweenCompactions
         {
             self.returns.retain(|_, site| site.body != twin);

@@ -3002,7 +3002,8 @@ constructs not built yet, each a rule whose identifier holds the segment
 - **An optimized twin has no listing and no event of its own**
   (2026-12-05). `--print-code` lists the copy at its install, never the
   twin compiled later for a reified frame, and its compile is counted
-  (`JitStatistics::optimized_twins`) but traced by no event; a listing of
+  (`JitStatistics::optimized_twins`, `--jit-statistics`) but traced by
+  no event, and its free is its copy's `freed` line; a listing of
   it needs a code tier of its own, which the trace file, the plugin and
   the MCP server read ([execution.md](design/execution.md), "A reified
   frame enters the copy's twin").
