@@ -2807,14 +2807,6 @@ constructs not built yet, each a rule whose identifier holds the segment
 
 ## Unexplained measurements and unmeasured decisions
 
-- **The cage's base from the random source**: one base places every
-  region of an interpreter, the code zone's executable view at a fixed
-  distance from the object space, and Windows picked one of 16 bases in
-  300 processes ([memory.md](design/memory.md), "What the cage costs:
-  address space layout randomization"). Open, for the user: choose the
-  base from the operating system's random source (`ns-memory`'s `random.rs`)
-  among the aligned positions the address space allows, falling back to
-  the system's pick, or accept the system's.
 - **The dev profile at `opt-level = 2`** instead of 1, a question of the
   stress runs' cost: estimated by the
   second profile of the stress runs (before that round's work) at about

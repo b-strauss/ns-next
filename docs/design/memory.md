@@ -2891,10 +2891,10 @@ lies at a fixed offset of one reservation of an interpreter's, the cage
 (`ns_memory::Cage`, `crates/ns-memory/src/cage.rs`; the offsets in
 `heap/layout.rs`; `r[vm.heap.fixed-layout]`). The cage is 128 GiB of
 address space, the least power of two that holds the regions' 85 GiB,
-and its base a multiple of that, so the operating system's address
-space layout randomization still picks the base -- among the 1,024
-such bases of a 47-bit user space -- but no longer any region's place
-relative to another's (below, "What the cage costs"). Each region is claimed whole by one
+and its base a multiple of that, drawn at random among the 1,022 such
+bases of a 47-bit user space that are neither the lowest nor the
+highest, while no region's place relative to another's is random any
+more (below, "What the cage costs"). Each region is claimed whole by one
 `Reservation` or one zone at a time, and given back with its pages
 decommitted, so a region claimed again reads zeros as a fresh
 reservation does; the cage lasts as long as its last claim. A
@@ -3000,31 +3000,41 @@ each region's place was the system's choice and independent of every
 other's; in the cage, one base decides them all, and the executable
 view of the code zone lies at a fixed distance from the object space,
 so a single address of one region learned gives every other's. The
-base's choice is the system's too, and narrower than the 1,024 aligned
-positions suggest: Windows placed the cage at one of 16 bases in 300
-processes, most of them at six. The weakening needs a second defect to
-matter: a program reads no address (an identity hash is a counter, not
-a place), and an image, which is untrusted input, names no address
-either -- the decoder sizes, checks and places every record itself
-(`r[image.untrusted]`) -- so knowing the layout gains a program or an
-image nothing without a memory-safety defect of the runtime's that
-reads or writes outside an object. V8's pointer-compression cage takes
-the same trade, its regions at fixed offsets of one aligned
-reservation. Whether to choose the base from the operating system's
-random source among the aligned positions the address space allows,
-instead of the system's pick, is open (`OPEN-WORK.md`).
+base is therefore drawn from the operating system's random source
+(`ns-memory`'s `random.rs`), the one the debugger's token comes from,
+among the multiples of the cage's size in the 47-bit user address
+space, the lowest and the highest left out -- 1,022 positions -- and
+reserved there (`Cage::reserve`; `VirtualAlloc2` at the requested
+address on Windows, an `mmap` hint checked afterwards and never
+`MAP_FIXED` elsewhere); a position that is occupied or refused is drawn
+again, up to eight times, and then the system picks the base, as it
+picks every reservation apart. The system's own pick is narrow: Windows
+placed the cage at one of 16 bases in 300 processes, most of them at
+six; drawn, the cage lay at 271 distinct bases in 300 processes, what
+1,022 equally likely positions give, and since the base folds the same
+into every address of the cage, no drawn base brought a slow process
+back: T9, D40 and D20 ran at 187 to 197, 259 to 267 and 102 to 106 ms in
+80 processes each, interleaved with the system's pick. The weakening needs a second
+defect to matter: a program reads no address (an identity hash is a
+counter, not a place), and an image, which is untrusted input, names no
+address either -- the decoder sizes, checks and places every record
+itself (`r[image.untrusted]`) -- so knowing the layout gains a program
+or an image nothing without a memory-safety defect of the runtime's
+that reads or writes outside an object. V8's pointer-compression cage
+takes the same trade, its regions at fixed offsets of one aligned
+reservation.
 
-**On each system.** Windows reserves the cage as one placeholder aligned
-by `VirtualAlloc2`'s address requirements, as HotSpot reserves an
-aligned heap (`prior-art/jdk/src/hotspot/os/windows/os_windows.cpp:3451-3483`),
+**On each system.** Where no drawn base could be reserved, Windows
+reserves the cage as one placeholder aligned by `VirtualAlloc2`'s
+address requirements, as HotSpot reserves an aligned heap (`prior-art/jdk/src/hotspot/os/windows/os_windows.cpp:3451-3483`),
 and splits it into a placeholder per region and per gap, as the code
 zone already splits its views; a region is claimed by replacing its
 placeholder with an ordinary reservation (`MEM_REPLACE_PLACEHOLDER`) and
 given back by decommitting it and freeing it back to a placeholder
 (`MEM_PRESERVE_PLACEHOLDER`); a zone's views split their region's
 placeholder into chunks and coalesce them again when the zone goes
-(`MEM_COALESCE_PLACEHOLDERS`). POSIX reserves twice the size inaccessible
-and unmaps what lies outside the aligned range, as HotSpot does
+(`MEM_COALESCE_PLACEHOLDERS`). POSIX, likewise, reserves twice the size
+inaccessible and unmaps what lies outside the aligned range, as HotSpot does
 (`prior-art/jdk/src/hotspot/os/posix/os_posix.cpp:515-522`); a region
 needs no claiming, is given back by mapping fresh inaccessible pages over
 it, and a zone maps its memory object over its regions with `MAP_FIXED`.

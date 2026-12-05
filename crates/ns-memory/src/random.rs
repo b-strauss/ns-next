@@ -1,6 +1,6 @@
 //! The operating system's cryptographic random source, for the debugger's
-//! token and nothing else: the runtime's own generators are not secrets and
-//! never come through here.
+//! token and the cage's base (`Cage::reserve`), and nothing else: the
+//! runtime's own generators are not secrets and never come through here.
 
 use crate::reach;
 
@@ -34,7 +34,7 @@ impl std::fmt::Display for RandomError {
 impl std::error::Error for RandomError {}
 
 /// Fills `bytes` from the operating system's cryptographic random source.
-/// Meant for the debugger's token only; it either fills the whole buffer or
+/// Meant for the debugger's token and the cage's base only; it either fills the whole buffer or
 /// answers the system's error, never a partly filled buffer as success.
 pub fn fill_random(bytes: &mut [u8]) -> Result<(), RandomError> {
     reach::record(reach::Reach::Platform);

@@ -32,6 +32,13 @@ use crate::{MemoryError, Operation, Reservation, platform, reach};
 /// granularity.
 pub const CAGE_GRANULARITY: usize = 1 << 20;
 
+/// The end of the user address space every 64-bit system this crate
+/// supports gives a process by default: 47 bits, 128 TiB.
+const USER_ADDRESS_SPACE_END: usize = 1 << 47;
+
+/// How many random bases a cage tries before the system picks one.
+const RANDOM_ATTEMPTS: usize = 8;
+
 /// One cage. Its clones share it; it lasts as long as its last clone and
 /// its last claim.
 #[derive(Clone)]
@@ -134,10 +141,14 @@ impl Cage {
         if covered < size {
             pieces.push(covered..size);
         }
-        // SAFETY: reserving touches no memory the program owns; `size` is a
-        // power of two and a multiple of the granularity.
-        let base =
-            unsafe { platform::reserve_cage(size) }.map_err(|code| MemoryError::Refused {
+        let base = Self::reserve_at_random(size)
+            .map_or_else(
+                // SAFETY: reserving touches no memory the program owns; `size`
+                // is a power of two and a multiple of the granularity.
+                || unsafe { platform::reserve_cage(size) },
+                Ok,
+            )
+            .map_err(|code| MemoryError::Refused {
                 operation: Operation::Reserve,
                 code,
             })?;
@@ -263,6 +274,30 @@ impl Cage {
         ))
     }
 
+    /// A cage of `size` at a base the operating system's random source
+    /// picks among the multiples of `size` in the user address space, the
+    /// lowest and highest left out; `None` when the source fails or every
+    /// one of `RANDOM_ATTEMPTS` picks is refused or occupied, and the
+    /// system picks the base instead. The system's own pick spreads over
+    /// few bases (docs/design/memory.md, "What the cage costs").
+    fn reserve_at_random(size: usize) -> Option<NonNull<u8>> {
+        let positions = USER_ADDRESS_SPACE_END / size;
+        let candidates = positions.checked_sub(2).filter(|count| *count > 0)?;
+        for _ in 0..RANDOM_ATTEMPTS {
+            let mut bytes = [0; 8];
+            crate::fill_random(&mut bytes).ok()?;
+            // The bias of a 64-bit value reduced modulo at most 2^37 is
+            // below one part in 2^27.
+            let index = usize::try_from(u64::from_le_bytes(bytes) % candidates as u64).ok()?;
+            // SAFETY: reserving touches no memory the program owns; the
+            // address is a multiple of `size`, which is of the granularity.
+            if let Ok(base) = unsafe { platform::reserve_cage_at((index + 1) * size, size) } {
+                return Some(base);
+            }
+        }
+        None
+    }
+
     /// Claims region `region`, answering the claim and its range.
     fn claim(&self, region: usize) -> Result<(Claim, Range<usize>), MemoryError> {
         let range = self
@@ -313,6 +348,31 @@ mod tests {
         assert_eq!(first.base_address(), cage.base_address());
         assert_eq!(second.base_address(), cage.base_address() + 8 * MEBIBYTE);
         assert_eq!(second.size(), MEBIBYTE);
+    }
+
+    // spec: vm.heap.fixed-layout
+    #[test]
+    fn a_random_base_is_a_multiple_of_the_size_inside_the_user_address_space() {
+        let size = 32 * MEBIBYTE;
+        // A system that may follow no hint there picks the base itself.
+        let hints_followed = !cfg!(target_vendor = "apple");
+        let mut bases = std::collections::BTreeSet::new();
+        for _ in 0..4 {
+            let Some(base) = Cage::reserve_at_random(size) else {
+                assert!(!hints_followed, "a random base");
+                continue;
+            };
+            let address = base.as_ptr().addr();
+            assert!(address.is_multiple_of(size));
+            assert!((size..USER_ADDRESS_SPACE_END - size).contains(&address));
+            bases.insert(address);
+            // SAFETY: reserved just above, undivided, nothing refers into it.
+            unsafe { platform::release_cage(base, size, std::slice::from_ref(&(0..size))) };
+        }
+        assert!(
+            bases.len() != 1 || cfg!(target_vendor = "apple"),
+            "{bases:x?}"
+        );
     }
 
     // spec: vm.heap.fixed-layout

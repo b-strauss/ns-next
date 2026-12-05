@@ -167,6 +167,38 @@ pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
     NonNull::new(start.as_ptr().wrapping_add(lead)).ok_or(0)
 }
 
+/// Reserves a cage of `size` bytes exactly at `address`, by a hint the
+/// kernel may follow, never forcing a place (`MAP_FIXED` would replace a
+/// mapping there): a mapping the kernel placed elsewhere is unmapped and
+/// the request refused.
+///
+/// # Safety
+/// None beyond the call itself.
+pub(crate) unsafe fn reserve_cage_at(address: usize, size: usize) -> Result<NonNull<u8>, i32> {
+    // SAFETY: a hint without `MAP_FIXED` never replaces a mapping; the new
+    // one is private, anonymous and inaccessible.
+    let mapped = unsafe {
+        libc::mmap(
+            std::ptr::without_provenance_mut(address),
+            size,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANON,
+            -1,
+            0,
+        )
+    };
+    if mapped == libc::MAP_FAILED {
+        return Err(errno());
+    }
+    if mapped.addr() == address {
+        NonNull::new(mapped.cast::<u8>()).ok_or(0)
+    } else {
+        // SAFETY: the mapping was made just above and nothing refers into it.
+        unsafe { libc::munmap(mapped, size) };
+        Err(0)
+    }
+}
+
 /// Nothing: a cage's pages are one inaccessible mapping, of which any
 /// range is claimed by using it.
 ///

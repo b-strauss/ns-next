@@ -619,6 +619,40 @@ pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
     NonNull::new(base.cast::<u8>()).ok_or_else(last_error)
 }
 
+/// Reserves a cage of `size` bytes as one placeholder exactly at
+/// `address`, refused where anything lies in the range.
+///
+/// # Safety
+/// None beyond the call itself; `address` and `size` are multiples of the
+/// allocation granularity.
+pub(crate) unsafe fn reserve_cage_at(address: usize, size: usize) -> Result<NonNull<u8>, i32> {
+    let calls = placeholder_calls().ok_or(ERROR_PROC_NOT_FOUND as i32)?;
+    let requested = std::ptr::without_provenance::<c_void>(address);
+    // SAFETY: reserving a placeholder at a requested address either takes
+    // free address space there or is refused; it touches no memory the
+    // program owns.
+    let base = unsafe {
+        (calls.virtual_alloc2)(
+            GetCurrentProcess(),
+            requested,
+            size,
+            MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+            PAGE_NOACCESS,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let base = NonNull::new(base.cast::<u8>()).ok_or_else(last_error)?;
+    if base.as_ptr().addr() == address {
+        Ok(base)
+    } else {
+        // SAFETY: the placeholder was reserved just above and nothing refers
+        // into it.
+        unsafe { VirtualFree(base.as_ptr().cast::<c_void>(), 0, MEM_RELEASE) };
+        Err(0)
+    }
+}
+
 /// Splits the cage's placeholder into one per piece, front first, so that
 /// each region can be claimed and each gap released on its own. On a
 /// refusal it releases the whole cage itself: each piece split off, then
