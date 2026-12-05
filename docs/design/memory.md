@@ -2891,9 +2891,9 @@ lies at a fixed offset of one reservation of an interpreter's, the cage
 (`ns_memory::Cage`, `crates/ns-memory/src/cage.rs`; the offsets in
 `heap/layout.rs`; `r[vm.heap.fixed-layout]`). The cage is 128 GiB of
 address space, the least power of two that holds the regions' 85 GiB,
-and its base a multiple of that, drawn at random among the 1,022 such
-bases of a 47-bit user space that are neither the lowest nor the
-highest, while no region's place relative to another's is random any
+and its base a multiple of that, drawn at random among such bases --
+1,022 of them in a 47-bit user space, the lowest and the highest left
+out -- while no region's place relative to another's is random any
 more (below, "What the cage costs"). Each region is claimed whole by one
 `Reservation` or one zone at a time, and given back with its pages
 decommitted, so a region claimed again reads zeros as a fresh
@@ -3002,13 +3002,27 @@ view of the code zone lies at a fixed distance from the object space,
 so a single address of one region learned gives every other's. The
 base is therefore drawn from the operating system's random source
 (`ns-memory`'s `random.rs`), the one the debugger's token comes from,
-among the multiples of the cage's size in the 47-bit user address
-space, the lowest and the highest left out -- 1,022 positions -- and
-reserved there (`Cage::reserve`; `VirtualAlloc2` at the requested
+among the multiples of the cage's size below the end of the address
+space the system gives the process, at most 2^47 -- the lowest and the
+highest left out, since the lowest holds the null page, the executable
+and the first heap, the highest the stack and the system's libraries,
+so that a draw there would mostly be refused or crowd them: 1,022
+positions under 2^47 -- and reserved there (`Cage::reserve`; `VirtualAlloc2` at the requested
 address on Windows, an `mmap` hint checked afterwards and never
 `MAP_FIXED` elsewhere); a position that is occupied or refused is drawn
 again, up to eight times, and then the system picks the base, as it
-picks every reservation apart. The system's own pick is narrow: Windows
+picks every reservation apart. The end is the one the system reports on
+Windows; on Linux the power of two above the main thread's stack, which
+the kernel places just below the end it gives the process, so that an
+AArch64 kernel of 39 bits draws among the two positions below 2^39 but
+the lowest, where a fixed 2^47 would draw almost only refused ones; on
+Apple's systems 2^46, the width V8 draws its own random hints from
+there, an end below every Apple system's; and a system that tells none,
+or the random source not yet seeded early in a Linux boot -- it is
+asked not to wait -- leaves the base to the system's pick. XNU follows
+a hint to free address space, as HotSpot's attempt at a requested
+address relies on (`prior-art/jdk/src/hotspot/os/bsd/os_bsd.cpp:1939-1943`).
+The system's own pick is narrow: Windows
 placed the cage at one of 16 bases in 300 processes, most of them at
 six; drawn, the cage lay at 271 distinct bases in 300 processes, what
 1,022 equally likely positions give, and since the base folds the same
@@ -3024,19 +3038,24 @@ that reads or writes outside an object. V8's pointer-compression cage
 takes the same trade, its regions at fixed offsets of one aligned
 reservation.
 
-**On each system.** Where no drawn base could be reserved, Windows
-reserves the cage as one placeholder aligned by `VirtualAlloc2`'s
-address requirements, as HotSpot reserves an aligned heap (`prior-art/jdk/src/hotspot/os/windows/os_windows.cpp:3451-3483`),
-and splits it into a placeholder per region and per gap, as the code
-zone already splits its views; a region is claimed by replacing its
+**On each system.** A drawn base is reserved at its address: on Windows
+one placeholder by `VirtualAlloc2` at the requested address, on POSIX
+an inaccessible mapping at the hint. Where no drawn base could be
+reserved, Windows reserves the cage as one placeholder aligned by
+`VirtualAlloc2`'s address requirements, as HotSpot reserves an aligned
+heap (`prior-art/jdk/src/hotspot/os/windows/os_windows.cpp:3451-3483`),
+and POSIX reserves twice the size inaccessible and unmaps what lies
+outside the aligned range, as HotSpot does
+(`prior-art/jdk/src/hotspot/os/posix/os_posix.cpp:515-522`).
+
+Every cage, drawn or not, is then divided the same way. Windows splits
+it into a placeholder per region and per gap, as the code zone already
+splits its views; a region is claimed by replacing its
 placeholder with an ordinary reservation (`MEM_REPLACE_PLACEHOLDER`) and
 given back by decommitting it and freeing it back to a placeholder
 (`MEM_PRESERVE_PLACEHOLDER`); a zone's views split their region's
 placeholder into chunks and coalesce them again when the zone goes
-(`MEM_COALESCE_PLACEHOLDERS`). POSIX, likewise, reserves twice the size
-inaccessible and unmaps what lies outside the aligned range, as HotSpot does
-(`prior-art/jdk/src/hotspot/os/posix/os_posix.cpp:515-522`); a region
-needs no claiming, is given back by mapping fresh inaccessible pages over
+(`MEM_COALESCE_PLACEHOLDERS`). On POSIX a region needs no claiming, is given back by mapping fresh inaccessible pages over
 it, and a zone maps its memory object over its regions with `MAP_FIXED`.
 Apple's AArch64 maps a zone's one `MAP_JIT` view where the kernel puts
 it, apart from the cage. The prior art for one reservation divided at
@@ -3921,8 +3940,9 @@ Cogit's `genPrimitiveNew` and `genCreateFullClosure:…` do in machine code
   not precompute the header.
 - **Machine code bumps the same cursor, against the same limit**
   (`r[vm.machine.allocation-as-interpreter]`). The
-  cursor's two words, the top then the limit, lie in an allocation of
-  their own (`ns_memory::SharedCursor`, "The memory layer"), whose
+  cursor's two words, the top then the limit, lie in place, in the
+  cage's words page or apart (`ns_memory::SharedCursor`, "The memory
+  layer"), whose
   address the entry block names (`BlockWord::EdenCursor`), so machine
   code reads and writes them between two calls into Rust as the
   interpreter's fast path does (`MacroAssembler::bump_allocate`).

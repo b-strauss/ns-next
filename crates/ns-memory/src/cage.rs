@@ -3,8 +3,10 @@
 //! out as a `Reservation` or as the two views of a `CodeZone`.
 //!
 //! Its purpose is the fixed relative layout of everything machine code
-//! reads and writes by address: the operating system still picks the
-//! cage's base, but no longer each region's, so the bits of any two
+//! reads and writes by address: the cage's base is drawn at random among
+//! the aligned positions (`Cage::reserve_at_random`), the system's pick
+//! where none can be reserved, and no region's place is chosen apart, so
+//! the bits of any two
 //! regions' addresses above their offsets are equal and the difference
 //! of two regions' addresses is the difference of their offsets
 //! (docs/design/memory.md, "The cage"). V8's pointer-compression cage,
@@ -32,8 +34,11 @@ use crate::{MemoryError, Operation, Reservation, platform, reach};
 /// granularity.
 pub const CAGE_GRANULARITY: usize = 1 << 20;
 
-/// The end of the user address space every 64-bit system this crate
-/// supports gives a process by default: 47 bits, 128 TiB.
+/// The end of the address space a cage's base is drawn below, at most:
+/// 2^47, the default end x64 and Apple systems give a process, below which
+/// Linux places a mapping by default however wide its address space; a
+/// system that reports a smaller end (`platform::user_address_space_end`)
+/// lowers it.
 const USER_ADDRESS_SPACE_END: usize = 1 << 47;
 
 /// How many random bases a cage tries before the system picks one.
@@ -275,19 +280,26 @@ impl Cage {
     }
 
     /// A cage of `size` at a base the operating system's random source
-    /// picks among the multiples of `size` in the user address space, the
-    /// lowest and highest left out; `None` when the source fails or every
-    /// one of `RANDOM_ATTEMPTS` picks is refused or occupied, and the
-    /// system picks the base instead. The system's own pick spreads over
-    /// few bases (docs/design/memory.md, "What the cage costs").
+    /// picks among the multiples of `size` in the user address space
+    /// (`USER_ADDRESS_SPACE_END`, `platform::user_address_space_end`), the
+    /// lowest and highest left out: the lowest holds the null page and,
+    /// on Windows and in a program not built position-independent, the
+    /// executable and the first heap, the highest the stack, Linux's
+    /// mapping base below it and Windows' and Apple's system libraries,
+    /// so that a draw there would mostly be refused or crowd what grows
+    /// there. `None` -- and the system picks the base instead -- when the
+    /// address space's end is unknown or holds no candidate, the source
+    /// is not ready or fails, or every one of `RANDOM_ATTEMPTS` picks is
+    /// refused or occupied. The system's own pick spreads over few bases
+    /// (docs/design/memory.md, "What the cage costs").
     fn reserve_at_random(size: usize) -> Option<NonNull<u8>> {
-        let positions = USER_ADDRESS_SPACE_END / size;
-        let candidates = positions.checked_sub(2).filter(|count| *count > 0)?;
+        let end = platform::user_address_space_end()?.min(USER_ADDRESS_SPACE_END);
+        let candidates = (end / size).checked_sub(2).filter(|count| *count > 0)?;
         for _ in 0..RANDOM_ATTEMPTS {
             let mut bytes = [0; 8];
-            crate::fill_random(&mut bytes).ok()?;
-            // The bias of a 64-bit value reduced modulo at most 2^37 is
-            // below one part in 2^27.
+            crate::random::fill_random_without_waiting(&mut bytes).ok()?;
+            // The bias of a 64-bit value reduced modulo fewer than 2^27
+            // candidates is below one part in 2^37.
             let index = usize::try_from(u64::from_le_bytes(bytes) % candidates as u64).ok()?;
             // SAFETY: reserving touches no memory the program owns; the
             // address is a multiple of `size`, which is of the granularity.
@@ -354,25 +366,23 @@ mod tests {
     #[test]
     fn a_random_base_is_a_multiple_of_the_size_inside_the_user_address_space() {
         let size = 32 * MEBIBYTE;
-        // A system that may follow no hint there picks the base itself.
-        let hints_followed = !cfg!(target_vendor = "apple");
+        // Every system this crate supports tells its end and follows a hint
+        // to free address space, Apple's too
+        // (`prior-art/jdk/src/hotspot/os/bsd/os_bsd.cpp:1939-1943`).
+        let end = platform::user_address_space_end()
+            .expect("an address space this system tells")
+            .min(USER_ADDRESS_SPACE_END);
         let mut bases = std::collections::BTreeSet::new();
         for _ in 0..4 {
-            let Some(base) = Cage::reserve_at_random(size) else {
-                assert!(!hints_followed, "a random base");
-                continue;
-            };
+            let base = Cage::reserve_at_random(size).expect("a random base");
             let address = base.as_ptr().addr();
             assert!(address.is_multiple_of(size));
-            assert!((size..USER_ADDRESS_SPACE_END - size).contains(&address));
+            assert!((size..end - size).contains(&address));
             bases.insert(address);
             // SAFETY: reserved just above, undivided, nothing refers into it.
             unsafe { platform::release_cage(base, size, std::slice::from_ref(&(0..size))) };
         }
-        assert!(
-            bases.len() != 1 || cfg!(target_vendor = "apple"),
-            "{bases:x?}"
-        );
+        assert!(bases.len() != 1, "{bases:x?}");
     }
 
     // spec: vm.heap.fixed-layout
@@ -481,7 +491,11 @@ mod tests {
             page.shared_words::<1>(Reservation::page_size()),
             Err(MemoryError::InvalidRange)
         ));
-        for offset in [usize::MAX - 7, usize::MAX - 15, usize::MAX & !7] {
+        for offset in [
+            usize::MAX - 7,
+            usize::MAX - 31,
+            usize::MAX - Reservation::page_size() + 8,
+        ] {
             assert!(
                 matches!(
                     page.shared_words::<4>(offset),

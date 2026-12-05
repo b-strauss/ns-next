@@ -619,6 +619,15 @@ pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
     NonNull::new(base.cast::<u8>()).ok_or_else(last_error)
 }
 
+/// The end of the address space a process may reserve in: one past the
+/// highest application address the system reports.
+pub(crate) fn user_address_space_end() -> Option<usize> {
+    system_info()
+        .lpMaximumApplicationAddress
+        .addr()
+        .checked_add(1)
+}
+
 /// Reserves a cage of `size` bytes as one placeholder exactly at
 /// `address`, refused where anything lies in the range.
 ///
@@ -660,8 +669,8 @@ pub(crate) unsafe fn reserve_cage_at(address: usize, size: usize) -> Result<NonN
 /// may have been given meanwhile.
 ///
 /// # Safety
-/// `base` is a cage `reserve_cage` made, `size` long, still one
-/// placeholder, and `pieces` cover it in ascending order.
+/// `base` is a cage `reserve_cage` or `reserve_cage_at` made, `size`
+/// long, still one placeholder, and `pieces` cover it in ascending order.
 pub(crate) unsafe fn divide_cage(
     base: NonNull<u8>,
     _size: usize,
@@ -693,7 +702,7 @@ pub(crate) unsafe fn divide_cage(
 /// every piece once divided, the words page among them (`Cage::words_page`).
 ///
 /// # Safety
-/// `base` is a cage `reserve_cage` made; each piece's start begins a
+/// `base` is a cage `reserve_cage` or `reserve_cage_at` made; each piece's start begins a
 /// placeholder of it or a region it claimed, and nothing refers into any
 /// of them.
 pub(crate) unsafe fn release_cage(

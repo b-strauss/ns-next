@@ -167,6 +167,32 @@ pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
     NonNull::new(start.as_ptr().wrapping_add(lead)).ok_or(0)
 }
 
+/// The end of the address space a process may map in, where the system
+/// can tell it: on Linux the power of two above the main thread's stack,
+/// which the kernel places just below the end of the address space it
+/// gives the process -- 2^47 on x64, 2^39 to 2^48 on AArch64 by the
+/// kernel's configuration -- read from `/proc/self/maps`; on Apple's
+/// systems 2^46, the width V8 draws its random hints from there
+/// (`prior-art/v8/src/base/platform/platform-posix.cc:411-413`), below
+/// every Apple system's end; elsewhere `None`.
+pub(crate) fn user_address_space_end() -> Option<usize> {
+    if cfg!(target_vendor = "apple") {
+        return Some(1 << 46);
+    }
+    if !cfg!(any(target_os = "linux", target_os = "android")) {
+        return None;
+    }
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    let stack = maps
+        .lines()
+        .find(|line| line.trim_end().ends_with("[stack]"))?;
+    let range = stack.split_whitespace().next()?;
+    let (_, end) = range.split_once('-')?;
+    usize::from_str_radix(end, 16)
+        .ok()?
+        .checked_next_power_of_two()
+}
+
 /// Reserves a cage of `size` bytes exactly at `address`, by a hint the
 /// kernel may follow, never forcing a place (`MAP_FIXED` would replace a
 /// mapping there): a mapping the kernel placed elsewhere is unmapped and
@@ -215,8 +241,8 @@ pub(crate) unsafe fn divide_cage(
 /// Unmaps a cage.
 ///
 /// # Safety
-/// `base` is a cage `reserve_cage` made, `size` long, and nothing refers
-/// into it.
+/// `base` is a cage `reserve_cage` or `reserve_cage_at` made, `size`
+/// long, and nothing refers into it.
 pub(crate) unsafe fn release_cage(
     base: NonNull<u8>,
     size: usize,

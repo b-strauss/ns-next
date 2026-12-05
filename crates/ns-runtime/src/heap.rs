@@ -2362,9 +2362,9 @@ pub struct Heap<'gc> {
     /// take `&self`, which lets a host stash an argument inside the call that
     /// sends it.
     host_roots: std::cell::RefCell<HostRoots>,
-    /// The words machine code reads or writes between leaf calls, in an
-    /// allocation of their own, never inline here (`machine_words.rs` has
-    /// why). Among them `MachineWord::SafepointRequested`: whether the run
+    /// The words machine code reads or writes between leaf calls, in
+    /// place in the cage's words page or apart, never inline here
+    /// (`machine_words.rs` has why). Among them `MachineWord::SafepointRequested`: whether the run
     /// loop's next safepoint must take its slow path
     /// (`Interpreter::safepoint`). The poll is one compare of that word
     /// (`docs/design/memory.md`, "Where a collection can happen"). An
