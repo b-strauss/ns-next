@@ -1,0 +1,28 @@
+/// A long loop that makes a block every turn and keeps it: the block
+/// escapes into a slot, so that the loop's frame is reified from its first
+/// turn and runs its body's optimized code only through the copy's
+/// optimized twin.
+class BenchBlockLoop = Object new (
+  |
+    last.
+  |
+) (
+  step: value = (
+    ^value * 3 + 1 \\ 1000.
+  )
+
+  public main: p args: a = (
+    |
+      index ::= 0.
+      total ::= 0.
+    |
+    [index < 300000] whileTrue: [
+      last:: [index].
+      total:: total + (self step: index).
+      index:: index + 1.
+    ].
+    p transcript
+        show: (total + last value) printString;
+        newLine.
+  )
+)
