@@ -651,7 +651,15 @@ mod tests {
                 End::Jump(BlockId(2)),
                 vec![0],
             ),
-            block(2, vec![], End::Return { value: ValueId(0) }, vec![0, 1]),
+            block(
+                2,
+                vec![],
+                End::Return {
+                    value: ValueId(0),
+                    register: 0,
+                },
+                vec![0, 1],
+            ),
         ]);
         assert!(matches!(
             verify(&graph),
@@ -707,7 +715,15 @@ mod tests {
                 End::Jump(BlockId(1)),
                 vec![],
             ),
-            block(1, vec![], End::Return { value: ValueId(0) }, vec![]),
+            block(
+                1,
+                vec![],
+                End::Return {
+                    value: ValueId(0),
+                    register: 0,
+                },
+                vec![],
+            ),
         ]);
         assert!(matches!(
             verify(&graph),
@@ -746,7 +762,10 @@ mod tests {
                     written: Some(3),
                 },
             ],
-            End::Return { value: ValueId(0) },
+            End::Return {
+                value: ValueId(0),
+                register: 0,
+            },
             vec![],
         )]);
         assert!(matches!(
@@ -759,7 +778,15 @@ mod tests {
     fn a_phi_input_defined_after_its_way_out_is_refused() {
         // Block 0's fallback way to block 2 leaves before the fast path,
         // so the fast path's own value is no input for that way.
-        let mut join = block(2, vec![], End::Return { value: ValueId(3) }, vec![0, 1]);
+        let mut join = block(
+            2,
+            vec![],
+            End::Return {
+                value: ValueId(3),
+                register: 0,
+            },
+            vec![0, 1],
+        );
         join.phis.push(Phi {
             register: 3,
             value: ValueId(3),
@@ -814,7 +841,10 @@ mod tests {
                     word: 0,
                 },
             ],
-            End::Return { value: ValueId(0) },
+            End::Return {
+                value: ValueId(0),
+                register: 0,
+            },
             vec![],
         )]);
         assert!(matches!(
@@ -835,7 +865,10 @@ mod tests {
                     value: ValueId(0),
                     word,
                 }],
-                End::Return { value: ValueId(0) },
+                End::Return {
+                    value: ValueId(0),
+                    register: 0,
+                },
                 vec![],
             )])
         };

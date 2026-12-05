@@ -3408,6 +3408,14 @@ fn machine_code_switch<'gc>(
                 ));
             }
             Resumption::Returned { value } => {
+                // Every return machine code makes divorces a reified frame
+                // itself, so that a frame it returns from anywhere -- a
+                // called one, which no run loop pops, among them -- is
+                // divorced as the interpreter's pop divorces it.
+                debug_assert!(
+                    mutator.heap.activation_reified(activation).is_none(),
+                    "internal: machine code returned from a frame it left reified"
+                );
                 let value = mutator.heap.machine_value(value);
                 match finish(mutator, activation, value, floor, handoff) {
                     Transfer::Switched => {

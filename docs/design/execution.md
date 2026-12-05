@@ -13841,9 +13841,19 @@ compiled), so that the twin is the same plan and graph, its polls stand
 where the copy's do and it relies on exactly what the copy relies on --
 but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
 
-- its returns are frame nodes (`build::build_inlined_copy`), the
-  baseline's `Return` template after the write-back, whose
-  `divorce_if_reified` divorces the frame as the interpreter's pop does;
+- every return from its own scope divorces the frame as the
+  interpreter's pop does: its `Return`s are frame nodes
+  (`build::build_inlined_copy`), the baseline's `Return` template after
+  the write-back, whose `divorce_if_reified` divorces it; the `^` of a
+  block the compile eliminated whose home is its own scope, an end of
+  the graph, divorces it before it returns (`emit`'s `return_divorced`),
+  the value kept meanwhile in the frame word it was read from; and its
+  `ReturnSlotIfFilled` is a frame node whose template, as the baseline
+  twin's, leaves a filled slot's return from a reified frame to the
+  interpreter. So no return of machine code leaves its frame reified, the
+  twin's entry frame included, whose pop by the run loop would divorce
+  it too -- a debug build refuses one that does (`vm::run`'s
+  `Resumption::Returned`);
 - its `MakeClosure`s make the closure over the frame inline
   (`closures::make_closure`, deciding the retained registers by the
   snapshot's `retains`), as the baseline twin's do, where the lean copy

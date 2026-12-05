@@ -1312,6 +1312,30 @@ impl Emitter<'_> {
             .store_physical_immediate(register, word);
     }
 
+    /// `value` into the value register for an optimized twin's
+    /// `End::Return`, its frame divorced first as the interpreter's pop
+    /// divorces it (`sends::divorce_at_return`). The twin's own `Return`s
+    /// are frame nodes, whose template divorces (`build::build_inlined_copy`),
+    /// so an `End::Return` there is the `^` of a block the compile
+    /// eliminated whose home is the body's own scope: it returns from the
+    /// reified frame as surely as the frame's own return. The divorce may
+    /// call a leaf, which keeps no allocatable register, so the value
+    /// waits in the frame word it was read from, `register`, the block's
+    /// own, which the interpreter's frame of the block, pushed where the
+    /// compile laid its scope, holds it in when the home's frame is
+    /// divorced -- the baseline's `Return` reads its value from its frame
+    /// word after the divorce too (`sends::return_from`). The frame register stands at the physical
+    /// register 0, as at every end that goes on nowhere.
+    fn return_divorced(body: &mut BodyAssembler, value: Register, register: u16) {
+        body.macro_assembler
+            .store_physical_register(register, value);
+        body.macro_assembler.hold_values(&[]);
+        sends::divorce_at_return(body);
+        let leaf_result = body.macro_assembler.roles().leaf_result;
+        body.macro_assembler
+            .load_physical_register(leaf_result, register);
+    }
+
     /// A frame node: the write-back the allocation owes the frame there,
     /// then the instruction by the template the baseline's arm for it
     /// emits, with nothing held, the frame register at the register 0 of
@@ -1544,11 +1568,16 @@ impl Emitter<'_> {
                 body.macro_assembler.trap(*program_counter, *site);
                 body.macro_assembler.set_site(None);
             }
-            End::Return { value } => {
+            End::Return { value, register } => {
                 let value = self.register_of(*value, end_use);
-                let macro_assembler = &mut body.macro_assembler;
-                let leaf_result = macro_assembler.temporary(macro_assembler.roles().leaf_result);
-                macro_assembler.move_register(leaf_result, value);
+                if body.reifies {
+                    Self::return_divorced(body, value, *register);
+                } else {
+                    let macro_assembler = &mut body.macro_assembler;
+                    let leaf_result =
+                        macro_assembler.temporary(macro_assembler.roles().leaf_result);
+                    macro_assembler.move_register(leaf_result, value);
+                }
                 sends::return_loaded(body);
             }
             // The return is laid out before the way on, so that the moves

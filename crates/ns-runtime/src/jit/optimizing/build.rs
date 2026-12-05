@@ -135,15 +135,16 @@ pub(crate) fn build_inlined(
 /// optimized twin, whose frame is reified (`docs/design/execution.md`, "A
 /// reified frame enters the copy's twin"): the body's own returns --
 /// `Return` and `ImplicitReturn` -- are frame nodes, whose template writes
-/// the frame back first and divorces it, as the interpreter's pop does,
-/// and each send of the body's own that the copy inlined -- tested by a
-/// type-case, always inlined or entered without a test -- stores its
-/// program counter first (`Node::StoreProgramCounter`), as the
-/// interpreter's send does, so that the frame object holds the one the
-/// interpreter's would. A `ReturnSlotIfFilled` stays the slot's return:
-/// it is a getter's first instruction, which no frame that entered at a
-/// loop's head runs, and its template divorces nothing in either copy
-/// (`BodyAssembler::return_slot_if_filled`).
+/// the frame back first and divorces it, as the interpreter's pop does; a
+/// `^` of a block the copy eliminated whose home is the body's own scope
+/// divorces it as the end that returns (`emit`'s `return_divorced`); a
+/// `ReturnSlotIfFilled` is a frame node too, whose template leaves a
+/// filled slot's return from a reified frame to the interpreter
+/// (`BodyAssembler::return_slot_if_filled`); and each send of the body's
+/// own that the copy inlined -- tested by a type-case, always inlined or
+/// entered without a test -- stores its program counter first
+/// (`Node::StoreProgramCounter`), as the interpreter's send does, so that
+/// the frame object holds the one the interpreter's would.
 pub(crate) fn build_inlined_copy(
     tree: &SnapshotTree,
     plan: &InliningPlan,
@@ -260,7 +261,7 @@ fn eliminated_block_read(graph: &Graph) -> Option<String> {
         }
         let read = match &block.end {
             End::Branch { condition, .. } => Some(*condition),
-            End::Return { value } | End::ReturnUnlessNil { value, .. } => Some(*value),
+            End::Return { value, .. } | End::ReturnUnlessNil { value, .. } => Some(*value),
             End::TypeCase { receiver, .. } => Some(*receiver),
             End::Jump(_) | End::Frame | End::FrameJump { .. } | End::Trap { .. } => None,
         };
@@ -439,8 +440,10 @@ enum Outcome {
 /// and a conditional's non-Boolean value a trap rather than its third way;
 /// a conditional whose condition is a known Boolean has no third way at
 /// all (`Choice::known_boolean`). A return of a scope whose frame is
-/// reified (`reifies_frame`, an optimized twin's own) is a frame node,
-/// whose template divorces the frame (`build_inlined_copy`).
+/// reified (`reifies_frame`, an optimized twin's own) -- a `Return`, an
+/// `ImplicitReturn` or a `ReturnSlotIfFilled` -- is a frame node, whose
+/// template divorces the frame or leaves the return to the interpreter
+/// (`build_inlined_copy`).
 fn kind_of(
     instruction: &SnapshotInstruction,
     index: usize,
@@ -452,7 +455,9 @@ fn kind_of(
         return Kind::Trap { site };
     }
     match instruction {
-        SnapshotInstruction::Return { .. } | SnapshotInstruction::ImplicitReturn { .. }
+        SnapshotInstruction::Return { .. }
+        | SnapshotInstruction::ImplicitReturn { .. }
+        | SnapshotInstruction::ReturnSlotIfFilled { .. }
             if reifies_frame =>
         {
             Kind::Frame
@@ -3214,7 +3219,7 @@ impl<'flat> Builder<'flat> {
             }
             Kind::Return { register } => {
                 let value = self.read(block, state, register);
-                Some(End::Return { value })
+                Some(End::Return { value, register })
             }
             Kind::OwnSlotLoad {
                 destination,
@@ -4121,7 +4126,7 @@ mod tests {
             Instruction::Return { register: 4 },
         ]);
         let graph = build(&snapshot);
-        let End::Return { value } = graph.blocks[0].end else {
+        let End::Return { value, .. } = graph.blocks[0].end else {
             panic!("the body returns");
         };
         assert!(matches!(
@@ -4425,7 +4430,7 @@ mod tests {
             .find(|block| matches!(block.end, End::Return { .. }))
             .expect("the merge returns");
         assert_eq!(merge.predecessors.len(), 2, "the ways meet at the return");
-        let End::Return { value } = merge.end else {
+        let End::Return { value, .. } = merge.end else {
             unreachable!("the merge returns");
         };
         assert!(
@@ -4629,7 +4634,7 @@ mod tests {
             send(3, 5, 6),
             Instruction::Return { register: 3 },
         ]));
-        let End::Return { value } = graph.blocks[0].end else {
+        let End::Return { value, .. } = graph.blocks[0].end else {
             panic!("the body returns");
         };
         assert!(matches!(
@@ -5328,7 +5333,7 @@ pub(crate) mod inlining_tests {
             .blocks
             .iter()
             .filter_map(|block| match block.end {
-                End::Return { value } => Some(value),
+                End::Return { value, .. } => Some(value),
                 _ => None,
             })
             .collect();

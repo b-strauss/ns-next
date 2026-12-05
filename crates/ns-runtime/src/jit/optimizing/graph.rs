@@ -591,8 +591,14 @@ pub(crate) enum End {
         if_false: BlockId,
         not_boolean: Option<BlockId>,
     },
+    /// Returns `value`, read from the physical register `register`: in
+    /// an optimized twin, where the body's own returns are frame nodes,
+    /// the `^` of a block the compile eliminated whose home is the body's
+    /// own scope, whose value waits in that frame word across the
+    /// frame's divorce (`emit`'s `return_divorced`).
     Return {
         value: ValueId,
+        register: u16,
     },
     /// A customized copy's `ReturnSlotIfFilled`: returns `value`, the
     /// slot it read, unless it is `nil`, a lazy slot not yet computed
@@ -864,7 +870,7 @@ impl End {
         match self {
             End::Branch { condition, .. } => Some(*condition),
             End::TypeCase { receiver, .. } => Some(*receiver),
-            End::Return { value } | End::ReturnUnlessNil { value, .. } => Some(*value),
+            End::Return { value, .. } | End::ReturnUnlessNil { value, .. } => Some(*value),
             End::Jump(_) | End::Frame | End::FrameJump { .. } | End::Trap { .. } => None,
         }
     }

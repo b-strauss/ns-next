@@ -10559,12 +10559,13 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// A `Derived` whose three loops each make a block every turn, which
-/// reifies the frame, and leave it at 100,000 answering the block, through
+/// A `Derived` whose loops each make a block every turn, which reifies
+/// the frame, and leave it at 100,000 answering the block: three through
 /// a send the copy inlines without a test -- a `super` send, a private
 /// lexical send at depth 0 and the `value:` of a block the copy
 /// eliminates -- whose program counter the frame's divorce records, the
-/// last the frame stored.
+/// last the frame stored, and `byReturn` through the `^` of a block the
+/// copy eliminates, which returns from the frame.
 const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
     class Subject = Object new (
       |
@@ -10622,6 +10623,21 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
           ].
         )
 
+        public byReturn = (
+          |
+            index ::= 0.
+            kept
+          |
+          [true] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+            [:value | value >= 100000 ifTrue: [^kept]] value: index.
+          ].
+        )
+      )
+
+      public byReturn = (
+        ^receiver byReturn
       )
 
       public bySuper = (
@@ -10705,6 +10721,29 @@ ns_runtime::for_each_lowering! {
             }
         }
         assert!(differing.is_empty(), "divorced frames: {differing:?}");
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// The `^` of a block the copy eliminated, whose home is the frame in
+    /// the optimized twin, divorces the frame in machine code as the
+    /// twin's own return does -- a debug build refuses a frame machine
+    /// code returns from reified -- recording the program counter the
+    /// interpreter's unwinder records.
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.activation.divorce-on-pop
+    fn a_block_s_return_divorces_its_home_in_the_twin(lowering) {
+        let (interpreted, _) = divorced_program_counter(lowering, "byReturn", false);
+        let (compiled, statistics) = divorced_program_counter(lowering, "byReturn", true);
+        if pins_the_tiers(lowering) {
+            assert!(
+                statistics.optimized_switches_into_twins >= 1,
+                "`byReturn` switches into the twin: {statistics:?}"
+            );
+        }
+        if !a_stress_mode_polls_out() {
+            assert_eq!(compiled, interpreted, "`byReturn`'s divorced frame");
+        }
     }
 }
 

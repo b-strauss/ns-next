@@ -1044,14 +1044,13 @@ impl BodyAssembler {
     /// `ReturnSlotIfFilled`: a lazy slot's getter returns the receiver's
     /// own slot `own_index` as `Return` returns a value once the slot is
     /// filled, anything but `nil` (`interpreter::locals::filled_own_slot`),
-    /// and goes on to compute it otherwise. Its return tests no reified
-    /// word, as the twin's `Return` does (`sends::return_from`), since it
-    /// is the getter's first instruction: a frame that runs it in machine
-    /// code was either pushed just before -- by machine code, a call stub
-    /// or the run loop -- and is not reified, or was reified while it
-    /// stood suspended at program counter 0 and is resumed in the twin
-    /// (`jit::resumed`) as the run loop's entry frame, whose pop by the
-    /// run loop divorces it (`vm::finish`).
+    /// and goes on to compute it otherwise. Code that reifies its frame --
+    /// a twin's -- leaves a filled slot's return from a reified frame to
+    /// the interpreter, whose pop divorces it, having stored nothing: a
+    /// getter's first instruction runs on a reified frame only once a
+    /// stop reified it there, so that every return machine code makes
+    /// leaves its frame unreified, whatever frame it is
+    /// (`r[vm.machine.reify-only-in-twin]`).
     fn return_slot_if_filled(&mut self, own_index: u32) -> Lowering {
         let registers = self.registers();
         let Some((_, address, failed)) = self.own_slot(own_index, registers) else {
@@ -1073,6 +1072,10 @@ impl BodyAssembler {
         );
         assembler.compare_immediate(value, layout.nil_word);
         assembler.jump_if(Condition::Equal, unfilled);
+        if self.reifies {
+            sends::exit_if_reified(&mut self.macro_assembler, self.argument_count, failed);
+        }
+        let macro_assembler = &mut self.macro_assembler;
         sends::return_value(macro_assembler);
         macro_assembler.assembler().bind(unfilled);
         macro_assembler.exit_at(failed, ExitKind::Reexecute, program_counter);

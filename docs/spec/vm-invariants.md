@@ -2648,9 +2648,12 @@ after its write-back, a block escaping an inlined scope having its
 callee sent instead -- no leaf reifies a frame, and a frame the
 interpreter reified runs only twin code: the baseline twin, or, switched
 at a loop's head, the optimized twin of its copy, compiled from the
-copy's own plan, whose own scope's returns divorce the frame, whose own
-`MakeClosure`s make the closure over it and whose own sends, inlined or
-not, store their program counter as the interpreter's send does; no
+copy's own plan, whose own scope's returns -- its own, an inlined
+block's `^` to it -- divorce the frame, whose own `MakeClosure`s make
+the closure over it and whose own sends, inlined or not, store their
+program counter as the interpreter's send does; no return machine code
+makes leaves its frame reified, a twin's lazy slot's return from a
+reified frame being left to the interpreter; no
 cell, no dispatching row and no machine entry row names a twin, a twin
 is freed whenever its lean body -- or, for an optimized twin, its copy
 -- is and never alone, and the lean body's transfer words are written
@@ -3490,6 +3493,7 @@ rules whose breach it finds.
 | dispatching word check | debug | Before rows are given back, every dispatching word is checked to name a block of an id the table holds. | `vm.machine.code-ids-kept-with-code` |
 | twin pair check | debug | After every compaction and slide, every lean body and twin pair, every transfer word, and that no cell or row names a twin, are checked. | `vm.machine.reify-only-in-twin` |
 | leaf view check | debug | As a leaf's view of the run's state is released, it is asserted that no leaf reified a frame running lean code. | `vm.machine.reify-only-in-twin`, `vm.machine.leaf-contract` |
+| machine return check | debug | At every return of machine code to the run loop, it is asserted that the frame it returned from is not reified: its code divorced it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
 | optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary` |
 | held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, and the SSA graph is verified. | `vm.machine.registers-held-between-frame-nodes` |

@@ -586,6 +586,38 @@ pub(super) fn return_from(body: &mut BodyAssembler, register: u16) -> Lowering {
     Lowering::Transfer
 }
 
+/// A jump to `reified` when the frame of a body taking `argument_count`
+/// arguments is reified: its reified word is not nil. Clobbers the flags
+/// and the idiom scratch register.
+pub(super) fn exit_if_reified(
+    macro_assembler: &mut MacroAssembler,
+    argument_count: u16,
+    reified: Label,
+) {
+    let divorce = Heap::machine_divorce(argument_count);
+    let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
+    let roles = macro_assembler.roles();
+    let word = roles.idiom_scratch;
+    let assembler = macro_assembler.assembler();
+    assembler.load(
+        Width::Word64,
+        word,
+        frame_slot(roles.frame, divorce.reified_register),
+    );
+    assembler.compare_immediate(word, nil);
+    assembler.jump_if(Condition::NotEqual, reified);
+}
+
+/// The divorce `return_from` makes before it loads its value, for a
+/// return of optimized code that holds its value elsewhere first: an
+/// optimized twin's return to its own scope from an inlined block's `^`
+/// (`optimizing::emit`). Nothing for code that does not reify its frame.
+pub(super) fn divorce_at_return(body: &mut BodyAssembler) {
+    if body.reifies {
+        divorce_if_reified(body);
+    }
+}
+
 /// The rest of `return_from` once the value is in the value register
 /// (`Roles::leaf_result`): a block's frame moved back down, the count
 /// taken back and `ret`. Optimized code, which never reifies its frame,
