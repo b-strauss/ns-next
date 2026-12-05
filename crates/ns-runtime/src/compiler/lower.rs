@@ -636,9 +636,15 @@ pub(crate) struct Lowerer<'a> {
     /// Where each item of each inline block was lowered, in every copy,
     /// measured around the item's lowering as `statement_program_counter`
     /// is around a statement's: the metadata oracle's ground truth for an
-    /// inline statement's record, handed to a collector that keeps it and
-    /// otherwise dropped (`MetadataCollector::record_item_ranges`).
+    /// inline statement's record, handed to the collector that keeps it
+    /// (`MetadataCollector::record_item_ranges`). Measured only when
+    /// `measuring`.
     item_ranges: Vec<ItemRange>,
+    /// Whether this body's collector keeps the inline items' ranges -- the
+    /// oracle's alone (`MetadataCollector::keeping_item_ranges`) --, so
+    /// that every other compile measures nothing. Decided once here, from
+    /// the collector, never from what the lowering collects.
+    measuring: bool,
     /// The next send's number within this family (`take_call_site`).
     next_call_site: u32,
     /// The most recent top-level `Statement::Expression`'s value register, for
@@ -923,6 +929,7 @@ impl<'a> Lowerer<'a> {
             statement_index: 0,
             statement_program_counter: Vec::new(),
             item_ranges: Vec::new(),
+            measuring: collector.is_some_and(MetadataCollector::keeps_item_ranges),
             next_call_site: first_call_site,
             last_expression_register: None,
             read_only_locals: read_only_locals.into(),
@@ -3132,6 +3139,9 @@ impl<'a> Lowerer<'a> {
     /// Notes that the item `span` of the inline block `block` was lowered
     /// from instruction `start` to here (`item_ranges`).
     fn measure_item(&mut self, block: Span, span: Span, start: u32) {
+        if !self.measuring {
+            return;
+        }
         let instructions = start..self.here();
         self.item_ranges.push(ItemRange {
             block,

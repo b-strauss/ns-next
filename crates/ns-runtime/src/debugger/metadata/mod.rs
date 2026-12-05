@@ -293,6 +293,8 @@ pub(crate) struct ItemRange {
     pub(crate) block: Span,
     /// The item's span, its statement's in the debugger's metadata.
     pub(crate) span: Span,
+    /// The instructions the item was lowered to in this copy, from its
+    /// first to the one after its last.
     pub(crate) instructions: Range<u32>,
 }
 
@@ -320,6 +322,12 @@ impl MetadataCollector {
             item_ranges: Some(RefCell::default()),
             ..MetadataCollector::default()
         }
+    }
+
+    /// Whether the collector keeps the inline items' ranges: the
+    /// lowerer measures them only for one that does.
+    pub(crate) fn keeps_item_ranges(&self) -> bool {
+        self.item_ranges.is_some()
     }
 
     /// Records `ranges` as the inline items' ranges of `code`, which was

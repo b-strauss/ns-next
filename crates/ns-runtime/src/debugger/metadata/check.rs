@@ -1691,6 +1691,27 @@ mod tests {
         ) : ()
     "};
 
+    /// `NESTED_SPLIT` whose split blocks' temporaries take their first
+    /// values in their declarations: each initializer an item of its
+    /// block, its store the item's last instruction.
+    const INITIALIZED_SPLIT: &str = indoc! {"
+        class Root = Object new (
+        ) (
+          public m: receiver = (
+            | turn ::= 0. |
+            [turn < 2] whileTrue: [
+              | total ::= turn. |
+              true ifTrue: [
+                | inner ::= total + 1. other = inner * 2. |
+                receiver ifTrue: [inner:: inner + other. total:: total + inner].
+                inner printString.
+              ].
+              turn:: turn + 1.
+            ].
+          )
+        ) : ()
+    "};
+
     /// A block made in an inlined block the method evaluates once, not
     /// handed the inlined block's temporary.
     const CLAIMED: &str = indoc! {"
@@ -2208,6 +2229,7 @@ mod tests {
             NESTED_SPLIT,
             PREFIXED_SPLIT,
             LOOP_PREFIXED_SPLIT,
+            INITIALIZED_SPLIT,
             NESTED_INLINE,
         ] {
             for lowering in [Lowering::Optimized, Lowering::Reference] {
