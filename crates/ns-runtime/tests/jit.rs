@@ -166,6 +166,11 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         poll_reentries: after.poll_reentries - before.poll_reentries,
         poll_deoptimizations: after.poll_deoptimizations - before.poll_deoptimizations,
         polls_without_an_entry: after.polls_without_an_entry - before.polls_without_an_entry,
+        optimized_switches: after.optimized_switches - before.optimized_switches,
+        optimized_switches_folding: after.optimized_switches_folding
+            - before.optimized_switches_folding,
+        optimized_switch_refusals: after.optimized_switch_refusals
+            - before.optimized_switch_refusals,
     }
 }
 
@@ -1073,8 +1078,9 @@ fn pins_the_tiers(lowering: Lowering) -> bool {
 /// holds the safepoint request, which every poll takes, and vacates the
 /// caches there -- and by freeing the copies at every tenth interrupt
 /// point optimized code passes, the invalidate stress mode. The wide
-/// stress mode changes no machine code's decision.
-const MODES_THAT_CHANGE_THE_COPY: [&str; 12] = [
+/// stress mode changes no machine code's decision. The switch stress mode
+/// leaves baseline code at every backward jump of a body with a copy.
+const MODES_THAT_CHANGE_THE_COPY: [&str; 13] = [
     "MOVES",
     "COLLECT",
     "SCAVENGE",
@@ -1087,6 +1093,7 @@ const MODES_THAT_CHANGE_THE_COPY: [&str; 12] = [
     "CACHES",
     "INVALIDATE",
     "PAUSE",
+    "SWITCH",
 ];
 
 /// The squares of 1 to 100,000 summed in one loop: `run`'s back jumps
@@ -1127,6 +1134,70 @@ ns_runtime::for_each_lowering! {
             assert_eq!(statistics.optimized_bodies, 1);
         } else {
             assert_some_optimized(&statistics, lowering);
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A body sent once whose loop runs its budget out switches into its
+    /// optimized copy within that one call, at the backward jump after the
+    /// copy's install, rather than at its next push, which never comes:
+    /// the answer is the interpreter's.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_loop_sent_once_switches_into_its_optimized_copy(lowering) {
+        let (answers, statistics, _) = run_optimizing(SUM_OF_SQUARES_LOOP, lowering, 1);
+        assert_eq!(answers, vec![expected_sum_of_squares()]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
+            assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        }
+    }
+}
+
+/// `run`, sent once, whose loop sends `count:` 4,000 times, each a loop
+/// of 100 turns: `count:`'s budget runs out first, inside one of its
+/// calls, and the walk up the stack asks for `run`'s copy, which inlines
+/// `count:` -- `run` having spent a share of its own in its turns.
+const INNER_LOOP_SENT_FROM_A_LOOP: &str = indoc! {"
+    class Subject = Object new () (
+      count: limit = (
+        |
+          total ::= 0.
+          index ::= 0.
+        |
+        [index < limit] whileTrue: [
+          total:: total + index.
+          index:: index + 1.
+        ].
+        ^total
+      )
+      public run = (
+        |
+          sum ::= 0.
+          round ::= 0.
+        |
+        [round < 4000] whileTrue: [
+          sum:: sum + (self count: 100).
+          round:: round + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame of `count:` at its loop's backward jump switches, with
+    /// `run`'s frame below it, into `run`'s copy, which inlined `count:`:
+    /// at the poll of the inlined loop's head, `count:`'s activation
+    /// folded into the copy's frame as the poll's own re-entry folds the
+    /// scopes its exit wrote, and the answer is the interpreter's.
+    // spec: vm.machine.switch-into-optimized-code
+    fn an_inlined_loop_s_frame_switches_into_its_caller_s_copy(lowering) {
+        let (answers, statistics, _) = run_optimizing(INNER_LOOP_SENT_FROM_A_LOOP, lowering, 1);
+        assert_eq!(answers, vec![4_000 * (99 * 100 / 2)]);
+        if pins_the_tiers(lowering) {
+            assert!(statistics.optimized_switches_folding >= 1, "{statistics:?}");
         }
     }
 }
@@ -2364,6 +2435,7 @@ const A_PRIVATE_METHOD_ON_TWO_APPLICATIONS: &str = indoc! {"
       class A step: value = Object new (
         |
           step = value.
+          kept
         |
       ) (
         private sum = (
@@ -2383,6 +2455,7 @@ const A_PRIVATE_METHOD_ON_TWO_APPLICATIONS: &str = indoc! {"
             result ::= 0.
             index ::= 0.
           |
+          kept:: [result].
           [index < 10] whileTrue: [
             result:: result + sum.
             index:: index + 1.
@@ -3336,10 +3409,15 @@ ns_runtime::for_each_lowering! {
 /// ran, so its send is no trap: a send never executed is one, which
 /// counts against no budget. `self`'s `probe:` weighs more than the
 /// inlining plan inlines, so that the site stays its send rather than a
-/// type-case whose receiver it never saw traps.
+/// type-case whose receiver it never saw traps. `run` keeps a block over
+/// its frame (`kept`), whose frame, reified, never switches into `run`'s
+/// copy, which would inline `step:at:`.
 const EXITING_HOT_LOOP: &str = indoc! {"
     class Subject = Object new (
-      | stranger = Stranger new. |
+      |
+        stranger = Stranger new.
+        kept
+      |
     ) (
       class Stranger = () (
         public doesNotUnderstand: message = (
@@ -3357,6 +3435,7 @@ const EXITING_HOT_LOOP: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < 3100] whileTrue: [
           sum:: sum + (self step: (index < 3000 ifTrue: [self] ifFalse: [stranger]) at: index).
           index:: index + 1.
@@ -3651,15 +3730,17 @@ fn the_zone_stress_mode_is_on() -> bool {
 /// safepoint request, which a poll takes
 /// (`Interpreter::hold_safepoints_for_stress`), but the breakpoint and the
 /// step stress modes, which `load_spending_with` switches off, so that
-/// they hold nothing here.
-const MODES_THAT_POLL_OUT: [&str; 8] = [
-    "EXIT", "MOVES", "CACHES", "COLLECT", "SCAVENGE", "SUSPEND", "ZONE", "PAUSE",
+/// they hold nothing here; and the switch stress mode, under which a
+/// body with a copy leaves its baseline code at every backward jump.
+const MODES_THAT_POLL_OUT: [&str; 9] = [
+    "EXIT", "MOVES", "CACHES", "COLLECT", "SCAVENGE", "SUSPEND", "ZONE", "PAUSE", "SWITCH",
 ];
 
 /// The stress modes under which every body is compiled at its first
 /// entry: the JIT stress mode, and the optimize stress mode, which the
-/// deopt and invalidate stress modes turn on with them.
-const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 4] = ["JIT", "OPTIMIZE", "DEOPT", "INVALIDATE"];
+/// deopt, invalidate and switch stress modes turn on with them.
+const MODES_THAT_COMPILE_AT_FIRST_ENTRY: [&str; 5] =
+    ["JIT", "OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH"];
 
 /// Whether the environment turns `mode`'s stress mode on.
 fn the_stress_mode_is_on(mode: &str) -> bool {
@@ -10379,9 +10460,14 @@ ns_runtime::for_each_lowering! {
 /// Three methods `warm` runs a thousand times on `SmallInteger`s and
 /// Booleans alone, so that each is optimized with its fast paths'
 /// fallbacks and its conditional's non-Boolean way never run; each of
-/// the others then gives one of them, once, what it never saw.
+/// the others then gives one of them, once, what it never saw. `warm`
+/// keeps a block over its frame (`kept`), whose frame, reified, never
+/// switches into `warm`'s copy, which would inline the three: each is
+/// optimized on its own, as from a caller in baseline code.
 const SPECULATED: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | kept |
+    ) (
       class Maybe = () (
         public ifTrue: trueBlock ifFalse: falseBlock = (
           ^3
@@ -10409,6 +10495,7 @@ const SPECULATED: &str = indoc! {"
           sum ::= 0.
           index ::= 1.
         |
+        kept:: [sum].
         [index <= 1000] whileTrue: [
           sum:: sum + (self total: 1) + (self double: index) + (self choose: index < 500).
           index:: index + 1.
@@ -10556,8 +10643,11 @@ ns_runtime::for_each_lowering! {
     /// enough for the copy made not entrant to be compiled again: each
     /// phase's site traps twice and makes the copy not entrant, until the
     /// copy past the last version, compiled without a trap, takes the
-    /// remaining phases as they come. The bound holds whatever the stress
-    /// mode; where the tiers are pinned it is reached.
+    /// remaining phases as they come. The bound holds for each body whatever
+    /// the stress mode -- a stress mode that optimizes `phase:` before its
+    /// arguments vary, and switches its frame into that copy, retires
+    /// `phase:`'s copies too, within their own versions --; where the
+    /// tiers are pinned `over:and:and:and:and:and:`'s alone is reached.
     fn alternating_types_settle_within_the_last_version(lowering) {
         let (mut interpreter, class) = load_spending_with(ONE_FLOAT_A_PHASE, lowering);
         interpreter.set_optimization_budget(SPECULATING_BUDGET);
@@ -10576,7 +10666,7 @@ ns_runtime::for_each_lowering! {
         }
         let statistics = since(interpreter.jit_statistics(), before);
         let last = u64::from(ns_runtime::LAST_VERSION);
-        assert!(statistics.made_not_entrant <= last + 1, "{statistics:?}");
+        assert!(statistics.made_not_entrant <= 2 * (last + 1), "{statistics:?}");
         assert_eq!(statistics.refused_for_good, 0, "{statistics:?}");
         if pins_the_tiers(lowering) {
             assert_eq!(statistics.made_not_entrant, last + 1, "{statistics:?}");
@@ -10589,10 +10679,15 @@ ns_runtime::for_each_lowering! {
 /// `step:at:` sends `probe:` to a `Stranger`, which answers it in its
 /// own `doesNotUnderstand:`, whose handler machine code leaves to the
 /// interpreter: an exit of its optimized code at every call, and of its
-/// baseline code too. The site ran, so its send is no trap.
+/// baseline code too. The site ran, so its send is no trap. `run:` keeps
+/// a block over its frame (`kept`), whose frame, reified, never switches
+/// into `run:`'s copy: only `step:at:`'s copies are entered.
 const ALWAYS_EXITING: &str = indoc! {"
     class Subject = Object new (
-      | stranger = Stranger new. |
+      |
+        stranger = Stranger new.
+        kept
+      |
     ) (
       class Stranger = () (
         public doesNotUnderstand: message = (
@@ -10607,6 +10702,7 @@ const ALWAYS_EXITING: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (self step: stranger at: index).
           index:: index + 1.
@@ -10655,7 +10751,10 @@ ns_runtime::for_each_lowering! {
 /// exit, `value` itself: a `Float` sum only where `runBFloat:` gives
 /// one, and a `Float` answer only where `probeB:` gives one. `quietA:`
 /// gives an `A` the `Prober` too, so that its frames run its baseline
-/// code with no exit, spending the body's budget.
+/// code with no exit, spending the body's budget. Each `run…:`, `probeB:`
+/// and `mixed:` keeps a block over its frame (`kept`), whose frame,
+/// reified, never switches into its own copy, which would inline
+/// `step:with:probing:`: only that body's copies are entered.
 const ONE_KEY_REFUSED: &str = indoc! {"
     class Subject = Object new (
       |
@@ -10663,6 +10762,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
         prober = Prober new.
         a = A new.
         b = B new.
+        kept
       |
     ) (
       class Stranger = () (
@@ -10694,6 +10794,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (a step: stranger with: 1 probing: 1).
           index:: index + 1.
@@ -10705,6 +10806,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (b step: prober with: 1 probing: 1).
           index:: index + 1.
@@ -10716,6 +10818,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (b step: prober with: 0.5 probing: 1).
           index:: index + 1.
@@ -10727,6 +10830,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (b step: prober with: 1 probing: 0.5).
           index:: index + 1.
@@ -10749,6 +10853,7 @@ const ONE_KEY_REFUSED: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (self quietA: 10) + (b step: prober with: 1 probing: 1).
           index:: index + 1.
@@ -12214,9 +12319,12 @@ ns_runtime::for_each_lowering! {
 /// copy, inlining `pick:at:`, is installed while its first activation
 /// goes on in baseline code, which pushes `pick:at:` as a frame of its
 /// own; `B>>weigh:` runs out under such a frame later in that activation.
-/// `run: 600` answers 180000.
+/// `run: 600` answers 180000. `run:` keeps a block over its frame
+/// (`kept`), whose frame, reified, never switches into `run:`'s copy.
 const A_SENDER_ITS_CALLERS_COPY_INLINES: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | kept |
+    ) (
       class A = Object new () (
         public weigh: value = (
           ^value + 1
@@ -12244,6 +12352,7 @@ const A_SENDER_ITS_CALLERS_COPY_INLINES: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < 600] whileTrue: [
           sum:: sum + (self pick: receivers at: index) + ((index * 3) + (index * 5) - (index * 8)).
           index:: index + 1.
@@ -12289,7 +12398,9 @@ ns_runtime::for_each_lowering! {
 /// index for an `H`; `run:count:` answers 0 for a count of 1 and 500250
 /// for 1000 with `second`.
 const A_SCOPE_WITH_A_COPY_OF_ITS_OWN: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      | kept |
+    ) (
       class A = Object new () (
         public weigh: value = (
           ^value + 1
@@ -12332,6 +12443,7 @@ const A_SCOPE_WITH_A_COPY_OF_ITS_OWN: &str = indoc! {"
           sum ::= 0.
           index ::= 0.
         |
+        kept:: [sum].
         [index < count] whileTrue: [
           sum:: sum + (self pick: (receivers at: (index \\\\ receivers size) + 1) at: index).
           index:: index + 1.

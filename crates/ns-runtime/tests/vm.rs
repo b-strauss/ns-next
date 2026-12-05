@@ -1388,6 +1388,10 @@ fn a_loop_that_sends_nothing_still_reaches_a_safepoint() {
     // do the pause stress mode's evaluations, their push and their end.
     interpreter.set_stress_step(false);
     interpreter.set_stress_pause(false);
+    // The switch stress mode leaves the loop's baseline code at a budget's
+    // run-out, whose exit goes on interpreted at the loop's head past the
+    // poll of the jump it stood at: the safepoint comes a turn later.
+    interpreter.set_switch_stress(false);
     interpreter.set_stress_moves(true);
     let answer = expect_ok(send(&mut interpreter, &probe, "count", &[]), "count");
     let safepoints = interpreter.stress_safepoints();

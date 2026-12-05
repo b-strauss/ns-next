@@ -2378,7 +2378,10 @@ A frame the debugger may write -- one an expression is evaluated in, a
 variable set in, restarted or forced to return, or the caller a forced
 return resumes -- has its compiled mark cleared and goes on interpreted,
 never back into optimized code at its poll, whose entry restores values
-from the code's constants rather than from the frame.
+from the code's constants rather than from the frame; it enters a copy
+again only by the switch at a loop's head, which checks every word the
+copy takes for a constant, a kind or another word's against the frame
+first ([`vm.machine.switch-into-optimized-code`](#r-vm.machine.switch-into-optimized-code)).
 
 Protects:
 [`bytecode.instruction.store-outer-local`](bytecode.md#r-bytecode.instruction.store-outer-local),
@@ -2533,7 +2536,9 @@ Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 
 r[vm.machine.entered-only-at-entries]
 Optimized code is entered only at its prologue, just past it at a push,
-or at the entry of the poll a frame left it at; a frame that goes on
+at the entry of the poll a frame left it at, or at the entry of the poll
+at a loop's head that a frame switches into at a backward jump
+(`vm.machine.switch-into-optimized-code`); a frame that goes on
 mid-body anywhere else goes on in its baseline code, which has an entry
 at every instruction, and installing optimized code writes afresh every
 cell that called the baseline code and clears the body's machine entry
@@ -2554,6 +2559,29 @@ one has no entry.
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit)
+
+r[vm.machine.switch-into-optimized-code]
+A frame that did not leave an optimized copy at a poll -- interpreted at
+the backward jump to a loop's head, its own or that of a body the copy
+of a caller within ten frames inlined -- enters the copy at the poll of
+that head only if every fact the code past the poll assumes holds of it,
+read off the graph and allocation the code was emitted from rather than
+listed by hand: each activation between is the scope the poll stops in --
+its body, instruction, register position, feedback base and delivering
+continuation -- none is reified, each scope's receiver, entered
+application and current class are those the copy was compiled for, the
+copy is the frame's own key's, every frame word bound to a value the
+copy took for a `SmallInteger`, a Boolean or a constant holds one, and
+every two words bound to one value hold the same word, and the room the
+copy's frame needs is there; a poll whose scopes hold a block the
+compile eliminated, or run one, takes no such frame. A refused frame
+goes on in baseline code, the copy kept, and tries again a budget later;
+the activations the copy inlined are taken out of the stack's
+bookkeeping as a poll's re-entry takes them.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.unwind`](runtime.md#r-runtime.unwind),
+[`semantics.block.closure`](language/semantics.md#r-semantics.block.closure)
 
 r[vm.machine.on-stack-replacement-at-loops]
 An interpreted frame switches into its body's baseline code only at a
@@ -3414,6 +3442,7 @@ rules whose breach it finds.
 | PAUSE | stress | Stops the run as for a debugger's pause at the safepoints its schedule picks, reads the whole stack and every value one level deep, evaluates in the top frame, and continues. | `vm.heap.stop-runs-no-code`, `vm.handle.debugger-holds-no-bare-handle`, `vm.activation.debugger-reads-no-dead-register`, `vm.activation.evaluation-above-every-window`, `vm.compiler.debug-tables-describe-their-body`, `vm.machine.observers-after-exit`, `vm.machine.written-frame-goes-on-interpreted`, `vm.machine.safepoint-request-bits`, `vm.machine.no-return-address-at-safepoint` |
 | BREAKPOINTS | stress | At every safepoint patches every statement start of each running body not yet patched with a breakpoint that never stops, so every golden runs through the breakpoint arm and patched bodies. | `vm.compiler.patched-slot-runs-original-once`, `vm.compiler.patch-kept-with-its-body`, `vm.compiler.slot-readers-see-original`, `vm.dispatch.method-never-changed-in-place` |
 | STEP | stress | At the safepoints its schedule picks, stops the run and takes a burst of steps into, over and out, reading the stack at every stop. | `vm.heap.stop-runs-no-code`, `vm.handle.debugger-holds-no-bare-handle`, `vm.activation.debugger-reads-no-dead-register`, `vm.activation.rewound-push-ran-nothing`, `vm.compiler.patched-slot-runs-original-once`, `vm.machine.safepoint-request-bits` |
+| SWITCH | stress | Implies OPTIMIZE; keeps the budget of every body with an optimized copy installed armed at 0, and every run-out leaves for the interpreter, so that every backward jump a frame of such a body or of a body a caller's copy inlined makes tries the switch into the copy at the poll of its loop's head, its facts checked against the frames. | `vm.machine.switch-into-optimized-code`, `vm.machine.entered-only-at-entries`, `vm.machine.registers-held-between-frame-nodes` |
 | INSTALL | stress | After every install's commit, checks that every cache entry, polymorphic slot, global entry and verified pair equals a fresh lookup for its key, and that every cell copies its entry, and panics on a difference. A lexical site's non-private entry, whose key does not name N, is looked up without N's private member, which the global entry of the same send is checked with; megamorphic sites, sites of loose ranges and entries whose key no live object has are skipped. | `vm.dispatch.cache-records-lookup`, `vm.dispatch.invalidation-after-change`, `vm.machine.cells-follow-entries` |
 | dead-register poison | debug | A push hands out and a pop gives back dead registers holding a poison word no value can be, and an instruction's read of that word aborts. | `vm.activation.dead-registers-nilled`, `vm.activation.top-at-window-end`, `vm.activation.program-counter-before-observation`, `vm.activation.debugger-reads-no-dead-register`, `vm.compiler.register-effects-declared` |
 | leftover check of both lowerings | debug | Both lowerings assert on every body they emit that no instruction reads a register the leftover analysis taints and that every register above a send's slots is dead. | `vm.activation.dead-registers-nilled`, `vm.compiler.argument-slots-top-live-registers`, `vm.compiler.register-effects-declared` |

@@ -41,6 +41,11 @@ pub(crate) struct Recorder {
     /// loads a machine register from named when the frame left, and when
     /// it went back in, by their offsets.
     reentered_objects: Vec<Vec<ObjectsAcross>>,
+    /// Each frame that switched into optimized code at a backward jump
+    /// (`jit::switch_into_optimized`): the body of the frame at the jump,
+    /// the body of the copy's frame and how many activations between them
+    /// the copy inlined.
+    optimized_switches: Vec<(CodeId, CodeId, u16)>,
 }
 
 /// What an exit made of one block optimized code eliminated, as the
@@ -248,6 +253,24 @@ pub(crate) fn record_poll_reentry(
             .poll_reentries
             .push((exit_start, entry_start, rewrites_lost_words));
         recorder.reentered_objects.push(objects);
+    }
+}
+
+/// Records the switch of `innermost` into the optimized copy of
+/// `physical`, which inlined the `inlined` activations between them.
+pub(crate) fn record_optimized_switch(
+    mutator: &mut Mutator<'_>,
+    innermost: ActivationReference,
+    physical: ActivationReference,
+    inlined: u16,
+) {
+    let switch = (
+        mutator.heap.activation_code_id(innermost),
+        mutator.heap.activation_code_id(physical),
+        inlined,
+    );
+    if let Some(recorder) = mutator.jit.recorder.as_mut() {
+        recorder.optimized_switches.push(switch);
     }
 }
 
@@ -2039,6 +2062,10 @@ fn a_setter_arm_stores_through_the_barrier() {
     interpreter.set_jit_enabled(true);
     interpreter.set_jit_stress(true);
     interpreter.set_optimize_stress(true);
+    // The switch stress mode leaves the frames here for the exit's walk,
+    // which optimizes their callers in their stead: the copies this
+    // test reads are the optimize stress mode's own.
+    interpreter.set_switch_stress(false);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     expect_ok(
@@ -2462,14 +2489,16 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
     assert_eq!(run(&mut interpreter), 300_000);
     // The zone stress mode compacts the zone at every safepoint, and the
     // freeing at every other compaction leaves no copy for the way to
-    // trap in; the optimize, deopt and invalidate modes change which copy
-    // runs when, compiling one before the run above filled the caches,
+    // trap in; the optimize, deopt, invalidate and switch modes change
+    // which copy runs when, compiling one before the run above filled the caches,
     // leaving one before it reaches the way, or freeing it. The answer is
     // still the interpreter's.
-    let changes_the_copy = ["OPTIMIZE", "DEOPT", "INVALIDATE"].iter().any(|mode| {
-        std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
-            .is_some_and(|value| !value.is_empty() && value != "0")
-    });
+    let changes_the_copy = ["OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH"]
+        .iter()
+        .any(|mode| {
+            std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
+                .is_some_and(|value| !value.is_empty() && value != "0")
+        });
     if the_zone_stress_mode_is_on() || changes_the_copy {
         assert_eq!(run(&mut interpreter), 300_000);
         assert_eq!(run(&mut interpreter), 300_000);

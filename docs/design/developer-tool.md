@@ -859,6 +859,8 @@ the braces holding the comma and the spaces.
 | `osr` | `osr-compiled at=` | Compiled at an interpreted backward jump to the loop's head `at=` (`jit::back_edge_ready`). |
 | `osr` | `osr-entered at=` | An interpreted frame switched into the body's code there (`jit::at_back_edge`). |
 | `osr` | `osr-refused at= reason=` | A frame of a body with machine code did not switch at the loop's head `at=`, and tries again after as many back jumps as compile a body (`jit::back_edge_ready`, `jit::at_back_edge`): `native-stack-full`, `no-machine-code`, `other-feedback-base` (the frame runs against another feedback base than the code), `twin-held` (a reified frame enters the twin, which the exhausted zone holds), `no-entry`. A twin refused for good is the body's `refused-for-its-twin` instead, its code freed, and a frame after it `no-machine-code`. Once per body, loop head and reason, until a frame switches there or the body is compiled again (`EventTracer::first_osr_refusal`), so that a frame that can never switch is one line, not one per wait. |
+| `osr` | `osr-optimized-entered at= folded=` | A frame interpreted at the backward jump to the loop head `at=` entered the optimized copy at that loop's poll, the facts the copy was compiled on checked against it, `folded=` the activations between it and the copy's frame, which the copy inlined and its frame took in (`jit::switched_into_optimized`; execution.md, "On-stack replacement into optimized code"). |
+| `osr` | `osr-optimized-refused at= reason=` | A frame there did not hold a fact the copy was compiled on, and goes on in its baseline code, trying again a budget later: `no-poll` (its own copy has no entry at that head), `eliminated-block`, `frame-reified`, `scope-chain` (an activation is not the scope the poll stops in), `receiver-class`, `value-kind`, `constant`, `shared-value` (two words of one value differ), `no-room`, `feedback-base`. One line a try, a budget's wait apart; no trap. |
 | `optimize` | `requested key= entered= spent-by={} walk-end=` | The body, the recompilee, is requested an optimization: `spent-by`'s budget ran out and the walk up the stack (`jit::find_recompilee`) stopped here for `bottom-of-stack`, `no-frames-between`, `search-length`, `inlined-into-a-copy-below`, `not-recompilable` or `not-inlined`; `not-walked` for the optimize stress mode's request of the spending frame's own copy. |
 | `optimize` | `not-due key= entered= spent-by={} walk-end=` | The walk found the body, but its copy for the key was installed or refused meanwhile: nothing is requested, and `spent-by`'s budget stays parked until the next safepoint arms it. |
 | `optimize` | `dropped key= entered= cause=` | A pending request dropped before the safepoint compiled it, since what it would be compiled against changed: `edit`, `reclaimed-id` (`drop_stale_requests`); the budget is armed afresh. |
@@ -2185,7 +2187,13 @@ tab. It counts; it measures no time ([OPEN-WORK.md](../OPEN-WORK.md),
   (`SendOutcome`, the last part of the path that applies winning); and
   `interpreted-entry:<state>`, a push a send delivered by its body's
   state in the JIT -- `never-compiled`, `compiled`, `abandoned`,
-  `refused` or `jit-off` (`BodyState`). A count is keyed by its kind,
+  `refused` or `jit-off` (`BodyState`); and
+  `optimized-switch-refused:<reason>`, a frame refused the switch into
+  an optimized copy at a loop's head, by the fact it did not hold --
+  `no-poll`, `eliminated-block`, `frame-reified`, `scope-chain`,
+  `receiver-class`, `value-kind`, `constant`, `shared-value`, `no-room`
+  or `feedback-base` (`OptimizedSwitchRefusal`; execution.md, "On-stack
+  replacement into optimized code"). A count is keyed by its kind,
   its site -- the body and the instruction index; inside optimized
   code the innermost inlined scope's body -- and the receiver's
   application, where the kind has them (decision 41).

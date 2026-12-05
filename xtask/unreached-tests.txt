@@ -1225,6 +1225,7 @@ ns-runtime heap::ids::tests::a_freed_guard_is_minted_again_before_a_new_one
 ns-runtime heap::ids::tests::the_allocator_is_exhausted_below_twenty_two_bits
 ns-runtime heap::ids::tests::the_smallest_free_index_is_taken_first
 ns-runtime heap::ids::tests::trailing_free_rows_are_truncated_and_forgotten
+ns-runtime heap::layout::tests::the_regions_lie_at_their_pinned_offsets
 ns-runtime heap::limits::tests::a_limit_is_twice_what_a_collection_left_and_never_below_its_floor
 ns-runtime heap::machine_words::tests::a_clone_of_the_words_is_shared_across_threads
 ns-runtime heap::machine_words::tests::a_clone_shares_the_words
@@ -2144,7 +2145,7 @@ xtask::bin/xtask tests::the_end_of_batch_runs_the_runtime_gates_and_the_stress_r
 xtask::bin/xtask tests::the_optimized_stress_group_leaves_the_reference_halves_out
 xtask::bin/xtask tests::the_shipped_code_runs_once_right_after_formatting
 xtask::bin/xtask tests::the_stress_group_also_runs_the_suite_without_the_jit
-xtask::bin/xtask tests::the_stress_group_runs_sixteen_modes
+xtask::bin/xtask tests::the_stress_group_runs_seventeen_modes
 xtask::bin/xtask tests::the_stress_suites_share_the_threads_by_their_lengths
 xtask::bin/xtask tests::the_stress_workflows_run_every_stress_run
 xtask::bin/xtask tests::the_usage_names_every_group
@@ -2692,6 +2693,7 @@ ns-runtime heap::frames::tests::a_push_the_reservation_cannot_hold_is_refused_an
 ns-runtime heap::frames::tests::a_reserved_push_may_use_the_room_an_ordinary_push_leaves
 ns-runtime heap::frames::tests::lowering_the_top_then_pushing_reuses_the_offset
 ns-runtime heap::frames::tests::the_stack_reservation_is_reserved_and_commits_nothing_until_a_push
+ns-runtime heap::layout::tests::a_layout_places_each_region_at_its_offset_from_an_aligned_base
 ns-runtime heap::limits::tests::a_shrink_is_damped_zero_ten_forty_then_all
 ns-runtime heap::limits::tests::the_band_is_past_the_threshold_and_twice_the_kept_end
 ns-runtime heap::machine_entries::tests::the_names_entry_bit_follows_every_write_of_a_row

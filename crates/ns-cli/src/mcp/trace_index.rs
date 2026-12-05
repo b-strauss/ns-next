@@ -1303,6 +1303,9 @@ struct RecordHead<'line> {
     /// An event's program counter or loop head.
     #[serde(rename = "at")]
     program_counter: Option<u32>,
+    /// The activations an `osr-optimized-entered` switch folded into its
+    /// copy's frame.
+    folded: Option<u64>,
     key: Option<Cow<'line, str>>,
     entered: Option<Cow<'line, str>>,
     #[serde(rename = "spent-by")]
@@ -1359,7 +1362,8 @@ fn field_order(word: &str) -> &'static [&'static str] {
         "abandoned" => &["exits"],
         "revived" => &["by"],
         "osr-compiled" | "osr-entered" => &["at"],
-        "osr-refused" => &["at", "reason"],
+        "osr-refused" | "osr-optimized-refused" => &["at", "reason"],
+        "osr-optimized-entered" => &["at", "folded"],
         "requested" | "not-due" => &["key", "entered", "spent-by", "walk-end"],
         "dropped" | "invalidated" => &["key", "entered", "cause"],
         "deferred" => &["key", "entered", "reason"],
@@ -1414,6 +1418,7 @@ impl RecordHead<'_> {
             "in-body" => self.in_body.map(Spelled::Body),
             "callee" => self.callee.map(Spelled::Body),
             "count" => number(self.count),
+            "folded" => number(self.folded),
             "reasons" => self.reasons.as_ref().map(|reasons| {
                 let spelled: Vec<String> = reasons
                     .iter()

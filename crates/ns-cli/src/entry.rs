@@ -96,7 +96,8 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
          {} blocks eliminated, {} blocks materialized, \
          {} inlined frames materialized, {} budget exits \
          ({} recompilees above), {} poll re-entries, \
-         {} poll deoptimizations, {} polls without an entry",
+         {} poll deoptimizations, {} polls without an entry, \
+         {} optimized switches ({} folding scopes, {} refused)",
         statistics.compiled_bodies,
         statistics.compiled_twins,
         statistics.compile_nanoseconds as f64 / 1_000_000.0,
@@ -126,6 +127,9 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.poll_reentries,
         statistics.poll_deoptimizations,
         statistics.polls_without_an_entry,
+        statistics.optimized_switches,
+        statistics.optimized_switches_folding,
+        statistics.optimized_switch_refusals,
     );
 }
 

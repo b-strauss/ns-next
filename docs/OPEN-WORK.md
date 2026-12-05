@@ -885,9 +885,10 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
   the foundation (2026-11-06; "The optimizing tier's foundation");
   speculation with customization, traps and invalidation (2026-11-06
   and 2026-11-07; "Speculation"); inlining (2026-11-07 to 2026-11-09;
-  "Inlining"); then frame objects for inlined activations, next;
-  numbers, with the raw area; on-stack replacement into optimized code;
-  counting at polymorphic and megamorphic sites; the compiler thread;
+  "Inlining"); and the sixth ahead of its turn, on-stack replacement
+  into optimized code (2026-12-05; "On-stack replacement into optimized
+  code"); then frame objects for inlined activations, next; numbers,
+  with the raw area; counting at polymorphic and megamorphic sites; the compiler thread;
   escape analysis with late inlining; range analysis. The first stage
   measured the budget (240,000 instructions, a sixth of it after a
   cache change) and its spend in baseline code ("What the optimizing
@@ -976,8 +977,10 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
       run-out instead: its budget row cannot tell its entries from its
       back edges; no cost was measured on the twenty-seven sources. A count of entries
       apart from the back edges' spend would let the walk take it, and
-      on-stack replacement into optimized code (stage 6) would let a
-      home called once be entered at its loop's head.
+      a walk that took a home called once would have its running
+      activation enter the copy at its loop's head, as a frame enters
+      its own copy there ([execution.md](design/execution.md), "Planned:
+      the optimizing JIT", "The walk up to a home called once").
     - *NBody's rare slow run*: since NBody's `do:` block is eliminated,
       about one run in thirty-five takes 1.01 s or more against 0.93 to
       0.96 s; `71f65b83` had none in seventy. No slow run has been seen
@@ -1012,10 +1015,6 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
       97 copies take 29 ms in a release build.
   - **What the second stage left** (2026-11-06), none a wrong answer;
     [execution.md](design/execution.md), "Speculation":
-    - *For stage 6*: the budget
-      leaf receives the frame register in place of the program counter,
-      so stage 6's on-stack replacement into optimized code, which
-      wanted the counter at the leaf, needs another way to learn it.
     - *A copy past `DISPATCHING_ROWS`*: a body's block holds eight
       rows, so a ninth key's copy stands in none, and a `super` or
       private lexical send of that key runs the baseline code, while
@@ -1258,10 +1257,10 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   machine code".
 - **Further JIT techniques, options beyond the ten stages** (noted with
   the user on 2026-11-10 as options, none decided). The ten stages of
-  "Planned: the optimizing JIT" already plan unboxed numbers, on-stack
-  replacement into optimized code, counting at polymorphic sites, the
-  compiler thread, partial escape analysis with late inlining and range
-  analysis; a sea of nodes, a second optimizing tier now and Cranelift
+  "Planned: the optimizing JIT" already plan unboxed numbers, counting
+  at polymorphic sites, the compiler thread, partial escape analysis
+  with late inlining and range analysis, and on-stack replacement into
+  optimized code is built; a sea of nodes, a second optimizing tier now and Cranelift
   are rejected there, with reasons. Five families are planned nowhere,
   each to be weighed once the stages that precede it are built, each by
   a measurement on the programs of "Against Java and CPython":
@@ -1269,7 +1268,13 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
     global value numbering, loop peeling and unrolling, strength
     reduction, and guards hoisted out of a loop -- C2's and Graal's
     standard set, which NBody, Mandelbrot and the array programs would
-    meet first.
+    meet first. Each must keep the facts a frame switching into a copy
+    is checked against complete: the facts are derived on the ground
+    that the graph refines no value along a way, numbers no two nodes
+    as one and moves no node across a loop's head
+    ([execution.md](design/execution.md), "On-stack replacement into
+    optimized code"), so a pass that does any of these adds the facts
+    it relies on at each poll, or refuses the switch there.
   - **A better register allocator**: a graph-colouring or SSA-based one
     (`regalloc2`, which "Planned: the optimizing JIT" keeps possible
     behind the same interface) if a measurement shows the linear scan

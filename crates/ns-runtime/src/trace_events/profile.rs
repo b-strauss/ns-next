@@ -36,7 +36,7 @@ use crate::interpreter::Mutator;
 use crate::mixin::DispatchId;
 
 use super::names::BodyNames;
-use super::{BodyName, Pending, PendingKind, TraceCategory};
+use super::{BodyName, OptimizedSwitchRefusal, Pending, PendingKind, TraceCategory};
 
 /// What left machine code, as the profile counts it.
 ///
@@ -112,6 +112,10 @@ pub enum ProfileKind {
     /// instruction it is entered at by the body's state in the JIT
     /// (`interpreted-entry:<state>`).
     InterpretedEntry(BodyState),
+    /// A frame at a backward jump did not enter an optimized copy at the
+    /// poll of its loop's head, counted at the head by why
+    /// (`optimized-switch-refused:<reason>`; `jit::switch_into_optimized`).
+    OptimizedSwitchRefused(OptimizedSwitchRefusal),
 }
 
 impl ProfileKind {
@@ -142,6 +146,7 @@ impl ProfileKind {
             ProfileKind::PushRefused(_) => "push-refused",
             ProfileKind::InterpretedSend(_) => "interpreted-send",
             ProfileKind::InterpretedEntry(_) => "interpreted-entry",
+            ProfileKind::OptimizedSwitchRefused(_) => "optimized-switch-refused",
         }
     }
 
@@ -159,6 +164,7 @@ impl ProfileKind {
             ProfileKind::PushRefused(stub) => Some(stub.name()),
             ProfileKind::InterpretedSend(outcome) => Some(outcome.name()),
             ProfileKind::InterpretedEntry(state) => Some(state.name()),
+            ProfileKind::OptimizedSwitchRefused(reason) => Some(reason.name()),
             ProfileKind::Step
             | ProfileKind::MaterializeFrame
             | ProfileKind::MaterializeInnermost

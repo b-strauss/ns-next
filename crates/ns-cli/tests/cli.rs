@@ -240,7 +240,8 @@ fn ns_next_without_a_code_zone() -> Command {
         .env_remove("NS_NEXT_STRESS_ZONE")
         .env_remove("NS_NEXT_STRESS_OPTIMIZE")
         .env_remove("NS_NEXT_STRESS_DEOPT")
-        .env_remove("NS_NEXT_STRESS_INVALIDATE");
+        .env_remove("NS_NEXT_STRESS_INVALIDATE")
+        .env_remove("NS_NEXT_STRESS_SWITCH");
     command
 }
 
@@ -475,7 +476,8 @@ fn jit_statistics_print_one_line_to_stderr() {
          # blocks eliminated, # blocks materialized, \
          # inlined frames materialized, # budget exits \
          (# recompilees above), # poll re-entries, \
-         # poll deoptimizations, # polls without an entry"
+         # poll deoptimizations, # polls without an entry, \
+         # optimized switches (# folding scopes, # refused)"
     );
 }
 
@@ -502,6 +504,7 @@ fn plain_run(program: &std::path::Path) -> Command {
         "BREAKPOINTS",
         "STEP",
         "INSTALL",
+        "SWITCH",
     ] {
         command.env_remove(format!("NS_NEXT_STRESS_{mode}"));
     }
@@ -631,7 +634,10 @@ fn jit_statistics_count_what_inlining_did() {
 /// at its `MakeClosure`, the trap that follows there retiring the copy,
 /// which is compiled again, and
 /// `a_block_handed_to_an_array_s_do_is_eliminated`'s copies eliminate the
-/// blocks they hand an Array's `do:`, which traps on no way.
+/// blocks they hand an Array's `do:`, which traps on no way: the one trap
+/// its run takes is `main:args:`'s, whose frame switched into its copy
+/// mid-loop, at the send past the loop that had never run when the copy
+/// was compiled.
 #[test]
 fn the_optimizer_goldens_reach_their_paths_in_a_plain_run() {
     let Some(edits) = plain_jit_counts(
@@ -685,7 +691,24 @@ nil
     )
     .expect("a target with a JIT");
     assert!(handed[0] > 0, "the blocks are eliminated: {handed:?}");
-    assert_eq!(handed[1], 0, "and no way traps: {handed:?}");
+    let profiled = plain_run(&common::golden(
+        "runtime/optimizer/a_block_handed_to_an_array_s_do_is_eliminated",
+    ))
+    .arg("--trace=profile")
+    .output()
+    .unwrap();
+    let profile = String::from_utf8_lossy(&profiled.stderr);
+    let traps: Vec<&str> = profile
+        .lines()
+        .filter(|line| line.contains("way=exit:trap") && line.contains("counted"))
+        .collect();
+    assert!(
+        traps
+            .iter()
+            .all(|line| line.contains("{ABlockHandedToAnArraySDoIsEliminated>>main:args:}")),
+        "and no way of `do:` traps: {traps:?}"
+    );
+    assert!(handed[1] <= 1, "{handed:?}");
 }
 
 /// `--collector-statistics` prints the collector's counts and pauses to
@@ -723,6 +746,10 @@ fn benchmark_collector_statistics_reports_to_stderr() {
         .env_remove("NS_NEXT_STRESS_BREAKPOINTS")
         .env_remove("NS_NEXT_STRESS_STEP")
         .env_remove("NS_NEXT_STRESS_INSTALL")
+        .env_remove("NS_NEXT_STRESS_SWITCH")
+        // Interpreted, so that the block `bump:` makes is allocated: the
+        // optimized copy `main:args:` switches into eliminates it.
+        .env("NS_NEXT_NO_JIT", "1")
         .output()
         .unwrap();
     assert_eq!(

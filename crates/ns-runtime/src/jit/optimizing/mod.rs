@@ -367,12 +367,31 @@ fn compile_planned(
     let bound = |label: ns_assembler::Label| {
         code.label_offsets[label.index()].expect("internal: every poll's labels are bound")
     };
+    // What a frame that did not leave the code at a poll must hold to
+    // enter it there, read off the same graph, allocation and plan the
+    // code was emitted from.
+    let known = |scope: graph::ScopeId| {
+        let planned = &plan.scopes[scope.0 as usize];
+        (
+            scopes[scope.0 as usize].snapshot.feedback_base,
+            planned.receiver,
+            planned.entered,
+        )
+    };
     let polls = polls
         .iter()
         .map(|poll| emit::PollEntry {
             exit: bound(poll.exit),
             entry: bound(poll.entry),
             point: poll.point,
+            facts: metadata::entry_facts(
+                &graph,
+                &allocation,
+                &metadata.points[poll.point as usize],
+                poll.position,
+                &known,
+            )
+            .into(),
             #[cfg(test)]
             rewrites_lost_words: poll.rewrites_lost_words,
             #[cfg(test)]

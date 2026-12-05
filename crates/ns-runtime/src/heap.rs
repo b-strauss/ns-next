@@ -10162,6 +10162,26 @@ impl<'gc> Heap<'gc> {
         .map(std::num::NonZeroU64::get)
     }
 
+    /// The bits of physical register `index` of the frame whose registers
+    /// start at `base`, read past the frame's window too: what a frame
+    /// switching into optimized code at a loop's head is checked against,
+    /// the words of the activations its code inlines among them
+    /// (`jit::switch_into_optimized`).
+    #[cfg(ns_jit)]
+    pub(crate) fn frame_word_bits(&self, base: RegisterBase, index: u16) -> u64 {
+        self.stack
+            .frames
+            .committed_word(base.index as usize + index as usize)
+    }
+
+    /// Whether `activation` delivers its value to its caller's send, as
+    /// an interpreted send's callee does, rather than to a continuation.
+    #[cfg(ns_jit)]
+    pub(crate) fn activation_delivers(&self, activation: ActivationReference) -> bool {
+        self.check_activation(activation);
+        self.stack.continuation(activation.offset).is_none()
+    }
+
     /// Register `index` of the window `base` names: one index into the
     /// register file. A debug build checks the base is still its
     /// activation's and the register inside its window.

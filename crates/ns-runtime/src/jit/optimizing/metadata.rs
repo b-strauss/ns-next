@@ -18,10 +18,11 @@ use std::ops::Range;
 use super::allocate::{Allocation, Location, Move, PointKind, Spot, allocate};
 use ns_assembler::Register;
 
-use super::graph::{BlockId, Graph, GraphScope, Node, ScopeId, ValueId};
+use super::graph::{BlockId, Graph, GraphScope, Node, ScopeId, ValueId, ValueKind};
 use super::liveness::{Intervals, Positions, block_order, intervals_knowing, poll_target};
 use super::verify::VerifyError;
-use crate::heap::CodeId;
+use crate::heap::{ApplicationIndex, CodeId};
+use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::macro_assembler::Roles;
 
 /// How a frame stopped at an interrupt point goes on.
@@ -696,6 +697,179 @@ pub(crate) fn poll_restores(
         });
     }
     Some(restores)
+}
+
+/// What a frame that did not leave the copy at a poll -- one running the
+/// body's baseline code or the interpreter, at the backward jump to the
+/// poll's loop head -- must hold for the code past the poll to compute
+/// what the interpreter would (`docs/design/execution.md`, "On-stack
+/// replacement into optimized code"): read off the graph and the
+/// allocation the code was emitted from, never listed by hand
+/// (`entry_facts`). A frame that left the copy at the poll holds all of it
+/// by construction; any other is checked against it before it enters
+/// (`jit::switch_into_optimized`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EntryFacts {
+    /// The chain of scopes the poll stops in, innermost first, the body's
+    /// own last: the activations that must stand above and at the
+    /// physical frame, as the poll's exit would have written them.
+    pub(crate) scopes: Vec<ScopeFact>,
+    /// What the frame words the code past the poll reads, or takes for a
+    /// value's, must hold, in the physical frame's numbering.
+    pub(crate) words: Vec<WordFact>,
+    /// Whether no frame but one that left the copy at the poll may enter
+    /// there: the chain holds a block the compile eliminated, or runs one.
+    pub(crate) refused: bool,
+}
+
+/// One scope of a poll's chain as the activation running it must be: its
+/// body, by the code id the interpreter's activation of it names; the
+/// instruction it stands at -- the loop's head for the innermost, the send
+/// it is inlined at for every other; where its register 0 lies in the
+/// physical frame; the feedback base its sends' cells are found from; the
+/// receiver's and the entered application, where the plan knew them and
+/// so the code relies on them; and for an inlined scope how its current
+/// class is found, which the exit's walk computes and the code's frame
+/// nodes compute again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ScopeFact {
+    pub(crate) scope: ScopeId,
+    pub(crate) code_id: CodeId,
+    pub(crate) program_counter: u32,
+    pub(crate) offset: u16,
+    pub(crate) feedback_base: FeedbackBase,
+    pub(crate) receiver: Option<ApplicationIndex>,
+    pub(crate) entered: Option<ApplicationIndex>,
+    pub(crate) class: Option<super::graph::ClassRecipe>,
+}
+
+/// What one frame word must hold (`EntryFacts::words`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WordFact {
+    pub(crate) register: u16,
+    pub(crate) holds: Holds,
+}
+
+/// What a frame word must hold for the value the code takes it for: a
+/// `SmallInteger` or a Boolean where the value's kind says so, which the
+/// code then tests no more; the very word of a constant, which the code
+/// may use for it; or the word of another register bound to the same
+/// value, which the code reads either of for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holds {
+    SmallInteger,
+    Boolean,
+    Word(u64),
+    SameAs(u16),
+}
+
+/// What the scope `scope` of a compile is known to be beside its graph:
+/// the feedback base of its body and, where the plan knew them, its
+/// receiver's and its entered application.
+pub(crate) type KnownOfScope<'plan> = &'plan dyn Fn(
+    ScopeId,
+) -> (
+    FeedbackBase,
+    Option<ApplicationIndex>,
+    Option<ApplicationIndex>,
+);
+
+/// The facts a frame that did not leave the copy at the poll `described`,
+/// at `position`, must hold to enter it there (`EntryFacts`), marked
+/// `refused` where no such frame may: one whose chain holds a block the
+/// compile eliminated, or runs one, which such a frame holds as a closure
+/// the code would not read.
+///
+/// Every fact is the allocation's: at the poll, after its write-back,
+/// each value the code past it can read lies in its machine register or
+/// in the frame words of the registers bound to it, and what the code
+/// assumes of a value is what its definition gives it -- its kind, and
+/// for a constant its word -- since the graph refines no value along a
+/// way, numbers no two nodes as one and moves no node across the loop's
+/// head. So every register bound to a value at the poll whose frame word
+/// the frame holds -- one the leftover analysis leaves to it, or a
+/// scope's receiver or current class -- names a fact: the first of a
+/// value's the value's kind or word, every other its sameness with the
+/// first. A value none of them holds is restored from a constant or is
+/// read by nothing past the poll (`poll_restores`).
+pub(crate) fn entry_facts(
+    graph: &Graph,
+    allocation: &Allocation,
+    described: &InterruptPoint,
+    position: u32,
+    known: KnownOfScope<'_>,
+) -> EntryFacts {
+    let scopes = described
+        .scopes
+        .iter()
+        .map(|stopped| {
+            let (feedback_base, receiver, entered) = known(stopped.scope);
+            ScopeFact {
+                scope: stopped.scope,
+                code_id: stopped.code_id,
+                program_counter: stopped.program_counter,
+                offset: stopped.offset,
+                feedback_base,
+                receiver,
+                entered,
+                class: graph.scope(stopped.scope).class,
+            }
+        })
+        .collect();
+    let mut refused = described.holds_eliminated_blocks()
+        || described
+            .scopes
+            .iter()
+            .any(|stopped| graph.scope(stopped.scope).block.is_some());
+    let mut checked = kept_at(described);
+    for stopped in &described.scopes {
+        let scope = graph.scope(stopped.scope);
+        checked.push(scope.header_register(super::graph::HeaderBinding::Receiver));
+        checked.push(scope.header_register(super::graph::HeaderBinding::CurrentClass));
+    }
+    let mut words = Vec::new();
+    for polled in allocation.poll_values.get(&position).into_iter().flatten() {
+        if matches!(
+            graph.defining_node(polled.value),
+            Some(Node::EliminatedBlock { .. })
+        ) {
+            refused = true;
+        }
+        let mut registers: Vec<u16> = polled
+            .bound
+            .iter()
+            .copied()
+            .filter(|register| checked.contains(register))
+            .collect();
+        registers.sort_unstable();
+        registers.dedup();
+        let Some((&first, others)) = registers.split_first() else {
+            continue;
+        };
+        let holds = match graph.constant_word(polled.value) {
+            Some(word) => Some(Holds::Word(word)),
+            None => match graph.kind(polled.value) {
+                ValueKind::SmallInteger => Some(Holds::SmallInteger),
+                ValueKind::Boolean => Some(Holds::Boolean),
+                ValueKind::Unknown => None,
+            },
+        };
+        if let Some(holds) = holds {
+            words.push(WordFact {
+                register: first,
+                holds,
+            });
+        }
+        words.extend(others.iter().map(|register| WordFact {
+            register: *register,
+            holds: Holds::SameAs(first),
+        }));
+    }
+    EntryFacts {
+        scopes,
+        words,
+        refused,
+    }
 }
 
 /// What no value is: a machine register a poll's entry gave `nil`

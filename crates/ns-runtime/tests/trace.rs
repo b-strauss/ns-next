@@ -12,8 +12,8 @@ use indoc::{formatdoc, indoc};
 use ns_runtime::trace_events::descriptions::source_checksum;
 use ns_runtime::trace_events::{
     BodyDescription, BodyName, CodeTier, CompactionFreeing, CompileRefusal, CompileTrigger,
-    Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, OsrRefusal,
-    RecompileWalkEnd, RetireReason, SiteState, VacateCause,
+    Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, OptimizedSwitchRefusal,
+    OsrRefusal, ProfileKind, RecompileWalkEnd, RetireReason, SiteState, VacateCause,
 };
 use ns_runtime::{
     Command, DebugRemote, HostResult, HostSignal, Interpreter, LineBreakpoint, ModuleName,
@@ -293,6 +293,99 @@ fn a_body_is_traced_compiled_at_its_second_entry() {
     assert_eq!(category, TraceCategory::Compile);
     assert_eq!(trigger, CompileTrigger::Entry);
     assert!(bytes > 0, "the body took bytes");
+}
+
+/// A loop sent once runs its budget out and is optimized within that
+/// call, and its frame switches into the copy at the loop's head; once a
+/// branch the copy never compiled makes `sum` a `Float`, the copy traps
+/// there and the frame, back at the head, is refused the switch, since the
+/// copy took `sum` for a `SmallInteger`: refused in the `osr` category and
+/// counted in the profile by the reason, never a trap of its own.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_loop_is_traced_switching_into_and_refused_its_optimized_copy() {
+    let source = indoc! {"
+        class Test = Object new () (
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 300000] whileTrue: [
+              index = 200000 ifTrue: [sum:: sum + 0.5].
+              sum:: sum + 1.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
+        )
+    "};
+    let events = traced_spending(
+        source,
+        &[TraceCategory::Osr, TraceCategory::Profile],
+        |interpreter| {
+            interpreter.set_optimization_budget(5_000);
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_suspend(false);
+        },
+    );
+    let run = about(&events, "Test>>run");
+    assert!(
+        run.iter().any(|event| matches!(
+            event.kind,
+            TraceEventKind::OsrOptimizedEntered { folded: 0, .. }
+        )),
+        "the frame switched into its copy: {events:?}"
+    );
+    if a_stress_mode_changes_the_switch() {
+        return;
+    }
+    assert!(
+        run.iter().any(|event| matches!(
+            event.kind,
+            TraceEventKind::OsrOptimizedRefused {
+                reason: OptimizedSwitchRefusal::ValueKind,
+                ..
+            }
+        )),
+        "the frame holding a `Float` is refused: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event.kind,
+            TraceEventKind::Counted {
+                kind: ProfileKind::OptimizedSwitchRefused(OptimizedSwitchRefusal::ValueKind),
+                ..
+            }
+        )),
+        "the refusal is counted in the profile: {events:?}"
+    );
+}
+
+/// Whether a stress mode changes which copy a frame at a backward jump
+/// finds, or whether it finds one: by freeing, retiring or compiling
+/// copies at its own moments.
+fn a_stress_mode_changes_the_switch() -> bool {
+    [
+        "MOVES",
+        "COLLECT",
+        "SCAVENGE",
+        "SUSPEND",
+        "ZONE",
+        "JIT",
+        "EXIT",
+        "OPTIMIZE",
+        "DEOPT",
+        "CACHES",
+        "INVALIDATE",
+        "PAUSE",
+        "SWITCH",
+    ]
+    .iter()
+    .any(|mode| {
+        std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
+            .is_some_and(|value| !value.is_empty() && value != "0")
+    })
 }
 
 /// A loop sent once is compiled at a backward jump and its frame switched

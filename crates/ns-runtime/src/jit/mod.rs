@@ -64,8 +64,8 @@ use crate::trace_events::{
 #[cfg(ns_jit)]
 use crate::trace_events::{
     CodeTier, DataWord, Deferral, FreeCause, InlineDecline, InliningOutcome, InvalidationCause,
-    PendingArm, PendingCode, PendingDecline, PendingInlining, PendingScope, RecompileWalkEnd,
-    RetireReason,
+    OptimizedSwitchRefusal, PendingArm, PendingCode, PendingDecline, PendingInlining, PendingScope,
+    RecompileWalkEnd, RetireReason,
 };
 
 /// The code zone's size unless a test asks for another. A first guess
@@ -432,6 +432,19 @@ pub struct JitStatistics {
     /// on in baseline code as after any exit. With `poll_reentries` and
     /// `poll_deoptimizations`, every exit of optimized code at a poll.
     pub polls_without_an_entry: u64,
+    /// Frames at a backward jump -- interpreted, their body's baseline
+    /// code having left them at its loop's head -- that entered an
+    /// optimized copy at the poll of that head, their frames checked
+    /// against the poll's facts (`switch_into_optimized`): on-stack
+    /// replacement into optimized code.
+    pub optimized_switches: u64,
+    /// Of `optimized_switches`, those that entered a caller's copy,
+    /// folding the activations of the bodies it inlined into its frame.
+    pub optimized_switches_folding: u64,
+    /// Frames at a backward jump that did not enter an optimized copy
+    /// they had, for a fact the frames did not hold: each goes on in
+    /// baseline code, and tries again a budget later.
+    pub optimized_switch_refusals: u64,
 }
 
 impl JitStatistics {
@@ -649,6 +662,13 @@ pub(crate) struct JitSlot {
     /// once per budget for the rest of the run. Kept, as `twin_refused`
     /// is, across every change of the baseline code's state.
     optimized_refused: Cell<bool>,
+    /// Whether the body's budget row was armed to run out at once by the
+    /// install of a copy (`install_switch_arming`), so that a frame still
+    /// running its baseline code leaves it at its next backward jump for
+    /// the switch into the copy: the run-out it makes is answered by the
+    /// switch for a frame the copy is for, and by the plain wait for any
+    /// other, which asks for nothing (`budget_spent`).
+    armed_for_switch: Cell<bool>,
     /// A method's body's optimized copies, one row per key it was
     /// requested for (`CustomizationKey`), each beside the slot's baseline
     /// code as `optimized` is: a row's `body` is set only while the
@@ -795,6 +815,7 @@ impl Default for JitSlot {
             budget_arming: Cell::new(BudgetArming::default()),
             optimized_traps: Cell::new(0),
             optimized_refused: Cell::new(false),
+            armed_for_switch: Cell::new(false),
             copies: RefCell::new(Vec::new()),
         }
     }
@@ -1853,6 +1874,16 @@ pub(crate) struct JitState {
     /// body's copies but those of the bodies backing off
     /// (`invalidate_optimized_for_stress`).
     invalidate_stress: bool,
+    /// Whether the switch stress mode is on (`NS_NEXT_STRESS_SWITCH`,
+    /// `set_switch_stress`), which implies the optimize stress mode: the
+    /// budget of a body with a copy installed is kept armed at 0, so that
+    /// every frame of its baseline code leaves at its next backward jump
+    /// for a switch into the copy.
+    switch_stress: bool,
+    /// Whether the budget leaf's last run-out asked for a switch into an
+    /// optimized copy (`budget_spent`): read and cleared by the exit it
+    /// takes (`resumption_after_exit`).
+    switch_exit: bool,
     /// Each body's back-off under the invalidate stress mode, by its
     /// address, checked against the `Weak` it holds.
     #[cfg(ns_jit)]
@@ -1972,12 +2003,31 @@ pub(crate) fn stress_optimize_from_env() -> bool {
     static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     stress_deopt_from_env()
         || stress_invalidate_from_env()
+        || stress_switch_from_env()
         || (cfg!(debug_assertions)
             && *REQUESTED.get_or_init(|| {
                 crate::reach::record(crate::reach::Reach::Runtime);
                 std::env::var_os("NS_NEXT_STRESS_OPTIMIZE")
                     .is_some_and(|value| !value.is_empty() && value != "0")
             }))
+}
+
+/// Whether `NS_NEXT_STRESS_SWITCH` asks for the switch stress mode: set,
+/// and neither empty nor `0`. Debug builds only; read once per process. It
+/// implies the optimize stress mode, and keeps the budget of every body
+/// with an optimized copy installed armed at 0, so that every backward
+/// jump its baseline code makes leaves it for the interpreter, whose next
+/// backward jump switches the frame into the copy wherever the copy's
+/// facts allow (`switch_into_optimized`; `docs/design/execution.md`,
+/// "On-stack replacement into optimized code").
+pub(crate) fn stress_switch_from_env() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(debug_assertions)
+        && *REQUESTED.get_or_init(|| {
+            crate::reach::record(crate::reach::Reach::Runtime);
+            std::env::var_os("NS_NEXT_STRESS_SWITCH")
+                .is_some_and(|value| !value.is_empty() && value != "0")
+        })
 }
 
 /// Whether `NS_NEXT_STRESS_DEOPT` asks for the deopt stress mode: set, and
@@ -2190,6 +2240,8 @@ impl JitState {
             optimize_stress,
             deopt_stress: stress_deopt_from_env(),
             invalidate_stress: stress_invalidate_from_env(),
+            switch_stress: stress_switch_from_env(),
+            switch_exit: false,
             #[cfg(ns_jit)]
             stress_back_offs: IdentityMap::default(),
             #[cfg(ns_jit)]
@@ -2409,6 +2461,7 @@ impl JitState {
         self.optimize_stress = stress;
         self.deopt_stress = self.deopt_stress && stress;
         self.invalidate_stress = self.invalidate_stress && stress;
+        self.switch_stress = self.switch_stress && stress;
         self.compile_at_entry = if stress || self.install_bodies_exiting_at_once {
             1
         } else {
@@ -2449,6 +2502,20 @@ impl JitState {
         };
         self.invalidate_stress = stress;
         self.arm_invalidation_count();
+        budget
+    }
+
+    /// Turns the switch stress mode on or off for this state, as
+    /// `NS_NEXT_STRESS_SWITCH` does at its creation: on, with the optimize
+    /// stress mode; off, the optimize stress mode left as it is. Answers
+    /// the budget every row is armed with from now on.
+    pub(crate) fn set_switch_stress(&mut self, stress: bool) -> i64 {
+        let budget = if stress {
+            self.set_optimize_stress(true)
+        } else {
+            self.optimization_budget
+        };
+        self.switch_stress = stress;
         budget
     }
 
@@ -3426,6 +3493,8 @@ impl JitState {
             optimize_stress: false,
             deopt_stress: false,
             invalidate_stress: false,
+            switch_stress: false,
+            switch_exit: false,
             #[cfg(ns_jit)]
             stress_back_offs: IdentityMap::default(),
             #[cfg(ns_jit)]
@@ -5989,6 +6058,9 @@ pub(crate) fn budget_spent(
         point_budget_word(mutator, index, None);
         return false;
     }
+    // What the run-out left in the row, below zero: what the spend took
+    // past it.
+    let left = mutator.heap.armed_optimization_budget(&code).unwrap_or(0);
     mutator.heap.park_optimization_budget(budget.id);
     let customized = code.kind == crate::bytecode::CodeKind::Method
         && mutator
@@ -6006,64 +6078,170 @@ pub(crate) fn budget_spent(
     } else {
         None
     };
+    let armed_for_switch = code.jit.armed_for_switch.replace(false);
     let due = optimization_due(mutator, &code, frame);
-    if due && mutator.jit.optimize_stress() {
-        let cause = RequestCause {
-            spent_by: &code,
-            walk_end: RecompileWalkEnd::NotWalked,
-        };
-        request_optimization(mutator, &code, frame, cause);
-        return false;
+    // The run-out an install armed, by a frame of another key: the spend
+    // counted against the plain wait, which an install armed before, so
+    // that the frame asks for its copy only where that wait ran out too.
+    if armed_for_switch && due == Due::Optimize {
+        let plain = optimization_budget_after(mutator.jit.optimization_budget, 0);
+        let carried = plain.saturating_add(left);
+        if carried >= 0 {
+            code.jit
+                .record_budget_arming(plain, mutator.jit.optimization_budget);
+            mutator.heap.arm_optimization_budget(budget.id, carried);
+            return false;
+        }
     }
-    due
+    match due {
+        // The frame leaves for the interpreter, whose next backward jump
+        // switches it into the copy (`at_back_edge`), under any stress
+        // mode.
+        Due::Switch => {
+            mutator.jit.switch_exit = true;
+            true
+        }
+        // Under the switch stress mode the run-out leaves for the exit,
+        // which switches the frame where a caller's copy inlined its body
+        // and asks for the optimization otherwise.
+        Due::Optimize if mutator.jit.optimize_stress() && !mutator.jit.switch_stress => {
+            let cause = RequestCause {
+                spent_by: &code,
+                walk_end: RecompileWalkEnd::NotWalked,
+            };
+            request_optimization(mutator, &code, frame, cause);
+            false
+        }
+        Due::Optimize => true,
+        Due::Not => false,
+    }
 }
 
-/// Whether the run-out of `code`'s budget by a frame of the receiver and
+/// What the run-out of a body's budget by a frame asks for
+/// (`optimization_due`).
+#[cfg(ns_jit)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Due {
+    /// Nothing: the pair is refused, its budget armed afresh for the
+    /// others where any is left (`rearm_for_other_pairs`).
+    Not,
+    /// The pair's optimized copy.
+    Optimize,
+    /// The switch of the frame into the pair's copy, installed already,
+    /// at the next backward jump the interpreter makes for it
+    /// (`switch_into_optimized`).
+    Switch,
+}
+
+/// What the run-out of `code`'s budget by a frame of the receiver and
 /// current class `frame` names -- `None` for a body optimized as one
-/// copy, a block's or an initializer's -- asks for an optimization: the
-/// copy for the frame's key, unless the key has a refused row, whose
-/// budget is armed afresh while another pair is not refused
-/// (`rearm_for_other_pairs`), or a copy, whose frames ran baseline code
-/// only where no entry could ask for the key (a `super` or private
-/// lexical send, a frame switched into its loop), and whose budget is
-/// armed afresh at the plain wait, so that another key's run-out compiles
-/// that key's copy; for a frame without a key -- its receiver or its
-/// class of an application with no minted id -- and a body optimized as
-/// one copy, the body's one uncustomized copy, unless the body is refused,
-/// whose budget is left to `rearm_for_other_pairs`, or has that copy
-/// installed, whose budget stays parked. Requests nothing.
+/// copy, a block's or an initializer's -- asks for: the copy for the
+/// frame's key, unless the key has a refused row, whose budget is armed
+/// afresh while another pair is not refused (`rearm_for_other_pairs`), or
+/// a copy, whose frame runs baseline code only where it went on mid-body
+/// or was entered where no entry asks for the key (a `super` or private
+/// lexical send), and is switched into the copy at its next backward
+/// jump; for a frame without a key -- its receiver or its class of an
+/// application with no minted id -- and a body optimized as one copy, the
+/// body's one uncustomized copy, unless the body is refused, whose budget
+/// is left to `rearm_for_other_pairs`, or has that copy installed, into
+/// which the frame is switched. Requests nothing.
 #[cfg(ns_jit)]
 fn optimization_due<'gc>(
     mutator: &mut Mutator<'gc>,
     code: &Rc<CompiledCode>,
     frame: Option<(Value<'gc>, Option<ClassReference<'gc>>)>,
-) -> bool {
+) -> Due {
     let key = frame.and_then(|(receiver, current_class)| {
         CustomizationKey::of_activation(&mutator.heap, receiver, current_class)
     });
     if let Some(key) = key {
-        match code.jit.copy_row(key) {
+        return match code.jit.copy_row(key) {
             Some(row) if row.refused => {
                 rearm_for_other_pairs(mutator, code);
-                return false;
+                Due::Not
             }
-            // The next run-out is another key's, which has failed nothing:
-            // the plain wait.
-            Some(_) if mutator.jit.copy_of(code, key).is_some() => {
-                rearm_optimization_budget(mutator, code, 0);
-                return false;
-            }
-            _ => return true,
-        }
+            Some(_) if mutator.jit.copy_of(code, key).is_some() => Due::Switch,
+            _ => Due::Optimize,
+        };
     }
     if code.jit.optimized_refused.get() {
         rearm_for_other_pairs(mutator, code);
-        return false;
+        return Due::Not;
     }
-    // A frame that goes on mid-body in the baseline code of a body with
-    // its one copy installed: a request would be dropped (`optimize`), so
-    // the row stays parked, as that dropped request left it.
-    mutator.jit.optimized(code).is_none()
+    if mutator.jit.optimized(code).is_some() {
+        Due::Switch
+    } else {
+        Due::Optimize
+    }
+}
+
+/// Arms `code`'s budget for the next try of a frame of it to switch into
+/// a copy (`switch_into_optimized`): the plain wait, never a stress mode's
+/// 0, so that a frame a copy's facts refuse tries again a budget later --
+/// but 0 under the switch stress mode, so that every backward jump of its
+/// baseline code tries.
+#[cfg(ns_jit)]
+fn rearm_for_switch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
+    let armed = if mutator.jit.switch_stress {
+        0
+    } else {
+        mutator.jit.budget_set
+    };
+    let budget = mutator.heap.optimization_budget_of(code);
+    code.jit.record_budget_arming(armed, armed);
+    mutator.heap.arm_optimization_budget(budget.id, armed);
+}
+
+/// Arms the budget of `code`, whose copy was just installed, to run out
+/// at once (`JitSlot::armed_for_switch`): a frame still running its
+/// baseline code -- the one whose run-out asked for the copy, mid-loop --
+/// leaves it at its next spend, and the interpreter's next backward jump
+/// switches it into the copy, rather than wait for its next push.
+#[cfg(ns_jit)]
+fn install_switch_arming(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
+    let budget = mutator.heap.optimization_budget_of(code);
+    code.jit.armed_for_switch.set(true);
+    code.jit
+        .record_budget_arming(0, mutator.jit.optimization_budget);
+    mutator.heap.arm_optimization_budget(budget.id, 0);
+}
+
+/// Whether a frame of `innermost`'s, or a caller's within
+/// `SWITCH_SEARCH_LENGTH`, has an optimized copy with a poll at the loop
+/// head `target` of `innermost`'s body that stands for the frames between
+/// them: what a run-out at that head asks for before an optimization, the
+/// switch at the interpreter's next backward jump
+/// (`switch_into_optimized`), which checks the poll's facts.
+#[cfg(ns_jit)]
+fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, target: u32) -> bool {
+    let heap = &mutator.heap;
+    let code_id = heap.activation_code_id(innermost);
+    let mut frame = Some(innermost);
+    for length in 1..=SWITCH_SEARCH_LENGTH + 1 {
+        let Some(activation) = frame else {
+            return false;
+        };
+        let code = heap.activation_code(activation);
+        let copy = match activation_key(heap, &code, activation) {
+            Some(key) => mutator.jit.copy_of(&code, key),
+            None => mutator.jit.optimized(&code),
+        };
+        let stands = copy.is_some_and(|body| {
+            body.polls.iter().any(|poll| {
+                !poll.facts.refused
+                    && poll.facts.scopes.len() == length
+                    && poll.facts.scopes.first().is_some_and(|scope| {
+                        scope.code_id == code_id && scope.program_counter == target
+                    })
+            })
+        });
+        if stands {
+            return true;
+        }
+        frame = heap.activation_sender(activation);
+    }
+    false
 }
 
 /// After a run-out by a frame of a pair refused for good -- a key's row,
@@ -6556,8 +6734,13 @@ fn request_recompilee(
         }
         let frame = frame_of(mutator, &code, recompilee);
         // Due, as `recompilable` found it, unless its decision settled the
-        // pair after all.
-        if optimization_due(mutator, &code, frame) {
+        // pair after all. A pair with its copy installed asks for no
+        // compile: its budget waits the plain wait for another pair's.
+        let due = optimization_due(mutator, &code, frame);
+        if due == Due::Switch {
+            rearm_optimization_budget(mutator, &code, 0);
+        }
+        if due == Due::Optimize {
             let cause = RequestCause {
                 spent_by: &spent_by,
                 walk_end,
@@ -7029,11 +7212,11 @@ fn optimize(
     if let Some(id) = mutator.heap.clear_machine_entry_row(code) {
         note_block_entry(mutator, id, code);
     }
-    // As for a key that has its copy (`request_copy`), the next run-out
-    // is another key's.
-    if key.is_some() {
-        rearm_optimization_budget(mutator, code, 0);
-    }
+    // The frame whose run-out asked for the copy goes on in the baseline
+    // code meanwhile: its next spend leaves it for the switch into the
+    // copy, and the run-out of a frame of another key arms the plain wait,
+    // as an install did before, so that the next run-out is that key's.
+    install_switch_arming(mutator, code);
 }
 
 /// The listing of the copy for `key` installed at `index`, captured as
@@ -7987,6 +8170,13 @@ fn record_osr_refusal(
 /// code's. Counts nothing and compiles nothing but a twin. `None` when
 /// the frame goes on interpreted at `target`: its body has no machine
 /// code here it can enter.
+///
+/// First, the frame -- with the activations above a caller whose copy
+/// inlined their bodies -- is switched into an optimized copy at the poll
+/// of the loop's head where the copy's facts hold
+/// (`switch_into_optimized`): the copy's frame, the caller's or its own,
+/// is answered with where it goes on, `floor` the run's base, below which
+/// no frame is the run's to switch.
 #[cold]
 #[inline(never)]
 pub(crate) fn at_back_edge(
@@ -7995,11 +8185,18 @@ pub(crate) fn at_back_edge(
     code: &Rc<CompiledCode>,
     register_base: RegisterBase,
     target: u32,
-) -> Option<Resumption> {
+    floor: usize,
+) -> Option<(ActivationReference, Resumption)> {
     // `run_machine_code` would answer program counter 0 without room.
     if !mutator.jit.is_entered_here(code) || !native_stack_has_room() {
         return None;
     }
+    #[cfg(ns_jit)]
+    if let Some(switched) = switched_into_optimized(mutator, activation, target, floor) {
+        return Some(switched);
+    }
+    #[cfg(not(ns_jit))]
+    let _ = floor;
     // `back_edge_ready` refuses a top-level activation's body before it
     // compiles it, and a body compiled at a push stays one no top-level
     // activation runs, as at `entered`.
@@ -8028,7 +8225,323 @@ pub(crate) fn at_back_edge(
             PendingKind::OsrEntered { loop_head: target },
         ));
     }
-    Some(run_machine_code(mutator, activation, register_base, entry))
+    Some((
+        activation,
+        run_machine_code(mutator, activation, register_base, entry),
+    ))
+}
+
+/// How many frames up the stack from a frame at a backward jump the
+/// switch into optimized code looks for a copy whose poll at the loop's
+/// head stands for the frames above it (`switch_into_optimized`): as far
+/// as the recompilee walk goes, which decides the copies that inline them.
+#[cfg(ns_jit)]
+const SWITCH_SEARCH_LENGTH: usize = RECOMPILEE_SEARCH_LENGTH;
+
+/// A switch into optimized code `switch_into_optimized` found the facts
+/// for: the copy's frame, where it enters the copy -- the poll's entry --
+/// and how many activations above it the copy inlined.
+#[cfg(ns_jit)]
+struct OptimizedSwitch {
+    physical: ActivationReference,
+    entry: CodeOffset,
+    inlined: u16,
+}
+
+/// The switch of `innermost`, interpreted at the backward jump to
+/// `target`, into optimized code (`docs/design/execution.md`, "On-stack
+/// replacement into optimized code"), made when `switch_into_optimized`
+/// finds one: the activations the copy inlined taken out of the stack's
+/// bookkeeping as a poll's re-entry takes them (`Heap::fold_inlined_scopes`),
+/// and the copy's frame run from the poll's entry. A refusal is traced
+/// and counted in the profile, and the frame goes on as it would have,
+/// into baseline code. Not a trap: nothing of the copy changes, and the
+/// frame tries again at its next budget's run-out
+/// (`resumption_after_exit`).
+#[cfg(ns_jit)]
+fn switched_into_optimized(
+    mutator: &mut Mutator<'_>,
+    innermost: ActivationReference,
+    target: u32,
+    floor: usize,
+) -> Option<(ActivationReference, Resumption)> {
+    let switch = match switch_into_optimized(mutator, innermost, target, floor) {
+        Ok(switch) => switch,
+        Err(None) => return None,
+        Err(Some(reason)) => {
+            mutator.jit.statistics.optimized_switch_refusals += 1;
+            let code = mutator.heap.activation_code(innermost);
+            if mutator.jit.tracer.traces(TraceCategory::Osr) {
+                mutator.jit.tracer.record(Pending::about(
+                    TraceCategory::Osr,
+                    &code,
+                    PendingKind::OsrOptimizedRefused {
+                        loop_head: target,
+                        reason,
+                    },
+                ));
+            }
+            crate::trace_events::profile::count(
+                mutator,
+                crate::trace_events::ProfileKind::OptimizedSwitchRefused(reason),
+                Some((code, target as usize)),
+                None,
+            );
+            return None;
+        }
+    };
+    let OptimizedSwitch {
+        physical,
+        entry,
+        inlined,
+    } = switch;
+    if mutator.jit.tracer.traces(TraceCategory::Osr) {
+        let code = mutator.heap.activation_code(innermost);
+        mutator.jit.tracer.record(Pending::about(
+            TraceCategory::Osr,
+            &code,
+            PendingKind::OsrOptimizedEntered {
+                loop_head: target,
+                folded: inlined,
+            },
+        ));
+    }
+    #[cfg(test)]
+    inlining_tests::record_optimized_switch(mutator, innermost, physical, inlined);
+    // A caller that stopped at its send in baseline code is the copy's
+    // frame now: no return goes back to it.
+    if mutator.heap.activation_is_compiled(physical) {
+        mutator.heap.clear_compiled(physical);
+    }
+    mutator.heap.fold_inlined_scopes(physical, inlined);
+    let statistics = &mut mutator.jit.statistics;
+    statistics.optimized_switches += 1;
+    if inlined > 0 {
+        statistics.optimized_switches_folding += 1;
+    }
+    let register_base = mutator.heap.activation_register_base(physical);
+    // `switch_into_optimized` found the native stack's room, and the
+    // frame cannot start over at its first instruction, as
+    // `run_machine_code` starts one without room.
+    Some((
+        physical,
+        enter_machine_code(mutator, physical, register_base, entry),
+    ))
+}
+
+/// Where `innermost`, interpreted at the backward jump to `target`, enters
+/// optimized code: the poll at that loop's head of the copy of its own
+/// frame or of a caller's -- `SWITCH_SEARCH_LENGTH` frames at most, none
+/// below `floor`, the outermost whose facts hold preferred, since its
+/// copy takes the most of the stack in -- whose scopes the frames between
+/// stand for, every fact of the poll's (`metadata::EntryFacts`) checked
+/// against them (`switch_refusal`). The poll's entry restores what the
+/// code reads on from the very words checked, so that the code past it
+/// computes what the interpreter would. `Err(None)` where no frame has a
+/// copy with a poll at the head of `innermost`'s body but for the frame
+/// itself, `Err(Some)` with the first fact the innermost candidate did
+/// not hold otherwise.
+#[cfg(ns_jit)]
+fn switch_into_optimized(
+    mutator: &Mutator<'_>,
+    innermost: ActivationReference,
+    target: u32,
+    floor: usize,
+) -> Result<OptimizedSwitch, Option<OptimizedSwitchRefusal>> {
+    let heap = &mutator.heap;
+    let code_id = heap.activation_code_id(innermost);
+    let mut chain = vec![innermost];
+    let mut found = None;
+    let mut refusal = None;
+    loop {
+        let physical = *chain.last().expect("internal: the chain holds the frame");
+        if heap.activation_position(physical) < floor {
+            break;
+        }
+        let code = heap.activation_code(physical);
+        let copy = match activation_key(heap, &code, physical) {
+            Some(key) => mutator.jit.copy_of(&code, key),
+            None => mutator.jit.optimized(&code),
+        };
+        if let Some(body) = copy {
+            let mut standing = body.polls.iter().filter(|poll| {
+                poll.facts.scopes.len() == chain.len()
+                    && poll.facts.scopes.first().is_some_and(|scope| {
+                        scope.code_id == code_id && scope.program_counter == target
+                    })
+            });
+            let mut first_refusal = None;
+            let entry =
+                standing.find_map(|poll| match switch_refusal(mutator, body, poll, &chain) {
+                    None => Some(poll.entry),
+                    Some(reason) => {
+                        first_refusal = first_refusal.or(Some(reason));
+                        None
+                    }
+                });
+            match entry {
+                Some(entry) => {
+                    found = Some(OptimizedSwitch {
+                        physical,
+                        entry: CodeOffset(body.start + entry),
+                        inlined: u16::try_from(chain.len() - 1)
+                            .expect("internal: the search is bounded"),
+                    });
+                }
+                None if refusal.is_none() => {
+                    // The frame's own copy without a poll at its head is
+                    // a refusal; a caller's, which need not inline the
+                    // frame's body at all, is not.
+                    refusal = first_refusal
+                        .or((chain.len() == 1).then_some(OptimizedSwitchRefusal::NoPoll));
+                }
+                None => {}
+            }
+        }
+        if chain.len() > SWITCH_SEARCH_LENGTH {
+            break;
+        }
+        match heap.activation_sender(physical) {
+            Some(sender) => chain.push(sender),
+            None => break,
+        }
+    }
+    found.ok_or(refusal)
+}
+
+/// The first fact of `poll`'s, of the copy `body`, that `chain` -- the
+/// frame at the backward jump to the poll's loop head first, the copy's
+/// frame last -- does not hold, or `None` where it holds every one: each
+/// activation the scope the poll stops in, at its instruction, its
+/// registers where the copy lays the scope, its feedback base the one its
+/// body was compiled against and, but for the copy's own, delivering to
+/// the next as an inlined scope's return does; its receiver's and its
+/// entered application and its current class those the copy was compiled
+/// for; every word of a value the copy took to be of a kind, a constant
+/// or another word's, so; and the room the copy's frame needs.
+#[cfg(ns_jit)]
+fn switch_refusal<'gc>(
+    mutator: &Mutator<'gc>,
+    body: &InstalledBody,
+    poll: &optimizing::emit::PollEntry,
+    chain: &[ActivationReference],
+) -> Option<OptimizedSwitchRefusal> {
+    use crate::heap::Immediate;
+    use optimizing::metadata::Holds;
+
+    let heap = &mutator.heap;
+    let facts = &*poll.facts;
+    if facts.refused {
+        return Some(OptimizedSwitchRefusal::EliminatedBlock);
+    }
+    let physical = *chain.last()?;
+    let inlined = u16::try_from(chain.len() - 1).ok()?;
+    if chain
+        .iter()
+        .any(|activation| heap.activation_reified(*activation).is_some())
+    {
+        return Some(OptimizedSwitchRefusal::FrameReified);
+    }
+    if !heap.inlined_scopes_stand(physical, inlined) {
+        return Some(OptimizedSwitchRefusal::ScopeChain);
+    }
+    if heap.activation_feedback_base(physical) != body.feedback_base {
+        return Some(OptimizedSwitchRefusal::FeedbackBase);
+    }
+    let physical_base = heap.activation_register_base(physical);
+    let physical_words = Heap::register_base_words(physical_base);
+    for (index, (activation, scope)) in chain.iter().zip(&facts.scopes).enumerate() {
+        let own = index + 1 == chain.len();
+        let at_scope = heap.activation_code_id(*activation) == scope.code_id
+            && (index == 0
+                || heap.activation_program_counter(*activation) == scope.program_counter as usize)
+            && Heap::register_base_words(heap.activation_register_base(*activation))
+                == physical_words + u64::from(scope.offset)
+            && heap.activation_feedback_base(*activation) == scope.feedback_base
+            && (own
+                || (heap.activation_delivers(*activation)
+                    && !heap.activation_runs_a_block(*activation)));
+        if !at_scope {
+            return Some(OptimizedSwitchRefusal::ScopeChain);
+        }
+        let (receiver, current_class) = heap.activation_receiver_and_current_class(*activation);
+        let application = |class: Option<ClassReference<'gc>>| {
+            class.and_then(|class| heap.class_application_index(class))
+        };
+        let receiver_holds = scope
+            .receiver
+            .is_none_or(|expected| application(Some(mutator.class_of(receiver))) == Some(expected));
+        let entered_holds = scope
+            .entered
+            .is_none_or(|expected| application(current_class) == Some(expected));
+        let class_holds = own
+            || scope.class.is_none_or(|recipe| {
+                recipe_class(mutator, recipe, receiver, chain, &facts.scopes)
+                    .is_some_and(|class| current_class.is_some_and(|current| current.same(class)))
+            });
+        if !(receiver_holds && entered_holds && class_holds) {
+            return Some(OptimizedSwitchRefusal::ReceiverClass);
+        }
+    }
+    if !native_stack_has_room()
+        || !heap.machine_frame_fits_without(
+            physical_words,
+            (body.deepest_chain, body.deepest_extent),
+            inlined,
+        )
+    {
+        return Some(OptimizedSwitchRefusal::NoRoom);
+    }
+    let word = |register: u16| heap.frame_word_bits(physical_base, register);
+    facts.words.iter().find_map(|fact| {
+        let bits = word(fact.register);
+        let (holds, refusal) = match fact.holds {
+            Holds::SmallInteger => (
+                Immediate::is_small_integer_word(bits),
+                OptimizedSwitchRefusal::ValueKind,
+            ),
+            Holds::Boolean => (
+                bits == Immediate::boolean(true).bits() || bits == Immediate::boolean(false).bits(),
+                OptimizedSwitchRefusal::ValueKind,
+            ),
+            Holds::Word(expected) => (bits == expected, OptimizedSwitchRefusal::Constant),
+            Holds::SameAs(other) => (bits == word(other), OptimizedSwitchRefusal::SharedValue),
+        };
+        (!holds).then_some(refusal)
+    })
+}
+
+/// The current class `recipe` finds for an inlined scope whose activation
+/// holds `receiver`, as the poll's exit computes it for the scope's header
+/// (`materialize::scope_class`): from the receiver, or from the current
+/// class of the activation of a scope further out on `chain`, whose scope
+/// `scopes` names at the same index. `None` where a step finds no class.
+#[cfg(ns_jit)]
+fn recipe_class<'gc>(
+    mutator: &Mutator<'gc>,
+    recipe: optimizing::graph::ClassRecipe,
+    receiver: Value<'gc>,
+    chain: &[ActivationReference],
+    scopes: &[optimizing::metadata::ScopeFact],
+) -> Option<ClassReference<'gc>> {
+    let start = match recipe.from {
+        None => receiver,
+        Some(source) => {
+            let index = scopes.iter().position(|scope| scope.scope == source)?;
+            let (_, class) = mutator
+                .heap
+                .activation_receiver_and_current_class(*chain.get(index)?);
+            Value::object(class?)
+        }
+    };
+    let mut class = match recipe.start {
+        optimizing::graph::ClassStart::ClassOf => mutator.class_of(start),
+        optimizing::graph::ClassStart::Class => start.as_object()?,
+    };
+    for _ in 0..recipe.steps {
+        class = mutator.heap.class_superclass(class)?;
+    }
+    Some(class)
 }
 
 /// Records the frame of optimized code the poll's exit `block` describes
@@ -8890,8 +9403,19 @@ fn resumption_after_exit(
         // again. Counted against no exit budget, above.
         MachineExit::BudgetSpent { program_counter } => {
             mutator.jit.statistics.budget_exits += 1;
-            let (recompilee, walk_end) = find_recompilee(mutator, innermost);
-            request_recompilee(mutator, innermost, recompilee, walk_end);
+            // A frame of a pair with its copy installed, or below a
+            // caller's copy that inlined it, asks for no compile: it goes
+            // on interpreted to the backward jump, which switches it into
+            // the copy where the copy's facts hold (`at_back_edge`), and
+            // its budget tries again a wait later.
+            let asked = std::mem::take(&mut mutator.jit.switch_exit);
+            if asked || switch_candidate(mutator, innermost, program_counter) {
+                let code = mutator.heap.activation_code(innermost);
+                rearm_for_switch(mutator, &code);
+            } else {
+                let (recompilee, walk_end) = find_recompilee(mutator, innermost);
+                request_recompilee(mutator, innermost, recompilee, walk_end);
+            }
             Resumption::Interpreted {
                 activation: innermost,
                 program_counter,
@@ -11141,11 +11665,13 @@ mod tests {
 
         /// A run-out of a body optimized as one copy, by a frame that went
         /// on mid-body in its baseline code once the copy was installed,
-        /// asks for nothing -- no exit, no walk, no request `optimize`
-        /// would drop -- and leaves the row parked, as that dropped
-        /// request left it.
+        /// asks for no compile -- no request `optimize` would drop -- but
+        /// for the switch into the copy: the leaf answers the exit, which
+        /// the run loop's next backward jump of the frame follows into
+        /// the copy, and the install armed the row to run out at once.
+        // spec: vm.machine.switch-into-optimized-code
         #[test]
-        fn a_body_with_its_one_copy_installed_asks_for_nothing() {
+        fn a_body_with_its_one_copy_installed_asks_for_the_switch() {
             let mut interpreter = pinning_the_budget();
             interpreter.enter(|mutator| {
                 let code = body_with_a_loop();
@@ -11168,12 +11694,14 @@ mod tests {
                         .zone()
                         .executable_address(CodeOffset(body.start + 1))
                 };
-                let row = mutator.heap.optimization_budget_of(&code).address;
-                assert!(!crate::jit::budget_spent(mutator, row, 0, inside));
                 assert_eq!(
                     mutator.heap.armed_optimization_budget(&code),
-                    Some(crate::heap::OPTIMIZATION_BUDGET_PARKED)
+                    Some(0),
+                    "the install arms the row to run out at once"
                 );
+                let row = mutator.heap.optimization_budget_of(&code).address;
+                assert!(crate::jit::budget_spent(mutator, row, 0, inside));
+                assert!(mutator.jit.switch_exit, "the exit asks for the switch");
                 assert!(mutator.jit.optimization_requests.is_empty());
             });
         }
@@ -11751,6 +12279,10 @@ mod tests {
             interpreter.set_jit_enabled(true);
             interpreter.set_jit_stress(true);
             interpreter.set_optimize_stress(true);
+            // The switch stress mode leaves the frames here for the exit's walk,
+            // which optimizes their callers in their stead: the copies this
+            // test reads are the optimize stress mode's own.
+            interpreter.set_switch_stress(false);
             let class = interpreter.load_module(&resolved);
             let Ok(subject) = interpreter.instantiate(&class, &[]) else {
                 panic!("instantiate: an error");
@@ -11868,6 +12400,10 @@ mod tests {
             interpreter.set_jit_enabled(true);
             interpreter.set_jit_stress(true);
             interpreter.set_optimize_stress(true);
+            // The switch stress mode leaves the frames here for the exit's walk,
+            // which optimizes their callers in their stead: the copies this
+            // test reads are the optimize stress mode's own.
+            interpreter.set_switch_stress(false);
             let class = interpreter.load_module(&resolved);
             let Ok(subject) = interpreter.instantiate(&class, &[]) else {
                 panic!("instantiate: an error");
@@ -11940,6 +12476,10 @@ mod tests {
             interpreter.set_jit_enabled(true);
             interpreter.set_jit_stress(true);
             interpreter.set_optimize_stress(true);
+            // The switch stress mode leaves the frames here for the exit's walk,
+            // which optimizes their callers in their stead: the copies this
+            // test reads are the optimize stress mode's own.
+            interpreter.set_switch_stress(false);
             let class = interpreter.load_module(&resolved);
             let Ok(subject) = interpreter.instantiate(&class, &[]) else {
                 panic!("instantiate: an error");
@@ -12077,6 +12617,10 @@ mod tests {
             interpreter.set_jit_enabled(true);
             interpreter.set_jit_stress(true);
             interpreter.set_optimize_stress(true);
+            // The switch stress mode leaves the frames here for the exit's walk,
+            // which optimizes their callers in their stead: the copies this
+            // test reads are the optimize stress mode's own.
+            interpreter.set_switch_stress(false);
             let class = interpreter.load_module(&resolved);
             let Ok(subject) = interpreter.instantiate(&class, &[]) else {
                 panic!("instantiate: an error");

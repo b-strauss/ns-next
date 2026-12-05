@@ -210,7 +210,7 @@ const KERNEL: (&str, &str) = (
 );
 
 /// The readers that record themselves, by file and signature.
-const RECORDING_READERS: [(&str, &str); 9] = [
+const RECORDING_READERS: [(&str, &str); 10] = [
     ("ns-runtime/src/jit/mod.rs", "fn stress_jit_from_env()"),
     ("ns-runtime/src/jit/mod.rs", "fn stress_exit_from_env()"),
     ("ns-runtime/src/jit/mod.rs", "fn stress_zone_from_env()"),
@@ -220,6 +220,7 @@ const RECORDING_READERS: [(&str, &str); 9] = [
         "ns-runtime/src/jit/mod.rs",
         "fn stress_invalidate_from_env()",
     ),
+    ("ns-runtime/src/jit/mod.rs", "fn stress_switch_from_env()"),
     // Reads `NS_NEXT_NO_JIT`.
     (
         "ns-runtime/src/jit/mod.rs",

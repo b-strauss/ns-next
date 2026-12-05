@@ -264,6 +264,22 @@ pub enum TraceEventKind {
     /// (`osr-refused`, its value `at=`): it goes on interpreted, and
     /// tries again after as many back jumps as compile a body.
     OsrRefused { loop_head: u32, reason: OsrRefusal },
+    /// A frame at the backward jump to `loop_head` -- interpreted, its
+    /// own body's or that of a body a caller's copy inlined -- entered the
+    /// optimized copy at the poll of that head, the copy's facts checked
+    /// against the frames, `folded` the activations between it and the
+    /// copy's frame, which the copy's frame took in
+    /// (`osr-optimized-entered`, its values `at=` and `folded=`): on-stack
+    /// replacement into optimized code.
+    OsrOptimizedEntered { loop_head: u32, folded: u16 },
+    /// A frame at the backward jump to `loop_head`, whose body or a
+    /// caller's has an optimized copy, did not enter it for `reason`
+    /// (`osr-optimized-refused`, its value `at=`): it goes on in baseline
+    /// code, and tries again a budget later. Not a trap: the copy stays.
+    OsrOptimizedRefused {
+        loop_head: u32,
+        reason: OptimizedSwitchRefusal,
+    },
     /// The body -- the recompilee -- was requested an optimization, which
     /// the next safepoint compiles (`requested`): `spent_by`'s budget ran
     /// out, and the walk up the stack from its frame stopped at the body
@@ -455,6 +471,8 @@ impl TraceEventKind {
             TraceEventKind::OsrCompiled { .. } => "osr-compiled",
             TraceEventKind::OsrEntered { .. } => "osr-entered",
             TraceEventKind::OsrRefused { .. } => "osr-refused",
+            TraceEventKind::OsrOptimizedEntered { .. } => "osr-optimized-entered",
+            TraceEventKind::OsrOptimizedRefused { .. } => "osr-optimized-refused",
             TraceEventKind::OptimizationRequested { .. } => "requested",
             TraceEventKind::OptimizationNotDue { .. } => "not-due",
             TraceEventKind::OptimizationDropped { .. } => "dropped",
@@ -584,6 +602,58 @@ pub enum OsrRefusal {
     TwinHeld,
     /// The machine code has no entry at the loop's head.
     NoEntry,
+}
+
+/// Why a frame at a backward jump did not enter the optimized copy of its
+/// body, or of a caller's that inlined it, at the poll of that loop's head
+/// (`jit::switch_into_optimized`): the first fact of the poll's
+/// (`metadata::EntryFacts`) the frames did not hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OptimizedSwitchRefusal {
+    /// No copy of the frames' has a poll at this head whose scopes they
+    /// run.
+    NoPoll,
+    /// The poll's scopes hold a block the compile eliminated, which the
+    /// frames hold as a closure, or run one.
+    EliminatedBlock,
+    /// A frame among the poll's scopes is reified, which optimized code
+    /// keeps no word for.
+    FrameReified,
+    /// An activation is not the scope the poll stops in: another body,
+    /// instruction, position, feedback base or continuation.
+    ScopeChain,
+    /// A scope's receiver, entered application or current class is not
+    /// the one the copy was compiled for.
+    ReceiverClass,
+    /// A word holds no value of the kind the copy takes its value for.
+    ValueKind,
+    /// A word holds not the constant the copy takes its value for.
+    Constant,
+    /// Two words of one value of the copy's hold different values.
+    SharedValue,
+    /// The room the copy's frame needs -- on the stack, within the depth
+    /// limit or on the native stack -- is not there.
+    NoRoom,
+    /// The frame runs against another feedback base than its copy.
+    FeedbackBase,
+}
+
+impl OptimizedSwitchRefusal {
+    /// The refusal's name, as a line spells it: kebab case.
+    pub fn name(self) -> &'static str {
+        match self {
+            OptimizedSwitchRefusal::NoPoll => "no-poll",
+            OptimizedSwitchRefusal::EliminatedBlock => "eliminated-block",
+            OptimizedSwitchRefusal::FrameReified => "frame-reified",
+            OptimizedSwitchRefusal::ScopeChain => "scope-chain",
+            OptimizedSwitchRefusal::ReceiverClass => "receiver-class",
+            OptimizedSwitchRefusal::ValueKind => "value-kind",
+            OptimizedSwitchRefusal::Constant => "constant",
+            OptimizedSwitchRefusal::SharedValue => "shared-value",
+            OptimizedSwitchRefusal::NoRoom => "no-room",
+            OptimizedSwitchRefusal::FeedbackBase => "feedback-base",
+        }
+    }
 }
 
 impl OsrRefusal {
@@ -1045,6 +1115,14 @@ pub(crate) enum PendingKind {
         loop_head: u32,
         reason: OsrRefusal,
     },
+    OsrOptimizedEntered {
+        loop_head: u32,
+        folded: u16,
+    },
+    OsrOptimizedRefused {
+        loop_head: u32,
+        reason: OptimizedSwitchRefusal,
+    },
     OptimizationRequested {
         spent_by: Rc<CompiledCode>,
         walk_end: RecompileWalkEnd,
@@ -1212,6 +1290,8 @@ impl PendingKind {
             | PendingKind::OsrCompiled { .. }
             | PendingKind::OsrEntered { .. }
             | PendingKind::OsrRefused { .. }
+            | PendingKind::OsrOptimizedEntered { .. }
+            | PendingKind::OsrOptimizedRefused { .. }
             | PendingKind::Compacted { .. }
             | PendingKind::ZoneReplaced { .. }
             | PendingKind::CacheTransition { .. }
@@ -1684,6 +1764,12 @@ fn event_kind(
         PendingKind::OsrEntered { loop_head } => TraceEventKind::OsrEntered { loop_head },
         PendingKind::OsrRefused { loop_head, reason } => {
             TraceEventKind::OsrRefused { loop_head, reason }
+        }
+        PendingKind::OsrOptimizedEntered { loop_head, folded } => {
+            TraceEventKind::OsrOptimizedEntered { loop_head, folded }
+        }
+        PendingKind::OsrOptimizedRefused { loop_head, reason } => {
+            TraceEventKind::OsrOptimizedRefused { loop_head, reason }
         }
         PendingKind::OptimizationDropped { key, cause } => {
             let (key, entered) = key_fields(key);

@@ -121,6 +121,16 @@ pub(crate) fn line(event: &TraceEvent) -> String {
             fields.value("at", loop_head);
             fields.value("reason", reason.name());
         }
+        TraceEventKind::OsrOptimizedEntered { loop_head, folded } => {
+            fields.event(event);
+            fields.value("at", loop_head);
+            fields.value("folded", folded);
+        }
+        TraceEventKind::OsrOptimizedRefused { loop_head, reason } => {
+            fields.event(event);
+            fields.value("at", loop_head);
+            fields.value("reason", reason.name());
+        }
         TraceEventKind::OptimizationRequested {
             spent_by,
             walk_end,
@@ -381,8 +391,9 @@ pub(crate) mod tests {
     use super::*;
     use ns_runtime::trace_events::{
         BodyName, CodeTier, CompactionFreeing, CompileRefusal, CompileTrigger, DeclinedStub,
-        Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, MissOutcome, OsrRefusal,
-        ProfileExit, ProfileKind, RecompileWalkEnd, RetireReason, Revival, SiteState, VacateCause,
+        Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, MissOutcome,
+        OptimizedSwitchRefusal, OsrRefusal, ProfileExit, ProfileKind, RecompileWalkEnd,
+        RetireReason, Revival, SiteState, VacateCause,
     };
 
     /// `name`, numbered as a trace's first body is.
@@ -543,6 +554,28 @@ pub(crate) mod tests {
                     },
                 ),
                 "[osr] {Demo>>loop} osr-refused at=12 reason=twin-held",
+            ),
+            (
+                about(
+                    Osr,
+                    "Demo>>loop",
+                    TraceEventKind::OsrOptimizedEntered {
+                        loop_head: 12,
+                        folded: 1,
+                    },
+                ),
+                "[osr] {Demo>>loop} osr-optimized-entered at=12 folded=1",
+            ),
+            (
+                about(
+                    Osr,
+                    "Demo>>loop",
+                    TraceEventKind::OsrOptimizedRefused {
+                        loop_head: 12,
+                        reason: OptimizedSwitchRefusal::ValueKind,
+                    },
+                ),
+                "[osr] {Demo>>loop} osr-optimized-refused at=12 reason=value-kind",
             ),
             (
                 about(
@@ -865,7 +898,7 @@ pub(crate) mod tests {
 
     /// How many kinds of event there are: one past the last index the
     /// match in `every_kind_is_listed` gives, raised with every arm added.
-    const EVENT_KINDS: usize = 30;
+    const EVENT_KINDS: usize = 32;
 
     /// Every kind of event appears in `every_event`: the match fails to
     /// compile for a kind added without its arm, and the test fails for
@@ -905,6 +938,8 @@ pub(crate) mod tests {
                 TraceEventKind::InlineDeclinedNoBody { .. } => 27,
                 TraceEventKind::Counted { .. } => 28,
                 TraceEventKind::ProfileTotal { .. } => 29,
+                TraceEventKind::OsrOptimizedEntered { .. } => 30,
+                TraceEventKind::OsrOptimizedRefused { .. } => 31,
             };
             seen.insert(index);
         }

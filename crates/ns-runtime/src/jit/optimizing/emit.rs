@@ -137,12 +137,17 @@ pub(crate) struct OptimizedBody {
 /// safepoint kept current (`metadata::poll_restores`), the frame register
 /// at the physical frame's register 0, as the poll stood, and goes on
 /// past the poll's test, so that a request standing still costs a turn
-/// of the loop, never a turn without one.
+/// of the loop, never a turn without one. A frame that did not leave the
+/// code there -- one in baseline code or the interpreter at the backward
+/// jump to the poll's loop head -- enters at the same entry once it holds
+/// `facts`, unless they refuse every such frame (`jit::switch_into_optimized`,
+/// `metadata::entry_facts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PollEntry {
     pub(crate) exit: u32,
     pub(crate) entry: u32,
     pub(crate) point: u32,
+    pub(crate) facts: std::rc::Rc<super::metadata::EntryFacts>,
     /// Whether the entry writes a value back into a frame word the
     /// collector's pre-pass may have nilled, which the tests read.
     #[cfg(test)]
@@ -159,6 +164,9 @@ pub(crate) struct EmittedPoll {
     pub(crate) exit: Label,
     pub(crate) entry: Label,
     pub(crate) point: u32,
+    /// Its position, at which the allocation recorded what is live there
+    /// (`Allocation::poll_values`).
+    pub(crate) position: u32,
     #[cfg(test)]
     pub(crate) rewrites_lost_words: bool,
     #[cfg(test)]
@@ -1792,6 +1800,7 @@ impl Emitter<'_> {
                 entry,
                 point: u32::try_from(poll.point)
                     .expect("internal: a body's points are numbered in 32 bits"),
+                position: poll.position,
                 #[cfg(test)]
                 rewrites_lost_words,
                 #[cfg(test)]

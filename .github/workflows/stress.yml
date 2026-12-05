@@ -106,7 +106,7 @@ jobs:
       fail-fast: false
       matrix:
         # `xtask/src/main.rs`'s STRESS_MODES, and the run without the JIT.
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
+        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: ubuntu-latest
     timeout-minutes: 100
     defaults:
@@ -127,7 +127,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
+        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: macos-latest
     timeout-minutes: 100
     defaults:
@@ -148,7 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, NO_JIT]
+        run: [MOVES, CACHES, COLLECT, SCAVENGE, WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE, BREAKPOINTS, STEP, INSTALL, SWITCH, NO_JIT]
     runs-on: windows-latest
     timeout-minutes: 100
     defaults:

@@ -3355,11 +3355,25 @@ fn machine_code_switch<'gc>(
                 crate::jit::resumed(mutator, activation, &code, register_base, arrived_at)
             }
             Arrival::BackEdge => {
-                crate::jit::at_back_edge(mutator, activation, &code, register_base, arrived_at)
-                    .unwrap_or(Resumption::Interpreted {
+                match crate::jit::at_back_edge(
+                    mutator,
+                    activation,
+                    &code,
+                    register_base,
+                    arrived_at,
+                    floor,
+                ) {
+                    // The frame entered: its own, or a caller's whose
+                    // optimized copy took the activations above it in.
+                    Some((entered, resumption)) => {
+                        activation = entered;
+                        resumption
+                    }
+                    None => Resumption::Interpreted {
                         activation,
                         program_counter: arrived_at,
-                    })
+                    },
+                }
             }
             Arrival::AtPoll => crate::jit::entered_at_poll(mutator, activation, register_base),
         };
