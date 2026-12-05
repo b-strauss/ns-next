@@ -88,7 +88,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
     report_line!(
         "jit: {} bodies, {} twins compiled in {:.3} ms; {} back-edge switches, \
          {} resumptions after a safepoint, {} exits; optimizer: {} requests, \
-         {} bodies optimized ({} customized copies) in {:.3} ms, \
+         {} bodies optimized ({} customized copies, {} optimized twins) in {:.3} ms, \
          {} optimized exits ({} forced, {} traps), {} abandoned, \
          {} made not entrant, {} refused for good, {} invalidated copies, \
          {} dispatched calls; inlining: {} sites inlined, {} scopes inlined, \
@@ -97,7 +97,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
          {} inlined frames materialized, {} budget exits \
          ({} recompilees above), {} poll re-entries, \
          {} poll deoptimizations, {} polls without an entry, \
-         {} optimized switches ({} folding scopes, {} refused)",
+         {} optimized switches ({} into twins, {} folding scopes, {} refused)",
         statistics.compiled_bodies,
         statistics.compiled_twins,
         statistics.compile_nanoseconds as f64 / 1_000_000.0,
@@ -107,6 +107,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.optimization_requests,
         statistics.optimized_bodies,
         statistics.customized_copies,
+        statistics.optimized_twins,
         statistics.optimize_nanoseconds as f64 / 1_000_000.0,
         statistics.optimized_exits,
         statistics.forced_exits,
@@ -128,6 +129,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.poll_deoptimizations,
         statistics.polls_without_an_entry,
         statistics.optimized_switches,
+        statistics.optimized_switches_into_twins,
         statistics.optimized_switches_folding,
         statistics.optimized_switch_refusals,
     );
