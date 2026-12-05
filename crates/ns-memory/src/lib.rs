@@ -12,9 +12,8 @@
 //! range lent with no check at all, so that the one bounds check of a
 //! stack access is the index's. The heap's young allocations bump a cursor
 //! the reservation holds (`Reservation::bump`), one comparison against a
-//! limit inside that prefix; the cursor's two words lie in place, in a
-//! cage's words page or apart (`SharedCursor`), which machine code bumps
-//! in place.
+//! limit inside that prefix; the cursor's two words lie in a cage's words
+//! page or apart (`SharedCursor`), and machine code bumps them in place.
 //!
 //! The JIT's machine code lives in a `CodeZone`, mapped twice, one view
 //! executable and one writable, and written only through its `CodeWriter`

@@ -35,10 +35,10 @@ use crate::{MemoryError, Operation, Reservation, platform, reach};
 pub const CAGE_GRANULARITY: usize = 1 << 20;
 
 /// The end of the address space a cage's base is drawn below, at most:
-/// 2^47, the default end x64 and Apple systems give a process, below which
-/// Linux places a mapping by default however wide its address space; a
-/// system that reports a smaller end (`platform::user_address_space_end`)
-/// lowers it.
+/// 2^47, the end x64 systems and macOS give a process by default, below
+/// which Linux places a mapping by default however wide its address space;
+/// a system whose end (`platform::user_address_space_end`), rounded up to
+/// a power of two, is smaller lowers it.
 const USER_ADDRESS_SPACE_END: usize = 1 << 47;
 
 /// How many random bases a cage tries before the system picks one.
@@ -280,20 +280,24 @@ impl Cage {
     }
 
     /// A cage of `size` at a base the operating system's random source
-    /// picks among the multiples of `size` in the user address space
-    /// (`USER_ADDRESS_SPACE_END`, `platform::user_address_space_end`), the
-    /// lowest and highest left out: the lowest holds the null page and,
-    /// on Windows and in a program not built position-independent, the
-    /// executable and the first heap, the highest the stack, Linux's
-    /// mapping base below it and Windows' and Apple's system libraries,
+    /// picks among the multiples of `size` below the end of the address
+    /// space -- the system's end rounded up to a power of two, at most
+    /// `USER_ADDRESS_SPACE_END`, so 2^47 on x64 Windows, Linux and macOS
+    /// and on macOS for AArch64 -- the lowest and the highest left out: the
+    /// lowest holds the null page and, on Windows, macOS and in a program
+    /// not built position-independent, the executable and the first heap;
+    /// the highest holds or touches the system's end, where the stack,
+    /// Linux's mapping base and Windows' and macOS's system libraries lie,
     /// so that a draw there would mostly be refused or crowd what grows
-    /// there. `None` -- and the system picks the base instead -- when the
+    /// there. 1,022 positions for a cage of 128 GiB under 2^47. `None` -- and the system picks the base instead -- when the
     /// address space's end is unknown or holds no candidate, the source
     /// is not ready or fails, or every one of `RANDOM_ATTEMPTS` picks is
     /// refused or occupied. The system's own pick spreads over few bases
     /// (docs/design/memory.md, "What the cage costs").
     fn reserve_at_random(size: usize) -> Option<NonNull<u8>> {
-        let end = platform::user_address_space_end()?.min(USER_ADDRESS_SPACE_END);
+        let end = platform::user_address_space_end()?
+            .checked_next_power_of_two()?
+            .min(USER_ADDRESS_SPACE_END);
         let candidates = (end / size).checked_sub(2).filter(|count| *count > 0)?;
         for _ in 0..RANDOM_ATTEMPTS {
             let mut bytes = [0; 8];
@@ -366,13 +370,19 @@ mod tests {
     #[test]
     fn a_random_base_is_a_multiple_of_the_size_inside_the_user_address_space() {
         let size = 32 * MEBIBYTE;
-        // Every system this crate supports tells its end and follows a hint
-        // to free address space, Apple's too
-        // (`prior-art/jdk/src/hotspot/os/bsd/os_bsd.cpp:1939-1943`).
-        let end = platform::user_address_space_end()
-            .expect("an address space this system tells")
-            .min(USER_ADDRESS_SPACE_END);
+        // Where the system tells no end -- Linux without `/proc` -- no base
+        // is drawn and the system picks.
+        let Some(reported) = platform::user_address_space_end() else {
+            assert!(Cage::reserve_at_random(size).is_none());
+            return;
+        };
+        let end = reported.next_power_of_two().min(USER_ADDRESS_SPACE_END);
         let mut bases = std::collections::BTreeSet::new();
+        // Windows reserves a placeholder at the requested address or
+        // refuses; Linux and macOS place a mapping without `MAP_FIXED` at a
+        // free hint (memory.md, "What the cage costs", cites XNU's source),
+        // and among some 2^22 positions of 32 MiB a free one is all but
+        // certain within eight draws.
         for _ in 0..4 {
             let base = Cage::reserve_at_random(size).expect("a random base");
             let address = base.as_ptr().addr();
@@ -494,7 +504,7 @@ mod tests {
         for offset in [
             usize::MAX - 7,
             usize::MAX - 31,
-            usize::MAX - Reservation::page_size() + 8,
+            0usize.wrapping_sub(Reservation::page_size()) + 8,
         ] {
             assert!(
                 matches!(

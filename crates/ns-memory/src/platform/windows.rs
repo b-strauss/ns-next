@@ -620,12 +620,16 @@ pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
 }
 
 /// The end of the address space a process may reserve in: one past the
-/// highest application address the system reports.
+/// highest application address the system reports. Read once: a constant
+/// of the process, which every cage asks for.
 pub(crate) fn user_address_space_end() -> Option<usize> {
-    system_info()
-        .lpMaximumApplicationAddress
-        .addr()
-        .checked_add(1)
+    static END: OnceLock<Option<usize>> = OnceLock::new();
+    *END.get_or_init(|| {
+        system_info()
+            .lpMaximumApplicationAddress
+            .addr()
+            .checked_add(1)
+    })
 }
 
 /// Reserves a cage of `size` bytes as one placeholder exactly at
@@ -702,8 +706,8 @@ pub(crate) unsafe fn divide_cage(
 /// every piece once divided, the words page among them (`Cage::words_page`).
 ///
 /// # Safety
-/// `base` is a cage `reserve_cage` or `reserve_cage_at` made; each piece's start begins a
-/// placeholder of it or a region it claimed, and nothing refers into any
+/// `base` is a cage `reserve_cage` or `reserve_cage_at` made; each
+/// piece's start begins a placeholder of it or a region it claimed, and nothing refers into any
 /// of them.
 pub(crate) unsafe fn release_cage(
     base: NonNull<u8>,

@@ -3003,25 +3003,64 @@ so a single address of one region learned gives every other's. The
 base is therefore drawn from the operating system's random source
 (`ns-memory`'s `random.rs`), the one the debugger's token comes from,
 among the multiples of the cage's size below the end of the address
-space the system gives the process, at most 2^47 -- the lowest and the
-highest left out, since the lowest holds the null page, the executable
-and the first heap, the highest the stack and the system's libraries,
-so that a draw there would mostly be refused or crowd them: 1,022
-positions under 2^47 -- and reserved there (`Cage::reserve`; `VirtualAlloc2` at the requested
+space the system gives the process, rounded up to a power of two and
+at most 2^47 -- the lowest and the highest left out, since the lowest
+holds the null page and, on Windows, macOS and in a program not built
+position-independent, the executable and the first heap, and the
+highest holds or touches the system's end, where the stack and the
+system's libraries lie, so that a draw there would mostly be refused or
+crowd them: 1,022 positions for a cage of 128 GiB under 2^47 -- and
+reserved there (`Cage::reserve`; `VirtualAlloc2` at the requested
 address on Windows, an `mmap` hint checked afterwards and never
 `MAP_FIXED` elsewhere); a position that is occupied or refused is drawn
 again, up to eight times, and then the system picks the base, as it
-picks every reservation apart. The end is the one the system reports on
-Windows; on Linux the power of two above the main thread's stack, which
-the kernel places just below the end it gives the process, so that an
-AArch64 kernel of 39 bits draws among the two positions below 2^39 but
-the lowest, where a fixed 2^47 would draw almost only refused ones; on
-Apple's systems 2^46, the width V8 draws its own random hints from
-there, an end below every Apple system's; and a system that tells none,
-or the random source not yet seeded early in a Linux boot -- it is
-asked not to wait -- leaves the base to the system's pick. XNU follows
-a hint to free address space, as HotSpot's attempt at a requested
-address relies on (`prior-art/jdk/src/hotspot/os/bsd/os_bsd.cpp:1939-1943`).
+picks every reservation apart. The end (`platform::user_address_space_end`,
+read once a process) is the one the system reports on Windows,
+`0x7FFF_FFFF_0000`, so 2^47; on Linux the end of the main thread's
+stack, which the kernel places just below the end it gives the process,
+so that an AArch64 kernel of 39 bits draws between the two of its four
+positions that are neither the lowest nor the highest, where a fixed
+2^47 would draw almost only refused ones; on macOS `MACH_VM_MAX_ADDRESS`,
+so 2^47 too; and a system that tells none -- Apple's others, whose
+default end lies below 64 GiB, or Linux without `/proc` -- or the random
+source not yet seeded early in a Linux boot -- it is asked not to wait
+-- leaves the base to the system's pick.
+
+That XNU places a mapping at a free hint is read from its source, at
+the tag `xnu-12377.121.6`:
+- `mmap` without `MAP_FIXED` takes the address as a hint and a strict
+  start, rounded up to a page
+  ([`bsd/kern/kern_mman.c`, `mmap_sanitize`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_mman.c#L249-L268)),
+  and maps with `VM_FLAGS_ANYWHERE`;
+- `vm_map_locate_space_anywhere` searches from the hint up to the end of
+  the range `vm_map_get_range` answers
+  ([`osfmk/vm/vm_map.c`, `vm_map_locate_space_anywhere`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map.c#L2711-L2736)),
+  through the first hole at or above it
+  ([`osfmk/vm/vm_map_store.c`, `vm_map_store_find_space`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map_store.c#L1683-L1710)),
+  so a free range at the hint is taken there;
+- that range is the whole map, from a page to its end, unless the map
+  uses user ranges, where an untagged anonymous mapping goes to a
+  random terabyte of data range high in the address space
+  ([`vm_map_get_range`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map.c#L2548-L2634)),
+  or guard objects, which ignore the hint
+  ([`vm_map.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map.c#L2696-L2708));
+  exec configures user ranges only for a hardened heap, platform
+  restrictions or a platform binary
+  ([`bsd/kern/kern_exec.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_exec.c#L4220-L4235)),
+  and guard objects only for a hardened process of the second version
+  or Apple's own drivers
+  ([`imgact_setup_guard_objects`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_exec.c#L1741-L1762)),
+  none of which `ns-next` is; in such a process a drawn hint below the
+  data range is moved, the check refuses it, and the system picks;
+- a 64-bit map ends at `MACH_VM_MAX_ADDRESS`: `0x7FFF_FE00_0000` for
+  AArch64 macOS
+  ([`osfmk/mach/arm/vm_param.h`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/mach/arm/vm_param.h#L134-L139),
+  the default max offset under `XNU_TARGET_OS_OSX` in
+  [`osfmk/arm64/sptm/pmap/pmap.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/arm64/sptm/pmap/pmap.c#L592-L596)),
+  `0x7FFF_FFE0_0000` for x64
+  ([`osfmk/mach/i386/vm_param.h`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/mach/i386/vm_param.h#L183-L192)),
+  above the highest drawn cage's end, `0x7FE0_0000_0000`.
+
 The system's own pick is narrow: Windows
 placed the cage at one of 16 bases in 300 processes, most of them at
 six; drawn, the cage lay at 271 distinct bases in 300 processes, what

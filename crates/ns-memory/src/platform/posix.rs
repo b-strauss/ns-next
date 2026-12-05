@@ -167,30 +167,47 @@ pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
     NonNull::new(start.as_ptr().wrapping_add(lead)).ok_or(0)
 }
 
-/// The end of the address space a process may map in, where the system
-/// can tell it: on Linux the power of two above the main thread's stack,
-/// which the kernel places just below the end of the address space it
-/// gives the process -- 2^47 on x64, 2^39 to 2^48 on AArch64 by the
-/// kernel's configuration -- read from `/proc/self/maps`; on Apple's
-/// systems 2^46, the width V8 draws its random hints from there
-/// (`prior-art/v8/src/base/platform/platform-posix.cc:411-413`), below
-/// every Apple system's end; elsewhere `None`.
+/// The end of the address space a process may map in, or an address just
+/// below it, where the system can tell it. Read once: a constant of the
+/// process, which every cage asks for.
+///
+/// - Linux and Android: the end of the main thread's stack, read from
+///   `/proc/self/maps` as bytes (a mapping's name need not be UTF-8): the
+///   kernel places that stack just below the end of the address space it
+///   gives the process -- 2^47 on x64, 2^39 to 2^48 on AArch64 by its
+///   configuration -- randomized by far less than half of it.
+/// - macOS: `MACH_VM_MAX_ADDRESS`, the end every 64-bit process's map has
+///   -- `0x7FFF_FE00_0000` on AArch64 (`arm64_pmap_max_offset_default`
+///   under `XNU_TARGET_OS_OSX`), `0x7FFF_FFE0_0000` on x64
+///   (`vm_compute_max_offset`) -- in which XNU places a mapping without
+///   `MAP_FIXED` at its hint where the range is free
+///   (docs/design/memory.md, "What the cage costs", has the sources).
+/// - Elsewhere, Apple's other systems among them, whose default end lies
+///   below 64 GiB: `None`.
 pub(crate) fn user_address_space_end() -> Option<usize> {
-    if cfg!(target_vendor = "apple") {
-        return Some(1 << 46);
-    }
-    if !cfg!(any(target_os = "linux", target_os = "android")) {
-        return None;
-    }
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-    let stack = maps
-        .lines()
-        .find(|line| line.trim_end().ends_with("[stack]"))?;
-    let range = stack.split_whitespace().next()?;
-    let (_, end) = range.split_once('-')?;
-    usize::from_str_radix(end, 16)
-        .ok()?
-        .checked_next_power_of_two()
+    static END: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *END.get_or_init(|| {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            /// `MACH_VM_MAX_ADDRESS` on macOS for AArch64.
+            const MACOS_AARCH64_END: usize = 0x7FFF_FE00_0000;
+            return Some(MACOS_AARCH64_END);
+        }
+        if cfg!(target_os = "macos") {
+            /// `MACH_VM_MAX_ADDRESS` on macOS for x64.
+            const MACOS_X64_END: usize = 0x7FFF_FFE0_0000;
+            return Some(MACOS_X64_END);
+        }
+        if !cfg!(any(target_os = "linux", target_os = "android")) {
+            return None;
+        }
+        let maps = std::fs::read("/proc/self/maps").ok()?;
+        let stack = maps
+            .split(|byte| *byte == b'\n')
+            .find(|line| line.trim_ascii_end().ends_with(b"[stack]"))?;
+        let range = stack.split(|byte| *byte == b' ').next()?;
+        let end = range.split(|byte| *byte == b'-').nth(1)?;
+        usize::from_str_radix(std::str::from_utf8(end).ok()?, 16).ok()
+    })
 }
 
 /// Reserves a cage of `size` bytes exactly at `address`, by a hint the
