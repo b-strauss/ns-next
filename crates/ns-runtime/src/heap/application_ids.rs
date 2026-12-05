@@ -1,7 +1,8 @@
 //! What machine code reads of each application, by application index, in
 //! a reservation of its own (`docs/design/execution.md`, "Sends in machine
 //! code", "Stage 4: closures, non-local return, allocation and the
-//! barrier"): a row of sixteen words (`RowWord`), ten of them used.
+//! barrier"): a row of sixty-four words, nine fixed words (`RowWord`) and
+//! the primary display's thirty-two entries from word `DISPLAY_WORD` on.
 //!
 //! - The instances dispatch id. The megamorphic stub finds a `super` or
 //!   private lexical send's key -- S's or N's application, which its cell
@@ -18,19 +19,22 @@
 //! - The flags (`ROW_FLAG_VALUE_SLOTS`).
 //! - The display (`MixinApplication::display`): its length, the
 //!   application's own word, its superclass's, its jump pointer and that
-//!   pointer's length, and the address of the primary display, from
-//!   which a compiled prologue decides whether a receiver has the level
-//!   its frame is entered at as `Heap::receiver_has_level` does
-//!   (`docs/design/object-model.md`, "The display"). The primary
-//!   display stays in the application's own allocation, as long as its
-//!   chain up to `PRIMARY_DISPLAY` entries, which the application table's
-//!   `Rc` keeps for as long as the row names it and which nothing ever
-//!   writes: rows of a fixed size would make every application pay for
-//!   the longest, and machine code only reads it, through a pointer no
-//!   Rust reference to `Mutator` covers
-//!   (`r[vm.machine.machine-words-outside-mutator]`). A vacant row's
-//!   length is 0, which no display has, so that machine code follows no
-//!   word of one.
+//!   pointer's length, and the primary display itself, inline, its entry
+//!   at depth `d` the word `DISPLAY_WORD + d`, every entry past the
+//!   application's own depth 0 -- HotSpot's `_primary_supers` in the
+//!   klass, which its `check_klass_subtype_fast_path` reads at the
+//!   superclass's `_super_check_offset` (`docs/design/object-model.md`,
+//!   "The display"). A compiled prologue decides whether a receiver has
+//!   the level its frame is entered at, as `Heap::receiver_has_level`
+//!   does, by one load of the receiver's row at the level's depth and a
+//!   compare with the level's word: a 0, which no application word is,
+//!   says a shallower application, or a vacant row, whose words are all
+//!   0, so that machine code follows no word of one. Inline, the display
+//!   costs every application its thirty-two words, 512 bytes a row
+//!   committed where 128 were: a pointer to a display in the
+//!   application's own allocation put a dependent load at a distance no
+//!   layout fixed into every check, and a row's address alone now
+//!   decides where every word the check reads lies.
 //!
 //! The table is a copy of what the application table records, written
 //! wherever a row of it is: `Heap::register_application` writes the row
@@ -80,10 +84,13 @@ pub(crate) enum RowWord {
     Jump = 7,
     /// The length of the jump pointer's application, a plain number.
     JumpLength = 8,
-    /// The address of the primary display's first entry, or 0 for a
-    /// vacant row.
-    Primary = 9,
 }
+
+/// The word of a row holding the primary display's entry at depth 0, the
+/// entry at depth `d` lying `d` words past it: the start of the row's
+/// third cache line, so that the fixed words and the display's first
+/// sixteen entries never share one.
+pub(crate) const DISPLAY_WORD: usize = 16;
 
 #[cfg(ns_jit)]
 impl RowWord {
@@ -93,12 +100,15 @@ impl RowWord {
     }
 }
 
-/// The words of a row: the ten `RowWord`s and six unused, so that a row's
-/// offset is a shift of its index.
-const ROW_WORDS: usize = 16;
+/// The words of a row: the nine `RowWord`s, seven unused -- the last of
+/// them, just before the display, read as the entry of a vacant level's
+/// length 0, which must stay 0 -- the display's
+/// `PRIMARY_DISPLAY` entries and sixteen unused, so that a row's offset
+/// is a shift of its index.
+const ROW_WORDS: usize = 64;
 
 /// How far an application index is shifted to be its row's byte offset.
-pub(crate) const ROW_SHIFT: u8 = 7;
+pub(crate) const ROW_SHIFT: u8 = 9;
 
 /// The bytes of one row.
 const ROW_BYTES: usize = ROW_WORDS * 8;
@@ -111,7 +121,8 @@ const _: () = assert!(
         && RowWord::SlotBase as usize == 2
         && RowWord::Flags as usize == 3
         && RowWord::Length as usize == 4
-        && (RowWord::Primary as usize) < ROW_WORDS
+        && (RowWord::JumpLength as usize) < DISPLAY_WORD
+        && DISPLAY_WORD + crate::mixin::PRIMARY_DISPLAY <= ROW_WORDS
 );
 
 /// The flag of an application whose instances' slots take §3.1.1's
@@ -168,17 +179,17 @@ impl Row {
         words[RowWord::Parent as usize] = self.parent_word;
         words[RowWord::Jump as usize] = self.jump_word;
         words[RowWord::JumpLength as usize] = u64::from(self.display.jump_length);
-        words[RowWord::Primary as usize] = if self.display.primary.is_empty() {
-            0
-        } else {
-            self.display.primary.as_ptr() as u64
-        };
+        // An entry past the application's own depth stays 0.
+        let own = usize::try_from(self.display.length)
+            .unwrap_or(usize::MAX)
+            .min(crate::mixin::PRIMARY_DISPLAY);
+        words[DISPLAY_WORD..DISPLAY_WORD + own].copy_from_slice(&self.display.primary[..own]);
         words
     }
 }
 
-/// The most rows the table records: room for 4,194,304 applications, 512
-/// MiB of address space, past the ids the header word's 22-bit guard
+/// The most rows the table records: room for 4,194,304 applications, 2
+/// GiB of address space, committed as applications are registered, past the ids the header word's 22-bit guard
 /// field can mint (`DispatchId::LIMIT`), so that only applications
 /// without an id of their own fall past it.
 const CAPACITY_ROWS: usize = 1 << 22;

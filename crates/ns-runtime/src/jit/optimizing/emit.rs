@@ -255,6 +255,9 @@ pub(in crate::jit) fn emit(
         body,
         &root.snapshot.facts,
         past_checks.map(|(_, label)| label),
+        root.snapshot
+            .customization
+            .map(|customization| customization.entered_level),
     );
     let mut emitter = Emitter {
         past_checks: past_checks.map(|(last, label)| (first, last, label)),
@@ -2153,6 +2156,10 @@ mod tests {
                 entered: id,
             },
             own_slot_base: 3,
+            entered_level: crate::jit::macro_assembler::KnownLevel {
+                word: 0x39,
+                length: 3,
+            },
         });
         snapshot
     }

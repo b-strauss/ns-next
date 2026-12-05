@@ -3168,13 +3168,30 @@ already. Nothing changes it after; it is never written to an image, and
 a load derives it as it derives the applications. Machine code reads it
 from the application's row (`heap/application_ids.rs`), which holds the
 length, the application's own word, its superclass's, its jump pointer
-and that one's length, and the address of the primary display, which
-stays in the application's own allocation and is never written: a
-compiled
+and that one's length, and the primary display itself, inline, every
+entry past the application's own depth 0, as HotSpot's klass holds
+`_primary_supers` (decided with the user on 2026-12-05). A compiled
 prologue records the guard of a receiver that has the entered level
-(`MacroAssembler::jump_unless_display_holds`), the walk past thirty-two a
-short loop over rows, so that the own-slots leaf is left to a receiver
-that lacks the level or holds its successor. Optimized code reaches the
+(`MacroAssembler::jump_unless_display_holds`) by HotSpot's fast path
+(`prior-art/jdk`, `cpu/x86/macroAssembler_x86.cpp`,
+`check_klass_subtype_fast_path`, at the superclass's
+`_super_check_offset`): one load of the receiver's row at the level's
+depth and a compare with the level's word, a shallower receiver's 0 and
+a vacant row's never equal to it; the level's depth is read from its own
+row in baseline code and is a constant of a customized optimized copy,
+which knows the level it is entered at
+(`optimizing::snapshot::Customization`), as HotSpot's compiled code
+knows the superclass it tests. The walk past thirty-two is a short loop
+over rows, so that the own-slots leaf is left to a receiver that lacks
+the level or holds its successor. The row first held a pointer to a
+primary display in the application's own allocation, so that a shallow
+application paid only for its depth, at the cost of a dependent load of
+an address no layout fixed in every check; inline, the check reads one
+word at the row's address plus a constant, and the thirty-two entries
+cost 512 bytes committed per application where 128 were, a reservation
+of 2 GiB for the table's 4,194,304 rows, committed as applications are
+registered and given back past the bound after a full collection
+(`heap/limits.rs`). Optimized code reaches the
 same check: an initializer's optimized copy is entered through the
 prologue every compiled initializer shares, and the inlining plan
 inlines no initializer invocation, so that no inlined scope of an

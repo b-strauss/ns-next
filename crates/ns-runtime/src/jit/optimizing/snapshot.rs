@@ -968,13 +968,36 @@ pub(crate) struct SiteFacts {
 }
 
 /// What a customized copy is compiled for (`docs/design/execution.md`,
-/// "Speculation", "Own slots at fixed offsets"): its key, and the own
-/// slot base of the application the key enters at, which fixes the
-/// absolute index of every own slot the body addresses.
+/// "Speculation", "Own slots at fixed offsets"): its key, and of the
+/// application the key enters at the own slot base, which fixes the
+/// absolute index of every own slot the body addresses, and the
+/// application word and display length, which make the level the
+/// prologue's check of the receiver's display reads a constant
+/// (`MacroAssembler::jump_unless_display_holds`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Customization {
     pub(crate) key: CustomizationKey,
     pub(crate) own_slot_base: u32,
+    pub(crate) entered_level: crate::jit::macro_assembler::KnownLevel,
+}
+
+impl Customization {
+    /// The customization of a copy for `key`, entered at `entered`;
+    /// `None` where its slot base fits no field,
+    /// which no application of this heap has.
+    pub(crate) fn entered_at(
+        key: CustomizationKey,
+        entered: &crate::mixin::MixinApplication,
+    ) -> Option<Customization> {
+        Some(Customization {
+            key,
+            own_slot_base: u32::try_from(entered.own_slot_base).ok()?,
+            entered_level: crate::jit::macro_assembler::KnownLevel {
+                word: crate::heap::Heap::application_word_of(entered),
+                length: entered.display.length,
+            },
+        })
+    }
 }
 
 /// A body as the optimizing compiler reads it, taken at a safepoint.

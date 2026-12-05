@@ -30,7 +30,7 @@ use crate::trace_events::Annotation;
 
 use super::baseline::{BodyAssembler, BodyRole, Lowering};
 use super::leaves::Leaf;
-use super::macro_assembler::{MacroAssembler, Operand};
+use super::macro_assembler::{KnownLevel, MacroAssembler, Operand};
 use super::optimizing::snapshot::{BodyFacts, SnapshotInstruction};
 use super::stubs::{BlockWord, ExitKind};
 
@@ -96,7 +96,12 @@ const _: () = assert!(
 /// (`Heap::synchronize_depth_limit`); a stress
 /// mode's hold leaves it, and the frames it lets nest take the hold at
 /// their polls.
-pub(super) fn prologue(body: &mut BodyAssembler, facts: &BodyFacts, past_checks: Option<Label>) {
+pub(super) fn prologue(
+    body: &mut BodyAssembler,
+    facts: &BodyFacts,
+    past_checks: Option<Label>,
+    entered_level: Option<KnownLevel>,
+) {
     let role = body.role;
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
@@ -185,7 +190,13 @@ pub(super) fn prologue(body: &mut BodyAssembler, facts: &BodyFacts, past_checks:
         current_class,
     );
     if facts.addresses_own_slots {
-        own_slot_words(macro_assembler, facts.argument_count, scratch, end);
+        own_slot_words(
+            macro_assembler,
+            facts.argument_count,
+            scratch,
+            end,
+            entered_level,
+        );
     }
     let assembler = macro_assembler.assembler();
     let header_end = facts.argument_count + HEADER_REGISTERS;
@@ -342,20 +353,23 @@ fn record_counted(macro_assembler: &mut MacroAssembler, argument_count: u16) {
 /// otherwise, a successor's level included, so that the first own-slot
 /// access takes the cold check, which records its guard
 /// (`jit::baseline`'s own-slot templates). Written here, once, rather than by the exit's walk, which
-/// would throw a recorded guard away (`Heap::write_machine_frame`).
+/// would throw a recorded guard away (`Heap::write_machine_frame`). A
+/// customized copy knows the level it is entered at, `entered_level`,
+/// whose word and depth its display check takes as constants.
 /// Clobbers the flags, `scratch` and `spare`.
 fn own_slot_words(
     macro_assembler: &mut MacroAssembler,
     argument_count: u16,
     scratch: Register,
     spare: Register,
+    entered_level: Option<KnownLevel>,
 ) {
     let roles = macro_assembler.roles();
     let layout = Heap::machine_layout();
-    let (guard, entered_level) = Heap::own_slot_registers(argument_count);
-    let (guard, entered_level) = (
+    let (guard, entered_word) = Heap::own_slot_registers(argument_count);
+    let (guard, entered_word) = (
         frame_slot(roles.frame, guard),
-        frame_slot(roles.frame, entered_level),
+        frame_slot(roles.frame, entered_word),
     );
     let (none_word, unregistered_word) = Heap::machine_own_slot_words();
     let none_word = i32::try_from(none_word).expect("internal: the guard none is a small word");
@@ -367,7 +381,7 @@ fn own_slot_words(
     assembler.jump_if(Condition::NotEqual, registered);
     assembler.move_immediate(scratch, unregistered_word);
     assembler.bind(registered);
-    assembler.store(Width::Word64, entered_level, scratch);
+    assembler.store(Width::Word64, entered_word, scratch);
     assembler.store_immediate32(guard, none_word);
     macro_assembler.jump_unless_object(receiver, recorded);
     let assembler = macro_assembler.assembler();
@@ -387,7 +401,13 @@ fn own_slot_words(
     assembler.compare(spare, scratch);
     assembler.jump_if(Condition::Equal, matched);
     // An inherited level: the receiver's display at the level's depth.
-    macro_assembler.jump_unless_display_holds(spare, scratch, entered_level, recorded);
+    macro_assembler.jump_unless_display_holds(
+        spare,
+        scratch,
+        entered_word,
+        entered_level,
+        recorded,
+    );
     let assembler = macro_assembler.assembler();
     assembler.bind(matched);
     assembler.move_register(spare, receiver);

@@ -6373,8 +6373,7 @@ fn recompilable(
     // As `optimize` customizes the copy for the key the request names.
     let customization = key.and_then(|key| {
         let application = current_class.and_then(|class| heap.class_application(class))?;
-        let own_slot_base = u32::try_from(application.own_slot_base).ok()?;
-        Some(optimizing::snapshot::Customization { key, own_slot_base })
+        optimizing::snapshot::Customization::entered_at(key, &application)
     });
     Some(Recompilable {
         code,
@@ -6827,10 +6826,8 @@ fn optimize(
     // index holds, is compiled as the shared body is: its own-slot
     // instructions keep their templates, which find the base and check
     // the guard, and are right for any key.
-    let customization = key.and_then(|key| {
-        let own_slot_base = u32::try_from(entered.upgrade()?.own_slot_base).ok()?;
-        Some(optimizing::snapshot::Customization { key, own_slot_base })
-    });
+    let customization = key
+        .and_then(|key| optimizing::snapshot::Customization::entered_at(key, &*entered.upgrade()?));
     let started = std::time::Instant::now();
     let tree = optimizing::tree::SnapshotTree::take(
         code,

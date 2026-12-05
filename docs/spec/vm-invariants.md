@@ -2827,10 +2827,7 @@ with relaxed order but for the request word's atomic changes, the entry
 block, eden's cursor, the cells, the id and entry tables, the budget
 rows and the reservations of the object space and the activation stack,
 whose addresses come from each reservation's own base, no view of a
-reservation alive while machine code runs; and the applications'
-primary displays, which machine code only reads, in allocations of
-their own that nothing writes while an application table's row names
-them.
+reservation alive while machine code runs.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.object`](language/semantics.md#r-semantics.object)
@@ -3103,7 +3100,10 @@ application's slot base and instance header, is written when its
 application is registered, set to the id that names no application when
 a full collection reclaims it, and never otherwise changes -- an edit
 makes a new application -- its header word 0 wherever the allocation
-would make no ordinary instance; an index past the rows recorded or a
+would make no ordinary instance, and its display's entries past its
+application's own depth 0, as every word of a vacant row is, so that the
+level check's one load at a level's depth never matches a shallower
+receiver; an index past the rows recorded or a
 word that is no small integer names no application and goes to a leaf
 that decides.
 

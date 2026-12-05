@@ -342,10 +342,11 @@ pub(crate) const OPTIMIZED_COPIES_SHRINK: Shrink = Shrink {
     threshold: 1 << 20,
     headroom: 512 << 10,
 };
-/// The application id table's pair.
+/// The application id table's pair: 8,192 rows above the high mark and
+/// 4,096 kept, of 512 bytes each since the display lies inline.
 pub(crate) const APPLICATION_IDS_SHRINK: Shrink = Shrink {
-    threshold: 1 << 20,
-    headroom: 512 << 10,
+    threshold: 4 << 20,
+    headroom: 2 << 20,
 };
 /// The code zone's pair, for its 16 MiB by default.
 pub(crate) const CODE_ZONE_SHRINK: Shrink = Shrink {

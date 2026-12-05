@@ -1521,8 +1521,8 @@ pub(crate) struct Display {
     /// own depth and `PRIMARY_DISPLAY - 1`: `min(length, PRIMARY_DISPLAY)`
     /// entries, so that a shallow application pays for its own depth
     /// only, and those past `PRIMARY_DISPLAY` share their superclass's.
-    /// Machine code reads them through the address its row records, which
-    /// stays valid while the application lives and is never written.
+    /// Its application id table row copies them inline
+    /// (`heap/application_ids.rs`), where machine code reads them.
     pub(crate) primary: Rc<[u64]>,
     /// The ancestor the jump pointer names, `None` for a root: the
     /// superclass's jump's jump where the superclass's jump spans as many

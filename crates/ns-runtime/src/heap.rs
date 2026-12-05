@@ -982,8 +982,9 @@ pub(crate) struct MachineLayout {
     pub(crate) application_jump_displacement: i32,
     /// A row's jump length's displacement from the row.
     pub(crate) application_jump_length_displacement: i32,
-    /// A row's primary display address's displacement from the row.
-    pub(crate) application_primary_displacement: i32,
+    /// The displacement from a row of its primary display's entry at
+    /// depth 0, the entry at depth `d` lying `d` words past it.
+    pub(crate) application_display_displacement: i32,
     /// How many ancestors a primary display holds at most.
     pub(crate) application_primary_length: i32,
     /// The header word's format bits of a class object, under
@@ -2862,6 +2863,16 @@ pub(crate) fn nil_word() -> u64 {
 /// at `index`, which a display's entries are (`MixinApplication::display`).
 fn application_word(index: ApplicationIndex) -> u64 {
     count_word(index.index()).bits()
+}
+
+impl Heap<'_> {
+    /// The word a class object of `application` holds in its application
+    /// field, which machine code compares as a constant of a customized
+    /// copy (`jit::optimizing::snapshot::Customization`).
+    #[cfg(ns_jit)]
+    pub(crate) fn application_word_of(application: &crate::mixin::MixinApplication) -> u64 {
+        application_word(application.index())
+    }
 }
 
 fn count_value<'gc>(count: usize) -> Value<'gc> {
@@ -11349,7 +11360,8 @@ impl<'gc> Heap<'gc> {
             application_jump_displacement: application_ids::RowWord::Jump.displacement(),
             application_jump_length_displacement: application_ids::RowWord::JumpLength
                 .displacement(),
-            application_primary_displacement: application_ids::RowWord::Primary.displacement(),
+            application_display_displacement: i32::try_from(application_ids::DISPLAY_WORD * 8)
+                .expect("internal: the display lies within the row"),
             application_primary_length: i32::try_from(crate::mixin::PRIMARY_DISPLAY)
                 .expect("internal: the primary display's length is small"),
             class_format: small(header::CLASS_BITS),

@@ -2073,7 +2073,7 @@ and the stress runs check that each bound is lowered before its pages go:
 | the machine entry table | 1 MiB / 512 KiB | the code table's length after its truncation | the committed rows and their machine word `MachineEntryRows`, which the closure stubs compare an id with |
 | the optimization budget rows | the machine entry table's pair | the code table's length after its truncation | nothing: every budget word was pointed at a row of an id the table holds before ([execution.md](execution.md), "The optimizing tier's foundation", "The budget") |
 | the dispatching rows (48 MiB reserved) | the machine entry table's pair (`OPTIMIZED_COPIES_SHRINK`) | the blocks of the code table's ids after its truncation | nothing: every body's dispatching word was pointed at a block of an id the table holds before, which a debug build checks ([execution.md](execution.md), "Speculation", "The dispatching entry") |
-| the application id table | 1 MiB / 512 KiB | the rows recorded after the application rows' truncation | nothing: machine code's bound, `ApplicationIdRows`, is the rows recorded, which the truncation lowered |
+| the application id table (2 GiB reserved) | 4 MiB / 2 MiB, 8,192 and 4,096 rows of 512 bytes | the rows recorded after the application rows' truncation | nothing: machine code's bound, `ApplicationIdRows`, is the rows recorded, which the truncation lowered |
 | the literal table (128 MiB reserved) | the machine entry table's pair | the table's end after the free of dead bodies' ranges gave its free tail back | nothing: every row past the end is empty and no living body's code names one |
 | the code zone (16 MiB by default) | 2 MiB / 1 MiB | the zone's next offset, after its compaction slid the survivors down ([execution.md](execution.md), "The code zone") | the writer's committed end (`CodeWriter::decommit_above`) |
 
@@ -2912,7 +2912,8 @@ no handle, so nothing traces it.
 
 Machine code reads what it needs of an application by its index
 (`r[vm.machine.application-id-table]`; `heap/application_ids.rs`): one
-`Reservation` of 2^22 rows of four words,
+`Reservation` of 2^22 rows of sixty-four words, 2 GiB of address space
+committed as applications are registered, 512 bytes each,
 its address and the number of rows recorded in the machine words
 (`ApplicationIds`, `ApplicationIdRows`). Row `index` holds, of application
 `index`:
@@ -2924,7 +2925,12 @@ its address and the number of rows recorded in the machine words
    needs an overflow word (`application_ids::Row::instance_header`);
 3. its own slot base (`MixinApplication::own_slot_base`);
 4. its flags, bit 0 set when its instances' slots take §3.1.1's
-   check of what a value's slot may hold (`inherits_value`).
+   check of what a value's slot may hold (`inherits_value`);
+5. its display (`mixin::Display`): its length, its own word, its
+   superclass's, its jump pointer and that one's length, and from word
+   16 on the primary display's thirty-two entries inline, 0 past its own
+   depth, which a compiled prologue's level check reads
+   (object-model.md, "The display").
 
 The megamorphic stub reads the id at a `super` or private lexical site,
 whose guard is S's or N's application word while the global cache is

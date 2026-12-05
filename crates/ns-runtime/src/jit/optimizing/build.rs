@@ -4766,6 +4766,10 @@ mod tests {
                 entered: DispatchId::from_bits(7),
             },
             own_slot_base: 3,
+            entered_level: crate::jit::macro_assembler::KnownLevel {
+                word: 0x39,
+                length: 3,
+            },
         }
     }
 

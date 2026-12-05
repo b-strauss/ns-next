@@ -624,6 +624,18 @@ pub(crate) enum FloatOperand {
     FloatOrSmallInteger,
 }
 
+/// The level a customized copy is entered at, whose word and display
+/// length its prologue's check of the receiver's display takes as
+/// constants (`MacroAssembler::jump_unless_display_holds`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct KnownLevel {
+    /// The application word, as a class object's application field holds
+    /// it.
+    pub(crate) word: u64,
+    /// The display's length, the application's depth plus one.
+    pub(crate) length: u32,
+}
+
 /// Code placed after the body's last instruction, out of the straight
 /// line: the paths a check takes only when it fails.
 #[derive(Clone, Copy, Debug)]
@@ -4032,81 +4044,115 @@ impl MacroAssembler {
     /// `application` holds has the application whose word `level` holds,
     /// which `level_word` holds too, among its ancestors, itself included,
     /// and jumps to `missing` otherwise, as `Heap::receiver_has_level`
-    /// decides (`mixin::Display`): the level's length compared, then the
-    /// primary display's entry, or, for a level past it, a walk up the
-    /// rows (`heap/application_ids.rs`) that takes the jump pointer where
-    /// it lands no shallower than the level and the superclass otherwise,
-    /// O(log depth) hops, kept in the straight line: out of it, as a cold
-    /// path, the two taken jumps of every walk made a 40-deep chain's
-    /// instantiation 2.5% slower than inline, while the straight line it
-    /// saved made no measured program faster and the code no smaller. An
-    /// application word that is no `SmallInteger` -- the `nil` of a class
-    /// object without an application -- jumps to `missing`, as the heap's
-    /// decision answers `false` for it; `level` is always one, the entered
-    /// level's word or the unregistered index's, which no row holds
-    /// (`Heap::machine_own_slot_words`). A word past the rows' bound, or a vacant row, whose length is
-    /// 0, jumps to `missing` before any word of it is followed, and so does
-    /// a row shallower than the level, so that the walk ends whatever the
-    /// rows hold. Clobbers the flags, `application`, `level` and the idiom
-    /// scratch register.
+    /// decides (`mixin::Display`), in HotSpot's form
+    /// (`check_klass_subtype_fast_path` over `_primary_supers`): the
+    /// receiver's row read at the level's depth, the display's entry
+    /// inline in it (`heap/application_ids.rs`), compared with the level's
+    /// word -- an entry past the receiver's own depth, and every word of a
+    /// vacant row, is 0, which no level's word is -- and, for a level past
+    /// the primary display, a walk up the rows that takes the jump pointer
+    /// where it lands no shallower than the level and the superclass
+    /// otherwise, O(log depth) hops, kept in the straight line: out of it,
+    /// as a cold path, the two taken jumps of every walk made a 40-deep
+    /// chain's instantiation 2.5% slower than inline, while the straight
+    /// line it saved made no measured program faster and the code no
+    /// smaller.
+    ///
+    /// With `known`, the level a customized copy is entered at
+    /// (`optimizing::snapshot::Customization`), its word and length are
+    /// constants: `level` is compared with the word, a level that is not
+    /// it jumps to `missing`, and the level's row is never read. Without
+    /// it the level's length is read from its row, a vacant one or one
+    /// past the bound jumping to `missing`.
+    ///
+    /// An application word that is no `SmallInteger` -- the `nil` of a
+    /// class object without an application -- jumps to `missing`, as the
+    /// heap's decision answers `false` for it; `level` is always one, the
+    /// entered level's word or the unregistered index's, which no row
+    /// holds (`Heap::machine_own_slot_words`). A word past the rows'
+    /// bound jumps to `missing` before any word of it is read, and so
+    /// does a row shallower than the level in the walk, so that the walk
+    /// ends whatever the rows hold. Clobbers the flags, `application`,
+    /// `level` and the idiom scratch register.
     pub(crate) fn jump_unless_display_holds(
         &mut self,
         application: Register,
         level: Register,
         level_word: Memory,
+        known: Option<KnownLevel>,
         missing: Label,
     ) {
         let layout = crate::heap::Heap::machine_layout();
         let word_at = |base: Register, displacement: i32| Memory { base, displacement };
+        let primary_length = u32::try_from(layout.application_primary_length)
+            .expect("internal: the primary display's length is positive");
+        if let Some(known) = known {
+            let word = i32::try_from(known.word)
+                .expect("internal: an application word is a small immediate");
+            self.assembler.compare_immediate(level, word);
+            self.assembler.jump_if(Condition::NotEqual, missing);
+        }
         self.assembler
             .test_immediate(application, layout.small_integer_tag);
         self.assembler.jump_if(Condition::Equal, missing);
         self.assembler
             .shift_right_arithmetic(application, layout.tag_bits);
         self.load_application_row(application, missing);
+        if let Some(known) = known {
+            if known.length == 0 {
+                self.assembler.jump(missing);
+            } else if known.length <= primary_length {
+                // The entry at the level's depth, its length less one, a
+                // displacement of the code.
+                let entry = layout.application_display_displacement
+                    + i32::try_from(known.length - 1).expect("internal: a short depth")
+                        * DISPLAY_ENTRY_BYTES;
+                self.assembler
+                    .compare_memory(level, word_at(application, entry));
+                self.assembler.jump_if(Condition::NotEqual, missing);
+            } else {
+                self.assembler
+                    .move_immediate(level, u64::from(known.length));
+                self.emit_display_walk(application, level, missing);
+                self.assembler.compare_memory(application, level_word);
+                self.assembler.jump_if(Condition::NotEqual, missing);
+            }
+            return;
+        }
         self.assembler
             .shift_right_arithmetic(level, layout.tag_bits);
         self.load_application_row(level, missing);
         let assembler = &mut self.assembler;
-        let (deep, compare) = (assembler.label(), assembler.label());
+        let (deep, done) = (assembler.label(), assembler.label());
         assembler.load(
             Width::Word64,
             level,
             word_at(level, layout.application_length_displacement),
         );
-        assembler.compare_immediate(level, 0);
-        assembler.jump_if(Condition::Equal, missing);
-        // Unsigned: a level deeper than the application is none of its
-        // ancestors.
-        assembler.compare_memory(
-            level,
-            word_at(application, layout.application_length_displacement),
-        );
-        assembler.jump_if(Condition::Above, missing);
         assembler.compare_immediate(level, layout.application_primary_length);
         assembler.jump_if(Condition::Above, deep);
-        // The primary display's entry at the level's depth, its length
-        // less one: the application is at least as deep, so its display
-        // holds that entry.
-        assembler.load(
-            Width::Word64,
-            application,
-            word_at(application, layout.application_primary_displacement),
-        );
+        // The entry at the level's depth, its length less one; a vacant
+        // level's length 0 reads the word before the display, which no row
+        // writes and so holds 0, as a level that is none.
         assembler.shift_left(level, DISPLAY_ENTRY_SHIFT);
         assembler.add(application, level);
         assembler.load(
             Width::Word64,
             application,
-            word_at(application, -DISPLAY_ENTRY_BYTES),
+            word_at(
+                application,
+                layout.application_display_displacement - DISPLAY_ENTRY_BYTES,
+            ),
         );
-        assembler.jump(compare);
+        assembler.compare_memory(application, level_word);
+        assembler.jump_if(Condition::NotEqual, missing);
+        assembler.jump(done);
         assembler.bind(deep);
         self.emit_display_walk(application, level, missing);
         let assembler = &mut self.assembler;
-        assembler.bind(compare);
         assembler.compare_memory(application, level_word);
         assembler.jump_if(Condition::NotEqual, missing);
+        assembler.bind(done);
     }
 
     /// The walk of `jump_unless_display_holds` for a level past the
@@ -5298,7 +5344,7 @@ mod encoding_tests {
 mod tests {
     use ns_assembler::{Memory, Register};
 
-    use super::{Abi, ObjectSize, Roles};
+    use super::{Abi, KnownLevel, ObjectSize, Roles};
     use crate::jit::stubs::testing::Machine;
     use crate::jit::stubs::{ExitKind, MachineExit};
 
@@ -6123,10 +6169,9 @@ mod tests {
 
     /// The application id table of a chain of `depth` applications, row
     /// `index` the application at depth `index`, each with its length, own
-    /// word, parent, jump pointer and primary display as
-    /// `Heap::display_over` makes them, and the primary displays the rows
-    /// point at, which the table's user keeps alive.
-    fn chain_rows(depth: usize) -> (Vec<u64>, Vec<Vec<u64>>) {
+    /// word, parent, jump pointer and primary display, inline, as
+    /// `Heap::display_over` makes them.
+    fn chain_rows(depth: usize) -> Vec<u64> {
         let layout = crate::heap::Heap::machine_layout();
         let words = 1usize << (layout.application_row_shift - 3);
         let word = |displacement: i32| usize::try_from(displacement / 8).expect("in the row");
@@ -6149,13 +6194,6 @@ mod tests {
             });
             jumps.push(jump);
         }
-        let primaries: Vec<Vec<u64>> = (0..depth)
-            .map(|index| {
-                (0..=index.min(primary_length - 1))
-                    .map(|ancestor| number(ancestor as u64))
-                    .collect()
-            })
-            .collect();
         let mut table = vec![0u64; depth * words];
         for index in 0..depth {
             let row = &mut table[index * words..(index + 1) * words];
@@ -6168,16 +6206,24 @@ mod tests {
                 row[word(layout.application_jump_displacement)] = number(jump as u64);
                 row[word(layout.application_jump_length_displacement)] = jump_length as u64;
             }
-            row[word(layout.application_primary_displacement)] =
-                primaries[index].as_ptr().expose_provenance() as u64;
+            let display = word(layout.application_display_displacement);
+            for ancestor in 0..=index.min(primary_length - 1) {
+                row[display + ancestor] = number(ancestor as u64);
+            }
         }
-        (table, primaries)
+        table
     }
 
     /// Whether `jump_unless_display_holds` falls through for the
-    /// application word `application` and the level word `level`,
-    /// against `table` of `rows` rows.
-    fn display_holds(application: u64, level: u64, table: &[u64], rows: u64) -> bool {
+    /// application word `application` and the level word `level`, the
+    /// level `known` to the code or read, against `table` of `rows` rows.
+    fn display_holds(
+        application: u64,
+        level: u64,
+        known: Option<KnownLevel>,
+        table: &[u64],
+        rows: u64,
+    ) -> bool {
         let [first, second] = scratch();
         let mut machine = machine_with_rows(table, rows);
         let body = machine.body(|macro_assembler| {
@@ -6185,7 +6231,7 @@ mod tests {
             macro_assembler.load_frame_register(first, 1);
             macro_assembler.load_frame_register(second, 2);
             let level_word = macro_assembler.frame_slot(2);
-            macro_assembler.jump_unless_display_holds(first, second, level_word, missing);
+            macro_assembler.jump_unless_display_holds(first, second, level_word, known, missing);
             macro_assembler.exit(ExitKind::Reexecute, 1);
             macro_assembler.assembler().bind(missing);
             macro_assembler.exit(ExitKind::Reexecute, 2);
@@ -6203,50 +6249,68 @@ mod tests {
 
     /// Machine code's display check answers as `Heap::receiver_has_level`
     /// over a chain deeper than the primary display, at every pair of an
-    /// application and a level, through the primary entry inline and the
-    /// walk out of the straight line, and refuses an application word
-    /// that is no `SmallInteger` -- a class object's `nil` -- a vacant row
-    /// and a word past the rows, without following any of them.
+    /// application and a level, through the display's entry inline in the
+    /// row and the walk past it, with the level read from its row and
+    /// with the level a customized copy knows; and refuses an application
+    /// word that is no `SmallInteger` -- a class object's `nil` -- a level
+    /// other than the known one, a vacant row and a word past the rows,
+    /// without following any of them.
     // spec: vm.dispatch.class-chain-is-application-chain
     #[test]
     fn the_display_check_answers_every_level_of_a_chain_and_refuses_a_word_it_cannot_follow() {
         const DEPTH: usize = 80;
-        let (mut table, primaries) = chain_rows(DEPTH);
+        let mut table = chain_rows(DEPTH);
         let rows = DEPTH as u64;
+        let known = |level: usize| {
+            Some(KnownLevel {
+                word: number(level as u64),
+                length: u32::try_from(level + 1).expect("small"),
+            })
+        };
         for application in 0..DEPTH {
             for level in 0..DEPTH {
-                assert_eq!(
-                    display_holds(
-                        number(application as u64),
-                        number(level as u64),
-                        &table,
-                        rows
-                    ),
-                    level <= application,
-                    "application {application}, level {level}"
-                );
+                for knowing in [None, known(level)] {
+                    assert_eq!(
+                        display_holds(
+                            number(application as u64),
+                            number(level as u64),
+                            knowing,
+                            &table,
+                            rows
+                        ),
+                        level <= application,
+                        "application {application}, level {level}, known {knowing:?}"
+                    );
+                }
             }
         }
-        assert!(!display_holds(NIL, number(0), &table, rows), "nil");
+        for knowing in [None, known(0)] {
+            assert!(!display_holds(NIL, number(0), knowing, &table, rows), "nil");
+            assert!(
+                !display_holds(number(rows), number(0), knowing, &table, rows),
+                "an application past the rows"
+            );
+        }
         assert!(
-            !display_holds(number(5), number(rows), &table, rows),
+            !display_holds(number(5), number(rows), None, &table, rows),
             "a level past the rows"
         );
         assert!(
-            !display_holds(number(rows), number(0), &table, rows),
-            "an application past the rows"
+            !display_holds(number(5), number(2), known(3), &table, rows),
+            "a level other than the known one"
         );
         let words = 1usize << (crate::heap::Heap::machine_layout().application_row_shift - 3);
         table[3 * words..4 * words].fill(0);
         assert!(
-            !display_holds(number(40), number(3), &table, rows),
+            !display_holds(number(40), number(3), None, &table, rows),
             "a vacant level"
         );
-        assert!(
-            !display_holds(number(3), number(0), &table, rows),
-            "a vacant application"
-        );
-        drop(primaries);
+        for knowing in [None, known(0)] {
+            assert!(
+                !display_holds(number(3), number(0), knowing, &table, rows),
+                "a vacant application"
+            );
+        }
     }
 
     /// A machine whose application id table is `table`, of `rows` rows.

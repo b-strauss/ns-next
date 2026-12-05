@@ -1338,7 +1338,7 @@ pub(crate) fn compile(
         // `CheckAppliedClause`, whose start every body has, a return at
         // least following the run.
         let past_checks = body.starts.get(facts.clause_checks as usize).copied();
-        sends::prologue(&mut body, &facts, past_checks);
+        sends::prologue(&mut body, &facts, past_checks, None);
     }
     let mut exits = Vec::with_capacity(usize::from(count));
     let mut transfers = Vec::with_capacity(usize::from(count));
