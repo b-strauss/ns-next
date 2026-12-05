@@ -2585,7 +2585,9 @@ instruction, so that a poll's head is never an inlined scope's entry,
 which a poll describes at the sender's send. A refused frame goes on in
 baseline code, the copy kept, and tries again a budget later -- but a
 frame reified among the activations a copy would inline, which none
-takes while it lives, is not sent to try, nor a frame at its body's
+takes while it lives, is not sent to try, nor a reified frame its own
+copy can never take -- the copy's twin refused for good, or no poll of
+the copy's own scope taking frames --, nor a frame at its body's
 entry, which stands at no loop's head; the activations the copy inlined
 are taken out of the stack's bookkeeping as a poll's re-entry takes
 them.

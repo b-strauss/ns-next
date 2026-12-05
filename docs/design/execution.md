@@ -13744,7 +13744,13 @@ without a loop is never sent to the interpreter for a switch it cannot
 make; such a run-out arms the plain wait without an exit
 (`rearm_without_switch`), as before a copy could be switched into. A
 reified frame running its baseline twin runs out as any frame does and
-switches into its copy's optimized twin (below). A frame below a
+switches into its copy's optimized twin (below) -- but where its own copy
+can never take it, the copy holding neither a twin nor the recipe to
+compile one, its twin refused for good, or no poll of the copy's own
+scope taking frames, its run-out arms the plain wait without an exit
+(`reified_beyond_its_copy`, reading the frame's reified word, which only
+a twin's code writes), so that such a frame is not sent to the
+interpreter at every budget to be refused there. A frame below a
 caller's copy that inlines it runs out as before and the walk's request
 is dropped where the exit's `switch_candidate` finds such a copy above
 the run's base (`JitState::run_floor`, as `at_back_edge`'s search), none
@@ -13885,8 +13891,9 @@ scopes, which optimized code keeps no reified word for; the refusal
 `frame-reified` remains for such a chain -- a reified frame a caller's
 copy would fold in, which still takes its own copy's twin -- and for a
 copy whose twin was refused or found no room, the zone then compacted as
-for any compile. A frame the debugger may write goes on interpreted, as
-every such frame does (`r[vm.machine.written-frame-goes-on-interpreted]`);
+for any compile; once refused, a twin is never compiled again for that
+copy, and its frames' run-outs no longer exit (above). A frame the
+debugger may write goes on interpreted, as every such frame does (`r[vm.machine.written-frame-goes-on-interpreted]`);
 a frame a debugger's stop only read, which the stop reified, switches
 into the twin. The lean copy's code, its return path among it, is
 unchanged.

@@ -1766,6 +1766,11 @@ pub(crate) struct JitState {
     /// (`MacroAssembler::set_refuse_poll_entries`).
     #[cfg(all(test, ns_jit))]
     pub(crate) refuse_poll_entries: bool,
+    /// Whether every optimized twin compiled from now on is refused, as
+    /// a compile the zone could never hold is, so that a test reaches a
+    /// copy whose twin was refused for good (`optimized_twin`).
+    #[cfg(all(test, ns_jit))]
+    pub(crate) refuse_optimized_twins: bool,
     /// What a test records of every exit's stack and every leaf's frame,
     /// once it asks (`inlining_tests`).
     #[cfg(all(test, ns_jit))]
@@ -2244,6 +2249,8 @@ impl JitState {
             before_poll_reentry: None,
             #[cfg(all(test, ns_jit))]
             refuse_poll_entries: false,
+            #[cfg(all(test, ns_jit))]
+            refuse_optimized_twins: false,
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
@@ -3515,6 +3522,8 @@ impl JitState {
             before_poll_reentry: None,
             #[cfg(all(test, ns_jit))]
             refuse_poll_entries: false,
+            #[cfg(all(test, ns_jit))]
+            refuse_optimized_twins: false,
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
@@ -6159,7 +6168,11 @@ pub(crate) fn budget_spent(
         // The frame leaves for the interpreter, whose next backward jump
         // switches it into the copy (`at_back_edge`), under any stress
         // mode -- where it can switch at all.
-        Due::Switch if spend == Spend::BackJump && mutator.jit.switch_enabled => {
+        Due::Switch
+            if spend == Spend::BackJump
+                && mutator.jit.switch_enabled
+                && !reified_beyond_its_copy(mutator, index, frame_address, &code, frame) =>
+        {
             mutator.jit.switch_exit = true;
             true
         }
@@ -6240,6 +6253,54 @@ fn optimization_due<'gc>(
     } else {
         Due::Optimize
     }
+}
+
+/// Whether the frame at `frame_address`, of the receiver and current
+/// class `frame` names, running the body at `index` in `bodies` of
+/// `code`, is reified and its own copy can never take it: a reified frame
+/// switches only into its own copy's optimized twin (`twin_wanted`), so
+/// none takes it where the copy has neither a twin nor the recipe to
+/// compile one from -- its twin refused for good -- or no poll of its
+/// own scope's that takes frames at all, every one holding a block the
+/// compile eliminated. Such a frame is not sent to the interpreter to be
+/// refused at every run-out, but waits the plain wait in its baseline
+/// code. Only a twin's code runs a reified frame, and only its frame's
+/// reified word is read (`Heap::machine_frame_reified`).
+#[cfg(ns_jit)]
+fn reified_beyond_its_copy<'gc>(
+    mutator: &Mutator<'gc>,
+    index: u32,
+    frame_address: u64,
+    code: &Rc<CompiledCode>,
+    frame: Option<(Value<'gc>, Option<ClassReference<'gc>>)>,
+) -> bool {
+    let reifies = mutator
+        .jit
+        .live_body(index)
+        .is_some_and(|body| body.reifies);
+    if !reifies
+        || !mutator
+            .heap
+            .machine_frame_reified(frame_address, code.argument_count)
+    {
+        return false;
+    }
+    let key = frame.and_then(|(receiver, current_class)| {
+        CustomizationKey::of_activation(&mutator.heap, receiver, current_class)
+    });
+    let copy = match key {
+        Some(key) => mutator.jit.copy_of(code, key),
+        None => mutator.jit.optimized(code),
+    };
+    copy.is_some_and(|copy| {
+        let twin_possible = copy.optimized_twin.is_some() || copy.twin_recipe.is_some();
+        // A chain of one scope is the copy's own frame's alone.
+        let takes_frames = copy
+            .polls
+            .iter()
+            .any(|poll| !poll.facts.refused && poll.facts.scopes.len() == 1);
+        !(twin_possible && takes_frames)
+    })
 }
 
 /// Arms `code`'s budget for the next try of a frame of it to switch into
@@ -7665,6 +7726,12 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
         settings.futures_exit,
         recipe.speculation,
     );
+    #[cfg(test)]
+    let compiled = if mutator.jit.refuse_optimized_twins {
+        Err(Refusal::TooLarge)
+    } else {
+        compiled
+    };
     let installation = compiled.and_then(|mut optimized| {
         let metadata = optimized_metadata(&mutator.heap, &mut optimized)?;
         // Freed with its copy, it depends on nothing of its own.

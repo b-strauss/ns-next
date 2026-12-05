@@ -3188,3 +3188,80 @@ mod polls {
         assert!(statistics.materialized_blocks >= 1, "{statistics:?}");
     }
 }
+
+/// `run` makes a block every turn, which reifies its frame, through a
+/// loop long enough for hundreds of its budgets to run out once its copy
+/// is installed.
+const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 1.
+          block
+        |
+        [index <= 200000] whileTrue: [
+          block:: [sum:: sum + index].
+          block value.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+/// A reified frame whose copy's optimized twin was refused for good --
+/// the test's refusal standing for a twin the zone could never hold -- is
+/// sent to the interpreter to switch once, compiling the twin it is
+/// refused, and never again: every later run-out of its budget waits the
+/// plain wait in its baseline twin (`jit::reified_beyond_its_copy`).
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_reified_frame_whose_twin_was_refused_is_not_sent_again() {
+    let module = ns_syntax::parse(A_LOOP_MAKING_A_BLOCK).expect("parse");
+    let resolved = crate::resolve(
+        module,
+        A_LOOP_MAKING_A_BLOCK.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_caches(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_enabled(true);
+    interpreter.set_optimization_budget(5_000);
+    interpreter.enter(|mutator| mutator.jit.refuse_optimized_twins = true);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let before = interpreter.jit_statistics();
+    let answer = expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let statistics = interpreter.jit_statistics();
+    let answer = interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        crate::ValueKind::SmallInteger(integer) => integer,
+        _ => panic!("run: expected a small integer"),
+    });
+    assert_eq!(answer, 200_000 * 200_001 / 2);
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_str()
+            .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
+            && !value.is_empty()
+            && value != "0"
+    });
+    if a_stress_mode_is_on {
+        return;
+    }
+    let exits = statistics.budget_exits - before.budget_exits;
+    assert!(
+        statistics.optimized_bodies > before.optimized_bodies,
+        "the copy is installed: {statistics:?}"
+    );
+    assert_eq!(statistics.optimized_twins, before.optimized_twins);
+    assert!(exits < 10, "not sent at every run-out: {exits} exits");
+}

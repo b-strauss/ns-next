@@ -12364,6 +12364,24 @@ impl<'gc> Heap<'gc> {
         ))
     }
 
+    /// Whether the frame machine code runs whose register 0 lies at
+    /// `frame_address`, a body taking `argument_count` arguments, is
+    /// reified: its header's `frame_header::REIFIED` word names a frame
+    /// object. Only for a frame running code that reifies its frame -- a
+    /// twin's -- which writes the word at its push or transfer: lean
+    /// code's frame is never reified, and a release build's lean push
+    /// leaves the word unwritten. The budget leaf reads it for a frame no
+    /// optimized copy may take (`jit::budget_spent`). `false` for an
+    /// address outside the stack's committed words.
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_frame_reified(&self, frame_address: u64, argument_count: u16) -> bool {
+        let Ok(reified) = u16::try_from(frame_header::REIFIED) else {
+            unreachable!("internal: the header's words are numbered from 0 to 12");
+        };
+        self.machine_frame_word(frame_address, argument_count + reified)
+            .is_some_and(|word| word.object_offset().is_some())
+    }
+
     /// The word of `register` of the frame whose register 0 lies at
     /// `frame_address`, `None` outside the stack's committed words.
     #[cfg(ns_jit)]

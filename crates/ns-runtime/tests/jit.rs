@@ -1260,6 +1260,49 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `run` makes a block every turn, which reifies its frame, and hands
+/// `check:with:` another, which its copy eliminates and which the copy's
+/// poll at the loop's head holds: no poll of the copy takes a frame, so
+/// that neither the copy nor its optimized twin can ever take `run`'s.
+const A_REIFIED_FRAME_NO_POLL_TAKES: &str = indoc! {"
+    class Subject = Object new () (
+      check: value with: block = (
+        block value: value.
+      )
+      public run = (
+        |
+          index ::= 0.
+          kept
+        |
+        [index < 100000] whileTrue: [
+          kept:: [index].
+          index:: index + 1.
+          self check: index with: [:value | value].
+        ].
+        ^kept value.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A reified frame whose own copy can never take it -- no poll of the
+    /// copy takes frames -- is not sent to the interpreter at every budget
+    /// to find no copy there: its run-outs wait the plain wait in its
+    /// baseline twin.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_reified_frame_no_copy_takes_is_not_sent_to_switch(lowering) {
+        let (answers, statistics, _) = run_optimizing(A_REIFIED_FRAME_NO_POLL_TAKES, lowering, 1);
+        assert_eq!(answers, vec![100_000]);
+        if pins_the_tiers(lowering) {
+            assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switches, 0, "{statistics:?}");
+            // The exits of the run-outs that asked for the copies, not
+            // one at each of the hundreds of run-outs after them.
+            assert!(statistics.budget_exits < 10, "{statistics:?}");
+        }
+    }
+}
+
 /// `run` makes two blocks over `sum` before its loop, which reifies its
 /// frame, keeps them in slots, and adds every index through one of them;
 /// `afterwards`, sent after `run` returned, adds through the one and
