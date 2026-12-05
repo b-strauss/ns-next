@@ -2734,7 +2734,8 @@ object space" below), eden's top is that reservation's bump cursor
 ([execution.md](execution.md), "Representation"); the heap's application
 id table is a third and the inline caches' cells a fourth, both read by
 machine code ("The cells' reservation", "The application id table"
-below). `Reservation` is not
+below); every one of them, the JIT's tables and the code zone lie at
+fixed offsets of one cage ("The cage" below). `Reservation` is not
 `Send` or `Sync`, since it holds a `NonNull`, and nothing needs it to be:
 both belong to one `Heap`,
 and an interpreter, which holds `Rc`s throughout, is not `Send` either.
@@ -2876,6 +2877,127 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   native stack are read there too (`native_stack.rs`), for the entry's
   check of its room ([execution.md](execution.md), "The native stack
   carries the return addresses").
+
+### The cage
+
+Every region machine code reads or writes by address -- the object
+space, the activation stack, the application id table, the cells, the
+literal rows, the machine entry table, the optimization budgets, the
+optimized copies' table and both views of the code zone -- lies at a
+fixed offset of one reservation of an interpreter's, the cage
+(`ns_memory::Cage`, `crates/ns-memory/src/cage.rs`; the offsets in
+`heap/layout.rs`; `r[vm.heap.fixed-layout]`). The cage is 128 GiB of
+address space, the least power of two that holds the regions' 85 GiB,
+and its base a multiple of that, so the operating system's address
+space layout randomization still picks the base -- among the 1,024
+such bases of a 47-bit user space -- but no longer any region's place
+relative to another's. Each region is claimed whole by one
+`Reservation` or one zone at a time, and given back with its pages
+decommitted, so a region claimed again reads zeros as a fresh
+reservation does; the cage lasts as long as its last claim. A
+reservation of another size than its region's -- a test's smaller
+stack, an object space halved after a refusal -- a second zone made
+while the first lives, and every region where no cage could be reserved
+(an address-space limit, Windows before 10 version 1803, a 32-bit
+target) are reserved apart, as they were before the cage. The cage
+commits nothing, so it costs address space and page-table entries for
+nothing but what the regions commit.
+
+**Why the layout is fixed: the processor's store-to-load prediction.**
+On the Core Ultra 9 285K the benchmarks are measured on, D40 of the
+leaves' benchmarks -- an initializer chain forty levels deep, each level
+running the level check (object-model.md, "The display") -- ran in 255 ms
+in some processes and 560 or 714 ms in others, the same machine code
+executing at an IPC of 2.0 instead of 5.4. Which one a process got was
+decided by where the system placed the activation stack and the
+application id table: forcing their bases (a debug patch of
+`platform::reserve`) made it reproducible, and it depended on the
+exclusive or of the two bases alone, not on their difference -- equal
+differences with different exclusive ors ran fast and slow, equal
+exclusive ors at different bases ran alike. The slow exclusive ors were
+those whose value of `((x >> 12) ^ (x >> 28)) & 0xffff` fell among the
+page numbers the two regions' hot loads and stores span: bits 12 to 27
+and 28 to 43 of an address folded into sixteen bits, bits 40 and 43
+taking part and bits 44 and 46 not, every prediction of the model
+confirmed by a layout forced to test it (bit 16 or bit 24 added to a
+slow exclusive or made it fast, `0x2a0030000` and `0x3a0020000`, which
+fold to the slow `0x1a`, were slow, `0x2b0030000`, folding to the fast
+`0x1b`, fast). That is a memory-dependence predictor indexed by a fold
+of the address bits: a load from the table whose page folds to the same
+value as a store's to the stack is predicted to depend on it and waits.
+Removing the level check's dependent pair of table loads -- the level's
+length, then the receiver row's entry at it -- removed most of the
+penalty, and the residual 20 to 40 ms came from the other table loads
+of an initializer, the slot base and the flags; the frame's own reload
+of the level word was not involved. Before the display moved inline
+into the rows (object-model.md, "The display"), 23% of unforced D40
+processes ran at about 745 ms; with it, 4 of 30 at about 355 ms; with
+the cage, 0 of 30.
+
+The offsets therefore put every region at a multiple of 256 MiB plus a
+sixteenth of that times a value of its own, distinct for every region:
+bits 24 to 27 of any two regions' addresses differ, those are the bits
+that fold into the top four of the hash, and so no two pages that each
+lie within the first 16 MiB of their region -- the nursery, the stack's
+hot frames, every table's first rows -- fold to the same value. The
+cage's base, a multiple of its size, folds the same into every address
+and drops out. The activation stack, whose stores are the hottest,
+differs in the top bit, 128 MiB of pages, from every region but the
+code zone's writable view, which only Rust writes through:
+
+| Region | Offset | Bits 24 to 27 | Capacity |
+|---|---|---|---|
+| object space | 0 | 0 | 64 GiB |
+| activation stack | 64 GiB + 128 MiB | 8 | 16 GiB |
+| application id table | 80 GiB + 320 MiB | 4 | 2 GiB |
+| cells | 82 GiB + 544 MiB | 2 | 1 GiB + 64 MiB |
+| literal rows | 83 GiB + 784 MiB | 1 | 128 MiB |
+| machine entry table | 84 GiB + 96 MiB | 6 | 32 MiB |
+| optimization budgets | 84 GiB + 304 MiB | 3 | 9 MiB |
+| optimized copies' table | 84 GiB + 592 MiB | 5 | 49 MiB |
+| code zone, executable view | 84 GiB + 880 MiB | 7 | 128 MiB |
+| code zone, writable view | 85 GiB + 192 MiB | 12 | 128 MiB |
+
+A test pins the offsets (`heap/layout.rs`), and a compile-time check the
+rule.
+
+What the cage leaves open: what machine code reads and writes by address
+outside it -- the native stack, and in the Rust heap eden's bump cursor,
+the machine words and the entry block -- still lies wherever the system
+and the allocator put it, so its pages can still fold onto a region's.
+T9 of the leaves' benchmarks -- two million instantiations of a class of
+nine mixin levels -- ran at 260 to 280 ms instead of 189 in about one
+process of sixteen with the cage, against none of 120 before it,
+interleaved with the build before; at a forced cage base the slow
+processes came and went, so the other side of the collision lies
+outside the cage. Recording the cursor's place pointed at it (8 of the
+23 processes whose cursor lay at byte `0x490` of its page were slow, 1
+of the 127 elsewhere), but moving the cursor into a region of the cage
+left 11 of 120 slow, so the cursor was not the cause alone, and the
+colliding pair is not identified (`OPEN-WORK.md`). The hash's width beyond bit 46 and its use of the low twelve bits
+were not measured; another processor's predictor may fold other bits,
+which a layout fixed once is still the right shape for: its offsets are
+one table to change.
+
+**On each system.** Windows reserves the cage as one placeholder aligned
+by `VirtualAlloc2`'s address requirements, as HotSpot reserves an
+aligned heap (`prior-art/jdk/src/hotspot/os/windows/os_windows.cpp:3451-3483`),
+and splits it into a placeholder per region and per gap, as the code
+zone already splits its views; a region is claimed by replacing its
+placeholder with an ordinary reservation (`MEM_REPLACE_PLACEHOLDER`) and
+given back by decommitting it and freeing it back to a placeholder
+(`MEM_PRESERVE_PLACEHOLDER`); a zone's views split their region's
+placeholder into chunks and coalesce them again when the zone goes
+(`MEM_COALESCE_PLACEHOLDERS`). POSIX reserves twice the size inaccessible
+and unmaps what lies outside the aligned range, as HotSpot does
+(`prior-art/jdk/src/hotspot/os/posix/os_posix.cpp:515-522`); a region
+needs no claiming, is given back by mapping fresh inaccessible pages over
+it, and a zone maps its memory object over its regions with `MAP_FIXED`.
+Apple's AArch64 maps a zone's one `MAP_JIT` view where the kernel puts
+it, apart from the cage. The prior art for one reservation divided at
+fixed offsets is V8's pointer-compression cage, HotSpot's compressed
+class space reserved beside the heap, and Cog's one memory holding its
+spaces; none of them chose its offsets for the store-to-load predictor.
 
 ### The cells' reservation
 

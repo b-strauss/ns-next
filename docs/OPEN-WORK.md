@@ -2807,6 +2807,15 @@ constructs not built yet, each a rule whose identifier holds the segment
 
 ## Unexplained measurements and unmeasured decisions
 
+- **T9's rare slow processes with the cage**: about one process in
+  sixteen runs T9 of the leaves' benchmarks at 260 to 280 ms instead of
+  189 since the reservations lie in one cage, against none of 120
+  before; the other side of the collision lies outside the cage -- the
+  native stack, or eden's bump cursor, the machine words or the entry
+  block in the Rust heap -- and moving the cursor alone into the cage
+  did not remove it ([memory.md](design/memory.md), "The cage"). Open:
+  find the pair, by recording the addresses of all four per process,
+  and give it a fixed place.
 - **The dev profile at `opt-level = 2`** instead of 1, a question of the
   stress runs' cost: estimated by the
   second profile of the stress runs (before that round's work) at about

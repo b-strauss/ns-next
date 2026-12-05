@@ -90,6 +90,9 @@ pub(crate) const VACANT: u64 = u64::MAX;
 /// code by its dispatching entry, its word naming the vacant block.
 const CAPACITY_IDS: usize = 1 << 18;
 
+/// The bytes the table reserves, a block past the last for the vacant one.
+pub(super) const RESERVATION_BYTES: usize = (CAPACITY_IDS + 1) * BLOCK_BYTES;
+
 /// The least a growth commits.
 const MINIMUM_GROWTH: usize = 64 << 10;
 
@@ -118,10 +121,15 @@ pub(crate) struct OptimizedCopies {
 impl OptimizedCopies {
     /// Reserves the table and commits its vacant block. A refusal is
     /// running out of memory, as the object space's is.
-    pub(crate) fn new() -> OptimizedCopies {
-        let bytes = (CAPACITY_IDS + 1) * BLOCK_BYTES;
-        let reservation =
-            Reservation::reserve(bytes).unwrap_or_else(|_| super::out_of_memory(bytes));
+    pub(crate) fn new(layout: &super::layout::Layout) -> OptimizedCopies {
+        let bytes = RESERVATION_BYTES;
+        let reservation = layout
+            .reserve(
+                super::layout::Region::OptimizedCopies,
+                bytes,
+                Reservation::reserve,
+            )
+            .unwrap_or_else(|_| super::out_of_memory(bytes));
         let mut table = OptimizedCopies {
             reservation,
             committed: 0,
@@ -300,7 +308,7 @@ mod tests {
             threshold: page,
             headroom: page,
         };
-        let mut table = OptimizedCopies::new();
+        let mut table = OptimizedCopies::new(&crate::heap::layout::Layout::apart());
         let kept = table.block_address(2);
         table.write(kept, &[[11, 3, 0x3000]]);
         let far = table.block_address(20_000);
@@ -327,7 +335,7 @@ mod tests {
     /// names it until it is pointed matches no receiver.
     #[test]
     fn a_block_holds_its_last_rows_and_the_vacant_block_none() {
-        let mut table = OptimizedCopies::new();
+        let mut table = OptimizedCopies::new(&crate::heap::layout::Layout::apart());
         let vacant = table.vacant_address();
         table.write(vacant, &[[7, 9, 0x1000]]);
         assert!(table.rows(vacant).is_empty());

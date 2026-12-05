@@ -382,8 +382,15 @@ struct Family {
 }
 
 impl InlineCaches {
+    /// `new_in` apart from any cage. For tests.
+    #[cfg(test)]
     pub(crate) fn new() -> InlineCaches {
-        let mut cells = Cells::new();
+        InlineCaches::new_in(&crate::heap::layout::Layout::apart())
+    }
+
+    /// Empty caches whose cells lie in `layout`'s region of them.
+    pub(crate) fn new_in(layout: &crate::heap::layout::Layout) -> InlineCaches {
+        let mut cells = Cells::new_in(layout);
         cells.vacate_global_rows(0..GLOBAL_CACHE_ENTRIES);
         InlineCaches {
             sites: Vec::new(),

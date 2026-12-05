@@ -194,6 +194,9 @@ impl Row {
 /// without an id of their own fall past it.
 const CAPACITY_ROWS: usize = 1 << 22;
 
+/// The bytes the table reserves.
+pub(super) const RESERVATION_BYTES: usize = CAPACITY_ROWS * ROW_BYTES;
+
 /// The least a growth commits.
 const MINIMUM_GROWTH: usize = 64 << 10;
 
@@ -214,10 +217,15 @@ pub(crate) struct ApplicationIds {
 impl ApplicationIds {
     /// Reserves the table, committing none of it. A refusal is running
     /// out of memory, as the object space's is.
-    pub(crate) fn new() -> ApplicationIds {
-        let bytes = CAPACITY_ROWS * ROW_BYTES;
-        let reservation =
-            Reservation::reserve(bytes).unwrap_or_else(|_| super::out_of_memory(bytes));
+    pub(crate) fn new(layout: &super::layout::Layout) -> ApplicationIds {
+        let bytes = RESERVATION_BYTES;
+        let reservation = layout
+            .reserve(
+                super::layout::Region::ApplicationIds,
+                bytes,
+                Reservation::reserve,
+            )
+            .unwrap_or_else(|_| super::out_of_memory(bytes));
         ApplicationIds {
             reservation,
             committed: 0,

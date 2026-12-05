@@ -139,6 +139,82 @@ pub(crate) unsafe fn release(address: *mut u8, bytes: usize) {
     debug_assert!(answer == 0, "munmap failed: {}", errno());
 }
 
+/// Reserves a cage of `size` bytes aligned to `size`: twice the size
+/// reserved, as HotSpot reserves an aligned heap
+/// (`prior-art/jdk/src/hotspot/os/posix/os_posix.cpp:515-522`),
+/// and what lies outside the aligned range unmapped again.
+///
+/// # Safety
+/// None beyond the call itself; `size` is a power of two, a multiple of
+/// the page size.
+pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
+    let span = size.checked_mul(2).ok_or(libc::ENOMEM)?;
+    // SAFETY: as for `reserve`.
+    let start = unsafe { reserve(span) }?;
+    let start_address = start.as_ptr().addr();
+    let lead = start_address.next_multiple_of(size) - start_address;
+    let trail = span - lead - size;
+    // SAFETY: both ranges lie inside the mapping just made, which nothing
+    // refers into; unmapping them leaves the aligned range alone.
+    unsafe {
+        if lead > 0 {
+            libc::munmap(start.as_ptr().cast(), lead);
+        }
+        if trail > 0 {
+            libc::munmap(start.as_ptr().wrapping_add(lead + size).cast(), trail);
+        }
+    }
+    NonNull::new(start.as_ptr().wrapping_add(lead)).ok_or(0)
+}
+
+/// Nothing: a cage's pages are one inaccessible mapping, of which any
+/// range is claimed by using it.
+///
+/// # Safety
+/// None.
+pub(crate) unsafe fn divide_cage(
+    _base: NonNull<u8>,
+    _size: usize,
+    _pieces: &[std::ops::Range<usize>],
+) -> Result<(), i32> {
+    Ok(())
+}
+
+/// Unmaps a cage.
+///
+/// # Safety
+/// `base` is a cage `reserve_cage` made, `size` long, nothing refers into
+/// it and no region of it is claimed.
+pub(crate) unsafe fn release_cage(
+    base: NonNull<u8>,
+    size: usize,
+    _pieces: &[std::ops::Range<usize>],
+) {
+    // SAFETY: as the caller guarantees.
+    unsafe { release(base.as_ptr(), size) };
+}
+
+/// Nothing: the region's pages are inaccessible already, as a fresh
+/// reservation's are.
+///
+/// # Safety
+/// None.
+pub(crate) unsafe fn claim_region(_address: *mut u8, _bytes: usize) -> Result<(), i32> {
+    Ok(())
+}
+
+/// Gives a region back to the cage: its pages replaced with fresh
+/// inaccessible ones, so that the next claim finds what a fresh
+/// reservation holds.
+///
+/// # Safety
+/// The range is a claimed region of a cage, and nothing refers into it.
+pub(crate) unsafe fn return_region(address: *mut u8, bytes: usize) {
+    // SAFETY: as the caller guarantees.
+    let answer = unsafe { decommit(address, bytes) };
+    debug_assert!(answer.is_ok(), "giving a region back failed: {answer:?}");
+}
+
 /// The lowest address of the running thread's stack, as its attributes
 /// report it (`pthread_getattr_np`; since glibc 2.27 the guard lies below
 /// what it reports). `None` when the call fails.
@@ -263,6 +339,9 @@ pub(crate) fn executable_view_is_writable(_mapping: &CodeMapping, _committed: us
 pub(crate) struct CodeMapping {
     pub(crate) executable: NonNull<u8>,
     pub(crate) writable: NonNull<u8>,
+    /// Whether the views lie in a cage's regions, to which unmapping
+    /// gives them back as inaccessible pages rather than unmapping them.
+    caged: bool,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     descriptor: libc::c_int,
 }
@@ -326,6 +405,59 @@ fn shared_memory_object() -> Result<libc::c_int, i32> {
 /// holds. `bytes` is a multiple of the page size.
 #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
 pub(crate) unsafe fn map_code(bytes: usize) -> Result<CodeMapping, i32> {
+    // SAFETY: no address is given, so the kernel picks fresh ones.
+    unsafe { map_code_at(None, bytes) }
+}
+
+/// Whether a code zone's two views may lie in a cage: everywhere but on
+/// Apple's AArch64, whose one `MAP_JIT` view the kernel places itself.
+pub(crate) const CODE_ZONE_IN_CAGE: bool =
+    !cfg!(all(target_vendor = "apple", target_arch = "aarch64"));
+
+/// `map_code`, the two views mapped in place at the starts of two of a
+/// cage's regions, at least `bytes` long each.
+///
+/// # Safety
+/// Both ranges lie inside one cage this crate reserved, are claimed by the
+/// caller alone and map nothing yet; `bytes` is a multiple of the page size.
+#[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+pub(crate) unsafe fn map_code_in_cage(
+    executable: *mut u8,
+    _executable_capacity: usize,
+    writable: *mut u8,
+    _writable_capacity: usize,
+    bytes: usize,
+) -> Result<CodeMapping, i32> {
+    // SAFETY: the caller guarantees both ranges are its own and unmapped.
+    unsafe { map_code_at(Some((executable, writable)), bytes) }
+}
+
+/// Never called: `CODE_ZONE_IN_CAGE` is false here.
+///
+/// # Safety
+/// None.
+#[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
+pub(crate) unsafe fn map_code_in_cage(
+    _executable: *mut u8,
+    _executable_capacity: usize,
+    _writable: *mut u8,
+    _writable_capacity: usize,
+    _bytes: usize,
+) -> Result<CodeMapping, i32> {
+    Err(libc::ENOTSUP)
+}
+
+/// Maps a zone's two views of `bytes`, where the kernel picks or, given
+/// `places`, at those two addresses, replacing the cage's inaccessible
+/// pages there.
+///
+/// # Safety
+/// As `map_code`, or as `map_code_in_cage` given `places`.
+#[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
+unsafe fn map_code_at(
+    places: Option<(*mut u8, *mut u8)>,
+    bytes: usize,
+) -> Result<CodeMapping, i32> {
     let descriptor = shared_memory_object()?;
     let close = |code: i32| {
         // SAFETY: the descriptor is ours and nothing else uses it.
@@ -338,31 +470,42 @@ pub(crate) unsafe fn map_code(bytes: usize) -> Result<CodeMapping, i32> {
     if unsafe { libc::ftruncate(descriptor, length) } != 0 {
         return Err(close(errno()));
     }
-    let map = |protection: libc::c_int| {
-        // SAFETY: a null hint lets the kernel choose the address; a shared
-        // mapping of our own object touches nothing else we own.
-        let address = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                bytes,
-                protection,
-                libc::MAP_SHARED,
-                descriptor,
-                0,
-            )
+    let map = |place: *mut u8, protection: libc::c_int| {
+        let flags = if place.is_null() {
+            libc::MAP_SHARED
+        } else {
+            libc::MAP_SHARED | libc::MAP_FIXED
         };
+        // SAFETY: a null hint lets the kernel choose the address; a place
+        // is a range of the caller's cage that maps nothing it owns, which
+        // `MAP_FIXED` replaces; a shared mapping of our own object touches
+        // nothing else we own.
+        let address = unsafe { libc::mmap(place.cast(), bytes, protection, flags, descriptor, 0) };
         if address == libc::MAP_FAILED {
             Err(errno())
         } else {
             NonNull::new(address.cast::<u8>()).ok_or(0)
         }
     };
-    let executable = map(EXECUTABLE_VIEW_PROTECTION).map_err(close)?;
-    let writable = match map(libc::PROT_READ | libc::PROT_WRITE) {
+    let (executable_place, writable_place) =
+        places.unwrap_or((std::ptr::null_mut(), std::ptr::null_mut()));
+    let caged = places.is_some();
+    // A view of a cage is given back to its inaccessible pages, never unmapped.
+    let unmap_view = |view: NonNull<u8>| {
+        if caged {
+            // SAFETY: the view was mapped above over the caller's range, and
+            // nothing refers into it.
+            let _ = unsafe { decommit(view.as_ptr(), bytes) };
+        } else {
+            // SAFETY: the view was mapped above and nothing refers into it.
+            unsafe { libc::munmap(view.as_ptr().cast(), bytes) };
+        }
+    };
+    let executable = map(executable_place, EXECUTABLE_VIEW_PROTECTION).map_err(close)?;
+    let writable = match map(writable_place, libc::PROT_READ | libc::PROT_WRITE) {
         Ok(writable) => writable,
         Err(code) => {
-            // SAFETY: the view was mapped above and nothing refers into it.
-            unsafe { libc::munmap(executable.as_ptr().cast(), bytes) };
+            unmap_view(executable);
             return Err(close(code));
         }
     };
@@ -370,6 +513,7 @@ pub(crate) unsafe fn map_code(bytes: usize) -> Result<CodeMapping, i32> {
     let mapping = CodeMapping {
         executable,
         writable,
+        caged,
         descriptor,
     };
     // The views keep the object alive, and nothing more is asked of it.
@@ -379,6 +523,7 @@ pub(crate) unsafe fn map_code(bytes: usize) -> Result<CodeMapping, i32> {
         CodeMapping {
             executable,
             writable,
+            caged,
         }
     };
     Ok(mapping)
@@ -410,6 +555,7 @@ pub(crate) unsafe fn map_code(bytes: usize) -> Result<CodeMapping, i32> {
     Ok(CodeMapping {
         executable: base,
         writable: base,
+        caged: false,
     })
 }
 
@@ -546,13 +692,21 @@ pub(crate) unsafe fn decommit_code(
 /// `mapping` is a live mapping of `bytes` this crate made, and nothing refers
 /// into it.
 pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) {
-    // SAFETY: the caller guarantees the view is ours and no longer used.
-    let answer = unsafe { libc::munmap(mapping.executable.as_ptr().cast(), bytes) };
-    debug_assert!(answer == 0, "munmap failed: {}", errno());
+    let mut views = vec![mapping.executable];
     if mapping.writable != mapping.executable {
-        // SAFETY: as above.
-        let answer = unsafe { libc::munmap(mapping.writable.as_ptr().cast(), bytes) };
-        debug_assert!(answer == 0, "munmap failed: {}", errno());
+        views.push(mapping.writable);
+    }
+    for view in views {
+        if mapping.caged {
+            // SAFETY: the caller guarantees the view is ours and no longer
+            // used; it goes back to the cage's inaccessible pages.
+            let answer = unsafe { decommit(view.as_ptr(), bytes) };
+            debug_assert!(answer.is_ok(), "giving a view back failed: {answer:?}");
+        } else {
+            // SAFETY: the caller guarantees the view is ours and no longer used.
+            let answer = unsafe { libc::munmap(view.as_ptr().cast(), bytes) };
+            debug_assert!(answer == 0, "munmap failed: {}", errno());
+        }
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {

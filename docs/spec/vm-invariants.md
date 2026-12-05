@@ -39,8 +39,9 @@ value is one tagged **word**: an immediate small integer, an immediate
 float, one of the constants nil, false and true, or a pointer to an
 object. Every region of the virtual machine -- the object space, the
 activation stack, the cells, the tables of machine code, the code zone --
-lies in a **reservation** of address space, of which only a prefix is
-**committed**, backed by memory; a region grows by committing more and
+lies in a **reservation** of address space -- an interpreter's at fixed
+offsets of one **cage** -- of which only a prefix is **committed**,
+backed by memory; a region grows by committing more and
 gives memory back by decommitting it. A **boxed float** is a float
 outside the immediate range, held in an object of its own.
 
@@ -680,6 +681,23 @@ threshold, and refuses every fast bump while the decoder allocates old.
 
 Protects: [`image.bound.linear`](image-format.md#r-image.bound.linear),
 [`semantics.object`](language/semantics.md#r-semantics.object)
+
+r[vm.heap.fixed-layout]
+Every region machine code reads or writes by address -- the object space,
+the activation stack, the application id table, the cells, the literal
+rows, the machine entry table, the optimization budgets, the optimized
+copies' table and both views of the code zone -- lies at its fixed
+offset of one cage whose base is a multiple of its size, unless it is
+reserved apart: at another size than its region's, while its region is
+claimed, or where no cage could be reserved. A region is claimed by one
+reservation or zone at a time, no two regions overlap, and a region is
+given back with its pages decommitted, so that a region claimed again
+reads zeros as a fresh reservation does and a reservation in the cage
+is to its user what one apart is. Which offsets is a performance
+decision, not this rule's (`docs/design/memory.md`, "The cage").
+
+Protects: [`semantics.object`](language/semantics.md#r-semantics.object),
+[`runtime.send`](runtime.md#r-runtime.send)
 
 r[vm.heap.allocation-initialized-before-read]
 An allocation writes its header and class word and fills or stores every

@@ -34,6 +34,7 @@ use std::rc::Rc;
 mod application_ids;
 mod compaction;
 mod frames;
+pub(crate) mod layout;
 #[cfg(test)]
 pub(crate) use frames::with_stack_reservation;
 mod header;
@@ -1742,9 +1743,9 @@ impl ActivationStack {
     /// An empty stack in a reservation of its own, or running out of
     /// memory when the operating system grants no address space, as the
     /// object space does.
-    fn new(machine_words: &MachineWords) -> ActivationStack {
+    fn new(layout: &layout::Layout, machine_words: &MachineWords) -> ActivationStack {
         ActivationStack {
-            frames: FrameStack::new(frames::stack_reservation(), machine_words.clone())
+            frames: FrameStack::new(layout, frames::stack_reservation(), machine_words.clone())
                 .unwrap_or_else(|_| out_of_memory(frames::stack_reservation())),
             innermost: NO_FRAME,
             live: 0,
@@ -2897,13 +2898,19 @@ impl<'gc> Heap<'gc> {
     ///
     /// Private to the heap module: `World` builds the one heap an interpreter
     /// has, and only this module's own tests build a bare one.
+    #[cfg(test)]
     fn new() -> Heap<'gc> {
+        Heap::new_in(&layout::Layout::new())
+    }
+
+    /// `new`, every region reserved in `layout`.
+    fn new_in(layout: &layout::Layout) -> Heap<'gc> {
         let machine_words = MachineWords::new();
         machine_words.set(
             MachineWord::DepthLimit,
             crate::interpreter::MAX_ACTIVATION_DEPTH as u64,
         );
-        let application_ids = application_ids::ApplicationIds::new();
+        let application_ids = application_ids::ApplicationIds::new(layout);
         machine_words.set(
             MachineWord::ApplicationIds,
             application_ids.address() as u64,
@@ -2912,10 +2919,10 @@ impl<'gc> Heap<'gc> {
             next_identity_hash: 1,
             next_evaluation_identity_hash: IDENTITY_HASH_LIMIT - 1,
             next_class_stamp: 1,
-            stack: ActivationStack::new(&machine_words),
+            stack: ActivationStack::new(layout, &machine_words),
             suspensions: Suspensions::default(),
             continuations: Continuations::default(),
-            space: Space::new(space::DEFAULT_RESERVATION)
+            space: Space::new(layout, space::DEFAULT_RESERVATION)
                 .unwrap_or_else(|_| out_of_memory(space::DEFAULT_RESERVATION)),
             object_count: 0,
             young_objects: 0,
@@ -2961,10 +2968,10 @@ impl<'gc> Heap<'gc> {
             tables: Tables::default(),
             application_ids,
             #[cfg(ns_jit)]
-            machine_entries: machine_entries::MachineEntries::new(),
+            machine_entries: machine_entries::MachineEntries::new(layout),
             #[cfg(ns_jit)]
-            optimization_budgets: optimization_budgets::OptimizationBudgets::new(),
-            literal_rows: literal_rows::LiteralRows::new(),
+            optimization_budgets: optimization_budgets::OptimizationBudgets::new(layout),
+            literal_rows: literal_rows::LiteralRows::new(layout),
             code_table_epoch: next_code_table_epoch(),
             #[cfg(debug_assertions)]
             heap_id: next_heap_id(),

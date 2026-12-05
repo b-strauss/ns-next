@@ -221,7 +221,10 @@ const RECORDING_READERS: [(&str, &str); 9] = [
         "fn stress_invalidate_from_env()",
     ),
     // Reads `NS_NEXT_NO_JIT`.
-    ("ns-runtime/src/jit/mod.rs", "fn new() -> JitState"),
+    (
+        "ns-runtime/src/jit/mod.rs",
+        "fn new_in(layout: &crate::heap::layout::Layout) -> JitState",
+    ),
     (
         "ns-runtime/src/interpreter/safepoint.rs",
         "fn stress_wide_from_env()",

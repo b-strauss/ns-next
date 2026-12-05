@@ -1631,6 +1631,9 @@ pub(crate) struct JitState {
     /// `None` when this build has no JIT (`cfg(ns_jit)` unset), the JIT is turned off by
     /// `NS_NEXT_NO_JIT=1`, or the zone could not be reserved.
     zone: Option<Zone>,
+    /// The interpreter's cage, in whose code regions every zone is
+    /// reserved while they are free (`heap::layout`).
+    layout: crate::heap::layout::Layout,
     /// Why the JIT is off though it was wanted: the zone could not be
     /// reserved, as the error says (`Interpreter::jit_unavailable`).
     /// `None` while it runs, and while it is off because it was not
@@ -2093,9 +2096,15 @@ const DEOPTIMIZATION_ROTATION: [u64; 15] =
 const DEOPTIMIZATION_SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 
 impl JitState {
-    /// The state of a new interpreter: a zone of `DEFAULT_ZONE_BYTES`,
-    /// unless `NS_NEXT_NO_JIT=1` turns the JIT off.
+    /// `new_in` apart from any cage. For tests.
+    #[cfg(test)]
     pub(crate) fn new() -> JitState {
+        JitState::new_in(&crate::heap::layout::Layout::apart())
+    }
+
+    /// The state of a new interpreter: a zone of `DEFAULT_ZONE_BYTES` in
+    /// `layout`, unless `NS_NEXT_NO_JIT=1` turns the JIT off.
+    pub(crate) fn new_in(layout: &crate::heap::layout::Layout) -> JitState {
         crate::reach::record(crate::reach::Reach::Runtime);
         let stress_jit = stress_jit_from_env();
         let optimize_stress = stress_optimize_from_env();
@@ -2104,7 +2113,7 @@ impl JitState {
         let wanted = available()
             && (stress || std::env::var_os("NS_NEXT_NO_JIT").is_none_or(|value| value != "1"));
         let (zone, unavailable) = if wanted {
-            match reserve_zone(DEFAULT_ZONE_BYTES) {
+            match reserve_zone(layout, DEFAULT_ZONE_BYTES) {
                 Ok(zone) => (Some(zone), None),
                 Err(reason) => (None, Some(reason)),
             }
@@ -2114,6 +2123,7 @@ impl JitState {
         JitState {
             enabled: zone.is_some(),
             zone,
+            layout: layout.clone(),
             unavailable,
             bodies: Vec::new(),
             returns: IdentityMap::default(),
@@ -2199,7 +2209,7 @@ impl JitState {
     /// Reserves a zone of `bytes`, recording why the JIT is off when none
     /// can be reserved.
     fn reserve(&mut self, bytes: usize) {
-        match reserve_zone(bytes) {
+        match reserve_zone(&self.layout, bytes) {
             Ok(zone) => {
                 self.zone = Some(zone);
                 self.unavailable = None;
@@ -3094,8 +3104,9 @@ impl JitState {
     /// The table of dispatching rows, reserved at its first use.
     #[cfg(ns_jit)]
     fn copies_table(&mut self) -> &mut crate::heap::optimized_copies::OptimizedCopies {
-        self.optimized_copies
-            .get_or_insert_with(crate::heap::optimized_copies::OptimizedCopies::new)
+        self.optimized_copies.get_or_insert_with(|| {
+            crate::heap::optimized_copies::OptimizedCopies::new(&self.layout)
+        })
     }
 
     /// The bytes of the dispatching rows' reservation committed, 0 before
@@ -3353,11 +3364,13 @@ impl JitState {
     /// compiles when `install_bodies_exiting_at_once` is set.
     #[cfg(all(test, ns_jit))]
     fn for_test(bytes: usize, install_bodies_exiting_at_once: bool) -> JitState {
-        let Ok(zone) = reserve_zone(bytes) else {
+        let layout = crate::heap::layout::Layout::apart();
+        let Ok(zone) = reserve_zone(&layout, bytes) else {
             panic!("a zone")
         };
         JitState {
             zone: Some(zone),
+            layout,
             unavailable: None,
             bodies: Vec::new(),
             returns: IdentityMap::default(),
@@ -3741,8 +3754,10 @@ const fn padding_from(text: Option<&str>) -> u32 {
 /// among them (`ns_memory::MemoryError::Unsupported`), which a host reports
 /// rather than run interpreted unawares -- or stubs that do not fit.
 #[cfg(ns_jit)]
-fn reserve_zone(bytes: usize) -> Result<Zone, String> {
-    let writer = ns_memory::CodeZone::reserve(bytes).map_err(|error| error.to_string())?;
+fn reserve_zone(layout: &crate::heap::layout::Layout, bytes: usize) -> Result<Zone, String> {
+    let writer = layout
+        .reserve_code(bytes)
+        .map_err(|error| error.to_string())?;
     zone_with_stubs(writer, bytes)
         .ok_or_else(|| format!("the code zone's stubs do not fit in {bytes} bytes"))
 }
@@ -3911,7 +3926,7 @@ fn zone_with_paddings(
 }
 
 #[cfg(not(ns_jit))]
-fn reserve_zone(_bytes: usize) -> Result<Zone, String> {
+fn reserve_zone(_layout: &crate::heap::layout::Layout, _bytes: usize) -> Result<Zone, String> {
     Err("this build has no machine code encoder".to_string())
 }
 

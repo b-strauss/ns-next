@@ -235,7 +235,7 @@ pub(crate) const WALK_END: u64 = u64::MAX;
 const INITIALIZER_REGION_BYTES: usize = 64 << 20;
 /// The whole reservation: 1 GiB and 64 MiB of address space, committed as
 /// it grows.
-const RESERVATION_BYTES: usize =
+pub(crate) const RESERVATION_BYTES: usize =
     GLOBAL_REGION_BYTES + SITE_REGION_BYTES + BLOCK_REGION_BYTES + INITIALIZER_REGION_BYTES;
 
 const _: () = assert!(RESERVATION_BYTES == (1 << 30) + (64 << 20));
@@ -351,8 +351,19 @@ pub(crate) struct Cells {
 impl Cells {
     /// Reserves the 1 GiB and 64 MiB, committing none of it. A refusal is running out
     /// of memory, as the object space's is.
+    #[cfg(test)]
     pub(crate) fn new() -> Cells {
-        let reservation = Reservation::reserve(RESERVATION_BYTES)
+        Cells::new_in(&crate::heap::layout::Layout::apart())
+    }
+
+    /// `new`, in `layout`'s region of the cells.
+    pub(crate) fn new_in(layout: &crate::heap::layout::Layout) -> Cells {
+        let reservation = layout
+            .reserve(
+                crate::heap::layout::Region::Cells,
+                RESERVATION_BYTES,
+                Reservation::reserve,
+            )
             .unwrap_or_else(|_| crate::heap::out_of_memory(RESERVATION_BYTES));
         Cells {
             reservation,

@@ -496,10 +496,15 @@ impl FrameStack {
     /// operating system refuses that much, falling back as the object
     /// space does -- committing none of it.
     pub(super) fn new(
+        layout: &super::layout::Layout,
         reservation_bytes: usize,
         machine_words: MachineWords,
     ) -> Result<FrameStack, MemoryError> {
-        let reservation = reserve_falling_back(reservation_bytes, Reservation::reserve)?;
+        let reservation = layout.reserve(
+            super::layout::Region::ActivationStack,
+            reservation_bytes,
+            |bytes| reserve_falling_back(bytes, Reservation::reserve),
+        )?;
         let limit = reservation.size() / 8;
         debug_assert!(
             limit <= MAXIMUM_STACK_WORDS,
@@ -1098,7 +1103,12 @@ mod tests {
 
     #[test]
     fn the_stack_reservation_is_reserved_and_commits_nothing_until_a_push() {
-        let stack = FrameStack::new(STACK_RESERVATION, MachineWords::new()).expect("reserve");
+        let stack = FrameStack::new(
+            &crate::heap::layout::Layout::apart(),
+            STACK_RESERVATION,
+            MachineWords::new(),
+        )
+        .expect("reserve");
         assert!(stack.limit() > 0);
         assert_eq!(stack.top(), 0);
         assert!(stack.words().is_empty());
@@ -1106,7 +1116,12 @@ mod tests {
 
     #[test]
     fn a_push_past_the_committed_end_commits_the_words_it_answers() {
-        let mut stack = FrameStack::new(1 << 20, MachineWords::new()).expect("reserve");
+        let mut stack = FrameStack::new(
+            &crate::heap::layout::Layout::apart(),
+            1 << 20,
+            MachineWords::new(),
+        )
+        .expect("reserve");
         let frame_words = usize::from(u16::MAX) + frame_header::COUNT;
         assert!(frame_words * 8 > Reservation::page_size());
         let before = stack.top();
@@ -1120,7 +1135,12 @@ mod tests {
     // spec: vm.activation.refused-push-changes-nothing
     #[test]
     fn a_push_the_reservation_cannot_hold_is_refused_and_leaves_the_top() {
-        let mut stack = FrameStack::new(64 << 10, MachineWords::new()).expect("reserve");
+        let mut stack = FrameStack::new(
+            &crate::heap::layout::Layout::apart(),
+            64 << 10,
+            MachineWords::new(),
+        )
+        .expect("reserve");
         let frame_words = frame_header::COUNT + 100;
         let mut pushed = 0;
         loop {
@@ -1144,7 +1164,12 @@ mod tests {
 
     #[test]
     fn a_reserved_push_may_use_the_room_an_ordinary_push_leaves() {
-        let mut stack = FrameStack::new(64 << 10, MachineWords::new()).expect("reserve");
+        let mut stack = FrameStack::new(
+            &crate::heap::layout::Layout::apart(),
+            64 << 10,
+            MachineWords::new(),
+        )
+        .expect("reserve");
         let frame_words = frame_header::COUNT + 100;
         while stack.push(frame_words).is_ok() {}
         let ordinary_top = stack.top();
@@ -1178,7 +1203,12 @@ mod tests {
 
     #[test]
     fn lowering_the_top_then_pushing_reuses_the_offset() {
-        let mut stack = FrameStack::new(1 << 20, MachineWords::new()).expect("reserve");
+        let mut stack = FrameStack::new(
+            &crate::heap::layout::Layout::apart(),
+            1 << 20,
+            MachineWords::new(),
+        )
+        .expect("reserve");
         let frame_words = frame_header::COUNT + 4;
         stack.push(frame_words).expect("push");
         let (offset, _, _) = stack.push(frame_words).expect("push");

@@ -25,6 +25,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
+mod cage;
 mod code_zone;
 pub mod native_stack;
 mod page_map;
@@ -37,6 +38,7 @@ use std::ops::Range;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
+pub use cage::{CAGE_GRANULARITY, Cage};
 pub use code_zone::{CodeOffset, CodeWriter, CodeZone, ENTRY_BLOCK_WORDS, EntryBlock, Leaf};
 use page_map::PageMap;
 pub use random::{RandomError, fill_random};
@@ -82,6 +84,9 @@ pub enum MemoryError {
     /// The operating system lacks what a code zone needs, named by
     /// `requirement`; no zone was made.
     Unsupported { requirement: &'static str },
+    /// A cage's region another claim holds (`Cage::reservation`,
+    /// `Cage::code_zone`).
+    Claimed,
 }
 
 impl std::fmt::Display for MemoryError {
@@ -92,6 +97,7 @@ impl std::fmt::Display for MemoryError {
                 "the range is not aligned or not inside the reservation"
             ),
             MemoryError::NotCommitted => write!(formatter, "the range is not entirely committed"),
+            MemoryError::Claimed => write!(formatter, "the cage's region is claimed already"),
             MemoryError::Unsupported { requirement } => {
                 write!(formatter, "the code zone needs {requirement}")
             }
@@ -186,6 +192,9 @@ impl SharedCursor {
 /// as a field, refreshed whenever the page map changes.
 pub struct Reservation {
     base: NonNull<u8>,
+    /// The cage's claim of the region this reservation is, given back when
+    /// it is dropped; `None` for a reservation of its own.
+    claim: Option<cage::Claim>,
     size: usize,
     pages: PageMap,
     accessible_prefix: usize,
@@ -227,12 +236,27 @@ impl Reservation {
         })?;
         Ok(Reservation {
             base,
+            claim: None,
             size,
             pages: PageMap::new(),
             accessible_prefix: 0,
             accessible_words: 0,
             cursor: SharedCursor::new(),
         })
+    }
+
+    /// The reservation a cage's region is: `base`, `size` bytes, held by
+    /// `claim` (`Cage::reservation`).
+    pub(crate) fn in_cage(base: NonNull<u8>, size: usize, claim: cage::Claim) -> Reservation {
+        Reservation {
+            base,
+            claim: Some(claim),
+            size,
+            pages: PageMap::new(),
+            accessible_prefix: 0,
+            accessible_words: 0,
+            cursor: SharedCursor::new(),
+        }
     }
 
     /// The reserved size in bytes.
@@ -593,9 +617,18 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        // SAFETY: `base` is this reservation's own base, and `&mut self` in
-        // `drop` means nothing refers into it any more.
-        unsafe { platform::release(self.base.as_ptr(), self.size) };
+        match self.claim.take() {
+            Some(claim) => {
+                // SAFETY: the reservation is the claimed region, `size`
+                // bytes from `base`, and `&mut self` in `drop` means nothing
+                // refers into it any more.
+                unsafe { platform::return_region(self.base.as_ptr(), self.size) };
+                drop(claim);
+            }
+            // SAFETY: `base` is this reservation's own base, and `&mut self`
+            // in `drop` means nothing refers into it any more.
+            None => unsafe { platform::release(self.base.as_ptr(), self.size) },
+        }
     }
 }
 

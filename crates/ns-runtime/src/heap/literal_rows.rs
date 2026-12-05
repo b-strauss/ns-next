@@ -56,6 +56,9 @@ pub(crate) const CAPACITY_ROWS: usize = 1 << 24;
 /// The bytes of one row.
 const ROW_BYTES: usize = 8;
 
+/// The bytes the table reserves.
+pub(super) const RESERVATION_BYTES: usize = CAPACITY_ROWS * ROW_BYTES;
+
 /// The least a growth commits.
 const MINIMUM_GROWTH: usize = 64 << 10;
 
@@ -133,10 +136,15 @@ pub(crate) struct LiteralRows {
 impl LiteralRows {
     /// Reserves the table, committing none of it. A refusal is running out
     /// of memory, as the object space's is.
-    pub(crate) fn new() -> LiteralRows {
-        let bytes = CAPACITY_ROWS * ROW_BYTES;
-        let reservation =
-            Reservation::reserve(bytes).unwrap_or_else(|_| super::out_of_memory(bytes));
+    pub(crate) fn new(layout: &super::layout::Layout) -> LiteralRows {
+        let bytes = RESERVATION_BYTES;
+        let reservation = layout
+            .reserve(
+                super::layout::Region::LiteralRows,
+                bytes,
+                Reservation::reserve,
+            )
+            .unwrap_or_else(|_| super::out_of_memory(bytes));
         LiteralRows {
             reservation,
             committed_rows: 0,
@@ -443,7 +451,7 @@ mod tests {
     // spec: vm.heap.literal-rows-live-with-body
     #[test]
     fn a_body_that_died_gives_its_rows_back_emptied() {
-        let mut rows = LiteralRows::new();
+        let mut rows = LiteralRows::new(&crate::heap::layout::Layout::apart());
         let first = body_of_strings(3);
         let second = body_of_strings(2);
         let (Some(first_base), false) = rows.base(&first) else {
@@ -488,7 +496,7 @@ mod tests {
     // spec: bytecode.instruction.load-literal
     #[test]
     fn a_body_without_a_literal_to_make_has_no_range() {
-        let mut rows = LiteralRows::new();
+        let mut rows = LiteralRows::new(&crate::heap::layout::Layout::apart());
         let none = body_of_strings(0);
         assert_eq!(rows.base(&none), (None, false));
         assert_eq!(rows.bodies(), 0);
@@ -497,7 +505,7 @@ mod tests {
     /// The rows in use past their floor say a full collection is due.
     #[test]
     fn rows_past_the_floor_request_a_collection() {
-        let mut rows = LiteralRows::new();
+        let mut rows = LiteralRows::new(&crate::heap::layout::Layout::apart());
         rows.set_floor(4);
         let first = body_of_strings(3);
         assert!(!rows.base(&first).1);

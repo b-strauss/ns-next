@@ -16,6 +16,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::cage::Claim;
 use crate::platform;
 use crate::{MemoryError, Operation};
 
@@ -102,6 +103,10 @@ pub struct CodeZone {
     mapping: platform::CodeMapping,
     size: usize,
     identity: u64,
+    /// The cage's claims of the regions the two views lie in, given back
+    /// once the views are unmapped (`Cage::code_zone`); `None` for a zone
+    /// reserved on its own.
+    claims: Option<[Claim; 2]>,
 }
 
 impl CodeZone {
@@ -118,6 +123,19 @@ impl CodeZone {
     /// `Unsupported` on a system that lacks what a zone needs -- here, at
     /// the zone's making, and never later.
     pub fn reserve(bytes: usize) -> Result<CodeWriter, MemoryError> {
+        let size = Self::checked_size(bytes)?;
+        // SAFETY: mapping touches no memory the program owns, and `size` is
+        // a positive multiple of the code zone granularity.
+        let mapping = unsafe { platform::map_code(size) }.map_err(|code| MemoryError::Refused {
+            operation: Operation::Map,
+            code,
+        })?;
+        Ok(Self::writer(mapping, size, None))
+    }
+
+    /// `bytes` rounded up to the code zone granularity, or why no zone of
+    /// it can be made, as `reserve` answers.
+    pub(crate) fn checked_size(bytes: usize) -> Result<usize, MemoryError> {
         crate::reach::record(crate::reach::Reach::Platform);
         if bytes == 0 || bytes > Self::MAXIMUM_BYTES {
             return Err(MemoryError::InvalidRange);
@@ -138,21 +156,26 @@ impl CodeZone {
         if size > Self::MAXIMUM_BYTES {
             return Err(MemoryError::InvalidRange);
         }
-        // SAFETY: mapping touches no memory the program owns, and `size` is
-        // a positive multiple of the code zone granularity.
-        let mapping = unsafe { platform::map_code(size) }.map_err(|code| MemoryError::Refused {
-            operation: Operation::Map,
-            code,
-        })?;
-        Ok(CodeWriter {
+        Ok(size)
+    }
+
+    /// The one writer of a zone of `size` over `mapping`, holding the
+    /// cage's `claims` of its two views' regions when it lies in a cage.
+    pub(crate) fn writer(
+        mapping: platform::CodeMapping,
+        size: usize,
+        claims: Option<[Claim; 2]>,
+    ) -> CodeWriter {
+        CodeWriter {
             zone: Rc::new(CodeZone {
                 mapping,
                 size,
                 identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),
+                claims,
             }),
             committed: 0,
             grown: false,
-        })
+        }
     }
 
     /// The reserved size in bytes.
@@ -271,6 +294,8 @@ impl Drop for CodeZone {
         // SAFETY: the mapping is this zone's own, `size` bytes long, and
         // `&mut self` in `drop` means nothing refers into it any more.
         unsafe { platform::unmap_code(&self.mapping, self.size) };
+        // Only now, with neither view mapped, may the regions be claimed again.
+        drop(self.claims.take());
     }
 }
 
