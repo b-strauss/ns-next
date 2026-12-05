@@ -1616,12 +1616,19 @@ instead of the `Debugger`, the safepoint answering
 `SafepointOutcome::Rebuilt` so that the run loop reads the evaluation's
 frame; while it runs, a safepoint serves the commands an attached
 debugger queued and leaves its pause for later, since the debugger never
-sees the stress stop. Each body and name is compiled once
-(`evaluation::StressCompilations`): an evaluation's block is a body of
-its own, which takes a code id as it is pushed, so that compiling the
+sees the stress stop. Each body, name and variable table is compiled
+once (`evaluation::StressCompilations`): an evaluation's block is a body
+of its own, which takes a code id as it is pushed, so that compiling the
 same name at every stop would grow the code id table to its limit and
 make collections no program makes without the mode, which the goldens'
-table check refuses.
+table check refuses. The table the frame shows at the stop -- each
+variable's name, place, assignability and availability -- is part of the
+key, since it is all the resolution and the lowering read of the frame
+and differs between stops of one body: an inlined block's temporary is
+in scope over its block alone, shadows another of its name, lives in its
+register in a split block's first copy and in its vector in the second,
+and is available only as the frame stands
+(`the_pause_stress_mode_reads_a_split_temporary_where_each_stop_holds_it`).
 While the mode is on it holds the stress bit
 (`hold_safepoints_for_stress`), so that every poll comes to the
 safepoint. Every golden and the corpus run under it, so reading a stopped
