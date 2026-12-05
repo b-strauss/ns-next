@@ -2883,25 +2883,33 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
 Every region machine code reads or writes by address -- the object
 space, the activation stack, the application id table, the cells, the
 literal rows, the machine entry table, the optimization budgets, the
-optimized copies' table and both views of the code zone -- lies at a
-fixed offset of one reservation of an interpreter's, the cage
+optimized copies' table, both views of the code zone and the words page
+that holds the machine words, the entry block and eden's bump cursor --
+lies at a fixed offset of one reservation of an interpreter's, the cage
 (`ns_memory::Cage`, `crates/ns-memory/src/cage.rs`; the offsets in
 `heap/layout.rs`; `r[vm.heap.fixed-layout]`). The cage is 128 GiB of
 address space, the least power of two that holds the regions' 85 GiB,
 and its base a multiple of that, so the operating system's address
 space layout randomization still picks the base -- among the 1,024
 such bases of a 47-bit user space -- but no longer any region's place
-relative to another's. Each region is claimed whole by one
+relative to another's (below, "What the cage costs"). Each region is claimed whole by one
 `Reservation` or one zone at a time, and given back with its pages
 decommitted, so a region claimed again reads zeros as a fresh
 reservation does; the cage lasts as long as its last claim. A
 reservation of another size than its region's -- a test's smaller
 stack, an object space halved after a refusal -- a second zone made
 while the first lives, and every region where no cage could be reserved
-(an address-space limit, Windows before 10 version 1803, a 32-bit
-target) are reserved apart, as they were before the cage. The cage
-commits nothing, so it costs address space and page-table entries for
-nothing but what the regions commit.
+(an address-space limit, Windows before 10 version 1803) are reserved
+apart, and so are the words a second user of the words page asks for.
+The words page is claimed for the cage's life and its first page
+committed at once: the machine words may be held by the debugger's
+agent on another thread past the interpreter (`ns_memory::SharedWords`),
+so the cage's address space is released only when its last such holder
+goes (`ns_memory::WordsPage`). The cage commits nothing else, so it
+costs address space and page-table entries for nothing but what the
+regions commit. Every target the runtime builds for is 64-bit; the
+offsets, which a 32-bit address space could not hold, are computed for
+those alone.
 
 **Why the layout is fixed: the processor's store-to-load prediction.**
 On the Core Ultra 9 285K the benchmarks are measured on, D40 of the
@@ -2942,8 +2950,10 @@ lie within the first 16 MiB of their region -- the nursery, the stack's
 hot frames, every table's first rows -- fold to the same value. The
 cage's base, a multiple of its size, folds the same into every address
 and drops out. The activation stack, whose stores are the hottest,
-differs in the top bit, 128 MiB of pages, from every region but the
-code zone's writable view, which only Rust writes through:
+folds onto no other region's first 16 MiB for its first 112 MiB -- every
+other value lies at least seven sixteenths past its own, counting round
+from 15 to 0 -- but the code zone's writable view's, which only Rust
+writes through:
 
 | Region | Offset | Bits 24 to 27 | Capacity |
 |---|---|---|---|
@@ -2957,27 +2967,50 @@ code zone's writable view, which only Rust writes through:
 | optimized copies' table | 84 GiB + 592 MiB | 5 | 49 MiB |
 | code zone, executable view | 84 GiB + 880 MiB | 7 | 128 MiB |
 | code zone, writable view | 85 GiB + 192 MiB | 12 | 128 MiB |
+| words page | 85 GiB + 752 MiB | 15 | 1 MiB, its first page used |
 
 A test pins the offsets (`heap/layout.rs`), and a compile-time check the
 rule.
 
-What the cage leaves open: what machine code reads and writes by address
-outside it -- the native stack, and in the Rust heap eden's bump cursor,
-the machine words and the entry block -- still lies wherever the system
-and the allocator put it, so its pages can still fold onto a region's.
-T9 of the leaves' benchmarks -- two million instantiations of a class of
-nine mixin levels -- ran at 260 to 280 ms instead of 189 in about one
-process of sixteen with the cage, against none of 120 before it,
-interleaved with the build before; at a forced cage base the slow
-processes came and went, so the other side of the collision lies
-outside the cage. Recording the cursor's place pointed at it (8 of the
-23 processes whose cursor lay at byte `0x490` of its page were slow, 1
-of the 127 elsewhere), but moving the cursor into a region of the cage
-left 11 of 120 slow, so the cursor was not the cause alone, and the
-colliding pair is not identified (`OPEN-WORK.md`). The hash's width beyond bit 46 and its use of the low twelve bits
-were not measured; another processor's predictor may fold other bits,
-which a layout fixed once is still the right shape for: its offsets are
-one table to change.
+**The words page.** T9 of the leaves' benchmarks -- two million
+instantiations of a class of nine mixin levels -- ran at 260 to 280 ms
+instead of 189 in about one process of sixteen while the machine words,
+the entry block and eden's bump cursor lay in the Rust heap, where the
+allocator put them, at a place relative to the cage that changed from
+process to process: 4 of 150 processes interleaved, every slow one with
+the cursor at byte `0x490` of its page (28 of the 292 fast ones had it
+there too), and at a forced cage base the slow processes came and went.
+No page of the three folded onto a region's hot pages by the sixteen-bit
+hash above, so the predictor's index takes more than those bits --
+the low twelve among them, by the cursor's byte -- and which of the
+three words met which region was not identified; moving the cursor
+alone into the cage left 11 of 120 slow. With all three in the words
+page, a fixed place relative to every region, T9 ran slow in none of
+150 processes, D40 and D20 unchanged (medians 261 and 103 ms, 80
+processes each). The native stack is the one place machine code
+writes that the cage does not fix; no measurement has pointed at it.
+The hash's width beyond bit 46 was not measured; another processor's
+predictor may fold other bits, which a layout fixed once is still the
+right shape for: its offsets are one table to change.
+
+**What the cage costs: address space layout randomization.** Apart,
+each region's place was the system's choice and independent of every
+other's; in the cage, one base decides them all, and the executable
+view of the code zone lies at a fixed distance from the object space,
+so a single address of one region learned gives every other's. The
+base's choice is the system's too, and narrower than the 1,024 aligned
+positions suggest: Windows placed the cage at one of 16 bases in 300
+processes, most of them at six. The weakening needs a second defect to
+matter: a program reads no address (an identity hash is a counter, not
+a place), and an image, which is untrusted input, names no address
+either -- the decoder sizes, checks and places every record itself
+(`r[image.untrusted]`) -- so knowing the layout gains a program or an
+image nothing without a memory-safety defect of the runtime's that
+reads or writes outside an object. V8's pointer-compression cage takes
+the same trade, its regions at fixed offsets of one aligned
+reservation. Whether to choose the base from the operating system's
+random source among the aligned positions the address space allows,
+instead of the system's pick, is open (`OPEN-WORK.md`).
 
 **On each system.** Windows reserves the cage as one placeholder aligned
 by `VirtualAlloc2`'s address requirements, as HotSpot reserves an

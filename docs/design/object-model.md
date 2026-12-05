@@ -3183,12 +3183,13 @@ which knows the level it is entered at
 (`optimizing::snapshot::Customization`), as HotSpot's compiled code
 knows the superclass it tests. The walk past thirty-two is a short loop
 over rows, so that the own-slots leaf is left to a receiver that lacks
-the level or holds its successor. The row first held a pointer to a
-primary display in the application's own allocation, so that a shallow
-application paid only for its depth, at the cost of a dependent load of
-an address no layout fixed in every check; inline, the check reads one
+the level or holds its successor. A pointer in the row to a primary
+display in the application's own allocation would let a shallow
+application pay only for its depth, at the cost of a dependent load of
+an address no layout fixes in every check; inline, the check reads one
 word at the row's address plus a constant, and the thirty-two entries
-cost 512 bytes committed per application where 128 were, a reservation
+cost 512 bytes committed per application where the pointer's row would
+cost 128, a reservation
 of 2 GiB for the table's 4,194,304 rows, committed as applications are
 registered and given back past the bound after a full collection
 (`heap/limits.rs`). Optimized code reaches the

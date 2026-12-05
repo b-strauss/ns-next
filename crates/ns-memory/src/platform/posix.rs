@@ -183,8 +183,8 @@ pub(crate) unsafe fn divide_cage(
 /// Unmaps a cage.
 ///
 /// # Safety
-/// `base` is a cage `reserve_cage` made, `size` long, nothing refers into
-/// it and no region of it is claimed.
+/// `base` is a cage `reserve_cage` made, `size` long, and nothing refers
+/// into it.
 pub(crate) unsafe fn release_cage(
     base: NonNull<u8>,
     size: usize,

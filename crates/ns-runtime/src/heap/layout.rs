@@ -2,9 +2,10 @@
 //! region machine code reads or writes by address -- the object space,
 //! the activation stack, the application id table, the cells, the literal
 //! rows, the machine entry table, the optimization budgets, the optimized
-//! copies' table and both views of the code zone -- at a fixed offset of
-//! one cage (`ns_memory::Cage`), whose base alone the operating system
-//! picks (docs/design/memory.md, "The cage").
+//! copies' table, both views of the code zone and the words page of the
+//! machine words, the entry block and eden's bump cursor -- at a fixed
+//! offset of one cage (`ns_memory::Cage`), whose base alone the operating
+//! system picks (docs/design/memory.md, "The cage").
 //!
 //! The offsets follow one rule, measured on an Intel Core Ultra 9 285K
 //! (`memory.md` has the measurements): the processor predicts whether a
@@ -23,17 +24,20 @@
 //! their pages differ while both lie in their region's first 16 MiB, and
 //! no two such pages collide. The cage's base is a multiple of its size,
 //! so its bits fold the same into every address and drop out of the
-//! comparison. The activation stack's value differs in the top bit, 128
-//! MiB of pages, from that of every region machine code reads or writes
-//! -- every one but the code zone's writable view, through which only
-//! Rust writes -- since its stores are the hottest.
+//! comparison. The activation stack's first 112 MiB fold onto the first
+//! 16 MiB of no region machine code reads or writes -- every one but the
+//! code zone's writable view, through which only Rust writes -- since its
+//! stores are the hottest (`STACK_CLEAR_NIBBLES`).
 //!
 //! A region is used only at its full capacity: a reservation of another
 //! size -- a test's smaller stack, a smaller object space after a
 //! refusal -- and a second code zone made while the first lives are
 //! reserved apart, as everything is where no cage could be reserved.
 
-use ns_memory::{CAGE_GRANULARITY, Cage, CodeWriter, CodeZone, MemoryError, Reservation};
+use ns_memory::{
+    CAGE_GRANULARITY, Cage, CodeWriter, CodeZone, EntryBlock, MemoryError, Reservation,
+    SharedWords, WordsPage,
+};
 
 /// A region of the cage, in the order of their offsets.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,10 +52,11 @@ pub(crate) enum Region {
     OptimizedCopies,
     CodeExecutable,
     CodeWritable,
+    Words,
 }
 
 /// The regions, in `Region`'s order.
-const REGIONS: [Region; 10] = [
+const REGIONS: [Region; 11] = [
     Region::ObjectSpace,
     Region::ActivationStack,
     Region::ApplicationIds,
@@ -62,10 +67,36 @@ const REGIONS: [Region; 10] = [
     Region::OptimizedCopies,
     Region::CodeExecutable,
     Region::CodeWritable,
+    Region::Words,
 ];
 
 /// What every region's offset is a multiple of, before its nibble.
 const GRANULE: usize = 256 << 20;
+
+/// The capacities of the three tables only a JIT makes, stated here for
+/// every build, so that the offsets are every target's: without a JIT the
+/// regions keep their place; with one, each table's reservation is held to
+/// its region below.
+const MACHINE_ENTRIES_CAPACITY: usize = 32 << 20;
+const OPTIMIZATION_BUDGETS_CAPACITY: usize = 9 << 20;
+const OPTIMIZED_COPIES_CAPACITY: usize = 49 << 20;
+
+#[cfg(ns_jit)]
+const _: () = {
+    let granule = CAGE_GRANULARITY;
+    assert!(
+        super::machine_entries::RESERVATION_BYTES.next_multiple_of(granule)
+            == MACHINE_ENTRIES_CAPACITY
+    );
+    assert!(
+        super::optimization_budgets::RESERVATION_BYTES.next_multiple_of(granule)
+            == OPTIMIZATION_BUDGETS_CAPACITY
+    );
+    assert!(
+        super::optimized_copies::RESERVATION_BYTES.next_multiple_of(granule)
+            == OPTIMIZED_COPIES_CAPACITY
+    );
+};
 
 /// What a region's nibble is a multiple of: bit 24, the lowest of the
 /// four bits that fold into the top four of the processor's hash.
@@ -80,21 +111,11 @@ impl Region {
             Region::ApplicationIds => super::application_ids::RESERVATION_BYTES,
             Region::Cells => crate::interpreter::inline_cache::cells::RESERVATION_BYTES,
             Region::LiteralRows => super::literal_rows::RESERVATION_BYTES,
-            #[cfg(ns_jit)]
-            Region::MachineEntries => super::machine_entries::RESERVATION_BYTES,
-            #[cfg(ns_jit)]
-            Region::OptimizationBudgets => super::optimization_budgets::RESERVATION_BYTES,
-            #[cfg(ns_jit)]
-            Region::OptimizedCopies => super::optimized_copies::RESERVATION_BYTES,
-            // Without a JIT the three tables do not exist; their regions
-            // keep their place, so that the offsets are every target's.
-            #[cfg(not(ns_jit))]
-            Region::MachineEntries => 32 << 20,
-            #[cfg(not(ns_jit))]
-            Region::OptimizationBudgets => 9 << 20,
-            #[cfg(not(ns_jit))]
-            Region::OptimizedCopies => 49 << 20,
+            Region::MachineEntries => MACHINE_ENTRIES_CAPACITY,
+            Region::OptimizationBudgets => OPTIMIZATION_BUDGETS_CAPACITY,
+            Region::OptimizedCopies => OPTIMIZED_COPIES_CAPACITY,
             Region::CodeExecutable | Region::CodeWritable => CodeZone::MAXIMUM_BYTES,
+            Region::Words => CAGE_GRANULARITY,
         };
         bytes.next_multiple_of(CAGE_GRANULARITY)
     }
@@ -114,6 +135,7 @@ impl Region {
             Region::OptimizedCopies => 5,
             Region::CodeExecutable => 7,
             Region::CodeWritable => 12,
+            Region::Words => 15,
         }
     }
 
@@ -125,8 +147,8 @@ impl Region {
 
 /// Each region's offset: past the previous region's end, rounded up to a
 /// granule, plus its nibble.
-const OFFSETS: [usize; 10] = {
-    let mut offsets = [0; 10];
+const OFFSETS: [usize; 11] = {
+    let mut offsets = [0; 11];
     let mut end: usize = 0;
     let mut index = 0;
     while index < REGIONS.len() {
@@ -139,21 +161,27 @@ const OFFSETS: [usize; 10] = {
     offsets
 };
 
-/// Every two regions' nibbles differ, and the activation stack's differs
-/// in its top bit from that of every region machine code reads or
-/// writes, which excludes only the code zone's writable view: the rule
-/// the offsets are for.
+/// How many sixteenths of a granule of the activation stack, from its
+/// base, fold onto no other region's first sixteenth: 112 MiB.
+const STACK_CLEAR_NIBBLES: usize = 7;
+
+/// Every region's nibble is a value of four bits, every two differ, and
+/// every region machine code reads or writes lies at least
+/// `STACK_CLEAR_NIBBLES` nibbles past the activation stack's, counting
+/// round from 15 to 0 -- every one but the code zone's writable view,
+/// through which only Rust writes: the rule the offsets are for.
 const _: () = {
+    let stack = Region::ActivationStack.nibble();
     let mut first = 0;
     while first < REGIONS.len() {
+        let nibble = REGIONS[first].nibble();
+        assert!(nibble < 16, "a nibble is bits 24 to 27");
+        if first != Region::ActivationStack as usize && first != Region::CodeWritable as usize {
+            assert!((nibble + 16 - stack) % 16 >= STACK_CLEAR_NIBBLES);
+        }
         let mut second = first + 1;
         while second < REGIONS.len() {
-            let difference = REGIONS[first].nibble() ^ REGIONS[second].nibble();
-            assert!(difference != 0 && difference < 16);
-            if first == Region::ActivationStack as usize && second != Region::CodeWritable as usize
-            {
-                assert!(difference & 8 != 0);
-            }
+            assert!(nibble != REGIONS[second].nibble());
             second += 1;
         }
         first += 1;
@@ -165,27 +193,72 @@ const _: () = {
 #[derive(Clone)]
 pub(crate) struct Layout {
     cage: Option<Cage>,
+    /// The first page of the cage's `Words` region, where the machine
+    /// words, the entry block and eden's bump cursor lie.
+    words: Option<std::rc::Rc<WordsPage>>,
 }
+
+/// Where in the words page each of its users lies: each on its own
+/// cache line, apart.
+const MACHINE_WORDS_OFFSET: usize = 0;
+const ENTRY_BLOCK_OFFSET: usize = 1024;
+const CURSOR_OFFSET: usize = 2048;
 
 impl Layout {
     /// A cage for one interpreter, or none where the system grants none --
-    /// an address-space limit, Windows without placeholders, a 32-bit
-    /// target -- and every region is reserved apart.
+    /// an address-space limit, Windows without placeholders -- and every
+    /// region is reserved apart.
     pub(crate) fn new() -> Layout {
-        let cage = cfg!(target_pointer_width = "64")
-            .then(|| Cage::reserve(&Self::ranges()).ok())
-            .flatten();
-        Layout { cage }
+        let cage = Cage::reserve(&Self::ranges()).ok();
+        let words = cage
+            .as_ref()
+            .and_then(|cage| cage.words_page(Region::Words as usize).ok())
+            .map(std::rc::Rc::new);
+        Layout { cage, words }
+    }
+
+    /// `COUNT` machine words: in the words page when there is one, or
+    /// else of their own. The first call has the page's place; a later
+    /// one gets words of its own.
+    pub(crate) fn machine_words<const COUNT: usize>(&self) -> SharedWords<COUNT> {
+        self.words
+            .as_ref()
+            .and_then(|page| page.shared_words(MACHINE_WORDS_OFFSET).ok())
+            .unwrap_or_default()
+    }
+
+    /// An entry block, in the words page as `machine_words` places its
+    /// words.
+    pub(crate) fn entry_block(&self) -> EntryBlock {
+        self.words
+            .as_ref()
+            .and_then(|page| page.entry_block(ENTRY_BLOCK_OFFSET).ok())
+            .unwrap_or_default()
+    }
+
+    /// Moves the object space's bump cursor into the words page, when the
+    /// space lies in the cage and the page's place is free.
+    pub(crate) fn place_cursor(&self, reservation: &mut Reservation) {
+        let caged = self.cage.as_ref().is_some_and(|cage| {
+            reservation.base_address() == cage.base_address() + Region::ObjectSpace.offset()
+        });
+        if let Some(page) = self.words.as_ref().filter(|_| caged) {
+            // A second space of the same layout keeps its own cursor.
+            let _ = page.place_cursor(reservation, CURSOR_OFFSET);
+        }
     }
 
     /// No cage: every region reserved apart. For tests.
     #[cfg(test)]
     pub(crate) fn apart() -> Layout {
-        Layout { cage: None }
+        Layout {
+            cage: None,
+            words: None,
+        }
     }
 
     /// The regions' byte ranges from the cage's base.
-    fn ranges() -> [std::ops::Range<usize>; 10] {
+    fn ranges() -> [std::ops::Range<usize>; 11] {
         REGIONS.map(|region| region.offset()..region.offset() + region.capacity())
     }
 
@@ -239,7 +312,7 @@ mod tests {
         assert_eq!(
             offsets,
             [
-                0, 65_664, 82_240, 84_512, 85_776, 86_112, 86_320, 86_608, 86_896, 87_232
+                0, 65_664, 82_240, 84_512, 85_776, 86_112, 86_320, 86_608, 86_896, 87_232, 87_792
             ],
             "a change of the layout changes which pages the processor takes for dependent"
         );
@@ -296,6 +369,10 @@ mod tests {
             )
             .expect("the object space");
         assert_eq!(space.base_address(), base);
+        let words = layout.machine_words::<4>();
+        assert_eq!(words.address(), base + Region::Words.offset());
+        let apart = layout.machine_words::<4>();
+        assert!(!(base..base + size).contains(&apart.address()));
         let first = layout.reserve_code(16 << 20).expect("a zone");
         let second = layout.reserve_code(16 << 20).expect("a second zone, apart");
         let address =

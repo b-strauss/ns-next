@@ -321,6 +321,27 @@ pub(crate) fn executable_view_is_writable(mapping: &CodeMapping, committed: usiz
     false
 }
 
+/// Whether the address space at `address` is free: neither reserved nor
+/// committed, as the system reports it now (`VirtualQuery`).
+#[cfg(test)]
+pub(crate) fn is_free(address: *const u8) -> bool {
+    use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    // SAFETY: `MEMORY_BASIC_INFORMATION` is plain data, for which all-zero
+    // is a valid value.
+    let mut information: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a query reads nothing the program owns and writes only the
+    // structure it is given.
+    let written = unsafe {
+        VirtualQuery(
+            address.cast::<c_void>(),
+            &mut information,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    assert!(written != 0, "VirtualQuery failed: {}", last_error());
+    information.State == MEM_FREE
+}
+
 /// The two views of one code zone: two address ranges of the zone's size,
 /// each reserved as placeholders, one per chunk (`CODE_CHUNK_BYTES`), and
 /// the sections of the chunks committed so far, each mapped into both at
@@ -499,7 +520,7 @@ pub(crate) unsafe fn map_code_in_cage(
 /// Splits the front `bytes` of the placeholder of `capacity` at `base`
 /// into one placeholder per chunk, front first, as `reserve_placeholders`
 /// does; when `bytes` is less than `capacity`, the rest stays one.
-/// Coalesces it all back on a refusal.
+/// Coalesces what it split back into one on a refusal.
 ///
 /// # Safety
 /// `base` starts a placeholder of ours `capacity` long that nothing maps,
@@ -520,8 +541,11 @@ unsafe fn split_into_chunks(base: NonNull<u8>, capacity: usize, bytes: usize) ->
         };
         if split == 0 {
             let code = last_error();
-            // SAFETY: the placeholders are ours and nothing maps them.
-            unsafe { coalesce_placeholders(base, capacity) };
+            if chunk > 0 {
+                // SAFETY: the chunks split before this one and the rest
+                // are adjacent placeholders of ours that nothing maps.
+                unsafe { coalesce_placeholders(base, capacity) };
+            }
             return Err(code);
         }
     }
@@ -535,11 +559,12 @@ unsafe fn split_into_chunks(base: NonNull<u8>, capacity: usize, bytes: usize) ->
 const MEM_COALESCE_PLACEHOLDERS: u32 = 0x1;
 
 /// Merges the placeholders that make up the `capacity` bytes at `base`
-/// back into one. A range of one placeholder already is left as it is.
+/// back into one. A range of one chunk is one placeholder already and is
+/// left as it is.
 ///
 /// # Safety
-/// The range is exactly a run of adjacent placeholders of ours that
-/// nothing maps.
+/// The range is exactly a run of two or more adjacent placeholders of
+/// ours that nothing maps, or one chunk.
 unsafe fn coalesce_placeholders(base: NonNull<u8>, capacity: usize) {
     if capacity <= CODE_CHUNK_BYTES {
         return;
@@ -553,7 +578,7 @@ unsafe fn coalesce_placeholders(base: NonNull<u8>, capacity: usize) {
         )
     };
     debug_assert!(
-        answer != 0 || capacity == CODE_CHUNK_BYTES,
+        answer != 0,
         "coalescing placeholders failed: {}",
         last_error()
     );
@@ -595,7 +620,10 @@ pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
 }
 
 /// Splits the cage's placeholder into one per piece, front first, so that
-/// each region can be claimed and each gap released on its own.
+/// each region can be claimed and each gap released on its own. On a
+/// refusal it releases the whole cage itself: each piece split off, then
+/// the one placeholder left, and no address past it, which another thread
+/// may have been given meanwhile.
 ///
 /// # Safety
 /// `base` is a cage `reserve_cage` made, `size` long, still one
@@ -605,7 +633,7 @@ pub(crate) unsafe fn divide_cage(
     _size: usize,
     pieces: &[std::ops::Range<usize>],
 ) -> Result<(), i32> {
-    for piece in &pieces[..pieces.len().saturating_sub(1)] {
+    for (index, piece) in pieces[..pieces.len().saturating_sub(1)].iter().enumerate() {
         // SAFETY: the piece lies at the front of what is left of the
         // cage's placeholder, which nothing maps.
         let split = unsafe {
@@ -616,19 +644,24 @@ pub(crate) unsafe fn divide_cage(
             )
         };
         if split == 0 {
-            return Err(last_error());
+            let code = last_error();
+            // SAFETY: the pieces before `index` are placeholders of their
+            // own, and the rest one placeholder starting at this piece;
+            // nothing claims or maps any of them.
+            unsafe { release_cage(base, 0, &pieces[..=index]) };
+            return Err(code);
         }
     }
     Ok(())
 }
 
-/// Releases every placeholder of a cage. After a refused division, the
-/// pieces never split off are released with the first that holds them,
-/// and the calls for them fail harmlessly.
+/// Releases the placeholder or region at each piece's start: a cage's
+/// every piece once divided, the words page among them (`Cage::words_page`).
 ///
 /// # Safety
-/// `base` is a cage `reserve_cage` made, `size` long, whose pieces are
-/// all placeholders again: nothing claims or maps any of it.
+/// `base` is a cage `reserve_cage` made; each piece's start begins a
+/// placeholder of it or a region it claimed, and nothing refers into any
+/// of them.
 pub(crate) unsafe fn release_cage(
     base: NonNull<u8>,
     _size: usize,

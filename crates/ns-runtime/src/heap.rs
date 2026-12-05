@@ -2905,7 +2905,7 @@ impl<'gc> Heap<'gc> {
 
     /// `new`, every region reserved in `layout`.
     fn new_in(layout: &layout::Layout) -> Heap<'gc> {
-        let machine_words = MachineWords::new();
+        let machine_words = MachineWords::new_in(layout);
         machine_words.set(
             MachineWord::DepthLimit,
             crate::interpreter::MAX_ACTIVATION_DEPTH as u64,

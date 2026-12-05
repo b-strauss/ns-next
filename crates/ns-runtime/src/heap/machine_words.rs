@@ -43,8 +43,8 @@
 //! `SeqCst` read-modify-write (`fetch_or`, `fetch_and`), paired with
 //! `fence` where an ordering beyond the one word is needed.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use ns_memory::SharedWords;
+use std::sync::atomic::Ordering;
 
 /// How many immediates there are: `nil`, `false`, `true`, a `SmallInteger`
 /// and a `Float`, the indexes `Value::immediate_index` answers.
@@ -276,14 +276,24 @@ const _: () = assert!(MachineWord::FloatHeader.index() < WORD_COUNT);
 /// to write its end, and which may cross to another thread.
 #[derive(Clone)]
 pub(crate) struct MachineWords {
-    words: Arc<[AtomicU64; WORD_COUNT]>,
+    words: SharedWords<WORD_COUNT>,
 }
 
 impl MachineWords {
+    /// Words of their own: a test's, or the JIT's until the heap shares
+    /// its own (`JitState::share_machine_words`).
     pub(crate) fn new() -> MachineWords {
-        let words = MachineWords {
-            words: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
-        };
+        MachineWords::with(SharedWords::new())
+    }
+
+    /// The area, in `layout`'s words page when it has one
+    /// (docs/design/memory.md, "The cage").
+    pub(crate) fn new_in(layout: &super::layout::Layout) -> MachineWords {
+        MachineWords::with(layout.machine_words())
+    }
+
+    fn with(words: SharedWords<WORD_COUNT>) -> MachineWords {
+        let words = MachineWords { words };
         words.set(
             MachineWord::UnpointedBudget,
             UNPOINTED_BUDGET.cast_unsigned(),
@@ -293,25 +303,25 @@ impl MachineWords {
 
     #[inline(always)]
     pub(crate) fn get(&self, word: MachineWord) -> u64 {
-        self.words[word.index()].load(Ordering::Relaxed)
+        self.words.words()[word.index()].load(Ordering::Relaxed)
     }
 
     #[inline(always)]
     pub(crate) fn set(&self, word: MachineWord, value: u64) {
-        self.words[word.index()].store(value, Ordering::Relaxed);
+        self.words.words()[word.index()].store(value, Ordering::Relaxed);
     }
 
     /// Sets the bits of `bits` in `word` and answers its previous value:
     /// one indivisible step, so that a bit another thread sets meanwhile
     /// is never lost to this change, nor this one to its.
     pub(crate) fn fetch_or(&self, word: MachineWord, bits: u64) -> u64 {
-        self.words[word.index()].fetch_or(bits, Ordering::SeqCst)
+        self.words.words()[word.index()].fetch_or(bits, Ordering::SeqCst)
     }
 
     /// Clears the bits of `word` that `mask` does not hold and answers its
     /// previous value, indivisibly, as `fetch_or` sets them.
     pub(crate) fn fetch_and(&self, word: MachineWord, mask: u64) -> u64 {
-        self.words[word.index()].fetch_and(mask, Ordering::SeqCst)
+        self.words.words()[word.index()].fetch_and(mask, Ordering::SeqCst)
     }
 
     /// Stores `value` into `word`, sequentially consistent: the debugger's
@@ -319,7 +329,7 @@ impl MachineWords {
     /// `fetch_or` of a request bit, so that the VM's fenced re-read of the
     /// request word orders against both (`Heap::synchronize_depth_limit`).
     pub(crate) fn set_sequentially_consistent(&self, word: MachineWord, value: u64) {
-        self.words[word.index()].store(value, Ordering::SeqCst);
+        self.words.words()[word.index()].store(value, Ordering::SeqCst);
     }
 
     /// A sequentially consistent fence, for one pairing: the VM's store
@@ -337,7 +347,7 @@ impl MachineWords {
     /// at (`jit::stubs::BlockWord::MachineWords`).
     #[cfg(ns_jit)]
     pub(crate) fn address(&self) -> usize {
-        Arc::as_ptr(&self.words).expose_provenance()
+        self.words.address()
     }
 
     /// `word`'s byte offset from the area's address.

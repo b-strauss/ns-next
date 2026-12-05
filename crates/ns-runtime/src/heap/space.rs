@@ -168,6 +168,7 @@ impl Space {
         if reservation.size() < NURSERY_END + MINIMUM_COMMIT {
             return Err(MemoryError::InvalidRange);
         }
+        layout.place_cursor(&mut reservation);
         let committed = round_up_to_page(NURSERY_END + MINIMUM_COMMIT)
             .unwrap_or(NURSERY_END + MINIMUM_COMMIT)
             .min(reservation.size());

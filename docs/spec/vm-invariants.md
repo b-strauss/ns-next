@@ -686,10 +686,13 @@ r[vm.heap.fixed-layout]
 Every region machine code reads or writes by address -- the object space,
 the activation stack, the application id table, the cells, the literal
 rows, the machine entry table, the optimization budgets, the optimized
-copies' table and both views of the code zone -- lies at its fixed
-offset of one cage whose base is a multiple of its size, unless it is
-reserved apart: at another size than its region's, while its region is
-claimed, or where no cage could be reserved. A region is claimed by one
+copies' table, both views of the code zone and the words page of the
+machine words, the entry block and eden's bump cursor -- lies at its
+fixed offset of one cage whose base is a multiple of its size, unless it
+is reserved apart: at another size than its region's, while its region
+is claimed, or where no cage could be reserved. The words page stays
+claimed and committed, and the cage reserved, while any of its words is
+held. A region is claimed by one
 reservation or zone at a time, no two regions overlap, and a region is
 given back with its pages decommitted, so that a region claimed again
 reads zeros as a fresh reservation does and a reservation in the cage

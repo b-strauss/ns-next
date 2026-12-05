@@ -27,6 +27,7 @@
 
 mod cage;
 mod code_zone;
+mod in_place;
 pub mod native_stack;
 mod page_map;
 mod platform;
@@ -36,10 +37,10 @@ pub mod reach;
 use std::cell::Cell;
 use std::ops::Range;
 use std::ptr::NonNull;
-use std::rc::Rc;
 
 pub use cage::{CAGE_GRANULARITY, Cage};
 pub use code_zone::{CodeOffset, CodeWriter, CodeZone, ENTRY_BLOCK_WORDS, EntryBlock, Leaf};
+pub use in_place::{SharedWords, WordsPage};
 use page_map::PageMap;
 pub use random::{RandomError, fill_random};
 
@@ -129,21 +130,16 @@ impl std::error::Error for MemoryError {}
 ///
 /// Machine code bumps the cursor too, reading and writing both words in
 /// place through `address` between two calls into Rust, so the words lie
-/// in an allocation of their own rather than inline in the reservation,
-/// which the code's caller holds a `&mut` to for the whole time the code
-/// runs: an access through an address taken from the reservation's own
-/// bytes would be foreign to that reference, undefined behaviour once Rust
-/// wrote the word in between. The words are `Cell`s behind an `Rc` never
-/// lent mutably, so Rust reads and writes them only through shared
-/// references to interior-mutable cells, which assert no uniqueness, and
-/// machine code through the address derived from the `Rc`'s own pointer,
-/// with no reference in between: no access from either side invalidates
-/// the other's. An `Rc` rather than a `Box`, whose pointer is retagged as
-/// unique wherever it moves. Machine code keeps the cursor's invariant as
-/// the reservation does: it moves the top only by a bump that ends within
-/// the limit, and writes nothing else.
+/// in place of their own (`in_place`) -- an allocation, or a cage's words
+/// page (`WordsPage::place_cursor`) -- rather than inline in the
+/// reservation, which the code's caller holds a `&mut` to for the whole
+/// time the code runs: an access through an address taken from the
+/// reservation's own bytes would be foreign to that reference, undefined
+/// behaviour once Rust wrote the word in between. Machine code keeps the
+/// cursor's invariant as the reservation does: it moves the top only by a
+/// bump that ends within the limit, and writes nothing else.
 pub struct SharedCursor {
-    words: Rc<[Cell<usize>; 2]>,
+    words: in_place::InPlace<[Cell<usize>; 2]>,
 }
 
 impl SharedCursor {
@@ -154,34 +150,34 @@ impl SharedCursor {
 
     fn new() -> SharedCursor {
         SharedCursor {
-            words: Rc::new([Cell::new(0), Cell::new(0)]),
+            words: in_place::InPlace::shared([Cell::new(0), Cell::new(0)]),
         }
     }
 
     #[inline(always)]
     fn top(&self) -> usize {
-        self.words[Self::TOP].get()
+        self.words.get()[Self::TOP].get()
     }
 
     #[inline(always)]
     fn limit(&self) -> usize {
-        self.words[Self::LIMIT].get()
+        self.words.get()[Self::LIMIT].get()
     }
 
     #[inline(always)]
     fn set_top(&self, top: usize) {
-        self.words[Self::TOP].set(top);
+        self.words.get()[Self::TOP].set(top);
     }
 
     fn set_limit(&self, limit: usize) {
-        self.words[Self::LIMIT].set(limit);
+        self.words.get()[Self::LIMIT].set(limit);
     }
 
     /// The top word's address, its provenance exposed; the limit word lies
     /// 8 bytes past it. The allocation never moves while the cursor lives,
     /// so the address lasts as long as the reservation.
     fn address(&self) -> usize {
-        Rc::as_ptr(&self.words).expose_provenance()
+        self.words.address()
     }
 }
 
@@ -257,6 +253,16 @@ impl Reservation {
             accessible_words: 0,
             cursor: SharedCursor::new(),
         }
+    }
+
+    /// Moves the bump cursor's two words to `words`, a place of a cage's
+    /// words page (`WordsPage::place_cursor`), carrying its top and limit
+    /// over.
+    pub(crate) fn place_cursor(&mut self, words: in_place::InPlace<[Cell<usize>; 2]>) {
+        let cursor = SharedCursor { words };
+        cursor.set_top(self.cursor.top());
+        cursor.set_limit(self.cursor.limit());
+        self.cursor = cursor;
     }
 
     /// The reserved size in bytes.

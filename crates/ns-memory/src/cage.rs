@@ -20,8 +20,10 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::code_zone::{CodeWriter, CodeZone};
+use crate::in_place::WordsPage;
 use crate::{MemoryError, Operation, Reservation, platform, reach};
 
 /// What every region's start and end are a multiple of: a code zone's
@@ -37,37 +39,64 @@ pub struct Cage {
     range: Rc<CageRange>,
 }
 
-/// The cage's address space and the record of its claimed regions.
-pub(crate) struct CageRange {
+/// The cage's address space, released when its last holder goes: the
+/// cage's record of claims, and every word a words page placed, which may
+/// be held on another thread (`SharedWords`).
+pub(crate) struct CageSpace {
     base: NonNull<u8>,
     size: usize,
-    regions: Vec<Range<usize>>,
     /// Every region and every gap between them, ascending, covering the
     /// whole cage: on Windows each is a placeholder of its own while it
     /// is not claimed (`platform::divide_cage`).
     pieces: Vec<Range<usize>>,
+}
+
+// SAFETY: the space holds addresses only, and touches the memory behind
+// them only in its drop, which releases it once no holder is left on any
+// thread.
+unsafe impl Send for CageSpace {}
+// SAFETY: as for `Send`; a shared space offers nothing but its drop.
+unsafe impl Sync for CageSpace {}
+
+impl Drop for CageSpace {
+    fn drop(&mut self) {
+        // SAFETY: every claim holds the record, which holds the space, and
+        // every placed word holds the space: none is left, so each piece
+        // is a placeholder again or a words page nothing reads.
+        unsafe { platform::release_cage(self.base, self.size, &self.pieces) };
+    }
+}
+
+/// The cage's address space and the record of its claimed regions.
+pub(crate) struct CageRange {
+    space: Arc<CageSpace>,
+    regions: Vec<Range<usize>>,
     claimed: RefCell<Vec<bool>>,
 }
 
 /// A region claimed from a cage, given back when it is dropped -- after
 /// what holds it has returned the region's address space to the cage's
-/// state (`platform::return_region`, `platform::unmap_code`).
+/// state (`platform::return_region`, `platform::unmap_code`) -- unless it
+/// is kept (`keep`).
 pub(crate) struct Claim {
     range: Rc<CageRange>,
     region: usize,
+    kept: bool,
+}
+
+impl Claim {
+    /// Keeps the region claimed for the cage's life: a words page, whose
+    /// words may outlive every handle of the cage.
+    pub(crate) fn keep(mut self) {
+        self.kept = true;
+    }
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        self.range.claimed.borrow_mut()[self.region] = false;
-    }
-}
-
-impl Drop for CageRange {
-    fn drop(&mut self) {
-        // SAFETY: every claim holds the range, so none is left: each piece
-        // is unclaimed and in the state `divide_cage` left it.
-        unsafe { platform::release_cage(self.base, self.size, &self.pieces) };
+        if !self.kept {
+            self.range.claimed.borrow_mut()[self.region] = false;
+        }
     }
 }
 
@@ -113,21 +142,18 @@ impl Cage {
                 code,
             })?;
         // SAFETY: the cage was reserved just above, `size` long, and the
-        // pieces cover it in ascending order.
-        if let Err(code) = unsafe { platform::divide_cage(base, size, &pieces) } {
-            // SAFETY: as above; nothing is claimed.
-            unsafe { platform::release_cage(base, size, &pieces) };
-            return Err(MemoryError::Refused {
+        // pieces cover it in ascending order; on a refusal the division
+        // releases what it made itself.
+        unsafe { platform::divide_cage(base, size, &pieces) }.map_err(|code| {
+            MemoryError::Refused {
                 operation: Operation::Reserve,
                 code,
-            });
-        }
+            }
+        })?;
         Ok(Cage {
             range: Rc::new(CageRange {
-                base,
-                size,
+                space: Arc::new(CageSpace { base, size, pieces }),
                 regions: regions.to_vec(),
-                pieces,
                 claimed: RefCell::new(vec![false; regions.len()]),
             }),
         })
@@ -135,12 +161,12 @@ impl Cage {
 
     /// The cage's base address, a multiple of its size.
     pub fn base_address(&self) -> usize {
-        self.range.base.as_ptr().addr()
+        self.range.space.base.as_ptr().addr()
     }
 
     /// The cage's size: a power of two.
     pub fn size(&self) -> usize {
-        self.range.size
+        self.range.space.size
     }
 
     /// Region `region` as a reservation of its own, committing none of it.
@@ -148,7 +174,7 @@ impl Cage {
     /// another claim holds it.
     pub fn reservation(&self, region: usize) -> Result<Reservation, MemoryError> {
         let (claim, range) = self.claim(region)?;
-        let address = self.range.base.as_ptr().wrapping_add(range.start);
+        let address = self.range.space.base.as_ptr().wrapping_add(range.start);
         // SAFETY: the region lies inside the cage, is claimed by no one
         // else and is in the state `divide_cage` left it.
         unsafe { platform::claim_region(address, range.len()) }.map_err(|code| {
@@ -159,6 +185,33 @@ impl Cage {
         })?;
         let base = NonNull::new(address).ok_or(MemoryError::InvalidRange)?;
         Ok(Reservation::in_cage(base, range.len(), claim))
+    }
+
+    /// The first page of region `region`, committed, at which the words
+    /// machine code reaches in place take their places (`WordsPage`); the
+    /// region stays claimed for the cage's life.
+    pub fn words_page(&self, region: usize) -> Result<WordsPage, MemoryError> {
+        let (claim, range) = self.claim(region)?;
+        let address = self.range.space.base.as_ptr().wrapping_add(range.start);
+        // SAFETY: as in `reservation`.
+        unsafe { platform::claim_region(address, range.len()) }.map_err(|code| {
+            MemoryError::Refused {
+                operation: Operation::Reserve,
+                code,
+            }
+        })?;
+        // SAFETY: the page starts the region just claimed, which commits
+        // as a reservation does.
+        if let Err(code) = unsafe { platform::commit(address, platform::page_size()) } {
+            // SAFETY: the region was claimed above and nothing refers into it.
+            unsafe { platform::return_region(address, range.len()) };
+            return Err(MemoryError::Refused {
+                operation: Operation::Commit,
+                code,
+            });
+        }
+        let base = NonNull::new(address).ok_or(MemoryError::InvalidRange)?;
+        Ok(WordsPage::new(self.range.space.clone(), base, claim))
     }
 
     /// A code zone of `bytes` whose executable view starts region
@@ -186,7 +239,7 @@ impl Cage {
         if size > executable_range.len() || size > writable_range.len() {
             return Err(MemoryError::InvalidRange);
         }
-        let base = self.range.base.as_ptr();
+        let base = self.range.space.base.as_ptr();
         // SAFETY: both regions lie inside the cage, are claimed by no one
         // else and are in the state `divide_cage` left them; `size` is a
         // positive multiple of the code zone granularity within both.
@@ -227,6 +280,7 @@ impl Cage {
             Claim {
                 range: self.range.clone(),
                 region,
+                kept: false,
             },
             range,
         ))
@@ -318,6 +372,63 @@ mod tests {
             cage.code_zone(2, 3, 8 * MEBIBYTE),
             Err(MemoryError::InvalidRange)
         ));
+    }
+
+    /// The refusal of a Windows division, which only a placeholder can
+    /// meet.
+    #[cfg(windows)]
+    mod windows {
+        use super::*;
+
+        // spec: vm.heap.fixed-layout
+        #[test]
+        fn a_refused_division_releases_what_it_split_and_the_rest_once() {
+            let size = 8 * MEBIBYTE;
+            // SAFETY: a fresh cage, which nothing else refers into.
+            let base = unsafe { platform::reserve_cage(size) }.expect("a cage");
+            // The second piece runs past the cage, so its split is refused.
+            let pieces = [
+                0..MEBIBYTE,
+                MEBIBYTE..size + MEBIBYTE,
+                size + MEBIBYTE..size + 2 * MEBIBYTE,
+            ];
+            // SAFETY: the cage is one placeholder nothing maps; the pieces
+            // break only the coverage, which the division's refusal tests.
+            let refused = unsafe { platform::divide_cage(base, size, &pieces) };
+            assert!(refused.is_err());
+            for offset in [0, MEBIBYTE, size - MEBIBYTE] {
+                assert!(
+                    platform::is_free(base.as_ptr().wrapping_add(offset)),
+                    "{offset:#x} released"
+                );
+            }
+        }
+    }
+
+    // spec: vm.heap.fixed-layout
+    #[test]
+    fn a_words_page_places_each_user_once_on_its_committed_first_page() {
+        let cage = Cage::reserve(&regions()).expect("a cage");
+        let page = cage.words_page(1).expect("the words page");
+        assert!(matches!(cage.words_page(1), Err(MemoryError::Claimed)));
+        let words = page.shared_words::<4>(0).expect("four words");
+        assert_eq!(words.address(), cage.base_address() + 8 * MEBIBYTE);
+        assert!(matches!(
+            page.shared_words::<1>(24),
+            Err(MemoryError::InvalidRange)
+        ));
+        assert!(matches!(
+            page.shared_words::<1>(Reservation::page_size()),
+            Err(MemoryError::InvalidRange)
+        ));
+        let block = page.entry_block(64).expect("an entry block");
+        block.set(3, 9);
+        words.words()[3].store(5, std::sync::atomic::Ordering::Relaxed);
+        drop((cage, page));
+        let elsewhere =
+            std::thread::spawn(move || words.words()[3].load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(elsewhere.join().expect("the thread"), 5);
+        assert_eq!(block.get(3), 9);
     }
 
     // spec: vm.heap.fixed-layout

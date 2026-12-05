@@ -2164,7 +2164,7 @@ impl JitState {
             recorder: None,
             refused_for_an_uncompiled_callee: false,
             cut_declined_for_a_method_exit: false,
-            block: EntryBlock::new(),
+            block: layout.entry_block(),
             block_stale: true,
             compaction_requested: false,
             zone_exhausted: false,

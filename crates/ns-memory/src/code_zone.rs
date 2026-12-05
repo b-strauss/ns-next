@@ -38,52 +38,52 @@ pub const ENTRY_BLOCK_WORDS: usize = 34;
 
 /// The block machine code is entered with (`ENTRY_BLOCK_WORDS`), kept from
 /// one entry to the next, so that its caller writes a word only when what
-/// the word names changes rather than at every entry. Its clones share the
-/// one allocation.
+/// the word names changes rather than at every entry. Its clones share its
+/// words.
 ///
-/// The words are `Cell`s behind an `Rc` that is never lent mutably: Rust
-/// reads and writes them only through shared references to
-/// interior-mutable cells, which assert no uniqueness, and machine code
-/// through the pointer `CodeZone::enter` hands it, derived from the `Rc`'s
-/// own pointer without a reference in between, so neither side's access
-/// invalidates the other's. An `Rc` rather than a `Box`: a `Box` is
-/// retagged as unique wherever it moves, as a `&mut` is, which would
-/// invalidate the pointer a later entry hands the code; an `Rc`'s pointer
-/// never is. And the block is an allocation of its own, never words
-/// inside the context `enter` lends the code, which may hold a clone of
-/// it: a leaf's `&mut` context covers the `Rc`, not the words it points
-/// to.
+/// The words lie in place of their own (`in_place`) -- an allocation, or
+/// a cage's words page (`WordsPage::entry_block`) -- never inside the
+/// context `enter` lends the code, which may hold a clone of the block: a
+/// leaf's `&mut` context covers the handle, not the words it names.
 #[derive(Clone)]
 pub struct EntryBlock {
-    words: Rc<[Cell<u64>; ENTRY_BLOCK_WORDS]>,
+    words: crate::in_place::InPlace<[Cell<u64>; ENTRY_BLOCK_WORDS]>,
 }
 
 impl EntryBlock {
     /// A block whose every word is 0.
     pub fn new() -> EntryBlock {
         EntryBlock {
-            words: Rc::new(std::array::from_fn(|_| Cell::new(0))),
+            words: crate::in_place::InPlace::shared(std::array::from_fn(|_| Cell::new(0))),
         }
+    }
+
+    /// A block whose words lie at `words`, a place of a cage's words page
+    /// (`WordsPage::entry_block`).
+    pub(crate) fn in_place(
+        words: crate::in_place::InPlace<[Cell<u64>; ENTRY_BLOCK_WORDS]>,
+    ) -> EntryBlock {
+        EntryBlock { words }
     }
 
     /// Word `index`. Panics on an index at or past `ENTRY_BLOCK_WORDS`.
     #[inline(always)]
     pub fn get(&self, index: usize) -> u64 {
-        self.words[index].get()
+        self.words.get()[index].get()
     }
 
     /// Writes `word` at `index`. Panics on an index at or past
     /// `ENTRY_BLOCK_WORDS`.
     #[inline(always)]
     pub fn set(&self, index: usize, word: u64) {
-        self.words[index].set(word);
+        self.words.get()[index].set(word);
     }
 
     /// The pointer machine code reads and writes the words through: the
-    /// `Rc`'s own, whose provenance covers every word, cast to the words'
-    /// representation -- a `Cell<u64>` is laid out as a `u64`.
+    /// memory's own, whose provenance covers every word, cast to the
+    /// words' representation -- a `Cell<u64>` is laid out as a `u64`.
     fn as_mut_ptr(&self) -> *mut u64 {
-        Rc::as_ptr(&self.words).cast::<u64>().cast_mut()
+        std::ptr::with_exposed_provenance_mut::<u64>(self.words.address())
     }
 }
 

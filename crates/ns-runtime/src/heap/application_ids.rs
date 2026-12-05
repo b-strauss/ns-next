@@ -189,9 +189,10 @@ impl Row {
 }
 
 /// The most rows the table records: room for 4,194,304 applications, 2
-/// GiB of address space, committed as applications are registered, past the ids the header word's 22-bit guard
-/// field can mint (`DispatchId::LIMIT`), so that only applications
-/// without an id of their own fall past it.
+/// GiB of address space, committed as applications are registered, past
+/// the ids the header word's 22-bit guard field can mint
+/// (`DispatchId::LIMIT`), so that only applications without an id of
+/// their own fall past it.
 const CAPACITY_ROWS: usize = 1 << 22;
 
 /// The bytes the table reserves.
