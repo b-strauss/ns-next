@@ -277,7 +277,8 @@ Boolean result ([issue
 allocation ([issue
 79](issues/0079-allocation-does-not-prefetch-the-lines-past-the.md)), `rep
 stosq` for a large object ([issue
-80](issues/0080-a-large-object-is-filled-with-nil-store.md)), aligned loop heads
-([issue 245](issues/0245-program-in-machine-code-measures-where-its-bodies.md))
-and `crc32` for the runtime's hash tables ([issue
+80](issues/0080-a-large-object-is-filled-with-nil-store.md)), placement
+tuned to the processor ([issue
+410](issues/0410-code-placement-takes-no-account-of-the-processor.md)) and
+`crc32` for the runtime's hash tables ([issue
 81](issues/0081-the-runtimes-hash-tables-do-not-hash-with.md)).

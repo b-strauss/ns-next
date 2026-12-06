@@ -16757,12 +16757,65 @@ switch between their zones;
 [issue 32](../issues/0032-a-compaction-and-a-site-slide-write-pages.md),
 a compaction and a site slide write pages just before they are given
 back;
-[issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md),
-a program in machine code measures where its bodies land in the code
-zone;
 [issue 332](../issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md),
 a compaction that frees a live body forgets the optimization budget it
 spent.
+
+#### Where machine code lands
+
+A body starts at a multiple of 16 bytes (`jit::BODY_ALIGNMENT`), its
+data words at 64 (`macro_assembler::BODY_WORDS_ALIGNMENT`), and the
+stubs are installed back to back at 16 (`jit::zone_with_paddings`), so
+where a body, its loops and the stubs land is decided by the bytes
+before them: the stubs' sizes, the install order and the code before a
+loop in its body. The same machine code, instruction for instruction,
+measured 2% to 17% apart by its place alone, and every body aligned to
+64 bytes left CD level but `bench_while.ns` 9.6% and Richards 1.9%
+slower, since a body's start fixes its loops' phase at whatever the code
+before them makes it ([issue
+245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md)
+holds the measurements).
+
+A placement policy is decided, not built (with the user on 2026-12-06,
+in four decisions; [issue
+409](../issues/0409-machine-code-lands-in-the-code-zone-wherever.md)):
+
+1. **Processor-independent, at 64 bytes**, the cache line, on x64 and
+   AArch64 alike, with no switch by vendor, model or CPUID: the
+   mechanism -- fetch windows, cache lines, micro-op cache windows --
+   holds on every core, its best parameters differ by microarchitecture,
+   and one machine cannot justify a parameter tuned to it.
+2. **Every body's start, every loop head in both tiers and every stub
+   the zone installs on its own** -- the accessor stubs' block at its
+   start, not at each of its entries -- as V8 aligns code objects and
+   loop headers to 64 on x64 and HotSpot every stub to
+   `CodeEntryAlignment`; the baseline's loop heads are measured as a
+   variant of their own and stay only if they pay, since neither V8's
+   Sparkplug nor HotSpot's C1 aligns them.
+3. **Every loop head unconditionally**, as V8's TurboFan and Maglev do;
+   HotSpot's C2 skips a loop whose back edge is taken less than 1% of
+   the time, a frequency neither tier here has.
+4. **The measurement** that accepts it holds the policy's spread over a
+   sweep of zone paddings to be far smaller than `master`'s on the
+   programs whose placement moves them, and its speed no worse -- the
+   geometric mean, and each such program against the median of
+   `master`'s sweep rather than one of its layouts; and the protocol
+   afterwards lays its three builds' zones out at paddings that are
+   multiples of 64 and distinct in bits 6 to 11, since the alignment
+   absorbs today's multiples of 16, to go on sampling the install order
+   and the conflicts the higher address bits decide.
+
+The padding is NOPs, the multi-byte `0F 1F` forms on x64 and `nop` on
+AArch64, an assembler item that aligns the next instruction from the
+code's start and raises the code's alignment to it; one pass still lays
+the code out.
+
+Open: [issue 409](../issues/0409-machine-code-lands-in-the-code-zone-wherever.md),
+the placement policy is not built;
+[issue 410](../issues/0410-code-placement-takes-no-account-of-the-processor.md),
+placement takes no account of the processor;
+[issue 411](../issues/0411-a-loop-head-is-aligned-however-rarely-it.md),
+a loop head is aligned however rarely its loop runs a second time.
 
 #### The code of a moved range is freed
 
