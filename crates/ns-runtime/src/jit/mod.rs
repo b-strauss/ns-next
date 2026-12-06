@@ -5170,7 +5170,7 @@ fn hold_compile_of(state: &mut JitState, code: &Rc<CompiledCode>, trigger: Optio
 
 /// Holds the compile of the optimized twin of `code`'s copy for `key`, as
 /// `hold_compile_of` holds a baseline compile, its first hold since that
-/// twin was last installed traced under `optimize`: the twin is the copy's,
+/// copy or its twin was last installed traced under `optimize`: the twin is the copy's,
 /// so its hold is neither the baseline twin's nor another copy's.
 #[cfg(ns_jit)]
 fn hold_optimized_twin_compile(
@@ -7413,6 +7413,10 @@ fn optimize(
             mutator.jit.statistics.customized_copies += 1;
             mutator.jit.write_dispatching_rows(lean);
         }
+    }
+    // The new copy's optimized twin is not the one a hold was traced for.
+    if mutator.jit.tracer.is_on() {
+        mutator.jit.tracer.optimized_copy_installed(code, key);
     }
     let statistics = &mut mutator.jit.statistics;
     statistics.optimized_bodies += 1;

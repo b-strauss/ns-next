@@ -341,8 +341,8 @@ pub enum TraceEventKind {
     /// The optimized twin of the body's copy was needed by a reified frame
     /// but its compile was held, for `reason` (`optimized-twin-held`), as
     /// `TwinHeld` says of the baseline twin: the frame goes on in its
-    /// baseline code. Its first hold since that copy's optimized twin was
-    /// last installed only, each copy's remembered on its own.
+    /// baseline code. Its first hold since that copy or its optimized twin
+    /// was last installed only, each copy's remembered on its own.
     OptimizedTwinHeld {
         key: Option<String>,
         entered: Option<String>,
@@ -1516,9 +1516,10 @@ impl EventTracer {
     }
 
     /// Forgets the hold of the optimized twin of `code`'s copy for `key`,
-    /// now that it was installed, so that its next hold is traced. No
-    /// switch into baseline code is the optimized twin's, so the refusals
-    /// of those stay.
+    /// now that the twin or a new copy for the key was installed, so that
+    /// its next hold is traced: a new copy's twin is not the one whose
+    /// compile was held. No switch into baseline code is the optimized
+    /// twin's, so the refusals of those stay.
     pub(crate) fn optimized_twin_compiled(
         &mut self,
         code: &Rc<CompiledCode>,
@@ -1526,6 +1527,17 @@ impl EventTracer {
     ) {
         let address = Rc::as_ptr(code) as usize;
         self.held.remove(&(address, HeldCode::OptimizedTwin(key)));
+    }
+
+    /// Forgets the hold of the optimized twin of `code`'s copy for `key`,
+    /// now that a new copy for the key was installed, whose twin is not
+    /// the one whose compile was held (`optimized_twin_compiled`).
+    pub(crate) fn optimized_copy_installed(
+        &mut self,
+        code: &Rc<CompiledCode>,
+        key: Option<CustomizationKey>,
+    ) {
+        self.optimized_twin_compiled(code, key);
     }
 
     /// Drops the memories of dead bodies once there are twice as many as
@@ -2163,7 +2175,8 @@ mod tests {
 
     /// A body's own hold, its baseline twin's and each copy's optimized
     /// twin's are remembered apart: none of them stands for another, and
-    /// the optimized twin's install forgets only its own hold.
+    /// the optimized twin's install, or a new copy's for its key, forgets
+    /// only its own hold.
     #[test]
     fn each_code_of_a_body_is_held_on_its_own() {
         let mut tracer = EventTracer::default();
@@ -2182,6 +2195,20 @@ mod tests {
         assert!(tracer.first_hold(&code, copy));
         assert!(!tracer.first_hold(&code, HeldCode::Twin));
         assert!(!tracer.first_hold(&code, HeldCode::Body));
+        // A copy retired or freed with its twin never installed, and a new
+        // copy for the key installed: the new copy's twin's first hold is
+        // traced, and another key's stays remembered.
+        let other = HeldCode::OptimizedTwin(Some(CustomizationKey {
+            receiver: crate::mixin::DispatchId::from_counter(
+                crate::mixin::DispatchId::FIRST_MINTED,
+            ),
+            entered: crate::mixin::DispatchId::from_counter(crate::mixin::DispatchId::FIRST_MINTED),
+        }));
+        assert!(tracer.first_hold(&code, other));
+        assert!(!tracer.first_hold(&code, copy));
+        tracer.optimized_copy_installed(&code, None);
+        assert!(tracer.first_hold(&code, copy));
+        assert!(!tracer.first_hold(&code, other));
     }
 
     /// The memories of dead bodies are dropped once they pass the
