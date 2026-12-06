@@ -6620,7 +6620,9 @@ the way not taken: every question would run the program from its start.
 Open: [issue 181](../issues/0181-dap-agent-once-answered-command-named-by-empty.md),
 the DAP agent once answered a command named by an empty string;
 [issue 182](../issues/0182-mcp-server-copy-under-target-mcp-is-put.md),
-the MCP server's copy under `target/mcp/` is put by hand.
+the MCP server's copy under `target/mcp/` is put by hand;
+[issue 217](../issues/0217-ide-debug-session-is-not-reachable-as-mcp.md),
+the IDE's debug session is not reachable as MCP tools.
 
 ## The JetBrains plugin
 

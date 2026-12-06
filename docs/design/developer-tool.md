@@ -717,6 +717,9 @@ the profile was built, not with the user:
   kept events they would push out, and shows them in the Profile tab
   alone.
 
+Open: [issue 216](../issues/0216-developer-tool-stage-4-ns-next-shell-is.md),
+the developer tool's stage 4, `ns-next shell`, is not built.
+
 ## Stage 1: tracing
 
 **Built** (2026-11-18 to 2026-11-20;
@@ -1017,6 +1020,10 @@ plan, selected by `--print-filter`; the debugger answers a stopped
 frame's code, which the agent's `nsNext/frameCode` and the MCP server's
 `debug_code` pass on, and the MCP server's `debug_trace_listing` answers
 a window of any listing a traced session's file holds.
+
+Open: [issue 214](../issues/0214-ns-next-analyzer-has-no-heap-dump-deeper.md),
+`ns-next-analyzer` has no heap dump, deeper image inspection or code
+listing command.
 
 ### The runtime's half
 
@@ -2160,6 +2167,9 @@ host run's end and at every debugger stop, as lines, as trace-file
 records, in the MCP server's trace tools and in the plugin's Profile
 tab. It counts; it measures no time ([OPEN-WORK.md](../OPEN-WORK.md),
 "A profiler").
+
+Open: [issue 215](../issues/0215-there-is-no-profiler-measuring-time-per-method.md),
+there is no profiler measuring time per method and per send site.
 
 ### The runtime's half
 

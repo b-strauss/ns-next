@@ -575,6 +575,10 @@ there is no class to hold its last to -- and the range must be one
 `VersionRange::parse` reads; an id in the reserved namespace is no
 warning, since a library may expect a shipped module.
 
+Open: [issue 200](../issues/0200-editor-misses-reserved-id-in-program-file-that.md),
+the editor misses a reserved id in a program's file that stands at a
+shipped source's place.
+
 ### Doc comments
 
 A doc comment carries Java's block tags, under Newspeak's names, and an
@@ -656,6 +660,20 @@ parameter, an `@answers` or a `@factory` is no warning: the core library's
 documentation test holds its own modules to that
 (`crates/ns-runtime/tests/core_library_documentation.rs`; `CLAUDE.md`,
 "Conventions"), and other code is free to say less.
+
+Open: [issue 206](../issues/0206-deprecated-is-not-a-doc-comment-tag.md),
+`@deprecated` is not a doc comment tag;
+[issue 207](../issues/0207-since-author-and-version-are-not-doc-comment.md),
+`@since`, `@author` and `@version` are not doc comment tags;
+[issue 208](../issues/0208-a-doc-comment-cannot-link-to-a-declaration.md),
+a doc comment cannot link to a declaration;
+[issue 209](../issues/0209-there-is-no-completion-and-so-no-member.md),
+there is no completion, and so no member summary in it;
+[issue 210](../issues/0210-override-doc-comment-cannot-take-its-overridden-method.md),
+an override's doc comment cannot take its overridden method's
+documentation;
+[issue 211](../issues/0211-doc-comment-prose-is-not-escaped-as-html.md),
+a doc comment's prose is not escaped as HTML.
 
 ### Hints
 
@@ -864,6 +882,9 @@ titles say; after the first, the editor offers "Make `count` read-only".
   the goldens pin a program's form along with its behaviour, the benchmarks
   stay close to the programs they adapt, and `corpus/` stays upstream's
   verbatim copy.
+
+Open: [issue 205](../issues/0205-the-hints-cover-no-class-header-slot.md),
+the hints cover no class header slot.
 
 ### A radix number's sign
 
@@ -1160,6 +1181,10 @@ on its icon, which are the same; picking a symbol jumps to its name;
 breadcrumbs show the class and method at the caret, and IntelliJ's sticky
 lines follow; the tree survives a half-typed method; and it fills on first
 open.
+
+Open: [issue 204](../issues/0204-structure-view-marking-of-nested-value-classes-is.md),
+the structure view's marking of nested value classes is a one-file
+approximation.
 
 ### Formatting
 
@@ -2568,3 +2593,13 @@ stage 4 of the debugger leaves four plugin cases untested.
   `references` in the server.
 - **More platforms.** A CI build producing the other five binaries into
   `bin/<os>-<arch>/`. The repository has no CI yet.
+
+Open: [issue 202](../issues/0202-language-server-has-no-range-formatting-and-no.md),
+the language server has no range formatting and no formatting on type;
+[issue 203](../issues/0203-language-server-has-no-go-to-definition-and.md),
+the language server has no go to definition and no find usages;
+[issue 212](../issues/0212-no-ci-build-makes-language-server-other-five.md),
+no CI build makes the language server's other five `bin/<os>-<arch>/`
+binaries;
+[issue 213](../issues/0213-plugin-is-not-published-on-jetbrains-marketplace.md),
+the plugin is not published on the JetBrains Marketplace.

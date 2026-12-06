@@ -1438,6 +1438,10 @@ bodies named in the tools' method syntax ("Stage 1: tracing"). Printing
 the code a run makes, machine code included, and a shell are its stages
 2 and 3, designed there and not built.
 
+Open: [issue 201](../issues/0201-disasm-initializer-leaves-out-factory-of-class-that.md),
+`disasm --initializer` leaves out the factory of a class that declares
+none.
+
 ## The reference lowering
 
 The compiler has a second, deliberately naive lowering, `compiler/reference.rs`,

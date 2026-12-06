@@ -133,6 +133,13 @@ index is current.
 | [190](0190-an-object-mirror-cannot-evaluate-or-perform.md) | An object mirror cannot `evaluate:` or `perform:` | enhancement | library | P2 |
 | [196](0196-there-are-no-actors-asynchronous-send-signals-gap.md) | There are no actors: an asynchronous send signals the gap | spec-deviation | interpreter, memory, library | P2 |
 | [197](0197-an-ephemeron-finalizer-is-held-and-never-run.md) | An ephemeron's finalizer is held and never run | enhancement | memory, library | P2 |
+| [200](0200-editor-misses-reserved-id-in-program-file-that.md) | The editor misses a reserved id in a program's file that stands at a shipped source's place | bug | analyzer | P2 |
+| [201](0201-disasm-initializer-leaves-out-factory-of-class-that.md) | `disasm --initializer` leaves out the factory of a class that declares none | bug | analyzer | P2 |
+| [203](0203-language-server-has-no-go-to-definition-and.md) | The language server has no go to definition and no find usages | enhancement | analyzer | P2 |
+| [211](0211-doc-comment-prose-is-not-escaped-as-html.md) | A doc comment's prose is not escaped as HTML | bug | analyzer, plugin | P2 |
+| [215](0215-there-is-no-profiler-measuring-time-per-method.md) | There is no profiler measuring time per method and per send site | enhancement | devtool | P2 |
+| [216](0216-developer-tool-stage-4-ns-next-shell-is.md) | The developer tool's stage 4, `ns-next shell`, is not built | enhancement | devtool | P2 |
+| [217](0217-ide-debug-session-is-not-reachable-as-mcp.md) | The IDE's debug session is not reachable as MCP tools | enhancement | plugin, debugger | P2 |
 | [227](0227-no-setclass-changes-an-object-to-another-shape.md) | No `setClass:` changes an object's class to one of another shape | design-question | library, memory, interpreter | P2 |
 | [237](0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md) | ParserCombinators and Splay run slower than Primordial Soup's interpreter | investigation | jit, interpreter | P2 |
 | [240](0240-cd-runs-20-6-times-behind-java.md) | CD runs 20.6 times behind Java | investigation | jit | P2 |
@@ -218,6 +225,17 @@ index is current.
 | [195](0195-sourceorigin-has-no-variant-for-code-entered-in.md) | `SourceOrigin` has no variant for code entered in the debugger | enhancement | debugger | P3 |
 | [198](0198-whether-upstream-strips-source-at-packaging-time-is.md) | Whether upstream strips source at packaging time is unsettled | investigation | image | P3 |
 | [199](0199-image-records-no-script-build-takes-no-script.md) | An image records no script: `build` takes no `--script` | enhancement | image, tooling | P3 |
+| [202](0202-language-server-has-no-range-formatting-and-no.md) | The language server has no range formatting and no formatting on type | enhancement | analyzer, syntax | P3 |
+| [204](0204-structure-view-marking-of-nested-value-classes-is.md) | The structure view's marking of nested value classes is a one-file approximation | enhancement | analyzer | P3 |
+| [205](0205-the-hints-cover-no-class-header-slot.md) | The hints cover no class header slot | enhancement | analyzer | P3 |
+| [206](0206-deprecated-is-not-a-doc-comment-tag.md) | `@deprecated` is not a doc comment tag | enhancement | analyzer, plugin | P3 |
+| [207](0207-since-author-and-version-are-not-doc-comment.md) | `@since`, `@author` and `@version` are not doc comment tags | enhancement | analyzer, plugin | P3 |
+| [208](0208-a-doc-comment-cannot-link-to-a-declaration.md) | A doc comment cannot link to a declaration | enhancement | analyzer, plugin | P3 |
+| [209](0209-there-is-no-completion-and-so-no-member.md) | There is no completion, and so no member summary in it | enhancement | analyzer | P3 |
+| [210](0210-override-doc-comment-cannot-take-its-overridden-method.md) | An override's doc comment cannot take its overridden method's documentation | enhancement | analyzer, plugin, library | P3 |
+| [212](0212-no-ci-build-makes-language-server-other-five.md) | No CI build makes the language server's other five `bin/<os>-<arch>/` binaries | enhancement | tooling, plugin | P3 |
+| [213](0213-plugin-is-not-published-on-jetbrains-marketplace.md) | The plugin is not published on the JetBrains Marketplace | enhancement | plugin | P3 |
+| [214](0214-ns-next-analyzer-has-no-heap-dump-deeper.md) | `ns-next-analyzer` has no heap dump, deeper image inspection or code listing command | enhancement | analyzer, image | P3 |
 | [226](0226-how-a-replaced-kernel-method-would-be-compiled.md) | How a replaced kernel method would be compiled is undecided | design-question | compiler, library | P3 |
 | [229](0229-the-reference-lowering-is-still-the-oracle.md) | The reference lowering is still the oracle the user wants removed eventually | design-question | compiler | P3 |
 | [235](0235-dev-profile-opt-level-2-against-1-is.md) | The dev profile's `opt-level = 2` against 1 is unmeasured on the stress runs | investigation | tooling | P3 |
