@@ -10,10 +10,9 @@ origin: "Road step 9's second stage, speculation, 2026-11-06, none a wrong answe
 
 ### What is slow or unexplained
 
-*Costs*: a method body's keyed copies are searched linearly at a push
-and at a call past the rows (O(keys));
-`Heap::machine_frame_receiver_and_current_class` repeats its neighbour's
-read of the frame words.
+*Costs*: a method body's keyed copies are searched linearly at a push and at a
+call past the rows (O(keys)); `Heap::machine_frame_receiver_and_current_class`
+repeats its neighbour's read of the frame words.
 
 ### Where
 

@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What happens
 
-A `^` into an initializer that is still running ends the run as "internal: non-local return escaped the entry send".
+A `^` into an initializer that is still running ends the run as "internal:
+non-local return escaped the entry send".
 
 ### What should happen
 
@@ -18,7 +19,8 @@ A Newspeak error.
 
 ### Program that shows it
 
-Pinned by `tests/trampoline.rs`'s `a_return_into_a_running_initializer_escapes_the_run`:
+Pinned by `tests/trampoline.rs`'s
+`a_return_into_a_running_initializer_escapes_the_run`:
 
 ```
 class E = Object new (
@@ -30,4 +32,5 @@ class E = Object new (
 
 ### Where
 
-`crates/ns-runtime/tests/trampoline.rs`; [execution.md](../design/execution.md), "Activations".
+`crates/ns-runtime/tests/trampoline.rs`; [execution.md](../design/execution.md),
+"Activations".

@@ -10,7 +10,10 @@ origin: "Undated in the open work, where it stands at the latest since `7c98d956
 
 ### What happens
 
-A `.ns` root declaring `packageUsing:` is refused with the message meant for a factory that takes the platform ("a program started from a source file is instantiated with `new` -- the platform arrives as `main:args:`'s first argument"); no test takes that branch.
+A `.ns` root declaring `packageUsing:` is refused with the message meant for a
+factory that takes the platform ("a program started from a source file is
+instantiated with `new` -- the platform arrives as `main:args:`'s first
+argument"); no test takes that branch.
 
 ### What should happen
 

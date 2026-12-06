@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `318e2f84
 
 ### What to do
 
-A test of `ns_syntax::parse_for_editor`'s answer to a source too long for a span -- an empty module and the one `source_too_long` diagnostic.
+A test of `ns_syntax::parse_for_editor`'s answer to a source too long for a
+span -- an empty module and the one `source_too_long` diagnostic.
 
 ### Where
 

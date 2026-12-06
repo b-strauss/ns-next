@@ -12,18 +12,18 @@ related: [12]
 ### What is slow or unexplained
 
 Every scavenge halves the exit count of every installed body
-(`JitState::decay_exits`), and every revival writes every cell that
-names the refusing stub afresh by a walk of every site, block and global
-row (`InlineCaches::refresh_all_cells`), at most once per scavenge or
-compile trigger.
+(`JitState::decay_exits`), and every revival writes every cell that names the
+refusing stub afresh by a walk of every site, block and global row
+(`InlineCaches::refresh_all_cells`), at most once per scavenge or compile
+trigger.
 
 ### Measurement
 
-Neither is measured on its own; the final measurement shows no program
-slower for them ([execution.md](../design/execution.md), "What
-reclamation moved").
+Neither is measured on its own; the final measurement shows no program slower
+for them ([execution.md](../design/execution.md), "What reclamation moved").
 
 ### Where
 
 - `JitState::decay_exits`, `InlineCaches::refresh_all_cells`
-- [execution.md](../design/execution.md), "The baseline JIT's foundation", "What reclamation moved"
+- [execution.md](../design/execution.md), "The baseline JIT's foundation", "What
+  reclamation moved"

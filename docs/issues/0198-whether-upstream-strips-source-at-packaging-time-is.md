@@ -10,7 +10,9 @@ origin: "From `image-format.md`, \"Open questions\"."
 
 ### What is slow or unexplained
 
-**Whether upstream strips source at packaging time**, a measurement and a switch in `CompilerApp.ns` that disagree, to be re-checked. [image-format.md](../design/image-format.md), "Open questions".
+**Whether upstream strips source at packaging time**, a measurement and a switch
+in `CompilerApp.ns` that disagree, to be re-checked.
+[image-format.md](../design/image-format.md), "Open questions".
 
 ### Measurement
 

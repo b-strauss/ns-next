@@ -10,7 +10,11 @@ origin: "From `editor-support.md`, \"Doc comments\"."
 
 ### Motivation
 
-**Completion showing a member's summary.** The summary of a doc comment (`{@summary …}`, else its first sentence) is shown by the structure view's hover only; there is no completion yet, and when there is, its items should carry the summary as Java's carry the first sentence ([editor-support.md](../design/editor-support.md), "Doc comments").
+**Completion showing a member's summary.** The summary of a doc comment
+(`{@summary …}`, else its first sentence) is shown by the structure view's hover
+only; there is no completion yet, and when there is, its items should carry the
+summary as Java's carry the first sentence
+([editor-support.md](../design/editor-support.md), "Doc comments").
 
 ### Where
 

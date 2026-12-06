@@ -10,15 +10,20 @@ origin: "From `editor-support.md`, \"Planned later\"."
 
 ### Motivation
 
-**Range formatting (`textDocument/rangeFormatting`) and formatting on type** (`textDocument/onTypeFormatting`). The server formats a whole open document only; the printer lays out a module from its tree and refuses a source that does not parse, which a line being typed usually is ([editor-support.md](../design/editor-support.md), "What comes later"; [formatting.md](../design/formatting.md), "What is deliberately not done").
+**Range formatting (`textDocument/rangeFormatting`) and formatting on type**
+(`textDocument/onTypeFormatting`). The server formats a whole open document
+only; the printer lays out a module from its tree and refuses a source that does
+not parse, which a line being typed usually is
+([editor-support.md](../design/editor-support.md), "What comes later";
+[formatting.md](../design/formatting.md), "What is deliberately not done").
 
 ### Proposal
 
-**Range formatting and formatting on type.** `textDocument/rangeFormatting`
-and `textDocument/onTypeFormatting`, for the selection or the line just
-typed. The printer lays out a whole module from its tree, so a range
-needs the enclosing members printed and only their edit answered, and a
-half-typed line does not parse at all, which the printer refuses
+**Range formatting and formatting on type.** `textDocument/rangeFormatting` and
+`textDocument/onTypeFormatting`, for the selection or the line just typed. The
+printer lays out a whole module from its tree, so a range needs the enclosing
+members printed and only their edit answered, and a half-typed line does not
+parse at all, which the printer refuses
 ([formatting.md](../design/formatting.md), "What is deliberately not done").
 
 ### Where

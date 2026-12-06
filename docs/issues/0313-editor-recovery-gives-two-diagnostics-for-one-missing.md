@@ -10,7 +10,8 @@ origin: "Noted 2026-10-04."
 
 ### What happens
 
-`class Module () (` gives two diagnostics for its one missing `=` -- a missing message selector, then the missing `=`.
+`class Module () (` gives two diagnostics for its one missing `=` -- a missing
+message selector, then the missing `=`.
 
 ### What should happen
 
@@ -18,4 +19,5 @@ One diagnostic, the missing `=`.
 
 ### Where
 
-`crates/ns-syntax/src/parser/`; [frontend.md](../design/frontend.md), "Recovery".
+`crates/ns-syntax/src/parser/`; [frontend.md](../design/frontend.md),
+"Recovery".

@@ -10,7 +10,11 @@ origin: "Noted 2026-11-19."
 
 ### What is slow or unexplained
 
-To warn of an ambiguous `at:version:` that `main:args:` makes, as `run` does ([modules.md](../design/modules.md), decision 4), `load` finds the instances of the manifest's class by one walk of the occupied object space (`program::kept_manifests`, `Heap::instances_of`), on every load of a project image, also where the application kept no manifest.
+To warn of an ambiguous `at:version:` that `main:args:` makes, as `run` does
+([modules.md](../design/modules.md), decision 4), `load` finds the instances of
+the manifest's class by one walk of the occupied object space
+(`program::kept_manifests`, `Heap::instances_of`), on every load of a project
+image, also where the application kept no manifest.
 
 ### Measurement
 
@@ -18,7 +22,9 @@ Unmeasured.
 
 ### Proposal or hypotheses
 
-The decoder fills every graph record in its graph pass already and could note the instances of the manifest's root class there at no extra pass; measure the walk before choosing.
+The decoder fills every graph record in its graph pass already and could note
+the instances of the manifest's root class there at no extra pass; measure the
+walk before choosing.
 
 ### Where
 

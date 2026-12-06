@@ -10,8 +10,11 @@ origin: "The core library's move and mixin application's measurements; undated i
 
 ### What is slow or unexplained
 
-`bench_newarg.ns` 2.5% and `bench_new.ns` 2.4% slower without primitive methods, and four instantiating sources +0.5% to +1.4% after mixin application; neither isolated.
+`bench_newarg.ns` 2.5% and `bench_new.ns` 2.4% slower without primitive methods,
+and four instantiating sources +0.5% to +1.4% after mixin application; neither
+isolated.
 
 ### Where
 
-[execution.md](../design/execution.md), "What the core library's move cost" ("What is left unexplained") and "What mixin application cost".
+[execution.md](../design/execution.md), "What the core library's move cost"
+("What is left unexplained") and "What mixin application cost".

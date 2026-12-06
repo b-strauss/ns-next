@@ -10,7 +10,11 @@ origin: "The reviews of the debugger's stage 4, 2026-11-14 (\"wrong outcomes amo
 
 ### What happens
 
-*An unverified method breakpoint warns at every resend*: the plugin reports a method breakpoint the agent cannot set as a warning each time it sends the method breakpoints, which the platform does at every change of any of them, since it shows no verified state for a method breakpoint ([debugger.md](../design/debugger.md), "The JetBrains plugin").
+*An unverified method breakpoint warns at every resend*: the plugin reports a
+method breakpoint the agent cannot set as a warning each time it sends the
+method breakpoints, which the platform does at every change of any of them,
+since it shows no verified state for a method breakpoint
+([debugger.md](../design/debugger.md), "The JetBrains plugin").
 
 ### Where
 

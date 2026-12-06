@@ -11,14 +11,13 @@ origin: "Dispatch design, 2026-09-28"
 ### The question
 
 **The class side's own scope.** Instance-side methods and class-side
-declarations share one member set; canonical Newspeak scopes the class
-side apart (`compileClassSide:`).
+declarations share one member set; canonical Newspeak scopes the class side
+apart (`compileClassSide:`).
 
 ### Options
 
 - Leave the one member set, as is.
-- Scope the class side apart, as canonical Newspeak does
-  (`compileClassSide:`).
+- Scope the class side apart, as canonical Newspeak does (`compileClassSide:`).
 
 ### What decides it
 

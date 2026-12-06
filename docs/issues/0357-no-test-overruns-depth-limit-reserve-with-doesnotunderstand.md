@@ -14,7 +14,8 @@ A test of a `doesNotUnderstand:` overrunning the depth limit's reserve.
 
 ### Where
 
-`crates/ns-runtime/tests/exceptions.rs`; `r[runtime.depth-limit]`, `r[vm.activation.depth-reserve-held-by-frame]`.
+`crates/ns-runtime/tests/exceptions.rs`; `r[runtime.depth-limit]`,
+`r[vm.activation.depth-reserve-held-by-frame]`.
 
 ### Why
 

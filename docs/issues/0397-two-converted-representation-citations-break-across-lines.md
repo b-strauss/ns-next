@@ -10,7 +10,9 @@ origin: "Listed in `docs/OPEN-WORK.md`, \"Goldens and documentation\", without a
 
 ### What to do
 
-Two "Converted representation" citations break across lines (`docs/design/compiler.md`, `docs/design/execution.md`), which a search for the heading misses.
+Two "Converted representation" citations break across lines
+(`docs/design/compiler.md`, `docs/design/execution.md`), which a search for the
+heading misses.
 
 ### Where
 

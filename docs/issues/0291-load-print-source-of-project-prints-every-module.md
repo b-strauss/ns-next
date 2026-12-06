@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `7c98d956
 
 ### What happens
 
-`load --print-source` of a project prints every module's source with nothing between them, so a reader cannot tell where one module ends.
+`load --print-source` of a project prints every module's source with nothing
+between them, so a reader cannot tell where one module ends.
 
 ### What should happen
 
@@ -18,4 +19,5 @@ A boundary line naming each module's id and path would fix it.
 
 ### Where
 
-`crates/ns-cli/src/commands/load.rs`; [image-format.md](../design/image-format.md), "Reading an artifact".
+`crates/ns-cli/src/commands/load.rs`;
+[image-format.md](../design/image-format.md), "Reading an artifact".

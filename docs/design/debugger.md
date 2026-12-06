@@ -2354,9 +2354,6 @@ not.
   (`NewspeakDebugProcessTest`) and through its breakpoint types
   (`NewspeakBreakpointTypesTest`), each a Gradle task of its own
   ([editor-support.md](editor-support.md), "Plugin testing and gates").
-- Planned: **debugger goldens**, a `.ns` with a script of commands and
-  the stops, stacks and values expected, run by a scripted DAP client in
-  `ns-cli`'s tests.
 - **Stage 3's end-of-batch gates** passed on its final tree
   (`960d13cc`, 2026-11-13): `images`, `caches`, `benchmarks`,
   `release-checks`, `codegen`, `stress` -- the suite under the fifteen
@@ -2402,7 +2399,9 @@ a debugger test runs close to its event wait under MOVES;
 [issue 336](../issues/0336-no-dap-test-drives-debug-session-of-loaded.md),
 no DAP test drives a debug session of a loaded image;
 [issue 343](../issues/0343-no-model-test-explores-the-poll-words-ordering.md),
-no model test explores the poll words' ordering.
+no model test explores the poll words' ordering;
+[issue 404](../issues/0404-no-debugger-goldens-script-a-session-against-its.md),
+no debugger golden scripts a session against its expected stops.
 
 ### What stage 1 moved
 

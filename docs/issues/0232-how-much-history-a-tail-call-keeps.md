@@ -11,25 +11,24 @@ related: [107]
 
 ### The question
 
-**How much history a tail call keeps.** When tail calls are built
-([issue 107](0107-tail-send-keeps-its-sender-tail-calls-are.md)), a tail send skips the sender in the continuation
-while the skipped activations stay reachable for the debugger, as §3.6's
-split between continuation and activation allows; how much is kept is
-for the design to settle ([execution.md](../design/execution.md),
+**How much history a tail call keeps.** When tail calls are built ([issue
+107](0107-tail-send-keeps-its-sender-tail-calls-are.md)), a tail send skips the
+sender in the continuation while the skipped activations stay reachable for the
+debugger, as §3.6's split between continuation and activation allows; how much
+is kept is for the design to settle ([execution.md](../design/execution.md),
 "Tail calls, skipped but kept").
 
 ### Options
 
-- MIT Scheme's bounded history of eliminated frames is the prior art for
-  keeping the recent ones visible without keeping all of them.
+- MIT Scheme's bounded history of eliminated frames is the prior art for keeping
+  the recent ones visible without keeping all of them.
 - Every skipped activation kept.
 
 ### What decides it
 
-§3.6 requires that "programming environments must always allow
-developers to retain activations during debugging"; one constraint is
-fixed already: an activation the exception machinery marks -- `on:do:` --
-is never skipped.
+§3.6 requires that "programming environments must always allow developers to
+retain activations during debugging"; one constraint is fixed already: an
+activation the exception machinery marks -- `on:do:` -- is never skipped.
 
 ### Where
 

@@ -10,7 +10,12 @@ origin: "The reviews of the debugger's stage 1, 2026-11-11 (\"none of them a wro
 
 ### What to do
 
-*The machine-code assertions skip every stress mode*: `counters_are_exact` (`crates/ns-runtime/tests/debugger.rs`) turns off the assertions of `a_pause_stops_compiled_recursion` and `a_stop_at_an_optimized_poll_is_deoptimized` on the JIT's counters under any `NS_NEXT_STRESS_*`, where only the modes that change when code is compiled or left (JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE) make them inexact.
+*The machine-code assertions skip every stress mode*: `counters_are_exact`
+(`crates/ns-runtime/tests/debugger.rs`) turns off the assertions of
+`a_pause_stops_compiled_recursion` and
+`a_stop_at_an_optimized_poll_is_deoptimized` on the JIT's counters under any
+`NS_NEXT_STRESS_*`, where only the modes that change when code is compiled or
+left (JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE) make them inexact.
 
 ### Where
 

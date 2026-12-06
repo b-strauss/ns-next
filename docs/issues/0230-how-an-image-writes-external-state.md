@@ -11,8 +11,8 @@ related: [198]
 
 ### The question
 
-**Image format.** How an object holding external state (an open file or
-socket) is written.
+**Image format.** How an object holding external state (an open file or socket)
+is written.
 
 ### What decides it
 
@@ -23,5 +23,5 @@ Decided when the first such module arrives.
 - [image-format.md](../design/image-format.md), "Open questions"
 - [core-library.md](../design/core-library.md), "Open for later"
 
-The item's other half, whether upstream strips source at packaging, is
-[issue 198](0198-whether-upstream-strips-source-at-packaging-time-is.md).
+The item's other half, whether upstream strips source at packaging, is [issue
+198](0198-whether-upstream-strips-source-at-packaging-time-is.md).

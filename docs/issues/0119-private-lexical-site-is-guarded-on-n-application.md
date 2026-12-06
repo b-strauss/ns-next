@@ -10,7 +10,10 @@ origin: "From `dispatch.md`, \"Decisions\"; `MixinId` exists since road step 3a.
 
 ### What is slow or unexplained
 
-**Guarding a private lexical site on N's mixin** rather than its application — kept open until a program has such a site (a mixin under several superclasses) to measure; the per-mixin id it wants, `MixinId`, exists since road step 3a. [dispatch.md](../design/dispatch.md), "Decisions".
+**Guarding a private lexical site on N's mixin** rather than its application —
+kept open until a program has such a site (a mixin under several superclasses)
+to measure; the per-mixin id it wants, `MixinId`, exists since road step 3a.
+[dispatch.md](../design/dispatch.md), "Decisions".
 
 ### Where
 

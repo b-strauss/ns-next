@@ -10,7 +10,8 @@ origin: "Listed in `docs/OPEN-WORK.md`, \"Goldens and documentation\", without a
 
 ### What to do
 
-`goldens/language/slot/accessor/spec_6_3_3_a_lazy_slot_is_initialized_on_first_use.toml` records trailing spaces in `stdout` that an editor could strip silently.
+`goldens/language/slot/accessor/spec_6_3_3_a_lazy_slot_is_initialized_on_first_use.toml`
+records trailing spaces in `stdout` that an editor could strip silently.
 
 Checked 2026-12-06: still open -- the `stdout` line `before: ` ends in a space.
 

@@ -10,12 +10,21 @@ origin: "Noted 2026-11-20, with the developer tool's stage 2."
 
 ### What to do
 
-A reader that asks every stop's frames for their code would hold the reassembly to the zone under every mode. The check is a debug build's only: a release build would pair the zone's bytes with the positions of a diverging layout, where an answer of `None` on a mismatch would hold in release too.
+A reader that asks every stop's frames for their code would hold the reassembly
+to the zone under every mode. The check is a debug build's only: a release build
+would pair the zone's bytes with the positions of a diverging layout, where an
+answer of `None` on a mismatch would hold in release too.
 
 ### Where
 
-`jit::frame_code_listing`; the pause and step stress modes' readers; [developer-tool.md](../design/developer-tool.md), "A stopped frame's code"; [debugger.md](../design/debugger.md), "The pause stress mode".
+`jit::frame_code_listing`; the pause and step stress modes' readers;
+[developer-tool.md](../design/developer-tool.md), "A stopped frame's code";
+[debugger.md](../design/debugger.md), "The pause stress mode".
 
 ### Why
 
-The pause and step stress modes' readers never issue `Command::FrameCode`, so `jit::frame_code_listing`'s check that a body assembled again is the body in the zone -- a debug build's `debug_assert_eq!` over every byte up to `code_end` -- runs only in the debugger's and the DAP agent's few tests, never where the stress modes compact the zone, move objects and free bodies.
+The pause and step stress modes' readers never issue `Command::FrameCode`, so
+`jit::frame_code_listing`'s check that a body assembled again is the body in the
+zone -- a debug build's `debug_assert_eq!` over every byte up to `code_end` --
+runs only in the debugger's and the DAP agent's few tests, never where the
+stress modes compact the zone, move objects and free bodies.

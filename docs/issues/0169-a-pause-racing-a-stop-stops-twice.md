@@ -10,7 +10,11 @@ origin: "The reviews of the debugger's stage 4, 2026-11-14 (\"wrong outcomes amo
 
 ### What happens
 
-*A pause racing a stop stops twice*: a `pause` sent as the VM makes a stop of its own -- a breakpoint's, a step's -- reaches the VM after that stop, so its bit stays set and stops the program again at the next safepoint after the client's `continue`, a stop the client did not ask for there ([debugger.md](../design/debugger.md), "The stop").
+*A pause racing a stop stops twice*: a `pause` sent as the VM makes a stop of
+its own -- a breakpoint's, a step's -- reaches the VM after that stop, so its
+bit stays set and stops the program again at the next safepoint after the
+client's `continue`, a stop the client did not ask for there
+([debugger.md](../design/debugger.md), "The stop").
 
 ### Where
 

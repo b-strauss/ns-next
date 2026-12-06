@@ -14,8 +14,12 @@ A test that runs a nested-class hit on a stale guard.
 
 ### Where
 
-`interpreter/inline_cache.rs`, `a_nested_class_hit_after_the_enclosing_object_was_reshaped_takes_the_slow_path`; `r[vm.dispatch.slot-guard-checked]`.
+`interpreter/inline_cache.rs`,
+`a_nested_class_hit_after_the_enclosing_object_was_reshaped_takes_the_slow_path`;
+`r[vm.dispatch.slot-guard-checked]`.
 
 ### Why
 
-The reshape test never runs a hit on a stale guard, since every forward and every edit invalidates the caches before the next send; the guard is an invariant `CLAUDE.md` lists.
+The reshape test never runs a hit on a stale guard, since every forward and
+every edit invalidates the caches before the next send; the guard is an
+invariant `CLAUDE.md` lists.

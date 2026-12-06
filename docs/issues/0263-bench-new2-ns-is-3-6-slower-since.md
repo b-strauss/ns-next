@@ -11,11 +11,13 @@ related: [109]
 
 ### What is slow or unexplained
 
-`bench_new2.ns` is 3.6% slower since `Top`, `Value` and `Number`: a real regression.
+`bench_new2.ns` is 3.6% slower since `Top`, `Value` and `Number`: a real
+regression.
 
 ### Proposal or hypotheses
 
-A known recovery: [issue 109](0109-initializeslot-checks-value-slot-on-every-store-not.md).
+A known recovery: [issue
+109](0109-initializeslot-checks-value-slot-on-every-store-not.md).
 
 ### Where
 

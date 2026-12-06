@@ -10,10 +10,10 @@ origin: "What road step 8's stages left to the ones after them, noted in their r
 
 ### What to do
 
-**Small leftovers**: `ns-memory`'s `map_code` is an `unsafe fn` though
-its safety section asks nothing of its caller; the leaf shim could be
-`unsafe extern "C"`; `crates/ns-assembler/tests/encoding_sources.rs`
-reads a raw string as an ordinary one.
+**Small leftovers**: `ns-memory`'s `map_code` is an `unsafe fn` though its
+safety section asks nothing of its caller; the leaf shim could be `unsafe extern
+"C"`; `crates/ns-assembler/tests/encoding_sources.rs` reads a raw string as an
+ordinary one.
 
 ### Where
 

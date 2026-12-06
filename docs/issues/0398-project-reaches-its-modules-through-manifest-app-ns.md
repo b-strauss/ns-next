@@ -10,7 +10,8 @@ origin: "Listed in `docs/OPEN-WORK.md`, \"Goldens and documentation\", without a
 
 ### What to do
 
-`goldens/tool/manifest/a_project_reaches_its_modules_through_the_manifest/App.ns`'s comment claims more than the golden pins.
+`goldens/tool/manifest/a_project_reaches_its_modules_through_the_manifest/App.ns`'s
+comment claims more than the golden pins.
 
 ### Where
 

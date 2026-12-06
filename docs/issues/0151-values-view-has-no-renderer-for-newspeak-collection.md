@@ -10,7 +10,10 @@ origin: "The debugger's roadmap in `docs/OPEN-WORK.md`. What the values view sti
 
 ### Motivation
 
-What the values view still lacks: a Newspeak collection's renderer -- `List`, `Map` and `Set` show their slots, where a renderer would run `size`, `do:` and `printString` as an evaluation under a limit of time and sends ([debugger.md](../design/debugger.md), "Values the IDE holds").
+What the values view still lacks: a Newspeak collection's renderer -- `List`,
+`Map` and `Set` show their slots, where a renderer would run `size`, `do:` and
+`printString` as an evaluation under a limit of time and sends
+([debugger.md](../design/debugger.md), "Values the IDE holds").
 
 ### Where
 

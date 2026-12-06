@@ -69,9 +69,13 @@ The body's headings, each `###`, by kind:
 | `research` | The direction · Options and prior art · Where |
 | `missing-test`, `code-quality`, `documentation`, `specification` | What to do · Where · Why |
 
+The body's prose and list items are wrapped at 80 columns, as a terminal
+or a diff shows the file; a heading, a table row, a code block and a line
+that is one word -- a long link or path -- stay as they are.
+
 `cargo xtask issues` writes the index below; the commit gate's step
 `issues` checks every header, that no number names two files, every
-link to an issue, that an `Open:` paragraph names only open issues and
+link to an issue, the body's width, that an `Open:` paragraph names only open issues and
 that some document beside the issues names each open one, and that the
 index is current.
 
@@ -247,6 +251,8 @@ index is current.
 | [399](0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md) | Going on from an uncaught `MessageNotUnderstood` ends the run | enhancement | debugger, plugin, library | P2 |
 | [402](0402-optimized-code-fixes-no-inherited-slot.md) | Optimized code fixes no inherited slot, `self` send or outer walk's structure | enhancement | jit | P2 |
 | [403](0403-no-stress-mode-switches-at-the-first-back-jump.md) | No stress mode switches into optimized code at the first back jump | missing-test | jit | P2 |
+| [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
+| [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
@@ -414,7 +420,6 @@ index is current.
 | [256](0256-heap-same-mixin-looks-id-up-for-every.md) | `Heap::same_mixin` looks an id up for every level that differs by reference | investigation | interpreter, memory | P3 |
 | [257](0257-numeric-tower-slow-paths-are-unmeasured-on-their.md) | The numeric tower's slow paths are unmeasured on their own | investigation | library | P3 |
 | [259](0259-why-havlak-still-makes-85-full-collections-cannot.md) | Why Havlak still makes 85 full collections cannot be seen | investigation | memory | P3 |
-| [260](0260-road-step-4-constants-await-confirmation.md) | Road step 4's constants await the user's confirmation | design-question | memory | P3 |
 | [267](0267-the-global-cache-replacement-rule-is-unmeasured.md) | The global cache's replacement rule is unmeasured | investigation | interpreter | P3 |
 | [268](0268-vm-run-growth-from-fast-path-arm-and.md) | `vm::run`'s growth from the `fast_path` arm and the looping `vm::unwind` was never timed on its own | investigation | interpreter | P3 |
 | [269](0269-whether-batching-two-heap-accessor-calls-still-pays.md) | Whether batching two heap accessor calls still pays is unmeasured | investigation | memory | P3 |
@@ -483,4 +488,5 @@ index is current.
 | [398](0398-project-reaches-its-modules-through-manifest-app-ns.md) | `a_project_reaches_its_modules_through_the_manifest/App.ns`'s comment claims more than the golden pins | documentation | tooling | P3 |
 | [400](0400-whether-a-slot-can-be-a-breakpoint.md) | Whether a slot's reads and writes can be breakpoints is undecided | design-question | debugger, jit | P3 |
 | [401](0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md) | The debugger reads an inlined activation only after an exit | enhancement | debugger, jit | P3 |
+| [404](0404-no-debugger-goldens-script-a-session-against-its.md) | No debugger golden scripts a session against its expected stops | missing-test | debugger, tooling | P3 |
 <!-- end index -->

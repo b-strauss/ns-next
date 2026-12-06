@@ -10,9 +10,9 @@ origin: "Road step 9's second stage, speculation, 2026-11-06, none a wrong answe
 
 ### What is slow or unexplained
 
-*What is not speculated*: an inlined `whileTrue:` or `whileFalse:`
-condition's non-Boolean path, `SignalNonBoolean`, has no site, so it
-keeps its exit, an ordinary one counted against the exit budget.
+*What is not speculated*: an inlined `whileTrue:` or `whileFalse:` condition's
+non-Boolean path, `SignalNonBoolean`, has no site, so it keeps its exit, an
+ordinary one counted against the exit budget.
 
 ### Where
 

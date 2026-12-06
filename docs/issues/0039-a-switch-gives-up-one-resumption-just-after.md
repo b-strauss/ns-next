@@ -11,9 +11,10 @@ origin: "Reviews of road step 8's third stage, 2026-10-28 and 2026-10-29, none o
 ### What is slow or unexplained
 
 A switch gives up one resumption just after a served collection, since
-`Heap::real_safepoint_requested` still answers `true` before the request
-is cleared.
+`Heap::real_safepoint_requested` still answers `true` before the request is
+cleared.
 
 ### Where
 
-`Heap::real_safepoint_requested`; the run loop's switch (`crates/ns-runtime/src/vm.rs`).
+`Heap::real_safepoint_requested`; the run loop's switch
+(`crates/ns-runtime/src/vm.rs`).

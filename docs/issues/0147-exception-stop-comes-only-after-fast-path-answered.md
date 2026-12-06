@@ -10,7 +10,11 @@ origin: "The debugger's roadmap in `docs/OPEN-WORK.md`. Stage 4 of the debugger,
 
 ### What happens
 
-An uncaught exception whose `defaultAction` override a fast path answers -- a constant, a slot -- pushes nothing at that send, so it stops at the next poll, the return to `signal`, after the override answered; a handler that is no block and whose `cull:` a fast path answers likewise stops after it ran ([debugger.md](../design/debugger.md), "Exceptions").
+An uncaught exception whose `defaultAction` override a fast path answers -- a
+constant, a slot -- pushes nothing at that send, so it stops at the next poll,
+the return to `signal`, after the override answered; a handler that is no block
+and whose `cull:` a fast path answers likewise stops after it ran
+([debugger.md](../design/debugger.md), "Exceptions").
 
 ### Where
 

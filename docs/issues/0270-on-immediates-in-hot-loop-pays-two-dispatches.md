@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What is slow or unexplained
 
-`==` on immediates in a hot loop pays two dispatches; no benchmark sends `=` or `==`.
+`==` on immediates in a hot loop pays two dispatches; no benchmark sends `=` or
+`==`.
 
 ### Where
 

@@ -10,7 +10,13 @@ origin: "The reviews of the debugger's stage 2, 2026-11-12 (\"none of them a wro
 
 ### What to do
 
-*Tests*: none of a text that parses but does not resolve, of the class-side branch of `compile_level` with a registered id, nor of a vector variable read before its `MakeVector` ran; `a_vector_variable_shows_its_current_value` does not assert which `VectorHolder` it read through; `a_frame_is_named_and_located` checks that the top frame waits on no send only under the optimized lowering; and `tests.rs`'s assertion message names five bodies where it asserts at least four.
+*Tests*: none of a text that parses but does not resolve, of the class-side
+branch of `compile_level` with a registered id, nor of a vector variable read
+before its `MakeVector` ran; `a_vector_variable_shows_its_current_value` does
+not assert which `VectorHolder` it read through; `a_frame_is_named_and_located`
+checks that the top frame waits on no send only under the optimized lowering;
+and `tests.rs`'s assertion message names five bodies where it asserts at least
+four.
 
 ### Where
 

@@ -10,7 +10,14 @@ origin: "From `core-library.md`; each class is added when a module on `corpus/ru
 
 ### Motivation
 
-**Library classes beyond Primordial Soup's core API**, each when a module on `corpus/runnable.toml` or a program under `benchmarks/` asks for it: `IdentitySet`; exceptions beyond §8.6's core and Primordial Soup's (`ExceptionSet`, `Notification`, `Warning`, `outer`, `retryUsing:`, `signalerContext`, `Object>>error:`); an embedded compiled kernel image if the kernel grows. What Primordial Soup's core API has is built ([core-library.md](../design/core-library.md), "The kernel completed to Primordial Soup's core API"). [core-library.md](../design/core-library.md).
+**Library classes beyond Primordial Soup's core API**, each when a module on
+`corpus/runnable.toml` or a program under `benchmarks/` asks for it:
+`IdentitySet`; exceptions beyond §8.6's core and Primordial Soup's
+(`ExceptionSet`, `Notification`, `Warning`, `outer`, `retryUsing:`,
+`signalerContext`, `Object>>error:`); an embedded compiled kernel image if the
+kernel grows. What Primordial Soup's core API has is built
+([core-library.md](../design/core-library.md), "The kernel completed to
+Primordial Soup's core API"). [core-library.md](../design/core-library.md).
 
 ### Where
 

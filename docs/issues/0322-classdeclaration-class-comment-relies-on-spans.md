@@ -10,7 +10,10 @@ origin: "Noted 2026-10-12."
 
 ### What happens
 
-It tells a comment after the header's `(` from one after the first initializer expression by comparing their spans, so on a position-erased tree (`Module::without_positions`) or one the runtime builds, whose spans are zero, it can answer the wrong comment or none.
+It tells a comment after the header's `(` from one after the first initializer
+expression by comparing their spans, so on a position-erased tree
+(`Module::without_positions`) or one the runtime builds, whose spans are zero,
+it can answer the wrong comment or none.
 
 ### Where
 

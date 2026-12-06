@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `935b5c4f
 
 ### What to do
 
-A test of the end position of the formatting edit for a document ending with a line break, LF and CRLF.
+A test of the end position of the formatting edit for a document ending with a
+line break, LF and CRLF.
 
 ### Where
 
@@ -18,4 +19,5 @@ A test of the end position of the formatting edit for a document ending with a l
 
 ### Why
 
-`LineIndex::new` records a line start after the last break; no test fixes the position the edit ends at.
+`LineIndex::new` records a line start after the last break; no test fixes the
+position the edit ends at.

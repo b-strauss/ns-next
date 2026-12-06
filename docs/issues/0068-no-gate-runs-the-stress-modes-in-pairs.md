@@ -11,19 +11,19 @@ related: [67]
 
 ### What to do
 
-*Gates*: no gate runs the stress modes in pairs. ZONE with OPTIMIZE or
-DEOPT had failed on `master`, unnoticed, until speculation's runs of the
-pairs found it: a refused call to a callee a compaction freed abandoned
-its caller, the deopt countdown's rotation locked in step with a long
-activation, and the allocation's verification ran cubic in a body's size
-(`729b4eac`, `fbc56be0`, `168f4403`). A gate of the pairs that touch the
-optimizer would keep such failures found.
+*Gates*: no gate runs the stress modes in pairs. ZONE with OPTIMIZE or DEOPT had
+failed on `master`, unnoticed, until speculation's runs of the pairs found it: a
+refused call to a callee a compaction freed abandoned its caller, the deopt
+countdown's rotation locked in step with a long activation, and the allocation's
+verification ran cubic in a body's size (`729b4eac`, `fbc56be0`, `168f4403`). A
+gate of the pairs that touch the optimizer would keep such failures found.
 
 ### Where
 
-`xtask/src/main.rs` (the stress group); `.github/workflows/stress.yml`; [README.md](../design/README.md), "Gates".
+`xtask/src/main.rs` (the stress group); `.github/workflows/stress.yml`;
+[README.md](../design/README.md), "Gates".
 
 ### Why
 
-Three defects in the pairs lay unnoticed on `master` until a run by
-hand found them.
+Three defects in the pairs lay unnoticed on `master` until a run by hand found
+them.

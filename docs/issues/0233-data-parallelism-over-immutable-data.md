@@ -11,14 +11,15 @@ related: [196]
 
 ### The direction
 
-**Data parallelism over immutable data** as a later exception to the
-actor model.
+**Data parallelism over immutable data** as a later exception to the actor
+model.
 
 ### Options and prior art
 
-None written down; the actor model itself is not built
-([issue 196](0196-there-are-no-actors-asynchronous-send-signals-gap.md)).
+None written down; the actor model itself is not built ([issue
+196](0196-there-are-no-actors-asynchronous-send-signals-gap.md)).
 
 ### Where
 
-- [liveness-and-reflection.md](../design/liveness-and-reflection.md), "Concurrency: actors, not threads"
+- [liveness-and-reflection.md](../design/liveness-and-reflection.md),
+  "Concurrency: actors, not threads"

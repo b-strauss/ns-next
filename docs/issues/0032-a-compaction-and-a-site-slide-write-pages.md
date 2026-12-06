@@ -10,10 +10,10 @@ origin: "Reviews and measurement of road step 8's fourth stage, 2026-10-30 to 20
 
 ### What is slow or unexplained
 
-*Wasted writes*: a compaction fills the room it frees with stops and a
-site slide writes vacant cells over ranges that the shrink after the
-collection then gives back (`jit/zone.rs`, `InlineCaches::vacate_sites`),
-dirtying pages just before they go.
+*Wasted writes*: a compaction fills the room it frees with stops and a site
+slide writes vacant cells over ranges that the shrink after the collection then
+gives back (`jit/zone.rs`, `InlineCaches::vacate_sites`), dirtying pages just
+before they go.
 
 ### Proposal or hypotheses
 

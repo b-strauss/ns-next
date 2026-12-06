@@ -11,8 +11,8 @@ related: [36]
 
 ### What to do
 
-*The polymorphic stub jumps to any entry but its own* on a
-`VACANT_GUARD` cell; only the megamorphic stub's can be there today.
+*The polymorphic stub jumps to any entry but its own* on a `VACANT_GUARD` cell;
+only the megamorphic stub's can be there today.
 
 ### Where
 
@@ -20,5 +20,4 @@ The polymorphic stub (`crates/ns-runtime/src/jit/targets.rs`), `VACANT_GUARD`.
 
 ### Why
 
-The stub relies on what can stand in such a cell today without stating
-it.
+The stub relies on what can stand in such a cell today without stating it.

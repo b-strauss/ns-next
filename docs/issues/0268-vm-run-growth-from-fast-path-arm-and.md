@@ -10,10 +10,12 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What is slow or unexplained
 
-`vm::run`'s growth from the `fast_path` arm and from `vm::unwind` becoming a loop (6,486 to 6,561 instructions) was never timed on its own.
+`vm::run`'s growth from the `fast_path` arm and from `vm::unwind` becoming a
+loop (6,486 to 6,561 instructions) was never timed on its own.
 
 ### Where
 
 `vm::run`, `vm::unwind`.
 
-Design record: [execution.md](../design/execution.md), the section that measured the `fast_path` arm.
+Design record: [execution.md](../design/execution.md), the section that measured
+the `fast_path` arm.

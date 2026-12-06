@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `533922ea
 
 ### What to do
 
-A test that `Reservation::prefix` grows back after `protect(ReadWrite)` restores a no-access range.
+A test that `Reservation::prefix` grows back after `protect(ReadWrite)` restores
+a no-access range.
 
 ### Where
 

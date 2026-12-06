@@ -10,7 +10,11 @@ origin: "The reviews of the debugger's stage 5, 2026-11-17 (\"a stop's reason or
 
 ### What happens
 
-*A shipped module's root class is not withheld everywhere*: `Mutator::is_withheld` holds for the VM mirror, its class and metaclass and a recorded shipped module's instance, but not for that instance's class object and metaclass, which the memory view withholds by their class alone ([debugger.md](../design/debugger.md), "Marking objects", "The memory view").
+*A shipped module's root class is not withheld everywhere*:
+`Mutator::is_withheld` holds for the VM mirror, its class and metaclass and a
+recorded shipped module's instance, but not for that instance's class object and
+metaclass, which the memory view withholds by their class alone
+([debugger.md](../design/debugger.md), "Marking objects", "The memory view").
 
 ### Where
 

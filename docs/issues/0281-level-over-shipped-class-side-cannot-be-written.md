@@ -11,16 +11,23 @@ related: [282]
 
 ### What happens
 
-A program whose `<:` clause names a shipped metaclass -- `List class`, handed in as a factory argument -- applies that class side as a mixin and runs, but the image writer refuses the level the clause added, since no shipped name names a level over a class side.
+A program whose `<:` clause names a shipped metaclass -- `List class`, handed in
+as a factory argument -- applies that class side as a mixin and runs, but the
+image writer refuses the level the clause added, since no shipped name names a
+level over a class side.
 
 ### What should happen
 
-Undecided: whether the shipped names should gain a kind for such a level, and the loader resolve it.
+Undecided: whether the shipped names should gain a kind for such a level, and
+the loader resolve it.
 
 ### Program that shows it
 
-`a_level_over_a_shipped_class_side_is_refused`, `crates/ns-runtime/tests/image.rs`.
+`a_level_over_a_shipped_class_side_is_refused`,
+`crates/ns-runtime/tests/image.rs`.
 
 ### Where
 
-`crates/ns-runtime/src/image/encode.rs`, `encode_class_record`; `crates/ns-runtime/src/image/shipped_names.rs`; `docs/spec/image-format.md`, `image.write.refusals`.
+`crates/ns-runtime/src/image/encode.rs`, `encode_class_record`;
+`crates/ns-runtime/src/image/shipped_names.rs`; `docs/spec/image-format.md`,
+`image.write.refusals`.

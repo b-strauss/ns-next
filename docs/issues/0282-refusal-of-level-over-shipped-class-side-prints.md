@@ -11,7 +11,8 @@ related: [281]
 
 ### What happens
 
-The image writer's refusal of a level over a shipped class side prints the mixin as `class side`.
+The image writer's refusal of a level over a shipped class side prints the mixin
+as `class side`.
 
 ### What should happen
 
@@ -19,8 +20,10 @@ It names the mixin as `Mixin::reflected_name` would print it, `List class`.
 
 ### Program that shows it
 
-`a_level_over_a_shipped_class_side_is_refused`, `crates/ns-runtime/tests/image.rs`.
+`a_level_over_a_shipped_class_side_is_refused`,
+`crates/ns-runtime/tests/image.rs`.
 
 ### Where
 
-`crates/ns-runtime/src/image/encode.rs`, `encode_class_record`; `Mixin::reflected_name`.
+`crates/ns-runtime/src/image/encode.rs`, `encode_class_record`;
+`Mixin::reflected_name`.

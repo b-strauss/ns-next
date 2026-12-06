@@ -183,6 +183,43 @@ const FIELDS: [(&str, bool); 11] = [
 ];
 
 /// Where a message about a line of an issue's file points.
+/// The width a body's prose is wrapped at, in characters.
+const WIDTH: usize = 80;
+
+/// The index of the first line of a body that passes [`WIDTH`] though it
+/// could be wrapped: a line of prose or a list item. A heading and a table
+/// row are one line by Markdown's rules, a code block is shown as written,
+/// and a line that is one word after its indentation and list marker -- a
+/// long link or path -- has nowhere to break.
+fn first_unwrapped_line(body: &[&str]) -> Option<usize> {
+    let mut in_code_block = false;
+    body.iter().position(|line| {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_code_block = !in_code_block;
+            return false;
+        }
+        if in_code_block
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('|')
+            || line.chars().count() <= WIDTH
+        {
+            return false;
+        }
+        let content = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| {
+                let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
+                (digits > 0)
+                    .then(|| trimmed[digits..].strip_prefix(". "))
+                    .flatten()
+            })
+            .unwrap_or(trimmed);
+        content.trim().contains(' ')
+    })
+}
+
 fn place(file_name: &str, line: usize) -> String {
     format!("{DIRECTORY}/{file_name}:{line}")
 }
@@ -289,6 +326,12 @@ pub fn parse_issue(file_name: &str, text: &str) -> Result<Issue, String> {
         return Err(format!(
             "{}: the issue has no body after its header",
             place(file_name, header_end + 1)
+        ));
+    }
+    if let Some(index) = first_unwrapped_line(&lines[header_end + 1..]) {
+        return Err(format!(
+            "{}: a line of prose passes {WIDTH} columns; wrap it",
+            place(file_name, header_end + index + 2)
         ));
     }
 
@@ -981,6 +1024,47 @@ mod tests {
         );
         let error = refusal(FILE_NAME, &text);
         assert!(error.contains("`closed`"), "{error}");
+    }
+
+    // A body's prose is wrapped at 80 columns, as a reader of the file in a
+    // terminal or a diff sees it; what cannot be wrapped is let through.
+    #[test]
+    fn a_prose_line_past_80_columns_is_refused() {
+        let long = format!("{FLOAT_REMAINDER}\n{} end\n", "word ".repeat(16));
+        let error = refusal(FILE_NAME, &long);
+        assert!(error.contains("80 columns"), "{error}");
+        let line_number = long
+            .lines()
+            .position(|line| line.ends_with(" end"))
+            .expect("it is there")
+            + 1;
+        assert!(error.contains(&format!(":{line_number}:")), "{error}");
+
+        let list_item = format!("{FLOAT_REMAINDER}\n- {}\n", "word ".repeat(16));
+        assert!(refusal(FILE_NAME, &list_item).contains("80 columns"));
+    }
+
+    #[test]
+    fn what_cannot_be_wrapped_may_pass_80_columns() {
+        let one_word = "x".repeat(90);
+        let wide = format!(
+            "{FLOAT_REMAINDER}\n{one_word}\n\n- {one_word}\n\n  {one_word}\n\n\
+             ### A heading as long as it needs to be, never wrapped, since a heading is one line\n\n\
+             | a table row | is one line however long it is, as Markdown wants it to be |\n\n\
+             ```\n{}\n```\n",
+            "code ".repeat(20)
+        );
+        parse_issue(FILE_NAME, &wide).expect("nothing here can be wrapped");
+        let exactly = format!(
+            "{FLOAT_REMAINDER}\n{}\n",
+            "y".repeat(39) + " " + &"z".repeat(40)
+        );
+        parse_issue(FILE_NAME, &exactly).expect("80 columns fit");
+        let accented = format!(
+            "{FLOAT_REMAINDER}\n{}\n",
+            "ä".repeat(40) + " " + &"ö".repeat(39)
+        );
+        parse_issue(FILE_NAME, &accented).expect("columns are characters, not bytes");
     }
 
     #[test]

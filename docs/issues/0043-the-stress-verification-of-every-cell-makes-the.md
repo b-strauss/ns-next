@@ -16,15 +16,14 @@ A debug build checks every cell against its entry before every
 
 ### Measurement
 
-About 1.2 µs a check, which made the slowest golden under that mode 32%
-slower (34 s to 45 s, `runtime/jit/counting_loop` under the reference
-lowering).
+About 1.2 µs a check, which made the slowest golden under that mode 32% slower
+(34 s to 45 s, `runtime/jit/counting_loop` under the reference lowering).
 
 ### Proposal or hypotheses
 
-Pacing it by the cells checked, as `StressSchedule` paces collections by
-the bytes traced, would cut the stress gate's time if it comes to matter
-([issue 131](0131-stress-gate-takes-about-561-s-on-development.md)).
+Pacing it by the cells checked, as `StressSchedule` paces collections by the
+bytes traced, would cut the stress gate's time if it comes to matter ([issue
+131](0131-stress-gate-takes-about-561-s-on-development.md)).
 
 ### Where
 

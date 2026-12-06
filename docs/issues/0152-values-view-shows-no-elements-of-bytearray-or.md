@@ -10,7 +10,9 @@ origin: "The debugger's roadmap in `docs/OPEN-WORK.md`. What the values view sti
 
 ### Motivation
 
-What the values view still lacks: the elements of a `ByteArray` and a `String`, read by the heap's accessors and paged ([debugger.md](../design/debugger.md), "Values the IDE holds").
+What the values view still lacks: the elements of a `ByteArray` and a `String`,
+read by the heap's accessors and paged ([debugger.md](../design/debugger.md),
+"Values the IDE holds").
 
 ### Where
 

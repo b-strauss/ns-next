@@ -10,7 +10,8 @@ origin: "Noted 2026-10-04."
 
 ### What to do
 
-- [ ] `effective` answers an `Option` that is always `Some`, so `detail`'s `(None, true)` arm is unreachable.
+- [ ] `effective` answers an `Option` that is always `Some`, so `detail`'s
+  `(None, true)` arm is unreachable.
 - [ ] `SymbolCategory` has no doc comment of its own.
 
 ### Where

@@ -10,19 +10,18 @@ origin: "Reviews of road step 8's third stage, 2026-10-28 and 2026-10-29, none o
 
 ### What to do
 
-- `send_recursion_overflow.ns` pins the overflow depth to the nearest
-  thousand.
-- No test pins that an uncached send, a declaration's own lexical send
-  or an exit row's `SendMirror` does not count as a transfer.
-- No JIT test pins that a requested safepoint is taken at a compiled
-  push and return.
-- The miss leaf's compile on the native stack within
-  `NATIVE_STACK_NEED`'s 64 KiB leaf allowance is not measured at depth
-  in a debug build.
+- `send_recursion_overflow.ns` pins the overflow depth to the nearest thousand.
+- No test pins that an uncached send, a declaration's own lexical send or an
+  exit row's `SendMirror` does not count as a transfer.
+- No JIT test pins that a requested safepoint is taken at a compiled push and
+  return.
+- The miss leaf's compile on the native stack within `NATIVE_STACK_NEED`'s 64
+  KiB leaf allowance is not measured at depth in a debug build.
 
 ### Where
 
-`goldens/**/send_recursion_overflow.ns`; `crates/ns-runtime/tests/jit.rs`; `NATIVE_STACK_NEED`.
+`goldens/**/send_recursion_overflow.ns`; `crates/ns-runtime/tests/jit.rs`;
+`NATIVE_STACK_NEED`.
 
 ### Why
 

@@ -10,7 +10,11 @@ origin: "The reviews of the debugger's stage 4, 2026-11-14 (\"wrong outcomes amo
 
 ### What happens
 
-*An exception stop bypasses the platform's breakpoint handling*: a stop at an exception is shown through `positionReached`, since its `hitBreakpointIds` name no line or method breakpoint, so what the platform does at a breakpoint hit -- removing a temporary exception breakpoint, its suspend policy, its log -- does not apply to it ([debugger.md](../design/debugger.md), "The JetBrains plugin").
+*An exception stop bypasses the platform's breakpoint handling*: a stop at an
+exception is shown through `positionReached`, since its `hitBreakpointIds` name
+no line or method breakpoint, so what the platform does at a breakpoint hit --
+removing a temporary exception breakpoint, its suspend policy, its log -- does
+not apply to it ([debugger.md](../design/debugger.md), "The JetBrains plugin").
 
 ### Where
 

@@ -10,7 +10,9 @@ origin: "Noted 2026-10-12."
 
 ### What happens
 
-The formatted text is written beside the target and renamed over it, so the result has the new file's default permissions, and a symlink named on the command line becomes a regular file while its target stays unformatted.
+The formatted text is written beside the target and renamed over it, so the
+result has the new file's default permissions, and a symlink named on the
+command line becomes a regular file while its target stays unformatted.
 
 ### What should happen
 

@@ -10,8 +10,10 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What to do
 
-- [ ] Generated or fuzzed programs run under both lowerings and compared run against run.
-- [ ] Several `ns-runtime` integration test files (`tests/value_conditions.rs`, `tests/image.rs`, others) run under one lowering only.
+- [ ] Generated or fuzzed programs run under both lowerings and compared run
+  against run.
+- [ ] Several `ns-runtime` integration test files (`tests/value_conditions.rs`,
+  `tests/image.rs`, others) run under one lowering only.
 
 ### Where
 
@@ -19,6 +21,8 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### Why
 
-The reference lowering is the oracle (`r[vm.dispatch.cache-records-lookup]`, `compiler.md`, "The reference lowering"); only the goldens hold the optimized one to it.
+The reference lowering is the oracle (`r[vm.dispatch.cache-records-lookup]`,
+`compiler.md`, "The reference lowering"); only the goldens hold the optimized
+one to it.
 
 Design record: [compiler.md](../design/compiler.md), "The reference lowering".

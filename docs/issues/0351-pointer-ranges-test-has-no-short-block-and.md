@@ -10,11 +10,13 @@ origin: "Undated in the open work, where it stands at the latest since `533922ea
 
 ### What to do
 
-Add to `pointer_ranges`' test a block shorter than its format expects (the clamp) and an `IndexablePointers` case.
+Add to `pointer_ranges`' test a block shorter than its format expects (the
+clamp) and an `IndexablePointers` case.
 
 ### Where
 
-`crates/ns-runtime/src/heap/object.rs`, `pointer_ranges`; `r[vm.heap.format-decides-pointer-words]`.
+`crates/ns-runtime/src/heap/object.rs`, `pointer_ranges`;
+`r[vm.heap.format-decides-pointer-words]`.
 
 ### Why
 

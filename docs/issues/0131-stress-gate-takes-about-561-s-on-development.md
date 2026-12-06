@@ -11,10 +11,44 @@ related: [43, 235, 236]
 
 ### What is slow or unexplained
 
-**The stress gate's time** (noted with the user on 2026-11-01). The stress step of `cargo xtask gates end-of-batch` takes about 561 s with its seventeen suites at once (2026-11-30, after the faster stress runs' two rounds and the suites' shares measured afresh): WIDE ends after 301 s, most modes after 379 to 471 s, BREAKPOINTS after 491 s, MOVES after 552 s and COLLECT, the last, after 558 s. The suites share the cores, so the gate is bound by the work of all of them. Each mode leaves out the tests measured to reach no switch (WIDE keeps those of them that compile; `docs/design/README.md`, "The tests a gate leaves out"), runs `debug_metadata` only under WIDE and starts the tests that ended a run alone first; each runs 4,235 tests, WIDE 6,255. The slowest tests now, under the seventeen suites at once, all under the reference lowering: `a_long_chain_of_futures_resolves_without_recursing_per_link` 262 s, `a_long_chain_of_futures_is_abandoned_without_recursing_per_link` 195 s, `a_chain_deeper_than_the_depth_limit_overflows` 158 s, `a_key_refused_for_good_does_not_starve_another_key` 150 s and `runtime/jit/counting_loop` 144 s under COLLECT (`counting_loop` traces about 1,000 units over 10 million safepoints, so the floor collects, moves and scavenges it at every one: 75 s under MOVES, 39 s under SCAVENGE), `the_depth_limit_counts_suspended_activations` 160 s under PAUSE and `runtime/optimizer/inlined_block_returns_from_its_home` 101 s under MOVES. That is the group run by hand on the development machine; the CI runs each suite a job (`docs/design/README.md`, "The gates in the CI"), the pull request's without the reference lowering, and `opt-level = 2` and a reference-lowered artifact would shorten both further ([issue 235](0235-dev-profile-opt-level-2-against-1-is.md); [issue 236](0236-debug-builds-reference-lowered-boot-compiles-source.md)). The candidates left, none built:
+**The stress gate's time** (noted with the user on 2026-11-01). The stress step
+of `cargo xtask gates end-of-batch` takes about 561 s with its seventeen suites
+at once (2026-11-30, after the faster stress runs' two rounds and the suites'
+shares measured afresh): WIDE ends after 301 s, most modes after 379 to 471 s,
+BREAKPOINTS after 491 s, MOVES after 552 s and COLLECT, the last, after 558 s.
+The suites share the cores, so the gate is bound by the work of all of them.
+Each mode leaves out the tests measured to reach no switch (WIDE keeps those of
+them that compile; `docs/design/README.md`, "The tests a gate leaves out"), runs
+`debug_metadata` only under WIDE and starts the tests that ended a run alone
+first; each runs 4,235 tests, WIDE 6,255. The slowest tests now, under the
+seventeen suites at once, all under the reference lowering:
+`a_long_chain_of_futures_resolves_without_recursing_per_link` 262 s,
+`a_long_chain_of_futures_is_abandoned_without_recursing_per_link` 195 s,
+`a_chain_deeper_than_the_depth_limit_overflows` 158 s,
+`a_key_refused_for_good_does_not_starve_another_key` 150 s and
+`runtime/jit/counting_loop` 144 s under COLLECT (`counting_loop` traces about
+1,000 units over 10 million safepoints, so the floor collects, moves and
+scavenges it at every one: 75 s under MOVES, 39 s under SCAVENGE),
+`the_depth_limit_counts_suspended_activations` 160 s under PAUSE and
+`runtime/optimizer/inlined_block_returns_from_its_home` 101 s under MOVES. That
+is the group run by hand on the development machine; the CI runs each suite a
+job (`docs/design/README.md`, "The gates in the CI"), the pull request's without
+the reference lowering, and `opt-level = 2` and a reference-lowered artifact
+would shorten both further ([issue
+235](0235-dev-profile-opt-level-2-against-1-is.md); [issue
+236](0236-debug-builds-reference-lowered-boot-compiles-source.md)). The
+candidates left, none built:
 
-- *The cell verification under `NS_NEXT_STRESS_SCAVENGE`*, paced by the cells checked ([issue 43](0043-the-stress-verification-of-every-cell-makes-the.md)); the remembered set's verification beside it still walks the old space at every scavenge, which the floor runs at every safepoint of a small loop, at a fraction of its former cost. A gain for the gate only.
-- *A full collection's remaining fixed costs*: `Heap::applied_mixin_ids` is built afresh whenever the tree walk runs (the walk is skipped while the last walk's witnesses stand, `object-model.md`), and marking's roots outside the heap are visited in full at each collection. Both are small beside the marking of a real heap.
+- *The cell verification under `NS_NEXT_STRESS_SCAVENGE`*, paced by the cells
+  checked ([issue 43](0043-the-stress-verification-of-every-cell-makes-the.md));
+  the remembered set's verification beside it still walks the old space at every
+  scavenge, which the floor runs at every safepoint of a small loop, at a
+  fraction of its former cost. A gain for the gate only.
+- *A full collection's remaining fixed costs*: `Heap::applied_mixin_ids` is
+  built afresh whenever the tree walk runs (the walk is skipped while the last
+  walk's witnesses stand, `object-model.md`), and marking's roots outside the
+  heap are visited in full at each collection. Both are small beside the marking
+  of a real heap.
 
 ### Where
 

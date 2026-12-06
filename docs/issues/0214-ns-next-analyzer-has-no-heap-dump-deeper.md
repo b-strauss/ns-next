@@ -10,8 +10,13 @@ origin: "From `editor-support.md`, \"Planned later\"."
 
 ### Motivation
 
-**Further `ns-next-analyzer` commands**, each looking without running: a heap dump and a deeper inspection of an image; what a method compiles to, machine code included, the developer tool shows ([developer-tool.md](../design/developer-tool.md), "Stage 2: printing code", "Stage 3: the developer tool in the IDE").
+**Further `ns-next-analyzer` commands**, each looking without running: a heap
+dump and a deeper inspection of an image; what a method compiles to, machine
+code included, the developer tool shows
+([developer-tool.md](../design/developer-tool.md), "Stage 2: printing code",
+"Stage 3: the developer tool in the IDE").
 
 ### Where
 
-- [developer-tool.md](../design/developer-tool.md), "Stage 2: printing code", "Stage 3: the developer tool in the IDE"
+- [developer-tool.md](../design/developer-tool.md), "Stage 2: printing code",
+  "Stage 3: the developer tool in the IDE"

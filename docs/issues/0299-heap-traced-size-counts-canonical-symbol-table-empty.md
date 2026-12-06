@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What to do
 
-`Heap::traced_size` counts the canonical symbol table's empty slots, which never shrink; worth revisiting once many heaps live in one process.
+`Heap::traced_size` counts the canonical symbol table's empty slots, which never
+shrink; worth revisiting once many heaps live in one process.
 
 ### Where
 

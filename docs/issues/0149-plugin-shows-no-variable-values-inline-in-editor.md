@@ -10,7 +10,9 @@ origin: "The debugger's roadmap in `docs/OPEN-WORK.md`. Planned in no stage yet,
 
 ### Motivation
 
-The variables' values shown inline in the editor stay planned in no stage yet; the plugin would add them over its client ([debugger.md](../design/debugger.md), "The JetBrains plugin").
+The variables' values shown inline in the editor stay planned in no stage yet;
+the plugin would add them over its client ([debugger.md](../design/debugger.md),
+"The JetBrains plugin").
 
 ### Where
 

@@ -10,7 +10,11 @@ origin: "The reviews of the debugger's stage 4, 2026-11-14 (\"wrong outcomes amo
 
 ### What happens
 
-*One class list for both exception filters*: the VM keeps one list of classes (`Command::SetExceptionBreakpoints`), so a class condition given for caught exceptions restricts uncaught ones too, and the plugin's class breakpoints share it; two lists would give each filter its own ([debugger.md](../design/debugger.md), "Exceptions", "The JetBrains plugin").
+*One class list for both exception filters*: the VM keeps one list of classes
+(`Command::SetExceptionBreakpoints`), so a class condition given for caught
+exceptions restricts uncaught ones too, and the plugin's class breakpoints share
+it; two lists would give each filter its own
+([debugger.md](../design/debugger.md), "Exceptions", "The JetBrains plugin").
 
 ### Where
 

@@ -11,11 +11,11 @@ related: [13]
 
 ### What is slow or unexplained
 
-**`jit::entered` is `#[cold]`**, though every push of a compiled body
-that is no send -- a block the interpreter pushes itself among them
-([issue 13](0013-a-block-the-interpreter-pushes-itself-pays-the.md)) -- enters through it, and so does the push that
-revives an abandoned body; since stage 4 made a closure's activation a
-compiled call, fewer pushes reach it.
+**`jit::entered` is `#[cold]`**, though every push of a compiled body that is no
+send -- a block the interpreter pushes itself among them ([issue
+13](0013-a-block-the-interpreter-pushes-itself-pays-the.md)) -- enters through
+it, and so does the push that revives an abandoned body; since stage 4 made a
+closure's activation a compiled call, fewer pushes reach it.
 
 ### Proposal or hypotheses
 

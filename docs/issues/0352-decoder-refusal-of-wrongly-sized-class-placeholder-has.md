@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `533922ea
 
 ### What to do
 
-A test of the `DecodeError` at `image/decode.rs`'s `fill_placeholder_class` call.
+A test of the `DecodeError` at `image/decode.rs`'s `fill_placeholder_class`
+call.
 
 ### Where
 

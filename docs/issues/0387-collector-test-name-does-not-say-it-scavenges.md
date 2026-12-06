@@ -10,7 +10,8 @@ origin: "Noted 2026-10-04, road step 4."
 
 ### What to do
 
-Rename `every_kind_of_stored_word_survives_moves_and_collections`, or say in it, that it runs a scavenge at every safepoint too.
+Rename `every_kind_of_stored_word_survives_moves_and_collections`, or say in it,
+that it runs a scavenge at every safepoint too.
 
 ### Where
 

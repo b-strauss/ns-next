@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What to do
 
-A fixture where a wrong inlined-depth correction would land on a frame with a same-index local.
+A fixture where a wrong inlined-depth correction would land on a frame with a
+same-index local.
 
 ### Where
 

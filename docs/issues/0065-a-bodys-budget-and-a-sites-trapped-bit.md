@@ -11,12 +11,15 @@ related: [74]
 
 ### What is slow or unexplained
 
-*Approximations*: the budget is one per body, shared by its keys, so a
-re-arm for one key shortens another retired key's wait of 4 to its
-version (`rearm_optimization_budget`); the trapped bit is per site,
-shared by every key of the body, so one key's trap gives every key's
-next copy that site's slow path.
+*Approximations*: the budget is one per body, shared by its keys, so a re-arm
+for one key shortens another retired key's wait of 4 to its version
+(`rearm_optimization_budget`); the trapped bit is per site, shared by every key
+of the body, so one key's trap gives every key's next copy that site's slow
+path.
 
 ### Where
 
-`rearm_optimization_budget`; `crates/ns-runtime/src/heap/optimization_budgets.rs`; [execution.md](../design/execution.md), "Guards and traps", "Versions and the refusal for good".
+`rearm_optimization_budget`;
+`crates/ns-runtime/src/heap/optimization_budgets.rs`;
+[execution.md](../design/execution.md), "Guards and traps", "Versions and the
+refusal for good".

@@ -14,7 +14,8 @@ origin: "The value conditions' measurement; undated in the open work, where it s
 
 ### Proposal or hypotheses
 
-Hypothesis (a), the seeded symbol, is refuted; (b), the extra `Value`-level class object, and (c), hardware counters, are to run.
+Hypothesis (a), the seeded symbol, is refuted; (b), the extra `Value`-level
+class object, and (c), hardware counters, are to run.
 
 ### Where
 

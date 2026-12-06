@@ -10,7 +10,9 @@ origin: "Undated in the open work, where it stands at the latest since `7c98d956
 
 ### What happens
 
-The image encoder does not refuse a module class handed twice among the modules it writes; the artifact it writes then fails to load. No command hands it one: `program.rs` hands each module once.
+The image encoder does not refuse a module class handed twice among the modules
+it writes; the artifact it writes then fails to load. No command hands it one:
+`program.rs` hands each module once.
 
 ### What should happen
 

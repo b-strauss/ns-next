@@ -3652,9 +3652,6 @@ safepoint that serves a request, `Interpreter::tenure_now` and the scavenge
 stress mode). What it measured is in [execution.md](execution.md), "What
 generations moved".
 
-Open: [issue 260](../issues/0260-road-step-4-constants-await-confirmation.md),
-road step 4's constants await the user's confirmation.
-
 ### The layout and its constants
 
 - **Four regions, low to high**: two survivor spaces of 1 MiB each
@@ -3685,7 +3682,7 @@ road step 4's constants await the user's confirmation.
 - **Every nursery region keeps 264 bytes free past what it fills**
   (`REGION_SLACK`, `8 * 33`), so that the move stress mode's shift of up
   to 256 bytes never pushes an object out of its region (chosen by the
-  plan; [issue 260](../issues/0260-road-step-4-constants-await-confirmation.md)).
+  plan, confirmed below).
 - **The nursery is committed whole when the heap is made**, with the old
   space's first 256 KiB (chosen by the plan); the old space grows as "The
   trigger and the growth policy" says.
@@ -4054,12 +4051,12 @@ Decided with the user on 2026-10-04:
    nothing, the builds all run before the tenure, and nothing between the
    tenure and the graph pass allocates.
 
-The plan also chose constants for the user to confirm, each one line to
-change and each stated where it is built above: eden's 512 KiB reserve,
-the eden-spent rule, `REGION_SLACK`, the old space's first commit past the
-nursery, a scavenge that leaves resolved futures alone, and the
-remembered-set verification under the stress mode only
-([issue 260](../issues/0260-road-step-4-constants-await-confirmation.md)).
+The plan also chose constants, each one line to change and each stated
+where it is built above: eden's 512 KiB reserve, the eden-spent rule,
+`REGION_SLACK`, the old space's first commit past the nursery, a
+scavenge that leaves resolved futures alone, and the remembered-set
+verification under the stress mode only. The user confirmed all six on
+2026-12-06; a change to one is a measurement's to argue for.
 
 ## Inline allocation
 

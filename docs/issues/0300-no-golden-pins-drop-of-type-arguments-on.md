@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What to do
 
-Type arguments on a `<:` clause's receiver are dropped, like every Typed-Newspeak annotation; no golden pins the drop. A golden would.
+Type arguments on a `<:` clause's receiver are dropped, like every
+Typed-Newspeak annotation; no golden pins the drop. A golden would.
 
 ### Where
 

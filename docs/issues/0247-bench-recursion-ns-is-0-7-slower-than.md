@@ -10,7 +10,9 @@ origin: "Measured 2026-11-01."
 
 ### What is slow or unexplained
 
-What the reifying twin leaves of the cost a conditional's fallback closure put on `fib:`'s Boolean path, which was 4.1% before the twin. The lean body runs none of the reifying code there; where the rest lies was not isolated.
+What the reifying twin leaves of the cost a conditional's fallback closure put
+on `fib:`'s Boolean path, which was 4.1% before the twin. The lean body runs
+none of the reifying code there; where the rest lies was not isolated.
 
 ### Measurement
 
@@ -18,4 +20,5 @@ What the reifying twin leaves of the cost a conditional's fallback closure put o
 
 ### Where
 
-[execution.md](../design/execution.md), "A frame reifies only in its body's twin", "What reclamation moved".
+[execution.md](../design/execution.md), "A frame reifies only in its body's
+twin", "What reclamation moved".

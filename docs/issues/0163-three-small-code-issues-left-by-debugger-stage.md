@@ -10,7 +10,11 @@ origin: "The reviews of the debugger's stage 2, 2026-11-12 (\"none of them a wro
 
 ### What to do
 
-*Code*: the reference lowering's send entry tells a send was emitted by the code's length rather than by the `BodyTooLarge` check; a local initializer's statement span includes its period, which no comment says; and the selector-span tests sit at the end of `declaration.rs`'s tests rather than beside the expression tests.
+*Code*: the reference lowering's send entry tells a send was emitted by the
+code's length rather than by the `BodyTooLarge` check; a local initializer's
+statement span includes its period, which no comment says; and the selector-span
+tests sit at the end of `declaration.rs`'s tests rather than beside the
+expression tests.
 
 ### Where
 

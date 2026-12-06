@@ -10,21 +10,20 @@ origin: "Road step 5b2a, the MirrorBuilder"
 
 ### The question
 
-**How a replaced kernel method is compiled.** Its primitive-method mark
-and `SendMirror` rest on `Binding::MirrorSend`, which only shipped
-source gets; recording it for an edit would hand the edit the whole Rust
-boundary.
+**How a replaced kernel method is compiled.** Its primitive-method mark and
+`SendMirror` rest on `Binding::MirrorSend`, which only shipped source gets;
+recording it for an edit would hand the edit the whole Rust boundary.
 
 ### Options
 
-None is written down yet; recording `Binding::MirrorSend` for an edit is
-ruled out by the VM mirror's locks (`r[vm.mirror.binding-only-in-shipped-resolution]`,
+None is written down yet; recording `Binding::MirrorSend` for an edit is ruled
+out by the VM mirror's locks (`r[vm.mirror.binding-only-in-shipped-resolution]`,
 `r[vm.mirror.shipped-mixins-never-edited]`).
 
 ### What decides it
 
-Road step 5b2a refuses every edit to a shipped mixin, so the question
-stays open until editing kernel methods is offered.
+Road step 5b2a refuses every edit to a shipped mixin, so the question stays open
+until editing kernel methods is offered.
 
 ### Where
 

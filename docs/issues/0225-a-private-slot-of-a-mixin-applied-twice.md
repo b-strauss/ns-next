@@ -10,15 +10,13 @@ origin: "Mixin application, 2026-09-28"
 
 ### The question
 
-**A private slot of a mixin applied twice in one chain.** Which
-application's slot a lower method reads has no pinned answer; §5.9 does
-not say.
+**A private slot of a mixin applied twice in one chain.** Which application's
+slot a lower method reads has no pinned answer; §5.9 does not say.
 
 ### Options
 
-Either application's slot: the one of the application the method's own
-mixin level belongs to, or another of the chain's; no option has been
-written down.
+Either application's slot: the one of the application the method's own mixin
+level belongs to, or another of the chain's; no option has been written down.
 
 ### What decides it
 

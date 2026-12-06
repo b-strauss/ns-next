@@ -10,7 +10,9 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What happens
 
-Load does not check that a mixin level sits directly above a class of its applying row; the run-time arity guard turns a crafted mismatch into a Newspeak error.
+Load does not check that a mixin level sits directly above a class of its
+applying row; the run-time arity guard turns a crafted mismatch into a Newspeak
+error.
 
 ### What should happen
 

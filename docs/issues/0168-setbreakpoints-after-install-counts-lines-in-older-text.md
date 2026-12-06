@@ -10,7 +10,12 @@ origin: "The reviews of the debugger's stage 4, 2026-11-14 (\"wrong outcomes amo
 
 ### What happens
 
-*A `setBreakpoints` after an install counts lines in the older text*: the agent knows a module's text as a stop last read it, so a `setBreakpoints` sent after an install but before the next stop turns its lines into offsets of the older text, which the VM then resolves in the current one; the breakpoint can land a line off until the client sends the set again ([debugger.md](../design/debugger.md), "Launching, the start and the end").
+*A `setBreakpoints` after an install counts lines in the older text*: the agent
+knows a module's text as a stop last read it, so a `setBreakpoints` sent after
+an install but before the next stop turns its lines into offsets of the older
+text, which the VM then resolves in the current one; the breakpoint can land a
+line off until the client sends the set again
+([debugger.md](../design/debugger.md), "Launching, the start and the end").
 
 ### Where
 

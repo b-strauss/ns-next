@@ -1595,9 +1595,11 @@ entry, whose key does not name N, with a lookup made without N's private
 member, which the global entry of the same send is checked with, and
 skips megamorphic sites, sites of loose ranges and entries whose key no
 live object has. What the batch leaves open: an install from inside a
-clause of a creation in progress, a re-parenting onto or off a builtin
-with a native representation, and a debugger evaluation at the
-collection's safepoint
+clause of a creation in progress
+([issue 405](../issues/0405-no-test-installs-from-inside-a-clause-of.md)),
+a re-parenting onto or off a builtin with a native representation
+([issue 406](../issues/0406-no-test-re-parents-a-class-onto-or.md)),
+and a debugger evaluation at the collection's safepoint
 ([issue 186](../issues/0186-no-test-pins-debugger-evaluation-at-install-collection.md)).
 
 Open: [issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md),
@@ -1608,7 +1610,12 @@ a module declared from source is no module of the tools, and no Newspeak
 code makes its class object;
 [issue 186](../issues/0186-no-test-pins-debugger-evaluation-at-install-collection.md),
 no test pins a debugger evaluation at the install's collection
-safepoint.
+safepoint;
+[issue 405](../issues/0405-no-test-installs-from-inside-a-clause-of.md),
+no test installs from inside a clause of a creation in progress;
+[issue 406](../issues/0406-no-test-re-parents-a-class-onto-or.md),
+no test re-parents a class onto or off a builtin with a native
+representation.
 
 ### Edited programs in images
 

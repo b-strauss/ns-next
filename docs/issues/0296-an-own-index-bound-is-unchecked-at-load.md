@@ -10,7 +10,9 @@ origin: "Undated in the open work, where it stands at the latest since `c1b07d78
 
 ### What happens
 
-An `own_index` bound is unchecked — wrong but safe output, accepted; it stays safe because every access is bounds-checked per object, against the object's own word count in the space ([memory.md](../design/memory.md), "The object space").
+An `own_index` bound is unchecked — wrong but safe output, accepted; it stays
+safe because every access is bounds-checked per object, against the object's own
+word count in the space ([memory.md](../design/memory.md), "The object space").
 
 ### What should happen
 
@@ -18,4 +20,5 @@ The decoder refuses an out-of-bound `own_index`.
 
 ### Where
 
-`crates/ns-runtime/src/image/decode.rs`; [image-format.md](../design/image-format.md), "Verification".
+`crates/ns-runtime/src/image/decode.rs`;
+[image-format.md](../design/image-format.md), "Verification".

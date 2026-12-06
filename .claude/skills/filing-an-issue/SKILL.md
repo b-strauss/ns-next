@@ -82,7 +82,8 @@ order of the large steps; both name issues.
   measurement's numbers, builds, commit and protocol
   (`measuring-performance`), never a judgement from a debug build; the
   files, functions and the book's rules as `` `r[vm.heap.barrier]` ``;
-  links to the design sections that explain the mechanism.
+  links to the design sections that explain the mechanism. Prose and
+  list items wrapped at 80 columns, which the gate holds them to.
 - **Public:** the repository is public -- no path of this machine,
   nothing under `.temp/`, no personal detail, no secret.
 

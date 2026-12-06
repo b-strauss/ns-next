@@ -10,7 +10,10 @@ origin: "The measurement of the step before 3c; undated in the open work, where 
 
 ### What is slow or unexplained
 
-`bench_do.ns` measured 2.8% / 3.3% slower on the flat-metaclass and factory change, although its loop neither instantiates, nor sends to a class object, nor reaches a megamorphic site — the fourth recorded uniform shift on unexecuted code, which the function-alignment pin does not remove.
+`bench_do.ns` measured 2.8% / 3.3% slower on the flat-metaclass and factory
+change, although its loop neither instantiates, nor sends to a class object, nor
+reaches a megamorphic site — the fourth recorded uniform shift on unexecuted
+code, which the function-alignment pin does not remove.
 
 ### Proposal or hypotheses
 

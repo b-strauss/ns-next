@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What to do
 
-- [ ] A unit test pinning `IntegerBinary`'s two patched jump targets (only the `insta` snapshots do).
+- [ ] A unit test pinning `IntegerBinary`'s two patched jump targets (only the
+  `insta` snapshots do).
 - [ ] The aliasing test in `compiler/lower.rs` hardcodes register 0.
 
 ### Where

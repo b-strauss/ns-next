@@ -10,7 +10,8 @@ origin: "The measurement of removing the re-entries; undated in the open work, w
 
 ### What is slow or unexplained
 
-`bench_loop.ns` and `bench_block.ns` are 1.4–1.9% slower after removing the re-entries.
+`bench_loop.ns` and `bench_block.ns` are 1.4–1.9% slower after removing the
+re-entries.
 
 ### Proposal or hypotheses
 

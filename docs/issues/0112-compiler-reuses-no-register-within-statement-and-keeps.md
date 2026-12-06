@@ -10,7 +10,8 @@ origin: "From `compiler.md`."
 
 ### What is slow or unexplained
 
-**Register reuse within a statement, and liveness across statements**, both permitted and not done. [compiler.md](../design/compiler.md).
+**Register reuse within a statement, and liveness across statements**, both
+permitted and not done. [compiler.md](../design/compiler.md).
 
 ### Where
 

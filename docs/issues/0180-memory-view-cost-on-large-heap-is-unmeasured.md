@@ -10,7 +10,13 @@ origin: "The reviews of the debugger's stage 5, 2026-11-17 (\"a stop's reason or
 
 ### What is slow or unexplained
 
-*The memory view's cost, unmeasured*: every `Instances` and `Referrers` answer walks the whole object space again, a `Referrers` answer more than once -- the referrer walk, then the walks that decide which returned frame objects nothing living refers to -- and the withholding of a closure asks `stack::code_is_shipped` for each closure the walk meets, which searches every registered mixin's members; nothing measures either on a large heap ([debugger.md](../design/debugger.md), "The memory view").
+*The memory view's cost, unmeasured*: every `Instances` and `Referrers` answer
+walks the whole object space again, a `Referrers` answer more than once -- the
+referrer walk, then the walks that decide which returned frame objects nothing
+living refers to -- and the withholding of a closure asks
+`stack::code_is_shipped` for each closure the walk meets, which searches every
+registered mixin's members; nothing measures either on a large heap
+([debugger.md](../design/debugger.md), "The memory view").
 
 ### Where
 

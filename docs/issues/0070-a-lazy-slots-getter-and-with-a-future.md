@@ -10,9 +10,9 @@ origin: "Road step 9's third stage, the callees always inlined, 2026-11-07, none
 
 ### What is slow or unexplained
 
-*Traps that recur*: a lazy slot's getter traps for every instance whose
-slot is still empty, and `==` for every pair that holds a future; such a
-site is sent once its trap retired the copy.
+*Traps that recur*: a lazy slot's getter traps for every instance whose slot is
+still empty, and `==` for every pair that holds a future; such a site is sent
+once its trap retired the copy.
 
 ### Where
 

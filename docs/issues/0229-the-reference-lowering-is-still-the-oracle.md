@@ -11,9 +11,9 @@ related: [236]
 
 ### The question
 
-**The reference lowering's future.** It is the oracle today; the user
-said (2026-09-19) it should eventually be removed, with the goldens
-carrying the tests.
+**The reference lowering's future.** It is the oracle today; the user said
+(2026-09-19) it should eventually be removed, with the goldens carrying the
+tests.
 
 ### Options
 
@@ -22,8 +22,9 @@ carrying the tests.
 
 ### What decides it
 
-When it goes is undecided; the reference-lowered shipped artifact
-([issue 236](0236-debug-builds-reference-lowered-boot-compiles-source.md)) turns on the same role of the oracle.
+When it goes is undecided; the reference-lowered shipped artifact ([issue
+236](0236-debug-builds-reference-lowered-boot-compiles-source.md)) turns on the
+same role of the oracle.
 
 ### Where
 

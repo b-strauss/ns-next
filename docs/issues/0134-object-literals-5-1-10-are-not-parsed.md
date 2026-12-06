@@ -10,11 +10,16 @@ origin: "From the specification's gap `syntax.gap.object-literal`; `frontend.md`
 
 ### What the specification says
 
-§5.1.10 "Object Literals" (`newspeak-spec.pdf` p. 28): "*Unimplemented*. An *object literal* expression *e* evaluates to a newly allocated object *o*." The book records the gap as `r[syntax.gap.object-literal]`.
+§5.1.10 "Object Literals" (`newspeak-spec.pdf` p. 28): "*Unimplemented*.
+An *object literal* expression *e* evaluates to a newly allocated object *o*."
+The book records the gap as `r[syntax.gap.object-literal]`.
 
 ### What ns-next does
 
-**Chains (`:|`, §5.4.4) and object literals (§5.1.10)**, both marked *Unimplemented* by the specification; object literals need the activation as enclosing object and a syntax choice. [frontend.md](../design/frontend.md), "Possible future extensions".
+**Chains (`:|`, §5.4.4) and object literals (§5.1.10)**, both
+marked *Unimplemented* by the specification; object literals need the activation
+as enclosing object and a syntax choice. [frontend.md](../design/frontend.md),
+"Possible future extensions".
 
 ### Where
 

@@ -10,7 +10,8 @@ origin: "The debugger's roadmap in `docs/OPEN-WORK.md`. What the values view sti
 
 ### Motivation
 
-What the values view still lacks: pinning a value other than by a mark past its stop ([debugger.md](../design/debugger.md), "Values the IDE holds").
+What the values view still lacks: pinning a value other than by a mark past its
+stop ([debugger.md](../design/debugger.md), "Values the IDE holds").
 
 ### Where
 

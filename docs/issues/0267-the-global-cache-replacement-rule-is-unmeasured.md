@@ -10,7 +10,8 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What is slow or unexplained
 
-The global cache's replacement rule (least-recently-used groups, on Strongtalk's precedent) is unmeasured; `bench_megamorphic.ns` measures the probe only.
+The global cache's replacement rule (least-recently-used groups, on Strongtalk's
+precedent) is unmeasured; `bench_megamorphic.ns` measures the probe only.
 
 ### Proposal or hypotheses
 

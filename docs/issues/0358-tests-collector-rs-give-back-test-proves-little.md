@@ -10,11 +10,13 @@ origin: "Undated in the open work, where it stands at the latest since `192716cd
 
 ### What to do
 
-A give-back test that holds the committed memory given back after a peak, in release builds too.
+A give-back test that holds the committed memory given back after a peak, in
+release builds too.
 
 ### Where
 
-`crates/ns-runtime/tests/collector.rs`; `heap/limits.rs`; [memory.md](../design/memory.md), "Giving committed memory back".
+`crates/ns-runtime/tests/collector.rs`; `heap/limits.rs`;
+[memory.md](../design/memory.md), "Giving committed memory back".
 
 ### Why
 
