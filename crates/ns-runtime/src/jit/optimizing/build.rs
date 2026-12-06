@@ -1954,6 +1954,14 @@ fn expressed_primitive(
     checks.then_some(expressed)
 }
 
+/// Whether the graph expresses the leaf `primitive` sent with
+/// `argument_count` arguments in a copy that speculates
+/// (`expressed_primitive`), which the plan's own table is held to.
+#[cfg(test)]
+pub(super) fn expresses_primitive(primitive: Primitive, argument_count: usize) -> bool {
+    expressed_primitive(primitive, argument_count, true).is_some()
+}
+
 impl Expressed {
     /// An integer fast path whose row also takes a `Float` argument: the
     /// fast path, then the mixed operation (`IntegerOrMixedFloat`).

@@ -2307,6 +2307,36 @@ mod tests {
     use crate::jit::optimizing::tree::{CalleeFacts, SnapshotTree};
     use crate::{HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol};
 
+    /// Every leaf the plan inlines for a receiver is one the graph
+    /// expresses as a node: two tables, `expressed` and
+    /// `build::expressed_primitive`, which a row added to one alone would
+    /// set apart -- the plan inlining a leaf the graph then sends, its
+    /// scope counted and traced as inlined though the copy sends it.
+    #[test]
+    fn every_leaf_the_plan_inlines_the_graph_expresses() {
+        for row in crate::builtins::primitive::MIRROR {
+            for (small_integer, constant) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let receiver = crate::jit::optimizing::tree::ReceiverFacts {
+                    small_integer,
+                    constant,
+                    ..crate::jit::optimizing::test_receiver(0, 0, 0)
+                };
+                if super::expressed(row.primitive, &receiver) {
+                    assert!(
+                        crate::jit::optimizing::build::expresses_primitive(
+                            row.primitive,
+                            row.leaf_arity()
+                        ),
+                        "`{}` is inlined by the plan but sent by the graph",
+                        row.selector
+                    );
+                }
+            }
+        }
+    }
+
     /// The plan of `tree` with blocks inlined, which most of these tests
     /// are about.
     fn plan(tree: &SnapshotTree, speculation: Speculation) -> InliningPlan {
