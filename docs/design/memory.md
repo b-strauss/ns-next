@@ -1518,8 +1518,8 @@ symbol section's and 6x of the text table's, plus that constant.
 
 **The leftover analysis adds a fixed term, not a factor.** `verify_code_table`
 runs it on every decoded body ([image-format.md](image-format.md),
-"Verification"), and it is bounded before it allocates: at most 258 bitsets
-of at most 8 KiB, 2.02 MiB, in a release build, and 386, 3.02 MiB, in a
+"Verification"), and it is bounded before it allocates: at most 259 bitsets
+of at most 8 KiB, 2.02 MiB, in a release build, and 387, 3.02 MiB, in a
 debug one, which also keeps each open loop's head state
 ([compiler.md](compiler.md), "What a callee leaves", "The bound"). It holds
 them for one body at a time, freed before the next, and all of it before
@@ -1543,7 +1543,11 @@ one compiled body at a time while the code table is verified ("The trigger
 and the growth policy" below); the leftover analysis's list of that body's
 loops, one 12-byte `Region` per backward jump, and in a debug build a
 16-byte slot per loop for its head's state, of one body at a time and
-smaller than its decoded `Vec<Instruction>`; the text table's `Vec`, reserved for the
+smaller than its decoded `Vec<Instruction>`; the analysis's view of that
+body's inlined lifetimes, one 8-byte reference per lifetime ordered by
+its start (`Stretches::by_start`), and the stretches it stands in, at
+most one `BTreeMap` entry per block (`Stretches::inside`), of one body at
+a time and proportional to the lifetimes decoded for it; the text table's `Vec`, reserved for the
 count the table claims, at most 8 bytes for every 16 that follow the count
 and dropped before the graph pass, the refusal coming as soon as the
 records run out; and what the first pass keeps

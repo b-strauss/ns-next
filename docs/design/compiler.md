@@ -1165,32 +1165,51 @@ derived once, in `leftovers.rs`:
   the current one and, for a body with inlined lifetimes, the one of the
   blocks the pass stands outside every stretch of, of
   `ceil(register_count / 64)` words each: at most 259 × 8 KiB = 2,072 KiB,
-  2.02 MiB, per body, freed with it. The stretches the pass stands in are
-  kept by their end, one entry a block, fewer than the lifetimes. Beside them
+  2.02 MiB, per body, freed with it. The lifetimes are kept by their
+  start, one eight-byte reference each (`Stretches::by_start`), and the
+  stretches the pass stands in by their end, at most one entry a block
+  (`Stretches::inside`), both proportional to the body's lifetimes and
+  freed with it. Beside them
   the pass keeps the body's loops, one twelve-byte entry per backward jump,
   smaller than the instructions it is read from, and the at most 128 loops
   it is inside. A debug build also keeps a copy of each open loop's head
   state for its back edges' assertion, found by binary search among the
   loops: at most `259 + 128 = 387` bitsets, 3.02 MiB, per body.
-- **Work:** at most `8 × ceil(register_count / 64) + c` word operations per
-  instruction. An instruction takes at most three bitset operations of the
-  leftovers: the OR of a reached target's bitset (taking it over is a
-  swap); a loop head's floor; and one more, a send's taint or a forward
+- **Work:** at most `8 × words + 2 × leaving + entering + held + c` word
+  operations per instruction, where `words` is `ceil(register_count / 64)`,
+  `leaving` and `entering` count the blocks whose stretch ends or starts
+  there, and `held`, at a loop's head, the blocks whose open stretch ends
+  inside that loop. An instruction takes at most three bitset operations
+  of the leftovers: the OR of a reached target's bitset (taking it over is
+  a swap); a loop head's floor; and one more, a send's taint or a forward
   jump's OR or copy, never both, since the one send that jumps,
-  `SendMirror`, taints nothing. The lifetimes add five more: the
-  stretches it leaves there, set in the current bitset and in the outside
-  one, and those it enters, cleared from the outside one, the OR of the
-  outside bitset after a merge or at a loop head, and at a loop head the
-  registers of the stretches ending inside the loop. Two blocks' registers
-  lie apart, so each of these touches a bitset's words, and one word more
-  for each further block sharing a word with another; a stretch is entered
-  and left once, so over the body they cost no more than its lifetimes.
+  `SendMirror`, taints nothing. The lifetimes add one more, the OR of the
+  outside bitset after a merge or at a loop head, never both, and four
+  operations a block's registers at a time (`Stretches::cross`,
+  `Stretches::taint_loop_head`): each stretch it leaves there, set in the
+  outside bitset and in the current one; each it enters, cleared from the
+  outside one; and at a loop's head each stretch the pass stands in that
+  ends inside the loop, set in the current one. Each of those touches the
+  words a block's registers span, at least one; two blocks' registers lie
+  apart, so the blocks of one such operation together touch at most
+  `words` plus one word for each of them. A crafted body of K one-register
+  blocks whose stretches all end at one instruction costs that
+  instruction about 2K, K up to almost 65,535, where `8 × words` is 8,192.
+  Over the body the per-block terms stay linear: a stretch is entered and
+  left once, so `2 × leaving + entering` adds up to three times the
+  lifetimes; and a stretch is set again at each loop head the pass meets
+  while it is open and whose loop it ends inside, loops that nest, so
+  `held` adds up to at most `LOOP_LIMIT` (128) times the lifetimes.
   `every_golden_body_stays_within_the_bound` holds every compiled body to
-  eight bitset operations an instruction. `c` covers the bit tests of the at most `ARGUMENT_LIMIT + 2`
-  registers an instruction reads, a write's bit, and the search and the
-  insertion among at most 257 pending targets. Finding the loops sorts the
-  backward jumps, whose logarithm `INSTRUCTION_LIMIT` bounds by 20. Nothing
-  is charged per target beyond that, and no state is undone.
+  `8 × words` an instruction, the per-block terms included. `c` covers
+  the bit tests of the at most `ARGUMENT_LIMIT + 2` registers an
+  instruction reads, a write's bit, the search and the insertion among at
+  most 257 pending targets, and for each stretch entered or left its
+  insertion into or removal from `Stretches::inside`, and at a loop's head
+  its search there, logarithmic in the blocks. Finding the loops sorts the
+  backward jumps, whose logarithm `INSTRUCTION_LIMIT` bounds by 20, and
+  the lifetimes by their start. Nothing is charged per target beyond that,
+  and no state is undone.
 
 Measured, the largest figures:
 

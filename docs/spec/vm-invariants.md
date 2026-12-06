@@ -1664,9 +1664,13 @@ holds a copy of its temporaries or the evaluation's vector, so nothing
 reads them by reference once the frame returned. Optimized code may hold such a register's last value in its frame
 word at an interrupt point, since its allocation follows the leftover
 analysis alone, which the pre-pass nils all the same; a frame entering
-optimized code at a poll reads none of them back. A debug build checks every compiled body: where a register of
-such a block is live, the instruction stands in one of its stretches or
-among the writes that start an evaluation afresh. The debugger names each temporary over
+optimized code at a poll reads none of them back. The leftover analysis
+holds every body to the stretches, a debug build's compiled ones and
+every decoded one: no instruction reads such a block's register where
+the pre-pass may have nilled it -- outside every stretch of the block,
+or past a loop's head whose loop a stretch of it ends inside
+([`bytecode.verify.inlined-lifetimes`](bytecode.md#r-bytecode.verify.inlined-lifetimes)).
+The debugger names each temporary over
 its block's instructions only, and in a block made inside it where that
 block, or a frame between it and the frame that lowers the inlined
 block, was handed the temporary, or else, read in the lowering frame's
