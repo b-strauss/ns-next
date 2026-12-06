@@ -97,6 +97,13 @@ index is current.
 | [109](0109-initializeslot-checks-value-slot-on-every-store-not.md) | `InitializeSlot` checks a value's slot on every store, not once per activation | performance | interpreter | P2 |
 | [116](0116-road-step-6-arrays-part-is-1-7.md) | Road step 6's arrays part is +1.7% on NBody, not measured again alone | investigation | memory, interpreter | P2 |
 | [121](0121-arbitraryinteger-gcd-is-quadratic-and-image-decoder-runs.md) | `ArbitraryInteger::gcd` is quadratic, and the image decoder runs it on every fraction | performance | library, image | P2 |
+| [132](0132-a-program-cannot-set-its-exit-status.md) | A program cannot set its exit status | enhancement | library, tooling | P2 |
+| [133](0133-chains-5-4-4-are-not-parsed.md) | Chains (`:\|`, §5.4.4) are not parsed | spec-deviation | syntax | P2 |
+| [134](0134-object-literals-5-1-10-are-not-parsed.md) | Object literals (§5.1.10) are not parsed | spec-deviation | syntax, compiler | P2 |
+| [135](0135-table-of-shipped-modules-is-still-host-and.md) | The table of shipped modules is still the host's, and user modules have no file-system fallback | enhancement | library, interpreter | P2 |
+| [139](0139-decimal-and-its-literal-are-not-built.md) | `Decimal` and its literal are not built | spec-deviation | library, syntax | P2 |
+| [140](0140-tuple-literal-is-mutable-array-and-read-only.md) | A tuple literal is a mutable `Array`, and the read-only and value collections are not built | spec-deviation | library, compiler | P2 |
+| [141](0141-pattern-literal-signals-gap-pattern-matching-is-not.md) | A pattern literal signals the gap: pattern matching is not built | spec-deviation | library, compiler | P2 |
 | [237](0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md) | ParserCombinators and Splay run slower than Primordial Soup's interpreter | investigation | jit, interpreter | P2 |
 | [240](0240-cd-runs-20-6-times-behind-java.md) | CD runs 20.6 times behind Java | investigation | jit | P2 |
 | [263](0263-bench-new2-ns-is-3-6-slower-since.md) | `bench_new2.ns` is 3.6% slower since `Top`, `Value` and `Number` | performance | interpreter | P2 |
@@ -145,6 +152,9 @@ index is current.
 | [128](0128-stringbuilder-addcodepoint-grows-for-four-bytes-even-for.md) | `StringBuilder>>addCodePoint:` grows for four bytes even for ASCII | performance | library | P3 |
 | [129](0129-image-encoder-ephemeron-fixpoint-rescans-its-pending-list.md) | The image encoder's ephemeron fixpoint rescans its pending list each round | performance | image | P3 |
 | [131](0131-stress-gate-takes-about-561-s-on-development.md) | The stress gate takes about 561 s on the development machine | performance | tooling | P3 |
+| [136](0136-core-library-has-no-classes-beyond-primordial-soup.md) | The core library has no classes beyond Primordial Soup's core API | enhancement | library | P3 |
+| [137](0137-typed-arrays-have-no-float16array-bulk-leaves-or.md) | The typed arrays have no `Float16Array`, bulk leaves or reading cursor | enhancement | library | P3 |
+| [138](0138-string-outside-latin-1-takes-four-bytes-code.md) | A `String` outside Latin-1 takes four bytes a code point | performance | memory, library | P3 |
 | [229](0229-the-reference-lowering-is-still-the-oracle.md) | The reference lowering is still the oracle the user wants removed eventually | design-question | compiler | P3 |
 | [235](0235-dev-profile-opt-level-2-against-1-is.md) | The dev profile's `opt-level = 2` against 1 is unmeasured on the stress runs | investigation | tooling | P3 |
 | [236](0236-debug-builds-reference-lowered-boot-compiles-source.md) | Debug builds' reference-lowered boot compiles the shipped source instead of decoding an artifact | design-question | compiler, tooling | P3 |

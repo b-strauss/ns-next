@@ -747,6 +747,11 @@ a design of its own rather than a conformance fix:
   the one prior art that implements it, prefixes it with its own keyword,
   `objL()( ... )`, for exactly that reason.
 
+Open: [issue 133](../issues/0133-chains-5-4-4-are-not-parsed.md), chains
+(`:|`, §5.4.4) are not parsed;
+[issue 134](../issues/0134-object-literals-5-1-10-are-not-parsed.md),
+object literals (§5.1.10) are not parsed.
+
 ## `:=` is refused
 
 §5.4.3 gives Newspeak exactly one assignment form, the setter send `id:: e`

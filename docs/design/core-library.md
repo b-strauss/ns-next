@@ -1221,6 +1221,9 @@ every shipped class they reach is named by its module and declaration
 `PlatformFactory Platform` like the first. A module instance -- the
 factory's, holding the mirror and the kernel -- is never written.
 
+Open: [issue 132](../issues/0132-a-program-cannot-set-its-exit-status.md),
+a program cannot set its exit status.
+
 ## The on-demand rule
 
 **`PlatformFactory.ns` is widened only on demand.** `Kernel.ns` and
@@ -1261,6 +1264,9 @@ Soup does not have, and it is not there: the send is not understood,
 never quietly answered by `Set`, which compares by `=`, or `IdentityMap`
 (`tests/platform.rs`,
 `platform_collections_does_not_invent_an_identity_set`).
+
+Open: [issue 136](../issues/0136-core-library-has-no-classes-beyond-primordial-soup.md),
+the core library has no classes beyond Primordial Soup's core API.
 
 ## Large integers
 
@@ -1939,6 +1945,9 @@ class). They are no builtins either: an image names them, their private
 classes and the levels `IndexedCollection` adds by where they are
 declared, through the shipped names ("The bootstrap and the image take
 them" below).
+
+Open: [issue 137](../issues/0137-typed-arrays-have-no-float16array-bulk-leaves-or.md),
+the typed arrays have no `Float16Array`, bulk leaves or reading cursor.
 
 ### `ByteArray` in the heap, the movers and the image
 
@@ -3719,6 +3728,10 @@ never checked in, and refused unless its fingerprint is the binary's: an
 artifact nobody regenerated would decode into a different, perfectly valid
 kernel and run it silently, which is the failure mode the wire-tag rule
 exists to prevent ("The embedded shipped code" above).
+
+Open: [issue 135](../issues/0135-table-of-shipped-modules-is-still-host-and.md),
+the table of shipped modules is still the host's, and user modules have
+no file-system fallback.
 
 ### The manifest
 

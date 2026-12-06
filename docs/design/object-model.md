@@ -2906,6 +2906,9 @@ element and register accessor indexes the object's own block
 a valid program produces raises an ordinary Newspeak error, never a panic
 (`r[vm.heap.field-access-total]`).
 
+Open: [issue 138](../issues/0138-string-outside-latin-1-takes-four-bytes-code.md),
+a `String` outside Latin-1 takes four bytes a code point.
+
 ### What a slot access checks
 
 Built by road step 5b1 (2026-10-18,

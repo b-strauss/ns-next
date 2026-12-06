@@ -467,6 +467,14 @@ belongs to. The decisions, taken on 2026-11-23 and 2026-11-24:
    open what such an expression reaches with no globals and no enclosing
    object.
 
+Open: [issue 139](../issues/0139-decimal-and-its-literal-are-not-built.md),
+`Decimal` and its literal are not built;
+[issue 140](../issues/0140-tuple-literal-is-mutable-array-and-read-only.md),
+a tuple literal is a mutable `Array`, and the read-only and value
+collections are not built;
+[issue 141](../issues/0141-pattern-literal-signals-gap-pattern-matching-is-not.md),
+a pattern literal signals the gap: pattern matching is not built.
+
 ## Open
 
 - Whether an executable oracle checks the specification later -- a naive
