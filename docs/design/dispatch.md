@@ -172,6 +172,11 @@ Newspeak's algorithm is two-phase, not a single linear scope walk:
    `corpus/runnable.toml` or among the fixtures depends on the difference, so it
    stays as it is until a program does.
 
+Open: [issue 223](../issues/0223-the-resolver-lives-in-ns-runtime.md),
+the resolver lives in `ns-runtime`, not in a crate of its own;
+[issue 224](../issues/0224-the-class-side-shares-one-member-set.md), the
+class side shares one member set with the instance side.
+
 ### Binding variants
 
 - `Local(u16)` — a slot in the current activation. Static.

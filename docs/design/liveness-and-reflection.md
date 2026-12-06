@@ -1854,6 +1854,10 @@ graph is treacherous under shared-memory concurrency. Narrowly scoped data
 parallelism over immutable data could be a deliberate later exception, never the
 default.
 
+Open: [issue 233](../issues/0233-data-parallelism-over-immutable-data.md),
+data parallelism over immutable data as an exception to the actor model
+is unexplored.
+
 ### Value objects exist; the boundary they cross does not
 
 §3.1.1 defines a deeply immutable "value object" — numbers, strings, symbols,

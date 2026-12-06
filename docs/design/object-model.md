@@ -1913,6 +1913,10 @@ decoder's root-section reader refuses what the encoder cannot write
 which is untrusted input, cannot bring the rule back.
 `goldens/language/module/root_*` pin one defect each.
 
+Open: [issue 225](../issues/0225-a-private-slot-of-a-mixin-applied-twice.md),
+which application's private slot a lower method reads is unpinned for a
+mixin applied twice.
+
 ## Class sides and metaclasses
 
 §3.2 reifies the class hierarchy: "Each class is an instance of a unique
@@ -3471,7 +3475,10 @@ reaches, and the loader registers it obsolete with no enclosing row
 "Edited programs in the image").
 
 Open: [issue 227](../issues/0227-no-setclass-changes-an-object-to-another-shape.md),
-no `setClass:` changes an object's class to one of another shape.
+no `setClass:` changes an object's class to one of another shape;
+[issue 228](../issues/0228-become-is-an-eager-bulk-forward.md),
+`become:` is an eager bulk forward, and lazy forwarding is not
+revisited.
 
 ## Decisions
 

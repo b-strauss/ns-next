@@ -1501,7 +1501,10 @@ every fraction;
 [issue 122](../issues/0122-burnikel-ziegler-division-copies-divisor-at-every-block.md),
 Burnikel-Ziegler division copies the divisor at every block and level;
 [issue 123](../issues/0123-largeinteger-arithmetic-copies-its-operands-digits-out.md),
-`LargeInteger` arithmetic copies its operands' digits out.
+`LargeInteger` arithmetic copies its operands' digits out;
+[issue 231](../issues/0231-object-identity-compares-two-largeintegers-by-identity.md),
+`Object>>==` compares two `LargeInteger`s by identity, two boxed
+`Float`s by bits.
 
 ## A non-integral literal is a binary float
 
@@ -4881,6 +4884,10 @@ needs a name for.
   errors caught and uncaught, a user subclass of `List`, and one module
   shared by every platform.
 
+Open: [issue 234](../issues/0234-an-image-writes-a-lazy-slot-value.md),
+an image writes a lazy slot's value, so a filled hash table can outlive
+its keys' hashes.
+
 #### What changes in the invariants
 
 Done in plan 1: `CLAUDE.md`'s "The VM mirror is a capability" says that
@@ -5340,6 +5347,9 @@ decline for one where they would answer "no"
 (`Primitive::answers_false_to_a_stranger`;
 `r[vm.dispatch.future-seen-through]`). The design is
 [object-model.md](object-model.md), "Simultaneous slots".
+
+Open: [issue 221](../issues/0221-a-forwarding-proxy-breaks-the-contract-of-identity.md),
+a forwarding `Proxy` breaks the contract of `==` and `=`.
 
 ### Real bodies for control flow and `do:`
 

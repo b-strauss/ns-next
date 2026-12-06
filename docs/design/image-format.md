@@ -2555,7 +2555,10 @@ section, `FLAG_START`, the fingerprint and the retired tags and flag
 (`crates/ns-runtime/tests/image.rs`).
 
 Open: [issue 199](../issues/0199-image-records-no-script-build-takes-no-script.md),
-an image records no script: `build` takes no `--script`.
+an image records no script: `build` takes no `--script`;
+[issue 218](../issues/0218-a-started-write-refuses-a-hashed-shipped-object.md),
+a started write refuses a hashed shipped object of another module its
+graph does not reach.
 
 ## The image under generations
 
@@ -3326,4 +3329,6 @@ shipped world.
   standing.
 
 Open: [issue 198](../issues/0198-whether-upstream-strips-source-at-packaging-time-is.md),
-whether upstream strips source at packaging time is unsettled.
+whether upstream strips source at packaging time is unsettled;
+[issue 230](../issues/0230-how-an-image-writes-external-state.md), how
+an image writes an object holding external state is undecided.
