@@ -27,8 +27,8 @@ import javax.swing.tree.TreePath
  * by method: a body and what its events say of it -- a method's row
  * counting its blocks' --, its [state] null where the run knows nothing
  * of how it ran, and the bytes of its largest install of each tier --
- * [baselineBytes], [twinBytes], [optimizedBytes] -- 0 for a tier never
- * installed.
+ * [baselineBytes], [twinBytes], [optimizedBytes], [optimizedTwinBytes] --
+ * 0 for a tier never installed.
  */
 data class MethodRow(
     val body: Int,
@@ -40,6 +40,7 @@ data class MethodRow(
     val baselineBytes: Int,
     val twinBytes: Int,
     val optimizedBytes: Int,
+    val optimizedTwinBytes: Int,
     val declined: Int,
 )
 
@@ -78,6 +79,7 @@ class MethodsTab(private val project: Project, private val run: TraceRun, parent
         MethodColumn("devtool.methods.column.baseline", compareBy(MethodRow::baselineBytes)) { row -> row.baselineBytes },
         MethodColumn("devtool.methods.column.twin", compareBy(MethodRow::twinBytes)) { row -> row.twinBytes },
         MethodColumn("devtool.methods.column.optimized", compareBy(MethodRow::optimizedBytes)) { row -> row.optimizedBytes },
+        MethodColumn("devtool.methods.column.optimizedTwin", compareBy(MethodRow::optimizedTwinBytes)) { row -> row.optimizedTwinBytes },
         MethodColumn("devtool.methods.column.declined", compareBy(MethodRow::declined)) { row -> row.declined },
     )
 
@@ -293,6 +295,7 @@ class MethodsTab(private val project: Project, private val run: TraceRun, parent
             install(key, BASELINE, tally.largestBaseline)
             install(key, TWIN, tally.largestTwin)
             install(key, OPTIMIZED, tally.largestOptimized)
+            install(key, OPTIMIZED_TWIN, tally.largestOptimizedTwin)
         }
         for ((number, codes) in run.code) {
             val key = keyOf(number)
@@ -312,6 +315,7 @@ class MethodsTab(private val project: Project, private val run: TraceRun, parent
                 largest[body to BASELINE] ?: 0,
                 largest[body to TWIN] ?: 0,
                 largest[body to OPTIMIZED] ?: 0,
+                largest[body to OPTIMIZED_TWIN] ?: 0,
                 declined[body] ?: 0,
             )
         }.sortedBy { row -> row.body }
@@ -321,6 +325,7 @@ class MethodsTab(private val project: Project, private val run: TraceRun, parent
         const val BASELINE = "baseline"
         const val TWIN = "twin"
         const val OPTIMIZED = "optimized"
+        const val OPTIMIZED_TWIN = "optimized-twin"
         const val TABLE = "table"
         const val TREE = "tree"
     }

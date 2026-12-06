@@ -76,6 +76,10 @@ class EventTally {
     var largestOptimized = 0
         internal set
 
+    /** The bytes of its largest optimized twin an `optimized-twin` event announced; 0 for none. */
+    var largestOptimizedTwin = 0
+        internal set
+
     /** Its last `deoptimize` event and its place among the run's events; null before any. */
     var lastDeoptimization: Event? = null
         internal set
@@ -536,6 +540,7 @@ class TraceRun(
             "compiled" -> event.integer("bytes")?.let { bytes -> tally.largestBaseline = maxOf(tally.largestBaseline, bytes) }
             "compiled-twin" -> event.integer("bytes")?.let { bytes -> tally.largestTwin = maxOf(tally.largestTwin, bytes) }
             "optimized" -> event.integer("bytes")?.let { bytes -> tally.largestOptimized = maxOf(tally.largestOptimized, bytes) }
+            "optimized-twin" -> event.integer("bytes")?.let { bytes -> tally.largestOptimizedTwin = maxOf(tally.largestOptimizedTwin, bytes) }
         }
     }
 

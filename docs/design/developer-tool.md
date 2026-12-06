@@ -1827,7 +1827,7 @@ run names -- described, or named by its number alone, `#<number>` as
 the events name it -- a block counted as its method's, with its state,
 blank for one the run has none of, copies, deoptimizations,
 abandonments, the code bytes of its largest install of each tier, a
-column each for baseline, twin and optimized, from the installs'
+column each for baseline, twin, optimized and optimized twin, from the installs'
 events and listings alike, and the callees declined in it by the
 compiles whose copy was heard installed, sortable, a double click
 opening it; a block whose root's code was gone by the flush counts as
