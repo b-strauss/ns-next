@@ -19,7 +19,7 @@ referred to as "issue 42", linked as `[issue 42](0042-<slug>.md)`.
 
 ```markdown
 ---
-title: "A `Float`'s floored `\` can answer the divisor itself"
+title: "A `Float`'s floored `\\\\` can answer the divisor itself"
 kind: bug
 wrong-output: true
 areas: [library]
@@ -37,7 +37,7 @@ related: [137]
 The header's fields stand in this order, one a line:
 
 - `title` -- the state of things, present tense, double-quoted, `\"` and
-  `\` its only escapes;
+  `\\` its only escapes;
 - `kind` -- one of `bug`, `spec-deviation`, `missing-test`,
   `code-quality`, `performance`, `investigation`, `enhancement`,
   `documentation`, `specification`, `design-question`, `research`;
@@ -51,13 +51,15 @@ The header's fields stand in this order, one a line:
   behaviour; `P2` wrong or missing without a wrong result; `P3` an
   improvement without a defect;
 - `status` -- `open` or `closed`, and for a closed issue `closed`, its
-  date, and `resolution`, double-quoted, what closed it;
-- `opened` -- the date it was found, `YYYY-MM-DD`;
+  date, no earlier than `opened`, and `resolution`, double-quoted, what closed it;
+- `opened` -- the date it was found, or the earliest date its origin
+  bounds it by, `YYYY-MM-DD`, a date the calendar has;
 - `origin` -- double-quoted, where it was found: the review, measurement
   or design discussion, its date, the branch;
 - `related` -- optional, the numbers of other issues.
 
-The body's headings, each `###`, by kind:
+The body's headings, each `###`, by kind, in the row's order and none
+twice; a heading whose section would say nothing is left out:
 
 | Kind | Headings |
 |---|---|
@@ -74,10 +76,13 @@ or a diff shows the file; a heading, a table row, a code block and a line
 that is one word -- a long link or path -- stay as they are.
 
 `cargo xtask issues` writes the index below; the commit gate's step
-`issues` checks every header, that no number names two files, every
-link to an issue, the body's width, that an `Open:` paragraph names only open issues and
-that some document beside the issues names each open one, and that the
-index is current.
+`issues` checks every header, the body's headings and width, that no
+number names two files, every link to an issue from `CLAUDE.md` and the
+documents under `docs/` -- the design documents, the specification and
+the runtime comparison among them -- and every path to one in a tracked
+file, that an `Open:` paragraph begins after a blank line and names only
+open issues, that some document beside the issues names each open one,
+and that the index is current.
 
 ## Open issues
 

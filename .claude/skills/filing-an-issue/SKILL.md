@@ -72,12 +72,14 @@ order of the large steps; both name issues.
 
   The priority says how much an issue weighs; the order of work is
   `docs/OPEN-WORK.md`'s "Next".
-- **`opened`** the date it was found, **`origin`** where: the review,
+- **`opened`** the date it was found, or the earliest date its origin
+  bounds it by, **`origin`** where: the review,
   measurement or design discussion, its date, the branch, the user's
   decision that sent it here. **`related`** the numbers of the issues it
   depends on or touches.
 - **Body:** the headings of its kind (`docs/issues/README.md`), each
-  `###`, one left out only where it would say nothing. Everything known
+  `###`, in their order and none twice, one left out only where it
+  would say nothing. Everything known
   goes in: a Newspeak program in a fenced block, small enough to read; a
   measurement's numbers, builds, commit and protocol
   (`measuring-performance`), never a judgement from a debug build; the
@@ -90,16 +92,18 @@ order of the large steps; both name issues.
 ## In the same commit
 
 - **The `Open:` paragraph.** The design section of the issue's mechanism
-  names it: a paragraph beginning `Open:`, each issue as
+  names it: a paragraph beginning `Open:` after a blank line, each issue as
   `[issue 42](../issues/0042-<slug>.md)` and one clause of what is open,
   separated by semicolons. The design document says what is built; what
   is planned or missing stands in the issue, and the paragraph points at
   it. A `design-question` or `research` issue without a mechanism yet is
   named by `docs/ROADMAP.md` or `docs/OPEN-WORK.md`.
 - **The index:** `cargo xtask issues` writes it; the commit gate's step
-  `issues` refuses a stale index, a malformed header, a number twice, a
-  link to a file that is not there, an `Open:` paragraph naming a closed
-  issue and an open issue nothing beside the issues names.
+  `issues` refuses a stale index, a malformed header, a body's heading
+  out of its kind's order or a line too wide, a number twice, a link or
+  a path in a tracked file to an issue file that is not there, an
+  `Open:` line that begins no paragraph, an `Open:` paragraph naming a
+  closed issue and an open issue nothing beside the issues names.
 
 ## Working on and closing an issue
 

@@ -95,6 +95,39 @@ named!(Kind {
     Research => "research",
 });
 
+impl Kind {
+    /// The `###` headings an issue of this kind's body may have, in their
+    /// order: the table of `docs/issues/README.md`.
+    pub fn headings(self) -> &'static [&'static str] {
+        match self {
+            Kind::Bug => &[
+                "What happens",
+                "What should happen",
+                "Program that shows it",
+                "Where",
+            ],
+            Kind::SpecDeviation => &[
+                "What the specification says",
+                "What ns-next does",
+                "Program that shows it",
+                "Where",
+            ],
+            Kind::Performance | Kind::Investigation => &[
+                "What is slow or unexplained",
+                "Measurement",
+                "Proposal or hypotheses",
+                "Where",
+            ],
+            Kind::Enhancement => &["Motivation", "Proposal", "Prior art", "Where"],
+            Kind::DesignQuestion => &["The question", "Options", "What decides it", "Where"],
+            Kind::Research => &["The direction", "Options and prior art", "Where"],
+            Kind::MissingTest | Kind::CodeQuality | Kind::Documentation | Kind::Specification => {
+                &["What to do", "Where", "Why"]
+            }
+        }
+    }
+}
+
 named!(Area {
     Syntax => "syntax",
     Compiler => "compiler",
@@ -182,44 +215,120 @@ const FIELDS: [(&str, bool); 11] = [
     ("related", false),
 ];
 
-/// Where a message about a line of an issue's file points.
 /// The width a body's prose is wrapped at, in characters.
 const WIDTH: usize = 80;
 
-/// The index of the first line of a body that passes [`WIDTH`] though it
-/// could be wrapped: a line of prose or a list item. A heading and a table
-/// row are one line by Markdown's rules, a code block is shown as written,
-/// and a line that is one word after its indentation and list marker -- a
-/// long link or path -- has nowhere to break.
-fn first_unwrapped_line(body: &[&str]) -> Option<usize> {
-    let mut in_code_block = false;
-    body.iter().position(|line| {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            in_code_block = !in_code_block;
-            return false;
-        }
-        if in_code_block
-            || trimmed.starts_with('#')
-            || trimmed.starts_with('|')
-            || line.chars().count() <= WIDTH
-        {
-            return false;
-        }
-        let content = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
+/// A line's content after its block quote and list markers -- `> `, `- `,
+/// `* `, `+ `, `1. `, `1) ` -- however many and however indented.
+fn without_markers(line: &str) -> &str {
+    let mut content = line.trim_start();
+    loop {
+        let digits = content.chars().take_while(char::is_ascii_digit).count();
+        let stripped = content
+            .strip_prefix('>')
+            .or_else(|| content.strip_prefix("- "))
+            .or_else(|| content.strip_prefix("* "))
+            .or_else(|| content.strip_prefix("+ "))
             .or_else(|| {
-                let digits = trimmed.chars().take_while(char::is_ascii_digit).count();
                 (digits > 0)
-                    .then(|| trimmed[digits..].strip_prefix(". "))
+                    .then(|| {
+                        content[digits..]
+                            .strip_prefix(". ")
+                            .or_else(|| content[digits..].strip_prefix(") "))
+                    })
                     .flatten()
-            })
-            .unwrap_or(trimmed);
-        content.trim().contains(' ')
-    })
+            });
+        match stripped {
+            Some(rest) => content = rest.trim_start(),
+            None => return content,
+        }
+    }
 }
 
+/// Whether a line of a body outside its fenced blocks passes [`WIDTH`]
+/// though it could be wrapped: a line of prose, a list item or a quote. A
+/// heading and a table row are one line by Markdown's rules, and a line
+/// that is one word after its indentation and markers -- a long link or
+/// path -- has nowhere to break.
+fn could_be_wrapped(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    !trimmed.starts_with('#')
+        && !trimmed.starts_with('|')
+        && line.chars().count() > WIDTH
+        && without_markers(line).trim().contains(' ')
+}
+
+/// Whether a value is a date, `YYYY-MM-DD`, that the calendar has.
+fn is_date(value: &str) -> bool {
+    let well_formed = value.len() == 10
+        && value.char_indices().all(|(index, character)| {
+            if index == 4 || index == 7 {
+                character == '-'
+            } else {
+                character.is_ascii_digit()
+            }
+        });
+    if !well_formed {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| value[range].parse::<u32>().unwrap_or(0);
+    let (year, month, day) = (number(0..4), number(5..7), number(8..10));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+/// Checks an issue's body: its prose wrapped at [`WIDTH`] and its `###`
+/// headings its kind's, in their order, none twice -- one that would say
+/// nothing left out. Fenced blocks are samples, whatever their fence.
+/// Answers the body's 1-based line and the refusal.
+fn check_body(kind: Kind, body: &str) -> Result<(), (usize, String)> {
+    let headings = kind.headings();
+    let mut next_heading = 0;
+    let mut refusal = None;
+    walk_markdown(body, |line, content, place| {
+        if refusal.is_some() || !place.is_outside() {
+            return;
+        }
+        if could_be_wrapped(content) {
+            refusal = Some((
+                line,
+                format!("a line of prose passes {WIDTH} columns; wrap it"),
+            ));
+            return;
+        }
+        let Some(heading) = content.strip_prefix("### ") else {
+            return;
+        };
+        let heading = heading.trim();
+        match headings[next_heading..]
+            .iter()
+            .position(|expected| *expected == heading)
+        {
+            Some(offset) => next_heading += offset + 1,
+            None => {
+                refusal = Some((
+                    line,
+                    format!(
+                        "the heading `{heading}` is not the next of a {} issue's, which are, \
+                         in this order and none twice: {}",
+                        kind.name(),
+                        headings.join(" · ")
+                    ),
+                ));
+            }
+        }
+    });
+    refusal.map_or(Ok(()), Err)
+}
+
+/// Where a message about a line of an issue's file points.
 fn place(file_name: &str, line: usize) -> String {
     format!("{DIRECTORY}/{file_name}:{line}")
 }
@@ -285,18 +394,6 @@ fn list(value: &str) -> Option<Vec<&str>> {
     Some(inner.split(',').map(str::trim).collect())
 }
 
-/// Whether a value is a date, `YYYY-MM-DD`.
-fn is_date(value: &str) -> bool {
-    value.len() == 10
-        && value.char_indices().all(|(index, character)| {
-            if index == 4 || index == 7 {
-                character == '-'
-            } else {
-                character.is_ascii_digit()
-            }
-        })
-}
-
 /// An issue's file read: the header's fields, each in its place and form,
 /// and a body after it.
 pub fn parse_issue(file_name: &str, text: &str) -> Result<Issue, String> {
@@ -328,13 +425,6 @@ pub fn parse_issue(file_name: &str, text: &str) -> Result<Issue, String> {
             place(file_name, header_end + 1)
         ));
     }
-    if let Some(index) = first_unwrapped_line(&lines[header_end + 1..]) {
-        return Err(format!(
-            "{}: a line of prose passes {WIDTH} columns; wrap it",
-            place(file_name, header_end + index + 2)
-        ));
-    }
-
     let mut values: [Option<(&str, usize)>; FIELDS.len()] = [None; FIELDS.len()];
     let mut last = None;
     for (index, line) in lines[1..header_end].iter().enumerate() {
@@ -458,6 +548,10 @@ pub fn parse_issue(file_name: &str, text: &str) -> Result<Issue, String> {
             if !is_date(date) {
                 return Err(malformed("closed", line, "a date, YYYY-MM-DD"));
             }
+            // Two dates of one form compare as their texts do.
+            if date < opened {
+                return Err(malformed("closed", line, "no earlier than `opened`"));
+            }
             Some(date.to_string())
         }
         (Status::Closed, None) => {
@@ -504,6 +598,9 @@ pub fn parse_issue(file_name: &str, text: &str) -> Result<Issue, String> {
             .filter(|numbers| !numbers.is_empty())
             .ok_or_else(|| malformed("related", line, "a list of one or more issue numbers"))?,
     };
+    check_body(kind, &lines[header_end + 1..].join("\n")).map_err(|(line, refusal)| {
+        format!("{}: {refusal}", place(file_name, header_end + line + 1))
+    })?;
 
     Ok(Issue {
         number,
@@ -689,21 +786,52 @@ fn resolved(document: &Path, target: &str) -> Option<Vec<String>> {
     Some(components)
 }
 
-/// A Markdown line with its code spans left out, since a link in one is a
-/// sample, not a link.
-fn without_code_spans(line: &str) -> String {
-    line.split('`')
-        .enumerate()
-        .filter(|(index, _)| index % 2 == 0)
-        .map(|(_, text)| text)
-        .collect()
+/// A paragraph's lines with its code spans left out, since a link in one
+/// is a sample, not a link. A span is CommonMark's: a run of backticks up
+/// to the next run of the same length, across the paragraph's lines; a run
+/// no such run closes is literal backticks.
+fn without_code_spans(lines: &[&str]) -> Vec<String> {
+    let text = lines.join("\n");
+    let mut runs = Vec::new();
+    let mut characters = text.char_indices().peekable();
+    while let Some((start, character)) = characters.next() {
+        if character == '`' {
+            let mut end = start + 1;
+            while characters.next_if(|(_, next)| *next == '`').is_some() {
+                end += 1;
+            }
+            runs.push((start, end));
+        }
+    }
+    let mut in_span = vec![false; text.len()];
+    let mut index = 0;
+    while index < runs.len() {
+        let (start, end) = runs[index];
+        let closing = runs[index + 1..]
+            .iter()
+            .position(|(other_start, other_end)| other_end - other_start == end - start);
+        match closing {
+            Some(offset) => {
+                let (_, closing_end) = runs[index + 1 + offset];
+                in_span[start..closing_end].fill(true);
+                index += offset + 2;
+            }
+            None => index += 1,
+        }
+    }
+    let kept: String = text
+        .char_indices()
+        .filter(|(position, character)| *character == '\n' || !in_span[*position])
+        .map(|(_, character)| character)
+        .collect();
+    kept.split('\n').map(str::to_string).collect()
 }
 
-/// The issue file a Markdown line's links name from `document`.
+/// The issue file a Markdown line's links, its code spans left out, name
+/// from `document`.
 fn issue_targets(document: &Path, line: &str) -> Vec<String> {
     let mut targets = Vec::new();
-    let line = without_code_spans(line);
-    let mut rest = line.as_str();
+    let mut rest = line;
     while let Some(start) = rest.find("](") {
         let after = &rest[start + 2..];
         let Some(end) = after.find(')') else {
@@ -727,15 +855,77 @@ fn issue_targets(document: &Path, line: &str) -> Vec<String> {
     targets
 }
 
+/// The Markdown files of `directory` and of every directory below it.
+fn markdown_files_below(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = markdown_files_in(directory)?;
+    if directory.is_dir() {
+        let mut subdirectories = Vec::new();
+        for entry in std::fs::read_dir(directory)
+            .map_err(|error| format!("{}: cannot be read: {error}", display(directory)))?
+        {
+            let path = entry
+                .map_err(|error| format!("{}: cannot be read: {error}", display(directory)))?
+                .path();
+            if path.is_dir() {
+                subdirectories.push(path);
+            }
+        }
+        subdirectories.sort();
+        for subdirectory in subdirectories {
+            found.extend(markdown_files_below(&subdirectory)?);
+        }
+    }
+    Ok(found)
+}
+
+/// The links of one paragraph, its lines with their numbers, and the
+/// refusal of an `Open:` line within it: such a line opens no paragraph, so
+/// its links would not be held to open issues.
+fn paragraph_links(
+    document: &Path,
+    paragraph: &[(usize, &str)],
+    links: &mut Vec<IssueLink>,
+    refusals: &mut Vec<String>,
+) {
+    let Some((_, first)) = paragraph.first() else {
+        return;
+    };
+    let in_open_paragraph = first.trim_start().starts_with("Open:");
+    for (line, content) in &paragraph[1..] {
+        if content.trim_start().starts_with("Open:") {
+            refusals.push(format!(
+                "{}:{line}: an `Open:` paragraph begins after a blank line",
+                display(document)
+            ));
+        }
+    }
+    let contents: Vec<&str> = paragraph.iter().map(|(_, content)| *content).collect();
+    for ((line, _), text) in paragraph.iter().zip(without_code_spans(&contents)) {
+        for target in issue_targets(document, &text) {
+            links.push(IssueLink {
+                document: document.to_path_buf(),
+                line: *line,
+                target,
+                in_open_paragraph,
+            });
+        }
+    }
+}
+
 /// Every link to an issue's file from `CLAUDE.md`, the documents directly
-/// in `docs/`, the design documents and the issues themselves, fenced
-/// blocks left out as samples.
+/// in `docs/`, the design documents, the runtime comparison, the
+/// specification's chapters and the issues themselves, fenced blocks left
+/// out as samples; or the refusal of every `Open:` line that begins no
+/// paragraph.
 pub fn links_in(root: &Path) -> Result<Vec<IssueLink>, String> {
     let mut documents = vec![root.join("CLAUDE.md")];
-    for directory in ["docs", "docs/design", DIRECTORY] {
+    for directory in ["docs", "docs/design", "docs/runtime-comparison"] {
         documents.extend(markdown_files_in(&root.join(directory))?);
     }
+    documents.extend(markdown_files_below(&root.join("docs/spec"))?);
+    documents.extend(markdown_files_in(&root.join(DIRECTORY))?);
     let mut links = Vec::new();
+    let mut refusals = Vec::new();
     for path in documents {
         if !path.is_file() {
             continue;
@@ -743,34 +933,134 @@ pub fn links_in(root: &Path) -> Result<Vec<IssueLink>, String> {
         let document = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: cannot be read: {error}", display(&path)))?;
-        let mut paragraph_starts = true;
-        let mut in_open_paragraph = false;
+        let mut paragraph = Vec::new();
         walk_markdown(&text, |line, content, place| {
-            if !place.is_outside() {
-                paragraph_starts = true;
-                in_open_paragraph = false;
-                return;
-            }
-            if content.trim().is_empty() {
-                paragraph_starts = true;
-                in_open_paragraph = false;
-                return;
-            }
-            if paragraph_starts {
-                in_open_paragraph = content.trim_start().starts_with("Open:");
-                paragraph_starts = false;
-            }
-            for target in issue_targets(&document, content) {
-                links.push(IssueLink {
-                    document: document.clone(),
-                    line,
-                    target,
-                    in_open_paragraph,
-                });
+            if !place.is_outside() || content.trim().is_empty() {
+                paragraph_links(&document, &paragraph, &mut links, &mut refusals);
+                paragraph.clear();
+            } else if content.starts_with('#') {
+                // A heading is a block of its own: it ends the paragraph
+                // before it, and the line after it begins one.
+                paragraph_links(&document, &paragraph, &mut links, &mut refusals);
+                paragraph_links(&document, &[(line, content)], &mut links, &mut refusals);
+                paragraph.clear();
+            } else {
+                paragraph.push((line, content));
             }
         });
+        paragraph_links(&document, &paragraph, &mut links, &mut refusals);
     }
-    Ok(links)
+    if refusals.is_empty() {
+        Ok(links)
+    } else {
+        Err(refusals.join("\n"))
+    }
+}
+
+/// The files under `root` in which a path to an issue is looked for, each
+/// relative to it: the tracked files of a repository, every file of a
+/// directory that is none. The prior art is others' text, and a plan is
+/// left as written.
+fn searched_files(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    if root.join(".git").exists() {
+        let output = std::process::Command::new("git")
+            .args(["ls-files", "-z"])
+            .current_dir(root)
+            .output()
+            .map_err(|error| format!("git ls-files cannot be run: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("git ls-files failed ({})", output.status));
+        }
+        files.extend(
+            String::from_utf8_lossy(&output.stdout)
+                .split('\0')
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
+        );
+    } else {
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(directory) = pending.pop() {
+            for entry in std::fs::read_dir(&directory)
+                .map_err(|error| format!("{}: cannot be read: {error}", display(&directory)))?
+            {
+                let path = entry
+                    .map_err(|error| format!("{}: cannot be read: {error}", display(&directory)))?
+                    .path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    files.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+                }
+            }
+        }
+        files.sort();
+    }
+    // This module's tests name issues of the scratch trees they write.
+    let skipped = |path: &Path| {
+        let path = display(path);
+        ["prior-art/", "docs/superpowers/plans/", ".temp/", "target/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+            || path == "xtask/src/issues.rs"
+    };
+    files.retain(|path| !skipped(path));
+    Ok(files)
+}
+
+/// The issue file names the paths in `line` name -- `docs/issues/<file>`,
+/// `issues/<file>` or `../issues/<file>`, the file `NNNN-<slug>.md`.
+fn issue_paths(line: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    for (start, _) in line.match_indices("issues/") {
+        let rest = &line[start + "issues/".len()..];
+        let length = rest
+            .find(|character: char| {
+                !(character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-')
+            })
+            .unwrap_or(rest.len());
+        let (stem, after) = rest.split_at(length);
+        let numbered = stem.len() > 5
+            && stem[..4].chars().all(|digit| digit.is_ascii_digit())
+            && stem.as_bytes()[4] == b'-';
+        if numbered && after.starts_with(".md") {
+            names.push(&rest[..length + ".md".len()]);
+        }
+    }
+    names
+}
+
+/// Checks that every path to an issue's file in a file of the repository
+/// names one as it is named now: a Rust comment, a golden, a setting or a
+/// chapter outside the Markdown the links are read from.
+pub fn check_paths(root: &Path, issues: &[Issue]) -> Result<(), String> {
+    let mut refusals = Vec::new();
+    for file in searched_files(root)? {
+        let Ok(bytes) = std::fs::read(root.join(&file)) else {
+            // A tracked file deleted in the working tree names nothing.
+            continue;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        for (index, line) in lines_of(&text).enumerate() {
+            for name in issue_paths(line) {
+                if !issues.iter().any(|issue| issue.file_name() == name) {
+                    refusals.push(format!(
+                        "{}:{}: names `{name}`, which is no issue's file \
+                         (a slug renamed, or a number mistaken)",
+                        display(&file),
+                        index + 1
+                    ));
+                }
+            }
+        }
+    }
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(refusals.join("\n"))
+    }
 }
 
 /// Checks that every link names an issue's file as it is named now, that
@@ -836,6 +1126,9 @@ pub fn run(root: &Path, check_only: bool) -> Result<(), String> {
         refusals.push(refusal);
     }
     if let Err(refusal) = links_in(root).and_then(|links| check_links(&issues, &links)) {
+        refusals.push(refusal);
+    }
+    if let Err(refusal) = check_paths(root, &issues) {
         refusals.push(refusal);
     }
     if refusals.is_empty() {
@@ -1049,7 +1342,7 @@ mod tests {
         let one_word = "x".repeat(90);
         let wide = format!(
             "{FLOAT_REMAINDER}\n{one_word}\n\n- {one_word}\n\n  {one_word}\n\n\
-             ### A heading as long as it needs to be, never wrapped, since a heading is one line\n\n\
+             #### A heading as long as it needs to be, never wrapped, since a heading is one line\n\n\
              | a table row | is one line however long it is, as Markdown wants it to be |\n\n\
              ```\n{}\n```\n",
             "code ".repeat(20)
@@ -1065,6 +1358,184 @@ mod tests {
             "ä".repeat(40) + " " + &"ö".repeat(39)
         );
         parse_issue(FILE_NAME, &accented).expect("columns are characters, not bytes");
+    }
+
+    // A fence is CommonMark's, whatever its character and length, so a
+    // long line in a `~~~` block or in a four-backtick block that shows a
+    // three-backtick one is code and stays as written.
+    #[test]
+    fn a_fenced_block_of_any_form_may_pass_80_columns() {
+        let long = "code ".repeat(20);
+        let tildes = format!("{FLOAT_REMAINDER}\n~~~\n{long}\n~~~\n");
+        parse_issue(FILE_NAME, &tildes).expect("a tilde fence holds code");
+        let nested = format!("{FLOAT_REMAINDER}\n````markdown\n```\n{long}\n```\n````\n");
+        parse_issue(FILE_NAME, &nested).expect("a longer fence holds a shorter one");
+        let after = format!("{nested}\n{long}\n");
+        assert!(refusal(FILE_NAME, &after).contains("80 columns"));
+    }
+
+    // A long link or path after any list or quote marker, at any
+    // indentation, has nowhere to break.
+    #[test]
+    fn a_lone_word_after_any_list_or_quote_marker_may_pass_80_columns() {
+        let link = format!("<https://example.org/{}>", "a".repeat(90));
+        for marker in ["1. ", "1) ", "+ ", "> ", "  - ", "> - "] {
+            let text = format!("{FLOAT_REMAINDER}\n{marker}{link}\n");
+            parse_issue(FILE_NAME, &text)
+                .unwrap_or_else(|error| panic!("`{marker}` and one word: {error}"));
+            let prose = format!("{FLOAT_REMAINDER}\n{marker}{}\n", "word ".repeat(20));
+            assert!(
+                refusal(FILE_NAME, &prose).contains("80 columns"),
+                "`{marker}` and prose"
+            );
+        }
+    }
+
+    // A file with CRLF line ends is measured without its `\r`, and a
+    // refusal names the line a reader counts.
+    #[test]
+    fn a_crlf_issue_is_measured_by_its_lines() {
+        let short = FLOAT_REMAINDER.replace('\n', "\r\n");
+        parse_issue(FILE_NAME, &short).expect("short lines with CRLF");
+        let exactly = format!("{short}\r\n{}\r\n", "y".repeat(39) + " " + &"z".repeat(40));
+        parse_issue(FILE_NAME, &exactly).expect("80 columns fit before the CR");
+        let long = format!("{short}\r\n{} end\r\n", "word ".repeat(16));
+        let line_number = long
+            .split("\r\n")
+            .position(|line| line.ends_with(" end"))
+            .expect("it is there")
+            + 1;
+        let error = refusal(FILE_NAME, &long);
+        assert!(error.contains(&format!(":{line_number}:")), "{error}");
+    }
+
+    #[test]
+    fn an_impossible_date_is_refused() {
+        for date in [
+            "2026-13-01",
+            "2026-00-10",
+            "2026-02-29",
+            "2026-04-31",
+            "2026-01-32",
+            "2026-01-00",
+            "2100-02-29",
+        ] {
+            let text =
+                FLOAT_REMAINDER.replace("opened: 2026-10-11\n", &format!("opened: {date}\n"));
+            assert!(refusal(FILE_NAME, &text).contains("`opened`"), "{date}");
+        }
+        for date in ["2028-02-29", "2000-02-29", "2026-12-31"] {
+            let text =
+                FLOAT_REMAINDER.replace("opened: 2026-10-11\n", &format!("opened: {date}\n"));
+            parse_issue(FILE_NAME, &text).unwrap_or_else(|error| panic!("{date}: {error}"));
+        }
+    }
+
+    #[test]
+    fn a_closed_date_before_the_opened_one_is_refused() {
+        let closed = |date: &str| {
+            FLOAT_REMAINDER.replace(
+                "status: open\nopened: 2026-10-11\n",
+                &format!(
+                    "status: closed\nopened: 2026-10-11\nclosed: {date}\nresolution: \"Fixed\"\n"
+                ),
+            )
+        };
+        parse_issue(FILE_NAME, &closed("2026-10-11")).expect("closed the day it was opened");
+        let error = refusal(FILE_NAME, &closed("2026-10-10"));
+        assert!(error.contains("`closed`"), "{error}");
+    }
+
+    // The body's `###` headings are its kind's, in the README's order,
+    // none twice; one that would say nothing is left out.
+    #[test]
+    fn the_body_headings_follow_the_kind() {
+        let with_headings = |headings: &[&str]| {
+            let mut text = FLOAT_REMAINDER.replace("\n### What happens\n", "\n");
+            for heading in headings {
+                text.push_str(&format!("\n### {heading}\n\nText.\n"));
+            }
+            text
+        };
+        parse_issue(
+            FILE_NAME,
+            &with_headings(&[
+                "What happens",
+                "What should happen",
+                "Program that shows it",
+                "Where",
+            ]),
+        )
+        .expect("every heading in order");
+        parse_issue(FILE_NAME, &with_headings(&["What happens", "Where"]))
+            .expect("headings left out");
+        for headings in [
+            &["What happens", "Motivation"][..],
+            &["Where", "What happens"][..],
+            &["What happens", "What happens"][..],
+        ] {
+            let error = refusal(FILE_NAME, &with_headings(headings));
+            assert!(error.contains("heading"), "{headings:?}: {error}");
+        }
+        let fenced = format!(
+            "{}\n```markdown\n### Motivation\n```\n",
+            with_headings(&["Where"])
+        );
+        parse_issue(FILE_NAME, &fenced).expect("a heading in a fence is a sample");
+        let deeper = format!("{}\n#### Anything\n", with_headings(&["Where"]));
+        parse_issue(FILE_NAME, &deeper).expect("a deeper heading is the section's own");
+    }
+
+    // The sample header the README shows is one the parser takes, so that
+    // it never drifts from the rules again.
+    #[test]
+    fn the_readme_sample_header_parses() {
+        let readme = std::fs::read_to_string(
+            crate::spec::tests::repository_root().join("docs/issues/README.md"),
+        )
+        .expect("the README is there");
+        let mut sample = Vec::new();
+        let mut in_sample = false;
+        walk_markdown(&readme, |_, line, place| match place {
+            crate::spec::Place::Opens("markdown") if sample.is_empty() => in_sample = true,
+            crate::spec::Place::Inside if in_sample => sample.push(line),
+            crate::spec::Place::Closes => in_sample = false,
+            _ => {}
+        });
+        assert!(
+            sample.first() == Some(&"---"),
+            "the sample is the README's first block"
+        );
+        let text = sample.join("\n") + "\n";
+        let issue = parse_issue("0042-sample.md", &text).expect("the sample parses");
+        assert_eq!(
+            issue.title,
+            r"A `Float`'s floored `\\` can answer the divisor itself"
+        );
+    }
+
+    // The headings the checker holds a body to are the table the README
+    // shows a writer.
+    #[test]
+    fn the_headings_are_the_readme_table() {
+        let readme = std::fs::read_to_string(
+            crate::spec::tests::repository_root().join("docs/issues/README.md"),
+        )
+        .expect("the README is there");
+        let mut covered = Vec::new();
+        for row in lines_of(&readme).filter(|line| line.starts_with("| `")) {
+            let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+            let headings: Vec<&str> = cells[2].split(" · ").collect();
+            for name in cells[1].split(", ") {
+                let kind = Kind::parse(name.trim_matches('`')).expect("a kind");
+                assert_eq!(kind.headings(), headings.as_slice(), "{name}");
+                covered.push(kind);
+            }
+        }
+        assert!(
+            Kind::ALL.iter().all(|kind| covered.contains(kind)),
+            "every kind has its row"
+        );
     }
 
     #[test]
@@ -1228,6 +1699,136 @@ mod tests {
             ]
         );
         assert_eq!(links[2].line, 4);
+    }
+
+    // An `Open:` line that continues a paragraph opens none, so the gate
+    // would not hold its links to open issues.
+    #[test]
+    fn an_open_line_inside_a_paragraph_is_refused() {
+        let scratch = Scratch::new("issues-open-inside");
+        scratch.write(
+            "docs/design/execution.md",
+            indoc! {"
+                # Execution
+
+                The mechanism, which is still open.
+                Open: [issue 1](../issues/0001-first.md).
+            "},
+        );
+        let error = links_in(&scratch.0).expect_err("the `Open:` line continues a paragraph");
+        assert!(
+            error.contains("docs/design/execution.md:4") && error.contains("blank line"),
+            "{error}"
+        );
+        scratch.write(
+            "docs/design/execution.md",
+            indoc! {"
+                # Execution
+                Open: [issue 1](../issues/0001-first.md).
+
+                The mechanism.
+
+                Open: [issue 2](../issues/0002-second.md).
+            "},
+        );
+        let links = links_in(&scratch.0).expect("each `Open:` begins a paragraph");
+        assert!(links.iter().all(|link| link.in_open_paragraph), "{links:?}");
+    }
+
+    // A code span may be wrapped across the lines of its paragraph; its
+    // text is a sample on both, and what follows it is not.
+    #[test]
+    fn a_code_span_wrapped_across_lines_hides_only_its_text() {
+        let scratch = Scratch::new("issues-wrapped-span");
+        scratch.write(
+            "docs/design/execution.md",
+            indoc! {"
+                A sample, `[issue 8](../issues/0008-x.md) and
+                [issue 9](../issues/0009-y.md)`, then [issue 1](../issues/0001-first.md).
+
+                An unmatched ` is a backtick, [issue 2](../issues/0002-second.md).
+
+                A span `opened
+
+                after a blank line closes nothing: [issue 3](../issues/0003-third.md) `x`.
+            "},
+        );
+        let links = links_in(&scratch.0).expect("the links are read");
+        let found: Vec<(&str, usize)> = links
+            .iter()
+            .map(|link| (link.target.as_str(), link.line))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("0001-first.md", 2),
+                ("0002-second.md", 4),
+                ("0003-third.md", 8)
+            ]
+        );
+    }
+
+    // The specification's chapters and the runtime comparison link issues
+    // too, and such a link names the issue.
+    #[test]
+    fn the_specification_and_the_runtime_comparison_are_scanned() {
+        let scratch = Scratch::new("issues-spec-links");
+        scratch.write(
+            "docs/spec/language/semantics.md",
+            "A gap: [issue 1](../../issues/0001-first.md).\n",
+        );
+        scratch.write(
+            "docs/runtime-comparison/actors.md",
+            "See [issue 2](../issues/0002-second.md).\n",
+        );
+        let links = links_in(&scratch.0).expect("the links are read");
+        let found: Vec<&str> = links.iter().map(|link| link.target.as_str()).collect();
+        assert_eq!(found, ["0002-second.md", "0001-first.md"]);
+    }
+
+    // A path to an issue in any file -- a Rust comment, a golden, a TOML
+    // setting -- names an issue's file as it is named now.
+    #[test]
+    fn a_path_to_a_missing_issue_in_any_file_is_refused() {
+        let scratch = Scratch::new("issues-paths");
+        scratch.write(
+            "docs/issues/README.md",
+            &format!("# Issues\n\n{INDEX_START}\n{INDEX_END}\n"),
+        );
+        scratch.write(
+            "docs/issues/0001-first.md",
+            &FLOAT_REMAINDER.replace("related: [137]\n", ""),
+        );
+        scratch.write(
+            "docs/OPEN-WORK.md",
+            "Next: [issue 1](issues/0001-first.md).\n",
+        );
+        scratch.write(
+            "crates/ns-runtime/src/vm.rs",
+            "// The cost (docs/issues/0001-first.md) is known.\n",
+        );
+        scratch.write(
+            ".config/nextest.toml",
+            "# Slow, see issues/0001-first.md.\n",
+        );
+        scratch.write(
+            "docs/superpowers/plans/2026-01-01-0000-old.md",
+            "Left as written: docs/issues/0001-old-name.md.\n",
+        );
+        scratch.write(
+            "prior-art/somewhere/notes.md",
+            "Not ours: docs/issues/0001-old-name.md.\n",
+        );
+        run(&scratch.0, false).expect("every path names the file");
+        scratch.write(
+            "goldens/language/gap.toml",
+            "# issue: docs/issues/0001-old-name.md\n",
+        );
+        let error = run(&scratch.0, true).expect_err("a stale path");
+        assert!(
+            error.contains("goldens/language/gap.toml:1") && error.contains("0001-old-name.md"),
+            "{error}"
+        );
     }
 
     fn link(document: &str, target: &str, in_open_paragraph: bool) -> IssueLink {

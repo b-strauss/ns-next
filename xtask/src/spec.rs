@@ -938,7 +938,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(super) fn repository_root() -> PathBuf {
+    pub(crate) fn repository_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask lies inside the repository")

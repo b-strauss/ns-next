@@ -1575,7 +1575,8 @@ through the variable's reference
 An object the debugger marks outlives its stop, held by the attachment
 until it is unmarked, as JDWP's `DisableCollection` holds an object id
 ("Marking objects"); a value is pinned past its stop in no other way --
-an id the IDE keeps names nothing at a later stop -- which is still open.
+an id the IDE keeps names nothing at a later stop.
+
 Open: [issue 151](../issues/0151-values-view-has-no-renderer-for-newspeak-collection.md),
 the values view has no renderer for a Newspeak collection;
 [issue 152](../issues/0152-values-view-shows-no-elements-of-bytearray-or.md),

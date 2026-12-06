@@ -570,11 +570,16 @@ renders it with mdBook into `target/spec/html/index.html`, each rule
 listing the tests and detectors that name it, which `.github/workflows/spec.yml` runs
 and publishes on GitHub Pages at every push to `master` that can change
 the book (`spec.rs`, the VM invariants' checks in `spec/invariants.rs`;
-`specification.md`); and
+`specification.md`);
 `references`, which downloads the reference papers the repository names
 but does not carry into `docs/references/`, which `.gitignore` keeps out
 of the tree, each held to its SHA-256 (`references.rs`;
-`docs/references/PROVENANCE.md`).
+`docs/references/PROVENANCE.md`); and `issues`, which writes the index
+of the open issues into `docs/issues/README.md` and with `--check`, the
+commit gate's step, checks the issue files -- every header, every body's
+headings and width, every number, every link and path to an issue, every
+`Open:` paragraph naming open issues only -- and that the index is
+current (`issues.rs`; `docs/issues/README.md`).
 
 `docs/spec/` — the specification of ns-next, an mdBook of Markdown
 chapters: an informal overview, the language (its lexical structure,
