@@ -92,39 +92,66 @@ pub(crate) fn compile_tree(
     let mut decisions = None;
     compile_planned(
         tree,
+        &mut None,
         macro_assembler,
         (role, futures_exit, speculation, BodyCopy::Lean),
         &mut decisions,
     )
 }
 
-/// The optimized twin of the copy `tree` compiled to with the same
-/// `role`, `futures_exit` and `speculation` (`compile_tree_explained`):
-/// the same plan and graph, but that the body's own returns are frame
+/// The optimized twin of the copy compiled to `plan` over `tree` with the
+/// same `role`, `futures_exit` and `speculation`
+/// (`compile_tree_explained`): the copy's own plan, not planned again, so
+/// that the twin's graph is the copy's by construction -- its scopes, its
+/// type-cases and its polls -- but that the body's own returns are frame
 /// nodes, whose template divorces a reified frame, and its own
 /// `MakeClosure`s make the closure over the frame, as the baseline's twin
 /// does (`docs/design/execution.md`, "On-stack replacement into optimized
-/// code", "A reified frame enters the copy's twin").
+/// code", "A reified frame enters the copy's twin"). `tree` need hold no
+/// more than `tree::SnapshotTree::kept_for` keeps of the copy's.
 #[cfg(ns_jit)]
 pub(crate) fn compile_twin(
     tree: &tree::SnapshotTree,
+    plan: &plan::InliningPlan,
     macro_assembler: crate::jit::macro_assembler::MacroAssembler,
     role: crate::jit::baseline::BodyRole,
     futures_exit: bool,
     speculation: Speculation,
 ) -> Result<emit::OptimizedBody, crate::jit::Refusal> {
+    compile_twin_explained(tree, plan, macro_assembler, role, futures_exit, speculation).0
+}
+
+/// `compile_twin`, answering beside its outcome the decisions of the
+/// copy's plan as the twin's graph lays it out: what the tests compare
+/// with the copy's.
+#[cfg(ns_jit)]
+fn compile_twin_explained(
+    tree: &tree::SnapshotTree,
+    plan: &plan::InliningPlan,
+    macro_assembler: crate::jit::macro_assembler::MacroAssembler,
+    role: crate::jit::baseline::BodyRole,
+    futures_exit: bool,
+    speculation: Speculation,
+) -> (
+    Result<emit::OptimizedBody, crate::jit::Refusal>,
+    Option<PlanDecisions>,
+) {
     let mut decisions = None;
-    compile_planned(
+    let compiled = compile_planned(
         tree,
+        &mut Some(plan.clone()),
         macro_assembler,
         (role, futures_exit, speculation, BodyCopy::Twin),
         &mut decisions,
-    )
+    );
+    (compiled, decisions)
 }
 
 /// `compile_tree`, answering beside its outcome the inlining plan's
 /// decisions (`PlanDecisions`), which the trace reports whether the copy
-/// was emitted or refused; `None` only for a body refused before its plan
+/// was emitted or refused, and the plan itself, without the callees it
+/// declined, from which the copy's optimized twin is compiled
+/// (`compile_twin`); both `None` only for a body refused before its plan
 /// was made -- one with more instructions than a program counter of the
 /// map holds -- of which the plan says nothing.
 #[cfg(ns_jit)]
@@ -137,15 +164,18 @@ pub(crate) fn compile_tree_explained(
 ) -> (
     Result<emit::OptimizedBody, crate::jit::Refusal>,
     Option<PlanDecisions>,
+    Option<plan::InliningPlan>,
 ) {
     let mut decisions = None;
+    let mut plan = None;
     let compiled = compile_planned(
         tree,
+        &mut plan,
         macro_assembler,
         (role, futures_exit, speculation, BodyCopy::Lean),
         &mut decisions,
     );
-    (compiled, decisions)
+    (compiled, decisions, plan)
 }
 
 /// What the inlining plan of a compile decided, for the trace's
@@ -270,10 +300,14 @@ fn planned_arms(
 }
 
 /// `compile_tree`'s work, `decisions` filled once the plan is made and
-/// its graph built.
+/// its graph built: under `planned`'s plan where it holds one -- a
+/// copy's, for its twin -- and otherwise under the plan made of `tree`,
+/// left in `planned` without the callees it declined, which `decisions`
+/// takes.
 #[cfg(ns_jit)]
 fn compile_planned(
     tree: &tree::SnapshotTree,
+    planned: &mut Option<plan::InliningPlan>,
     macro_assembler: crate::jit::macro_assembler::MacroAssembler,
     (role, futures_exit, speculation, copy): (
         crate::jit::baseline::BodyRole,
@@ -296,16 +330,18 @@ fn compile_planned(
         futures_exit,
         copy,
     )?;
-    let mut plan = plan::plan(tree, speculation);
+    let plan = planned.get_or_insert_with(|| plan::plan(tree, speculation));
+    let declined = std::mem::take(&mut plan.declined);
+    let plan = &*plan;
     body.deepest_chain = plan.deepest_chain;
     body.deepest_extent = plan.deepest_extent;
-    let graph = build::build_inlined_copy(tree, &plan, speculation, copy == BodyCopy::Twin);
+    let graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin);
     // The one answer to which scopes the copy inlined: what it keeps of
     // them, what it names in a collection, what it depends on and what
     // the trace reports are all read off it, so that none of them can
     // name a scope the others miss.
     let laid_out = laid_out_scopes(&graph);
-    let (planned, numbers) = planned_scopes(&graph, &laid_out);
+    let (laid_out_planned, numbers) = planned_scopes(&graph, &laid_out);
     *decisions = Some(PlanDecisions {
         inlined: graph
             .scopes
@@ -317,9 +353,9 @@ fn compile_planned(
                 Some((graph.scope(sender).code_id, program_counter, scope.code_id))
             })
             .collect(),
-        declined: std::mem::take(&mut plan.declined),
-        scopes: planned,
-        arms: planned_arms(&plan, &numbers),
+        declined,
+        scopes: laid_out_planned,
+        arms: planned_arms(plan, &numbers),
         numbers: numbers.clone(),
     });
     let (allocation, metadata) = metadata::allocate_and_describe(&graph, &roles);
@@ -367,7 +403,7 @@ fn compile_planned(
         polls,
         positions,
     } = emit::emit(&scopes, &graph, &allocation, &metadata, &mut body)?;
-    let eliminated = eliminated_blocks(&plan, tree);
+    let eliminated = eliminated_blocks(plan, tree);
     let returns = body.take_call_returns();
     let words = body.macro_assembler.body_words_label();
     let word_bytes =
@@ -456,7 +492,7 @@ fn compile_planned(
             .collect(),
         deepest_chain: plan.deepest_chain,
         deepest_extent: plan.deepest_extent,
-        relied_on: relied_on(&plan, &graph, &scopes, &laid_out, &eliminated, tree),
+        relied_on: relied_on(plan, &graph, &scopes, &laid_out, &eliminated, tree),
         eliminated,
         push_entry,
         polls,
@@ -1392,5 +1428,133 @@ mod tests {
                 .count();
             assert_eq!(write_backs, 1, "r{register} is written back once a pass");
         }
+    }
+
+    /// The role a body's own frame is compiled in, by its kind.
+    fn role_of(snapshot: &super::snapshot::Snapshot) -> crate::jit::baseline::BodyRole {
+        use crate::bytecode::CodeKind;
+        use crate::jit::baseline::BodyRole;
+
+        match snapshot.facts.kind {
+            CodeKind::Method => BodyRole::Method,
+            CodeKind::Block => BodyRole::Block,
+            CodeKind::Initializer => BodyRole::Initializer,
+            CodeKind::SuperclassClause => BodyRole::EnteredOnly,
+        }
+    }
+
+    /// Two blocks, each passed to `apply:`, which only sends it `value:`:
+    /// the plan inlines `apply:` at both sends and eliminates both blocks.
+    const TWO_ELIMINATED_BLOCKS: &str = indoc! {"
+        class TwoBlocks = () (
+          public apply: aBlock = (
+            ^aBlock value: 3
+          )
+          public run = (
+            ^(self apply: [:each | each + 1]) + (self apply: [:each | each * 2])
+          )
+        )
+    "};
+
+    /// A copy keeps of its tree only what its plan laid out -- the root,
+    /// the snapshot of every scope the plan made and of every block it
+    /// eliminated, and the candidates of the sends it inlined at -- and
+    /// the optimized twin compiled from that and the copy's own plan,
+    /// never planned again, is the twin the whole tree compiles to, byte
+    /// for byte, and lays out the copy's plan: the same scopes, arms,
+    /// polls, eliminated blocks and dependencies.
+    // spec: vm.machine.reify-only-in-twin
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_twin_compiled_from_the_kept_plan_is_its_copy_s_plan_and_polls() {
+        use crate::jit::macro_assembler::{Abi, MacroAssembler};
+
+        let mut trees = super::inlining_corpus();
+        trees.push(super::tree_of_run(TWO_ELIMINATED_BLOCKS, "run"));
+        let (mut pruned, mut eliminated) = (0_usize, 0_usize);
+        for tree in trees {
+            let role = role_of(&tree.root);
+            let (copy, copy_decisions, plan) = super::compile_tree_explained(
+                &tree,
+                MacroAssembler::new(Abi::host()),
+                role,
+                false,
+                super::Speculation::Traps,
+            );
+            let copy = copy.unwrap_or_else(|refusal| panic!("refused: {refusal:?}"));
+            let (copy_decisions, plan) = (
+                copy_decisions.expect("a compile decides"),
+                plan.expect("a compile plans"),
+            );
+            assert!(plan.declined.is_empty(), "the kept plan holds no decline");
+            let kept = tree.clone().kept_for(&plan);
+
+            // The bodies kept: the root, every scope's and every
+            // eliminated block's, and nothing else.
+            let mut expected: std::collections::HashSet<crate::heap::CodeId> =
+                plan.scopes.iter().map(|scope| scope.code_id).collect();
+            expected.extend(copy.eliminated.iter().map(|block| block.code_id));
+            expected.remove(&tree.root.code_id);
+            let kept_bodies: std::collections::HashSet<crate::heap::CodeId> = kept
+                .callees
+                .keys()
+                .chain(kept.blocks.keys())
+                .copied()
+                .collect();
+            assert_eq!(kept_bodies, expected);
+            assert!(kept.budgets.is_empty() && kept.root_receiver.is_none());
+            assert!(kept.sites.keys().all(|key| tree.sites.contains_key(key)));
+            if kept_bodies.len() < tree.callees.len() + tree.blocks.len() {
+                pruned += 1;
+            }
+            eliminated += copy.eliminated.len();
+
+            let twin_of = |tree: &super::tree::SnapshotTree| {
+                let (twin, decisions) = super::compile_twin_explained(
+                    tree,
+                    &plan,
+                    MacroAssembler::new(Abi::host()),
+                    role,
+                    false,
+                    super::Speculation::Traps,
+                );
+                (
+                    twin.unwrap_or_else(|refusal| panic!("twin refused: {refusal:?}")),
+                    decisions.expect("a twin's compile decides"),
+                )
+            };
+            let (twin, twin_decisions) = twin_of(&kept);
+            let (whole_tree_twin, _) = twin_of(&tree);
+            assert_eq!(twin.code.bytes, whole_tree_twin.code.bytes);
+
+            assert_eq!(twin_decisions.inlined, copy_decisions.inlined);
+            assert_eq!(twin_decisions.scopes, copy_decisions.scopes);
+            assert_eq!(twin_decisions.arms, copy_decisions.arms);
+            // Where each poll stands: the chain of scopes and program
+            // counters it stops at. The twin numbers its interrupt points
+            // otherwise, its own returns being frame nodes.
+            let stands = |body: &super::emit::OptimizedBody| -> Vec<Vec<(u32, u32)>> {
+                body.polls
+                    .iter()
+                    .map(|poll| {
+                        body.metadata.points[poll.point as usize]
+                            .scopes
+                            .iter()
+                            .map(|scope| (scope.scope.0, scope.program_counter))
+                            .collect()
+                    })
+                    .collect()
+            };
+            assert_eq!(stands(&twin), stands(&copy));
+            assert_eq!(twin.scopes, copy.scopes);
+            assert_eq!(twin.eliminated, copy.eliminated);
+            assert_eq!(twin.relied_on, copy.relied_on);
+            assert_eq!(
+                (twin.deepest_chain, twin.deepest_extent),
+                (copy.deepest_chain, copy.deepest_extent)
+            );
+        }
+        assert!(pruned > 10, "{pruned} trees kept less than they took");
+        assert!(eliminated >= 2, "{eliminated} eliminated blocks kept");
     }
 }

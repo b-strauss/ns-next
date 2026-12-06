@@ -1457,10 +1457,11 @@ struct InstalledBody {
     /// dispatching row and no machine entry row: only the switch of a
     /// reified frame and a poll's re-entry enter it.
     twin_of_copy: Option<u32>,
-    /// What a copy was compiled from, which its optimized twin is
-    /// compiled from too, so that the two are one plan and one graph and
-    /// rely on the same: `None` for every other code, and once the twin
-    /// is compiled, refused or the copy freed.
+    /// What a copy keeps of its compile -- its plan and the snapshots the
+    /// plan laid out -- which its optimized twin is compiled from, so
+    /// that the two are one plan and one graph and rely on the same:
+    /// `None` for every other code, and once the twin is compiled,
+    /// refused or the copy freed.
     #[cfg(ns_jit)]
     twin_recipe: Option<Rc<OptimizedRecipe>>,
     /// A lean body's transfers (`closures::transfer_to_twin`), each the program
@@ -7207,7 +7208,7 @@ fn optimize(
     // The plan's decisions, traced whether the copy is installed or
     // refused, so that a refusal after the plan says what it planned.
     let speculation = optimizing::Speculation::at_version(code.jit.optimized_version(key));
-    let (compiled, decisions) = optimizing::compile_tree_explained(
+    let (compiled, decisions, plan) = optimizing::compile_tree_explained(
         &tree,
         macro_assembler,
         role,
@@ -7295,8 +7296,13 @@ fn optimize(
         }
     };
     mutator.jit.bodies[lean as usize].optimized_needed = 0;
+    // The plan's result, not its input: the twin is compiled from the
+    // copy's own plan, so only what building its graph again reads is
+    // kept of the tree (`SnapshotTree::kept_for`).
+    let plan = plan.expect("internal: an installed copy was planned");
     mutator.jit.bodies[index as usize].twin_recipe = Some(Rc::new(OptimizedRecipe {
-        tree,
+        tree: tree.kept_for(&plan),
+        plan,
         role,
         speculation,
     }));
@@ -7687,11 +7693,11 @@ fn install_optimized(
 
 /// The optimized twin of the copy at `copy` in `bodies`, compiled now if
 /// it has none (`optimizing::compile_twin`), by its index: the copy's
-/// plan and graph compiled from the copy's own recipe, so that its polls
-/// stand where the copy's do and it relies on what the copy relies on,
-/// with the body's own scope running on its reified frame
-/// (`docs/design/execution.md`, "A reified frame enters the copy's
-/// twin"). Installed beside the copy, linked to it and freed with it; no
+/// plan and graph compiled from the copy's own recipe, its plan never
+/// made again, so that its polls stand where the copy's do and it relies
+/// on what the copy relies on, with the body's own scope running on its
+/// reified frame (`docs/design/execution.md`, "A reified frame enters
+/// the copy's twin"). Installed beside the copy, linked to it and freed with it; no
 /// cell, dispatching row or machine entry row names it. `None` where the
 /// copy is gone, its twin was refused, or the zone has no room, for which
 /// a compaction is asked, as for any compile that finds none. Called only
@@ -7721,6 +7727,7 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
     let compiled = optimizing::compile_twin(
         &recipe.tree,
+        &recipe.plan,
         macro_assembler,
         recipe.role,
         settings.futures_exit,
@@ -7771,12 +7778,17 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     }
 }
 
-/// What a copy's compile took that its optimized twin is compiled from
-/// (`InstalledBody::twin_recipe`): the tree of snapshots, the role and the
-/// speculation of the copy's version.
+/// What a copy keeps of its compile to compile its optimized twin from
+/// (`InstalledBody::twin_recipe`): its inlining plan, the snapshots of
+/// the scopes the plan made and the blocks it eliminated with the
+/// candidates of the sends it inlined at (`SnapshotTree::kept_for`), the
+/// role and the speculation of the copy's version -- the plan's result,
+/// not its input, so that the twin is never planned again and is the
+/// copy's plan and graph by construction.
 #[cfg(ns_jit)]
 struct OptimizedRecipe {
     tree: optimizing::tree::SnapshotTree,
+    plan: optimizing::plan::InliningPlan,
     role: baseline::BodyRole,
     speculation: optimizing::Speculation,
 }

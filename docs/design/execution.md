@@ -13845,10 +13845,16 @@ divorce, and the cut's divorce and a leaf's view take lean code's frame
 for one never reified. So a reified frame switches into the copy's
 **optimized twin**, compiled at the first such switch
 (`jit::optimized_twin`, `optimizing::compile_twin`) from the copy's own
-recipe -- the tree of snapshots, the role and the speculation the copy
-was compiled from (`OptimizedRecipe`, kept on the copy until the twin is
-compiled), so that the twin is the same plan and graph, its polls stand
-where the copy's do and it relies on exactly what the copy relies on --
+recipe (`OptimizedRecipe`, kept on the copy until the twin is compiled
+or refused or the copy freed): the copy's inlining plan, the role and
+the speculation it was compiled under, and of its tree of snapshots only
+what building the graph again reads (`SnapshotTree::kept_for`) -- the
+root's snapshot, the snapshot of every scope the plan made and of every
+block it eliminated, and the candidates of each send it inlined a scope
+at. The twin is never planned again: built from the copy's plan, it is
+the copy's plan and graph by construction, its polls stand where the
+copy's do and it relies on exactly what the copy relies on
+(`a_twin_compiled_from_the_kept_plan_is_its_copy_s_plan_and_polls`) --
 but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
 
 - every return from its own scope divorces the frame as the
@@ -13901,6 +13907,39 @@ debugger may write goes on interpreted, as every such frame does (`r[vm.machine.
 a frame a debugger's stop only read, which the stop reified, switches
 into the twin. The lean copy's code, its return path among it, is
 unchanged.
+
+What every live copy keeps for a twin it rarely compiles is the plan's
+result, not its input (the user's choice, 2026-12-06): the tree a plan
+reads holds a snapshot of every callee and block the inlining limits
+reached, inlined or not, and every site's candidates, while a twin is
+compiled almost never -- over the Are We Fast Yet programs, CD none,
+DeltaBlue one, Havlak two, NBody two. Measured in a release build after
+`--timed --warm-up 1000 --measure 2000`, as the bytes a clone of every
+live copy's recipe allocates (a lower bound, a clone holding no spare
+capacity), the recipes held before and after:
+
+| Benchmark | Copies | Snapshots before | after | Bytes before | after |
+|---|---|---|---|---|---|
+| CD | 43 | 681 | 91 | 2,079,226 | 629,470 |
+| DeltaBlue | 48 | 496 | 195 | 1,424,612 | 786,562 |
+| Havlak | 48 | 493 | 181 | 1,229,676 | 612,496 |
+| Json | 33 | 203 | 71 | 725,557 | 443,134 |
+| Richards | 15 | 156 | 52 | 391,627 | 188,312 |
+| Queens | 4 | 40 | 15 | 122,590 | 90,657 |
+| Bounce | 8 | 23 | 14 | 90,505 | 66,714 |
+| Towers | 5 | 26 | 10 | 88,209 | 45,257 |
+| Sieve | 6 | 22 | 15 | 76,460 | 67,768 |
+| NBody | 5 | 11 | 5 | 74,813 | 31,000 |
+| List | 6 | 20 | 8 | 60,418 | 38,230 |
+| Permute | 2 | 12 | 5 | 44,124 | 27,971 |
+| Mandelbrot | 1 | 7 | 1 | 36,306 | 29,548 |
+| Storage | 1 | 6 | 4 | 25,188 | 17,075 |
+
+Of what remains, the plans are about a third (CD 215 KB, DeltaBlue
+222 KB, Havlak 178 KB), the kept snapshots the rest: a snapshot's every
+field -- instructions, tainted registers, sites, fallback layout,
+literal rows -- is read by the graph, its metadata or the emitter, so a
+kept snapshot is kept whole.
 
 ### Dependencies
 
