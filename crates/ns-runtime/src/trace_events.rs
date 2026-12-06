@@ -330,6 +330,14 @@ pub enum TraceEventKind {
         type_case_arms: u64,
         eliminated_blocks: u64,
     },
+    /// The optimized twin of the body's copy, which a reified frame
+    /// switches into, was compiled from the copy's own plan and
+    /// installed, taking `bytes` of the code zone (`optimized-twin`).
+    OptimizedTwin {
+        key: Option<String>,
+        entered: Option<String>,
+        bytes: usize,
+    },
     /// The optimizing compiler refused the body's copy for good
     /// (`refused`).
     OptimizationRefused {
@@ -478,6 +486,7 @@ impl TraceEventKind {
             TraceEventKind::OptimizationDropped { .. } => "dropped",
             TraceEventKind::OptimizationDeferred { .. } => "deferred",
             TraceEventKind::Optimized { .. } => "optimized",
+            TraceEventKind::OptimizedTwin { .. } => "optimized-twin",
             TraceEventKind::OptimizationRefused { .. } => "refused",
             TraceEventKind::Inlined { .. } => "inlined",
             TraceEventKind::InlineDeclined { .. } => "declined",
@@ -924,6 +933,8 @@ pub enum CodeTier {
     Twin,
     /// An optimized copy.
     Optimized,
+    /// An optimized copy's twin, which runs a reified frame.
+    OptimizedTwin,
 }
 
 impl CodeTier {
@@ -933,6 +944,7 @@ impl CodeTier {
             CodeTier::Baseline => "baseline",
             CodeTier::Twin => "twin",
             CodeTier::Optimized => "optimized",
+            CodeTier::OptimizedTwin => "optimized-twin",
         }
     }
 }
@@ -1149,6 +1161,10 @@ pub(crate) enum PendingKind {
         type_case_arms: u64,
         eliminated_blocks: u64,
     },
+    OptimizedTwin {
+        key: Option<CustomizationKey>,
+        bytes: usize,
+    },
     OptimizationRefused {
         key: Option<CustomizationKey>,
         reason: CompileRefusal,
@@ -1269,6 +1285,7 @@ impl PendingKind {
             | PendingKind::OptimizationNotDue { key, .. }
             | PendingKind::OptimizationDeferred { key, .. }
             | PendingKind::Optimized { key, .. }
+            | PendingKind::OptimizedTwin { key, .. }
             | PendingKind::OptimizationRefused { key, .. }
             | PendingKind::Inlined { key, .. }
             | PendingKind::InlineDeclined { key, .. }
@@ -1830,6 +1847,14 @@ fn event_kind(
                 inlined_sites,
                 type_case_arms,
                 eliminated_blocks,
+            }
+        }
+        PendingKind::OptimizedTwin { key, bytes } => {
+            let (key, entered) = key_fields(key);
+            TraceEventKind::OptimizedTwin {
+                key,
+                entered,
+                bytes,
             }
         }
         PendingKind::OptimizationRefused { key, reason } => {

@@ -570,6 +570,7 @@ fn lists(index: &TraceIndex, session_number: u32) -> Vec<List> {
                 ("baseline", installed.baseline),
                 ("twin", installed.twin),
                 ("optimized", installed.optimized),
+                ("optimized twin", installed.optimized_twin),
             ]
             .into_iter()
             .filter(|(_, count)| *count > 0)
@@ -1606,6 +1607,7 @@ fn copies_line(index: &TraceIndex, number: u32) -> Option<String> {
     let listings = index.listings();
     let mut baseline = Vec::new();
     let mut twin = Vec::new();
+    let mut optimized_twin = Vec::new();
     let mut optimized: Vec<(CopyKey, Vec<usize>)> = Vec::new();
     let key_of = |key: Option<u32>, entered: Option<u32>| CopyKey { key, entered };
     for (position, listing) in tally.code.iter().enumerate() {
@@ -1620,6 +1622,7 @@ fn copies_line(index: &TraceIndex, number: u32) -> Option<String> {
                 }
             }
             Some("twin") => twin.push(position),
+            Some("optimized-twin") => optimized_twin.push(position),
             _ => baseline.push(position),
         }
     }
@@ -1642,6 +1645,7 @@ fn copies_line(index: &TraceIndex, number: u32) -> Option<String> {
     for (tier, count, positions) in [
         ("baseline", installs.baseline, &baseline),
         ("twin", installs.twin, &twin),
+        ("optimized twin", installs.optimized_twin, &optimized_twin),
     ] {
         if count == 0 && positions.is_empty() {
             continue;

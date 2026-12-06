@@ -1034,6 +1034,76 @@ mod code {
         assert_eq!(plan.outcome, InliningOutcome::Installed { bytes: *bytes });
     }
 
+    /// `total` makes a block every turn of its loop, which reifies its
+    /// frame, so that the frame switches into its copy's optimized twin.
+    const MAKING_BLOCKS: &str = indoc! {"
+        class Demo = Object new () (
+          public total = (
+            |
+              sum ::= 0.
+              index ::= 0.
+              block
+            |
+            [index < 1000000] whileTrue: [
+              block:: [sum:: sum + index].
+              block value.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
+        )
+    "};
+
+    /// A copy's optimized twin, which runs the reified frame, is traced
+    /// `optimized-twin` once it is installed and listed as the copy is,
+    /// after it, its tier its own and its scopes the copy's, so that the
+    /// code a reified frame runs can be read.
+    #[test]
+    fn an_optimized_twin_is_traced_and_listed_beside_its_copy() {
+        let printing = Printing {
+            code: true,
+            ..Printing::default()
+        };
+        let (interpreter, received) = run_total(MAKING_BLOCKS, printing, |_| {});
+        let twins = interpreter.jit_statistics().optimized_twins;
+        // A stress mode may free, retire or compile the copy at its own
+        // moments, or keep the frame out of it.
+        let stressed = std::env::vars().any(|(name, value)| {
+            name.starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+        });
+        if twins == 0 && stressed {
+            return;
+        }
+        assert!(twins >= 1, "the reified frame switched into a twin");
+        let position = |wanted: &dyn Fn(&Received) -> bool| received.iter().position(wanted);
+        let event = position(&|item| {
+            matches!(
+                item,
+                Received::Event(TraceEvent {
+                    kind: TraceEventKind::OptimizedTwin { bytes, .. },
+                    ..
+                }) if *bytes > 0
+            )
+        });
+        let copy = position(&|item| {
+            matches!(item, Received::Listing(Listing::Code(code))
+                if code.body.name == "Demo>>total" && code.tier == CodeTier::Optimized)
+        });
+        let twin = position(&|item| {
+            matches!(item, Received::Listing(Listing::Code(code))
+                if code.body.name == "Demo>>total" && code.tier == CodeTier::OptimizedTwin)
+        });
+        let (Some(event), Some(copy), Some(twin)) = (event, copy, twin) else {
+            panic!("the twin traced and listed beside its copy: {event:?} {copy:?} {twin:?}");
+        };
+        assert!(copy < event && event < twin, "the event, then the listing");
+        let Received::Listing(Listing::Code(listing)) = &received[twin] else {
+            unreachable!("found above");
+        };
+        assert_eq!(listing.scopes[0].body.name, "Demo>>total");
+        assert!(listing.code_end as usize <= listing.bytes.len());
+    }
+
     #[test]
     fn a_refused_optimization_prints_its_plan() {
         let printing = Printing {

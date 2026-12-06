@@ -108,24 +108,12 @@ pub(crate) fn compile_tree(
 /// `MakeClosure`s make the closure over the frame, as the baseline's twin
 /// does (`docs/design/execution.md`, "On-stack replacement into optimized
 /// code", "A reified frame enters the copy's twin"). `tree` need hold no
-/// more than `tree::SnapshotTree::kept_for` keeps of the copy's.
+/// more than `tree::SnapshotTree::kept_for` keeps of the copy's. Answers
+/// beside its outcome the decisions of the copy's plan as the twin's
+/// graph lays it out, which the JIT lists the twin's code by and the
+/// tests compare with the copy's.
 #[cfg(ns_jit)]
 pub(crate) fn compile_twin(
-    tree: &tree::SnapshotTree,
-    plan: &plan::InliningPlan,
-    macro_assembler: crate::jit::macro_assembler::MacroAssembler,
-    role: crate::jit::baseline::BodyRole,
-    futures_exit: bool,
-    speculation: Speculation,
-) -> Result<emit::OptimizedBody, crate::jit::Refusal> {
-    compile_twin_explained(tree, plan, macro_assembler, role, futures_exit, speculation).0
-}
-
-/// `compile_twin`, answering beside its outcome the decisions of the
-/// copy's plan as the twin's graph lays it out: what the tests compare
-/// with the copy's.
-#[cfg(ns_jit)]
-fn compile_twin_explained(
     tree: &tree::SnapshotTree,
     plan: &plan::InliningPlan,
     macro_assembler: crate::jit::macro_assembler::MacroAssembler,
@@ -1510,7 +1498,7 @@ mod tests {
             eliminated += copy.eliminated.len();
 
             let twin_of = |tree: &super::tree::SnapshotTree| {
-                let (twin, decisions) = super::compile_twin_explained(
+                let (twin, decisions) = super::compile_twin(
                     tree,
                     &plan,
                     MacroAssembler::new(Abi::host()),

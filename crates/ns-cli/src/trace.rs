@@ -183,6 +183,15 @@ pub(crate) fn line(event: &TraceEvent) -> String {
             fields.value("type-case-arms", type_case_arms);
             fields.value("eliminated-blocks", eliminated_blocks);
         }
+        TraceEventKind::OptimizedTwin {
+            key,
+            entered,
+            bytes,
+        } => {
+            fields.event(event);
+            fields.key(key, entered);
+            fields.value("bytes", bytes);
+        }
         TraceEventKind::OptimizationRefused {
             key,
             entered,
@@ -650,6 +659,18 @@ pub(crate) mod tests {
             (
                 about(
                     Optimize,
+                    "Demo/Account>>deposit:",
+                    TraceEventKind::OptimizedTwin {
+                        key: named("Demo/Account"),
+                        entered: named("Demo/Base"),
+                        bytes: 720,
+                    },
+                ),
+                "[optimize] {Demo/Account>>deposit:} optimized-twin key={Demo/Account} entered={Demo/Base} bytes=720",
+            ),
+            (
+                about(
+                    Optimize,
                     "Demo>>run",
                     TraceEventKind::OptimizationRefused {
                         key: None,
@@ -898,7 +919,7 @@ pub(crate) mod tests {
 
     /// How many kinds of event there are: one past the last index the
     /// match in `every_kind_is_listed` gives, raised with every arm added.
-    const EVENT_KINDS: usize = 32;
+    const EVENT_KINDS: usize = 33;
 
     /// Every kind of event appears in `every_event`: the match fails to
     /// compile for a kind added without its arm, and the test fails for
@@ -940,6 +961,7 @@ pub(crate) mod tests {
                 TraceEventKind::ProfileTotal { .. } => 29,
                 TraceEventKind::OsrOptimizedEntered { .. } => 30,
                 TraceEventKind::OsrOptimizedRefused { .. } => 31,
+                TraceEventKind::OptimizedTwin { .. } => 32,
             };
             seen.insert(index);
         }

@@ -866,6 +866,7 @@ the braces holding the comma and the spaces.
 | `optimize` | `dropped key= entered= cause=` | A pending request dropped before the safepoint compiled it, since what it would be compiled against changed: `edit`, `reclaimed-id` (`drop_stale_requests`); the budget is armed afresh. |
 | `optimize` | `deferred key= entered= reason=` | The optimization put off, the budget armed afresh: `patched` (a breakpoint stands in the body), `zone-full`. |
 | `optimize` | `optimized key= entered= bytes= inlined-scopes= inlined-sites= type-case-arms= eliminated-blocks=` | The copy installed. |
+| `optimize` | `optimized-twin key= entered= bytes=` | The copy's optimized twin installed, compiled from the copy's own plan for the first reified frame that switches into the copy (`jit::optimized_twin`). |
 | `optimize` | `refused key= entered= reason=` | The copy refused for good, the reason a `CompileRefusal`'s. |
 | `inlining` | `inlined key= entered= in-body={} callee={} at=` | The plan inlined `callee` at the send at `at=` of the scope running `in-body`. |
 | `inlining` | `declined key= entered= in-body={} callee={} reason= at=` | The plan sends the callee instead, only for a callee that is a body (decision 16). The reasons, in declaration order, which `declined-no-body` counts in too: `not-snapshotted` (the tree holds no body of it -- a nested class's accessor, a factory, a `doesNotUnderstand:` target, or a method past the limits where it is sent) and `not-expressed` (a leaf or primitive the graph does not express), both given only for a callee that is no body and so written only by `declined-no-body`; `returns-otherwise`, `unknown-lazy-field`, `observed`, `reaches-past-the-compile`, `block-escapes`, `creates-a-block`, `over-weight`, `over-compile-limit`, `over-recursion-limit`, `out-of-registers`, given for a body, each in `declined-no-body` too where that body's code id the heap no longer names. |
@@ -1143,12 +1144,14 @@ method Demo>>total (args 0, registers 20)
 ```
 
 Machine code (decision 14). The head is `--- code {<body>} <tier>
-<architecture>`, the tier `baseline`, `twin` or `optimized`, the
+<architecture>`, the tier `baseline`, `twin`, `optimized` or
+`optimized-twin` (an optimized copy's twin, listed at its install), the
 architecture `x64` or `aarch64`, then ` key={…}` and ` entered={…}`
 where the copy has them, as the trace's events write a key, then
 ` base=0x<address> bytes=<length>`, the base the only field that differs
 between runs. An optimized copy's head is followed by `scopes:` and its
-tree, `s0` two spaces in and each scope two spaces deeper than the one
+tree -- an optimized twin's too, whose scopes are its copy's --, `s0`
+two spaces in and each scope two spaces deeper than the one
 it is inlined into, `  s1 {Demo/Account>>balance} at s0@14`, the
 children of a scope in the order of their numbers. Then the code: a
 position line wherever the position changes -- `  @<pc>  <instruction>`

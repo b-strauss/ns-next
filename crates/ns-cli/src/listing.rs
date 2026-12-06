@@ -495,9 +495,11 @@ fn write_code(text: &mut String, code: &CodeView) {
     );
     write_key(text, code.key.as_ref());
     let _ = writeln!(text, " base=0x{:x} bytes={}", code.base, code.bytes);
-    // Only an optimized copy lays out more than its body's own scope; a
-    // baseline body's positions name its program counters alone.
-    let optimized = code.tier == CodeTier::Optimized.name();
+    // Only an optimized copy and its twin lay out more than the body's
+    // own scope; a baseline body's positions name its program counters
+    // alone.
+    let optimized =
+        code.tier == CodeTier::Optimized.name() || code.tier == CodeTier::OptimizedTwin.name();
     if optimized {
         text.push_str("scopes:\n");
         write_scope_tree(text, &code.scopes);

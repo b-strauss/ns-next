@@ -355,10 +355,12 @@ class TraceRun(
      * [state] shows the tier only where its end can be heard.
      */
     private fun countListed(code: CodeEntry) {
-        val announcing = if (code.tier == "optimized") "optimize" else "compile"
+        val announcing = if (code.tier == "optimized" || code.tier == "optimized-twin") "optimize" else "compile"
         if (heardOf(code.body, announcing)) return
         val event = when (code.tier) {
             "optimized" -> "optimized"
+            // A copy's twin changes no state of its body's: the copy's own does.
+            "optimized-twin" -> "optimized-twin"
             "twin" -> "compiled-twin"
             else -> "compiled"
         }

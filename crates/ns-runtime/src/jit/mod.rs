@@ -7725,9 +7725,11 @@ fn install_optimized(
         positions,
     };
     let needed = needed_bytes(&body);
-    let captured = settings
-        .annotate
-        .then(|| captured_code(&body, CodeTier::Optimized));
+    let tier = match twin_of_copy {
+        Some(_) => CodeTier::OptimizedTwin,
+        None => CodeTier::Optimized,
+    };
+    let captured = settings.annotate.then(|| captured_code(&body, tier));
     let index = install_body(
         state,
         code,
@@ -7788,13 +7790,16 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
         Some(method) => Some(method.upgrade()?),
         None => None,
     };
-    let (lean, feedback_base, settings, key, needed) = (
+    let (lean, feedback_base, mut settings, key, needed) = (
         body.baseline?,
         body.feedback_base,
         body.settings,
         body.key,
         body.twin_needed,
     );
+    // Listed if machine code is printed now, whatever it was when the copy
+    // was compiled, as a baseline twin is (`compile_twin`).
+    settings.annotate = mutator.jit.tracer.prints_code();
     // While the zone is exhausted, a twin known not to fit the room left
     // is not compiled and emitted in vain at every switch: the compile is
     // held, as any other is.
@@ -7813,7 +7818,7 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     macro_assembler.set_count_down_at_entry(countdown);
     #[cfg(test)]
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
-    let compiled = optimizing::compile_twin(
+    let (compiled, decisions) = optimizing::compile_twin(
         &recipe.tree,
         &recipe.plan,
         macro_assembler,
@@ -7841,7 +7846,7 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
         )
     });
     match installation {
-        Ok((twin, _)) => {
+        Ok((twin, captured)) => {
             let state = &mut mutator.jit;
             state.bodies[twin as usize].reifies = true;
             state.bodies[twin as usize].twin_of_copy = Some(copy);
@@ -7850,6 +7855,22 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
             copy_body.twin_recipe = None;
             copy_body.twin_needed = 0;
             state.statistics.optimized_twins += 1;
+            // Traced and listed as the copy is, its code beside its scopes.
+            if mutator.jit.tracer.traces(TraceCategory::Optimize) {
+                let installed = &mutator.jit.bodies[twin as usize];
+                let bytes = (installed.end - installed.start) as usize;
+                mutator.jit.tracer.record(Pending::about(
+                    TraceCategory::Optimize,
+                    &code,
+                    PendingKind::OptimizedTwin { key, bytes },
+                ));
+            }
+            if let Some(captured) = captured
+                && let Some(listing) =
+                    optimized_listing(mutator, twin, captured, key, decisions.as_ref())
+            {
+                mutator.jit.tracer.record_listing(&code, listing);
+            }
             Some(twin)
         }
         // The compaction is asked of the next safepoint, which is asked
