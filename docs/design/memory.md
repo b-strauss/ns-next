@@ -55,7 +55,14 @@
 > allocation takes the cold path, `Heap::allocate_block`. Machine code
 > bumps the same cursor inline and makes the write barrier's decision
 > inline, calling a leaf only for what the cold path and `remember` do
-> ("The fast path", "The write barrier").
+> ("The fast path", "The write barrier"). Every region machine code reads
+> or writes by address lies at a fixed offset of one aligned reservation
+> at a random base, the cage, a region the system does not take back
+> whole staying claimed until the cage is released ("The cage"). The
+> collector's pre-pass nils what a frame does not read before it writes
+> it -- a callee's leftovers and an inlined block's registers outside the
+> body's inlined lifetimes -- before it traces the frame ("What the
+> collector traces").
 > **Code:** `crates/ns-runtime/src/heap.rs` (the activation stack, the
 > handle types and their brand, every accessor and allocation, the write
 > barrier and the remembered set, the host root table, the move, the
@@ -88,6 +95,8 @@
 > `heap/literal_rows.rs` (the literal table: each body's literals'
 > objects, a row per literal, roots of every collector, freed with the
 > body; "The literal table"),
+> `heap/layout.rs` (where each region machine code reaches lies in the
+> cage, and every region reserved apart where no cage is; "The cage"),
 > `heap/world.rs` (the step
 > state at rest, the entry that lends it out, `StepRoots`, `World::collect`
 > and `World::scavenge`),
@@ -113,7 +122,10 @@
 > `Drop`), and the memory layer's `crates/ns-memory/src/lib.rs`
 > (`Reservation`, and the bump cursor it holds, `Reservation::bump`),
 > `page_map.rs`, `code_zone.rs` (the JIT's code zone and the entry into
-> machine code) and `platform/{mod,windows,posix}.rs`.
+> machine code), `cage.rs` (the cage and its claims), `in_place.rs` (the
+> words page and the words Rust and machine code both reach in place),
+> `random.rs` (the operating system's random source the cage's base is
+> drawn from) and `platform/{mod,windows,posix}.rs`.
 
 ## What exists
 

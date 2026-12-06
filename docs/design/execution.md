@@ -58,7 +58,9 @@
 > loop's backward jump enters the copy -- its own or a caller's that
 > inlined its body -- at that loop's poll once every fact the compile
 > derived for the poll holds of it ("On-stack replacement into optimized
-> code"). A debugger's breakpoint
+> code"), a reified frame its copy's optimized twin, compiled on demand
+> from the plan the copy keeps ("A reified frame enters the copy's
+> twin"). A debugger's breakpoint
 > patches its body's slots in place: the patch frees the body's machine
 > code and every copy that inlined it, the baseline lowers a patched
 > slot as an exit to the interpreter's `Breakpoint` arm, and the

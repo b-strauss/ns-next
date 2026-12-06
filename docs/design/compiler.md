@@ -3,7 +3,10 @@
 > **Status:** built, including the reference lowering it is checked against.
 > **Code:** `crates/ns-runtime/src/bytecode.rs` (the instruction set and the
 > compiled-code shapes), `bytecode/compact.rs` (the `CodeBuilder` and the
-> eight-byte form a body is stored in), `compiler/mod.rs` (entry points,
+> eight-byte form a body is stored in), `bytecode/leftovers.rs` (what a
+> callee leaves in a frame's registers, and every body held to its inlined
+> lifetimes; "What a callee leaves", "Control-flow inlining"),
+> `compiler/mod.rs` (entry points,
 > the initializers' prologue and `factory_body`),
 > `compiler/lower.rs` (lowering, register allocation, the scope stack, the converted register
 > layout), `compiler/capture.rs` (the capture analysis closure conversion runs

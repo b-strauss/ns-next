@@ -29,10 +29,15 @@ Rust 1.100.0, edition 2024, seven crates:
   afresh, and a block with a fallback path split -- the Boolean path in
   registers, the fallback's tail duplicated with the temporaries boxed
   (`compiler/control_flow.rs`; `execution.md`, "Inlined blocks with
-  temporaries", "Splitting a block at its fallback paths")), the
+  temporaries", "Splitting a block at its fallback paths"); each body
+  records its *inlined lifetimes*, the stretches over which an inlined
+  block's registers live, outside which they are dead, nilled by the
+  collector's pre-pass, kept by no returned frame and read by no
+  instruction (`compiler.md`, "Control-flow inlining")), the
   instructions (`bytecode.rs`, stored and run in the eight-byte encoding of
-  `bytecode/compact.rs`; what a callee leaves in a frame's registers is
-  `bytecode/leftovers.rs`'s analysis), the VM (`vm.rs`), the baseline JIT
+  `bytecode/compact.rs`; what a callee leaves in a frame's registers, and
+  whether a body reads an inlined block's register outside its lifetimes,
+  is `bytecode/leftovers.rs`'s analysis), the VM (`vm.rs`), the baseline JIT
   (`jit/`, on x64 and on AArch64 Linux and Apple, the targets `build.rs`
   sets `cfg(ns_jit)` for, Windows on ARM interpreted; every x86_64
   binary built with `target-cpu=x86-64-v2` (`.cargo/config.toml`), which
@@ -275,10 +280,10 @@ Rust 1.100.0, edition 2024, seven crates:
   stop (`developer-tool.md`, "The profile"); and, in the same queue, the
   listings (`trace_events/listings.rs`, `TraceSettings::printing` and its
   own `print_filter`): a body's bytecode at the first flush after its
-  mixin joined the heap's tables, its machine code -- baseline, twin or
-  optimized, with its scopes -- captured at its install with the
-  positions and annotations the macro assembler records only when
-  `CompileSettings::annotate` is set, the bytes unchanged, and every
+  mixin joined the heap's tables, its machine code -- baseline, twin,
+  optimized or optimized twin, the last two with their scopes -- captured
+  at its install with the positions and annotations the macro assembler
+  records only when `CompileSettings::annotate` is set, the bytes unchanged, and every
   optimizing compile's inlining plan with its outcome
   (`developer-tool.md`, "Stage 2: printing code"); the tools' one grammar of
   names, `<id>[@<version>][/<Inner>(.<Inner>)*][ class]>><selector>`
@@ -520,9 +525,10 @@ Rust 1.100.0, edition 2024, seven crates:
   positions, the system's pick where none is free, whose regions -- each
   claimed whole by one `Reservation` or one zone, the words page by the
   machine words, the entry block and eden's cursor (`WordsPage`,
-  `SharedWords`) -- lie at fixed offsets of one another
-  (`docs/design/memory.md`, "The cage"); the native stack's remaining
-  room, which every entry into machine code checks (`native_stack.rs`);
+  `SharedWords`, `in_place.rs`) -- lie at fixed offsets of one another,
+  a region the system does not take back whole staying claimed until the
+  cage is released (`docs/design/memory.md`, "The cage"); the native
+  stack's remaining room, which every entry into machine code checks (`native_stack.rs`);
   the operating system's random source, for the debugger's token and the
   cage's base (`random.rs`); and the reach record, in a debug
   build, of what a test's process reaches -- the runtime, the compiler,
@@ -719,18 +725,25 @@ protective copies").
 the collector's pre-pass makes it safe to trace.** Neither a push nor a pop
 writes a scratch register or the slots a callee gives back, so the pre-pass
 every trace of the stack makes (`Heap::trace_stack`) nils what
-`bytecode::leftovers` finds tainted, a suspension the same in its copy and a
-divorce every scratch register; a miss is a stale handle traced or an object
-nothing reaches kept alive. A new instruction declares its register effects
+`bytecode::leftovers` finds tainted -- an inlined block's registers outside
+the body's inlined lifetimes among them -- a suspension the same in its copy
+and a divorce every scratch register and every inlined block's; a miss is a
+stale handle traced or an object nothing reaches kept alive. A new
+instruction declares its register effects
 in `bytecode.rs`'s exhaustive matches (`registers_read`, `register_written`,
 `jump_target`, `falls_through`, `successors`, `Instruction::argument_slots`,
-`Instruction::sent_message`), or the analysis misjudges it
+`Instruction::sent_message`), and a lowering that inlines a block with
+temporaries records the stretches its registers live over, or the analysis
+misjudges it
 (`r[vm.activation.dead-registers-nilled]`, `r[vm.activation.top-at-window-end]`,
 `r[vm.activation.suspension-copies-registers]`,
 `r[vm.compiler.register-effects-declared]`,
 `r[vm.compiler.argument-slots-top-live-registers]`,
+`r[vm.compiler.inlined-temporaries-fresh]`,
 `r[bytecode.register.leftovers]`, `r[bytecode.register-effects]`,
-`r[bytecode.verify.leftovers]`; `compiler.md`, "What a callee leaves";
+`r[bytecode.register.inlined-lifetimes]`,
+`r[bytecode.verify.leftovers]`, `r[bytecode.verify.inlined-lifetimes]`;
+`compiler.md`, "What a callee leaves", "Control-flow inlining";
 `memory.md`, "What the collector traces").
 
 **An image is untrusted input.** No byte sequence may panic or abort the
