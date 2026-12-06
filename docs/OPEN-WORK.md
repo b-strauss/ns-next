@@ -3062,6 +3062,17 @@ constructs not built yet, each a rule whose identifier holds the segment
   The measurement protocol now lays each of its three builds' zones out at
   a padding of its own, so the pool samples the zone's placement as it
   samples `vm::run`'s ([execution.md](design/execution.md), "Measurements").
+  The paddings shift every body alike and leave the lottery inside a body
+  and in the install order: CD measured 2.2% slower (318.1 against 325.0 ms,
+  builds separated) after the inlined lifetimes removed dead `nil` stores,
+  its optimized code otherwise instruction for instruction the same and a
+  few bytes smaller, its retired instructions within 0.05%; the hot
+  `recurse:seen:voxel:motion:` moved from 64-byte phase 0 to 48, two
+  optimizing compiles swapped their install order because the baseline
+  budget spends less a pass, and laying the newer tree's bodies at the older
+  one's offsets left 0.8%, aligning every body to 64 bytes left the two
+  level. `bench_running_maximum.ns`'s hot loop, the same code, moved 25 bytes
+  inside its body when a cold arm before it shrank.
   Open: whether a placement policy (aligned loop heads, hot stubs on their
   own lines) measures better than the lottery.
 - **`bench_signal.ns` 0.9% slower for the inline count of an abandoned
