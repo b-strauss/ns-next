@@ -1437,6 +1437,7 @@ it is withheld and its mark; a marked object is held past its stop
 ("Marking objects"). Pinning any other value past its stop, the
 elements of a `ByteArray` and a `String`, and a Newspeak collection's
 renderer are decided and not built (below;
+[issue 153](../issues/0153-value-can-be-held-past-its-stop-only.md),
 [issue 152](../issues/0152-values-view-shows-no-elements-of-bytearray-or.md),
 [issue 151](../issues/0151-values-view-has-no-renderer-for-newspeak-collection.md)).
 
@@ -2598,16 +2599,14 @@ time, after the
 specification, the prior art (`prior-art/jdk`, `v8`, `opensmalltalk-vm`,
 `primordialsoup`, `newspeak`, `somns`) and the repository's invariants.
 Each states the choice and the reasons the alternatives were rejected; the
-mechanisms each implies are in "The mechanisms". Decisions 2,
-3, 5, 7 to 19 are built; of decision 1 the debugging API and its first
+mechanisms each implies are in "The mechanisms". Decisions 2 to 5
+and 7 to 19 are built; of decision 1 the debugging API and its first
 client, the DAP agent ("The debugging API at the safepoint"), without
-`ActivationMirror`; of decision 4 the tables, the stops at statement
-starts and return points, smart step into's targets and the agent's
-stepping by line; and of decision 6 the session over DAP with every
+`ActivationMirror`; and of decision 6 the session over DAP with every
 request stages 1 to 5 need, without `breakpointLocations` and the
 requests of ns-next's own for hot swap and edit-and-continue. Everything
-else they decide is decided and not built, and is written below as the
-design to build, each part naming the issue that tracks it.
+else they decide is not built yet, and is written below as the design to
+build, each part naming the issue that tracks it.
 
 ### 1. One debugging API in Rust, two clients over it
 
@@ -2787,12 +2786,14 @@ call would run it interpreted.
 
 ### 4. Stop locations are statement starts; every send is recorded
 
-**Partial:** the tables are built (`debugger::metadata::BodyMetadata`,
-"Compiling the metadata again"), a stopped frame's location reads them,
-line breakpoints and steps stop at their statement starts and return
-points, and the agent steps by line (`crates/ns-cli/src/debug/stepping.rs`),
-and smart step into's targets read the sends and the blocks they take
-(`stepping::targets`).
+Built: the tables (`debugger::metadata::BodyMetadata`, "Compiling the
+metadata again"), a stopped frame's location read from them -- the
+selector of the send a frame below the top waits on, its statement
+otherwise (`crates/ns-cli/src/debug/stopped.rs`, `stack_frame`) --, line
+breakpoints and steps stopping at their statement starts and return
+points, the agent stepping by line or by statement
+(`crates/ns-cli/src/debug/stepping.rs`), and smart step into's targets
+read from the sends and the blocks they take (`stepping::targets`).
 
 The metadata of a body lists:
 
@@ -2972,7 +2973,7 @@ limit, hold one lock per interpreter (`debugger::Arming`), so that no
 clearing falls between the two writes and leaves the limit at 0 with no
 bit set; the lock also says which attachment is current, and a remote
 whose debugger was detached or replaced arms nothing. Ctrl-C and the
-actors' scheduler, both decided and not built, are to arm the same word
+actors' scheduler, both decided and not built, are to arm the same words
 ([issue 408](../issues/0408-ctrl-c-does-not-pause-a-run-through.md),
 [issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md)).
 
