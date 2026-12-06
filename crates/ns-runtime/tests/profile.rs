@@ -2221,6 +2221,47 @@ fn sizes_and_string_elements_call_no_leaf() {
     assert_eq!(run_answer(SIZES_AND_STRING_ELEMENTS, true), interpreted);
 }
 
+/// `Array`, `String` and `Float` sent from a program class, two thousand
+/// turns: each is `Object`'s accessor, whose fast path is the builtin
+/// class (`MethodFastPath::BuiltinClass`).
+const BUILTIN_CLASSES: &str = indoc! {"
+    class BuiltinClasses = Object new () (
+      same: left as: right = (
+        ^left == right ifTrue: [1] ifFalse: [0].
+      )
+
+      public run = (
+        |
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index |
+          sum:: sum + (Array new: 1) size + (same: String as: Float) + (same: Float as: Float)
+              + (same: Array as: Array).
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A builtin class's accessor sent in a loop run in machine code: its
+/// stub loads the class from the machine words, so that the leaf stub's
+/// `act` is called only before the loop's bodies are compiled.
+// spec: vm.machine.stub-acts-as-interpreter
+// spec: vm.machine.class-words-rewritten
+#[test]
+fn builtin_class_accessors_call_no_leaf() {
+    let profile = profile_of(BUILTIN_CLASSES, |_| {});
+    let calls = act_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf stub's act was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(BUILTIN_CLASSES, false);
+    assert_eq!(interpreted, 2000 * 3);
+    assert_eq!(run_answer(BUILTIN_CLASSES, true), interpreted);
+}
+
 /// The `SmallInteger` bit operations, `\\` and `abs`, two thousand turns:
 /// `Integer`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and
 /// `abs` each have a mirror row for their fast path, and each call here

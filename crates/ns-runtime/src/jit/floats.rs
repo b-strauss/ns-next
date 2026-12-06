@@ -630,7 +630,7 @@ mod tests {
     /// words it wrote.
     const UNWRITTEN: u64 = 0xDEAD_BEEF;
 
-    /// A boxed `Float`'s header, as `Heap::set_float_class` makes it.
+    /// A boxed `Float`'s header, as `Heap::set_float_header` makes it.
     fn float_header() -> u64 {
         let layout = Heap::machine_layout();
         FLOAT_GUARD
@@ -955,7 +955,10 @@ mod tests {
             let guard_index = usize::try_from(layout.small_float_index).expect("small");
             machine.set_machine_word(MachineWord::ImmediateGuard(guard_index), FLOAT_GUARD);
             machine.set_machine_word(MachineWord::FloatHeader, float_header());
-            machine.set_machine_word(MachineWord::FloatClass, FLOAT_CLASS);
+            machine.set_machine_word(
+                MachineWord::BuiltinClassWord(crate::types::BuiltinClass::Float),
+                FLOAT_CLASS,
+            );
             let body = machine.body(|macro_assembler| {
                 let decline = macro_assembler.assembler().label();
                 macro_assembler.load_frame_register(receiver, 0);
@@ -1007,8 +1010,8 @@ mod tests {
 
         /// Whether `word`, an answer, is the value of `double`: its
         /// `SmallFloat64` word in the range, else a boxed `Float` just
-        /// placed at eden's start with `FloatHeader`, `FloatClass` and its
-        /// bits, eden's top moved past it.
+        /// placed at eden's start with `FloatHeader`, the `Float` class's
+        /// word and its bits, eden's top moved past it.
         fn holds_double(&self, word: u64, double: f64) -> bool {
             match Immediate::small_float(double) {
                 Some(immediate) => word == immediate.bits() && self.cursor[0] == self.start(),

@@ -18,6 +18,7 @@ use crate::heap::{ApplicationIndex, CodeId, Immediate};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
+use crate::types::BuiltinClass;
 
 pub(crate) use super::plan::{EliminatedId, ScopeId};
 use super::snapshot::SnapshotInstruction;
@@ -484,6 +485,11 @@ pub(crate) enum Node {
     /// immediate's class from the machine words -- which never needs the
     /// heap's tables, so it is a simple node.
     ClassOf { value: ValueId, object: ValueId },
+    /// A builtin class's accessor inlined: the class object of `class`,
+    /// read from its machine word (`MachineWord::BuiltinClassWord`), which
+    /// the step state rewrites after every mover, as `act` reads it from
+    /// the builtin classes' table -- so it is a simple node.
+    BuiltinClass { value: ValueId, class: BuiltinClass },
     /// `at:` of an `Array`, a `ByteArray` or a String inlined: the element
     /// the one-based `index` names of the object `object` names, a
     /// String's its code point. Every check
@@ -659,6 +665,7 @@ impl Node {
             | Node::FieldLoad { value, .. }
             | Node::IdentityCompare { value, .. }
             | Node::ClassOf { value, .. }
+            | Node::BuiltinClass { value, .. }
             | Node::IndexedLoad { value, .. }
             | Node::IndexedSize { value, .. }
             | Node::EliminatedBlock { value, .. } => Some(*value),
@@ -704,6 +711,7 @@ impl Node {
             | Node::FieldLoad { .. }
             | Node::FieldStore { .. }
             | Node::ClassOf { .. }
+            | Node::BuiltinClass { .. }
             | Node::IndexedLoad {
                 kind: LoadKind::Element(IndexedKind::Array),
                 ..
@@ -777,6 +785,7 @@ impl Node {
             | Node::FieldLoad { .. }
             | Node::IdentityCompare { .. }
             | Node::ClassOf { .. }
+            | Node::BuiltinClass { .. }
             | Node::IndexedLoad { .. }
             | Node::IndexedSize { .. }
             | Node::IndexedStore {
@@ -797,6 +806,7 @@ impl Node {
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
             | Node::StoreProgramCounter { .. }
+            | Node::BuiltinClass { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
             | Node::CurrentClass { from: source, .. }

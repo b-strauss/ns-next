@@ -437,7 +437,7 @@ impl BuiltinGuards {
 const FLOAT_DISPATCH_INDEX: usize = 4;
 
 /// The words after a boxed `Float`'s header: its class word and its one
-/// field, the double's bits (`allocate_float`, `set_float_class`).
+/// field, the double's bits (`allocate_float`, `set_float_header`).
 const BOXED_FLOAT_WORDS: usize = 2;
 
 /// The bit of `MachineWord::SafepointRequested` the VM's own request sets:
@@ -907,7 +907,7 @@ pub(crate) struct MachineLayout {
     /// the tag, and its decoding adds back (`Value::small_float`).
     pub(crate) small_float_exponent_offset: u64,
     /// The words after a boxed `Float`'s header: its class word and its
-    /// one field, the double's bits (`allocate_float`, `set_float_class`,
+    /// one field, the double's bits (`allocate_float`, `set_float_header`,
     /// `MacroAssembler::box_float`).
     pub(crate) boxed_float_words: usize,
     /// The header word's format bits of a `LargeInteger` and a boxed
@@ -7635,15 +7635,30 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// Records the kernel's `Array` class as the `ArrayClass` word, and
-    /// the header of an `Array` of no words, guarding on its application,
-    /// as the `ArrayHeader` word: what an allocation of an indirection
-    /// vector in machine code writes. A stored word is a handle, so the
-    /// step state calls this again whenever it rewrites the immediates'
-    /// classes (`Mutator::rewrite_machine_classes`).
-    pub(crate) fn set_array_class(&self, class: ClassReference<'gc>) {
-        let word = self.store(Value::object(class));
-        self.machine_words.set(MachineWord::ArrayClass, word.bits());
+    /// Records every builtin class, `classes` indexed by `BuiltinClass as
+    /// usize`, as its `BuiltinClassWord` -- what a builtin class's
+    /// accessor answers in machine code -- and the headers an allocation
+    /// of an `Array` and of a boxed `Float` in machine code write
+    /// (`set_array_header`, `set_float_header`). A stored word is a
+    /// handle, so the step state calls this again whenever it rewrites
+    /// the immediates' classes (`Mutator::rewrite_machine_classes`).
+    pub(crate) fn set_builtin_classes(&self, classes: &[ClassReference<'gc>]) {
+        debug_assert_eq!(classes.len(), BuiltinClass::ALL.len());
+        for (kind, class) in BuiltinClass::ALL.into_iter().zip(classes) {
+            let word = self.store(Value::object(*class));
+            self.machine_words
+                .set(MachineWord::BuiltinClassWord(kind), word.bits());
+        }
+        self.set_array_header(classes[BuiltinClass::Array as usize]);
+        self.set_float_header();
+    }
+
+    /// Records the header of an `Array` of no words, guarding on the
+    /// application of `class`, the kernel's `Array` class, as the
+    /// `ArrayHeader` word: what an allocation of an indirection vector in
+    /// machine code writes, its class word the `Array` class's
+    /// `BuiltinClassWord`.
+    fn set_array_header(&self, class: ClassReference<'gc>) {
         let header = Header::new(
             self.header_dispatch_id(class),
             Format::IndexablePointers,
@@ -7653,16 +7668,13 @@ impl<'gc> Heap<'gc> {
         self.machine_words.set(MachineWord::ArrayHeader, header.0);
     }
 
-    /// Records the kernel's `Float` class as the `FloatClass` word, and
-    /// the header of a boxed `Float` as the `FloatHeader` word -- the
-    /// whole header, its count included, guarding on the immediates'
+    /// Records the header of a boxed `Float` as the `FloatHeader` word --
+    /// the whole header, its count included, guarding on the immediates'
     /// float id as `allocate_float` writes it: what machine code's box of
     /// a result outside the `SmallFloat64` range writes
-    /// (`MacroAssembler::box_float`). Called with `set_array_class`, for
-    /// the same reason.
-    pub(crate) fn set_float_class(&self, class: ClassReference<'gc>) {
-        let word = self.store(Value::object(class));
-        self.machine_words.set(MachineWord::FloatClass, word.bits());
+    /// (`MacroAssembler::box_float`), its class word the `Float` class's
+    /// `BuiltinClassWord`.
+    fn set_float_header(&self) {
         let header = Header::new(
             self.immediate_dispatch_ids[FLOAT_DISPATCH_INDEX],
             Format::SixtyFourBit,
@@ -7678,7 +7690,7 @@ impl<'gc> Heap<'gc> {
     /// object of no words of each, guarding on its application, as the
     /// `ClosureHeader` and `FrameHeader` words: what `MakeClosure` writes
     /// in machine code, as `allocate_closure` and `allocate_frame` write
-    /// them. Called with `set_array_class`, for the same reason; nothing
+    /// them. Called with `set_builtin_classes`, for the same reason; nothing
     /// is recorded for a class the bootstrap has not built yet.
     pub(crate) fn set_reification_classes(&self, closure: ClassReference<'gc>) {
         let classes = [
@@ -7715,7 +7727,7 @@ impl<'gc> Heap<'gc> {
     /// `Mutator::new_future` writes them. The header stays 0 until then
     /// so that machine code never makes the first future, which must set
     /// the flag every check for a future reads. Called with
-    /// `set_array_class`, for the same reason, and once the first future
+    /// `set_builtin_classes`, for the same reason, and once the first future
     /// is made (`Mutator::note_futures_made`).
     pub(crate) fn set_future_class(&self, class: ClassReference<'gc>, made: bool) {
         let word = self.store(Value::object(class));
@@ -19363,7 +19375,7 @@ mod tests {
         let class = builtin_named_class(&mut heap, "Float", Some(BuiltinClass::Float));
         let activation = heap.activation_class.expect("frame_heap records one");
         set_guards_from(&mut heap, class, activation);
-        heap.set_float_class(class);
+        heap.set_float_header();
         let float = heap.allocate_float(class, 1e300);
         assert_eq!(
             heap.header(float).0,

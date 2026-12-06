@@ -61,8 +61,10 @@ Rust 1.100.0, edition 2024, seven crates:
   callee's machine code or a stub the cell names (`jit/sends.rs`,
   `jit/targets.rs`: polymorphic, megamorphic, accessor, a nested class's
   accessor -- on a private or `super` chain the guarded one, comparing
-  the receiver's guard with the one its entry recorded --, mirror method,
-  leaf, refusing, and the closure stubs, which enter a block's machine
+  the receiver's guard with the one its entry recorded --, a builtin
+  class's accessor, which loads the class's machine word
+  (`MachineWord::BuiltinClassWord`), mirror method, leaf, refusing, and
+  the closure stubs, which enter a block's machine
   code through the machine entry table, `heap/machine_entries.rs`; and
   the row stubs, each answering what its row's leaf answers for the cases
   it takes and continuing at the mirror method stub for every other

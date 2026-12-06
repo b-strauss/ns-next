@@ -213,6 +213,7 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::FieldStore { .. }
                 | Node::IdentityCompare { .. }
                 | Node::ClassOf { .. }
+                | Node::BuiltinClass { .. }
                 | Node::IndexedLoad { .. }
                 | Node::IndexedSize { .. }
                 | Node::IndexedStore { .. }
@@ -282,6 +283,7 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
         | Node::FieldStore { .. }
         | Node::IdentityCompare { .. }
         | Node::ClassOf { .. }
+        | Node::BuiltinClass { .. }
         | Node::IndexedLoad { .. }
         | Node::IndexedSize { .. }
         | Node::IndexedStore { .. }

@@ -1363,6 +1363,8 @@ struct AccessorStubs {
     /// The closure stub of `^<parameter> cull: self`, by
     /// `targets::parameter_stub_index` (`targets::ClosureStub::CullParameter`).
     culls: Vec<CodeOffset>,
+    /// The accessor of each builtin class, by `BuiltinClass as usize`.
+    builtin_classes: Vec<CodeOffset>,
 }
 
 /// Why a body was not compiled. It stays interpreted for good, but for a
@@ -3007,6 +3009,7 @@ impl JitState {
             || among(&accessors.parameters)
             || among(&accessors.nested_classes)
             || among(&accessors.guarded_nested_classes)
+            || among(&accessors.builtin_classes)
         {
             DeclinedStub::Accessor
         } else if among(&accessors.closure_values)
@@ -3948,6 +3951,7 @@ fn zone_with_paddings(
             closure_values: Vec::new(),
             values_of_parameters: Vec::new(),
             culls: Vec::new(),
+            builtin_classes: Vec::new(),
         },
     };
     zone.entry_stub = install(&mut zone, &stubs::assemble_entry_stub(Abi::host()).bytes).ok()?;
@@ -4047,6 +4051,11 @@ fn zone_with_paddings(
             .map(|offset| placed(*offset))
             .collect(),
         culls: entries.culls.iter().map(|offset| placed(*offset)).collect(),
+        builtin_classes: entries
+            .builtin_classes
+            .iter()
+            .map(|offset| placed(*offset))
+            .collect(),
     };
     zone.bodies_start = zone
         .next_offset
@@ -4427,7 +4436,9 @@ pub(crate) enum Stubbed<'method> {
 /// fast path activates a block -- a row that activates its receiver
 /// (`BlockPrimitive::Value`), `^<parameter> value` and `^<parameter>
 /// cull: self` of at most `SHIFTED_SLOTS` arguments -- through
-/// its closure stub (`targets::ClosureStub`); a private or
+/// its closure stub (`targets::ClosureStub`); a builtin class's accessor
+/// through its class's stub, which loads the class from the machine
+/// words; a private or
 /// `super` slot accessor through its field's guarded stub, which makes
 /// the guard check's first compare inline and goes on to the leaf stub
 /// for the rest; a nested class's accessor on a public or protected
@@ -4435,8 +4446,8 @@ pub(crate) enum Stubbed<'method> {
 /// chain through its hidden slot's guarded stub, which compares the guard
 /// the entry recorded as a guarded getter does; a getter or setter past
 /// the stubs' fields, a nested class accessor past them or with no slot
-/// recorded, a builtin class's accessor and a primitive that is a mirror
-/// send of a leaf-safe row through the leaf stub. `None` for every other
+/// recorded and a primitive that is a mirror send of a leaf-safe row
+/// through the leaf stub. `None` for every other
 /// -- a row that is not leaf-safe, a quick method activating a block at a
 /// send of more arguments than a closure stub shifts past, a
 /// `doesNotUnderstand:` handler -- and where there is no zone: the
@@ -4482,7 +4493,9 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
                         .map_or(act, |entry| address(*entry)),
                 )
             }
-            Some(MethodFastPath::BuiltinClass(_)) => Some(act),
+            Some(MethodFastPath::BuiltinClass(class)) => {
+                Some(address(zone.accessors.builtin_classes[class as usize]))
+            }
             // A row that activates its receiver, a closure, with the send's
             // arguments.
             Some(MethodFastPath::Mirror(row))
@@ -14330,6 +14343,7 @@ mod cross_assembly_tests {
             closure_values,
             values_of_parameters,
             culls,
+            builtin_classes,
         } = entries;
         let offsets = [
             getters,
@@ -14344,6 +14358,7 @@ mod cross_assembly_tests {
             closure_values,
             values_of_parameters,
             culls,
+            builtin_classes,
         ]
         .into_iter()
         .flatten()

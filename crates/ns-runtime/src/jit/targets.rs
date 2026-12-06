@@ -54,6 +54,7 @@ use crate::interpreter::inline_cache::cells::{
 use crate::interpreter::inline_cache::{RULE_TAG_BITS, RULE_TAG_LEXICAL, RULE_TAG_MASK};
 use crate::mixin::AccessorKind;
 use crate::trace_events::Annotation;
+use crate::types::BuiltinClass;
 
 /// The bytes of a word.
 const WORD_BYTES: i32 = 8;
@@ -568,6 +569,8 @@ pub(crate) struct AccessorEntries {
     /// The closure stub of `^<parameter> cull: self`, by
     /// `parameter_stub_index`.
     pub(crate) culls: Vec<u32>,
+    /// The accessor of each builtin class, by `BuiltinClass as usize`.
+    pub(crate) builtin_classes: Vec<u32>,
 }
 
 /// The stubs a cell names for a target that is no method with code
@@ -589,6 +592,9 @@ pub(crate) struct AccessorEntries {
 ///   (`MacroAssembler::store_with_barrier_at`), and the receiver;
 /// - a quick method's constant, its receiver or its parameter
 ///   (`MethodFastPath::Constant`, `Receiver`, `Parameter`);
+/// - a builtin class's accessor (`MethodFastPath::BuiltinClass`): the
+///   class's `BuiltinClassWord`, which the step state rewrites after
+///   every mover, as `act` answers the class from its table;
 /// - a method whose fast path is a leaf-safe mirror row
 ///   (`MethodFastPath::Mirror`): the mirror method leaf
 ///   (`Leaf::MirrorMethod`) runs the row's leaf on the receiver, handed
@@ -625,10 +631,10 @@ pub(crate) struct AccessorEntries {
 ///   a private or `super` slot accessor or nested class accessor whose
 ///   guard differs from the recorded one, one whose field is past the
 ///   stubs' and any nested class accessor whose slot is, a setter past
-///   `SETTER_STUBS`, a primitive that is a mirror send of a leaf-safe row,
-///   a builtin class's accessor: the leaf runs `act`'s arm through the
-///   shim (`Leaf::Act`) and answers its value, or the word no value is
-///   when the arm would answer anything else, before it changed anything.
+///   `SETTER_STUBS`, a primitive that is a mirror send of a leaf-safe row:
+///   the leaf runs `act`'s arm through the shim (`Leaf::Act`) and answers
+///   its value, or the word no value is when the arm would answer
+///   anything else, before it changed anything.
 ///
 /// Every decline -- a receiver the getter's or the setter's check
 /// refuses, the word no value is from the mirror method leaf or the leaf
@@ -754,6 +760,18 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     assembler.enter_called();
     assembler.move_register(answer, receiver);
     assembler.return_();
+    let builtin_classes: Vec<Label> = BuiltinClass::ALL
+        .into_iter()
+        .map(|class| {
+            let assembler = macro_assembler.assembler();
+            let entry = assembler.label();
+            assembler.bind(entry);
+            assembler.enter_called();
+            macro_assembler.load_builtin_class(answer, class);
+            macro_assembler.assembler().return_();
+            entry
+        })
+        .collect();
     // The getter: `instance_field`'s checks, then the load; and a nested
     // class's accessor: the getter's, then whether the slot holds the
     // class, an object -- not nil, and not the `SmallInteger` of a
@@ -980,6 +998,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         closure_values: closure_values.into_iter().map(offset).collect(),
         values_of_parameters: values_of_parameters.into_iter().map(offset).collect(),
         culls: culls.into_iter().map(offset).collect(),
+        builtin_classes: builtin_classes.into_iter().map(offset).collect(),
     };
     (assembled, entries)
 }

@@ -412,6 +412,7 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::FieldLoad { .. }
         | Node::FieldStore { .. }
         | Node::ClassOf { .. }
+        | Node::BuiltinClass { .. }
         | Node::EliminatedBlock { .. } => None,
     }
 }
@@ -1044,6 +1045,11 @@ impl Emitter<'_> {
                         .temporary(macro_assembler.roles().integer_temporaries().left);
                     macro_assembler.load_class(class, object);
                     macro_assembler.move_register(target, class);
+                }
+            }
+            Node::BuiltinClass { value, class } => {
+                if let Some(target) = defined_in(*value) {
+                    body.macro_assembler.load_builtin_class(target, *class);
                 }
             }
             Node::IndexedLoad {

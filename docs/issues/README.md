@@ -308,7 +308,7 @@ and that the index is current.
 | [65](0065-a-bodys-budget-and-a-sites-trapped-bit.md) | A body's budget and a site's trapped bit are shared by every key of the body | performance | jit | P3 |
 | [66](0066-a-method-bodys-keyed-copies-are-searched-linearly.md) | A method body's keyed copies are searched linearly | performance | jit, memory | P3 |
 | [67](0067-speculations-tests-run-long-under-stress-pairs-skip.md) | Speculation's tests run long under stress pairs, skip a pin, or cannot fail on their own | missing-test | jit, tooling | P3 |
-| [69](0069-a-builtin-classs-accessor-a-block-activating-quick.md) | Outer sends of fixed structure, a builtin class's accessor, a block-activating quick method and a checked arm are sent, not expressed | performance | jit | P3 |
+| [69](0069-a-builtin-classs-accessor-a-block-activating-quick.md) | Outer sends of fixed structure, a block-activating quick method and a checked arm are sent, not expressed | performance | jit | P3 |
 | [70](0070-a-lazy-slots-getter-and-with-a-future.md) | A lazy slot's getter and `==` with a future trap again at every such instance | performance | jit | P3 |
 | [71](0071-the-barrier-of-an-inlined-setter-or-atput.md) | The barrier of an inlined setter or `at:put:` calls its leaf out of line and spills every live value | performance | jit, memory | P3 |
 | [72](0072-an-optimized-caller-is-never-recompiled-to-inline.md) | An optimized caller is never recompiled to inline a callee that became hot later | performance | jit | P3 |

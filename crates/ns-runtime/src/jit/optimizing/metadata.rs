@@ -534,6 +534,7 @@ fn replay(
                 | Node::FieldStore { .. }
                 | Node::IdentityCompare { .. }
                 | Node::ClassOf { .. }
+                | Node::BuiltinClass { .. }
                 | Node::IndexedLoad { .. }
                 | Node::IndexedSize { .. }
                 | Node::IndexedStore { .. }

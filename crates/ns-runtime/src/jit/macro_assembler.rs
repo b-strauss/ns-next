@@ -25,6 +25,7 @@ use super::stubs::{BlockWord, ExitKind};
 use crate::bytecode::IntegerOperation;
 use crate::heap::machine_words::{MachineWord, MachineWords};
 use crate::trace_events::{Annotation, Architecture};
+use crate::types::BuiltinClass;
 
 /// How far a display's depth is shifted to be its entry's byte offset:
 /// an entry is one word (`mixin::Display::primary`).
@@ -2008,7 +2009,7 @@ impl MacroAssembler {
     /// `header :=` the header word of an `Array` of `word_count` words
     /// after its header (`MachineWord::ArrayHeader`, the count's bits
     /// added), and `class_word :=` the `Array` class's word
-    /// (`MachineWord::ArrayClass`): what `MakeVector`'s allocation writes,
+    /// (`MachineWord::BuiltinClassWord`): what `MakeVector`'s allocation writes,
     /// as `Heap::allocate_nil_array` writes it. Clobbers the flags and the
     /// idiom scratch register.
     pub(crate) fn load_array_header_and_class(
@@ -2019,7 +2020,10 @@ impl MacroAssembler {
     ) {
         self.load_header_and_class(
             (header, MachineWord::ArrayHeader),
-            (class_word, MachineWord::ArrayClass),
+            (
+                class_word,
+                MachineWord::BuiltinClassWord(BuiltinClass::Array),
+            ),
             word_count,
         );
     }
@@ -2333,7 +2337,8 @@ impl MacroAssembler {
 
     /// `object :=` a new boxed `Float` holding the double in `source`, in
     /// eden through `bump_allocate`'s bump and count, its header the
-    /// `FloatHeader` word and its class word the `FloatClass` word, as
+    /// `FloatHeader` word and its class word the `Float` class's
+    /// `BuiltinClassWord`, as
     /// `Heap::allocate_float` writes it; or a jump to `slow`, nothing
     /// written, when eden has no room under its limit. The object is new,
     /// so its stores need no barrier. `source` is kept; clobbers the
@@ -2363,7 +2368,10 @@ impl MacroAssembler {
         let assembler = &mut self.assembler;
         for (displacement, word) in [
             (layout.header_displacement, MachineWord::FloatHeader),
-            (layout.class_word_displacement, MachineWord::FloatClass),
+            (
+                layout.class_word_displacement,
+                MachineWord::BuiltinClassWord(BuiltinClass::Float),
+            ),
         ] {
             assembler.load(
                 Width::Word64,
@@ -3526,6 +3534,15 @@ impl MacroAssembler {
     pub(crate) fn load_machine_words(&mut self, target: Register) {
         let machine_words = self.block_word(BlockWord::MachineWords);
         self.assembler.load(Width::Word64, target, machine_words);
+    }
+
+    /// `destination :=` the class object of the builtin `class`, as the
+    /// class word of an object stores it (`MachineWord::BuiltinClassWord`):
+    /// what a builtin class's accessor answers. Keeps the flags.
+    pub(crate) fn load_builtin_class(&mut self, destination: Register, class: BuiltinClass) {
+        self.load_machine_words(destination);
+        let word = Self::machine_word(destination, MachineWord::BuiltinClassWord(class));
+        self.assembler.load(Width::Word64, destination, word);
     }
 
     /// The machine word `word`, given the machine words' address in

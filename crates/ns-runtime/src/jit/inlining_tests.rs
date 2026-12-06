@@ -1980,6 +1980,89 @@ fn integer_rows_go_to_the_send_at_their_edges() {
     }
 }
 
+/// `arrayClass` answers `Object`'s accessor `Array`, whose fast path is
+/// the builtin class, and `run` makes an Array of two with it in a loop.
+const BUILTIN_CLASS_ACCESSOR: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new () (
+      arrayClass = (
+        ^Array
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (self arrayClass new: 2) size.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// A builtin class's accessor is expressed in optimized code: the graph
+/// of `arrayClass` loads the `Array` class from the machine words as a
+/// simple node, and sends nothing, and the optimized code answers as the
+/// interpreter.
+// spec: vm.machine.class-words-rewritten
+#[test]
+fn a_builtin_class_accessor_is_expressed() {
+    use crate::jit::optimizing::graph::Node;
+    use crate::jit::optimizing::plan::{Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+    use crate::types::BuiltinClass;
+
+    let (mut interpreted, _, subject) = subject_of(BUILTIN_CLASS_ACCESSOR, false);
+    assert_eq!(send_for_integer(&mut interpreted, &subject, "run"), 6000);
+    let (mut interpreter, class, instance) = subject_of(BUILTIN_CLASS_ACCESSOR, true);
+    assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 6000);
+    let (loads, sends) = interpreter.enter(|mutator| {
+        let code = crate::interpreter::method_code(
+            mutator,
+            &class,
+            MethodSide::Instance,
+            Symbol::intern("arrayClass"),
+        )
+        .expect("the method");
+        let base = mutator.caches.known_base(&code).expect("it ran");
+        let tree = SnapshotTree::take(
+            &code,
+            &mut mutator.heap,
+            &mutator.caches,
+            base,
+            None,
+            &Limits::STANDARD,
+        );
+        let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
+        let graph = crate::jit::optimizing::build::build_inlined(
+            &tree,
+            &planned,
+            crate::jit::optimizing::Speculation::Traps,
+        );
+        let nodes = || graph.blocks.iter().flat_map(|block| &block.nodes);
+        let loads = nodes()
+            .filter(|node| {
+                matches!(
+                    node,
+                    Node::BuiltinClass {
+                        class: BuiltinClass::Array,
+                        ..
+                    }
+                )
+            })
+            .count();
+        let sends = nodes()
+            .filter(|node| {
+                matches!(node, Node::Frame { instruction, .. } if instruction.argument_slots().is_some())
+            })
+            .count();
+        (loads, sends)
+    });
+    assert_eq!(loads, 1, "the accessor is the class's load");
+    assert_eq!(sends, 0, "nothing is sent");
+}
+
 /// `store:` stores a young `Array` into the `item` slot of `holder`
 /// through the setter its optimized copy inlines, which `run` compiles;
 /// `storeLast` stores one more, and `check` reads it back.

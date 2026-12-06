@@ -323,7 +323,7 @@ pub(crate) enum AlwaysInlined {
     Receiver,
     /// `^` the argument at this position.
     Parameter(u8),
-    /// A builtin class's accessor.
+    /// A builtin class's accessor: the class, read from its machine word.
     BuiltinClass(BuiltinClass),
     /// `^<parameter> value`: a closure argument at this position
     /// activated, anything else the method sent (`MethodFastPath`).

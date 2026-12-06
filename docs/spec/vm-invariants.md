@@ -2947,10 +2947,11 @@ the run loop holds exclusively while it runs, is undefined behaviour
 invisible to every processor, and no sanitizer runs machine code.
 
 r[vm.machine.class-words-rewritten]
-The class objects machine code writes into new objects and compares
-against -- the immediates' classes, the array, float, closure, frame and
-future classes, held among the machine words as stored words the
-collector does not trace -- are rewritten after every scavenge,
+The class objects machine code writes into new objects, answers for a
+builtin class's accessor and compares against -- the immediates'
+classes, every builtin class, and the closure, frame and future classes,
+held among the machine words as stored words the collector does not
+trace -- are rewritten after every scavenge,
 compaction, move and bulk forward, and the words handed between machine
 code and a leaf are read only right after they are written, with no
 collection between.

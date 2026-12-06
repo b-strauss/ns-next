@@ -63,6 +63,7 @@ use crate::heap::{ApplicationIndex, Immediate};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
 use crate::jit::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use crate::mixin::{DispatchId, QuickConstant};
+use crate::types::BuiltinClass;
 
 use super::Speculation;
 use super::graph::{
@@ -810,6 +811,8 @@ enum Expressed {
     ConstantIdentity,
     /// `class`.
     ClassOf,
+    /// A builtin class's accessor: the class.
+    BuiltinClass(BuiltinClass),
     /// `at:`.
     IndexedLoad(LoadKind),
     /// `size`.
@@ -1526,9 +1529,9 @@ impl Laying<'_, '_> {
     /// leave to the interpreter -- is expressed only in a copy that
     /// speculates, at a site that never trapped: a copy that speculates
     /// nothing never traps, and a check that failed at the site once would
-    /// fail again. A builtin class's accessor answers what the heap's
-    /// tables name, which no simple node reads, and `^<parameter> value`
-    /// and `cull:` activate a block, a scope of its own: both are sent.
+    /// fail again. `^<parameter> value` and `cull:` activate a block, a
+    /// scope of its own, and are sent; a builtin class's accessor is its
+    /// class's machine word, which a simple node reads.
     /// `SmallInteger` arithmetic is not expressed at a fast path's
     /// fallback send, where the same test already failed: there a row
     /// that also takes a `Float` argument is its mixed operation alone.
@@ -1566,6 +1569,7 @@ impl Laying<'_, '_> {
                 QuickConstant::Nil => Immediate::NIL.bits(),
             }),
             AlwaysInlined::Receiver => Expressed::Receiver,
+            AlwaysInlined::BuiltinClass(class) => Expressed::BuiltinClass(class),
             AlwaysInlined::Parameter(position) if usize::from(position) < argument_count => {
                 Expressed::Parameter(usize::from(position))
             }
@@ -1584,7 +1588,6 @@ impl Laying<'_, '_> {
             | AlwaysInlined::SlotStore { .. }
             | AlwaysInlined::LazyGetter { .. }
             | AlwaysInlined::Parameter(_)
-            | AlwaysInlined::BuiltinClass(_)
             | AlwaysInlined::ValueOfParameter(_)
             | AlwaysInlined::CullParameter(_) => return None,
         };
@@ -3544,6 +3547,13 @@ impl<'flat> Builder<'flat> {
                     value,
                     object: receiver,
                 });
+                value
+            }
+            Expressed::BuiltinClass(class) => {
+                let value = self.new_value(None);
+                self.blocks[block]
+                    .nodes
+                    .push(Node::BuiltinClass { value, class });
                 value
             }
             Expressed::IndexedLoad(kind) => {

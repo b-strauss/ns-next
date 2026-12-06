@@ -13711,9 +13711,11 @@ each trap runs the send again, whose error the interpreter raises.
 At an `IntegerBinary`'s fallback send, where its test already failed,
 a `SmallInteger` row is its mixed operation alone. Two `NaN`s' sum
 carries the left operand's payload in machine code and LLVM's choice in
-the leaf; no program text depends on a `NaN`'s payload. Sent, not
-expressed: a builtin class's accessor, whose class only the heap's
-tables name; and `^<parameter> value` and `cull:`. **The accesses need
+the leaf; no program text depends on a `NaN`'s payload. A builtin
+class's accessor is a `Node::BuiltinClass`, a simple node that loads the
+class's machine word (`BuiltinClassWord`, "The machine words" below),
+rewritten after every mover as `act` reads the builtin classes' table.
+Sent, not expressed: `^<parameter> value` and `cull:`. **The accesses need
 no guard**:
 the field the lookup resolved the accessor to for the arm's receiver
 application -- and an inlined scope's own-slot read, at the plan's base
@@ -13756,8 +13758,8 @@ a block handed on through a local loses its inlining bonus;
 `ValueOfParameter` and `CullParameter` stay sends and weigh as cheap as
 an accessor;
 [issue 69](../issues/0069-a-builtin-classs-accessor-a-block-activating-quick.md),
-outer sends of fixed structure, a builtin class's accessor, a
-block-activating quick method and a checked arm are sent, not expressed.
+outer sends of fixed structure, a block-activating quick method and a
+checked arm are sent, not expressed.
 
 ### Inlined scopes in the frame
 
@@ -14737,7 +14739,8 @@ the baseline JIT's foundation moved" that of the first two.
   inline (`r[vm.machine.allocation-as-interpreter]`; block word `EdenCursor`,
   22; `MacroAssembler::bump_allocate`) against the limit the interpreter's
   fast path bumps against, writes the header and the class word from the
-  machine words `ArrayHeader` and `ArrayClass`, counts the object in
+  machine words `ArrayHeader` and the `Array` class's `BuiltinClassWord`,
+  counts the object in
   `MachineAllocations` and fills its fields with nil (`nil_fill`); past the
   limit, or for a block at or past the large-object threshold, it calls
   `Leaf::Allocate`, which places the object as the interpreter's cold path
@@ -15183,8 +15186,10 @@ sends and the inline caches in machine code.
   came from the miss leaf, whose guard check runs as `act` runs it,
   straight from the site's entry when the send hit its site's own cell
   directly, answering a nested class already made and declining one to
-  make (`nested::made_class`), a primitive that is a leaf-safe mirror send,
-  a builtin class's accessor; and the refusing stub, which exits so that the interpreter runs
+  make (`nested::made_class`), and a primitive that is a leaf-safe mirror
+  send; a builtin class's accessor, whose stub loads the class's machine
+  word (`BuiltinClassWord`, "The machine words" below); and the refusing
+  stub, which exits so that the interpreter runs
   the send. Every decline refuses the call before anything is written
   (`r[vm.machine.decline-before-write]`). A stub stores into no frame
   (`r[vm.machine.stub-acts-as-interpreter]`). A send enters its callee with its
@@ -15809,26 +15814,34 @@ application id table"); the objects machine code's inline bump placed since
 the heap last counted them (`MachineAllocations`: one add per allocation,
 which the heap folds into its own counts before a scavenge or a compaction
 recounts them and adds when it reports them, so that its counts stay the
-interpreter's); and the kernel's `Array` class as a stored word and the header
-of an `Array` of no words (`ArrayClass`, `ArrayHeader`, rewritten with the
-immediates' classes), what `MakeVector`'s allocation writes; and the kind tag
+interpreter's); the header of an `Array` of no words (`ArrayHeader`,
+rewritten with the immediates' classes), what `MakeVector`'s allocation
+writes beside the `Array` class's word; and the kind tag
 of the initializer the initializer leaf decided (`CalleeKind`), which the
 callee's prologue adds to its flags word, read only right after it was
 written; the class words and the headers of an empty closure, frame object and
 future (`ClosureClass`, `ClosureHeader`, `FrameClass`, `FrameHeader`,
 `FutureClass`, `FutureHeader`), what `MakeClosure`, its reification of the
 frame and `MakeFuture` write, the future's header 0 until the heap has made a
-future, which only Rust records; the kernel's `Float` class as a stored word
-and the whole header of a boxed `Float` (`FloatClass`, `FloatHeader`,
-rewritten with the immediates' classes), what machine code's box of a result
-outside the `SmallFloat64` range writes; the code table's epoch
+future, which only Rust records; the whole header of a boxed `Float`
+(`FloatHeader`, rewritten with the immediates' classes), what machine code's
+box of a result outside the `SmallFloat64` range writes beside the `Float`
+class's word; every builtin class as a stored word (`BuiltinClassWord(class)`,
+one a class in `BuiltinClass::ALL`'s order, written by
+`Heap::set_builtin_classes` and rewritten with the immediates' classes), what
+a builtin class's accessor answers in machine code -- its stub's load and
+optimized code's `Node::BuiltinClass` -- and the class words an `Array`'s and
+a boxed `Float`'s allocation writes, while the closure's, the frame object's
+and the future's class words stay apart, since what their setters record
+decides more than the class; the code table's epoch
 (`CodeTableEpoch`), which a closure site and an outer-local site compare
 theirs with; the rows of the machine entry table committed
 (`MachineEntryRows`), which a closure stub compares a code id with; and the
 closure and its depth count an interpreter's `value` send hands the closure
 call stub (`CalleeClosure`, `CalleeCounted`), read only right after they were
-written. The area keeps room for the later stages' words (40 words, 37 of them
-taken). Eden's top and limit, which machine code bumps in place, are not among
+written. The area keeps room for the later stages' words (80 words, 73 of them
+taken, the two that held the `Array` and the `Float` class before every
+builtin class had its word among the free ones). Eden's top and limit, which machine code bumps in place, are not among
 them: they are the object space reservation's own cursor, which lies in an
 allocation of `ns-memory`'s for the same reason (`ns_memory::SharedCursor`;
 [memory.md](memory.md), "The memory layer"), and which machine code reaches
@@ -16327,7 +16340,8 @@ or more, and a result to box with eden full. The goldens under
   `is_small_float_bits` states -- Cog's
   `genJumpNotSmallFloatValueBits:scratch:` (`:16055-16091`) -- and
   boxes any other through eden's bump (`box_float`), writing the
-  `FloatHeader` and `FloatClass` machine words as `Heap::allocate_float`
+  `FloatHeader` and the `Float` class's `BuiltinClassWord` machine words
+  as `Heap::allocate_float`
   writes them, a new object's stores needing no barrier: Cog's
   `genInstantiateFloatValue:into:scratchReg:scratchReg:mayFail:`
   (`:15911-15985`) and Maglev's `Float64ToTagged`, which allocates its
