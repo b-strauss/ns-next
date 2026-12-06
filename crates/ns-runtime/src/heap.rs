@@ -7055,8 +7055,12 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Whether an application turned `Irregular` and its initializer cells
-    /// were not vacated since: a debug build's check at every use of an
-    /// initializer cell.
+    /// were not vacated since: read by the interpreter's initializer hit,
+    /// which vacates the cells instead of reading one
+    /// (`Mutator::initializer_hit`). Machine code compares its records
+    /// without reading it, so every path that leaves it set vacates before
+    /// code runs again -- the crate's own changes of a class object at
+    /// once, a host's at the end of its entry (`Interpreter::enter`).
     pub(crate) fn irregular_pending(&self) -> bool {
         self.irregular_pending
     }

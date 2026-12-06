@@ -1253,6 +1253,46 @@ mod tests {
         interpreter.enter(|mutator| mutator.caches.initializer_site_shapes())
     }
 
+    /// A host that changes a class object in place through a public class
+    /// setter turns its application `Irregular`, which machine code's
+    /// inline compare of a record never reads: its entry vacates every
+    /// initializer cell before it ends, so that no record of the chain as
+    /// it was is taken again.
+    // spec: vm.dispatch.invalidation-after-change
+    #[test]
+    fn a_hosts_class_setter_vacates_the_initializer_cells_by_the_end_of_its_entry() {
+        let (mut interpreter, instance) = loaded(APPLIED);
+        make(&mut interpreter, &instance, 20);
+        if !stressed() {
+            assert!(
+                !shapes(&mut interpreter).is_empty(),
+                "the run filled an initializer site"
+            );
+        }
+        interpreter.enter(|mutator| {
+            let crate::ValueKind::Object(object) = mutator.fetch(&instance).kind() else {
+                panic!("the module's instance is an object");
+            };
+            let class = mutator.heap().object_class(object);
+            let superclass = mutator
+                .heap()
+                .class_superclass(class)
+                .expect("the module's class has a superclass");
+            assert!(mutator.heap_mut().class_set_superclass(class, superclass));
+            assert!(
+                mutator.heap().irregular_pending(),
+                "the setter turned the module's application irregular"
+            );
+        });
+        assert!(!interpreter.enter(|mutator| mutator.heap().irregular_pending()));
+        assert!(
+            shapes(&mut interpreter).is_empty(),
+            "the entry left an initializer entry"
+        );
+        assert_eq!(interpreter.verify_cells(), Ok(()));
+        make(&mut interpreter, &instance, 20);
+    }
+
     /// Nine `<:` clauses over three declarations, each level adding a
     /// slot, so that every invocation of the chain enters the level it
     /// starts at or the one its clause names.

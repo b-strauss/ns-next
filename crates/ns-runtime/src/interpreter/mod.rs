@@ -978,9 +978,20 @@ impl Interpreter {
     ///     let _ = interpreter.send(&three, Symbol::intern("printString"), &[]);
     /// });
     /// ```
+    ///
+    /// A host may change a class object in place through `Heap`'s public
+    /// class setters, which turns its application `Irregular`; machine
+    /// code compares an initializer record inline and never reads that
+    /// pending change, so the entry vacates the initializer cells before
+    /// it ends, before any code can run again
+    /// (`Mutator::vacate_for_irregular_applications`).
     #[inline(always)]
     pub fn enter<R>(&mut self, body: impl for<'gc> FnOnce(&mut Mutator<'gc>) -> R) -> R {
-        self.world.enter(body)
+        self.world.enter(|mutator| {
+            let answer = body(mutator);
+            mutator.vacate_for_irregular_applications();
+            answer
+        })
     }
 
     /// Roots an immediate -- `nil`, a Boolean or a `SmallInteger` -- a host

@@ -1634,8 +1634,11 @@ install's commit -- vacates every initializer cell when an application
 turned `Irregular` (`Mutator::vacate_for_irregular_applications`), or, at
 a commit's end, when one that was `Regular` is judged otherwise or with
 another factory, which
-the first use of a cell also does, since an application can turn while a
-cell is warm.
+the interpreter's first use of a cell also does, since an application can
+turn while a cell is warm; a host that changes a class object through one
+of `Heap`'s public setters has the cells vacated at the end of its entry
+(`Interpreter::enter`), since machine code compares a record inline
+without reading whether an application turned.
 
 **A record holds what its decision read, and no more** (decided with the
 user on 2026-12-04). `InitializeInstance`'s and `InitializeSuperclass`'s
