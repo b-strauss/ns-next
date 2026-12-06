@@ -5,7 +5,7 @@ areas: [jit, tooling]
 priority: P2
 status: open
 opened: 2026-12-06
-origin: "The placement policy decided with the user on 2026-12-06 in four decisions, after the profile's findings; the batch put back behind hot swap's batch B the same day"
+origin: "The placement policy decided with the user on 2026-12-06 in four decisions, after the profile's findings; the batch left unscheduled the same day"
 related: [245, 410, 411]
 ---
 

@@ -25,20 +25,6 @@ plan of its own; batch C, developing a whole application in the debugger from an
 empty world, follows it ([issue
 2](issues/0002-a-whole-application-cannot-be-developed-in-the.md)).
 
-**A placement policy for the code zone** (decided with the user on 2026-12-06
-in four decisions, and put back behind hot swap's batch B the same day; [issue
-409](issues/0409-machine-code-lands-in-the-code-zone-wherever.md);
-[execution.md](design/execution.md), "Where machine code lands"): every body's
-start, every loop head in both tiers and every stub the zone installs on its
-own aligned to 64 bytes, padded with NOPs, on x64 and AArch64 alike and with no
-switch by processor; measured on its spread over a sweep of zone paddings and
-on its speed against the median of `master`'s sweep, and the protocol's
-paddings made multiples of 64 afterwards. What depends on the processor is
-[issue 410](issues/0410-code-placement-takes-no-account-of-the-processor.md),
-a condition on a loop's frequency [issue
-411](issues/0411-a-loop-head-is-aligned-however-rarely-it.md). It needs a plan
-of its own.
-
 **The debugger's stage 6: hot swap, then edit-and-continue of running
 activations, and `ActivationMirror` for programs** (decided with the user on
 2026-11-11: the debugger goes on before road step 9 resumes;
