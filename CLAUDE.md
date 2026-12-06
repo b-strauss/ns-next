@@ -653,10 +653,12 @@ a shared runner's numbers show a large regression, never a small change
 
 Read `docs/design/README.md` first — it maps the living design documents and says
 how much of each aspect exists. `docs/PROGRESS.md` is the milestone chronology.
-`docs/OPEN-WORK.md`'s "Next" names the next piece of work, and the rest of it
-lists everything still to be done: remove an item when work closes it, add one
-when a review, measurement or design leaves something open that belongs to a
-future topic or to none the branch works on. A finding the branch's own work
+`docs/OPEN-WORK.md`'s "Next" names the next piece of work, `docs/ROADMAP.md`
+the road to a high-performance VM, and `docs/issues/` everything else still to
+be done, one file an issue (`docs/issues/README.md`): file one when a review,
+measurement or design leaves something open that belongs to a future topic or
+to none the branch works on, and close one -- its file kept, its header saying
+`status: closed`, when and by what -- in the commit whose work closes it. A finding the branch's own work
 caused that belongs to its topic -- a small defect, a missing test, a gap a
 review names -- is fixed on that branch before it is merged, not written there,
 Minors and a re-review's residuals included, each residual by one more fix
@@ -1070,7 +1072,8 @@ carries on from any exit (`r[vm.machine.observers-after-exit]`,
 `Send` as deep as the chain is long, and every chain length is valid
 Newspeak, so no depth guard bounds it: never recurse along a receiver —
 walk `Send::receiver_chain`; `Send` drops itself iteratively. The compiler
-still recurses (`OPEN-WORK.md`) (`frontend.md`, "Recovery", rule 7).
+still recurses (`docs/issues/0277-valid-method-whose-body-is-one-long-chain.md`)
+(`frontend.md`, "Recovery", rule 7).
 
 ## Working in this repository
 
@@ -1275,9 +1278,10 @@ and Are We Fast Yet (`benchmarks/are-we-fast-yet/java/`).
   aspect rather than adding a dated one. Plans live in
   `docs/superpowers/plans/` as `YYYY-MM-DD-HHMM-<name>.md` and are left as
   written once complete.
-- Documentation other than a plan describes the current state — `PROGRESS.md`
-  and `OPEN-WORK.md` included. A statement no longer true is deleted or
-  rewritten, never labelled historical. A reason still true stays.
+- Documentation other than a plan describes the current state — `PROGRESS.md`,
+  `OPEN-WORK.md`, `ROADMAP.md` and an issue's motivation included. A
+  statement no longer true is deleted or rewritten, never labelled
+  historical. A reason still true stays.
 - Before a branch is merged, a fresh session must be able to start from the
   documentation alone (the `finishing-a-batch` skill checks it).
 - A Newspeak module inline in a test is an `indoc! {"…"}` (or `formatdoc!`),

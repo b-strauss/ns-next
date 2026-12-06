@@ -1,17 +1,10 @@
 # ns-next — Open work
 
-Everything that is still to be done, in one list. Each item says what is
-open, why it matters, and where it is explained; the mechanism itself is
-described in the design document named, under its `Planned:` heading where
-it has one ([design/README.md](design/README.md), "How to read these
-documents"). [PROGRESS.md](PROGRESS.md) records when things were done; this
-file records what is not.
-
-Keep it current: remove an item in the same batch that closes it, and add one
-whenever a review, a measurement or a design discussion leaves something open.
-Code references of the items dated before 2026-09-30 were checked against
-the tree on 2026-09-28; those of the items dated 2026-09-30 to 2026-10-04
-when they were written.
+What comes next, under "Next", naming its issues. Everything else still to
+be done is in [issues/](issues/README.md), one file an issue, and the order of
+the large steps in [ROADMAP.md](ROADMAP.md); [PROGRESS.md](PROGRESS.md)
+records what was done and when. Keep "Next" current: when its work is done,
+it names the next piece of work.
 
 ## Next
 

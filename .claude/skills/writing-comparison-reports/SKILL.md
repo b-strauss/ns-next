@@ -83,8 +83,7 @@ verdicts are not softened for an audience.
    subagent with what is missing.
 5. **Report to the user**, in German: each report's path, its five
    lessons in one line each, and any defect a report found in ns-next.
-   Nothing else changes: no repository document, no `OPEN-WORK.md`
-   entry, no issue, no fix. What becomes work is the user's next step.
+   Nothing else changes: no repository document, no issue, no fix. What becomes work is the user's next step.
 
 ### Rules for every report
 
