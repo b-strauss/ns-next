@@ -415,9 +415,11 @@ pub(crate) enum Node {
     /// addresses own slots: its own-slot templates check the receiver's
     /// level once and record it. Emits no call.
     ResetOwnSlotGuard,
-    /// The program counter of a send at `program_counter` of the body's
-    /// own scope, which the copy inlined, stored into the frame's program
-    /// counter word, as the interpreter's send stores it: only in an
+    /// The program counter of an instruction at `program_counter` of the
+    /// body's own scope at which the interpreter stores it -- a send the
+    /// copy inlined, a `MakeClosure` whose block it eliminated -- stored
+    /// into the frame's program counter word, as the interpreter stores
+    /// it: only in an
     /// optimized twin, whose reified frame's divorce, and the exit's walk,
     /// read it (`build::build_inlined_copy`). Emits no call.
     StoreProgramCounter { program_counter: u32 },

@@ -302,6 +302,18 @@ impl SnapshotInstruction {
         convert(instruction, &mut |_| None)
     }
 
+    /// Whether the interpreter stores the instruction's program counter on
+    /// every path through it (`Instruction::stores_program_counter`), a
+    /// `MakeClosure` among them.
+    pub(crate) fn stores_program_counter(&self) -> bool {
+        match self {
+            SnapshotInstruction::MakeClosure { .. } => true,
+            other => other
+                .unsnapshot()
+                .is_some_and(|instruction| instruction.stores_program_counter()),
+        }
+    }
+
     /// The instruction as the interpreter's own form, which the register
     /// queries of `bytecode.rs` answer for; `None` for a `MakeClosure`,
     /// whose block the snapshot holds by id only.

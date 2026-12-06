@@ -140,11 +140,14 @@ pub(crate) fn build_inlined(
 /// divorces it as the end that returns (`emit`'s `return_divorced`); a
 /// `ReturnSlotIfFilled` is a frame node too, whose template leaves a
 /// filled slot's return from a reified frame to the interpreter
-/// (`BodyAssembler::return_slot_if_filled`); and each send of the body's
-/// own that the copy inlined -- tested by a type-case, always inlined or
-/// entered without a test -- stores its program counter first
-/// (`Node::StoreProgramCounter`), as the interpreter's send does, so that
-/// the frame object holds the one the interpreter's would.
+/// (`BodyAssembler::return_slot_if_filled`); and every instruction of the
+/// body's own at which the interpreter stores its program counter
+/// (`Instruction::stores_program_counter`) stores it first, whatever step
+/// lowers it -- a template itself, any other step through
+/// `Node::StoreProgramCounter`, as `Flat::stores_program_counter` decides
+/// in one place: a send tested by a type-case, always inlined or entered
+/// without a test, and a `MakeClosure` whose block the copy eliminated --
+/// so that the frame object holds the one the interpreter's would.
 pub(crate) fn build_inlined_copy(
     tree: &SnapshotTree,
     plan: &InliningPlan,
@@ -727,12 +730,6 @@ struct Entry {
     /// What the callee's frame lays over that it binds nothing in
     /// (`Node::Overlay`).
     overlay: Vec<Range<u16>>,
-    /// The send that enters it without a test -- a `super` send, a
-    /// private lexical one at depth 0 or a `value` of a block the compile
-    /// eliminated -- whose program counter a sender on a reified frame
-    /// stores first, as the interpreter's send stores it; `None` for an
-    /// arm of a type-case, which stored it before its test.
-    unguarded_send: Option<(ScopeId, u32)>,
 }
 
 /// One step of a flat body (`Flat`).
@@ -980,7 +977,6 @@ impl<'snapshot> Flat<'snapshot> {
             sends: HashMap::new(),
             arm_applications: Vec::new(),
             inlined_sites: 0,
-            unguarded: vec![false; snapshots.len()],
         };
         laying.lay_out();
         let Laying {
@@ -1076,7 +1072,7 @@ impl<'snapshot> Flat<'snapshot> {
             .map(|scope| usize::from(scope.top()))
             .max()
             .unwrap_or(0);
-        Flat {
+        let flat = Flat {
             steps,
             scopes: plan
                 .scopes
@@ -1094,7 +1090,27 @@ impl<'snapshot> Flat<'snapshot> {
             arm_applications,
             inlined_sites,
             reifying: false,
+        };
+        // Every instruction laid out begins at the step laid out first for
+        // it, so that the one decision of the program counter's store
+        // (`stores_program_counter`) meets each of them, whatever step
+        // lowers it.
+        #[cfg(debug_assertions)]
+        for (scope, steps) in flat.steps_of.iter().enumerate() {
+            let scope = ScopeId(u32::try_from(scope).expect("internal: a plan's scopes fit a u32"));
+            for (program_counter, &step) in steps.iter().enumerate() {
+                let program_counter = u32::try_from(program_counter)
+                    .expect("internal: an instruction index fits a u32");
+                if step != usize::MAX {
+                    debug_assert_eq!(
+                        flat.begun_at(step),
+                        Some((scope, program_counter)),
+                        "internal: an instruction begins at the step laid out first for it"
+                    );
+                }
+            }
         }
+        flat
     }
 
     /// The scope and instruction whose leftover analysis holds before the
@@ -1102,6 +1118,45 @@ impl<'snapshot> Flat<'snapshot> {
     /// is its sender's send, its frame not laid yet.
     fn taint_point(&self, index: usize) -> (ScopeId, u32) {
         taint_point_of(&self.graph_scopes, &self.steps[index])
+    }
+
+    /// The instruction of a scope's body whose lowering begins at the step
+    /// at `index`: the instruction itself for a step laid out first for
+    /// it -- its own step, its type-case, its callee always inlined or its
+    /// eliminated block -- and, for an inlined scope's entry, the send that
+    /// enters it without a test; `None` for a step laid out after another
+    /// for the same instruction -- a type-case's arm, its scope's entry, or
+    /// the send it falls through to -- and for an inlined scope's return.
+    fn begun_at(&self, index: usize) -> Option<(ScopeId, u32)> {
+        let step = &self.steps[index];
+        let (scope, program_counter) = match &step.step {
+            Step::Enter(_) => self.graph_scopes[step.scope.0 as usize].parent?,
+            Step::Instruction { .. }
+            | Step::TypeCase { .. }
+            | Step::Return { .. }
+            | Step::Always(_)
+            | Step::Eliminated { .. } => (step.scope, step.program_counter),
+        };
+        (self.index_of(scope, program_counter) == index).then_some((scope, program_counter))
+    }
+
+    /// Whether the step at `index`, lowered as `kind`, stores the program
+    /// counter of the instruction it begins (`Node::StoreProgramCounter`):
+    /// where that instruction is the reified frame's own and one at which
+    /// the interpreter stores it on every path
+    /// (`SnapshotInstruction::stores_program_counter`), and the step is not
+    /// lowered by the instruction's template, which stores it itself
+    /// (`sends::store_program_counter`), nor by a trap, whose exit hands the
+    /// instruction to the interpreter. The one place that decides it, for
+    /// every kind of step alike (`build_inlined_copy`).
+    fn stores_program_counter(&self, index: usize, kind: &Kind) -> Option<u32> {
+        if !self.reifying || matches!(kind, Kind::Frame | Kind::Trap { .. }) {
+            return None;
+        }
+        let (scope, program_counter) = self.begun_at(index)?;
+        let instruction = &self.scope(scope).snapshot.instructions[program_counter as usize];
+        (self.reifies_frame_of(scope) && instruction.stores_program_counter())
+            .then_some(program_counter)
     }
 
     /// The step of the instruction at `program_counter` of `scope`.
@@ -1238,9 +1293,6 @@ struct Laying<'plan, 'snapshot> {
     arm_applications: Vec<ApplicationIndex>,
     /// The sites laid out as their arms.
     inlined_sites: u32,
-    /// Whether each scope is entered at its send without a test
-    /// (`Entry::unguarded_send`).
-    unguarded: Vec<bool>,
 }
 
 impl Laying<'_, '_> {
@@ -1270,10 +1322,7 @@ impl Laying<'_, '_> {
                     let snapshot = self.snapshots[scope.0 as usize];
                     if program_counter == 0 && scope != ScopeId::ROOT {
                         self.entries[scope.0 as usize] = self.steps.len();
-                        let mut entry = self.entry(scope);
-                        if self.unguarded[scope.0 as usize] {
-                            entry.unguarded_send = self.plan.scopes[scope.0 as usize].parent;
-                        }
+                        let entry = self.entry(scope);
                         self.steps.push((scope, 0, Pending::Enter(Box::new(entry))));
                     }
                     let index = program_counter as usize;
@@ -1299,7 +1348,6 @@ impl Laying<'_, '_> {
                             self.steps.push((scope, program_counter, pending));
                         }
                         Some(Lowered::Unguarded(LaidArm::Scope(callee))) => {
-                            self.unguarded[callee.0 as usize] = true;
                             work.push(Work::Scope {
                                 scope: callee,
                                 program_counter: 0,
@@ -1771,7 +1819,6 @@ impl Laying<'_, '_> {
                 callee.exit_words(),
                 physical(callee.offset, named_end)..u16::MAX,
             ],
-            unguarded_send: None,
         }
     }
 
@@ -1843,7 +1890,6 @@ impl Laying<'_, '_> {
                 callee.exit_words(),
                 physical(callee.offset, named_end)..u16::MAX,
             ],
-            unguarded_send: None,
         }
     }
 }
@@ -3153,7 +3199,15 @@ impl<'flat> Builder<'flat> {
         let step = &flat.steps[index];
         let scope = step.scope;
         let program_counter = step.program_counter;
-        match self.kind(index) {
+        let kind = self.kind(index);
+        // Before anything the step lowers, as the interpreter stores it
+        // before the instruction hands control anywhere.
+        if let Some(stored) = flat.stores_program_counter(index, &kind) {
+            self.blocks[block].nodes.push(Node::StoreProgramCounter {
+                program_counter: stored,
+            });
+        }
+        match kind {
             Kind::Constant { destination, word } => {
                 let value = self.new_value(None);
                 let nodes = &mut self.blocks[block].nodes;
@@ -3325,7 +3379,6 @@ impl<'flat> Builder<'flat> {
                     unreachable!("internal: a type-case's kind is its step's");
                 };
                 let receiver = self.receiver_value(block, state, *receiver);
-                self.store_program_counter(block, scope, program_counter);
                 let block_of = |step: usize| BlockId::of_index(self.block_at[&step]);
                 Some(End::TypeCase {
                     program_counter,
@@ -3343,9 +3396,6 @@ impl<'flat> Builder<'flat> {
                 let Step::Enter(entry) = &step.step else {
                     unreachable!("internal: an entry's kind is its step's");
                 };
-                if let Some((sender, call)) = entry.unguarded_send {
-                    self.store_program_counter(block, sender, call);
-                }
                 self.enter(block, state, entry);
                 None
             }
@@ -3382,7 +3432,6 @@ impl<'flat> Builder<'flat> {
                 let Step::Always(always) = &step.step else {
                     unreachable!("internal: an always-inlined callee's kind is its step's");
                 };
-                self.store_program_counter(block, scope, program_counter);
                 self.always(block, state, always, program_counter);
                 None
             }
@@ -3403,18 +3452,6 @@ impl<'flat> Builder<'flat> {
                 self.bind(state, destination, value);
                 None
             }
-        }
-    }
-
-    /// The program counter of the send at `program_counter` of `scope`,
-    /// which the copy inlined, stored into the frame where `scope` runs on
-    /// a reified frame -- an optimized twin's own -- as the interpreter's
-    /// send stores it (`build_inlined_copy`); nothing otherwise.
-    fn store_program_counter(&mut self, block: usize, scope: ScopeId, program_counter: u32) {
-        if self.flat.reifies_frame_of(scope) {
-            self.blocks[block]
-                .nodes
-                .push(Node::StoreProgramCounter { program_counter });
         }
     }
 

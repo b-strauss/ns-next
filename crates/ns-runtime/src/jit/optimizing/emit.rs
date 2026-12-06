@@ -1296,8 +1296,10 @@ impl Emitter<'_> {
     }
 
     /// `Node::StoreProgramCounter`: the program counter of the body's own
-    /// send at `program_counter`, stored where the send's template would
-    /// store it (`sends::store_program_counter`), into the root's header
+    /// instruction at `program_counter` -- a send or a `MakeClosure` the
+    /// copy lowered without its template -- stored where the instruction's
+    /// template would store it (`sends::store_program_counter`), into the
+    /// root's header
     /// wherever the frame register stands: an inlined scope's frame node
     /// may have left it at that scope's register 0 before the entry of a
     /// callee the root sends without a test.

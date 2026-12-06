@@ -13875,14 +13875,23 @@ but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
   snapshot's `retains`), as the baseline twin's do, where the lean copy
   transfers into the baseline twin; one in an inlined scope, or where a
   block the compile eliminated is live, still exits;
-- every send of its own stores its program counter: a frame node's
-  template as the baseline twin's does, and a send the copy inlined --
-  a type-case, an arm always inlined, or a callee entered without a
-  test: a `super` send, a private lexical send at depth 0, the `value`
-  of a block the compile eliminated (`build`'s `Entry::unguarded_send`)
-  -- by a `Node::StoreProgramCounter` before it, so that the frame
-  object, the divorce and the exit's walk read the one the
-  interpreter's send would have stored;
+- every instruction of its own at which the interpreter stores its
+  program counter on every path (`Instruction::stores_program_counter`:
+  each send and initializer invocation, `MakeClosure` and
+  `NonLocalReturn`) stores it, whatever step lowers it: a frame node's
+  template as the baseline twin's does (the `NonLocalReturn`'s cut
+  handing its program counter to the divorce), and every other step by
+  a `Node::StoreProgramCounter` before anything it lowers -- a send
+  tested by a type-case, an arm always inlined where it is taken without
+  a test, a callee entered without a test (a `super` send, a private
+  lexical send at depth 0, the `value` of a block the compile
+  eliminated) and a `MakeClosure` whose block the compile eliminated.
+  One place decides it for every step alike
+  (`Flat::stores_program_counter`), at the step each instruction's
+  lowering begins at (`Flat::begun_at`), which a debug build holds every
+  instruction laid out to; so the frame object, the divorce at a return
+  or at a cut whose home the frame is, and the exit's walk read the one
+  the interpreter would have stored;
 - inlined scopes are lowered as the lean copy lowers them: their frames
   are laid only by an exit, unreified.
 

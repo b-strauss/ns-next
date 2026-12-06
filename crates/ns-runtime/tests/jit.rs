@@ -10603,12 +10603,19 @@ ns_runtime::for_each_lowering! {
 }
 
 /// A `Derived` whose loops each make a block every turn, which reifies
-/// the frame, and leave it at 100,000 answering the block: three through
-/// a send the copy inlines without a test -- a `super` send, a private
-/// lexical send at depth 0 and the `value:` of a block the copy
-/// eliminates -- whose program counter the frame's divorce records, the
-/// last the frame stored, and `byReturn` through the `^` of a block the
-/// copy eliminates, which returns from the frame.
+/// the frame, and leave it at 100,000 answering the block: through each
+/// kind of step the copy lowers an instruction of its own by, at which
+/// the interpreter stores the program counter, other than the
+/// instruction's template -- a send inlined without a test (a `super`
+/// send, a private lexical send at depth 0, the `value:` of a block the
+/// copy eliminates), a send tested by a type-case (`byTypeCase`), a getter
+/// always inlined (`byGetter`), and a `MakeClosure` whose block the copy
+/// eliminates (`byUnused`, after its loop) -- whose program counter the
+/// frame's divorce records, the last the frame stored; `byCut` through
+/// the `^` of a block it stores into a slot, so that the copy cannot
+/// eliminate it, which machine code's cut carries out, popping the frame
+/// as its home; and `byReturn` through the `^` of a block the copy
+/// eliminates, which returns from the frame.
 const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
     class Subject = Object new (
       |
@@ -10621,9 +10628,18 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
         )
       )
 
-      class Derived = Base new () (
+      class Derived = Base new (
+        |
+          public limit = 100000.
+          public held
+        |
+      ) (
         public reached: value = (
           ^false
+        )
+
+        public atLeast: value = (
+          ^value >= 100000
         )
 
         private stopped: value = (
@@ -10677,6 +10693,59 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
             [:value | value >= 100000 ifTrue: [^kept]] value: index.
           ].
         )
+
+        public byTypeCase = (
+          |
+            index ::= 0.
+            kept
+          |
+          [true] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+            (self atLeast: index) ifTrue: [^kept].
+          ].
+        )
+
+        public byGetter = (
+          |
+            index ::= 0.
+            kept
+          |
+          [true] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+            index >= self limit ifTrue: [^kept].
+          ].
+        )
+
+        public byUnused = (
+          |
+            index ::= 0.
+            kept
+            unused
+          |
+          [index < 100000] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+          ].
+          unused:: [:value | value].
+          ^kept
+        )
+
+        public byCut = (
+          |
+            index ::= 0.
+            kept
+            check
+          |
+          check:: [:value | value >= 100000 ifTrue: [^kept]].
+          held:: check.
+          [true] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+            check value: index.
+          ].
+        )
       )
 
       public byReturn = (
@@ -10693,6 +10762,22 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
 
       public byBlock = (
         ^receiver byBlock
+      )
+
+      public byTypeCase = (
+        ^receiver byTypeCase
+      )
+
+      public byGetter = (
+        ^receiver byGetter
+      )
+
+      public byUnused = (
+        ^receiver byUnused
+      )
+
+      public byCut = (
+        ^receiver byCut
       )
     ) : ()
 "};
@@ -10739,21 +10824,37 @@ fn divorced_program_counter(
 }
 
 ns_runtime::for_each_lowering! {
-    /// The optimized twin stores the program counter of each send of its
-    /// own that its copy inlined without a test -- a `super` send, a
-    /// private lexical send at depth 0, a `value:` of a block the copy
-    /// eliminated -- as the interpreter's send stores it, so that the
-    /// frame's divorce records the one the interpreter's records.
+    /// The optimized twin stores the program counter of each instruction
+    /// of its own at which the interpreter stores it, whatever step its
+    /// copy lowers the instruction by -- a send inlined without a test (a
+    /// `super` send, a private lexical send at depth 0, a `value:` of a
+    /// block the copy eliminated), a send tested by a type-case, a getter
+    /// always inlined, a `MakeClosure` whose block the copy eliminated --
+    /// so that the frame's divorce, at its return or at a cut whose home
+    /// it is, records the one the interpreter's records.
     // spec: vm.machine.reify-only-in-twin
-    fn the_twin_stores_the_program_counter_of_a_send_inlined_without_a_test(lowering) {
+    // spec: vm.activation.divorce-on-pop
+    fn the_twin_stores_the_program_counter_of_every_instruction_the_interpreter_stores_at(lowering) {
         let mut differing = Vec::new();
-        for selector in ["bySuper", "byPrivate", "byBlock"] {
+        for selector in [
+            "bySuper",
+            "byPrivate",
+            "byBlock",
+            "byTypeCase",
+            "byGetter",
+            "byUnused",
+            "byCut",
+        ] {
             let (interpreted, _) = divorced_program_counter(lowering, selector, false);
             let (compiled, statistics) = divorced_program_counter(lowering, selector, true);
             if pins_the_tiers(lowering) {
                 assert!(
                     statistics.optimized_switches_into_twins >= 1,
                     "`{selector}` switches into the twin: {statistics:?}"
+                );
+                assert!(
+                    selector != "byCut" || statistics.cuts >= 1,
+                    "`byCut`'s return is cut: {statistics:?}"
                 );
             }
             // A stress mode that holds the safepoint request makes the

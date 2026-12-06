@@ -1346,6 +1346,65 @@ impl Instruction {
         }
     }
 
+    /// Whether the interpreter stores the instruction's program counter
+    /// into its activation's header on every path through it (`vm::run`'s
+    /// doc comment): every send and initializer invocation, whose callee
+    /// runs above the frame and whose return resumes it there (`vm::invoke`,
+    /// `vm::send_mirror`), a `MakeClosure` (`vm::make_closure_into`) and a
+    /// `NonLocalReturn` (`vm::non_local_return`). A machine body whose
+    /// frame is reified stores it at each of them too, so that the frame's
+    /// divorce records what the interpreter's records
+    /// (`r[vm.machine.reify-only-in-twin]`). Every other instruction stores
+    /// it, if at all, only on a path that raises an error or forces a
+    /// future, which machine code leaves to the interpreter by an exit, and
+    /// the interpreter, running the instruction again, stores it. No `_`
+    /// arm, so that a new instruction must decide.
+    pub(crate) fn stores_program_counter(&self) -> bool {
+        match self {
+            Instruction::SendLexical { .. }
+            | Instruction::SendPublic { .. }
+            | Instruction::SendInlinable { .. }
+            | Instruction::SendSuper { .. }
+            | Instruction::SendMirror { .. }
+            | Instruction::InitializeInstance { .. }
+            | Instruction::InitializeSuperclass { .. }
+            | Instruction::InitializeAppliedLevel { .. }
+            | Instruction::MakeClosure { .. }
+            | Instruction::NonLocalReturn { .. } => true,
+            // Stored only where the instruction raises an error
+            // (`vm::raise`) or meets a future it forces
+            // (`vm::resolve_future`, `vm::force_and_reexecute`), or never.
+            Instruction::LoadLiteral { .. }
+            | Instruction::LoadSelf { .. }
+            | Instruction::LoadEnclosingObject { .. }
+            | Instruction::Move { .. }
+            | Instruction::StoreLocal { .. }
+            | Instruction::LoadOuterLocal { .. }
+            | Instruction::StoreOuterLocal { .. }
+            | Instruction::MakeArray { .. }
+            | Instruction::MakeVector { .. }
+            | Instruction::LoadVector { .. }
+            | Instruction::StoreVector { .. }
+            | Instruction::InitializeSlot { .. }
+            | Instruction::ReturnSlotIfFilled { .. }
+            | Instruction::MakeFuture { .. }
+            | Instruction::ResolveFuture { .. }
+            | Instruction::LoadOwnSlot { .. }
+            | Instruction::InitializeSlotProvisionally { .. }
+            | Instruction::Return { .. }
+            | Instruction::ImplicitReturn { .. }
+            | Instruction::SignalNonBoolean { .. }
+            | Instruction::Jump { .. }
+            | Instruction::JumpIfNotBoolean { .. }
+            | Instruction::BranchIfFalse { .. }
+            | Instruction::BranchIfTrue { .. }
+            | Instruction::IntegerBinary { .. }
+            | Instruction::AllocateInstance { .. }
+            | Instruction::CompleteInstance { .. }
+            | Instruction::CheckAppliedClause { .. } => false,
+        }
+    }
+
     /// The argument base and the argument sources of a send or an
     /// initializer invocation that names its argument slots; `None` for
     /// every other instruction, `InitializeInstance` among them, whose

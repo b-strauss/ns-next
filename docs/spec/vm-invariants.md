@@ -2654,8 +2654,11 @@ interpreter reified runs only twin code: the baseline twin, or, switched
 at a loop's head, the optimized twin of its copy, compiled from the
 copy's own plan, whose own scope's returns -- its own, an inlined
 block's `^` to it -- divorce the frame, whose own `MakeClosure`s make
-the closure over it and whose own sends, inlined or not, store their
-program counter as the interpreter's send does; no return machine code
+the closure over it and which stores its program counter at every
+instruction of its own at which the interpreter stores it on every path
+-- each send and initializer invocation, inlined or not, each
+`MakeClosure`, its block made or eliminated, and each non-local return
+-- whatever lowers the instruction; no return machine code
 makes leaves its frame reified, a twin's lazy slot's return from a
 reified frame being left to the interpreter; no
 cell, no dispatching row and no machine entry row names a twin, a twin
