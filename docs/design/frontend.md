@@ -998,3 +998,7 @@ there too, with the methods and the diagnostics it gives;
 `recovery_work_tests` hold the recovery to its budget, counted in steps per
 token rather than timed; `ast.rs`'s
 `a_long_chain_of_sends_drops_on_a_small_stack` pins the link-by-link drop.
+
+Open: [issue 278](../issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md),
+the AST's derived `PartialEq` and `Debug` recurse along a chain of
+messages.

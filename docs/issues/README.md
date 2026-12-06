@@ -83,6 +83,10 @@ index is current.
 | [130](0130-application-lists-declared-slots-of-its-whole-chain.md) | An application lists the declared slots of its whole chain, quadratic in its depth | bug | interpreter, memory | P1 |
 | [194](0194-mirror-on-future-program-resolved-answers-by-when.md) | A mirror on a future the program resolved answers by when the collector ran | bug, wrong-output | library, memory | P1 |
 | [220](0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md) | A NaN's payload after arithmetic on two NaNs depends on the tier | bug, wrong-output | jit, library | P1 |
+| [276](0276-started-stopwatch-carried-across-snapshot-reads-wrong-time.md) | A started `Stopwatch` carried across a snapshot reads a wrong time in another process | bug, wrong-output | library, image | P1 |
+| [277](0277-valid-method-whose-body-is-one-long-chain.md) | A valid method whose body is one long chain of messages aborts `ns-next run` | bug | compiler, debugger | P1 |
+| [279](0279-read-only-local-closure-captures-before-its-initializer.md) | A read-only local a closure captures before its initializer runs reads nil under the optimized lowering | bug, wrong-output | compiler | P1 |
+| [280](0280-exception-pass-with-no-outer-handler-returns-into.md) | `Exception>>pass` with no outer handler returns into the handler that sent it | bug, wrong-output | library | P1 |
 | [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
 | [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
 | [6](0006-resolver-limit-of-1-024-clauses-has-no.md) | The resolver's limit of 1,024 `<:` clauses has no rule in the language chapters | specification | compiler | P2 |
@@ -165,6 +169,7 @@ index is current.
 | [265](0265-bench-newarg-ns-and-bench-new-ns-are.md) | `bench_newarg.ns` and `bench_new.ns` are slower without primitive methods, and four instantiating sources after mixin application | investigation | interpreter, library | P2 |
 | [266](0266-bench-do-ns-shifts-without-cause-on-code.md) | `bench_do.ns` shifts without a cause on code a change does not execute | investigation | interpreter | P2 |
 | [273](0273-collections-remaining-cost-havlak-6-3-and-deltablue.md) | The collections' remaining cost: Havlak +6.3% and DeltaBlue +4.7% | performance | library | P2 |
+| [278](0278-ast-derived-partialeq-and-debug-recurse-along-chain.md) | The AST's derived `PartialEq` and `Debug` recurse along a chain of messages | bug | syntax | P2 |
 | [324](0324-runtime-pays-for-comment-attachment-and-discards-comments.md) | The runtime pays for comment attachment and discards the comments | performance | syntax, interpreter | P2 |
 | [399](0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md) | Going on from an uncaught `MessageNotUnderstood` ends the run | enhancement | debugger, plugin, library | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |

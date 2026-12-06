@@ -570,6 +570,10 @@ never binds an assignment to a parameter or an immutable local, so the only
 write to a read-only local's register is its own initialization, a statement
 of its own that no expression's `rest` can contain.
 
+Open: [issue 279](../issues/0279-read-only-local-closure-captures-before-its-initializer.md),
+a read-only local a closure captures before its initializer runs reads
+nil under the optimized lowering.
+
 ## Control-flow inlining
 
 Triggers only at **compile time**, on the syntactic shape of the send, never as a
@@ -1405,7 +1409,10 @@ replaces the two ceilings that existed before it: the class object's
 
 Open: [issue 6](../issues/0006-resolver-limit-of-1-024-clauses-has-no.md),
 the resolver's limit of 1,024 `<:` clauses has no rule in the language
-chapters.
+chapters;
+[issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md),
+a valid method whose body is one long chain of messages aborts `ns-next
+run`.
 
 ## Reading the output
 

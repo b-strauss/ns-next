@@ -1224,7 +1224,10 @@ every shipped class they reach is named by its module and declaration
 factory's, holding the mirror and the kernel -- is never written.
 
 Open: [issue 132](../issues/0132-a-program-cannot-set-its-exit-status.md),
-a program cannot set its exit status.
+a program cannot set its exit status;
+[issue 276](../issues/0276-started-stopwatch-carried-across-snapshot-reads-wrong-time.md),
+a started `Stopwatch` carried across a snapshot reads a wrong time in
+another process.
 
 ## The on-demand rule
 
@@ -4324,6 +4327,10 @@ fixes was not measured -- the per-commit attribution suggests about zero. With
 nothing signalled, one `ensure:` and one `on:do:` cost about 145 ns an
 iteration over sending `value` to the same blocks; an `Error` signalled and
 caught twenty activations up costs about 6.4 µs.
+
+Open: [issue 280](../issues/0280-exception-pass-with-no-outer-handler-returns-into.md),
+`Exception>>pass` with no outer handler returns into the handler that
+sent it.
 
 ### The platform and collections as core-library modules
 
