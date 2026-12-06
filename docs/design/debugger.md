@@ -104,9 +104,12 @@
 > frames, forces returns, marks objects, shows the memory view and folds
 > the shipped frames as library frames ("The JetBrains plugin"); none
 > of it adds to the hot path of a program run without a debugger ("What
-> stage 5 moved"). Everything else is planned: hot swap,
-> edit-and-continue and `ActivationMirror` (stage 6) ("The
-> order of building it"). The
+> stage 5 moved"). Everything else is decided and not built: hot swap
+> ([issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)), edit-and-continue
+> ([issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)) and
+> `ActivationMirror`
+> ([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md))
+> (stage 6) ("The order of building it"). The
 > design rests on nineteen decisions, eighteen made with the user, nine
 > on 2026-11-10, stage 2's six and stage 3's two on 2026-11-12 and the
 > MCP server's sessions on 2026-11-22, and one, the claim of the MCP
@@ -1433,7 +1436,9 @@ instance's fields and an `Array`'s elements, paged, each saying whether
 it is withheld and its mark; a marked object is held past its stop
 ("Marking objects"). Pinning any other value past its stop, the
 elements of a `ByteArray` and a `String`, and a Newspeak collection's
-renderer are planned (below).
+renderer are decided and not built (below;
+[issue 152](../issues/0152-values-view-shows-no-elements-of-bytearray-or.md),
+[issue 151](../issues/0151-values-view-has-no-renderer-for-newspeak-collection.md)).
 
 Every value a stop describes (`values::StopValues::describe`) is held as a
 `Root` (`Heap::stash`) in the stop's table and named by a `ValueId`, its
@@ -2601,8 +2606,8 @@ starts and return points, smart step into's targets and the agent's
 stepping by line; and of decision 6 the session over DAP with every
 request stages 1 to 5 need, without `breakpointLocations` and the
 requests of ns-next's own for hot swap and edit-and-continue. Everything
-else they decide is planned, and is written below as the design to
-build.
+else they decide is decided and not built, and is written below as the
+design to build, each part naming the issue that tracks it.
 
 ### 1. One debugging API in Rust, two clients over it
 
@@ -2615,7 +2620,8 @@ writing, restarting and forcing a frame to return, marks and the memory
 view -- and so does its first client, the DAP agent in `ns-cli`
 (`crates/ns-cli/src/debug/`; "Launching, the start and the end"),
 beside the tests and the pause, breakpoint and step stress modes;
-`ActivationMirror` is planned.
+`ActivationMirror` is decided and not built
+([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)).
 
 Every mechanism -- stopping and going on, the breakpoint instruction, the
 stepping state, reading and writing frames, the metadata,
@@ -2623,7 +2629,7 @@ deoptimization -- sits behind one debugging API of `ns-runtime`. It has
 two clients: the remote agent in `ns-cli`, which speaks the protocol to
 an IDE and is built, and `ActivationMirror` in `MirrorsFactory.ns`,
 through new mirror leaves, which gives a program the access to
-activations §8.2 asks of mirrors and is planned. Evaluation runs
+activations §8.2 asks of mirrors and is decided and not built. Evaluation runs
 Newspeak code through the existing resolver and compiler
 ("Evaluation"), and edit-and-continue will run it through the install
 too.
@@ -2920,7 +2926,10 @@ a stopped frame's code (`nsNext/frameCode`), the shipped frames' hints,
 `terminate` and `disconnect`, and the `stopped`, `breakpoint`, `output`
 and `exited` events (`crates/ns-cli/src/debug/`, "Launching, the start
 and the end"); `breakpointLocations` and the requests of ns-next's own
-for hot swap and edit-and-continue are planned.
+for hot swap and edit-and-continue are decided and not built
+([issue 407](../issues/0407-dap-agent-answers-no-breakpointlocations-request.md),
+[issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
+[issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)).
 
 The agent speaks the Debug Adapter Protocol, JSON in `Content-Length`
 frames, over a TCP socket bound to 127.0.0.1, since the program owns its
@@ -2963,7 +2972,9 @@ limit, hold one lock per interpreter (`debugger::Arming`), so that no
 clearing falls between the two writes and leaves the limit at 0 with no
 bit set; the lock also says which attachment is current, and a remote
 whose debugger was detached or replaced arms nothing. Ctrl-C and the
-actors' scheduler, both planned, will arm the same word.
+actors' scheduler, both decided and not built, are to arm the same word
+([issue 408](../issues/0408-ctrl-c-does-not-pause-a-run-through.md),
+[issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md)).
 
 Cog's heartbeat thread writes `stackLimit`
 (`forceInterruptCheckFromHeartbeat`,
@@ -3844,7 +3855,8 @@ slot -- a line breakpoint's, a method breakpoint's, a step's and run to
 cursor's one-shots, and the breakpoint stress mode's -- and so are hit
 counts, conditions and logpoints, an evaluation goes past every slot
 uncounted, and a restart and a forced return leave no token; what
-edit-and-continue does with the token is planned.
+edit-and-continue does with the token is decided with it and not built
+([issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)).
 
 A slot a breakpoint patched runs its original once
 (`r[vm.compiler.patched-slot-runs-original-once]`). A `Breakpoint` slot
@@ -4849,7 +4861,8 @@ already made, which names no frame when its `outer_reach` is 0.
 ### Evaluation never reaches the VM mirror
 
 **Built** for the debugger's evaluation (`debugger::evaluation::compile`,
-`Mutator::is_withheld`); `ActivationMirror`'s part is planned with it.
+`Mutator::is_withheld`); `ActivationMirror`'s part is decided with it and not built
+([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)).
 
 The VM mirror is a capability (`CLAUDE.md`, "The VM mirror is a
 capability"). An expression evaluated in a shipped module's frame -- a
@@ -4866,7 +4879,8 @@ read by the agent and held as `Root`s, which never enter the program. A
 value the IDE shows enters the program only through an expression the user
 typed in a program frame, and an object reached through a shipped
 activation or a shipped mixin's field can be neither marked nor named in
-one ("Marking objects"). `ActivationMirror`, planned, withholds every
+one ("Marking objects"). `ActivationMirror`, decided and not built, is to
+withhold every
 value of a shipped activation, as the mirrors withhold what they reach
 through a shipped level.
 
@@ -5123,7 +5137,8 @@ false`, since the VM refuses to restart a frame of the core library.
 the mirror rows `exceptionUnhandled:ifFail:`, a leaf, and
 `exceptionCaught:at:ifFail:`, an exit, `builtins/activation.rs`), but for
 "Create Method" and the declined `MessageNotUnderstood`'s forced `nil`,
-which are planned; the forced return they need is built ("Restart frame
+which are decided and not built
+([issue 399](../issues/0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md)); the forced return they need is built ("Restart frame
 and force return"). The handler search of `Kernel.ns` reports its outcome
 through two mirror rows: `invokeNextHandler`, having found no handler,
 sends `exceptionUnhandled:ifFail:` just before `defaultAction`, and
@@ -5391,7 +5406,7 @@ refused leaves the program stopped where it was, nothing begun.
   `signal` or an `ensure:` marker to return would break the kernel's own
   invariants. Such a frame is refused with "the frame is the core
   library's", decided from its declaration's module before anything is
-  begun. The one exception, planned with
+  begun. The one exception, decided with
   "Create Method", is the forced `nil` from
   `Object>>doesNotUnderstand:` when "Create Method" is declined
   ("Exceptions"), which the debugger will issue itself.

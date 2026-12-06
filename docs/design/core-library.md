@@ -4122,8 +4122,9 @@ resumed it (`reachedDefaultHandler`) re-sends the message with
 unary selector that begins with `isKindOf` never gets that far: the method
 answers `false` before it makes the exception. The
 default handler ends the program; under an attached debugger the program
-stops before it runs, and the debugger's planned "Create Method" creates
-the method and resumes the exception, which re-sends the message into it — the user's requirement for a live
+stops before it runs, and the debugger's "Create Method", decided and not
+built ([issue 399](../issues/0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md)),
+is to create the method and resume the exception, which re-sends the message into it — the user's requirement for a live
 system, and why `MessageNotUnderstood` is resumable although it is an
 `Error`. The re-send is a *public* send, as `sendTo:` always is, so a method
 the debugger creates as protected or private would not be reached by it and

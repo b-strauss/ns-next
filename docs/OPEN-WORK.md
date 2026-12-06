@@ -1,271 +1,261 @@
 # ns-next — Open work
 
-What comes next, under "Next", naming its issues. Everything else still to
-be done is in [issues/](issues/README.md), one file an issue, and the order of
-the large steps in [ROADMAP.md](ROADMAP.md); [PROGRESS.md](PROGRESS.md)
-records what was done and when. Keep "Next" current: when its work is done,
-it names the next piece of work.
+What comes next, under "Next", naming its issues. Everything else still to be
+done is in [issues/](issues/README.md), one file an issue, and the order of the
+large steps in [ROADMAP.md](ROADMAP.md); [PROGRESS.md](PROGRESS.md) records what
+was done and when. Keep "Next" current: when its work is done, it names the next
+piece of work.
 
 ## Next
 
-**A placement policy for the code zone** (decided with the user on
-2026-12-06, after the profile's findings): where a body, its loops and
-the stubs land in the zone moves programs by a few percent on machine
-code that is instruction for instruction the same -- CD 2.2% slower
-after the inlined lifetimes on a 64-byte phase and an install order,
-level once every body was aligned to 64 bytes. The batch decides a
-policy -- aligned loop heads padded with NOPs, hot stubs on their own
-cache lines, or what the measurements argue for instead -- with the
-`ns-assembler` encodings it needs on x64 and AArch64, and measures it
-against the lottery the protocol samples by its zone paddings. The
-evidence is the item "A program in machine code measures where its
-bodies land in the code zone" ([issue 245](issues/0245-program-in-machine-code-measures-where-its-bodies.md);
-[execution.md](design/execution.md), "Measurements"). It needs its questions decided and a plan of its own;
-hot swap's second batch follows it
-([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)).
+**A placement policy for the code zone** (decided with the user on 2026-12-06,
+after the profile's findings): where a body, its loops and the stubs land in the
+zone moves programs by a few percent on machine code that is instruction for
+instruction the same -- CD 2.2% slower after the inlined lifetimes on a 64-byte
+phase and an install order, level once every body was aligned to 64 bytes. The
+batch decides a policy -- aligned loop heads padded with NOPs, hot stubs on
+their own cache lines, or what the measurements argue for instead -- with the
+`ns-assembler` encodings it needs on x64 and AArch64, and measures it against
+the lottery the protocol samples by its zone paddings. The evidence is the item
+"A program in machine code measures where its bodies land in the code zone"
+([issue 245](issues/0245-program-in-machine-code-measures-where-its-bodies.md);
+[execution.md](design/execution.md), "Measurements"). It needs its questions
+decided and a plan of its own; hot swap's second batch follows it ([issue
+1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)).
 
-**Hot swap in the debugger, the second of hot swap's three batches**
-(batch B, [issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md), split with the user on 2026-11-22;
-[liveness-and-reflection.md](design/liveness-and-reflection.md), "The
-complete install"; [debugger.md](design/debugger.md), "Hot swap and
-edit-and-continue", "Exceptions"): a saved module's text installed into
-the running program over DAP, the plugin and the MCP server through the
-complete install, which batch A built (2026-11-27); breakpoints set again
-on the new bodies; frames running old code marked; "Create Method" for an
-uncaught `MessageNotUnderstood` and the forced `nil` from
-`Object>>doesNotUnderstand:` when it is declined. A hot swap from text
-cannot tell a rename from a removal and an addition, so it takes a rename
-from its client, and a breakpoint naming a module's old id or version is
-its to set again (decisions 4 and 9 there). It needs its questions
-decided and a plan of its own; batch C, developing a whole application
-in the debugger from an empty world, follows it ([issue 2](issues/0002-a-whole-application-cannot-be-developed-in-the.md)).
+**Hot swap in the debugger, the second of hot swap's three batches** (batch B,
+[issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md), split with
+the user on 2026-11-22;
+[liveness-and-reflection.md](design/liveness-and-reflection.md), "The complete
+install"; [debugger.md](design/debugger.md), "Hot swap and edit-and-continue",
+"Exceptions"): a saved module's text installed into the running program over
+DAP, the plugin and the MCP server through the complete install, which batch A
+built (2026-11-27); breakpoints set again on the new bodies; frames running old
+code marked; "Create Method" for an uncaught `MessageNotUnderstood` and the
+forced `nil` from `Object>>doesNotUnderstand:` when it is declined. A hot swap
+from text cannot tell a rename from a removal and an addition, so it takes a
+rename from its client, and a breakpoint naming a module's old id or version is
+its to set again (decisions 4 and 9 there). It needs its questions decided and a
+plan of its own; batch C, developing a whole application in the debugger from an
+empty world, follows it ([issue
+2](issues/0002-a-whole-application-cannot-be-developed-in-the.md)).
 
 **The debugger's stage 6: hot swap, then edit-and-continue of running
-activations, and `ActivationMirror` for programs** (decided with the
-user on 2026-11-11: the debugger goes on before road step 9 resumes;
-[debugger.md](design/debugger.md), "The order of building
-it"). Hot swap installs a saved module's changed declarations through
-the MirrorBuilder's atomic install and sets the breakpoints again on the
-new bodies; edit-and-continue recompiles an edited method and moves its
-running activations onto the new code at a statement boundary, its
-values moved by name through both bodies' variable tables, a running
-activation divorced into a larger frame object through the bulk
-forward; and `ActivationMirror` in `MirrorsFactory.ns` gives a program
-the access to activations §8.2 asks of mirrors, withholding a shipped
-activation's values ("Hot swap and edit-and-continue", decision 1,
-"Evaluation never reaches the VM mirror"; [issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
-[issue 9](issues/0009-edit-and-continue-of-running-activations-is-not.md), [issue 188](issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)). With the install, "Create Method" for an
-uncaught `MessageNotUnderstood` and the forced `nil` from
-`Object>>doesNotUnderstand:` when it is declined ("Exceptions"). Over
-DAP, requests of ns-next's own, and in the plugin a hot-swap action.
-Hot swap is split into three batches, the complete install, hot swap in
-the debugger and developing in an empty world; the first is built
-(2026-11-27; [liveness-and-reflection.md](design/liveness-and-reflection.md),
-"The complete install"), and the second is the item above
-([issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md); the third [issue 2](issues/0002-a-whole-application-cannot-be-developed-in-the.md)).
-Stages 1 to 5 are built (2026-11-11 to 2026-11-17; "The debugging API
-at the safepoint", "Launching, the start and the end", "The MCP
-server", "The JetBrains plugin"): stage 5 evaluates expressions, sets
-variables, decides conditions and logpoints, restarts frames and forces
-returns, smart-steps into a chosen send, marks objects, shows the memory
-view and folds the shipped frames, in the VM, the DAP agent and the
-plugin, and `ns-next mcp` lets an agent debug a program, several
-numbered sessions served at once, and read a traced session's trace
-file through four tools of its own (2026-11-22; "The MCP server",
-decisions 18 and 19). It needs its questions decided and a plan of its
-own.
+activations, and `ActivationMirror` for programs** (decided with the user on
+2026-11-11: the debugger goes on before road step 9 resumes;
+[debugger.md](design/debugger.md), "The order of building it"). Hot swap
+installs a saved module's changed declarations through the MirrorBuilder's
+atomic install and sets the breakpoints again on the new bodies;
+edit-and-continue recompiles an edited method and moves its running activations
+onto the new code at a statement boundary, its values moved by name through both
+bodies' variable tables, a running activation divorced into a larger frame
+object through the bulk forward; and `ActivationMirror` in `MirrorsFactory.ns`
+gives a program the access to activations §8.2 asks of mirrors, withholding a
+shipped activation's values ("Hot swap and edit-and-continue", decision 1,
+"Evaluation never reaches the VM mirror"; [issue
+1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md), [issue
+9](issues/0009-edit-and-continue-of-running-activations-is-not.md), [issue
+188](issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)). With the
+install, "Create Method" for an uncaught `MessageNotUnderstood` and the forced
+`nil` from `Object>>doesNotUnderstand:` when it is declined ("Exceptions"). Over
+DAP, requests of ns-next's own, and in the plugin a hot-swap action. Hot swap is
+split into three batches, the complete install, hot swap in the debugger and
+developing in an empty world; the first is built (2026-11-27;
+[liveness-and-reflection.md](design/liveness-and-reflection.md), "The complete
+install"), and the second is the item above ([issue
+1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md); the third [issue
+2](issues/0002-a-whole-application-cannot-be-developed-in-the.md)). Stages 1 to
+5 are built (2026-11-11 to 2026-11-17; "The debugging API at the safepoint",
+"Launching, the start and the end", "The MCP server", "The JetBrains plugin"):
+stage 5 evaluates expressions, sets variables, decides conditions and logpoints,
+restarts frames and forces returns, smart-steps into a chosen send, marks
+objects, shows the memory view and folds the shipped frames, in the VM, the DAP
+agent and the plugin, and `ns-next mcp` lets an agent debug a program, several
+numbered sessions served at once, and read a traced session's trace file through
+four tools of its own (2026-11-22; "The MCP server", decisions 18 and 19). It
+needs its questions decided and a plan of its own.
 
 **Road step 9, an optimizing JIT with type feedback, inlining and
-deoptimization**, Strongtalk's and HotSpot's class: hot code recompiled
-along the receiver types the inline caches recorded, built to the
-deoptimization contract road step 7c wrote and on the feedback, frames,
-assembler and code zone road step 8 left for it
-([execution.md](design/execution.md), "JIT tiers",
-"The deoptimization contract"; step 9 of [ROADMAP.md](ROADMAP.md)). Designed with the user on 2026-11-04 and
-2026-11-05 in fourteen decisions ([execution.md](design/execution.md),
-"The optimizing JIT"): one tier, an SSA control-flow graph in
-Maglev's shape, the repository's own backend, a compiler thread fed a
-snapshot, customization per receiver application, traps by default,
-inlining planned by frequency, unboxed numbers, frame objects for
-inlined activations, partial escape analysis and invalidation per
-application, in ten stages. Its first stage, the foundation without
-speculation, is built (2026-11-06; "The optimizing tier's foundation"):
-a budget per body that baseline code spends, a snapshot compiled at the
-safepoint into an SSA graph, a linear scan that keeps values in machine
-registers between interrupt points and writes them back before each,
-the code emitted through the baseline's templates and installed beside
-its baseline code, abandonment, and the optimize and deopt stress
-modes; measured -1.45% on the geometric mean against `master`
-("What the optimizing tier's foundation moved"). Its second stage,
-speculation, is built (2026-11-06 and 2026-11-07; "Speculation"): a
-method body's copies per receiver application and entered application,
-reached by receiver-guarded cells, the push and a dispatching entry for
-`super`, private lexical and interpreted sends; own slots at fixed
-offsets; guards that trap at arithmetic, conditionals and sites never
-executed; versions against deoptimization loops, an abandonment one
-too, the last compiled without traps; the invalidation of copies by an
-edit, a bulk forward and a reclaimed id, and `NS_NEXT_STRESS_INVALIDATE`;
-measured -3.17% on the geometric mean against `master` ("What
-speculation moved"). Its third stage, inlining, is built (2026-11-07
-to 2026-11-09; "Inlining"): a plan over a tree of snapshots of the body
-and its callees, by frequency under limits measured; type-cases of up
-to four inlined callees in the cache's order; accessors, quick methods,
-`==`, `class`, `SmallInteger` operations and indexed access as nodes;
-every inlined scope at the interpreter's position in the physical
-frame; blocks compiled with their home and eliminated where nothing
-lets them escape, made by the exit that finds them live; the
-recompilee found by walking up the stack; a frame that left at a poll
-gone back into its optimized code there; and a copy freed when anything
-it inlined changes; measured -34.0% on the geometric mean against
-`master` ("What inlining moved"). Beside it, `Float` in machine code
-is built (2026-11-09; "Floats in machine code"): `Float`'s arithmetic,
-orderings, `=`, `sqrt`, sign, class tests, roundings and `asInteger`
-and a `SmallInteger`'s mixed rows computed bit for bit as their leaves
-compute them, through row stubs in baseline code and as tagged nodes in
-optimized code, every x86_64 binary built for x86-64-v2; measured
--10.1% on the geometric mean against `master`, Mandelbrot 75% and NBody
-72% faster ("What floats in machine code moved"). Its sixth stage,
-on-stack replacement into optimized code, is built ahead of its turn
-(2026-12-05 and 2026-12-06; "On-stack replacement into optimized
-code"): a frame interpreted at a loop's backward jump enters its copy
-at the poll of the loop's head once every fact the code past the poll
-assumes holds, a reified frame the copy's optimized twin ("A reified
-frame enters the copy's twin").
+deoptimization**, Strongtalk's and HotSpot's class: hot code recompiled along
+the receiver types the inline caches recorded, built to the deoptimization
+contract road step 7c wrote and on the feedback, frames, assembler and code zone
+road step 8 left for it ([execution.md](design/execution.md), "JIT tiers", "The
+deoptimization contract"; step 9 of [ROADMAP.md](ROADMAP.md)). Designed with the
+user on 2026-11-04 and 2026-11-05 in fourteen decisions
+([execution.md](design/execution.md), "The optimizing JIT"): one tier, an SSA
+control-flow graph in Maglev's shape, the repository's own backend, a compiler
+thread fed a snapshot, customization per receiver application, traps by default,
+inlining planned by frequency, unboxed numbers, frame objects for inlined
+activations, partial escape analysis and invalidation per application, in ten
+stages. Its first stage, the foundation without speculation, is built
+(2026-11-06; "The optimizing tier's foundation"): a budget per body that
+baseline code spends, a snapshot compiled at the safepoint into an SSA graph, a
+linear scan that keeps values in machine registers between interrupt points and
+writes them back before each, the code emitted through the baseline's templates
+and installed beside its baseline code, abandonment, and the optimize and deopt
+stress modes; measured -1.45% on the geometric mean against `master` ("What the
+optimizing tier's foundation moved"). Its second stage, speculation, is built
+(2026-11-06 and 2026-11-07; "Speculation"): a method body's copies per receiver
+application and entered application, reached by receiver-guarded cells, the push
+and a dispatching entry for `super`, private lexical and interpreted sends; own
+slots at fixed offsets; guards that trap at arithmetic, conditionals and sites
+never executed; versions against deoptimization loops, an abandonment one too,
+the last compiled without traps; the invalidation of copies by an edit, a bulk
+forward and a reclaimed id, and `NS_NEXT_STRESS_INVALIDATE`; measured -3.17% on
+the geometric mean against `master` ("What speculation moved"). Its third stage,
+inlining, is built (2026-11-07 to 2026-11-09; "Inlining"): a plan over a tree of
+snapshots of the body and its callees, by frequency under limits measured;
+type-cases of up to four inlined callees in the cache's order; accessors, quick
+methods, `==`, `class`, `SmallInteger` operations and indexed access as nodes;
+every inlined scope at the interpreter's position in the physical frame; blocks
+compiled with their home and eliminated where nothing lets them escape, made by
+the exit that finds them live; the recompilee found by walking up the stack; a
+frame that left at a poll gone back into its optimized code there; and a copy
+freed when anything it inlined changes; measured -34.0% on the geometric mean
+against `master` ("What inlining moved"). Beside it, `Float` in machine code is
+built (2026-11-09; "Floats in machine code"): `Float`'s arithmetic, orderings,
+`=`, `sqrt`, sign, class tests, roundings and `asInteger` and a `SmallInteger`'s
+mixed rows computed bit for bit as their leaves compute them, through row stubs
+in baseline code and as tagged nodes in optimized code, every x86_64 binary
+built for x86-64-v2; measured -10.1% on the geometric mean against `master`,
+Mandelbrot 75% and NBody 72% faster ("What floats in machine code moved"). Its
+sixth stage, on-stack replacement into optimized code, is built ahead of its
+turn (2026-12-05 and 2026-12-06; "On-stack replacement into optimized code"): a
+frame interpreted at a loop's backward jump enters its copy at the poll of the
+loop's head once every fact the code past the poll assumes holds, a reified
+frame the copy's optimized twin ("A reified frame enters the copy's twin").
 
-When the work returns to road step 9, its next stage is the **fourth, inlined frame objects
-and the non-local return into an inlined home**, with `NS_NEXT_STRESS_INLINED_FRAMES`
-("The optimizing JIT", "Closures, frames and non-local return
-in inlined scopes", "Stages"), which lifts the plan's rule that sends
-every callee whose scope would create a block that escapes; it gets its
-design questions and its plan when it comes up ([issue 3](issues/0003-optimized-code-makes-no-frame-object-for-an.md)).
-Beside them stand what the first three stages left ([issue 51](issues/0051-optimized-code-takes-no-immediate-literal-as-an.md)
-to [issue 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)) and what the baseline's stages left to the steps
-after them ([issue 10](issues/0010-whether-a-send-calls-through-its-cache-cell.md) to [issue 45](issues/0045-the-jits-third-stage-left-four-smaller-costs.md)).
+When the work returns to road step 9, its next stage is the **fourth, inlined
+frame objects and the non-local return into an inlined home**, with
+`NS_NEXT_STRESS_INLINED_FRAMES` ("The optimizing JIT", "Closures, frames and
+non-local return in inlined scopes", "Stages"), which lifts the plan's rule that
+sends every callee whose scope would create a block that escapes; it gets its
+design questions and its plan when it comes up ([issue
+3](issues/0003-optimized-code-makes-no-frame-object-for-an.md)). Beside them
+stand what the first three stages left ([issue
+51](issues/0051-optimized-code-takes-no-immediate-literal-as-an.md) to [issue
+75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)) and what
+the baseline's stages left to the steps after them ([issue
+10](issues/0010-whether-a-send-calls-through-its-cache-cell.md) to [issue
+45](issues/0045-the-jits-third-stage-left-four-smaller-costs.md)).
 
-Road step 8 is complete (2026-11-04): the baseline JIT, Cog's class,
-in six stages ("The baseline JIT's foundation", "Sends, returns and the
-exit that materializes", "The entry at a send", "Stage 4: closures,
-non-local return, allocation and the barrier", "The code zone", "When a
-body is compiled", "Polls and the depth check", "Stages"): `ns-memory`'s
-doubly mapped code zone and the entry into machine code, `ns-assembler`
-with the x64 and AArch64 encoders, and in `jit/` the
-macro assembler of the VM's idioms and its register roles, the stubs and
-the baseline compiler's one exhaustive `match`; a cached send calls
-through a machine-readable cell beside its cache entry into the callee's
-machine code or a stub, the callee returns by `ret`, the miss leaf
-compiles a callee from inside machine code, and an exit at any depth
-materializes every compiled frame; an interpreter's send calls a
-compiled callee's machine code through a call stub, and every compiled
-body is entered wherever it runs. Stage 4 put the rest in machine code:
-eden's bump and the write barrier inline, the own slots, instantiation
-and the initializers as compiled calls, `MakeClosure` and a closure's
-activation as a compiled call through the closure stubs, the outer
-locals, the futures and their forcing by `resolve`, and the cut of a
-non-local return; every body compiles lean, its frame reified only in a
-twin compiled on demand. And it made everything that grows reclaimable:
-the code zone is compacted and frees the code of dead bodies, the exit
-budget decays and an abandoned body is revived, a program-made symbol
-takes no number and dies with its object, every table beside the object
-space has a growth limit, the site ranges slide at a full collection,
-and committed memory is given back by a band and a damping. Measured
-with three builds a side, the geometric mean over twenty-three sources
-is 54.6% faster than `master` and 5.7% faster than stage 4's tree before
-the reclamation ("What reclamation moved"); `bench_megamorphic` (+2.8%,
-[issue 99](issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)), `bench_recursion` (+0.7%, [issue 247](issues/0247-bench-recursion-ns-is-0-7-slower-than.md))
-and, against that tree, `bench_signal` (+0.9%, [issue 246](issues/0246-bench-signal-ns-is-0-9-slower-for.md))
-were slower. Stage 5 brought back into machine code
-the frames that ran interpreted to their return: an interpreted
-backward jump switches its frame into the body's machine code at the
-loop's head, the body compiled at its 40th such jump if it has none
-(`jit::back_edge_ready`, `jit::at_back_edge`), a frame that left its
-machine code for a poll's safepoint goes back into it once the
-safepoint is served, a compiled push makes one compare for the depth
-and a safepoint request, and the depth count, measured in `rbp`, stays
-in its machine word. Measured with three builds a side, the geometric
-mean over the twenty-three sources is 8.6% faster than `master`,
-stage 4's tree,
-`bench_megamorphic` 85.1%, `bench_new` 38.3%, Havlak 2.9% and DeltaBlue
-4.5%, Queens' +2.6% the code's placement ("What on-stack replacement
-moved"; [issue 245](issues/0245-program-in-machine-code-measures-where-its-bodies.md)). Stage 6 is all of it on AArch64, on Linux and Apple's
-platforms, Windows on ARM staying interpreted: the AAPCS64 roles mapped
-one to one from x64's, the return address in a 16-byte slot on `sp`
-behind three operations of the call convention that encode on x64 as
-nothing, `jmp` and `call`, and the suite run under `qemu-aarch64` in
-Docker in the gate group `aarch64`, beside `linux`, both at the end of a
-batch ("Fixed registers and the calling convention", "The native stack
-carries the return addresses", "Tests"); AArch64 is unmeasured, since
-QEMU times nothing ([issue 24](issues/0024-aarch64s-speed-is-unmeasured.md); Windows on ARM
-[issue 25](issues/0025-windows-on-arm-runs-interpreted.md)). Road step 8 as a whole, Cog's class, for x64 and
-arm64, is step 8 of [ROADMAP.md](ROADMAP.md).
-Road step 7 is complete: 7c wrote the contract the JIT tiers build
-to ([execution.md](design/execution.md), "The deoptimization
+Road step 8 is complete (2026-11-04): the baseline JIT, Cog's class, in six
+stages ("The baseline JIT's foundation", "Sends, returns and the exit that
+materializes", "The entry at a send", "Stage 4: closures, non-local return,
+allocation and the barrier", "The code zone", "When a body is compiled", "Polls
+and the depth check", "Stages"): `ns-memory`'s doubly mapped code zone and the
+entry into machine code, `ns-assembler` with the x64 and AArch64 encoders, and
+in `jit/` the macro assembler of the VM's idioms and its register roles, the
+stubs and the baseline compiler's one exhaustive `match`; a cached send calls
+through a machine-readable cell beside its cache entry into the callee's machine
+code or a stub, the callee returns by `ret`, the miss leaf compiles a callee
+from inside machine code, and an exit at any depth materializes every compiled
+frame; an interpreter's send calls a compiled callee's machine code through a
+call stub, and every compiled body is entered wherever it runs. Stage 4 put the
+rest in machine code: eden's bump and the write barrier inline, the own slots,
+instantiation and the initializers as compiled calls, `MakeClosure` and a
+closure's activation as a compiled call through the closure stubs, the outer
+locals, the futures and their forcing by `resolve`, and the cut of a non-local
+return; every body compiles lean, its frame reified only in a twin compiled on
+demand. And it made everything that grows reclaimable: the code zone is
+compacted and frees the code of dead bodies, the exit budget decays and an
+abandoned body is revived, a program-made symbol takes no number and dies with
+its object, every table beside the object space has a growth limit, the site
+ranges slide at a full collection, and committed memory is given back by a band
+and a damping. Measured with three builds a side, the geometric mean over
+twenty-three sources is 54.6% faster than `master` and 5.7% faster than stage
+4's tree before the reclamation ("What reclamation moved"); `bench_megamorphic`
+(+2.8%, [issue 99](issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)),
+`bench_recursion` (+0.7%, [issue
+247](issues/0247-bench-recursion-ns-is-0-7-slower-than.md)) and, against that
+tree, `bench_signal` (+0.9%, [issue
+246](issues/0246-bench-signal-ns-is-0-9-slower-for.md)) were slower. Stage 5
+brought back into machine code the frames that ran interpreted to their return:
+an interpreted backward jump switches its frame into the body's machine code at
+the loop's head, the body compiled at its 40th such jump if it has none
+(`jit::back_edge_ready`, `jit::at_back_edge`), a frame that left its machine
+code for a poll's safepoint goes back into it once the safepoint is served, a
+compiled push makes one compare for the depth and a safepoint request, and the
+depth count, measured in `rbp`, stays in its machine word. Measured with three
+builds a side, the geometric mean over the twenty-three sources is 8.6% faster
+than `master`, stage 4's tree, `bench_megamorphic` 85.1%, `bench_new` 38.3%,
+Havlak 2.9% and DeltaBlue 4.5%, Queens' +2.6% the code's placement ("What
+on-stack replacement moved"; [issue
+245](issues/0245-program-in-machine-code-measures-where-its-bodies.md)). Stage 6
+is all of it on AArch64, on Linux and Apple's platforms, Windows on ARM staying
+interpreted: the AAPCS64 roles mapped one to one from x64's, the return address
+in a 16-byte slot on `sp` behind three operations of the call convention that
+encode on x64 as nothing, `jmp` and `call`, and the suite run under
+`qemu-aarch64` in Docker in the gate group `aarch64`, beside `linux`, both at
+the end of a batch ("Fixed registers and the calling convention", "The native
+stack carries the return addresses", "Tests"); AArch64 is unmeasured, since QEMU
+times nothing ([issue 24](issues/0024-aarch64s-speed-is-unmeasured.md); Windows
+on ARM [issue 25](issues/0025-windows-on-arm-runs-interpreted.md)). Road step 8
+as a whole, Cog's class, for x64 and arm64, is step 8 of
+[ROADMAP.md](ROADMAP.md). Road step 7 is complete: 7c wrote the contract the JIT
+tiers build to ([execution.md](design/execution.md), "The deoptimization
 contract"). The step between 7 and 8 is built: `Closure>>whileTrue:` and
-`whileFalse:` and `Array>>do:` are Newspeak loops, whose sends the JIT
-sees through
-([core-library.md](design/core-library.md), "Real bodies for control
-flow and `do:`"); before the JIT they cost: `bench_do.ns` is 61%
-slower, Bounce 17%, CD 3.3%, the geometric mean 4.8%, which the
-baseline JIT is to recover by inlining the loops' sends
-([execution.md](design/execution.md), "What Newspeak loop bodies
-moved").
+`whileFalse:` and `Array>>do:` are Newspeak loops, whose sends the JIT sees
+through ([core-library.md](design/core-library.md), "Real bodies for control
+flow and `do:`"); before the JIT they cost: `bench_do.ns` is 61% slower, Bounce
+17%, CD 3.3%, the geometric mean 4.8%, which the baseline JIT is to recover by
+inlining the loops' sends ([execution.md](design/execution.md), "What Newspeak
+loop bodies moved").
 
-7a′, 7b and 7a are built. The register windows overlap, in Cog's layout
--- the arguments, then the header, then the other registers, the
-header's words left out of the register numbering and 13 words in every
-build -- so a send's own callee lies on its caller's slots, which are its
-first registers, and its arguments are copied into no window of its own
-([execution.md](design/execution.md), "Overlapping register windows").
-Built in two stages, each measured against the tree before it: the first
--- a send's arguments contiguous slots or consecutive sources read in
-place, the argument buffer gone -- no program slower than `master` with
-its builds separated and twelve of twenty-four faster ("What contiguous
-arguments moved"); the second level with the first on the geometric
-mean, -0.09%; of the two programs slower with their builds separated,
-DeltaBlueTon80 is still 0.9% slower once its causes the code could fix
-were fixed ([issue 250](issues/0250-deltablueton80-is-0-9-slower-after-overlapping-register.md)), and Mandelbrot is level ("What overlapping windows
-moved"). Neither a push nor a pop writes a scratch register: the
-leftover analysis finds what a frame may read before writing it, the
-decoder refuses image code that reads it, and every trace of the stack
-nils it ("What the leftover analysis moved";
-[memory.md](design/memory.md), "What the collector traces"). A
-running activation is suspended into its frame and resumed from it lazily,
-the landing point of every later deoptimization, and a sixth stress mode
-runs every golden on from suspended frames
-([execution.md](design/execution.md), "Suspending and resuming"); every
-running activation is a frame of tagged words in one reservation of the
-heap's, every word of which is traced, with no stack map, walked frame by
-frame (`Heap::trace_stack`), and measured no slower than the stack
-of entries before it -- nineteen of twenty-four programs faster, the rest
-level, with three builds a side that vary the block layout inside
-`vm::run` ([execution.md](design/execution.md), "What frames as words
-moved"). Road step 6 and `new` as compiled code are built, so a factory
-and the initializers are compiled code the JIT tiers will compile like any
-other.
+7a′, 7b and 7a are built. The register windows overlap, in Cog's layout -- the
+arguments, then the header, then the other registers, the header's words left
+out of the register numbering and 13 words in every build -- so a send's own
+callee lies on its caller's slots, which are its first registers, and its
+arguments are copied into no window of its own
+([execution.md](design/execution.md), "Overlapping register windows"). Built in
+two stages, each measured against the tree before it: the first -- a send's
+arguments contiguous slots or consecutive sources read in place, the argument
+buffer gone -- no program slower than `master` with its builds separated and
+twelve of twenty-four faster ("What contiguous arguments moved"); the second
+level with the first on the geometric mean, -0.09%; of the two programs slower
+with their builds separated, DeltaBlueTon80 is still 0.9% slower once its causes
+the code could fix were fixed ([issue
+250](issues/0250-deltablueton80-is-0-9-slower-after-overlapping-register.md)),
+and Mandelbrot is level ("What overlapping windows moved"). Neither a push nor a
+pop writes a scratch register: the leftover analysis finds what a frame may read
+before writing it, the decoder refuses image code that reads it, and every trace
+of the stack nils it ("What the leftover analysis moved";
+[memory.md](design/memory.md), "What the collector traces"). A running
+activation is suspended into its frame and resumed from it lazily, the landing
+point of every later deoptimization, and a sixth stress mode runs every golden
+on from suspended frames ([execution.md](design/execution.md), "Suspending and
+resuming"); every running activation is a frame of tagged words in one
+reservation of the heap's, every word of which is traced, with no stack map,
+walked frame by frame (`Heap::trace_stack`), and measured no slower than the
+stack of entries before it -- nineteen of twenty-four programs faster, the rest
+level, with three builds a side that vary the block layout inside `vm::run`
+([execution.md](design/execution.md), "What frames as words moved"). Road step 6
+and `new` as compiled code are built, so a factory and the initializers are
+compiled code the JIT tiers will compile like any other.
 
 **What 5b1 cost.** Measured in release, three pinned builds a side, against
 master (`4c6fe489`) and task by task: every program within noise, but
-`bench_megamorphic.ns`, +1.3-2.1% after the private and super accessor
-check, at the edge of build noise and not diagnosed ([issue 99](issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)). Everything up to road step 6 on the road
-is built, and `new` as compiled code, road steps 7b, 7a and 7a′, 7c's
-contract and the loops' Newspeak bodies after it;
-each step has its entry in [PROGRESS.md](PROGRESS.md), and the whole road is
+`bench_megamorphic.ns`, +1.3-2.1% after the private and super accessor check, at
+the edge of build noise and not diagnosed ([issue
+99](issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)). Everything up to road
+step 6 on the road is built, and `new` as compiled code, road steps 7b, 7a and
+7a′, 7c's contract and the loops' Newspeak bodies after it; each step has its
+entry in [PROGRESS.md](PROGRESS.md), and the whole road is
 [ROADMAP.md](ROADMAP.md).
 
 **Measuring.** The protocol is [execution.md](design/execution.md)'s "What
 removing the re-entries moved"; every compared binary, the current tree
-included, is built with the same explicit `RUSTFLAGS` (`CLAUDE.md`,
-"Working in this repository"), and the three builds a side vary the block
-layout inside `vm::run` as that section says, and the current tree's
-three lay the code zone out at three paddings as "What reclamation moved"
-says. Seven of the eleven measurement sources are
-under `benchmarks/micro/`, `bench_signal.ns` the one an exception's
-handler search moves and `bench_while.ns` the one that runs `whileTrue:`
-and `whileFalse:` over blocks held in slots, which the compiler does not
-inline; the other four -- `bench_new.ns`,
-`bench_new2.ns`, `bench_newarg.ns` and `bench_do.ns` -- are not in the tree
-and must be written out from [execution.md](design/execution.md), "What
-spec-conformant lookup moved", never reconstructed from a prose
-description: a reconstruction runs and prints the right answer while
-measuring something else. The Are We Fast Yet benchmarks are in the tree
-and measured as [execution.md](design/execution.md), "The Are We Fast Yet
-benchmarks", describes.
+included, is built with the same explicit `RUSTFLAGS` (`CLAUDE.md`, "Working in
+this repository"), and the three builds a side vary the block layout inside
+`vm::run` as that section says, and the current tree's three lay the code zone
+out at three paddings as "What reclamation moved" says. Seven of the eleven
+measurement sources are under `benchmarks/micro/`, `bench_signal.ns` the one an
+exception's handler search moves and `bench_while.ns` the one that runs
+`whileTrue:` and `whileFalse:` over blocks held in slots, which the compiler
+does not inline; the other four -- `bench_new.ns`, `bench_new2.ns`,
+`bench_newarg.ns` and `bench_do.ns` -- are not in the tree and must be written
+out from [execution.md](design/execution.md), "What spec-conformant lookup
+moved", never reconstructed from a prose description: a reconstruction runs and
+prints the right answer while measuring something else. The Are We Fast Yet
+benchmarks are in the tree and measured as [execution.md](design/execution.md),
+"The Are We Fast Yet benchmarks", describes.

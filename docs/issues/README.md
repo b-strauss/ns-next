@@ -74,6 +74,8 @@ twice; a heading whose section would say nothing is left out:
 The body's prose and list items are wrapped at 80 columns, as a terminal
 or a diff shows the file; a heading, a table row, a code block and a line
 that is one word -- a long link or path -- stay as they are.
+`docs/OPEN-WORK.md` and `docs/ROADMAP.md`, read beside the issues, are
+wrapped the same way.
 
 `cargo xtask issues` writes the index below; the commit gate's step
 `issues` checks every header, the body's headings and width, that no
@@ -494,4 +496,6 @@ and that the index is current.
 | [400](0400-whether-a-slot-can-be-a-breakpoint.md) | Whether a slot's reads and writes can be breakpoints is undecided | design-question | debugger, jit | P3 |
 | [401](0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md) | The debugger reads an inlined activation only after an exit | enhancement | debugger, jit | P3 |
 | [404](0404-no-debugger-goldens-script-a-session-against-its.md) | No debugger golden scripts a session against its expected stops | missing-test | debugger, tooling | P3 |
+| [407](0407-dap-agent-answers-no-breakpointlocations-request.md) | The DAP agent answers no `breakpointLocations` request | enhancement | debugger | P3 |
+| [408](0408-ctrl-c-does-not-pause-a-run-through.md) | Ctrl-C does not pause a run through the interrupt word | enhancement | debugger, interpreter | P3 |
 <!-- end index -->

@@ -258,6 +258,39 @@ fn could_be_wrapped(line: &str) -> bool {
         && without_markers(line).trim().contains(' ')
 }
 
+/// The documents beside the issues that are read beside them and wrapped
+/// as they are: what comes next and the order of the large steps.
+const WRAPPED_DOCUMENTS: [&str; 2] = ["docs/OPEN-WORK.md", "docs/ROADMAP.md"];
+
+/// Checks that the prose of [`WRAPPED_DOCUMENTS`] is wrapped at [`WIDTH`],
+/// as an issue's body is.
+pub fn check_wrapped(root: &Path) -> Result<(), String> {
+    let mut refusals = Vec::new();
+    for document in WRAPPED_DOCUMENTS {
+        let path = root.join(document);
+        if !path.is_file() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: cannot be read: {error}", display(&path)))?;
+        walk_markdown(&text, |line, content, place| {
+            if place.is_outside() && could_be_wrapped(content) {
+                refusals.push(format!(
+                    "{document}:{line}: a line of prose passes {WIDTH} columns; wrap it"
+                ));
+            }
+        });
+    }
+    if refusals.is_empty() {
+        Ok(())
+    } else {
+        Err(refusals.join(
+            "
+",
+        ))
+    }
+}
+
 /// Whether a value is a date, `YYYY-MM-DD`, that the calendar has.
 fn is_date(value: &str) -> bool {
     let well_formed = value.len() == 10
@@ -1131,6 +1164,9 @@ pub fn run(root: &Path, check_only: bool) -> Result<(), String> {
     if let Err(refusal) = check_paths(root, &issues) {
         refusals.push(refusal);
     }
+    if let Err(refusal) = check_wrapped(root) {
+        refusals.push(refusal);
+    }
     if refusals.is_empty() {
         Ok(())
     } else {
@@ -1907,5 +1943,45 @@ mod tests {
         run(&scratch.0, true).expect_err("the index is stale");
         run(&scratch.0, false).expect("the index is written");
         run(&scratch.0, true).expect("everything is current");
+    }
+
+    #[test]
+    fn the_open_work_and_the_roadmap_are_wrapped_as_the_issues_are() {
+        let scratch = Scratch::new("issues-wrapped-documents");
+        let long = format!(
+            "{} end
+",
+            "word ".repeat(16)
+        );
+        scratch.write(
+            "docs/OPEN-WORK.md",
+            &format!(
+                "# Next
+
+{long}"
+            ),
+        );
+        scratch.write(
+            "docs/ROADMAP.md",
+            &format!(
+                "```
+{long}```
+
+{}
+",
+                "x".repeat(90)
+            ),
+        );
+        let error = check_wrapped(&scratch.0).expect_err("a long line of OPEN-WORK");
+        assert!(error.contains("docs/OPEN-WORK.md:3"), "{error}");
+        assert!(!error.contains("ROADMAP"), "{error}");
+        scratch.write(
+            "docs/OPEN-WORK.md",
+            "# Next
+
+short
+",
+        );
+        check_wrapped(&scratch.0).expect("both are wrapped");
     }
 }

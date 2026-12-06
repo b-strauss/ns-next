@@ -25,7 +25,12 @@ at the mechanism the work changes, carries an `Open:` paragraph naming the
 issues, `Open: [issue 42](../issues/0042-….md), <one sentence>; …`, which
 `cargo xtask issues` holds to open issues. Something built but incomplete
 opens with **Partial:**, names what is built and points at the issues for what
-is missing. An issue's "Where" may link the design section back.
+is missing. An issue's "Where" may link the design section back. A design
+decided with the user but not built yet stays in its document with its
+reasons, since a decision lands in the living document for its aspect: its
+section says plainly that it is decided and not built, and names the issue
+that tracks the work, which holds the work and not a second copy of the
+design (decided with the user 2026-12-06).
 
 **Every document names its code.** Each opens with a status block listing the
 modules it describes, so a claim can be checked by opening a file. A document

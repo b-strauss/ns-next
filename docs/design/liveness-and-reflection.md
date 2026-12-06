@@ -130,7 +130,7 @@ only interpreter frames: the exit that leaves machine code for a stop
 materializes every compiled frame of its stretch, and a stop at a poll of
 optimized code, whose exit defers the blocks it eliminated, is deoptimized
 into baseline code before the debugger reads it ([debugger.md](debugger.md),
-"The stop"); a frame the debugger writes, which is planned, will go on
+"The stop"); a frame the debugger writes goes on
 interpreted ([debugger.md](debugger.md), "Writing a frame") — debugging
 and JIT-optimizing the same frame simultaneously is explicitly not a goal.
 
@@ -1218,7 +1218,9 @@ from an empty world: a run without a program, evaluation without a
 stopped frame, new modules joining the project. Batch A is built
 (2026-11-27,
 [its plan](../superpowers/plans/2026-11-27-1554-complete-install.md));
-B and C are planned. The Newspeak implementations are the models
+B and C are decided and not built
+([issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
+[issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md)). The Newspeak implementations are the models
 (`prior-art/newspeak/AtomicInstaller.ns`,
 `prior-art/primordialsoup/newspeak/Mirrors.ns`); JVMTI's
 `RedefineClasses`, which permits only method bodies to change, is not.
