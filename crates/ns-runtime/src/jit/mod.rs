@@ -6356,10 +6356,12 @@ fn install_switch_arming(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>) {
 /// only where the copy's optimized twin can take it, compiled or not
 /// yet: what a run-out at that head asks for before an optimization, the
 /// switch at the interpreter's next backward jump
-/// (`switch_into_optimized`), which checks the poll's facts. Every refusal it leaves to that check can
-/// change while the frames live -- a value, a class, the room -- so that
-/// a frame no copy can ever take is never sent there, but asks for the
-/// walk as a frame below no copy does.
+/// (`switch_into_optimized`), which checks the poll's facts. A poll whose
+/// facts the frames between fail for good (`refusal_lasts`) -- another
+/// receiver class, another scope chain -- stands for none of them, so
+/// that a frame no copy can ever take is never sent there, but asks for
+/// the walk as a frame below no copy does; every refusal left to the
+/// switch can change while the frames live -- a value, the room.
 #[cfg(ns_jit)]
 fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, target: u32) -> bool {
     if !mutator.jit.switch_enabled {
@@ -6367,30 +6369,89 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
     }
     let heap = &mutator.heap;
     let code_id = heap.activation_code_id(innermost);
-    let mut frame = Some(innermost);
-    for length in 1..=SWITCH_SEARCH_LENGTH + 1 {
-        let Some(activation) = frame else {
-            return false;
-        };
+    let mut chain = vec![innermost];
+    loop {
+        let activation = *chain.last().expect("internal: the chain holds the frame");
         if heap.activation_position(activation) < mutator.jit.run_floor {
             return false;
         }
         let reified = heap.activation_reified(activation).is_some();
-        let stands = copy_of_activation(&mutator.jit, heap, activation).is_some_and(|(_, body)| {
-            has_standing_poll(body, code_id, target, length)
-                && (!reified || body.optimized_twin.is_some() || body.twin_recipe.is_some())
+        let stands = copy_of_activation(&mutator.jit, heap, activation).is_some_and(|(_, copy)| {
+            if !has_standing_poll(copy, code_id, target, chain.len()) {
+                return false;
+            }
+            // A reified frame takes the copy's twin, which shares the
+            // copy's polls; one not compiled yet has no facts to read.
+            let body = if reified {
+                match copy.optimized_twin {
+                    Some(twin) => mutator.jit.live_body(twin),
+                    None => return copy.twin_recipe.is_some(),
+                }
+            } else {
+                Some(copy)
+            };
+            body.is_some_and(|body| may_take(mutator, body, code_id, target, &chain))
         });
         if stands {
             return true;
         }
         // A reified frame is refused by every longer chain, which holds it
         // among the inlined scopes.
-        if reified {
+        if reified || chain.len() > SWITCH_SEARCH_LENGTH {
             return false;
         }
-        frame = heap.activation_sender(activation);
+        match heap.activation_sender(activation) {
+            Some(sender) => chain.push(sender),
+            None => return false,
+        }
     }
-    false
+}
+
+/// Whether `body`, a copy or its optimized twin, has a poll at the loop
+/// head `target` of the body `code_id` names, standing for `chain` -- the
+/// frame at the backward jump first, the copy's frame last -- whose facts
+/// the frames hold, or fail only for a reason that can change while they
+/// live (`refusal_lasts`).
+#[cfg(ns_jit)]
+fn may_take(
+    mutator: &Mutator<'_>,
+    body: &InstalledBody,
+    code_id: CodeId,
+    target: u32,
+    chain: &[ActivationReference],
+) -> bool {
+    body.polls.iter().any(|poll| {
+        poll.facts.scopes.len() == chain.len()
+            && poll
+                .facts
+                .scopes
+                .first()
+                .is_some_and(|scope| scope.code_id == code_id && scope.program_counter == target)
+            && switch_refusal(mutator, body, poll, chain)
+                .is_none_or(|reason| !refusal_lasts(reason))
+    })
+}
+
+/// Whether the switch's refusal `reason` stands for as long as the frames
+/// it judged live: what they are -- their bodies, places and program
+/// counters further out, their receivers and classes, their feedback
+/// bases, a reified frame, which never unreifies -- and what the copy is,
+/// a poll it lacks or one holding an eliminated block. A value's kind, a
+/// constant, a shared value and the room can change at the next turn.
+#[cfg(ns_jit)]
+fn refusal_lasts(reason: OptimizedSwitchRefusal) -> bool {
+    match reason {
+        OptimizedSwitchRefusal::NoPoll
+        | OptimizedSwitchRefusal::EliminatedBlock
+        | OptimizedSwitchRefusal::FrameReified
+        | OptimizedSwitchRefusal::ScopeChain
+        | OptimizedSwitchRefusal::ReceiverClass
+        | OptimizedSwitchRefusal::FeedbackBase => true,
+        OptimizedSwitchRefusal::ValueKind
+        | OptimizedSwitchRefusal::Constant
+        | OptimizedSwitchRefusal::SharedValue
+        | OptimizedSwitchRefusal::NoRoom => false,
+    }
 }
 
 /// After a run-out by a frame of a pair refused for good -- a key's row,
@@ -9849,13 +9910,22 @@ fn resumption_after_exit(
             // on interpreted to the backward jump, which switches it into
             // the copy where the copy's facts hold (`at_back_edge`), and
             // its budget tries again a wait later.
+            // A frame no copy can take for good asks for the walk instead:
+            // where its own pair has its copy and the walk goes nowhere,
+            // nothing is due, and its budget waits the plain wait.
             let asked = std::mem::take(&mut mutator.jit.switch_exit);
-            if asked || switch_candidate(mutator, innermost, program_counter) {
-                let code = mutator.heap.activation_code(innermost);
+            let code = mutator.heap.activation_code(innermost);
+            if switch_candidate(mutator, innermost, program_counter) {
                 rearm_for_switch(mutator, &code);
             } else {
                 let (recompilee, walk_end) = find_recompilee(mutator, innermost);
-                request_recompilee(mutator, innermost, recompilee, walk_end);
+                if asked
+                    && Heap::activation_offset(recompilee) == Heap::activation_offset(innermost)
+                {
+                    rearm_without_switch(mutator, &code);
+                } else {
+                    request_recompilee(mutator, innermost, recompilee, walk_end);
+                }
             }
             Resumption::Interpreted {
                 activation: innermost,

@@ -362,6 +362,77 @@ fn a_loop_is_traced_switching_into_and_refused_its_optimized_copy() {
     );
 }
 
+/// A frame whose caller's copy inlined its body at another send is
+/// refused that copy for good -- its scope chain is another -- so its
+/// run-out asks for the walk rather than the switch: its own body is
+/// optimized and the frame switches into that copy, with no refusal at
+/// every budget. `drive:count:`'s copy inlines `spin:` at the send its
+/// short calls ran; the long call runs the other send.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
+    let source = indoc! {"
+        class Test = Object new () (
+          class A = Object new () (
+            public spin: count = (
+              |
+                sum ::= 0.
+                index ::= 0.
+              |
+              [index < count] whileTrue: [
+                sum:: sum + 1.
+                index:: index + 1.
+              ].
+              ^sum.
+            )
+          )
+
+          drive: receiver count: count = (
+            count > 1000 ifTrue: [^(receiver spin: count) + 1].
+            ^receiver spin: count.
+          )
+
+          public run = (
+            |
+              a = A new.
+              total ::= 0.
+            |
+            1 to: 20000 do: [:turn | total:: total + (self drive: a count: 40)].
+            ^total + (self drive: a count: 3000000).
+          )
+        )
+    "};
+    let events = traced_spending(
+        source,
+        &[TraceCategory::Osr, TraceCategory::Optimize],
+        |interpreter| {
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_suspend(false);
+        },
+    );
+    if a_stress_mode_changes_the_switch() {
+        return;
+    }
+    let spin = about(&events, "Test/A>>spin:");
+    let refused = spin
+        .iter()
+        .filter(|event| matches!(event.kind, TraceEventKind::OsrOptimizedRefused { .. }))
+        .count();
+    assert!(refused <= 1, "refused once at most: {events:?}");
+    assert!(
+        spin.iter()
+            .any(|event| matches!(event.kind, TraceEventKind::Optimized { .. })),
+        "`spin:` is optimized on its own: {events:?}"
+    );
+    assert!(
+        spin.iter().any(|event| matches!(
+            event.kind,
+            TraceEventKind::OsrOptimizedEntered { folded: 0, .. }
+        )),
+        "the frame switches into its own copy: {events:?}"
+    );
+}
+
 /// Whether a stress mode changes which copy a frame at a backward jump
 /// finds, or whether it finds one: by freeing, retiring or compiling
 /// copies at its own moments.

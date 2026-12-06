@@ -13759,8 +13759,16 @@ caller's copy that inlines it runs out as before and the walk's request
 is dropped where the exit's `switch_candidate` finds such a copy above
 the run's base (`JitState::run_floor`, as `at_back_edge`'s search), none
 of the frames between reified, the copy's own reified only where its
-optimized twin can take it, and its poll taking frames at all; otherwise
-the walk goes on as for a frame below no copy. `Interpreter::set_optimized_switch`
+optimized twin can take it, and its poll taking frames at all -- a poll
+whose facts the frames fail for a reason that lasts as long as they
+live, another scope chain, receiver class or feedback base, a reified
+frame, an eliminated block or no poll, standing for none of them
+(`refusal_lasts`); otherwise the walk goes on as for a frame below no
+copy, and a frame of a pair whose own copy is installed but can never
+take it, which the budget leaf sent for the switch, asks for the walk
+too, its budget waiting the plain wait where the walk goes nowhere
+(pinned by `tests/trace.rs`'s
+`a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own`). `Interpreter::set_optimized_switch`
 turns the switch off for a test that pins what the callees' own copies
 do. A run-out the install armed
 for a frame of another key counts against the plain wait it replaced
