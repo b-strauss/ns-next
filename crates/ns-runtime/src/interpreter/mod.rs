@@ -994,6 +994,18 @@ impl Interpreter {
         })
     }
 
+    /// `enter` for the run loop's own entries (`vm.rs`), which vacate
+    /// nothing: no host's class setter runs within one, and the loop's
+    /// stretch stays inlined into `vm::run`, the function the codegen gate
+    /// holds to its budget, as the wrapping closure would not leave it.
+    #[inline(always)]
+    pub(crate) fn enter_in_run<R>(
+        &mut self,
+        body: impl for<'gc> FnOnce(&mut Mutator<'gc>) -> R,
+    ) -> R {
+        self.world.enter(body)
+    }
+
     /// Roots an immediate -- `nil`, a Boolean or a `SmallInteger` -- a host
     /// built itself, outside any entry; a float is made only inside one, by
     /// `Mutator::new_float`, since one outside the immediate range is boxed.

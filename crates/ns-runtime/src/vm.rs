@@ -280,7 +280,7 @@ impl RunMode for Counting {
 /// tested once, before the loop, and the whole run handed to the
 /// counting loop: this loop pays nothing for either.
 pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> HostResult {
-    let (floor, frame, counting) = interpreter.enter(|mutator| {
+    let (floor, frame, counting) = interpreter.enter_in_run(|mutator| {
         let frame = FrameRegisters::of_activation(mutator, base, 0);
         (
             mutator.heap.activation_position(base),
@@ -292,14 +292,14 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
     // than the run's base (`jit::switch_candidate`), as the switch itself
     // (`jit::at_back_edge`), which is handed it.
     #[cfg(ns_jit)]
-    let outer_floor = interpreter.enter(|mutator| mutator.jit.replace_run_floor(floor));
+    let outer_floor = interpreter.enter_in_run(|mutator| mutator.jit.replace_run_floor(floor));
     let result = if counting {
         run_counting(interpreter, frame, floor)
     } else {
         run_from::<Plain>(interpreter, frame, floor)
     };
     #[cfg(ns_jit)]
-    interpreter.enter(|mutator| mutator.jit.replace_run_floor(outer_floor));
+    interpreter.enter_in_run(|mutator| mutator.jit.replace_run_floor(outer_floor));
     result
 }
 
@@ -347,7 +347,7 @@ fn run_from<Mode: RunMode>(
         // (`docs/design/execution.md`, "What the inline caches moved"). The
         // step sits near the threshold: anything added to a send's hit path
         // lands here.
-        let leave = interpreter.enter(
+        let leave = interpreter.enter_in_run(
             #[inline(always)]
             |mutator| run_stretch::<Mode>(mutator, &mut frame, floor, &mut arrival),
         );
@@ -382,7 +382,7 @@ fn run_checked(
 ) -> AfterSafepoint {
     let mut arrival = None;
     loop {
-        let leave = interpreter.enter(
+        let leave = interpreter.enter_in_run(
             #[inline(always)]
             |mutator| run_stretch::<Checked>(mutator, frame, floor, &mut arrival),
         );
@@ -485,7 +485,8 @@ fn safepoint_once(
         SafepointOutcome::Unchanged => {
             let checked = checked_evaluation_runs(interpreter);
             AfterSafepoint::Run(
-                interpreter.enter(|mutator| after_safepoint(mutator, frame, at_loop_head, checked)),
+                interpreter
+                    .enter_in_run(|mutator| after_safepoint(mutator, frame, at_loop_head, checked)),
             )
         }
         // The debugger's termination or abort, or a checked evaluation
@@ -497,7 +498,7 @@ fn safepoint_once(
             if outcome == (SafepointOutcome::Refused { rebuilt: true }) {
                 read_top_frame(interpreter, frame);
             }
-            match interpreter.enter(|mutator| {
+            match interpreter.enter_in_run(|mutator| {
                 let signal = if refused {
                     crate::interpreter::checked::refused_to_collect(mutator)
                 } else {
@@ -507,7 +508,7 @@ fn safepoint_once(
             }) {
                 Some(result) => AfterSafepoint::Exit(result),
                 None if interpreter
-                    .enter(|mutator| crate::debugger::evaluation::has_ended(mutator)) =>
+                    .enter_in_run(|mutator| crate::debugger::evaluation::has_ended(mutator)) =>
                 {
                     return None;
                 }
@@ -516,7 +517,7 @@ fn safepoint_once(
         }
         SafepointOutcome::Unwind => {
             let started = interpreter.take_started_unwind();
-            match interpreter.enter(|mutator| {
+            match interpreter.enter_in_run(|mutator| {
                 let signal = started.signal(mutator);
                 unwind_at_safepoint(mutator, frame, floor, signal)
             }) {
@@ -531,7 +532,7 @@ fn safepoint_once(
 /// Reads the top activation into `frame`, the safepoint having rebuilt
 /// the stack: the stretch wrote its frame's state back before it left.
 fn read_top_frame(interpreter: &mut Interpreter, frame: &mut FrameRegisters) {
-    *frame = interpreter.enter(|mutator| {
+    *frame = interpreter.enter_in_run(|mutator| {
         let top = mutator
             .heap
             .top_activation()
@@ -542,7 +543,7 @@ fn read_top_frame(interpreter: &mut Interpreter, frame: &mut FrameRegisters) {
 
 /// Whether a checked evaluation runs, which `run_checked` runs.
 fn checked_evaluation_runs(interpreter: &mut Interpreter) -> bool {
-    interpreter.enter(|mutator| mutator.breakpoints.checked_marks().is_some())
+    interpreter.enter_in_run(|mutator| mutator.breakpoints.checked_marks().is_some())
 }
 
 /// The frame `run` goes on with once the safepoint is served, `frame` still
