@@ -2059,6 +2059,13 @@ fn a_setter_arm_stores_through_the_barrier() {
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
     interpreter.set_stress_breakpoints(false);
+    // The zone stress mode frees every body no activation runs at the
+    // run's safepoints, `store:`'s copy among them, and `run`'s frame,
+    // switched into its own copy, which inlined `store:`, never sends
+    // `store:` again to have its copy compiled anew: the copy this test
+    // reads would be gone.
+    #[cfg(debug_assertions)]
+    interpreter.set_stress_zone(false);
     interpreter.set_jit_enabled(true);
     interpreter.set_jit_stress(true);
     interpreter.set_optimize_stress(true);
