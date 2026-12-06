@@ -889,6 +889,7 @@ ns-cli::bin/ns-next mcp::trace_index::tests::a_slice_parses_at_most_its_lines
 ns-cli::bin/ns-next mcp::trace_index::tests::a_tool_catches_up_while_the_child_writes
 ns-cli::bin/ns-next mcp::trace_index::tests::a_waiter_gets_the_lock_while_the_follower_reads
 ns-cli::bin/ns-next mcp::trace_index::tests::an_event_is_kept_in_thirty_two_bytes
+ns-cli::bin/ns-next mcp::trace_index::tests::an_optimized_twin_is_counted_as_an_install_of_its_own_tier
 ns-cli::bin/ns-next mcp::trace_index::tests::another_version_is_refused
 ns-cli::bin/ns-next mcp::trace_index::tests::every_event_is_indexed
 ns-cli::bin/ns-next mcp::trace_index::tests::tallies_count_installs_and_abandonments
@@ -1088,6 +1089,7 @@ ns-runtime bytecode::leftovers::tests::a_mirror_send_taints_nothing
 ns-runtime bytecode::leftovers::tests::a_program_counter_past_the_body_is_refused
 ns-runtime bytecode::leftovers::tests::a_read_a_join_brings_back_is_refused
 ns-runtime bytecode::leftovers::tests::a_send_taints_from_its_slot_end_and_writes_none_of_its_slots
+ns-runtime bytecode::leftovers::tests::an_inlined_blocks_registers_are_dead_outside_every_stretch_of_theirs
 ns-runtime bytecode::leftovers::tests::crafted_bodies_agree_with_the_oracle
 ns-runtime bytecode::leftovers::tests::crafted_bodies_of_many_registers_agree_with_the_oracle
 ns-runtime bytecode::leftovers::tests::crossing_forward_jumps_join_exactly
@@ -1298,6 +1300,7 @@ ns-runtime jit::macro_assembler::encoding_tests::an_abi_s_stack_slot_is_its_enco
 ns-runtime jit::macro_assembler::encoding_tests::an_encoding_encodes_as_its_encoder
 ns-runtime jit::optimizing::allocate::tests::a_cycle_of_moves_goes_through_the_scratch_register
 ns-runtime jit::optimizing::build::inlining_tests::a_small_integer_row_with_a_mixed_counterpart_is_both
+ns-runtime jit::optimizing::plan::tests::every_leaf_the_plan_inlines_the_graph_expresses
 ns-runtime jit::optimizing::snapshot::tests::a_snapshot_crosses_threads
 ns-runtime jit::optimizing::snapshot::tests::the_fallback_site_is_the_first_send_before_any_jump
 ns-runtime jit::optimizing::verify::tests::a_kind_the_definition_does_not_guarantee_is_refused
@@ -2170,6 +2173,7 @@ ns-runtime bytecode::compact::tests::the_family_size_and_outer_reach_read_off_th
 ns-runtime bytecode::compact::tests::the_visit_stops_at_the_first_error_and_answers_it
 ns-runtime bytecode::leftovers::tests::the_deepest_nesting_stays_within_the_bound
 ns-runtime bytecode::leftovers::tests::the_flat_worst_case_stays_within_the_bound
+ns-runtime bytecode::leftovers::tests::the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries
 ns-runtime bytecode::register_effects_tests::every_instruction_has_the_register_effects_the_book_gives
 ns-runtime bytecode::tests::a_body_built_narrow_equals_the_same_body_built_wide
 ns-runtime bytecode::tests::a_body_with_an_own_slot_instruction_addresses_its_own_slots
@@ -2227,6 +2231,7 @@ ns-runtime compiler::lower::tests::a_keyword_implicit_send_and_a_super_send_lowe
 ns-runtime compiler::lower::tests::a_literal_returns_a_fresh_scratch_register
 ns-runtime compiler::lower::tests::a_local_a_later_argument_assigns_is_copied_into_its_slot
 ns-runtime compiler::lower::tests::a_local_read_across_an_inlined_arithmetic_fallback_is_copied
+ns-runtime compiler::lower::tests::a_loops_blocks_live_over_their_own_turns_and_are_never_nilled_at_its_end
 ns-runtime compiler::lower::tests::a_method_with_no_explicit_return_implicitly_returns_self
 ns-runtime compiler::lower::tests::a_mirror_send_lowers_its_failure_block_inline
 ns-runtime compiler::lower::tests::a_mirror_send_whose_failure_argument_is_not_a_block_is_an_ordinary_send
@@ -2248,6 +2253,7 @@ ns-runtime compiler::lower::tests::a_slot_assignment_lowers_to_a_setter_lexical_
 ns-runtime compiler::lower::tests::a_slot_initializer_is_one_statement_ending_in_initialize_slot
 ns-runtime compiler::lower::tests::a_slot_initializer_that_assigns_a_parameter_copies_nothing
 ns-runtime compiler::lower::tests::a_slot_initializer_that_assigns_a_slot_copies_its_value_out_of_the_local
+ns-runtime compiler::lower::tests::a_split_blocks_vector_lives_only_past_its_fallback_paths
 ns-runtime compiler::lower::tests::a_super_send_names_contiguous_argument_slots
 ns-runtime compiler::lower::tests::a_super_send_of_an_inlinable_selector_is_not_inlined
 ns-runtime compiler::lower::tests::a_unary_loop_on_a_block_with_a_parameter_is_sent
@@ -2260,6 +2266,7 @@ ns-runtime compiler::lower::tests::an_immutable_local_operand_is_never_copied
 ns-runtime compiler::lower::tests::an_implicit_receiver_send_names_contiguous_argument_slots
 ns-runtime compiler::lower::tests::an_indirection_vector_is_read_only_as_a_vector
 ns-runtime compiler::lower::tests::an_initializer_discards_a_top_level_return_and_always_returns_self
+ns-runtime compiler::lower::tests::an_initializer_in_a_mirror_sends_failure_block_copies_an_operand_it_assigns
 ns-runtime compiler::lower::tests::an_inlined_blocks_last_slot_assignment_is_copied_only_when_its_value_is_read
 ns-runtime compiler::lower::tests::an_inlined_conditional_argument_is_lowered_into_its_slot
 ns-runtime compiler::lower::tests::an_inlined_integer_operation_argument_is_lowered_into_its_slot
@@ -2390,6 +2397,7 @@ ns-runtime trace_events::profile::tests::a_site_is_its_body_and_its_index
 ns-runtime trace_events::profile::tests::the_table_keeps_no_body_alive
 ns-runtime trace_events::tests::a_refused_switch_is_traced_once_per_reason
 ns-runtime trace_events::tests::dead_bodies_are_pruned_past_the_threshold
+ns-runtime trace_events::tests::each_code_of_a_body_is_held_on_its_own
 ns-runtime vm::tests::a_caller_resumed_at_a_patched_send_takes_the_original_s_destination
 ns-runtime::compiler the_factory_body_allocates_initializes_and_returns_the_instance
 ns-runtime::image a_block_body_created_by_two_make_closures_is_refused
@@ -2432,6 +2440,7 @@ ns-runtime::image a_write_to_an_argument_register_is_refused
 ns-runtime::image an_image_past_the_verification_bound_is_refused
 ns-runtime::image an_image_reading_unwritten_scratch_is_refused
 ns-runtime::image an_image_with_a_send_of_256_arguments_is_refused
+ns-runtime::image an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused
 ns-runtime::image an_invalid_instruction_tag_is_a_decode_error_not_a_panic
 ns-runtime::image an_invalid_integer_operation_tag_is_a_decode_error_not_a_panic
 ns-runtime::image an_invalid_or_retired_literal_tag_is_a_decode_error_not_a_panic
@@ -2446,6 +2455,9 @@ ns-runtime::image each_too_large_literal_decodes_to_its_reason
 ns-runtime::image each_unbuilt_literal_decodes_to_its_construct
 ns-runtime::image every_conditional_jump_target_is_checked_too
 ns-runtime::image feedback_site_and_feedback_site_mut_agree_on_every_instruction_variant
+ns-runtime::image inlined_lifetimes_in_canonical_order_within_the_body_are_accepted
+ns-runtime::image inlined_lifetimes_out_of_canonical_order_are_refused
+ns-runtime::image inlined_lifetimes_round_trip_through_the_code_table
 ns-runtime::image more_arguments_than_registers_is_refused
 ns-runtime::image no_instruction_tag_decodes_into_a_mirror_send
 ns-runtime::image number_call_site_families_leaves_the_table_untouched_when_it_fails
