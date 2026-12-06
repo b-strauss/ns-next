@@ -591,7 +591,7 @@ The frame keeps nothing an ended evaluation held, and no instruction nils
 it: the body carries its *inlined lifetimes* (`CompiledCode::inlined_lifetimes`,
 `bytecode::InlinedLifetime`; `r[bytecode.register.inlined-lifetimes]`), the
 stretches of instructions over which each block's registers live, from the
-evaluation's first item to where the inlined form has read its value -- a
+writes that start the evaluation afresh to where the inlined form has read its value -- a
 conditional's or a mirror send's `Move` into its result, a loop condition's
 test, a loop body's back edge, each turn an evaluation of its own -- and, for
 a loop's condition, the `Move` of a value that is no Boolean out of it on the
@@ -611,10 +611,14 @@ stretch, ending where its evaluation's value was read, does not; there an
 ended evaluation's register is a register no instruction reads before it
 writes it, whose frame word the pre-pass nils at the next collection all
 the same, and which a poll's entry therefore never reads back
-(`metadata::kept_at`). A debug build checks
-every body (`check_inlined_lifetimes`): a register of such a block live at an
-instruction outside its stretches and its evaluation's fresh start is a
-compiler defect. A nil at each evaluation's end would cost a store per
+(`metadata::kept_at`). The leftover analysis holds every body to them in
+the pass that checks its leftovers (`bytecode::leftovers::check`, given the
+lifetimes): outside every stretch of a block's, its registers are tainted
+and a write there cleans none, since the pre-pass may nil it before the next
+instruction; a loop's head is tainted with the registers of every block whose
+stretch there ends inside the loop; a read of a tainted one is refused --
+a compiler defect in a debug build's check of every body, an image's
+`EndedTemporaryRead` at the decoder (`r[bytecode.verify.inlined-lifetimes]`). A nil at each evaluation's end would cost a store per
 register at every conditional's join and every turn of a loop, where an
 evaluation also ends; the stretches cost nothing at run time.
 The fallback closure of a conditional inside the block reaches its frame's own
@@ -1157,20 +1161,32 @@ derived once, in `leftovers.rs`:
 **The bound**, for a body of at most 65,535 registers, so of at most
 1,024 words a bitset:
 
-- **Memory:** at most `PENDING_LIMIT + 1 = 258` bitsets, the pending ones
-  and the current one, of `ceil(register_count / 64)` words each: at most
-  258 × 8 KiB = 2,064 KiB, 2.02 MiB, per body, freed with it. Beside them
+- **Memory:** at most `PENDING_LIMIT + 2 = 259` bitsets, the pending ones,
+  the current one and, for a body with inlined lifetimes, the one of the
+  blocks the pass stands outside every stretch of, of
+  `ceil(register_count / 64)` words each: at most 259 × 8 KiB = 2,072 KiB,
+  2.02 MiB, per body, freed with it. The stretches the pass stands in are
+  kept by their end, one entry a block, fewer than the lifetimes. Beside them
   the pass keeps the body's loops, one twelve-byte entry per backward jump,
   smaller than the instructions it is read from, and the at most 128 loops
   it is inside. A debug build also keeps a copy of each open loop's head
   state for its back edges' assertion, found by binary search among the
-  loops: at most `258 + 128 = 386` bitsets, 3.02 MiB, per body.
-- **Work:** at most `3 × ceil(register_count / 64) + c` word operations per
-  instruction. An instruction takes at most three bitset operations: the
-  OR of a reached target's bitset (taking it over is a swap); a loop
-  head's floor; and one more, a send's taint or a forward jump's OR or
-  copy, never both, since the one send that jumps, `SendMirror`, taints
-  nothing. `c` covers the bit tests of the at most `ARGUMENT_LIMIT + 2`
+  loops: at most `259 + 128 = 387` bitsets, 3.02 MiB, per body.
+- **Work:** at most `8 × ceil(register_count / 64) + c` word operations per
+  instruction. An instruction takes at most three bitset operations of the
+  leftovers: the OR of a reached target's bitset (taking it over is a
+  swap); a loop head's floor; and one more, a send's taint or a forward
+  jump's OR or copy, never both, since the one send that jumps,
+  `SendMirror`, taints nothing. The lifetimes add five more: the
+  stretches it leaves there, set in the current bitset and in the outside
+  one, and those it enters, cleared from the outside one, the OR of the
+  outside bitset after a merge or at a loop head, and at a loop head the
+  registers of the stretches ending inside the loop. Two blocks' registers
+  lie apart, so each of these touches a bitset's words, and one word more
+  for each further block sharing a word with another; a stretch is entered
+  and left once, so over the body they cost no more than its lifetimes.
+  `every_golden_body_stays_within_the_bound` holds every compiled body to
+  eight bitset operations an instruction. `c` covers the bit tests of the at most `ARGUMENT_LIMIT + 2`
   registers an instruction reads, a write's bit, and the search and the
   insertion among at most 257 pending targets. Finding the loops sorts the
   backward jumps, whose logarithm `INSTRUCTION_LIMIT` bounds by 20. Nothing
@@ -1180,7 +1196,7 @@ Measured, the largest figures:
 
 | Bodies | Bitsets at once | Pending at once | Bytes of bitsets | Word operations per instruction |
 |---|---|---|---|---|
-| every compiled body, both lowerings | 15 (`CD.ns`) | 14 (`CD.ns`) | 144 (`three_hundred_registers.ns`, 323 registers) | 12, at 6 words a bitset; at most 2 per word |
+| every compiled body, both lowerings, with its lifetimes | 19 (`CD.ns`) | 17 (`CD.ns`) | 152 (`CD.ns`, 62 registers) | 12, at 6 words a bitset; at most 7 per word |
 | the 125-deep `whileTrue:` nesting | 251 | 250 | 14,056 | 14, at 7 words; 2 per word |
 | the flat case at N = 2,000, a tuple of inlined conditionals | 4 | 3 | 4,032 | 252, at 126 words; 2 per word |
 | 257 nested forward jumps over 65,535 registers, crafted | 258 | 257 | 2,113,536 | 1,024, at 1,024 words; 1 per word |

@@ -120,16 +120,25 @@ The registers of an entry are live only at the instructions of that
 entry and of every other entry with the same registers. A frame standing
 at an instruction outside all of them -- the instruction it runs next,
 or the one it stopped at below a callee or a signal -- holds nothing in
-those registers that it reads again: each evaluation of the block writes
-them before it reads them. They are dead there, as a callee's leftovers
-are ([`bytecode.register.leftovers`](#r-bytecode.register.leftovers)),
+those registers that it reads again. They are dead there, as a callee's
+leftovers are ([`bytecode.register.leftovers`](#r-bytecode.register.leftovers)),
 and the collector nils them before it traces the frame, as does every
 copy of the frame's registers
 ([`vm.compiler.inlined-temporaries-fresh`](vm-invariants.md#r-vm.compiler.inlined-temporaries-fresh)).
+An entry's instructions begin where its evaluation writes the block's
+registers afresh, and no instruction reads one of them where it may be
+dead: outside every entry of its registers, at an instruction a path
+reaches from outside them -- a jump from outside, or a loop's back edge
+when an entry of them inside the loop ends inside it -- before a write
+of it inside the entry, or after a write of it outside every entry,
+which the collector may nil before the next instruction. A compiled body
+and an image are held to this rule
+([`bytecode.verify.inlined-lifetimes`](#r-bytecode.verify.inlined-lifetimes)).
 The entries are in canonical order: by their registers' start, then by
 their instructions' start; two entries with the same registers have
-instruction ranges apart and ascending, and two with different registers
-have register ranges apart.
+instruction ranges apart -- not even touching, since two that touch are
+one -- and ascending, and two with different registers have register
+ranges apart.
 
 ## Limits
 
@@ -1341,11 +1350,15 @@ r[bytecode.verify.inlined-lifetimes]
     the local count -- never an argument, the header's numbers, a copied
     value or a scratch register a callee may lie on -- and a non-empty
     range of instructions within the body, and the lifetimes are in
-    canonical order
-    ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)).
-    The decoder does not check that a body writes those registers before
-    it reads them where a lifetime leaves them dead: a body that does not
-    reads nil there, which it could load there itself.
+    canonical order, two entries with the same registers neither
+    overlapping nor touching. No instruction reads a lifetime's register
+    where the lifetimes leave it dead, along any path, the back edges
+    included
+    ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)):
+    the collector nils it there, and a debug build, which poisons what it
+    nils, would refuse the read. The leftover analysis checks it in the
+    same pass and within the same bound
+    ([`bytecode.verify.leftovers`](#r-bytecode.verify.leftovers)).
 
 r[bytecode.verify.not-checked]
 The decoder checks no more of a body than these rules. In particular it

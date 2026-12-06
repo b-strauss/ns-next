@@ -525,6 +525,16 @@ pub enum DecodeError {
         instruction: u32,
         register: u16,
     },
+    /// A read of `register`, an inlined block's temporary, at `instruction`
+    /// where the collector's pre-pass may have set it to nil: outside every
+    /// stretch of the block's inlined lifetimes, or inside one entered
+    /// without a write of it. A compiled body reads none there, and a
+    /// debug build's pre-pass poisons what it nils, whose read it refuses
+    /// (`bytecode::leftovers`; `r[bytecode.verify.inlined-lifetimes]`).
+    EndedTemporaryRead {
+        instruction: u32,
+        register: u16,
+    },
     /// A body the leftover analysis refuses at `instruction` before it
     /// allocates for it: more jump targets pending or loops open than any
     /// compiled body has, crossing loops, or a jump into a loop past its
@@ -583,7 +593,8 @@ pub enum DecodeError {
     },
     /// An inlined lifetime out of canonical order: before the one ahead of
     /// it, or overlapping it -- two blocks' registers, or one block's
-    /// stretches (`r[bytecode.verify.inlined-lifetimes]`).
+    /// stretches, which lie apart, not even touching
+    /// (`r[bytecode.verify.inlined-lifetimes]`).
     InlinedLifetimesOutOfOrder {
         index: usize,
     },
@@ -1222,6 +1233,13 @@ impl std::fmt::Display for DecodeError {
             } => write!(
                 f,
                 "register r{register} is read at instruction {instruction} before the body writes it: it may hold what a callee or the push left there"
+            ),
+            DecodeError::EndedTemporaryRead {
+                instruction,
+                register,
+            } => write!(
+                f,
+                "register r{register}, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector set it to nil"
             ),
             DecodeError::VerificationPastTheBound { instruction } => write!(
                 f,
@@ -2216,8 +2234,10 @@ fn verify_inlined_lifetimes(
             });
         }
         if let Some(previous) = previous {
+            // One block's stretches lie apart: two that touch are one
+            // stretch, which the lowering writes once.
             let ordered = if previous.registers == *registers {
-                stretch.start >= previous.instructions.end
+                stretch.start > previous.instructions.end
             } else {
                 registers.start >= previous.registers.end
             };
@@ -2355,18 +2375,29 @@ fn verify_body(code: &CompiledCode, instructions: &[Instruction]) -> Result<(), 
     // makes one. The analysis holds one body's bitsets at a time, bounded
     // before it allocates them (`docs/design/memory.md`, "The
     // amplification bound of a rejected load").
-    leftovers::check(instructions, code.local_count, code.register_count).map_err(|refusal| {
-        match refusal {
-            LeftoverRefusal::Read {
-                instruction,
-                register,
-            } => DecodeError::LeftoverRead {
-                instruction,
-                register,
-            },
-            LeftoverRefusal::PastTheBound { instruction } => {
-                DecodeError::VerificationPastTheBound { instruction }
-            }
+    leftovers::check(
+        instructions,
+        code.local_count,
+        code.register_count,
+        &code.inlined_lifetimes,
+    )
+    .map_err(|refusal| match refusal {
+        LeftoverRefusal::Read {
+            instruction,
+            register,
+        } => DecodeError::LeftoverRead {
+            instruction,
+            register,
+        },
+        LeftoverRefusal::EndedRead {
+            instruction,
+            register,
+        } => DecodeError::EndedTemporaryRead {
+            instruction,
+            register,
+        },
+        LeftoverRefusal::PastTheBound { instruction } => {
+            DecodeError::VerificationPastTheBound { instruction }
         }
     })
 }

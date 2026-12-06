@@ -1178,8 +1178,8 @@ fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
 /// block with temporaries live in the frame that lowers the block: its
 /// `registers` -- every register of the block's temporaries and its
 /// vector's register, contiguous below the body's local count -- and the
-/// `instructions` of one evaluation's part, from its first item to the
-/// instruction that last reads its value (`compiler::lower`'s
+/// `instructions` of one evaluation's part, from the writes that start it
+/// afresh to the instruction that last reads its value (`compiler::lower`'s
 /// `close_inlined_evaluations`). A block lowered more than once -- a split
 /// block's two copies, a loop's fragment and the loop, a condition and the
 /// move of its value on the path that signals -- has a stretch for each
@@ -1187,7 +1187,8 @@ fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
 ///
 /// A frame whose program counter stands in no stretch of a block's
 /// registers holds nothing there that it reads again: each evaluation
-/// writes them afresh before it reads them. So the collector's pre-pass
+/// writes them afresh before it reads them, which the leftover analysis
+/// checks (`bytecode::leftovers::check`). So the collector's pre-pass
 /// nils them there (`bytecode::leftovers::with_ended_temporaries`), and a
 /// loop keeps no turn's temporaries into the next, as a real block's
 /// activation keeps nothing once it returned
@@ -1196,7 +1197,8 @@ fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
 /// A body's stretches are in canonical order, which the image decoder
 /// holds an image to (`r[bytecode.verify.inlined-lifetimes]`): by their
 /// registers' start, then their instructions' start; two blocks' registers
-/// apart, one block's stretches apart and in order of their instructions.
+/// apart, one block's stretches apart -- not touching -- and in order of
+/// their instructions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlinedLifetime {
     pub registers: Range<u16>,

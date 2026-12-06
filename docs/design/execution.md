@@ -10810,8 +10810,8 @@ reference lowering clears surviving a collection
 No instruction nils them. The body records, for each lowering of the
 block, the stretch of instructions over which its registers live
 (`CompiledCode::inlined_lifetimes`; `r[bytecode.register.inlined-lifetimes]`):
-from the evaluation's first item to where the inlined form has read its
-value -- a conditional's arm and a mirror send's failure block to their
+from the writes that start the evaluation afresh to where the inlined
+form has read its value -- a conditional's arm and a mirror send's failure block to their
 `Move` into the result, a loop's condition to the branch that tests it, a
 loop's body to its back edge, each turn an evaluation of its own -- and,
 on the path that signals `NonBooleanReceiver` for a condition's value that
@@ -10842,10 +10842,10 @@ sees it, so one stretch rule serves the interpreter, baseline and
 optimized code alike. The stretches cost nothing at run time, where a
 nil at each evaluation's end would be a store per register at every
 conditional's join and every turn of a loop, and the dead set is computed
-once per program counter (`TaintedSets`). A debug build holds every body to them
-(`check_inlined_lifetimes`): wherever a register of such a block is live,
-the instruction lies in one of its stretches or among the writes that
-start its evaluation afresh.
+once per program counter (`TaintedSets`). The leftover analysis holds every body to them, a debug build's
+compiled ones and every decoded one (`bytecode::leftovers::check`): no
+instruction reads such a block's register where the pre-pass may have
+nilled it ([compiler.md](compiler.md), "Control-flow inlining").
 
 ### Splitting a block at its fallback paths
 

@@ -714,11 +714,6 @@ pub(crate) struct Lowerer<'a> {
     /// all through the next one's first copy, a loop's later turns
     /// included (`r[vm.compiler.inlined-temporaries-split]`).
     vector_lifetimes: Vec<(Span, Range<u32>)>,
-    /// Each evaluation's start, by the block's span: the instructions that
-    /// write its temporaries afresh before its first item, where a
-    /// temporary written already holds nil. What a debug build's check of
-    /// the lifetimes allows (`check_inlined_lifetimes`).
-    fresh_starts: Vec<(Span, Range<u32>)>,
     /// The split blocks whose copy past a split is being lowered right
     /// now, outermost first: their split temporaries live in their
     /// vectors here (`r[vm.compiler.inlined-temporaries-split]`).
@@ -764,12 +759,11 @@ struct LoweredLoop {
 
 /// An evaluation of an inlined block with temporaries whose stretch of
 /// instructions is still open (`Lowerer::ended_inlined`): the block's
-/// span, where the evaluation begins to write its temporaries afresh, and
-/// its first item.
+/// span, and where the evaluation begins to write its temporaries afresh,
+/// which its stretch starts at.
 struct OpenEvaluation {
     span: Span,
     fresh: u32,
-    start: u32,
 }
 
 /// A split block whose first copy is being lowered
@@ -971,7 +965,6 @@ impl<'a> Lowerer<'a> {
             ended_inlined: Vec::new(),
             lifetimes: Vec::new(),
             vector_lifetimes: Vec::new(),
-            fresh_starts: Vec::new(),
             vectorized: Vec::new(),
             split_blocks: Vec::new(),
             resuming: Vec::new(),
@@ -3027,11 +3020,10 @@ impl<'a> Lowerer<'a> {
                 ranges.push((second_start..join, true));
             }
         }
-        if let Some(start) = start {
+        if start.is_some() {
             self.ended_inlined.push(OpenEvaluation {
                 span: block.span,
                 fresh,
-                start,
             });
         }
         if let (Some(_), Some(collected)) = (start, self.collected.as_mut()) {
@@ -3324,8 +3316,9 @@ impl<'a> Lowerer<'a> {
     /// Closes the stretches of the evaluations of the inlined blocks with
     /// temporaries lowered since `mark` (`ended_inlined`) here, where the
     /// inlined form that lowered them has read their value -- moved it into
-    /// its result, or tested it: from each evaluation's first item to here
-    /// its temporaries and its vector register live, and nowhere past it,
+    /// its result, or tested it: from the instructions with which each
+    /// evaluation writes its temporaries afresh to here its temporaries and
+    /// its vector register live, and nowhere past it,
     /// so that the collector's pre-pass nils what an ended evaluation left
     /// in them, as a real block's activation keeps nothing once it returned
     /// (`InlinedLifetime`; `r[vm.compiler.inlined-temporaries-fresh]`,
@@ -3341,9 +3334,7 @@ impl<'a> Lowerer<'a> {
             .into_iter()
             .map(|evaluation| {
                 self.lifetimes
-                    .push((evaluation.span, evaluation.start..end));
-                self.fresh_starts
-                    .push((evaluation.span, evaluation.fresh..evaluation.start));
+                    .push((evaluation.span, evaluation.fresh..end));
                 evaluation.span
             })
             .collect()
@@ -3939,22 +3930,16 @@ impl<'a> Lowerer<'a> {
         // assignment's, which is the one value kept across a send:
         // `lower_setter_assign`'s `Move` into the slot makes it true there.
         // The scan checks it.
+        let lifetimes = self.inlined_lifetimes();
         if cfg!(debug_assertions) {
             super::reference::check_leftovers(
                 &self.code.instructions(),
                 self.base,
                 self.max_register,
+                &lifetimes,
             );
         }
         let item_ranges = std::mem::take(&mut self.item_ranges);
-        let lifetimes = self.inlined_lifetimes();
-        if cfg!(debug_assertions) && !lifetimes.is_empty() {
-            check_inlined_lifetimes(
-                &self.code.instructions(),
-                &lifetimes,
-                &self.fresh_starts_by_registers(),
-            );
-        }
         let mut code = CompiledCode::from_builder(
             self.kind,
             self.code,
@@ -4042,15 +4027,6 @@ impl<'a> Lowerer<'a> {
             }
         }
         joined.into_boxed_slice()
-    }
-
-    /// `fresh_starts`, each with its block's registers, for
-    /// `check_inlined_lifetimes`.
-    fn fresh_starts_by_registers(&self) -> Vec<(Range<u16>, Range<u32>)> {
-        self.fresh_starts
-            .iter()
-            .map(|(span, instructions)| (self.inlined_registers(*span), instructions.clone()))
-            .collect()
     }
 
     /// The variable table of the debugger's metadata: this body's own
@@ -4294,103 +4270,6 @@ impl<'a> Lowerer<'a> {
 
 /// How many frames out of the body `access` reads from: 0 for its own
 /// registers.
-/// A debug build's check of a body's `lifetimes`: wherever a register of
-/// an inlined block's temporaries is live -- some path from the
-/// instruction reads it before writing it -- the instruction stands in a
-/// stretch of the block's, or among the instructions that write its
-/// temporaries afresh before its first item (`fresh_starts`), where every
-/// temporary written already holds nil. So the collector's pre-pass,
-/// which nils a block's registers wherever a frame stands in none of its
-/// stretches, nils no value the frame reads again
-/// (`r[vm.compiler.inlined-temporaries-fresh]`). One backward pass over
-/// bitsets of the blocks' registers, to a fixed point.
-fn check_inlined_lifetimes(
-    instructions: &[Instruction],
-    lifetimes: &[InlinedLifetime],
-    fresh_starts: &[(Range<u16>, Range<u32>)],
-) {
-    let mut tracked: Vec<Range<u16>> = lifetimes
-        .iter()
-        .map(|lifetime| lifetime.registers.clone())
-        .collect();
-    tracked.dedup();
-    let bit_of = |register: u16| -> Option<usize> {
-        let mut bit = 0;
-        for registers in &tracked {
-            if registers.contains(&register) {
-                return Some(bit + usize::from(register - registers.start));
-            }
-            bit += registers.len();
-        }
-        None
-    };
-    let bits: usize = tracked.iter().map(ExactSizeIterator::len).sum();
-    let words = bits.div_ceil(64);
-    let count = instructions.len();
-    let mut live_in = vec![0u64; count * words];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for index in (0..count).rev() {
-            let instruction = &instructions[index];
-            let program_counter =
-                u32::try_from(index).expect("internal: an instruction index fits a u32");
-            let mut live = vec![0u64; words];
-            for successor in crate::bytecode::successors(program_counter, instruction) {
-                let successor = successor as usize;
-                if successor < count {
-                    for (word, incoming) in live
-                        .iter_mut()
-                        .zip(&live_in[successor * words..(successor + 1) * words])
-                    {
-                        *word |= incoming;
-                    }
-                }
-            }
-            if let Some(bit) = crate::bytecode::register_written(instruction).and_then(&bit_of) {
-                live[bit / 64] &= !(1 << (bit % 64));
-            }
-            for bit in crate::bytecode::registers_read(instruction).filter_map(&bit_of) {
-                live[bit / 64] |= 1 << (bit % 64);
-            }
-            let row = &mut live_in[index * words..(index + 1) * words];
-            if row != live.as_slice() {
-                row.copy_from_slice(&live);
-                changed = true;
-            }
-        }
-    }
-    for (index, row) in live_in.chunks(words.max(1)).enumerate().take(count) {
-        let program_counter =
-            u32::try_from(index).expect("internal: an instruction index fits a u32");
-        for registers in &tracked {
-            let Some(first) = bit_of(registers.start) else {
-                continue;
-            };
-            let live = (0..registers.len())
-                .map(|offset| first + offset)
-                .any(|bit| row[bit / 64] & (1 << (bit % 64)) != 0);
-            if !live {
-                continue;
-            }
-            let covered = lifetimes.iter().any(|lifetime| {
-                lifetime.registers == *registers && lifetime.instructions.contains(&program_counter)
-            }) || fresh_starts.iter().any(|(fresh_registers, fresh)| {
-                // A split block's vector register is tracked apart from
-                // its temporaries, which its fresh start writes alike.
-                fresh_registers.start <= registers.start
-                    && registers.end <= fresh_registers.end
-                    && fresh.contains(&program_counter)
-            });
-            assert!(
-                covered,
-                "internal: an inlined block's registers r{}..r{} are live at instruction {program_counter} outside every stretch of theirs",
-                registers.start, registers.end
-            );
-        }
-    }
-}
-
 fn access_hops(access: Access) -> u16 {
     match access {
         Access::Register(_)

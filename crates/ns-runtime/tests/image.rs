@@ -8906,23 +8906,36 @@ fn a_statement_map_leaving_its_body_is_refused() {
 }
 
 /// A method of one argument, eighteen registers and a local count of 16,
-/// whose two instructions are a `nil` load and a return, with
-/// `lifetimes`: registers 14 and 15 are its only named locals past its
-/// argument and its header's numbers.
+/// whose three instructions are two `nil` loads into a scratch register
+/// and a return of it, with `lifetimes`: registers 14 and 15 are its only
+/// named locals past its argument and its header's numbers.
 fn body_with_lifetimes(lifetimes: Vec<InlinedLifetime>) -> Rc<CompiledCode> {
-    let mut code = CompiledCode::new(
-        CodeKind::Method,
+    body_of(
         vec![
+            Instruction::LoadLiteral {
+                destination: 16,
+                literal: Literal::Nil,
+            },
             Instruction::LoadLiteral {
                 destination: 16,
                 literal: Literal::Nil,
             },
             Instruction::Return { register: 16 },
         ],
+        lifetimes,
+    )
+}
+
+/// `body_with_lifetimes`'s method with `instructions` for its body.
+fn body_of(instructions: Vec<Instruction>, lifetimes: Vec<InlinedLifetime>) -> Rc<CompiledCode> {
+    let count = instructions.len();
+    let mut code = CompiledCode::new(
+        CodeKind::Method,
+        instructions,
         1,
         18,
         0,
-        vec![(0, 0..2)],
+        vec![(0, 0..count)],
         Span::new(0, 0),
     );
     code.local_count = 16;
@@ -8945,8 +8958,8 @@ fn lifetime(
 fn inlined_lifetimes_in_canonical_order_within_the_body_are_accepted() {
     let code = body_with_lifetimes(vec![
         lifetime(14..15, 0..1),
-        lifetime(14..15, 1..2),
-        lifetime(15..16, 0..2),
+        lifetime(14..15, 2..3),
+        lifetime(15..16, 0..3),
     ]);
     assert_eq!(decode::verify_code_table(&table_of(vec![code])), Ok(()));
 }
@@ -8967,7 +8980,7 @@ fn an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused() {
         (15..17, 0..1),
         (no_registers, 0..1),
         (14..15, no_instructions),
-        (14..15, 1..3),
+        (14..15, 1..4),
     ] {
         let code = body_with_lifetimes(vec![lifetime(registers.clone(), instructions.clone())]);
         let error = decode::verify_code_table(&table_of(vec![code]))
@@ -8979,13 +8992,13 @@ fn an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused() {
                 registers: registers.clone(),
                 instructions: instructions.clone(),
                 local_count: 16,
-                instruction_count: 2,
+                instruction_count: 3,
             }
         );
         assert_eq!(
             error.to_string(),
             format!(
-                "inlined lifetime 0, registers {}..{} over instructions {}..{}, is not a range of named locals below a local count of 16 over a body of 2 instruction(s)",
+                "inlined lifetime 0, registers {}..{} over instructions {}..{}, is not a range of named locals below a local count of 16 over a body of 3 instruction(s)",
                 registers.start, registers.end, instructions.start, instructions.end
             )
         );
@@ -8997,10 +9010,12 @@ fn an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused() {
 fn inlined_lifetimes_out_of_canonical_order_are_refused() {
     // Out of order, overlapping one block's stretch, or two blocks'
     // registers overlapping: the pre-pass would take one block's stretch
-    // for another's, or none for its own.
+    // for another's, or none for its own. Two stretches of one block that
+    // touch are one, which has one encoding.
     for lifetimes in [
         vec![lifetime(15..16, 0..1), lifetime(14..15, 0..1)],
         vec![lifetime(14..15, 0..2), lifetime(14..15, 1..2)],
+        vec![lifetime(14..15, 0..1), lifetime(14..15, 1..2)],
         vec![lifetime(14..15, 1..2), lifetime(14..15, 0..1)],
         vec![lifetime(14..16, 0..1), lifetime(15..16, 1..2)],
     ] {
@@ -9018,11 +9033,102 @@ fn inlined_lifetimes_out_of_canonical_order_are_refused() {
     }
 }
 
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused() {
+    // Each reads register 14 where the collector's pre-pass may have set
+    // it to nil -- which a debug build poisons, whose read it refuses: past
+    // its stretch; in one entered without a write of it; after a write
+    // outside it, where the pre-pass may nil it before the next
+    // instruction; and at a loop's head, which its back edge reaches from
+    // past the stretch.
+    let load = |destination| Instruction::LoadLiteral {
+        destination,
+        literal: Literal::Nil,
+    };
+    let read = Instruction::Move {
+        destination: 16,
+        source: 14,
+    };
+    let cases = [
+        (
+            vec![load(14), read.clone(), Instruction::Return { register: 16 }],
+            vec![lifetime(14..15, 0..1)],
+            1,
+        ),
+        (
+            vec![load(16), read.clone(), Instruction::Return { register: 16 }],
+            vec![lifetime(14..15, 1..2)],
+            1,
+        ),
+        (
+            vec![load(14), read.clone(), Instruction::Return { register: 16 }],
+            vec![lifetime(14..15, 1..3)],
+            1,
+        ),
+        (
+            vec![load(14), read.clone(), Instruction::Jump { target: 1 }],
+            vec![lifetime(14..15, 0..2)],
+            1,
+        ),
+    ];
+    for (instructions, lifetimes, instruction) in cases {
+        let code = body_of(instructions, lifetimes);
+        let error = decode::verify_code_table(&table_of(vec![code]))
+            .expect_err("a read of an ended inlined register");
+        assert_eq!(
+            error,
+            decode::DecodeError::EndedTemporaryRead {
+                instruction,
+                register: 14,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "register r14, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector set it to nil"
+            )
+        );
+    }
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn a_read_inside_a_stretch_that_wrote_the_register_is_accepted() {
+    // The write and the read in one stretch, a loop whose back edge stays
+    // inside it among them.
+    let read = Instruction::Move {
+        destination: 16,
+        source: 14,
+    };
+    let load = Instruction::LoadLiteral {
+        destination: 14,
+        literal: Literal::Nil,
+    };
+    for (instructions, lifetimes) in [
+        (
+            vec![
+                load.clone(),
+                read.clone(),
+                Instruction::Return { register: 16 },
+            ],
+            vec![lifetime(14..15, 0..2)],
+        ),
+        (
+            vec![load.clone(), read.clone(), Instruction::Jump { target: 1 }],
+            vec![lifetime(14..15, 0..3)],
+        ),
+    ] {
+        let code = body_of(instructions, lifetimes);
+        assert_eq!(decode::verify_code_table(&table_of(vec![code])), Ok(()));
+    }
+}
+
 // spec: bytecode.wire.body
 // spec: bytecode.verify.inlined-lifetimes
 #[test]
 fn inlined_lifetimes_round_trip_through_the_code_table() {
-    let code = body_with_lifetimes(vec![lifetime(14..15, 0..1), lifetime(15..16, 0..2)]);
+    let code = body_with_lifetimes(vec![lifetime(14..15, 0..1), lifetime(15..16, 0..3)]);
     let mut writer = encode::Writer::new();
     let mut table = symbols::Builder::new();
     encode::encode_code_table(&mut writer, &[], std::slice::from_ref(&code), &mut table)

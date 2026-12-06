@@ -22979,7 +22979,12 @@ mod tests {
             );
             code.local_count = argument_count + HEADER_REGISTERS + named;
             assert_eq!(
-                leftovers::check(&code.instructions(), code.local_count, code.register_count),
+                leftovers::check(
+                    &code.instructions(),
+                    code.local_count,
+                    code.register_count,
+                    &[]
+                ),
                 Ok(())
             );
             Rc::new(code)

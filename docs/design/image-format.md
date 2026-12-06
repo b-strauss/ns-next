@@ -1541,10 +1541,15 @@ stretches together and two blocks' registers apart, or one block's stretch
 would be taken for another's (`InlinedLifetimeOutOfRange`,
 `InlinedLifetimesOutOfOrder`; `r[bytecode.verify.inlined-lifetimes]`;
 `an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused`,
-`inlined_lifetimes_out_of_canonical_order_are_refused`). The decoder does
-not check that the body writes those registers before it reads them where
-they are dead: a body that does not reads `nil` there, which it could
-load itself, and reaches nothing it does not name.
+`inlined_lifetimes_out_of_canonical_order_are_refused`), one block's
+stretches neither overlapping nor touching, since two that touch are one
+and the lowering writes it once. And no instruction reads such a register
+where the pre-pass may have nilled it -- outside every stretch of its, or
+in one a path entered without a write of it: a debug build poisons what
+the pre-pass nils and refuses its read, so an image that read one would
+panic a debug build where a release build read `nil`. The leftover
+analysis checks it in its one pass (`EndedTemporaryRead`;
+`a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused`).
 
 **No instruction names its own frame's header numbers.** A body's register
 numbers `argument_count .. argument_count + HEADER_REGISTERS` are its frame

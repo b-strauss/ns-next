@@ -1642,8 +1642,8 @@ lives in the vector wherever such a closure is made
 ended evaluation held, as a block's activation keeps nothing once it
 returned (`runtime.memory.weak`), and no instruction sets the registers
 to nil for it: the body records, for each lowering of the block, the
-stretch of instructions from the evaluation's first item to the
-instruction that last reads its value -- a conditional's arm and a
+stretch of instructions from the writes that start the evaluation
+afresh to the instruction that last reads its value -- a conditional's arm and a
 mirror send's failure block to the move of the value into their result,
 a loop's condition to the branch that tests it, a loop's body to its
 back edge, each turn an evaluation of its own -- and, on the path that
