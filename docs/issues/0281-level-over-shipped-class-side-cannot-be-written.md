@@ -4,7 +4,7 @@ kind: bug
 areas: [image]
 priority: P2
 status: open
-opened: 2026-12-06
+opened: 2026-11-26
 origin: "Undated in the open work, where it stands at the latest since `4c1cdd85` (2026-11-26, \"docs: a level over a shipped class side is refused by the image writer\")."
 related: [282]
 ---

@@ -4,7 +4,7 @@ kind: investigation
 areas: [memory]
 priority: P2
 status: open
-opened: 2026-12-06
+opened: 2026-10-03
 origin: "Road step 3b's measurement; undated in the open work, where it stands at the latest since `a3f83f8a` (2026-10-03, \"docs: the object space is built, and road step 4 is next\")."
 ---
 

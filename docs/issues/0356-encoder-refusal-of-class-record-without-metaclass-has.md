@@ -4,7 +4,7 @@ kind: missing-test
 areas: [image]
 priority: P3
 status: open
-opened: 2026-12-06
+opened: 2026-10-13
 origin: "Undated in the open work, where it stands at the latest since `930778a3` (2026-10-13, \"docs: describe shipped names in the image as built\")."
 ---
 

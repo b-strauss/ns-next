@@ -4,7 +4,7 @@ kind: performance
 areas: [compiler]
 priority: P3
 status: open
-opened: 2026-12-06
+opened: 2026-10-03
 origin: "Undated in the open work, where it stands at the latest since `2fef13b3` (2026-10-03, \"docs: say what a fallback closure's single vector load would take\")."
 ---
 

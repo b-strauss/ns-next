@@ -4,7 +4,7 @@ kind: missing-test
 areas: [syntax]
 priority: P3
 status: open
-opened: 2026-12-06
+opened: 2026-10-04
 origin: "Undated in the open work, where it stands at the latest since `318e2f84` (2026-10-04, \"fix: bound the editor recovery's work, and take a lazy slot only when it parses cleanly\")."
 ---
 

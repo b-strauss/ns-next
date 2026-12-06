@@ -4,7 +4,7 @@ kind: bug
 areas: [image]
 priority: P1
 status: open
-opened: 2026-12-06
+opened: 2026-10-03
 origin: "Undated in the open work, where it stands at the latest since `a3f83f8a` (2026-10-03, \"docs: the object space is built, and road step 4 is next\")."
 ---
 

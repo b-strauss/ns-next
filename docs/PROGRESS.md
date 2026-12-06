@@ -92,7 +92,7 @@ first.
 | An effect class on every row of the VM mirror, and the editor's hover evaluated checked -- each of the 278 rows pure, heap read, heap write (of what it allocates, its subject or an identity hash), control, reflective, input, output or resource, by one exhaustive match (`builtins/effect.rs`, `vm.mirror.effect-classified`); a checked evaluation, interpreted in the run loop's second instantiation, writing only what it made since its allocation marks, running a leaf by its class, drawing identity hashes from a counter of its own, moving no object, and refused with the change it would make (`interpreter/checked.rs`, `vm.activation.evaluation-checked`); the DAP agent checking an `evaluate` of the context `hover`, the plugin's value hint sending it over the expression the language server's `newspeak/expressionAt` answers | Complete | 2026-12-02 | [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md) |
 | The profile of what leaves machine code -- the trace's eighth category, `profile`, counting every leaf call, exit and refused push by kind, call site and receiver application, the miss leaf's refusals and the stub that declined told apart, through a second table of counting leaves an entry hands machine code while the category is on, the plain leaves holding nothing of it; every send the interpreter makes counted by what decided it, and every push by its body's state, in a third instantiation of the run loop entered once per host run (`vm::RunMode`: `Plain`, `Checked`, `Counting`); the sums delivered at a host run's end and at every debugger stop, as lines, trace-file records, the MCP server's `profile` and `profile-sites` lists and a method's `profile` part, and the plugin's Profile tab, `counted` send hints and "Show in Profile"; a run without it within noise of one before it, Json within about 1% on a spread across sittings and Richards within about 0.5% on a spread across layouts, each straddling zero, on leaves that are `master`'s instruction for instruction | Complete | 2026-12-03 | [exit-profile](superpowers/plans/2026-12-02-2231-exit-profile.md) |
 | The profile's findings -- the guarded nested-class stub for private and `super` chains; row stubs and optimized nodes for `nil`, `true` and `false`'s `=`, `==`, a Symbol's `=`, the sizes, a String's `at:` and the `SmallInteger` bit operations, `\` and `abs`; the initializer cell, polymorphic up to four records and megamorphic beyond, a record walking the irregular levels it read and verifying the clauses; each String, Symbol, `LargeInteger` and boxed `Float` literal made once in the literal table; blocks with temporaries inlined and split at their fallback paths; the supertype display inline in the application id table's rows; the cage, every region machine code reads at a fixed offset of one aligned reservation at a random base; on-stack replacement into the normal optimized copy at a loop's head, and a reified frame into its copy's optimized twin, compiled from the plan the copy keeps; and an inlined block's temporaries dead outside the stretches each body records, its inlined lifetimes, which the collector's pre-pass nils and the decoder holds every image's reads to -- CD 8.1 times, DeltaBlue 3.6 times and Richards 3.1 times faster, -48.6% on the geometric mean of the Are We Fast Yet programs, nothing slower | Complete | 2026-12-06 | [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md) |
-| The open work as issue files -- 403 issue files under `docs/issues/`, one an item of the former open-work list, checked and indexed by `cargo xtask issues`; the road in `docs/ROADMAP.md`; the design documents' planned sections moved into their issues, each mechanism naming its issues in an `Open:` paragraph; the skills that file, work on and close an issue | Complete | 2026-12-06 | [open-work-as-issue-files](superpowers/plans/2026-12-06-1830-open-work-as-issue-files.md) |
+| The open work as issue files -- 406 issue files under `docs/issues/`, one an item of the former open-work list, checked and indexed by `cargo xtask issues`; the road in `docs/ROADMAP.md`; the design documents' planned sections moved into their issues, each mechanism naming its issues in an `Open:` paragraph; the skills that file, work on and close an issue | Complete | 2026-12-06 | [open-work-as-issue-files](superpowers/plans/2026-12-06-1830-open-work-as-issue-files.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9664,16 +9664,26 @@ Branch `feature/open-work-issues`. Everything `docs/OPEN-WORK.md` listed
 beside "Next" became an issue file, its full text kept, decided with the
 user on 2026-12-06 (the plan's decisions).
 
-- **403 issue files** under `docs/issues/`, `<four digits>-<slug>.md`,
+- **406 issue files** under `docs/issues/`, `<four digits>-<slug>.md`,
   each with a header of title, kind, areas, priority, status, the date it
   was opened, its origin and related issues, and its full text; a closed
   issue's file stays, its header saying when and by what it was closed
   ([issues/README.md](issues/README.md)).
 - **`cargo xtask issues`** writes the index of the open issues into
   `docs/issues/README.md`, and the commit gate's step `issues` (`--check`)
-  holds every header, number and link to an issue, every `Open:`
-  paragraph to open issues and every open issue to a link from a document
-  outside `docs/issues/` ([design/README.md](design/README.md), "Gates").
+  holds every header -- its dates ones the calendar has, `closed` no
+  earlier than `opened` --, every body's `###` headings to its kind's and
+  its prose to 80 columns, every number and link to an issue, every path
+  to an issue in a tracked file, every `Open:` paragraph to open issues
+  and every open issue to a link from a document outside `docs/issues/`
+  ([design/README.md](design/README.md), "Gates").
+- **Issue 260 is closed**: the user confirmed road step 4's six
+  constants as chosen on 2026-12-06. **Issues 404 to 406** are the
+  migration's own, what the design documents left open with no item of
+  the former list: no debugger golden scripting a session against its
+  expected stops, and no test installing from inside a clause of a
+  creation in progress or re-parenting a class onto or off a builtin with
+  a native representation.
 - **The road** moved into [ROADMAP.md](ROADMAP.md), each step with its
   goal and reason, a built one pointing at its milestone, an open one
   naming its issues; `docs/OPEN-WORK.md` keeps only "Next", which names

@@ -39,9 +39,8 @@
 > trees and code ids nothing names, the caches' ranges -- so a program
 > that edits and installs in a loop keeps its tables at a bounded size,
 > road step 5b2c ("What the id has to carry").
-> **Open:** actors
-> ([issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md));
-> the debugger and edit-and-continue are
+> Actors are not built ("Concurrency: actors, not threads" names the
+> issue). The debugger and edit-and-continue are
 > [debugger.md](debugger.md)'s, whose first three stages are built: the
 > debugging API at the safepoint -- pausing a running program from
 > another thread, reading its stack and values, continuing and
@@ -1688,17 +1687,13 @@ replaced a method there would be seen by a sent mirror send and bypassed by
 both, so the two paths would disagree; the MirrorBuilder's refusal of
 every edit to a shipped mixin, in `asBuilder` and again in
 `Mutator::prepare_edit`, is what seals it
-(`r[vm.mirror.shipped-mixins-never-edited]`). **Open:** how a replaced *kernel*
-method is compiled, should editing kernel methods ever be offered. Its
-primitive-method mark and its `SendMirror` rest on
-`Binding::MirrorSend`, which only shipped core-library source's
-resolution records, and
-recording it for an edit would hand that edit the whole Rust boundary
-([core-library.md](core-library.md), "The VM mirror is the whole Rust
-boundary").
+(`r[vm.mirror.shipped-mixins-never-edited]`).
 
 Open: [issue 189](../issues/0189-body-has-no-link-to-declaration-text-that.md),
-a body has no link to the declaration text that compiled it.
+a body has no link to the declaration text that compiled it;
+[issue 226](../issues/0226-how-a-replaced-kernel-method-would-be-compiled.md),
+how a replaced kernel method would be compiled, should editing kernel
+methods ever be offered.
 
 ### An edit replaces the mixin under its id
 
@@ -1876,7 +1871,9 @@ graph is treacherous under shared-memory concurrency. Narrowly scoped data
 parallelism over immutable data could be a deliberate later exception, never the
 default.
 
-Open: [issue 233](../issues/0233-data-parallelism-over-immutable-data.md),
+Open: [issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md),
+there are no actors: an asynchronous send signals the gap;
+[issue 233](../issues/0233-data-parallelism-over-immutable-data.md),
 data parallelism over immutable data as an exception to the actor model
 is unexplored.
 

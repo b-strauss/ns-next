@@ -32,8 +32,8 @@
 > document keeps the mechanism, the reasoning and the history. The
 > decoder refuses a send, and a method record, whose argument count is
 > not its selector's ("Verification").
-> **Open:** suspend and resume
-> ([issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md)).
+> An image cannot suspend a running program and resume it ("Suspend and
+> resume" names the issue).
 > **Code:** `crates/ns-runtime/src/image/` — `mod.rs` (`package`, `snapshot`,
 > `load`), `encode.rs`, `decode.rs`, `mixins.rs`, `modules.rs`, `texts.rs`,
 > `shipped_names.rs`, `fingerprint.rs`, `symbols.rs`, `opcodes.rs`,

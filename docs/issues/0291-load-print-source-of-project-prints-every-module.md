@@ -4,7 +4,7 @@ kind: bug
 areas: [image, tooling]
 priority: P2
 status: open
-opened: 2026-12-06
+opened: 2026-09-30
 origin: "Undated in the open work, where it stands at the latest since `7c98d956` (2026-09-30, \"docs: one artifact packaged before main:args:, and projects with a manifest\")."
 ---
 

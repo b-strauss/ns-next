@@ -4,7 +4,7 @@ kind: bug
 areas: [memory, library]
 priority: P1
 status: open
-opened: 2026-12-06
+opened: 2026-10-01
 origin: "Undated in the open work, where it stands at the latest since `0cce74c5` (2026-10-01, \"docs: Are We Fast Yet stage 2, mixed arithmetic and the bit operations it added\")."
 ---
 

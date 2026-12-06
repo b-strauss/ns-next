@@ -5,7 +5,7 @@ wrong-output: true
 areas: [library, image]
 priority: P1
 status: open
-opened: 2026-12-06
+opened: 2026-09-30
 origin: "Undated in the open work, where it stands at the latest since `92f65b23` (2026-09-30, \"docs: the README, provenance scope, stopwatch defect and benchmark paths match the tree\")."
 ---
 

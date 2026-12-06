@@ -4,7 +4,7 @@ kind: missing-test
 areas: [plugin, analyzer]
 priority: P3
 status: open
-opened: 2026-12-06
+opened: 2026-10-04
 origin: "Undated in the open work, where it stands at the latest since `348c02c7` (2026-10-04, \"docs: the value-class check's bound stated as polynomial, the runIde check worded alike, the chain test in formatdoc\")."
 ---
 

@@ -10,13 +10,11 @@ origin: "From `editor-support.md`, \"Planned later\"."
 
 ### Motivation
 
-**More platforms**: a CI build for the other five `bin/<os>-<arch>/` binaries of
-the language server; the repository has no CI.
-
-Checked 2026-12-06: the item's "the repository has no CI" is stale --
-`.github/workflows/tests.yml` and the other workflows exist -- but none builds
-the plugin's bundled `bin/<os>-<arch>/` binaries (`ServerBinaryLocator.kt` looks
-them up there).
+**More platforms**: the plugin's build bundles the language server for the
+platform it runs on; `ServerBinaryLocator.kt` looks the others up in
+`bin/<os>-<arch>/`, where no build puts them. The workflows under
+`.github/workflows/` -- `tests.yml` and the others -- build and test the
+workspace, but none builds those five binaries.
 
 ### Proposal
 

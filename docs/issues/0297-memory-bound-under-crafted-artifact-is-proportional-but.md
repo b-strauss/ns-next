@@ -4,7 +4,7 @@ kind: bug
 areas: [image]
 priority: P2
 status: open
-opened: 2026-12-06
+opened: 2026-10-24
 origin: "Undated in the open work, where it stands at the latest since `73ed6d01` (2026-10-24, \"docs: activations as frames of tagged words\")."
 ---
 

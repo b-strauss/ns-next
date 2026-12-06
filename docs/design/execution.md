@@ -10582,6 +10582,10 @@ compiled code that runs in the loop like any method. This was step 2a of
 Milestone 4, decided 2026-09-13, and it is what the root discipline stands on
 ([memory.md](memory.md), "No Rust frame is live below a safepoint"): between
 two instructions no Rust frame between the host and the loop holds a value.
+Because `do:` delivers each element through a `value:` send, no element
+builds a `StepArguments::Owned` vector of one value, and `StepArguments` has
+no one-value variant to spare such a vector: one changes `Step`'s layout,
+which measured as a 4–8% risk to the send path.
 
 A trampoline step answers an activation together with a `Continuation`, the
 continuation is a row of the side table of continuations the activation's

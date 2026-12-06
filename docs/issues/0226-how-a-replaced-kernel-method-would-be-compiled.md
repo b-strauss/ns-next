@@ -28,4 +28,6 @@ until editing kernel methods is offered.
 ### Where
 
 - [liveness-and-reflection.md](../design/liveness-and-reflection.md)
+- [core-library.md](../design/core-library.md), "The VM mirror is the whole
+  Rust boundary"
 - `Binding::MirrorSend`, `Instruction::SendMirror`

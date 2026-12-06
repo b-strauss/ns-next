@@ -4,8 +4,8 @@ kind: enhancement
 areas: [library, interpreter]
 priority: P2
 status: open
-opened: 2026-12-06
-origin: "From `core-library.md`, \"Planned: the module namespace on the mirror\"."
+opened: 2026-09-21
+origin: "From `core-library.md`, \"Planned: the module namespace on the mirror\"; the design decided with the user on 2026-09-21."
 ---
 
 ### Motivation

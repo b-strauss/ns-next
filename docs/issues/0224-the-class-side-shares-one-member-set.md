@@ -21,8 +21,10 @@ apart (`compileClassSide:`).
 
 ### What decides it
 
-The specification is silent; left as is until a program depends on it.
+The specification is silent on whether an instance-side method sees class-side
+declarations lexically. Nothing on `corpus/runnable.toml` or among the fixtures
+depends on the difference, so it is left as is until a program does.
 
 ### Where
 
-- [dispatch.md](../design/dispatch.md), "Open: the class side's scope"
+- [dispatch.md](../design/dispatch.md), "Resolution"

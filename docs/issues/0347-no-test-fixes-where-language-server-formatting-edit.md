@@ -4,7 +4,7 @@ kind: missing-test
 areas: [analyzer]
 priority: P3
 status: open
-opened: 2026-12-06
+opened: 2026-10-12
 origin: "Undated in the open work, where it stands at the latest since `935b5c4f` (2026-10-12, \"docs: narrow rule 12's continuation rule and record the formatter's open corners\")."
 ---
 

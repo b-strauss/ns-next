@@ -21,7 +21,7 @@ Decided when the first such module arrives.
 ### Where
 
 - [image-format.md](../design/image-format.md), "Open questions"
-- [core-library.md](../design/core-library.md), "Open for later"
+- [core-library.md](../design/core-library.md), "Shipped names in the image"
 
 The item's other half, whether upstream strips source at packaging, is [issue
 198](0198-whether-upstream-strips-source-at-packaging-time-is.md).

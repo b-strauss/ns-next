@@ -4,8 +4,8 @@ kind: bug
 areas: [image]
 priority: P2
 status: open
-opened: 2026-12-06
-origin: "Undated in the open work, where it stands at the latest since `c1b07d78` (2026-10-03, \"docs: the object representation is built, and road step 3b is next\"); recorded as accepted.."
+opened: 2026-10-03
+origin: "Undated in the open work, where it stands at the latest since `c1b07d78` (2026-10-03, \"docs: the object representation is built, and road step 3b is next\"); recorded as accepted."
 ---
 
 ### What happens
