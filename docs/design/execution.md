@@ -13844,11 +13844,12 @@ suite compiles, the goldens under both lowerings among them, found none
 (`image::decode::verify_body` refuses no backward jump to 0), and its
 frame at such a head is taken as any other.
 
-**A reified frame enters the copy's twin**
-(`r[vm.machine.reify-only-in-twin]`; the user's choice, 2026-12-05). A
-frame that ran a `MakeClosure` is married to its frame object, which its
-blocks read and write the frame's registers through -- under the
-reference lowering by reference (`LoadOuterLocal`, `StoreOuterLocal`), a
+#### A reified frame enters the copy's twin
+
+The rule is `r[vm.machine.reify-only-in-twin]`, the user's choice of
+2026-12-05. A frame that ran a `MakeClosure` is married to its frame
+object, which its blocks read and write the frame's registers through
+-- under the reference lowering by reference (`LoadOuterLocal`, `StoreOuterLocal`), a
 divorce copying them into the frame object for a block that outlives the
 frame. Optimized code already keeps those registers current across
 every send (`r[vm.machine.registers-held-between-frame-nodes]`); what the

@@ -206,8 +206,6 @@ impl InitializerRecord {
         }
     }
 
-    /// The body kind a hit hands machine code, `Full` for a record that
-    /// enters none.
     /// Whether the body the record enters may skip its run of
     /// `CheckAppliedClause` (`InitializerOutcome::Enters`).
     pub(crate) fn clauses_verified(&self) -> bool {
@@ -220,6 +218,8 @@ impl InitializerRecord {
         )
     }
 
+    /// The body kind a hit hands machine code, `Full` for a record that
+    /// enters none.
     pub(crate) fn body(&self) -> InitializerBody {
         match self.outcome {
             InitializerOutcome::Passes => InitializerBody::Full,

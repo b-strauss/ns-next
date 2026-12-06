@@ -6867,10 +6867,6 @@ impl<'gc> Heap<'gc> {
         ApplicationIndex::from_index(usize::try_from(index).ok()?)
     }
 
-    /// The word `class`'s application field holds, as machine code reads
-    /// it from the class object: the guard a `super` or private lexical
-    /// site's cell compares (`inline_cache::cells::Cell`). `None` for a
-    /// handle that is no class object.
     /// The raw word of `class`'s applied clause (`class_field::APPLIED_CLAUSE`),
     /// what an initializer cell's record of an irregular chain compares;
     /// `VACANT_GUARD` for a handle that is no class object.
@@ -7105,6 +7101,10 @@ impl<'gc> Heap<'gc> {
         Ok(())
     }
 
+    /// The word `class`'s application field holds, as machine code reads
+    /// it from the class object: the guard a `super` or private lexical
+    /// site's cell compares (`inline_cache::cells::Cell`). `None` for a
+    /// handle that is no class object.
     pub(crate) fn class_application_word(&self, class: ClassReference<'gc>) -> Option<u64> {
         self.pointer_words(class, Format::Class)?
             .get(class_field::APPLICATION)
