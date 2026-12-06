@@ -245,15 +245,31 @@ fn without_markers(line: &str) -> &str {
     }
 }
 
+/// Whether a line is an ATX heading: one to six `#`, then a space, a tab
+/// or the line's end. `#123` begins a line of prose, which continues its
+/// paragraph and is wrapped as prose is.
+fn is_heading(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let hashes = trimmed.chars().take_while(|next| *next == '#').count();
+    (1..=6).contains(&hashes)
+        && trimmed[hashes..]
+            .chars()
+            .next()
+            .is_none_or(|next| next == ' ' || next == '\t')
+}
+
+/// The refusal of a fence still open at a text's end: every line after it
+/// would be taken for code and escape the checks.
+const UNCLOSED_FENCE: &str = "this fence is never closed, which hides every line after it";
+
 /// Whether a line of a body outside its fenced blocks passes [`WIDTH`]
 /// though it could be wrapped: a line of prose, a list item or a quote. A
 /// heading and a table row are one line by Markdown's rules, and a line
 /// that is one word after its indentation and markers -- a long link or
 /// path -- has nowhere to break.
 fn could_be_wrapped(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    !trimmed.starts_with('#')
-        && !trimmed.starts_with('|')
+    !is_heading(line)
+        && !line.trim_start().starts_with('|')
         && line.chars().count() > WIDTH
         && without_markers(line).trim().contains(' ')
 }
@@ -273,21 +289,21 @@ pub fn check_wrapped(root: &Path) -> Result<(), String> {
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: cannot be read: {error}", display(&path)))?;
-        walk_markdown(&text, |line, content, place| {
+        let unclosed = walk_markdown(&text, |line, content, place| {
             if place.is_outside() && could_be_wrapped(content) {
                 refusals.push(format!(
                     "{document}:{line}: a line of prose passes {WIDTH} columns; wrap it"
                 ));
             }
         });
+        if let Some(line) = unclosed {
+            refusals.push(format!("{document}:{line}: {UNCLOSED_FENCE}"));
+        }
     }
     if refusals.is_empty() {
         Ok(())
     } else {
-        Err(refusals.join(
-            "
-",
-        ))
+        Err(refusals.join("\n"))
     }
 }
 
@@ -325,7 +341,7 @@ fn check_body(kind: Kind, body: &str) -> Result<(), (usize, String)> {
     let headings = kind.headings();
     let mut next_heading = 0;
     let mut refusal = None;
-    walk_markdown(body, |line, content, place| {
+    let unclosed = walk_markdown(body, |line, content, place| {
         if refusal.is_some() || !place.is_outside() {
             return;
         }
@@ -358,6 +374,11 @@ fn check_body(kind: Kind, body: &str) -> Result<(), (usize, String)> {
             }
         }
     });
+    if refusal.is_none()
+        && let Some(line) = unclosed
+    {
+        refusal = Some((line, UNCLOSED_FENCE.to_string()));
+    }
     refusal.map_or(Ok(()), Err)
 }
 
@@ -819,45 +840,89 @@ fn resolved(document: &Path, target: &str) -> Option<Vec<String>> {
     Some(components)
 }
 
+/// Whether a line is a table's row, which is a unit of its own: a code
+/// span opened in it closes in it or nowhere.
+fn is_table_row(line: &str) -> bool {
+    line.trim_start().starts_with('|')
+}
+
 /// A paragraph's lines with its code spans left out, since a link in one
 /// is a sample, not a link. A span is CommonMark's: a run of backticks up
-/// to the next run of the same length, across the paragraph's lines; a run
-/// no such run closes is literal backticks.
+/// to the next run of the same length, across the paragraph's lines but
+/// within a table's row; a run no such run closes is literal backticks,
+/// and so is a backtick a backslash escapes outside a span.
 fn without_code_spans(lines: &[&str]) -> Vec<String> {
-    let text = lines.join("\n");
-    let mut runs = Vec::new();
-    let mut characters = text.char_indices().peekable();
-    while let Some((start, character)) = characters.next() {
-        if character == '`' {
-            let mut end = start + 1;
-            while characters.next_if(|(_, next)| *next == '`').is_some() {
-                end += 1;
-            }
-            runs.push((start, end));
-        }
+    let mut kept = Vec::new();
+    let mut start = 0;
+    while start < lines.len() {
+        let end = if is_table_row(lines[start]) {
+            start + 1
+        } else {
+            lines[start..]
+                .iter()
+                .position(|line| is_table_row(line))
+                .map_or(lines.len(), |offset| start + offset)
+        };
+        kept.extend(
+            spans_left_out(&lines[start..end].join("\n"))
+                .split('\n')
+                .map(str::to_string),
+        );
+        start = end;
     }
-    let mut in_span = vec![false; text.len()];
-    let mut index = 0;
-    while index < runs.len() {
-        let (start, end) = runs[index];
-        let closing = runs[index + 1..]
+    kept
+}
+
+/// `text` with its code spans left out, its line ends kept. Backticks and
+/// backslashes are ASCII, which no byte of a longer UTF-8 sequence is, so
+/// the text is scanned byte by byte.
+fn spans_left_out(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let run_length = |position: usize| {
+        bytes[position..]
             .iter()
-            .position(|(other_start, other_end)| other_end - other_start == end - start);
-        match closing {
-            Some(offset) => {
-                let (_, closing_end) = runs[index + 1 + offset];
-                in_span[start..closing_end].fill(true);
-                index += offset + 2;
+            .take_while(|byte| **byte == b'`')
+            .count()
+    };
+    let mut in_span = vec![false; bytes.len()];
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            // An escape makes the next character literal, a backtick too.
+            b'\\' => index += 2,
+            b'`' => {
+                let length = run_length(index);
+                // Inside a span a backslash is literal, so the closing run
+                // is the next run of the same length, whatever precedes it.
+                let mut search = index + length;
+                let mut closing = None;
+                while search < bytes.len() {
+                    if bytes[search] == b'`' {
+                        let other = run_length(search);
+                        if other == length {
+                            closing = Some(search + other);
+                            break;
+                        }
+                        search += other;
+                    } else {
+                        search += 1;
+                    }
+                }
+                match closing {
+                    Some(end) => {
+                        in_span[index..end].fill(true);
+                        index = end;
+                    }
+                    None => index += length,
+                }
             }
-            None => index += 1,
+            _ => index += 1,
         }
     }
-    let kept: String = text
-        .char_indices()
+    text.char_indices()
         .filter(|(position, character)| *character == '\n' || !in_span[*position])
         .map(|(_, character)| character)
-        .collect();
-    kept.split('\n').map(str::to_string).collect()
+        .collect()
 }
 
 /// The issue file a Markdown line's links, its code spans left out, name
@@ -949,7 +1014,7 @@ fn paragraph_links(
 /// in `docs/`, the design documents, the runtime comparison, the
 /// specification's chapters and the issues themselves, fenced blocks left
 /// out as samples; or the refusal of every `Open:` line that begins no
-/// paragraph.
+/// paragraph and of every fence never closed.
 pub fn links_in(root: &Path) -> Result<Vec<IssueLink>, String> {
     let mut documents = vec![root.join("CLAUDE.md")];
     for directory in ["docs", "docs/design", "docs/runtime-comparison"] {
@@ -967,11 +1032,11 @@ pub fn links_in(root: &Path) -> Result<Vec<IssueLink>, String> {
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: cannot be read: {error}", display(&path)))?;
         let mut paragraph = Vec::new();
-        walk_markdown(&text, |line, content, place| {
+        let unclosed = walk_markdown(&text, |line, content, place| {
             if !place.is_outside() || content.trim().is_empty() {
                 paragraph_links(&document, &paragraph, &mut links, &mut refusals);
                 paragraph.clear();
-            } else if content.starts_with('#') {
+            } else if is_heading(content) {
                 // A heading is a block of its own: it ends the paragraph
                 // before it, and the line after it begins one.
                 paragraph_links(&document, &paragraph, &mut links, &mut refusals);
@@ -982,6 +1047,9 @@ pub fn links_in(root: &Path) -> Result<Vec<IssueLink>, String> {
             }
         });
         paragraph_links(&document, &paragraph, &mut links, &mut refusals);
+        if let Some(line) = unclosed {
+            refusals.push(format!("{}:{line}: {UNCLOSED_FENCE}", display(&document)));
+        }
     }
     if refusals.is_empty() {
         Ok(links)
@@ -991,19 +1059,29 @@ pub fn links_in(root: &Path) -> Result<Vec<IssueLink>, String> {
 }
 
 /// The files under `root` in which a path to an issue is looked for, each
-/// relative to it: the tracked files of a repository, every file of a
-/// directory that is none. The prior art is others' text, and a plan is
-/// left as written.
+/// relative to it: the tracked files of a repository and those not yet
+/// added that it does not ignore, every file of a directory that is none.
+/// The prior art is others' text, and a plan is left as written.
 fn searched_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     if root.join(".git").exists() {
         let output = std::process::Command::new("git")
-            .args(["ls-files", "-z"])
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
             .current_dir(root)
             .output()
             .map_err(|error| format!("git ls-files cannot be run: {error}"))?;
         if !output.status.success() {
-            return Err(format!("git ls-files failed ({})", output.status));
+            return Err(format!(
+                "git ls-files failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
         }
         files.extend(
             String::from_utf8_lossy(&output.stdout)
@@ -1975,13 +2053,150 @@ mod tests {
         let error = check_wrapped(&scratch.0).expect_err("a long line of OPEN-WORK");
         assert!(error.contains("docs/OPEN-WORK.md:3"), "{error}");
         assert!(!error.contains("ROADMAP"), "{error}");
-        scratch.write(
-            "docs/OPEN-WORK.md",
-            "# Next
-
-short
-",
-        );
+        scratch.write("docs/OPEN-WORK.md", "# Next\n\nshort\n");
         check_wrapped(&scratch.0).expect("both are wrapped");
+    }
+
+    // A repository's files are its tracked ones and those not yet added,
+    // since a path written in a new file is as stale as one in a tracked
+    // file; what `.gitignore` names is no one's text.
+    #[test]
+    fn a_repository_is_searched_in_its_untracked_files_too() {
+        let scratch = Scratch::new("issues-git");
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&scratch.0)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git init failed");
+        scratch.write(".gitignore", "ignored.txt\n");
+        scratch.write("ignored.txt", "docs/issues/0002-missing.md\n");
+        let issues = [issue(1, "first", Priority::Second, Status::Open)];
+        check_paths(&scratch.0, &issues).expect("an ignored file names nothing");
+        scratch.write("notes.txt", "See docs/issues/0002-missing.md.\n");
+        let error = check_paths(&scratch.0, &issues).expect_err("an untracked file's path");
+        assert!(
+            error.contains("notes.txt:1") && error.contains("0002-missing.md"),
+            "{error}"
+        );
+    }
+
+    // A git that fails says why on its standard error, and the refusal
+    // carries it.
+    #[test]
+    fn a_failing_git_is_refused_with_what_it_said() {
+        let scratch = Scratch::new("issues-git-fails");
+        scratch.write(".git", "not a repository\n");
+        let error = check_paths(&scratch.0, &[]).expect_err("git cannot list the files");
+        assert!(error.contains("gitfile"), "{error}");
+    }
+
+    // A fence never closed hides every line after it from the checks, so
+    // it is refused wherever a body or a document is read.
+    #[test]
+    fn a_fence_never_closed_is_refused() {
+        let body = format!("{FLOAT_REMAINDER}\n```\n{}\n", "word ".repeat(20));
+        assert!(
+            refusal(FILE_NAME, &body).contains("never closed"),
+            "an issue's body"
+        );
+
+        let scratch = Scratch::new("issues-unclosed-fence");
+        scratch.write("docs/OPEN-WORK.md", "# Next\n\n~~~\nshort\n");
+        let error = check_wrapped(&scratch.0).expect_err("OPEN-WORK's fence is open");
+        assert!(
+            error.contains("docs/OPEN-WORK.md:3") && error.contains("never closed"),
+            "{error}"
+        );
+
+        scratch.write(
+            "docs/design/execution.md",
+            "# Execution\n\n````\n[issue 1](../issues/0001-first.md)\n",
+        );
+        let error = links_in(&scratch.0).expect_err("the design document's fence is open");
+        assert!(
+            error.contains("docs/design/execution.md:3") && error.contains("never closed"),
+            "{error}"
+        );
+    }
+
+    // A backslash-escaped backtick is a backtick, no span's delimiter.
+    #[test]
+    fn an_escaped_backtick_opens_no_code_span() {
+        let scratch = Scratch::new("issues-escaped-backtick");
+        scratch.write(
+            "docs/design/execution.md",
+            indoc! {r"
+                An escaped \` is literal, [issue 1](../issues/0001-first.md), then `a span`.
+            "},
+        );
+        let links = links_in(&scratch.0).expect("the links are read");
+        let found: Vec<&str> = links.iter().map(|link| link.target.as_str()).collect();
+        assert_eq!(found, ["0001-first.md"]);
+    }
+
+    // A table row is a unit of its own, so a code span closes within its
+    // row and a lone backtick in one hides nothing of the next.
+    #[test]
+    fn a_code_span_does_not_cross_table_rows() {
+        let scratch = Scratch::new("issues-table-span");
+        scratch.write(
+            "docs/design/execution.md",
+            indoc! {"
+                | `x | [issue 1](../issues/0001-first.md) |
+                | [issue 2](../issues/0002-second.md) ` |
+            "},
+        );
+        let links = links_in(&scratch.0).expect("the links are read");
+        let found: Vec<&str> = links.iter().map(|link| link.target.as_str()).collect();
+        assert_eq!(found, ["0001-first.md", "0002-second.md"]);
+    }
+
+    // A heading is one to six `#` and a space or the line's end; `#123`
+    // begins a line of prose, which continues its paragraph and is wrapped.
+    #[test]
+    fn a_number_after_a_hash_begins_no_heading() {
+        let scratch = Scratch::new("issues-hash-number");
+        scratch.write(
+            "docs/design/execution.md",
+            indoc! {"
+                Open: [issue 1](../issues/0001-first.md), and
+                #123 is a number, [issue 2](../issues/0002-second.md).
+            "},
+        );
+        let links = links_in(&scratch.0).expect("the links are read");
+        assert!(
+            links.len() == 2 && links.iter().all(|link| link.in_open_paragraph),
+            "{links:?}"
+        );
+
+        let long = format!("{FLOAT_REMAINDER}\n#123 {}\n", "word ".repeat(20));
+        assert!(refusal(FILE_NAME, &long).contains("80 columns"));
+        let heading = format!("{FLOAT_REMAINDER}\n####### {}\n", "word ".repeat(20));
+        assert!(
+            refusal(FILE_NAME, &heading).contains("80 columns"),
+            "seven `#` are prose"
+        );
+    }
+
+    // A heading interrupts a paragraph without a blank line before it, so
+    // an `Open:` paragraph's links end there.
+    #[test]
+    fn a_heading_ends_an_open_paragraph() {
+        let scratch = Scratch::new("issues-heading-interrupts");
+        scratch.write(
+            "docs/design/execution.md",
+            indoc! {"
+                Open: [issue 1](../issues/0001-first.md).
+                ## Next
+                [issue 2](../issues/0002-second.md) is not the open paragraph's.
+            "},
+        );
+        let links = links_in(&scratch.0).expect("the links are read");
+        let found: Vec<(&str, bool)> = links
+            .iter()
+            .map(|link| (link.target.as_str(), link.in_open_paragraph))
+            .collect();
+        assert_eq!(found, [("0001-first.md", true), ("0002-second.md", false)]);
     }
 }
