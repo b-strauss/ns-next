@@ -1716,7 +1716,7 @@ application's setup and only one discarded warm-up run where Java's are
 a steady state after two seconds, which favours Java slightly; one
 machine and one JVM; and no JVM tuning. What remains of
 the gap is what the stages of road step 9 after inlining are for
-(OPEN-WORK.md, "Next"). The later comparison, "Against Java and CPython"
+([ROADMAP.md](../ROADMAP.md), step 9). The later comparison, "Against Java and CPython"
 below, replaces this one as the baseline: the ports were aligned since --
 the SOM class library in the Newspeak ports, Sieve and Queens filling
 their arrays in a loop in every port, Java's Json reading its characters
@@ -7740,7 +7740,7 @@ of `value` and `value:` -- measured both slower than the sends,
 against 1.05, since a hit in a send's inline cache reaches the leaf for
 less than a mirror send's own dispatch. The cost is the baseline JIT's to
 recover, by inlining the loop's sends into it (road step 8,
-[OPEN-WORK.md](../OPEN-WORK.md)).
+[ROADMAP.md](../ROADMAP.md)).
 
 ### What the baseline JIT's foundation moved
 
@@ -8204,8 +8204,7 @@ interim measurement. Stage 4 removed the cost: a closure's activation
 is a compiled call, as a method's is, and `bench_block` measured 87.9%
 faster than the tree before it ("What closures in machine code
 moved"); a block the interpreter pushes itself still pays it
-([OPEN-WORK.md](../OPEN-WORK.md), "A block the interpreter pushes above
-its sender's window pays the bridge").
+([issue 13](../issues/0013-a-block-the-interpreter-pushes-itself-pays-the.md)).
 
 ### What allocation and the barrier in machine code moved
 
@@ -9787,7 +9786,7 @@ separated, each in one sitting, the first having measured +2.4% and
 and 939: such a run comes about once in thirty-five since the block
 is eliminated, and never in more than seventy of `71f65b83`'s; 68 runs
 with `--jit-statistics`, none of them slow, gave identical statistics
-(`OPEN-WORK.md`).
+([issue 58](../issues/0058-about-one-nbody-run-in-thirty-five-is.md)).
 
 - *Permute*, 70% faster: `to:by:do:`'s block, which the closure of
   its `step < 0` conditional for a non-Boolean reached by reference,
@@ -13341,7 +13340,7 @@ remaps every row's entry; its committed pages are given back after a
 full collection as the machine entry table's are
 ([memory.md](memory.md), "Giving committed memory back"). A copy past
 the eighth stands in no row: a `super` or private lexical send of its
-key runs the baseline code ([OPEN-WORK.md](../OPEN-WORK.md)). Counting
+key runs the baseline code ([issue 63](../issues/0063-a-copy-past-dispatchingrows-is-reached-by-no.md)). Counting
 machine code counts the calls the stub entered a copy by
 (`JitStatistics::dispatched_calls`).
 
@@ -13904,9 +13903,7 @@ has its copy, Strongtalk's stop at young optimized code
 code spends no budget, so no row says how long a copy has run since its
 install, and a request for a pair with a copy is dropped. A caller
 optimized first thus never inlines a callee that grew hot after it; the
-callee is optimized alone ([OPEN-WORK.md](../OPEN-WORK.md), "An
-optimized caller is never recompiled to inline a callee that became hot
-later").
+callee is optimized alone ([issue 72](../issues/0072-an-optimized-caller-is-never-recompiled-to-inline.md)).
 
 Open: [issue 57](../issues/0057-the-recompilee-walk-never-takes-a-home-with.md),
 the recompilee walk never takes a home with a loop of its own;
@@ -13954,8 +13951,7 @@ the poll never reads, live only for the stores of its dirty bindings,
 from a kept word one of them names or else as `nil`, written only into
 words nothing reads. A value read on that no such word holds gives the
 poll no entry, and its exit is any interrupt point's
-([OPEN-WORK.md](../OPEN-WORK.md), "A poll whose entry cannot restore a
-value keeps the full exit"). `--jit-statistics` counts the three
+([issue 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md)). `--jit-statistics` counts the three
 outcomes: `poll_reentries`, `poll_deoptimizations` and
 `polls_without_an_entry`.
 
@@ -14540,7 +14536,7 @@ platforms (decided with the user on 2026-11-03), every x86_64 binary
 built for x86-64-v2 and refusing a processor without it at start
 ("Floats in machine code"). Windows on ARM stays
 interpreted, its calling convention and unwinding ones no stub crosses
-yet ([OPEN-WORK.md](../OPEN-WORK.md)); there, and on every other target,
+yet ([issue 25](../issues/0025-windows-on-arm-runs-interpreted.md)); there, and on every other target,
 `jit::available` answers `false` and every body stays interpreted. x64's
 machine code is the same as that of the tree the AArch64 stage started
 from, by an FNV comparison of every stub and of every body the JIT
@@ -14871,9 +14867,7 @@ the baseline JIT's foundation moved" that of the first two.
     code, and only a short block the interpreter pushes itself -- for an
     `ifTrue:` sent a block that is no literal, an `ifNotNil:`, a mirror
     row's failure block, a future's computation -- is slower for it
-    ("What the entry at a send moved"; [OPEN-WORK.md](../OPEN-WORK.md),
-    "A block the interpreter pushes above its sender's window pays the
-    bridge");
+    ("What the entry at a send moved"; [issue 13](../issues/0013-a-block-the-interpreter-pushes-itself-pays-the.md));
   - a body whose machine code has handed its frame to the interpreter
     `EXIT_BUDGET` (64) times -- an exit at an instruction or a refused
     call, not a poll, nor a call refused for a callee not compiled yet
@@ -15702,8 +15696,7 @@ goes on, with no pop and no second reading of the send.
   callee from the slots, as it pushes a body without machine code, and
   so raises the overflow or takes the safepoint, rather
   than run the send again, which would only call the body again. Such a
-  refusal is counted nowhere ([OPEN-WORK.md](../OPEN-WORK.md), "A call
-  refused at the depth bound is counted nowhere").
+  refusal is counted nowhere ([issue 14](../issues/0014-a-call-refused-at-the-depth-bound-is.md)).
 - **The exit's walk starts at the send** (`Walk::seed_call`): the call
   seeds the walk with the sender, its registers, the send's argument
   base and count and the stack's top, as if the sender were a compiled
@@ -17412,7 +17405,7 @@ above, "Between the tiers" and "Safepoints and the depth limit" in
 moved"); and the sixth, the AArch64 encoder, its suite passing under
 QEMU ("Fixed registers and the calling convention", "Tests" above). The
 sixth alone is not measured: QEMU times nothing, so AArch64's speed is
-unknown until it runs on hardware ([OPEN-WORK.md](../OPEN-WORK.md)), and
+unknown until it runs on hardware ([issue 24](../issues/0024-aarch64s-speed-is-unmeasured.md)), and
 x64 needed no new measurement, since its machine code is the same as
 that of the tree the stage started from, by an FNV comparison ("The
 baseline JIT's foundation" above).

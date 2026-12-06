@@ -3,8 +3,9 @@
 Milestone chronology: what was completed and when. **How the system is designed,
 and how much of each aspect exists, is in `docs/design/` — start at its
 [README](design/README.md).** This file is the schedule, not the design. What
-comes next, and everything still to be done, is in [OPEN-WORK.md](OPEN-WORK.md),
-"Next" and below. The sections after the table record the milestones, oldest
+comes next is [OPEN-WORK.md](OPEN-WORK.md)'s "Next", everything still to be
+done is in [the issues](issues/README.md), and the road's order is
+[ROADMAP.md](ROADMAP.md). The sections after the table record the milestones, oldest
 first.
 
 | Milestone | Status | Completed | Plan |
@@ -1147,7 +1148,7 @@ loop, once the walk allocates nothing, is cheaper than a nested run. `do:` as
 a step came out −1.3%, overlapping — not clearly faster, although the design
 expected it to be. `bench_loop.ns` and `bench_block.ns`, which run none of the
 changed paths in their loops, are 1.4–1.9% slower: the uniform codegen shift
-the step's first change showed ([OPEN-WORK.md](OPEN-WORK.md)).
+the step's first change showed ([the issues](issues/README.md)).
 
 The suite (`cargo test --workspace`, debug build, test binaries already
 built) takes 12.5 s in two runs alike, as before the step. Before the marker
@@ -1860,7 +1861,7 @@ almost certainly answers at the first slot and the replacement rule almost
 certainly never runs. It measures
 the probe path and cannot measure the replacement rule, which therefore
 stands on Strongtalk's precedent rather than on numbers of this runtime's own
-([OPEN-WORK.md](OPEN-WORK.md)).
+([the issues](issues/README.md)).
 
 Gates: `cargo fmt --all` clean; `cargo clippy --workspace --all-targets`
 warning-free; `cargo test --workspace`, 777 tests passing with one ignored;
@@ -2243,7 +2244,7 @@ still 5.3% below `d804eaf`. It is the only source that allocates
 a closure per iteration, so the only one that collects enough to show: 269
 collections, 15.479 ms total pause, 0.202 ms longest, over
 `bench --iterations 10`. Pause accounts for roughly 1.4 ms of the 2.46 ms
-the head adds per round; the rest is unexplained ([OPEN-WORK.md](OPEN-WORK.md)).
+the head adds per round; the rest is unexplained ([the issues](issues/README.md)).
 See [execution.md](design/execution.md), "What the moving
 collector moved", and [memory.md](design/memory.md), "How the collector is
 measured", for the full tables.
@@ -2311,7 +2312,7 @@ tables and for what is left unexplained.
 `Jump` past the fallback, so the hot path is two dispatches where one would
 do. It does not show above the noise — `bench_loop.ns` removed 33% of its
 per-iteration sends and gained 31.0%, which is the tightest the suite gets;
-dropping the `Jump` is in [OPEN-WORK.md](OPEN-WORK.md).
+dropping the `Jump` is in [the issues](issues/README.md).
 
 Gates: run task by task as each code commit landed, and green at `f1485ab`,
 the branch's last code commit — `cargo test --workspace`, `cargo clippy
@@ -2492,7 +2493,7 @@ into being, which is every instance of every class, whether its class came
 from source, from a nested declaration or from an image. The other half —
 a value's enclosing objects are values, and its class defines no `==` —
 came with mixin application and "The value conditions" below. What is
-still unchecked is listed in [OPEN-WORK.md](OPEN-WORK.md).
+still unchecked is listed in [the issues](issues/README.md).
 
 **One defect, found while writing that section up and fixed the same day.**
 A value class that declares a nested class compared wrongly
@@ -2612,7 +2613,7 @@ level, moved the `<:` machinery into cold helpers and boxed the clause.
 Measured again against `b8586d5`, three builds a tree and three sittings,
 all ten sources are within the protocol's noise, −2.2% to +1.4%; four
 instantiating sources sat 0.5–1.4% above the base in every build and
-sitting, a difference whose cause is not isolated ([OPEN-WORK.md](OPEN-WORK.md)). `vm::run` is 6,508 instructions in both trees and one function. See
+sitting, a difference whose cause is not isolated ([the issues](issues/README.md)). `vm::run` is 6,508 instructions in both trees and one function. See
 [execution.md](design/execution.md), "What mixin application cost".
 
 **Gates.** Every commit that changed code or tests saw the per-commit group.
@@ -2737,7 +2738,7 @@ did not touch it: +4.4% against the base's two `-C metadata` layouts, +6.9%
 pooled with the base's plain build, a fast layout outlier in this session.
 A control for the seeded `==` symbol was run and refuted it: a base seeded
 with `==` measures like the base, and the head stays 4.3% above it. What is
-left of the 4.4% is in [OPEN-WORK.md](OPEN-WORK.md).
+left of the 4.4% is in [the issues](issues/README.md).
 
 ## The predefined classes as accessors on `Object` (2026-09-24)
 
@@ -3536,14 +3537,13 @@ tried as an experiment ([execution.md](design/execution.md), "A send's value
 delivered where it is decided: tried and halted"): inlined all the way to the
 register write it made `bench_loop.ns` 17% faster but doubled `vm::run`, and
 it showed that any 16-byte `Value` passing through memory stalls. The user
-halted it in favour of the eight-byte value ([OPEN-WORK.md](OPEN-WORK.md)).
+halted it in favour of the eight-byte value ([the issues](issues/README.md)).
 
 ## The memory layer (2026-09-29)
 
 Plan: [ns-next-memory-layer](superpowers/plans/2026-09-29-0327-ns-next-memory-layer.md).
 
-Road step 1 ([OPEN-WORK.md](OPEN-WORK.md), "The road to a high-performance
-VM"): `crates/ns-memory` reserves one contiguous address range, commits,
+Road step 1 ([ROADMAP.md](ROADMAP.md)): `crates/ns-memory` reserves one contiguous address range, commits,
 decommits and protects page ranges, and lends committed read-write ranges as
 word slices, on Windows through `windows-sys` and on POSIX through `libc`
 ([memory.md](design/memory.md), "The memory layer"). It is the only crate with
@@ -3558,8 +3558,7 @@ clippy for Linux and macOS targets, since nothing here runs either.
 Plan: [ns-next-large-integers](superpowers/plans/2026-09-29-0911-ns-next-large-integers.md);
 [core-library.md](design/core-library.md), "Large integers".
 
-Road step 2's first plan ([OPEN-WORK.md](OPEN-WORK.md), "The road to a
-high-performance VM"): §5.1.1's integers "are not limited in size". An
+Road step 2's first plan ([ROADMAP.md](ROADMAP.md)): §5.1.1's integers "are not limited in size". An
 integer that fits `i64` is a `SmallInteger` (61 bits since the eight-byte
 value, below), any other a `LargeInteger`, a
 kernel subclass of `Integer`, and `Mutator::new_integer` decides which, so
@@ -3675,7 +3674,7 @@ clean. The end-of-batch gates passed: the three stress modes, 2625 of 2625
 each; the language server's tests, 40 of 40; `run-corpus` "ran 6, failed 0, skipped 205" plain and
 under each stress mode; the release suite, 2364 passed. The review of the whole
 branch found no code defect; its text findings were fixed in the two commits
-after `7c98d95`. What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md).
+after `7c98d95`. What the batch leaves open is in [the issues](issues/README.md).
 
 ## The root rule is a resolve error (2026-09-30)
 
@@ -3745,7 +3744,7 @@ Apache 2.0 licence.
   checked by shape.
 - This commit — the documentation describes the built state.
 
-What the batch left open is in [OPEN-WORK.md](OPEN-WORK.md): a program's
+What the batch left open is in [the issues](issues/README.md): a program's
 exit status, and whether to inline `to:do:` and `to:by:do:`. Stages 2 and 3
 are built (below).
 
@@ -3816,7 +3815,7 @@ with a `Float` is a refusal Primordial Soup makes too.
   never under a stress mode (decided with the user on 2026-10-01); the three
   stress runs drop from 2227 s to 277 s.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): `//` with a
+What the batch leaves open is in [the issues](issues/README.md): `//` with a
 `Float` operand, and a program-chosen size that a system which overcommits
 accepts and then kills the process for. Stage 3 is built (below).
 
@@ -3870,7 +3869,7 @@ The decisions, each the user's (2026-10-01):
 4. `Map` and `Set` keep their entries in insertion order and their hash
    table in a `lazy` slot, as Primordial Soup's keep it in a `transient`
    one; that an image carries a lazy slot's value is recorded in
-   [OPEN-WORK.md](OPEN-WORK.md).
+   [the issues](issues/README.md).
 5. Strings are optimized now: the two widths come forward onto today's
    arena.
 6. CD is a module like all the others: `RedBlackTree.ns` becomes nested
@@ -3897,7 +3896,7 @@ The decisions, each the user's (2026-10-01):
     `CLAUDE.md` holds the rule.
 
 - `62cc2c6` — the plan, and whether an image carries a lazy slot's value
-  recorded in [OPEN-WORK.md](OPEN-WORK.md).
+  recorded in [the issues](issues/README.md).
 - `b88a8df` — a `String` is its code points, one byte or four each.
 - `aded6a5` — a `String` answers `at:` and `copyFrom:to:`, and `String
   with:` a one-character string.
@@ -3926,7 +3925,7 @@ The decisions, each the user's (2026-10-01):
   each refuses.
 - This commit — the documentation describes the built state.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the baseline
+What the batch leaves open is in [the issues](issues/README.md): the baseline
 over all sixteen programs, whether an image carries a lazy slot's value,
 `ns-next run` ending in a panic when its output pipe closes early,
 `Object>>printString` answering `an Object` for every class that does not
@@ -3954,8 +3953,7 @@ every benchmark; the slowest programs, Havlak and CD, take about 5.2 s and
 Plan: [ns-next-eight-byte-value](superpowers/plans/2026-10-02-1310-ns-next-eight-byte-value.md);
 [object-model.md](design/object-model.md), "Values and objects".
 
-Road step 2's second plan ([OPEN-WORK.md](OPEN-WORK.md), "The road to a
-high-performance VM"), built in stages each green, as decided with the user
+Road step 2's second plan ([ROADMAP.md](ROADMAP.md)), built in stages each green, as decided with the user
 the same day. A `Value` is one tagged 64-bit word with Spur's tags: a
 handle, a `SmallInteger` of 61 bits, `nil`, `false` and `true` under one
 constant tag, and a `SmallFloat64`; every integer beyond 61 bits is a
@@ -4028,7 +4026,7 @@ the microbenchmarks by 12% to 37% (`bench_loop.ns`), the two trees' ranges
 disjoint on every one; `vm::run` is 6,978 instructions. The figures are in
 [execution.md](design/execution.md), "What the eight-byte value moved".
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): whether
+What the branch leaves open is in [the issues](issues/README.md): whether
 `Object>>==` should compare two `LargeInteger`s by state, as it does two
 boxed floats; a float literal outside the immediate range allocating a
 `Float` each time it runs; a `Word` crossing heaps through the public
@@ -4040,8 +4038,7 @@ exponent.
 Plan: [ns-next-compact-instruction-encoding](superpowers/plans/2026-10-02-1910-ns-next-compact-instruction-encoding.md);
 [execution.md](design/execution.md), "The compact instruction encoding".
 
-The step the road puts after road step 2 ([OPEN-WORK.md](OPEN-WORK.md),
-"The road to a high-performance VM"), designed with the user and built the
+The step the road puts after road step 2 ([ROADMAP.md](ROADMAP.md)), designed with the user and built the
 same day, in stages each green. A compiled body is stored and run as
 fixed eight-byte instructions, `CompactInstruction`, a `#[repr(u8)]` enum
 with no heap field (`crates/ns-runtime/src/bytecode/compact.rs`), and
@@ -4121,7 +4118,7 @@ bytes at `9db6097`, against 7,000 and 0x358; its size now is in
 [execution.md](design/execution.md), "What the compact instruction
 encoding moved".
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the
+What the branch leaves open is in [the issues](issues/README.md): the
 threaded loop through `become`, measured on a throwaway copy; an
 `IntegerBinary` form with an immediate operand; the memory the encoding
 saves, counted but not measured; and the task reviews' minor findings under
@@ -4132,8 +4129,7 @@ saves, counted but not measured; and the task reviews' minor findings under
 Plan: [ns-next-object-representation](superpowers/plans/2026-10-03-1338-ns-next-object-representation.md);
 [object-model.md](design/object-model.md), "The object layout".
 
-Road step 3a ([OPEN-WORK.md](OPEN-WORK.md), "The road to a
-high-performance VM"), the first of road step 3's two plans, designed with
+Road step 3a ([ROADMAP.md](ROADMAP.md)), the first of road step 3's two plans, designed with
 the user on 2026-09-29 and 2026-10-03 and built in thirteen stages, each
 green. Every object in the arena is one `Box<[u64]>` in road step 3's final
 layout: a header word -- the dispatch guard in bits 0-21, the format, a
@@ -4194,7 +4190,7 @@ Measured against `5fc230b`, nineteen of the twenty-four sources are slower
 with separated ranges, by 3.6% to 30.5% ([execution.md](design/execution.md),
 "What the object representation moved").
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): lending a
+What the branch leaves open is in [the issues](issues/README.md): lending a
 `LargeInteger`'s digits to its arithmetic; `reserve_for`'s cap in elements;
 the recorded guard and the slot-access check, with road step 5; the ids'
 reclamation and a weak application cache, with live editing; and the task
@@ -4205,8 +4201,7 @@ reviews' minor findings under "Missing tests" and "Code quality follow-ups".
 Plan: [ns-next-object-space](superpowers/plans/2026-10-03-1934-ns-next-object-space.md);
 [memory.md](design/memory.md), "The object space".
 
-Road step 3b ([OPEN-WORK.md](OPEN-WORK.md), "The road to a
-high-performance VM"), the second of road step 3's two plans, designed with
+Road step 3b ([ROADMAP.md](ROADMAP.md)), the second of road step 3's two plans, designed with
 the user on 2026-09-29 and 2026-10-03 and built in six stages, each green.
 The arena of boxed blocks gives way to one object space in `ns-memory`'s
 reservation, the memory layer's first user: every object lies end to end in
@@ -4258,7 +4253,7 @@ the twenty-four sources are faster, ten with separated ranges, by 3.8% to
 30.2 MB ([execution.md](design/execution.md), "What the object space
 moved").
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): a
+What the branch leaves open is in [the issues](issues/README.md): a
 Newspeak-level out-of-memory error; the debug no-access protection of
 vacated pages, for road step 8's generated code; the encoder's 32-bit
 object ids, which abort past about four billion objects; and the three
@@ -4366,7 +4361,7 @@ The structure view, breadcrumbs and sticky lines
   window's new model on every rebuild shows the tree at once rather than
   empty first.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): under
+What the branch leaves open is in [the issues](issues/README.md): under
 "Defects that change a correct program's output", the compiler's recursion
 along a long chain of messages, which aborts `ns-next run` on a valid
 program, and the AST's derived `Clone`, `PartialEq` and `Debug`, which
@@ -4407,8 +4402,7 @@ Plan: [ns-next-generations](superpowers/plans/2026-10-04-2030-ns-next-generation
 [memory.md](design/memory.md), "Generations";
 [image-format.md](design/image-format.md), "The image under generations".
 
-Road step 4 ([OPEN-WORK.md](OPEN-WORK.md), "The road to a high-performance
-VM"), built in six stages, each green. The object space gains a young
+Road step 4 ([ROADMAP.md](ROADMAP.md)), built in six stages, each green. The object space gains a young
 generation at the low end of its reservation: two survivor spaces of
 1 MiB and an eden of 8 MiB below the old space, young being one comparison
 against the nursery's end. A Cheney scavenger copies the nursery's
@@ -4458,12 +4452,12 @@ microbenchmarks 1.5% to 4.5%, from the first touch of eden's pages in a
 short process ([execution.md](design/execution.md), "What generations
 moved").
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): eden's
+What the branch leaves open is in [the issues](issues/README.md): eden's
 first-touch cost and the sizes that would trade it; statistics that cannot
 show why Havlak still collects in full; the constants the plan chose for
 the user to confirm; and the tests and comments its reviews deferred. The
 next work is the kernel completed to Primordial Soup's core API, then
-road step 5 ([OPEN-WORK.md](OPEN-WORK.md), "Next").
+road step 5 ([ROADMAP.md](ROADMAP.md)).
 
 ## `newspeak.json`, its schema and running projects (2026-10-05)
 
@@ -4513,7 +4507,7 @@ by a play button beside `main` and each script.
   refused, and so, when the file is read, is a script with an unterminated
   quote or a backslash at its end.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): a script
+What the branch leaves open is in [the issues](issues/README.md): a script
 recorded into an image, so that `load` could start one with it.
 
 ## A module runs from the play button beside its `main:args:` (2026-10-05)
@@ -4716,7 +4710,7 @@ with the user.
   ordinary send (§5.4.4).
 - This commit -- the review's deferred findings in `OPEN-WORK.md`.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the
+What the branch leaves open is in [the issues](issues/README.md): the
 numbers sub-project, which is built ("The kernel's numbers sub-project"
 below);
 `String`'s `ByteArray` forms, built with `ByteArray` ("The kernel's
@@ -4804,7 +4798,7 @@ faster.
 - `bf486ce0`, `2d08c474` -- the tower's cost recovered, and measured.
 - This commit -- the documentation describes the built state.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the fifth
+What the branch leaves open is in [the issues](issues/README.md): the fifth
 sub-project, `ByteArray`, `StringBuilder` and the typed arrays, which is
 built ("The kernel's `ByteArray`, `StringBuilder` and views sub-project"
 below); two corners of a `Float`'s
@@ -4843,7 +4837,7 @@ golden that pins both forms.
 - `22a7c2f1` -- the goldens and benchmarks comment with `///`.
 - This commit -- the conventions and the documents.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): a hover
+What the branch leaves open is in [the issues](issues/README.md): a hover
 showing the comment above a declaration.
 
 ## The lossless AST and the formatter (2026-10-12)
@@ -4898,7 +4892,7 @@ included.
   as the analysis is.
 - This commit -- the rules' reasons and the exact continuation rule.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): range
+What the branch leaves open is in [the issues](issues/README.md): range
 formatting and formatting on type; a long tail on a hugged block's `]` line
 and a group breaking where that does not shorten its line; `fmt`'s rename
 over a file's permissions and symlinks; `ClassDeclaration::class_comment`
@@ -4980,7 +4974,7 @@ add nothing measurable.
 - `dfc7a089` -- the program's module roots written as class records.
 - This commit -- the documents.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the cost
+What the branch leaves open is in [the issues](issues/README.md): the cost
 of building the shipped world at boot and the two ways back; a second class
 record applying a module's root row; `accessed_classes`' match by class
 name across a whole module; the trust a running world's image needs.
@@ -5044,7 +5038,7 @@ modules; only its fingerprint bytes changed.
 - `0990824c` -- `Proxy`'s overrides of the protected members dropped.
 - This commit -- the documents.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the
+What the branch leaves open is in [the issues](issues/README.md): the
 reflective checks return as goldens with road step 5's mirrors.
 
 ## The platform's modules (2026-10-13)
@@ -5169,7 +5163,7 @@ a hello program's median start went from about 15.4 ms to about 20.1 ms at
   refusals with their own texts, and the leaf `byteArrayClass:fits:ifFail:`.
 - This commit -- the documents.
 
-What the branch left open is in [OPEN-WORK.md](OPEN-WORK.md) where it
+What the branch left open is in [the issues](issues/README.md) where it
 is still open: weak references, the sixth sub-project, came next ("The
 kernel's weak references sub-project" below); the boot's cost of
 building the shipped world, which it raised; byte-by-byte bulk paths and a `String` needle encoded at every candidate; `printString`'s
@@ -5187,7 +5181,7 @@ quick fixes. Hint A: a local declared bare whose first value a statement
 assigns can take that value in its declaration. Hint B: a local declared
 `::=` that nothing assigns after its declaration can be read-only (`=`).
 Both are given for the locals of methods and closures; a class's header
-slots get none (decided with the user, an item of OPEN-WORK). Every fix is
+slots get none (decided with the user, an issue now). Every fix is
 behaviour-preserving, and each rule's reason is in editor-support.md. The
 code is `crates/ns-analyzer/src/hints/` (byte-offset text edits and
 `apply_all`; `ns-syntax` is unchanged), and `code_actions.rs` and the
@@ -5212,7 +5206,7 @@ fingerprint bytes changing. The reviews found and closed several unsound
 fixes: a value object's mutable slots, a header slot's setter sends, a
 closure's value, closures in initializers, comments, multi-line literals,
 and an `=` local captured before its initializer. The last exposed a
-compiler defect, recorded in OPEN-WORK: a read-only local a closure
+compiler defect, recorded as an issue: a read-only local a closure
 captures before its initializer runs reads nil under the optimized
 lowering.
 
@@ -5237,11 +5231,11 @@ lowering.
   multi-line literal kept as written, no unparsable "apply all" and its
   panic reported, a reordered declaration's column.
 - `2b80bada`, `fbe32153` -- the goldens the oracle depends on, and the
-  lowerings' disagreement recorded in OPEN-WORK.
+  lowerings' disagreement recorded as an issue.
 - `b73f85a6`, `6ffafd6c` -- the documents, and the check in the IDE.
 - This commit -- the batch's end-of-batch documents.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): hints for a
+What the branch leaves open is in [the issues](issues/README.md): hints for a
 class's header slots, and the compiler defect above ("Defects that change
 a correct program's output").
 
@@ -5410,7 +5404,7 @@ was regenerated for the changed shipped modules, its size unchanged.
   format decoded once, the fixpoint's index, recorded only while a key is
   pending, and entered only after two scans.
 
-What the branch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): running
+What the branch leaves open is in [the issues](issues/README.md): running
 the finalizer, which comes with the actors' event loop; the image encoder's
 ephemeron fixpoint, which still rescans per round; and
 `Interpreter::instantiate` bypassing `decide_factory`. Road step 5,
@@ -5455,7 +5449,7 @@ Plan: [attach-on-demand](superpowers/plans/2026-10-17-1049-attach-on-demand.md);
   to 44.2 ms, `Kernel.ns` from 1.0 to 0.83 ms (plan
   [local-extents](superpowers/plans/2026-10-17-1930-local-extents.md)).
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the runtime
+What the batch leaves open is in [the issues](issues/README.md): the runtime
 still pays for the attachment and discards the comments, fewer allocations
 in the syntax tree, and parsing files in parallel. Road step 5, mirrors and
 atomic installation, is still next.
@@ -5529,7 +5523,7 @@ fixture was regenerated for the changed shipped world, its size unchanged.
   snapshot, `ObjectMirror` and `ClassMirror` private classes of the root,
   and the documents.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the
+What the batch leaves open is in [the issues](issues/README.md): the
 activation and thread mirrors, `evaluate:` and `perform:`, `instances` and
 `referringObjects`, metadata through mirrors, `getSlot:` of a lazy slot,
 the indexed elements in `slots`, a mirror on a future the program resolves,
@@ -5608,8 +5602,8 @@ the question whether an edit of methods alone keeps a class's
 applications, and a test not written -- road step 5b2a closed below, and
 the image encoder's row ids, the last place keyed by address, road step
 5b2b ("Edited programs in images, road step 5b2b" below);
-`bench_megamorphic.ns`'s undiagnosed 1.3-2.1% is still in
-[OPEN-WORK.md](OPEN-WORK.md), "Next".
+`bench_megamorphic.ns`'s undiagnosed 1.3-2.1% is still open
+([issue 99](issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)).
 
 ## A MirrorBuilder and an atomic install, road step 5b2a (2026-10-18)
 
@@ -5739,7 +5733,7 @@ only its fingerprint changed.
   every golden through images.
 - This commit -- the documents.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): a body's
+What the batch leaves open is in [the issues](issues/README.md): a body's
 link to its declaration text, which comes with the activation mirror. Road
 step 5b2c, closed below, reclaims the ids.
 
@@ -5793,7 +5787,7 @@ No golden's outcome changed. New tests in `heap/ids.rs`,
 - `c38034f8` -- the feedback ranges of families nothing runs.
 - This commit -- the documents.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): what the
+What the batch leaves open is in [the issues](issues/README.md): what the
 reclamation costs a full collection, unmeasured in a release build; the
 feedback range of a decoded closure, which no family holds and nothing
 frees; and the name a superseded class side answers once its instance
@@ -5851,7 +5845,7 @@ builds only, so the release suite compiles.
 - `59e3c997` -- the hand-collecting tests gated to debug builds.
 - This commit -- the documents.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): `new` as
+What the batch leaves open is in [the issues](issues/README.md): `new` as
 compiled code, next; the residual slowdowns, measured again after it;
 clean blocks; the array probe against the old space's size rather than
 its free room; and the two sites that still build a `Vec` before they
@@ -5975,7 +5969,7 @@ and `builtins/value.rs`.
   own code resolves, sends `super` and is reflected in its own scope.
 - This commit -- the documents.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
+What the batch leaves open is in [the issues](issues/README.md): road step
 7, next; the futures of simultaneous slots, which stay in Rust; the
 scalar replacement of values, at road step 9; instantiation's `u16`
 ceilings; a private nested class's cached field for a subclass instance;
@@ -6040,7 +6034,7 @@ stress modes and `run-corpus` under each. New tests in `heap.rs`,
   run.
 - This commit -- the measurement and this entry.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
+What the batch leaves open is in [the issues](issues/README.md): road step
 7a, next, then 7a′ and 7c; suspend and resume of images, which has to
 carry the side table and lift the decoder's refusal; a top-level frame,
 which cannot be resumed.
@@ -6116,7 +6110,7 @@ all six stress modes and `run-corpus` under each. New tests in `heap.rs`,
 - This commit -- the measurement, the protocol that varies the block
   layout, and this entry.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
+What the batch leaves open is in [the issues](issues/README.md): road step
 7a′, next, then 7c.
 
 ## Overlapping register windows, road step 7a′ (2026-10-26)
@@ -6243,7 +6237,7 @@ stress modes and `run-corpus` under each. New tests in
 - `e18b5488` -- what the leftover analysis measured.
 - This commit -- the second stage measured, and this entry.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step 7c,
+What the batch leaves open is in [the issues](issues/README.md): road step 7c,
 next; DeltaBlueTon80 and
 Mandelbrot slower after the overlap; the send and return functions'
 placement moving with the collector's code size.
@@ -6292,7 +6286,7 @@ stated message) and the numerics were all bounded.
   loop, the encoding, the compiler, the builtins and the numerics.
 - The commit that enables the cast lints and exempts test code.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
+What the batch leaves open is in [the issues](issues/README.md): road step
 7c, next.
 
 ## The deoptimization contract, road step 7c (2026-10-27)
@@ -6319,7 +6313,7 @@ inlined, and a walk over activations reifies only what it answers.
 Grounded in Cog, Strongtalk and Primordial Soup, with HotSpot and V8 as
 background. Only Markdown changed.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md): real Newspeak
+What it leaves open is in [the issues](issues/README.md): real Newspeak
 bodies for the loops and `do:`, next.
 
 ## The handler search as a leaf (2026-10-27)
@@ -6350,7 +6344,7 @@ fingerprint alone moving with the changed core library.
 - `9d550f6b` -- the leaf and the search over it.
 - The commit that records the measurement and closes the documents.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): real
+What the batch leaves open is in [the issues](issues/README.md): real
 Newspeak bodies for the loops and `do:`, next.
 
 ## Real Newspeak bodies for the loops and `do:` (2026-10-27)
@@ -6400,7 +6394,7 @@ measurement is [execution.md](design/execution.md),
 - `87cf2280` -- the measurement.
 - `ce515ed5` -- the final review's findings.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the depth
+What the batch leaves open is in [the issues](issues/README.md): the depth
 flag a continuation's push still takes, dead now, to be removed and
 measured; road step 8, the baseline JIT, next.
 
@@ -6462,7 +6456,7 @@ loop and an overflow in machine code.
   overflow after a multiply stated, and the stress gate's run of the
   suite with the JIT off, which the JIT's own tests now pass.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
+What the batch leaves open is in [the issues](issues/README.md): road step
 8's third stage, sends and the caches in machine code, next, and what the
 foundation's reviews left to the stages after it.
 
@@ -6528,7 +6522,7 @@ outcome changed; eight goldens were added under `goldens/runtime/jit/`.
   which it had not: Havlak -6.1% and Richards -2.1% afterwards.
 - The documents' commit after them.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
+What the batch leaves open is in [the issues](issues/README.md): road step
 8's fourth stage, closures, non-local return, allocation and the write
 barrier in machine code, next, and what stage 3's measurement and reviews
 left. The cost of an entry into machine code, which kept a body that
@@ -6577,7 +6571,7 @@ microbenchmark `bench_recursion`.
 - `f9f77574` -- the interpreter's push of a method costs what it did.
 - The documents' commit after them.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
+What the batch leaves open is in [the issues](issues/README.md): road step
 8's fourth stage next, which also removes the block's cost at the
 bridge, and a call refused at the depth bound that nothing counts.
 
@@ -6689,7 +6683,7 @@ golden's `.toml` says why it keeps live rows past a table's floor
   an abandoned body.
 - The documents' commit after them.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
+What the batch leaves open is in [the issues](issues/README.md): road step
 8's fifth stage, on-stack replacement, the polls and the depth count's
 measurement, next; a nested class's accessor on a private chain, which
 costs CD 3% in churn; a symbol literal's leaf call, about a seventh of
@@ -6733,7 +6727,7 @@ with the tags, which `core_library_documentation.rs` enforces
 (`editor-support.md`, "Doc comments", "Hover"; `CLAUDE.md`, "Conventions").
 
 A review found a likely defect in `Exception>>pass`, recorded in
-[OPEN-WORK.md](OPEN-WORK.md) with what else the batch left open.
+[the issues](issues/README.md) with what else the batch left open.
 
 - `e66416cc`, `729ad712` -- the doc-comment colour and the rendered view.
 - `6121e44a` -- the hover.
@@ -6758,7 +6752,7 @@ and two equal instances of a value class are identical. `Value`, `Behavior`,
 `Metaclass`, `Proxy`, the numbers, `String`, `Symbol`, the mirrors and the
 collections say how each keeps the contract, every claim probed. A
 forwarding `Proxy` breaks it from outside, recorded in
-[OPEN-WORK.md](OPEN-WORK.md).
+[the issues](issues/README.md).
 
 - `60110493`, `8a32c017`, `23666d47`, `f98de7ab` -- the comments.
 - `af1fc592`, `f0e6055c` -- the forwarding `Proxy` in the open work.
@@ -6824,7 +6818,7 @@ golden, `run-corpus` output or benchmark outcome changed.
 - `bbb9bc51` -- Cog's backward jump count cited from one tree.
 - The documents' commit after them.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): a caller
+What the batch leaves open is in [the issues](issues/README.md): a caller
 compiled by on-stack replacement that its abandoned callee abandons too; and whether the
 baseline compiler joins road step 9's compiler thread.
 
@@ -6905,7 +6899,7 @@ again; AArch64 is unmeasured, since QEMU times nothing. No golden,
 - `58a7707e` -- the gate groups `linux` and `aarch64`.
 - The documents' commit after them.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): AArch64's
+What the batch leaves open is in [the issues](issues/README.md): AArch64's
 speed, unmeasured; Windows on ARM's JIT; the paths no gate runs; and
 road step 9, the optimizing JIT, next.
 
@@ -6941,7 +6935,7 @@ pass and differential number tests check it, and it is built in ten
 stages. Grounded in Strongtalk, HotSpot, V8, Cog's Sista and SOMns. Only
 Markdown changed.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), its first stage
+What it leaves open is in [the issues](issues/README.md), its first stage
 built below.
 
 ## The optimizing tier's foundation, road step 9's first stage (2026-11-06)
@@ -7032,7 +7026,7 @@ sources, abandonments included, are unchanged by it.
   against no caller.
 - The documents' commit after them.
 
-What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): the
+What the batch leaves open is in [the issues](issues/README.md): the
 fallback-merge phis, the back-off the decay can hold at twice the
 budget,
 `bench_recursion`'s depth-count chain, DeltaBlueTon80's mispredicting
@@ -7126,8 +7120,7 @@ target without a JIT; and one held a run to no refused body, where under
   end-of-batch groups passed again after them: `release-checks` 4,685
   tests, `linux` and `aarch64` 4,851 each, every stress mode.
 
-What the stage leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "What
-the second stage left": the table from dispatch id to application and
+What the stage leaves open is in [the issues](issues/README.md): what the second stage left: the table from dispatch id to application and
 the budget leaf's program counter, for stages 3 and 6; a copy past the
 dispatching rows; the inlined loop condition's non-Boolean exit; the
 budget and the trapped bit shared by a body's keys; the linear search
@@ -7208,11 +7201,7 @@ tests under QEMU).
   eliminated, its failure way a trap, and the walk's rule for homes.
 - The documents' commits after them.
 
-What the stage leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "What
-the third stage's measurement left", "What the third stage's callees
-always inlined leave", "An optimized caller is never recompiled to
-inline a callee that became hot later" and "A poll whose entry cannot
-restore a value keeps the full exit". `Float` in machine code came
+What the stage leaves open is in [the issues](issues/README.md): what the third stage's measurement left, what the third stage's callees always inlined leave, an optimized caller is never recompiled to inline a callee that became hot later and A poll whose entry cannot restore a value keeps the full exit. `Float` in machine code came
 next, then road step 9's fourth stage, inlined frame objects.
 
 ## `Float` in machine code (2026-11-09)
@@ -7280,10 +7269,7 @@ under each mode -- `linux` (5,117 tests, the 139 benchmark programs) and
 - `7ed47642`, `5f3ff578` -- the float classification compiled without
   a JIT, a debug-only test gated, and the CPUID decoder only on x86_64.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "Templates for
-`Integer`'s bit operations", "Whether x86-64-v2 pays on the Rust side",
-"The float row stubs could share their tail", "What `Float` in machine
-code left" and "A NaN's payload after arithmetic on two NaNs". Road step
+What it leaves open is in [the issues](issues/README.md): templates for `Integer`'s bit operations, whether x86-64-v2 pays on the Rust side, the float row stubs could share their tail, what `Float` in machine code left and A NaN's payload after arithmetic on two NaNs. Road step
 9's fourth stage, inlined frame objects, is next.
 
 ## Python counterparts of the Are We Fast Yet benchmarks, and ns-next against Java and CPython (2026-11-10)
@@ -7354,9 +7340,7 @@ under QEMU).
   gate image.
 - This commit -- the measurement and the documents.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "CD runs slower
-on ns-next than on CPython", "The send- and object-heavy programs are
-barely ahead of CPython" and "A comparison in containers".
+What it leaves open is in [the issues](issues/README.md): CD runs slower on ns-next than on CPython, the send- and object-heavy programs are barely ahead of CPython and a comparison in containers.
 
 ## The debugger designed, and its first stage: the debugging API at the safepoint (2026-11-11)
 
@@ -7456,10 +7440,7 @@ the hot path's files changed), and every end-of-batch group passed:
 - This commit -- the batch's open work and the documents checked for a
   fresh session.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "The debugger"
-(stage 2, the metadata, next, and what stage 1's reviews left), "A model
-test of the poll words' ordering" and "What stage 1 of the debugger
-moved, unmeasured"; the final review raised one more open question, an
+What it leaves open is in [the issues](issues/README.md): the debugger (stage 2, the metadata, next, and what stage 1's reviews left), a model test of the poll words' ordering and what stage 1 of the debugger moved, unmeasured; the final review raised one more open question, an
 answer to the commands queued while no run executes
 ([debugger.md](design/debugger.md), "Open questions").
 
@@ -7552,9 +7533,7 @@ without the JIT -- `linux` and `aarch64`.
   a body past a limit drops its blocks' tables, a block two deep, a
   decoded creator and a floor under the oracle.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "The debugger"
-(what stage 2's reviews left) and "A valid method whose body is one
-long chain of messages aborts `ns-next run`", which the debugger's
+What it leaves open is in [the issues](issues/README.md): the debugger (what stage 2's reviews left) and a valid method whose body is one long chain of messages aborts `ns-next run`, which the debugger's
 compilation of an image's text now reaches too.
 
 ## The debugger's stage 3: breakpoints and stepping (2026-11-13)
@@ -7665,8 +7644,7 @@ suite took 688 s.
 - `960d13cc` -- a caught exception's stop shows and steps in the
   handler block it stands in.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "The debugger"
-(what stage 3's reviews left and "Create Method").
+What it leaves open is in [the issues](issues/README.md): the debugger (what stage 3's reviews left and "Create Method").
 
 ## The debugger's stage 4: the DAP agent and the plugin's debugger (2026-11-14)
 
@@ -7812,8 +7790,7 @@ below and reviewed again, but for two it deferred to the open work.
 - `b8ee0138`, `80ac0b4f` -- the writer's last words within one deadline,
   and Windows' verbatim and UNC prefixes in the path comparison.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "The debugger"
-(what stage 4's reviews left).
+What it leaves open is in [the issues](issues/README.md): the debugger (what stage 4's reviews left).
 
 ## The debugger in the IDE: four reported bugs fixed (2026-11-15)
 
@@ -7897,8 +7874,7 @@ its findings are fixed (`4d4452c7` to `72ad757e`).
 - `af8eb2f6`, `575410f2`, `72ad757e` -- a step out decided by the values
   the send delivered: the callee's parameters, a delivery's `Message`.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "The debugger"
-(the time a step took, planned in no stage), and three tools planned: a
+What it leaves open is in [the issues](issues/README.md): the debugger (the time a step took, planned in no stage), and three tools planned: a
 profiler, a view of what a method compiles to and a developer tool like
 V8's `d8` ("Planned: editor support and the analyzer"); the play button's Debug through the
 platform's own launcher is untested ("Missing tests").
@@ -7977,10 +7953,7 @@ wait on a process they start failed in a different mode at each run.
 - `ce5cc172` -- the stress run's waits outlast a stalled process.
 - `8e1de532` -- the stress suites share the machine's cores.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "Known defects
-and gaps" (the library's flag never reset, its breakable lines needing
-the analyzer and `ns-next` to be one build) and "Missing tests" (the
-library under `runIde`).
+What it leaves open is in [the issues](issues/README.md): known defects and gaps (the library's flag never reset, its breakable lines needing the analyzer and `ns-next` to be one build) and missing tests (the library under `runIde`).
 
 ## The debugger: the returned value named by its call, and the step filters per project (2026-11-15)
 
@@ -8065,9 +8038,7 @@ and under each mode, and the plugin's verification (245 s).
   speed search; a damaged entry counts as gone; the page for real
   projects only.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "Missing tests"
-(the step filters as the IDE draws them, the core library's node under
-`runIde`); the variables view's restore across a step is among the
+What it leaves open is in [the issues](issues/README.md): missing tests (the step filters as the IDE draws them, the core library's node under `runIde`); the variables view's restore across a step is among the
 plugin's paths into the platform without a test
 ([editor-support.md](design/editor-support.md), "Plugin testing and
 gates").
@@ -8274,9 +8245,9 @@ The Docker groups `linux` and `aarch64` were not run.
   `8e037742`, `24cb98a6`, `493fa044`, `543e1d97` -- what the final
   review found.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md), "Next" (stage 6:
-hot swap, edit-and-continue and `ActivationMirror`) and "The debugger"
-(what stage 5's reviews left, and what the values view still lacks).
+What it leaves open is in [the issues](issues/README.md): stage 6,
+hot swap, edit-and-continue and `ActivationMirror`, what stage 5's
+reviews left, and what the values view still lacks.
 
 ## Module identity, the string manifest and metadata (2026-11-19)
 
@@ -8359,7 +8330,7 @@ The Docker groups `linux` and `aarch64` were not run.
   comments.
 - `7cd613e8`, `eebde59d` -- the analyzer's findings and hover.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md): metadata through
+What it leaves open is in [the issues](issues/README.md): metadata through
 the mirrors, and a module on another drive or share than its project,
 which has no relative path and is refused.
 
@@ -8445,7 +8416,7 @@ The Docker groups `linux` and `aarch64` were not run.
 - `5aabc767` -- the plugin's runtime options.
 - `6638e484` and the documentation commit after it.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md): stage 3, the
+What it leaves open is in [the issues](issues/README.md): stage 3, the
 shell, next; the rarer events untested end to end; the plugin's runtime
 options offered for `bench`; a plugin test that timed out once under
 load.
@@ -8548,7 +8519,7 @@ first time.
 - `a7feb5ce`, `770191ad`, `24ee3a69`, `6397a95f` -- what the gates of
   the batch's end found, and the gate results after them.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md): stage 3, the
+What it leaves open is in [the issues](issues/README.md): stage 3, the
 shell, next; the stress modes never asking a frame's code; the
 `inlining` category's and the plan's decline of every leaf the graph
 does not express; what the stage's reviews left.
@@ -8663,7 +8634,7 @@ code of `ns-memory` or `ns-assembler` and no decoder.
   described with its statements and sends, a span the version's text has
   no place for written `null`.
 
-What it leaves open is in [OPEN-WORK.md](OPEN-WORK.md): stage 4, the
+What it leaves open is in [the issues](issues/README.md): stage 4, the
 shell. The MCP server and the trace file came next (the section after
 this one).
 
@@ -8871,7 +8842,7 @@ rule are adopted as ns-next's rules in the appendix; an exact `Decimal`
 and its literal, the `ImmutableArray` tuple with the read-only and value
 collections, actors, pattern matching, tail calls and three parts of
 reflection are gaps, and the four that are decided and not built are
-items of [OPEN-WORK.md](OPEN-WORK.md). One runtime change came with it:
+items of [the issues](issues/README.md). One runtime change came with it:
 an asynchronous send and a pattern literal that run signal an error
 naming their gap -- the third deferred literal, `Literal::Unbuilt`, with
 image literal tags 14 and 15 and shipped-code tags 11 and 12 -- where the
@@ -9346,8 +9317,7 @@ went to the user (2026-11-30): the stress runs at a pull request take the
 optimized lowering only and the nightly run both, with the gates' move
 into the CI; `opt-level = 2` is measured in the CI first; the
 reference-lowered artifact stays open; the move and scavenge modes'
-pacing floor stays at 2,000 ([memory.md](design/memory.md); `OPEN-WORK.md`,
-"Unexplained measurements and unmeasured decisions").
+pacing floor stays at 2,000 ([memory.md](design/memory.md);  [the issues](issues/README.md)).
 
 ## The gates in the pull request's CI (2026-11-30)
 
@@ -9393,8 +9363,7 @@ part on 2026-11-30, after two measuring runs on the pull request.
 - **Measured on PR #14**: a pull request's checks about 32 minutes, the
   commit gate on macOS the longest; a night's 56 jobs 54 minutes.
 
-Open beside it (`docs/OPEN-WORK.md`, "Unexplained measurements and
-unmeasured decisions"): the dev profile at `opt-level = 2`, measurable in
+Open beside it ([the issues](issues/README.md)): the dev profile at `opt-level = 2`, measurable in
 the CI now, and a reference-lowered shipped artifact in debug builds.
 
 ## `Message` to Primordial Soup's protocol (2026-12-01)
@@ -9542,8 +9511,7 @@ decisions 40 to 44).
   `codegen` gate holds the plain leaves to calling none of their inner
   functions; on, CD runs 2.3 times and Richards 3.4 times slower
   ([developer-tool.md](design/developer-tool.md), "What it costs").
-- **The first readings** ([OPEN-WORK.md](OPEN-WORK.md), the three
-  unexplained measurements): most of CD's sends are made by the
+- **The first readings** ([the issues](issues/README.md), the three unexplained measurements): most of CD's sends are made by the
   interpreter, many in bodies whose machine code was abandoned;
   Richards leaves machine code almost only for `nil == x` through a
   mirror method leaf; Splay for its initializers, `String`'s `,` and
@@ -9681,7 +9649,7 @@ design sections named.
   the same: the code zone's placement lottery, which aligning every body
   to 64 bytes levels; decided with the user on 2026-12-06 to merge and
   make a placement policy for the code zone the next batch.
-- **Left open** ([OPEN-WORK.md](OPEN-WORK.md)): the code zone's
+- **Left open** ([the issues](issues/README.md)): the code zone's
   placement policy, next; the exit-budget rule, implemented and
   reverted, behind a call into an interpreted callee as a transition;
   `Array new:` and `String`'s `,` through leaves; the optimizing tier

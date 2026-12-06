@@ -18,7 +18,7 @@
 > and `new` as compiled code: a factory body and per-level initializer
 > bodies the compiler emits, reached through the inline caches like any
 > send ("Instantiation"); the rest of the road to a high-performance VM
-> -- the JIT tiers -- is planned ("Planned: the road to a
+> -- the JIT tiers -- is in [ROADMAP.md](../ROADMAP.md) ("The road to a
 > high-performance VM").
 > **Code:** `crates/ns-runtime/src/heap.rs` (the handle types and every read
 > and write of one), `heap/value.rs` (`Value`, `ValueKind`, `Word`, the
@@ -2387,52 +2387,15 @@ the exception machinery naming it. So an activation nothing reifies costs no
 allocation and leaves nothing behind, and one that is reified is stored the
 way every other object is. See [execution.md](execution.md), "Activations".
 
-## Planned: the road to a high-performance VM
+## The road to a high-performance VM
 
-Would change: the object representation becomes the one the reference engines
-with a JIT share -- Cog's Spur, Strongtalk and HotSpot, with Primordial Soup
-beside them -- adapted where Newspeak's nesting requires it, and the JIT tiers
-follow on it. Decided with the user on 2026-09-29; the canonical order is
-[OPEN-WORK.md](../OPEN-WORK.md), "The road to a high-performance VM". The
-representation steps are built; the steps still to come are planned in
-[execution.md](execution.md) and [core-library.md](core-library.md). The
-road, each step landing green on its own:
-
-1. **The memory layer** -- a crate of its own that reserves one contiguous
-   address range and commits it on demand ([memory.md](memory.md),
-   "The memory layer").
-2. **An eight-byte value**, on the arena of the time -- built: its first plan,
-   `LargeInteger` ([core-library.md](core-library.md), "Large integers"),
-   and its second, the tagged word ("Values and objects" above).
-   - **After road step 2, the compact instruction encoding** -- built:
-     eight-byte instructions designed against the one-word value
-     ([execution.md](execution.md), "The compact instruction encoding").
-3. **The object space** -- one header word, the class word, the fields
-   inline, in two plans, both built: **3a, the representation** on the
-   arena ("The object layout" below), and **3b, the space**
-   ([memory.md](memory.md), "The object space").
-4. **Generations** -- built ([memory.md](memory.md), "Generations").
-5. **Mirrors and atomic installation**, built on `become:` as an eager bulk
-   forward ("`become:` is an eager bulk forward" below;
-   [liveness-and-reflection.md](liveness-and-reflection.md), "Mirrors and
-   MirrorBuilder"; decided with the user on 2026-10-05), in five plans:
-   5a, mirrors that read, and 5b1, the VM's half of live editing -- the
-   mixin id that carries every version, the forward and the recorded
-   guards -- built; 5b2a, the MirrorBuilder and the atomic install,
-   built; 5b2b, declaration texts and edited programs in images, built;
-   5b2c, the reclaiming of ids, built.
-6. **Inline allocation in the interpreter** -- built ([memory.md](memory.md),
-   "Inline allocation"; "Instantiation" above).
-   - **After road step 6, `new` as compiled code** -- built: the primary
-     factory and the initializers run as code the compiler emits, as both
-     references do ("Instantiation" above).
-7. **The execution model for compiled code** ([execution.md](execution.md),
-   "JIT tiers").
-   - **Between road steps 7 and 8, real Newspeak bodies for `whileTrue:`,
-     `whileFalse:` and `do:`** -- built ([core-library.md](core-library.md),
-     "Real bodies for control flow and `do:`").
-8. **A baseline JIT**, and
-9. **an optimizing JIT** ([execution.md](execution.md), "JIT tiers").
+The object representation is the one the reference engines with a JIT
+share -- Cog's Spur, Strongtalk and HotSpot, with Primordial Soup beside
+them -- adapted where Newspeak's nesting requires it, and the JIT tiers
+follow on it. The road's steps, their order (decided with the user on
+2026-09-29), what each built and what of them is open are in
+[ROADMAP.md](../ROADMAP.md); the representation steps are built, and
+the JIT tiers are designed in [execution.md](execution.md), "JIT tiers".
 
 ## The object layout
 

@@ -5454,8 +5454,7 @@ The reason is the JIT tiers. A leaf that runs a block is opaque: nothing can
 inline its block, specialize its sends or compile the loop as a unit. Written
 in Newspeak, every send of the loop -- `value`, `value:`, `at:` -- is an
 ordinary virtual send with a call site of its own, which road step 8's
-baseline JIT and the tiers after it see through ([object-model.md](object-model.md),
-"Planned: the road to a high-performance VM"; [execution.md](execution.md),
+baseline JIT and the tiers after it see through ([ROADMAP.md](../ROADMAP.md); [execution.md](execution.md),
 "JIT tiers"). Before a JIT the loop is more sends than the leaf it
 replaced, which is why it came as late as it could, right before the JIT
 ([execution.md](execution.md), "What Newspeak loop bodies moved"). The loop

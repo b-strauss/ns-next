@@ -984,8 +984,9 @@ or `^dict at:` above `second = ( ^2 )` makes the method `+ second` or
 pins the reading. A nested class missing its `)` takes the members after it
 as its own, since nothing but indentation could say otherwise; they
 survive, with their spans. An editor folds such a file worse, never
-wrongly. The recovery's known limits are in [OPEN-WORK.md](../OPEN-WORK.md),
-"Known defects and gaps".
+wrongly. The recovery's known limits are
+[issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md), [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
+[issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) and [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md).
 
 `crates/ns-syntax/tests/recovery.rs` holds one test per typical in-progress
 edit -- half a method, a statement after `^`, an unclosed block, a nested

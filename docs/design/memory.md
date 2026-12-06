@@ -2801,7 +2801,7 @@ in the workspace with `unsafe` code, and `ns-runtime` keeps
 interface is safe again -- a malformed range is an error value, and a slice is
 lent only over memory that is committed and accessible -- so everything above
 it keeps the compiler-checked guarantee. This is step 1 of the road in
-[OPEN-WORK.md](../OPEN-WORK.md), "The road to a high-performance VM". The
+[ROADMAP.md](../ROADMAP.md). The
 heap is its user: each `Heap`'s object space is one `Reservation` ("The
 object space" below), eden's top is that reservation's bump cursor
 ("Inline allocation"), and the heap's activation stack is a second
@@ -4446,7 +4446,7 @@ moved".
   inline allocation build on it (road steps 4 and 6). The memory layer, the eight-byte value, the object space,
   generations, mirrors and atomic installation over an eager `become:`, and
   inline allocation are steps 1 to 6 of the road in
-  [OPEN-WORK.md](../OPEN-WORK.md), "The road to a high-performance VM".
+  [ROADMAP.md](../ROADMAP.md).
 - **One reservation per heap, contiguous and committed as it grows**
   (built: `Reservation`, which holds each heap's object space), because
   a handle is an offset from a fixed base, so the base cannot move and the

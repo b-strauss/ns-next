@@ -1907,8 +1907,7 @@ Near-Java performance for a fully live dynamic language comes from **inline-cach
 feedback, speculative optimization and deoptimization** — the V8 and HotSpot
 path — not from whole-program ahead-of-time assumptions, which liveness forbids
 anyway. The tiers are road steps 7 to 9
-([object-model.md](object-model.md), "Planned: the road to a
-high-performance VM";
+([ROADMAP.md](../ROADMAP.md);
 [execution.md](execution.md), "JIT tiers"), after the object
 layout, generations and inline allocation that compiled code builds on.
 
