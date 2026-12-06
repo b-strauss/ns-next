@@ -84,7 +84,7 @@ verdicts are not softened for an audience.
 5. **Report to the user**, in German: each report's path, its five
    lessons in one line each, and any defect a report found in ns-next.
    Nothing else changes: no repository document, no `OPEN-WORK.md`
-   entry, no fix. What becomes work is the user's next step.
+   entry, no issue, no fix. What becomes work is the user's next step.
 
 ### Rules for every report
 
@@ -136,7 +136,7 @@ The documents are living: a later run changes them in place and ranks the
 table afresh. They describe what ns-next could improve, and what the other
 systems do without grading them. Neither the overview nor a topic
 document is decided work: what of it is built is the user's decision, and
-`docs/OPEN-WORK.md` takes it only then. When the user asks what ns-next
+an issue under `docs/issues/` takes it only then. When the user asks what ns-next
 could do next, name the overview's topics beside `docs/OPEN-WORK.md`'s
 "Next", as candidates, not as a list to work through.
 

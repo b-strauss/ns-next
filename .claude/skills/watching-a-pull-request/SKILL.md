@@ -24,7 +24,9 @@ merge -- still waits for the user's word.
 ## Setting it up
 
 Right after `mcp__plugin_github_github__create_pull_request` answers, or
-after a push to the pull request's branch:
+after a push to the pull request's branch. A pull request whose branch's
+reviews are clean is ready for review, not a draft, while its checks run
+(`finishing-a-batch`, step 8):
 
 1. Create the job: `CronCreate` (deferred, as `CronDelete`,
    `PushNotification` and the GitHub MCP tools are: load them with

@@ -20,11 +20,11 @@ whatever name: parked, ledgered, deferred, "left for the user to decide".
 | Kind | Test | What happens |
 |---|---|---|
 | **In topic** | The branch's own work caused it, or it lies in what the branch works on: its code, tests, docs, doc comments, plan's subject | **Fixed on the branch now**, Minors, nits, names and residuals included. No question to the user. |
-| **Pre-existing, off topic** | Older than the branch, in something the branch does not work on | **Asked**: name it to the user and ask where it goes (this branch, the next fitting batch, or `docs/OPEN-WORK.md`). Neither fixed silently nor filed on your own. |
-| **Future topic** | Belongs to work not begun yet (a feature that does not exist, a later batch) | **Written into `docs/OPEN-WORK.md`**, neutrally, under the topic it belongs to. Never dropped. |
+| **Pre-existing, off topic** | Older than the branch, in something the branch does not work on | **Asked**: name it to the user and ask where it goes (this branch, the next fitting batch, or an issue under `docs/issues/`). Neither fixed silently nor filed on your own. |
+| **Future topic** | Belongs to work not begun yet (a feature that does not exist, a later batch) | **Filed as an issue** under `docs/issues/` (`filing-an-issue`), neutrally -- a design question as a `design-question`, a research direction as `research`. Never dropped. |
 | **Wrong** | Verified false against the code | Answered with the evidence, in the review loop and in your report. |
 
-`docs/OPEN-WORK.md` takes only the third kind and what the user assigns
+`docs/issues/` takes only the third kind and what the user assigns
 there. A known gap of the branch's own work never goes there.
 
 ## Rules that override other skills
@@ -69,7 +69,7 @@ the next fix must be the cause's.
 - "The skill allows no second fix wave"
 - "I'll park it as a ruling and the user can decide"
 - "Merge today matters more"
-- "Pre-existing, so I'll just put it in OPEN-WORK"
+- "Pre-existing, so I'll just file an issue"
 - "The suggestion is speculative, drop it"
 - "The loop ends when a re-review is clean", said of the third finding with one cause
 - "Three rounds is enough" (or "too many") -- the count decides nothing
@@ -79,8 +79,8 @@ the next fix must be the cause's.
 | Mistake | Right |
 |---|---|
 | Residual Minors parked in the ledger after the final re-review | One more fix commit, re-reviewed |
-| An unrelated old defect filed in OPEN-WORK without asking | Ask the user where it goes |
-| A future-topic suggestion dropped | One neutral OPEN-WORK line under its topic |
+| An unrelated old defect filed as an issue without asking | Ask the user where it goes |
+| A future-topic suggestion dropped | One neutral issue (`filing-an-issue`) |
 | End-of-batch gates skipped after a "comment-only" runtime change | Run them; the table decides, not the guess |
 | Offering "push now, or fix first?" for an in-topic finding | Fix first; ask only about the push |
 | Patching the next case of a defect a round already fixed in another shape | Name the cause, fix it once for every shape |

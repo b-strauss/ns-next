@@ -11,7 +11,9 @@ The per-commit gates in `CLAUDE.md` do not finish a batch. A batch is
 finished when every check of its pull request has passed -- the CI runs
 the gates of the end of a batch there, the development machine none of
 them -- and a fresh session, with no conversation history, could continue
-from the repository alone. Until both hold, the work is in progress.
+from the repository alone -- every decision and finding in it, every
+open piece of work an issue under `docs/issues/`, named by the design
+section of its mechanism. Until both hold, the work is in progress.
 
 ## Checklist
 
@@ -77,22 +79,31 @@ Create a todo for each item.
    on a branch of its own. `cargo xtask gates <group>` still runs any
    group by hand, `end-of-batch` all of the runtime's at once, for a
    failure to reproduce locally. Report failures with their output.
-3. **Open work.** Remove from `docs/OPEN-WORK.md` every item the batch closed.
-   Before adding anything, sort what the reviews, measurements and design
-   discussions left open: a finding the batch's own work caused that belongs
-   to its topic -- small defects, missing tests, gaps a review names, Minors
-   included -- is fixed on the branch now, a further fix round decided case by
-   case without letting the rounds run on; only what belongs to a future topic
-   or to none the batch works on is added, with a pointer to where it is
-   explained.
+3. **Open work.** Every issue the batch closed is closed in its file --
+   `status: closed`, `closed:`, `resolution:` naming the branch -- its line
+   leaves its mechanism's `Open:` paragraph, and the design section
+   describes what is built (`filing-an-issue`). Before filing anything,
+   sort what the reviews, measurements and design discussions left open: a
+   finding the batch's own work caused that belongs to its topic -- small
+   defects, missing tests, gaps a review names, Minors included -- is fixed
+   on the branch now, a further fix round decided case by case without
+   letting the rounds run on; only what belongs to a future topic or to
+   none the batch works on is filed as an issue, with everything learned
+   about it in its file. `cargo xtask issues` writes the index.
 4. **Progress.** Update `docs/PROGRESS.md`: the milestone's entry and the
-   milestone table; and `docs/OPEN-WORK.md`'s "Next", which must agree with
-   the table.
+   milestone table; `docs/OPEN-WORK.md`'s "Next", which must agree with
+   the table and names the issues its next step takes up; and
+   `docs/ROADMAP.md`, where the batch finished or began a step.
 5. **Fresh-session check**, concretely:
    - every new module or file that cuts across a subsystem appears in
      `docs/design/README.md`'s map and in the status block of each document
      describing that subsystem, not only the one that introduced it;
    - every status block still names the code as it now is;
+   - every issue the batch filed is named by its mechanism's `Open:`
+     paragraph, and no issue it closed still is (the step `issues` of
+     the commit gate refuses an `Open:` paragraph naming a closed issue
+     and an open issue no document names, not a line in the wrong
+     section);
    - `CLAUDE.md`'s crate descriptions still match;
    - the specification's book (`docs/spec/`) says what the code does, read
      against the code, not the other documents: every rule the batch added
@@ -118,9 +129,17 @@ Create a todo for each item.
    origin <branch>` (never piped), open the pull request with the GitHub
    MCP tools (`mcp__plugin_github_github__create_pull_request`; its body
    what the batch built, the decisions taken, the gates run and their
-   results, and the attribution lines), and start watching it at once with
-   the skill `watching-a-pull-request`. The merge, a merge commit, waits
-   for the user's word as well.
+   results, a section "Closes" and a section "Opens" listing the issues
+   the batch closed and filed, each as a link to its file on the branch,
+   `https://github.com/b-strauss/ns-next/blob/<branch>/docs/issues/<file>`,
+   with its title -- or "none" -- and the attribution lines), and start
+   watching it at once with the skill `watching-a-pull-request`. A pull
+   request is a draft only while findings of the branch's reviews are
+   still open; once the last review and its re-reviews are clean, it is
+   marked ready for review (`update_pull_request`, `draft: false`) with
+   the push of their fixes, not after its checks pass (decided with the
+   user 2026-12-06). The merge, a merge commit, waits for the user's word
+   as well.
 
 ## Common mistakes
 
@@ -130,11 +149,14 @@ Create a todo for each item.
 - **Calling a batch finished at its last local commit gate.** The gates
   of the end of a batch run on the pull request; until its checks have
   passed, the batch is work in progress.
-- **Leaving an open item only in a PROGRESS.md entry.** It belongs in
-  `docs/OPEN-WORK.md`.
+- **Leaving an open item only in a PROGRESS.md entry.** It belongs in an
+  issue under `docs/issues/`.
 - **Ending at the last local commit.** A batch that is finished but never
   pushed and opened as a pull request has not reached `master`; offer it
   (step 8) rather than wait to be asked.
-- **Parking an in-topic finding in OPEN-WORK to save a fix round.** A small
-  gap the branch made in its own topic is fixed on the branch; OPEN-WORK is
+- **Parking an in-topic finding in an issue to save a fix round.** A small
+  gap the branch made in its own topic is fixed on the branch; issues are
   for future topics and unrelated ones.
+- **A pull request left a draft with its review clean.** Mark it ready
+  with the push of the last fixes; the checks running do not keep it a
+  draft.
