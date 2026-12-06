@@ -937,6 +937,10 @@ configuration commands that remove every breakpoint and continues a
 stopped program; either way the program runs on ("Launching, the start
 and the end").
 
+Open: [issue 155](../issues/0155-stage-1-of-debugger-leaves-three-cases-untested.md),
+stage 1 of the debugger leaves three cases untested and two orders held
+by review only.
+
 ### The stop
 
 A stop (`Interpreter::stop`, `debugger/mod.rs`) first makes the frame its
@@ -988,6 +992,9 @@ it again (`Interpreter::serve_evaluation`): it answers `Evaluated`, or
 serving, its value ids still valid, with no second `Stopped`. Its frames
 are walked again after an evaluation, which may have moved them, and the
 slot it owes the top frame is named by the top frame as it is then.
+
+Open: [issue 169](../issues/0169-a-pause-racing-a-stop-stops-twice.md),
+a pause racing a stop stops twice.
 
 ### Continuing and terminating
 
@@ -1245,6 +1252,9 @@ fills them all; the check keeps the reader to it should that change.
 Reading changes nothing: no compiled mark is cleared, and every frame goes
 on as it would have, but the one the stop deoptimized, in baseline code.
 
+Open: [issue 160](../issues/0160-each-stop-walks-every-method-family-per-frame.md),
+each stop walks every method family per frame.
+
 ### Compiling the metadata again
 
 The metadata of decisions 4, 5 and 10 to 12 is built
@@ -1406,6 +1416,16 @@ stop stands (`header_pattern`). Every span is in the module's current text (deci
   capability"); still, the result is only compared and its tables kept,
   never installed, run or handed to anything but the metadata cache.
 
+Open: [issue 159](../issues/0159-debugger-metadata-cache-compiles-twice-level-neither-lowering.md),
+the debugger's metadata cache compiles twice a level neither lowering
+can pair;
+[issue 161](../issues/0161-debugger-metadata-oracle-does-not-check-several-cases.md),
+the debugger metadata oracle does not check several cases;
+[issue 162](../issues/0162-stage-2-of-debugger-leaves-several-metadata-cases.md),
+stage 2 of the debugger leaves several metadata cases untested;
+[issue 163](../issues/0163-three-small-code-issues-left-by-debugger-stage.md),
+three small code issues left by the debugger's stage 2.
+
 ### Values the IDE holds
 
 **Partial:** a stop holds the values it hands out and answers an
@@ -1562,6 +1582,16 @@ collection (`List`, `Map`, `Set` of `CollectionsFactory.ns`), which shows
 its slots, is shown by a renderer that runs Newspeak code (`size`, `do:`,
 `printString`) as an evaluation ("Evaluation") under a limit of time and
 sends, skipping breakpoints as every evaluation does.
+
+Open: [issue 151](../issues/0151-values-view-has-no-renderer-for-newspeak-collection.md),
+the values view has no renderer for a Newspeak collection;
+[issue 152](../issues/0152-values-view-shows-no-elements-of-bytearray-or.md),
+the values view shows no elements of a `ByteArray` or a `String`;
+[issue 153](../issues/0153-value-can-be-held-past-its-stop-only.md), a
+value can be held past its stop only by a mark;
+[issue 154](../issues/0154-stop-stashes-new-root-for-every-mention-of.md),
+a stop stashes a new `Root` for every mention of a value, and value ids
+wrap after 2^32.
 
 ### The pause stress mode
 
@@ -2369,6 +2399,11 @@ not.
   without one, +0.04% on the geometric mean, nothing separated ("What
   stage 4 moved"). The `linux` and `aarch64` gates run the atomics on
   both architectures.
+
+Open: [issue 156](../issues/0156-debugger-tests-machine-code-assertions-skip-every-stress.md),
+the debugger tests' machine-code assertions skip every stress mode;
+[issue 184](../issues/0184-stage-5-of-debugger-tests-assert-too-little.md),
+stage 5 of the debugger's tests assert too little or not at all.
 
 ### What stage 1 moved
 
@@ -3990,6 +4025,11 @@ breakpoint as above and the agent reports one it moved through DAP's
 the plugin has no parser of its own, only a lexer held to `ns-syntax`'s,
 and the compiler alone knows where a statement compiled to an instruction.
 
+Open: [issue 164](../issues/0164-setting-breakpoints-on-a-large-module-is-unmeasured.md),
+setting breakpoints on a large module is unmeasured;
+[issue 165](../issues/0165-superseded-bodies-stay-patched-until-breakpoint-set-is.md),
+superseded bodies stay patched until a breakpoint set is sent again.
+
 ### Hit counts and temporary breakpoints
 
 **Built** (`HitCondition`, `Breakpoints::count_hit`,
@@ -4145,6 +4185,9 @@ breakpoint the stop hit itself, ahead of the command that goes on
 has it gone before the run goes on; the session's own removal follows
 and changes nothing.
 
+Open: [issue 176](../issues/0176-failed-condition-at-exit-by-unwind-loses-its.md),
+a failed condition at an exit by an unwind loses its text.
+
 ### Step over in recursion and blocks
 
 **Built** (`debugger/stepping.rs`). A step command at a stop begins the
@@ -4221,6 +4264,9 @@ object (`Holder::Suspended`, `stepping::suspending`), and every handle it
 knew the frame by names the activation the frame is resumed as
 (`stepping::resumed`, called from `Mutator::resume_frame`), so that its
 one-shots, its return point and its push test follow the frame.
+
+Open: [issue 167](../issues/0167-line-step-fetches-whole-stack-at-every-repetition.md),
+a line step fetches the whole stack at every repetition.
 
 ### Step into's held request
 
@@ -4723,6 +4769,9 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   `debug_evaluate` -- are unchecked and may change the program, as the
   user asked them to.
 
+Open: [issue 177](../issues/0177-an-evaluation-abort-names-no-evaluation.md),
+an evaluation abort names no evaluation.
+
 ### Assigning a captured variable
 
 **Built** (`VariableEntry::copied_by`, `bytecode::may_have_run`,
@@ -4931,6 +4980,9 @@ an object with the platform and the IDE behind it
 the way not taken: it would put what the VM mirror guards within an
 expression's reach.
 
+Open: [issue 178](../issues/0178-shipped-module-root-class-object-is-not-withheld.md),
+a shipped module's root class object is not withheld everywhere.
+
 ### The memory view
 
 **Built** in the VM (`Command::InstanceCounts`, `Command::Instances`,
@@ -5035,6 +5087,14 @@ and its metaclass, nameless by lock 4, have a placeholder mixin and a
 class side for declarations, so the fail-closed rule does not reach
 them: `Mutator::is_withheld` withholds both, in every view, as it
 withholds the mirror.
+
+Open: [issue 179](../issues/0179-nsnext-instances-of-unknown-class-answers-empty-page.md),
+`nsNext/instances` of an unknown class answers an empty page;
+[issue 180](../issues/0180-memory-view-cost-on-large-heap-is-unmeasured.md),
+the memory view's cost on a large heap is unmeasured;
+[issue 191](../issues/0191-class-mirror-has-no-instances-and-object-mirror.md),
+a class mirror has no `instances` and an object mirror no
+`referringObjects`.
 
 ### Folding the shipped frames
 
@@ -5204,6 +5264,14 @@ pass. So does a step whose frame left already, waiting for where the
 error's handling takes the program (decision 17). A step whose frame
 lies below the handler's `on:do:` -- the frame sent that `on:do:`
 itself -- goes on as it was, past the handler, to its next statement.
+
+Open: [issue 147](../issues/0147-exception-stop-comes-only-after-fast-path-answered.md),
+an exception stop comes only after a fast path answered the
+`defaultAction` override or the handler's `cull:`;
+[issue 170](../issues/0170-caught-and-uncaught-exception-breakpoints-share-one-class.md),
+caught and uncaught exception breakpoints share one class list;
+[issue 399](../issues/0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md),
+going on from an uncaught `MessageNotUnderstood` ends the run.
 
 ### Restart frame and force return
 
@@ -5382,6 +5450,12 @@ refused leaves the program stopped where it was, nothing begun.
   `:25937`), and Primordial Soup restarts a frame in the method looked up
   afresh (`restart:withLookup:` and `lookupNewMethod:`,
   `primordialsoup/newspeak/Mirrors.ns:2325-2337`, `:2307-2315`).
+
+Open: [issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
+a saved module's text cannot be hot-swapped into a running program from
+the debugger;
+[issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md),
+edit-and-continue of running activations is not built.
 
 ### Method breakpoints
 
@@ -6083,6 +6157,13 @@ a host still waiting for the configuration waits for that client's, as
 it waited for the first. A stop that arrives while no client is attached goes on at
 once.
 
+Open: [issue 166](../issues/0166-plugin-has-no-run-configuration-that-debugs-image.md),
+the plugin has no run configuration that debugs an image;
+[issue 168](../issues/0168-setbreakpoints-after-install-counts-lines-in-older-text.md),
+a `setBreakpoints` after an install counts lines in the older text;
+[issue 174](../issues/0174-dap-agent-event-pump-polls-every-10-ms.md),
+the DAP agent's event pump polls every 10 ms.
+
 ### Threads
 
 **Built** for the one thread there is (`stopped.rs`).
@@ -6099,6 +6180,9 @@ time it spent serving commands meanwhile, and sends it with the `stopped`
 event, which the plugin shows inline as IntelliJ does. It is planned in
 no stage yet (decided with the user on 2026-11-15): neither stage 5 nor
 stage 6 builds it ("Planned: the order of building it").
+
+Open: [issue 148](../issues/0148-time-step-took-is-not-shown-inline.md),
+the time a step took is not shown inline.
 
 ## Open questions
 
@@ -6532,6 +6616,11 @@ the way not taken: every question would run the program from its start.
   reconnected (`/mcp` in Claude Code) -- and a session started with
   `runtime` naming `target/debug/ns-next` runs the newest build, which
   then locks that file for as long as the session's program runs.
+
+Open: [issue 181](../issues/0181-dap-agent-once-answered-command-named-by-empty.md),
+the DAP agent once answered a command named by an empty string;
+[issue 182](../issues/0182-mcp-server-copy-under-target-mcp-is-put.md),
+the MCP server's copy under `target/mcp/` is put by hand.
 
 ## The JetBrains plugin
 
@@ -6968,6 +7057,19 @@ real runtime (`NewspeakBreakpointTypesTest`;
 Planned: the plugin will add, over that client, a hot-swap action on the
 agent's own requests, and inline values and step times.
 
+Open: [issue 149](../issues/0149-plugin-shows-no-variable-values-inline-in-editor.md),
+the plugin shows no variable values inline in the editor;
+[issue 171](../issues/0171-an-unverified-method-breakpoint-warns-at-every-resend.md),
+an unverified method breakpoint warns at every resend;
+[issue 172](../issues/0172-an-exception-stop-bypasses-the-platform-breakpoint-handling.md),
+an exception stop bypasses the platform's breakpoint handling;
+[issue 173](../issues/0173-module-shown-by-reference-keeps-its-first-text.md),
+a module shown by reference keeps its first text in the plugin after an
+install;
+[issue 183](../issues/0183-plugin-memory-panel-and-split-debugger-actions-are.md),
+the plugin's memory panel and split-debugger actions are tested by hand
+only.
+
 ## Planned: the order of building it
 
 Stage 6 remains. Stage 1, the
@@ -7007,3 +7109,6 @@ through a trigger of each platform's -- a signal on POSIX, a named event
 on Windows -- that starts the agent, as the JVM's Attach API does, and an
 authentication that has no secret from the launch (decided with the user
 on 2026-11-16; its own questions are decided then).
+
+Open: [issue 150](../issues/0150-debugger-cannot-attach-to-ns-next-started-without.md),
+the debugger cannot attach to an `ns-next` started without `--debug`.

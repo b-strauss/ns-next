@@ -1225,6 +1225,9 @@ what "verbatim" promises for every other object.
 `a_hash_given_to_a_tag_named_object_survives_build_and_load` in
 `crates/ns-cli/tests/build_load.rs` pins the result end to end.
 
+Open: [issue 145](../issues/0145-second-class-record-applying-module-root-row-still.md),
+a second class record applying a module's root row still loads.
+
 ## How frames actually get into an image
 
 Only as objects something reaches. A running activation lives on the
@@ -2551,6 +2554,9 @@ and mutation and truncation tests for the module section, the shipped-name
 section, `FLAG_START`, the fingerprint and the retired tags and flag
 (`crates/ns-runtime/tests/image.rs`).
 
+Open: [issue 199](../issues/0199-image-records-no-script-build-takes-no-script.md),
+an image records no script: `build` takes no `--script`.
+
 ## The image under generations
 
 The decoder builds its objects in the object space ([memory.md](memory.md),
@@ -2836,6 +2842,13 @@ one to the program's code. Such an image is loaded only when its host
 decides to, and decoding it still never panics; a check over each body's
 dataflow that would close the gap is open ([OPEN-WORK.md](../OPEN-WORK.md)).
 
+Open: [issue 144](../issues/0144-running-world-image-is-trusted-no-dataflow-check.md),
+a running world's image is trusted: no dataflow check lets it be
+untrusted input;
+[issue 146](../issues/0146-shipped-class-accessor-is-matched-by-class-name.md),
+a shipped class accessor is matched by class name across the whole
+module.
+
 ## Planned: suspend and resume
 
 An image cannot be taken mid-execution, and the obstacle is control flow rather
@@ -2898,6 +2911,9 @@ continuable frame, so it has to lift that refusal, and before it does,
 verify everything a resumable frame carries -- the program counter against
 the body, the entered level against its application -- and encode the side
 table's rows.
+
+Open: [issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md),
+an image cannot suspend a running program and resume it.
 
 ## Edited programs in the image
 
@@ -3308,3 +3324,6 @@ shipped world.
   Both can be true — different toolchain, or the measured runs were selectors
   rather than source — but the claim should be re-checked rather than left
   standing.
+
+Open: [issue 198](../issues/0198-whether-upstream-strips-source-at-packaging-time-is.md),
+whether upstream strips source at packaging time is unsettled.

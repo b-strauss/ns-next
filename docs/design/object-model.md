@@ -2335,6 +2335,9 @@ and cheap to carry.
   can add a variant for code entered live in the debugger without changing the
   type its call sites depend on.
 
+Open: [issue 195](../issues/0195-sourceorigin-has-no-variant-for-code-entered-in.md),
+`SourceOrigin` has no variant for code entered in the debugger.
+
 ## Handles into the object space
 
 `Rc<RefCell<Object>>` was the Milestone 1 model, and an arena of boxed
@@ -3466,6 +3469,9 @@ naming no enclosing row. An image carries an obsolete tree the graph
 reaches, and the loader registers it obsolete with no enclosing row
 (`Heap::make_loaded_obsolete`; [image-format.md](image-format.md),
 "Edited programs in the image").
+
+Open: [issue 227](../issues/0227-no-setclass-changes-an-object-to-another-shape.md),
+no `setClass:` changes an object's class to one of another shape.
 
 ## Decisions
 

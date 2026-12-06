@@ -2621,6 +2621,9 @@ each holds under every stress mode. Heap tests in `heap.rs` and
 what follows, and `tests/image.rs` and `tests/image_truncations.rs` the
 image's records.
 
+Open: [issue 197](../issues/0197-an-ephemeron-finalizer-is-held-and-never-run.md),
+an ephemeron's finalizer is held and never run.
+
 ### The heap and the collectors
 
 **Two formats**, codes 10 and 11 (`heap/header.rs`): `WeakPointers`, whose

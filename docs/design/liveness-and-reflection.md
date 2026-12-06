@@ -593,7 +593,20 @@ mixins -- a program's, a shipped one's and one of a class not yet built --
 and a program holding mirrors, and refuses every crafted mixin record.
 
 Open: [issue 100](../issues/0100-mirror-walks-again-what-it-walked-moment-ago.md),
-a mirror walks again what it walked a moment ago.
+a mirror walks again what it walked a moment ago;
+[issue 142](../issues/0142-no-mirror-answers-a-declaration-metadata.md),
+no mirror answers a declaration's metadata;
+[issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md),
+no mirror reaches an activation or a thread;
+[issue 190](../issues/0190-an-object-mirror-cannot-evaluate-or-perform.md),
+an object mirror cannot `evaluate:` or `perform:`;
+[issue 192](../issues/0192-object-mirror-getslot-refuses-lazy-slot-name.md),
+an object mirror's `getSlot:` refuses a lazy slot's name;
+[issue 193](../issues/0193-objectmirror-slots-lists-no-indexed-elements.md),
+`ObjectMirror slots` lists no indexed elements;
+[issue 194](../issues/0194-mirror-on-future-program-resolved-answers-by-when.md),
+a mirror on a future the program resolved answers by when the collector
+ran.
 
 ### A MirrorBuilder and an atomic install
 
@@ -1168,6 +1181,12 @@ forward", "Why eager"); editing kernel methods (the open question
 below); and `ActivationMirror` and edit-and-continue
 ([debugger.md](debugger.md), "Hot swap and edit-and-continue").
 
+Open: [issue 187](../issues/0187-syntax-error-found-while-splicing-install-edits-reports.md),
+a syntax error found while splicing an install's edits reports a line of
+a text no builder shows;
+[issue 226](../issues/0226-how-a-replaced-kernel-method-would-be-compiled.md),
+how a replaced kernel method would be compiled is undecided.
+
 ### The complete install
 
 The install changes everything a class declaration says, atomically
@@ -1566,6 +1585,16 @@ live object has. What the batch leaves open is in
 creation in progress, a re-parenting onto or off a builtin with a native
 representation, and a debugger evaluation at the collection's safepoint.
 
+Open: [issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md),
+a whole application cannot be developed in the debugger from an empty
+world;
+[issue 185](../issues/0185-module-declared-from-source-is-no-module-of.md),
+a module declared from source is no module of the tools, and no Newspeak
+code makes its class object;
+[issue 186](../issues/0186-no-test-pins-debugger-evaluation-at-install-collection.md),
+no test pins a debugger evaluation at the install's collection
+safepoint.
+
 ### Edited programs in images
 
 A program a MirrorBuilder edited is written to an image and loads back
@@ -1645,6 +1674,9 @@ resolution records, and
 recording it for an edit would hand that edit the whole Rust boundary
 ([core-library.md](core-library.md), "The VM mirror is the whole Rust
 boundary").
+
+Open: [issue 189](../issues/0189-body-has-no-link-to-declaration-text-that.md),
+a body has no link to the declaration text that compiled it.
 
 ### An edit replaces the mixin under its id
 

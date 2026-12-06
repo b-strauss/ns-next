@@ -15799,6 +15799,9 @@ every transfer; `vm::run` measured 7,970 instructions against 7,969 in the
 codegen gate, and no program slower ("What the baseline JIT's foundation
 moved", "The machine words moved").
 
+Open: [issue 157](../issues/0157-machinewords-fence-unit-test-tests-nothing.md),
+`MachineWords::fence`'s unit test tests nothing.
+
 ## Planned: the baseline JIT
 
 Would change: a body that has run twice runs as machine code, for x64 and

@@ -2551,6 +2551,9 @@ and resolves cleanly in a JetBrains IDE today.
   starts no image, so `ns-next load --debug-connect` has no run
   configuration of the plugin's.
 
+Open: [issue 175](../issues/0175-stage-4-of-debugger-leaves-four-plugin-cases.md),
+stage 4 of the debugger leaves four plugin cases untested.
+
 ## Planned later
 
 - **Range formatting and formatting on type.** `textDocument/rangeFormatting`

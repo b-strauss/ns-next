@@ -473,7 +473,9 @@ Open: [issue 139](../issues/0139-decimal-and-its-literal-are-not-built.md),
 a tuple literal is a mutable `Array`, and the read-only and value
 collections are not built;
 [issue 141](../issues/0141-pattern-literal-signals-gap-pattern-matching-is-not.md),
-a pattern literal signals the gap: pattern matching is not built.
+a pattern literal signals the gap: pattern matching is not built;
+[issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md),
+there are no actors: an asynchronous send signals the gap.
 
 ## Open
 

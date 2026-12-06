@@ -2377,6 +2377,10 @@ it survives a collection untouched and simply misses when its guard no longer
 matches. Compiled code holds none either: `Literal::Symbol` is an interner
 index, not an object.
 
+Open: [issue 158](../issues/0158-compiling-image-text-again-for-debugger-metadata-grows.md),
+compiling an image's text again for the debugger's metadata grows the
+interner.
+
 ### Frames, the activation stack and the marriage
 
 The activation stack is a root, and nothing there is reclaimed: a frame is

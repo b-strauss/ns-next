@@ -81,7 +81,11 @@ index is current.
 | # | Title | Kind | Areas | Priority |
 |---|---|---|---|---|
 | [130](0130-application-lists-declared-slots-of-its-whole-chain.md) | An application lists the declared slots of its whole chain, quadratic in its depth | bug | interpreter, memory | P1 |
+| [194](0194-mirror-on-future-program-resolved-answers-by-when.md) | A mirror on a future the program resolved answers by when the collector ran | bug, wrong-output | library, memory | P1 |
+| [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
+| [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
 | [6](0006-resolver-limit-of-1-024-clauses-has-no.md) | The resolver's limit of 1,024 `<:` clauses has no rule in the language chapters | specification | compiler | P2 |
+| [9](0009-edit-and-continue-of-running-activations-is-not.md) | Edit-and-continue of running activations is not built | enhancement | debugger, interpreter, jit, memory | P2 |
 | [46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md) | The optimizing tier keeps no number unboxed and has no raw area | enhancement | jit, memory | P2 |
 | [49](0049-the-optimizing-tier-has-no-escape-analysis-and.md) | The optimizing tier has no escape analysis and no late inlining, so a value object is always allocated | enhancement | jit, memory | P2 |
 | [50](0050-the-optimizing-tier-has-no-range-analysis.md) | The optimizing tier has no range analysis | enhancement | jit | P2 |
@@ -104,10 +108,37 @@ index is current.
 | [139](0139-decimal-and-its-literal-are-not-built.md) | `Decimal` and its literal are not built | spec-deviation | library, syntax | P2 |
 | [140](0140-tuple-literal-is-mutable-array-and-read-only.md) | A tuple literal is a mutable `Array`, and the read-only and value collections are not built | spec-deviation | library, compiler | P2 |
 | [141](0141-pattern-literal-signals-gap-pattern-matching-is-not.md) | A pattern literal signals the gap: pattern matching is not built | spec-deviation | library, compiler | P2 |
+| [142](0142-no-mirror-answers-a-declaration-metadata.md) | No mirror answers a declaration's metadata | spec-deviation | library, image | P2 |
+| [143](0143-image-cannot-suspend-running-program-and-resume-it.md) | An image cannot suspend a running program and resume it | enhancement | image, interpreter | P2 |
+| [144](0144-running-world-image-is-trusted-no-dataflow-check.md) | A running world's image is trusted: no dataflow check lets it be untrusted input | enhancement | image | P2 |
+| [147](0147-exception-stop-comes-only-after-fast-path-answered.md) | An exception stop comes only after a fast path answered the `defaultAction` override or the handler's `cull:` | bug | debugger | P2 |
+| [154](0154-stop-stashes-new-root-for-every-mention-of.md) | A stop stashes a new `Root` for every mention of a value, and value ids wrap after 2^32 | bug | debugger | P2 |
+| [158](0158-compiling-image-text-again-for-debugger-metadata-grows.md) | Compiling an image's text again for the debugger's metadata grows the interner | bug | debugger, image, memory | P2 |
+| [165](0165-superseded-bodies-stay-patched-until-breakpoint-set-is.md) | Superseded bodies stay patched until a breakpoint set is sent again | bug | debugger | P2 |
+| [168](0168-setbreakpoints-after-install-counts-lines-in-older-text.md) | A `setBreakpoints` after an install counts lines in the older text | bug | debugger | P2 |
+| [169](0169-a-pause-racing-a-stop-stops-twice.md) | A pause racing a stop stops twice | bug | debugger | P2 |
+| [170](0170-caught-and-uncaught-exception-breakpoints-share-one-class.md) | Caught and uncaught exception breakpoints share one class list | bug | debugger, plugin | P2 |
+| [171](0171-an-unverified-method-breakpoint-warns-at-every-resend.md) | An unverified method breakpoint warns at every resend | bug | plugin | P2 |
+| [172](0172-an-exception-stop-bypasses-the-platform-breakpoint-handling.md) | An exception stop bypasses the platform's breakpoint handling | bug | plugin | P2 |
+| [173](0173-module-shown-by-reference-keeps-its-first-text.md) | A module shown by reference keeps its first text in the plugin after an install | bug | plugin, debugger | P2 |
+| [176](0176-failed-condition-at-exit-by-unwind-loses-its.md) | A failed condition at an exit by an unwind loses its text | bug | debugger | P2 |
+| [177](0177-an-evaluation-abort-names-no-evaluation.md) | An evaluation abort names no evaluation | bug | debugger | P2 |
+| [178](0178-shipped-module-root-class-object-is-not-withheld.md) | A shipped module's root class object is not withheld everywhere | bug | debugger | P2 |
+| [179](0179-nsnext-instances-of-unknown-class-answers-empty-page.md) | `nsNext/instances` of an unknown class answers an empty page | bug | debugger | P2 |
+| [185](0185-module-declared-from-source-is-no-module-of.md) | A module declared from source is no module of the tools, and no Newspeak code makes its class object | bug | debugger, devtool, library | P2 |
+| [186](0186-no-test-pins-debugger-evaluation-at-install-collection.md) | No test pins a debugger evaluation at the install's collection safepoint | missing-test | debugger, library | P2 |
+| [187](0187-syntax-error-found-while-splicing-install-edits-reports.md) | A syntax error found while splicing an install's edits reports a line of a text no builder shows | bug | library, interpreter | P2 |
+| [188](0188-no-mirror-reaches-an-activation-or-a-thread.md) | No mirror reaches an activation or a thread | spec-deviation | library, debugger | P2 |
+| [189](0189-body-has-no-link-to-declaration-text-that.md) | A body has no link to the declaration text that compiled it | enhancement | image, library | P2 |
+| [190](0190-an-object-mirror-cannot-evaluate-or-perform.md) | An object mirror cannot `evaluate:` or `perform:` | enhancement | library | P2 |
+| [196](0196-there-are-no-actors-asynchronous-send-signals-gap.md) | There are no actors: an asynchronous send signals the gap | spec-deviation | interpreter, memory, library | P2 |
+| [197](0197-an-ephemeron-finalizer-is-held-and-never-run.md) | An ephemeron's finalizer is held and never run | enhancement | memory, library | P2 |
+| [227](0227-no-setclass-changes-an-object-to-another-shape.md) | No `setClass:` changes an object's class to one of another shape | design-question | library, memory, interpreter | P2 |
 | [237](0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md) | ParserCombinators and Splay run slower than Primordial Soup's interpreter | investigation | jit, interpreter | P2 |
 | [240](0240-cd-runs-20-6-times-behind-java.md) | CD runs 20.6 times behind Java | investigation | jit | P2 |
 | [263](0263-bench-new2-ns-is-3-6-slower-since.md) | `bench_new2.ns` is 3.6% slower since `Top`, `Value` and `Number` | performance | interpreter | P2 |
 | [324](0324-runtime-pays-for-comment-attachment-and-discards-comments.md) | The runtime pays for comment attachment and discards the comments | performance | syntax, interpreter | P2 |
+| [399](0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md) | Going on from an uncaught `MessageNotUnderstood` ends the run | enhancement | debugger, plugin, library | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
@@ -155,6 +186,39 @@ index is current.
 | [136](0136-core-library-has-no-classes-beyond-primordial-soup.md) | The core library has no classes beyond Primordial Soup's core API | enhancement | library | P3 |
 | [137](0137-typed-arrays-have-no-float16array-bulk-leaves-or.md) | The typed arrays have no `Float16Array`, bulk leaves or reading cursor | enhancement | library | P3 |
 | [138](0138-string-outside-latin-1-takes-four-bytes-code.md) | A `String` outside Latin-1 takes four bytes a code point | performance | memory, library | P3 |
+| [145](0145-second-class-record-applying-module-root-row-still.md) | A second class record applying a module's root row still loads | investigation | image | P3 |
+| [146](0146-shipped-class-accessor-is-matched-by-class-name.md) | A shipped class accessor is matched by class name across the whole module | investigation | image, library | P3 |
+| [148](0148-time-step-took-is-not-shown-inline.md) | The time a step took is not shown inline | enhancement | debugger, plugin | P3 |
+| [149](0149-plugin-shows-no-variable-values-inline-in-editor.md) | The plugin shows no variable values inline in the editor | enhancement | plugin | P3 |
+| [150](0150-debugger-cannot-attach-to-ns-next-started-without.md) | The debugger cannot attach to an `ns-next` started without `--debug` | enhancement | debugger | P3 |
+| [151](0151-values-view-has-no-renderer-for-newspeak-collection.md) | The values view has no renderer for a Newspeak collection | enhancement | debugger, plugin | P3 |
+| [152](0152-values-view-shows-no-elements-of-bytearray-or.md) | The values view shows no elements of a `ByteArray` or a `String` | enhancement | debugger | P3 |
+| [153](0153-value-can-be-held-past-its-stop-only.md) | A value can be held past its stop only by a mark | enhancement | debugger | P3 |
+| [155](0155-stage-1-of-debugger-leaves-three-cases-untested.md) | Stage 1 of the debugger leaves three cases untested and two orders held by review only | missing-test | debugger | P3 |
+| [156](0156-debugger-tests-machine-code-assertions-skip-every-stress.md) | The debugger tests' machine-code assertions skip every stress mode | missing-test | debugger, jit | P3 |
+| [157](0157-machinewords-fence-unit-test-tests-nothing.md) | `MachineWords::fence`'s unit test tests nothing | code-quality | memory | P3 |
+| [159](0159-debugger-metadata-cache-compiles-twice-level-neither-lowering.md) | The debugger's metadata cache compiles twice a level neither lowering can pair | performance | debugger | P3 |
+| [160](0160-each-stop-walks-every-method-family-per-frame.md) | Each stop walks every method family per frame | performance | debugger | P3 |
+| [161](0161-debugger-metadata-oracle-does-not-check-several-cases.md) | The debugger metadata oracle does not check several cases | missing-test | debugger | P3 |
+| [162](0162-stage-2-of-debugger-leaves-several-metadata-cases.md) | Stage 2 of the debugger leaves several metadata cases untested | missing-test | debugger | P3 |
+| [163](0163-three-small-code-issues-left-by-debugger-stage.md) | Three small code issues left by the debugger's stage 2 | code-quality | debugger, compiler, syntax | P3 |
+| [164](0164-setting-breakpoints-on-a-large-module-is-unmeasured.md) | Setting breakpoints on a large module is unmeasured | investigation | debugger | P3 |
+| [166](0166-plugin-has-no-run-configuration-that-debugs-image.md) | The plugin has no run configuration that debugs an image | enhancement | plugin, debugger | P3 |
+| [167](0167-line-step-fetches-whole-stack-at-every-repetition.md) | A line step fetches the whole stack at every repetition | performance | debugger | P3 |
+| [174](0174-dap-agent-event-pump-polls-every-10-ms.md) | The DAP agent's event pump polls every 10 ms | performance | debugger | P3 |
+| [175](0175-stage-4-of-debugger-leaves-four-plugin-cases.md) | Stage 4 of the debugger leaves four plugin cases untested | missing-test | plugin, debugger | P3 |
+| [180](0180-memory-view-cost-on-large-heap-is-unmeasured.md) | The memory view's cost on a large heap is unmeasured | investigation | debugger | P3 |
+| [181](0181-dap-agent-once-answered-command-named-by-empty.md) | The DAP agent once answered a command named by an empty string | investigation | debugger | P3 |
+| [182](0182-mcp-server-copy-under-target-mcp-is-put.md) | The MCP server's copy under `target/mcp/` is put by hand | enhancement | tooling, debugger | P3 |
+| [183](0183-plugin-memory-panel-and-split-debugger-actions-are.md) | The plugin's memory panel and split-debugger actions are tested by hand only | missing-test | plugin | P3 |
+| [184](0184-stage-5-of-debugger-tests-assert-too-little.md) | Stage 5 of the debugger's tests assert too little or not at all | missing-test | debugger | P3 |
+| [191](0191-class-mirror-has-no-instances-and-object-mirror.md) | A class mirror has no `instances` and an object mirror no `referringObjects` | enhancement | library | P3 |
+| [192](0192-object-mirror-getslot-refuses-lazy-slot-name.md) | An object mirror's `getSlot:` refuses a lazy slot's name | investigation | library | P3 |
+| [193](0193-objectmirror-slots-lists-no-indexed-elements.md) | `ObjectMirror slots` lists no indexed elements | enhancement | library | P3 |
+| [195](0195-sourceorigin-has-no-variant-for-code-entered-in.md) | `SourceOrigin` has no variant for code entered in the debugger | enhancement | debugger | P3 |
+| [198](0198-whether-upstream-strips-source-at-packaging-time-is.md) | Whether upstream strips source at packaging time is unsettled | investigation | image | P3 |
+| [199](0199-image-records-no-script-build-takes-no-script.md) | An image records no script: `build` takes no `--script` | enhancement | image, tooling | P3 |
+| [226](0226-how-a-replaced-kernel-method-would-be-compiled.md) | How a replaced kernel method would be compiled is undecided | design-question | compiler, library | P3 |
 | [229](0229-the-reference-lowering-is-still-the-oracle.md) | The reference lowering is still the oracle the user wants removed eventually | design-question | compiler | P3 |
 | [235](0235-dev-profile-opt-level-2-against-1-is.md) | The dev profile's `opt-level = 2` against 1 is unmeasured on the stress runs | investigation | tooling | P3 |
 | [236](0236-debug-builds-reference-lowered-boot-compiles-source.md) | Debug builds' reference-lowered boot compiles the shipped source instead of decoding an artifact | design-question | compiler, tooling | P3 |
