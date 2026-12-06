@@ -342,7 +342,9 @@ mod tests {
     fn a_layout_places_each_region_at_its_offset_from_an_aligned_base() {
         let layout = Layout::new();
         let Some(base) = layout.base_address() else {
-            panic!("a cage on a 64-bit system")
+            panic!(
+                "a cage: an address space with a free 256 GiB (memory.md, \"A small address space\")"
+            )
         };
         let size = layout.cage.as_ref().map_or(0, Cage::size);
         assert_eq!(size, 128 << 30);

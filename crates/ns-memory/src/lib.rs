@@ -630,8 +630,14 @@ impl Drop for Reservation {
                 // SAFETY: the reservation is the claimed region, `size`
                 // bytes from `base`, and `&mut self` in `drop` means nothing
                 // refers into it any more.
-                unsafe { platform::return_region(self.base.as_ptr(), self.size) };
-                drop(claim);
+                match unsafe { platform::return_region(self.base.as_ptr(), self.size) } {
+                    Ok(()) => drop(claim),
+                    // A region not given back whole holds the old words or
+                    // is no placeholder: claimed again, it would break a
+                    // claim's promise of fresh pages, so it stays claimed
+                    // until the cage is released.
+                    Err(_) => claim.keep(),
+                }
             }
             // SAFETY: `base` is this reservation's own base, and `&mut self`
             // in `drop` means nothing refers into it any more.

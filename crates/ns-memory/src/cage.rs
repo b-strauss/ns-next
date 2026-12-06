@@ -220,7 +220,11 @@ impl Cage {
         // as a reservation does.
         if let Err(code) = unsafe { platform::commit(address, platform::page_size()) } {
             // SAFETY: the region was claimed above and nothing refers into it.
-            unsafe { platform::return_region(address, range.len()) };
+            if unsafe { platform::return_region(address, range.len()) }.is_err() {
+                // Not given back whole, it is never claimed again
+                // (`Reservation`'s drop).
+                claim.keep();
+            }
             return Err(MemoryError::Refused {
                 operation: Operation::Commit,
                 code,
@@ -466,6 +470,66 @@ mod tests {
                 cage.code_zone(2, 3, 8 * MEBIBYTE),
                 Err(MemoryError::InvalidRange)
             ));
+        }
+    }
+
+    /// A region the system did not take back whole stays claimed, so that
+    /// no later claim reads its old words or finds no placeholder there;
+    /// the cage's release frees it all the same.
+    // spec: vm.heap.fixed-layout
+    #[test]
+    fn a_region_not_given_back_stays_claimed_until_the_cage_is_released() {
+        let cage = Cage::reserve(&regions()).expect("a cage");
+        let page = Reservation::page_size();
+        let mut reservation = cage.reservation(1).expect("the region");
+        reservation.commit(0..page).expect("commit");
+        reservation.words_mut(0..8).expect("committed")[0] = 7;
+        platform::refuse_next_give_back();
+        drop(reservation);
+        assert!(matches!(cage.reservation(1), Err(MemoryError::Claimed)));
+        assert!(cage.reservation(0).is_ok(), "the others claimed as before");
+        #[cfg(windows)]
+        {
+            let base = cage.base_address();
+            drop(cage);
+            assert!(platform::is_free(std::ptr::without_provenance(
+                base + 8 * MEBIBYTE
+            )));
+        }
+    }
+
+    /// As a region: a code zone whose views did not go back whole -- on
+    /// Windows, its chunk placeholders not merged again -- keeps both
+    /// regions claimed, and the cage's release frees every chunk.
+    // spec: vm.heap.fixed-layout
+    #[test]
+    fn a_code_zone_not_given_back_keeps_its_regions_claimed() {
+        if !platform::CODE_ZONE_IN_CAGE {
+            return;
+        }
+        let cage = Cage::reserve(&regions()).expect("a cage");
+        let mut writer = cage.code_zone(2, 3, 4 * MEBIBYTE).expect("a zone");
+        for offset in [0, 1 << 20, 3 << 20] {
+            writer
+                .write(crate::CodeOffset(offset), &[0xc3])
+                .expect("room");
+        }
+        platform::refuse_next_give_back();
+        drop(writer);
+        assert!(matches!(
+            cage.code_zone(2, 3, MEBIBYTE),
+            Err(MemoryError::Claimed)
+        ));
+        #[cfg(windows)]
+        {
+            let base = cage.base_address();
+            drop(cage);
+            for offset in (16..28).map(|mebibytes| mebibytes * MEBIBYTE) {
+                assert!(
+                    platform::is_free(std::ptr::without_provenance(base + offset)),
+                    "{offset:#x} released"
+                );
+            }
         }
     }
 

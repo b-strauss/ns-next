@@ -2902,7 +2902,13 @@ out -- while no region's place relative to another's is random any
 more (below, "What the cage costs"). Each region is claimed whole by one
 `Reservation` or one zone at a time, and given back with its pages
 decommitted, so a region claimed again reads zeros as a fresh
-reservation does; the cage lasts as long as its last claim. A
+reservation does; a region the system does not take back whole -- its
+pages not replaced, or on Windows not a placeholder again, a zone's
+chunks not merged -- stays claimed until the cage goes, a claim then
+refused rather than handed old words, and the cage's release frees
+whatever lies in it, a placeholder split apart included
+(`platform::return_region`, `platform::unmap_code`,
+`platform::release_cage`). The cage lasts as long as its last claim. A
 reservation of another size than its region's -- a test's smaller
 stack, an object space halved after a refusal -- a second zone made
 while the first lives, and every region where no cage could be reserved
@@ -3117,6 +3123,21 @@ heap (`prior-art/jdk/src/hotspot/os/windows/os_windows.cpp:3451-3483`),
 and POSIX reserves twice the size inaccessible and unmaps what lies
 outside the aligned range, as HotSpot does
 (`prior-art/jdk/src/hotspot/os/posix/os_posix.cpp:515-522`).
+
+**A small address space.** The cage needs 128 GiB at an aligned base,
+and the system's pick on POSIX twice that for a moment, so two
+configurations get no cage where one would fit: an AArch64 Linux kernel
+of 39 bits, whose 512 GiB hold four aligned positions, two of them
+drawn, so that a process whose mappings occupy both and leave no free
+256 GiB for the pick has none; and an address-space limit
+(`RLIMIT_AS`) between 128 and 256 GiB, which refuses the pick's
+256 GiB though the cage itself would fit. Neither is an error: every
+region is then reserved apart, as where no cage could be reserved
+(`heap/layout.rs`), and only what the cage gives -- the fixed distances
+and the drawn base -- is lost; a limit below 128 GiB is the same, and a
+limit below what the regions commit refuses a run as it would without
+a cage. `heap/layout.rs`'s test of the aligned layout requires a cage,
+and so the address space a CI runner gives.
 
 Every cage, drawn or not, is then divided the same way. Windows splits
 it into a placeholder per region and per gap, as the code zone already

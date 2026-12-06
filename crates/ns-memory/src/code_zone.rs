@@ -299,9 +299,14 @@ impl Drop for CodeZone {
     fn drop(&mut self) {
         // SAFETY: the mapping is this zone's own, `size` bytes long, and
         // `&mut self` in `drop` means nothing refers into it any more.
-        unsafe { platform::unmap_code(&self.mapping, self.size) };
-        // Only now, with neither view mapped, may the regions be claimed again.
-        drop(self.claims.take());
+        let returned = unsafe { platform::unmap_code(&self.mapping, self.size) };
+        // Only now, with neither view mapped, may the regions be claimed
+        // again -- and only if they went back whole: a region left apart
+        // stays claimed until the cage is released.
+        match (self.claims.take(), returned) {
+            (Some(claims), false) => claims.into_iter().for_each(Claim::keep),
+            (claims, _) => drop(claims),
+        }
     }
 }
 

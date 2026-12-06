@@ -280,14 +280,18 @@ pub(crate) unsafe fn claim_region(_address: *mut u8, _bytes: usize) -> Result<()
 
 /// Gives a region back to the cage: its pages replaced with fresh
 /// inaccessible ones, so that the next claim finds what a fresh
-/// reservation holds.
+/// reservation holds. An error leaves the old pages in place, and the
+/// caller keeps the region claimed.
 ///
 /// # Safety
 /// The range is a claimed region of a cage, and nothing refers into it.
-pub(crate) unsafe fn return_region(address: *mut u8, bytes: usize) {
+pub(crate) unsafe fn return_region(address: *mut u8, bytes: usize) -> Result<(), i32> {
+    #[cfg(test)]
+    if super::give_back_refused() {
+        return Err(0);
+    }
     // SAFETY: as the caller guarantees.
-    let answer = unsafe { decommit(address, bytes) };
-    debug_assert!(answer.is_ok(), "giving a region back failed: {answer:?}");
+    unsafe { decommit(address, bytes) }
 }
 
 /// The lowest address of the running thread's stack, as its attributes
@@ -763,20 +767,26 @@ pub(crate) unsafe fn decommit_code(
     Ok(false)
 }
 
+/// Unmaps a zone's views: whether a caged zone's views went back to the
+/// cage's inaccessible pages, which only then may be claimed again.
+///
 /// # Safety
 /// `mapping` is a live mapping of `bytes` this crate made, and nothing refers
 /// into it.
-pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) {
+pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) -> bool {
     let mut views = vec![mapping.executable];
     if mapping.writable != mapping.executable {
         views.push(mapping.writable);
     }
+    #[cfg(test)]
+    let mut returned = !(mapping.caged && super::give_back_refused());
+    #[cfg(not(test))]
+    let mut returned = true;
     for view in views {
         if mapping.caged {
             // SAFETY: the caller guarantees the view is ours and no longer
             // used; it goes back to the cage's inaccessible pages.
-            let answer = unsafe { decommit(view.as_ptr(), bytes) };
-            debug_assert!(answer.is_ok(), "giving a view back failed: {answer:?}");
+            returned &= unsafe { decommit(view.as_ptr(), bytes) }.is_ok();
         } else {
             // SAFETY: the caller guarantees the view is ours and no longer used.
             let answer = unsafe { libc::munmap(view.as_ptr().cast(), bytes) };
@@ -788,6 +798,7 @@ pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) {
         // SAFETY: the descriptor is ours, and the views it backed are gone.
         unsafe { libc::close(mapping.descriptor) };
     }
+    returned
 }
 
 #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]

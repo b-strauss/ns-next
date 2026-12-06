@@ -696,7 +696,8 @@ held. A region is claimed by one
 reservation or zone at a time, no two regions overlap, and a region is
 given back with its pages decommitted, so that a region claimed again
 reads zeros as a fresh reservation does and a reservation in the cage
-is to its user what one apart is. Which offsets is a performance
+is to its user what one apart is; a region the system did not take back
+whole stays claimed until the cage is released, which frees it. Which offsets is a performance
 decision, not this rule's (`docs/design/memory.md`, "The cage").
 
 Protects: [`semantics.object`](language/semantics.md#r-semantics.object),

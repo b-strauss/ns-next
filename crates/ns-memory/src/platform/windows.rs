@@ -504,8 +504,10 @@ pub(crate) unsafe fn map_code_in_cage(
     // SAFETY: as the caller guarantees.
     if let Err(code) = unsafe { split_into_chunks(writable, writable_capacity, bytes) } {
         // SAFETY: the executable region's placeholders were split just
-        // above and nothing maps them.
-        unsafe { coalesce_placeholders(executable, executable_capacity) };
+        // above and nothing maps them. A coalesce refused too leaves the
+        // chunks apart, which the next claim's split refuses and the
+        // cage's release frees (`release_cage`).
+        let _ = unsafe { coalesce_placeholders(executable, executable_capacity) };
         return Err(code);
     }
     Ok(CodeMapping {
@@ -543,8 +545,10 @@ unsafe fn split_into_chunks(base: NonNull<u8>, capacity: usize, bytes: usize) ->
             let code = last_error();
             if chunk > 0 {
                 // SAFETY: the chunks split before this one and the rest
-                // are adjacent placeholders of ours that nothing maps.
-                unsafe { coalesce_placeholders(base, capacity) };
+                // are adjacent placeholders of ours that nothing maps. A
+                // coalesce refused too leaves them apart, as in
+                // `map_code_in_cage`.
+                let _ = unsafe { coalesce_placeholders(base, capacity) };
             }
             return Err(code);
         }
@@ -560,14 +564,15 @@ const MEM_COALESCE_PLACEHOLDERS: u32 = 0x1;
 
 /// Merges the placeholders that make up the `capacity` bytes at `base`
 /// back into one. A range of one chunk is one placeholder already and is
-/// left as it is.
+/// left as it is. An error leaves the placeholders apart, which only the
+/// cage's release frees (`release_cage`).
 ///
 /// # Safety
 /// The range is exactly a run of two or more adjacent placeholders of
 /// ours that nothing maps, or one chunk.
-unsafe fn coalesce_placeholders(base: NonNull<u8>, capacity: usize) {
+unsafe fn coalesce_placeholders(base: NonNull<u8>, capacity: usize) -> Result<(), i32> {
     if capacity <= CODE_CHUNK_BYTES {
-        return;
+        return Ok(());
     }
     // SAFETY: as the caller guarantees.
     let answer = unsafe {
@@ -577,11 +582,11 @@ unsafe fn coalesce_placeholders(base: NonNull<u8>, capacity: usize) {
             MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS,
         )
     };
-    debug_assert!(
-        answer != 0,
-        "coalescing placeholders failed: {}",
-        last_error()
-    );
+    if answer == 0 {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// Reserves a cage of `size` bytes aligned to `size` as one placeholder,
@@ -677,7 +682,7 @@ pub(crate) unsafe fn reserve_cage_at(address: usize, size: usize) -> Result<NonN
 /// long, still one placeholder, and `pieces` cover it in ascending order.
 pub(crate) unsafe fn divide_cage(
     base: NonNull<u8>,
-    _size: usize,
+    size: usize,
     pieces: &[std::ops::Range<usize>],
 ) -> Result<(), i32> {
     for (index, piece) in pieces[..pieces.len().saturating_sub(1)].iter().enumerate() {
@@ -695,30 +700,67 @@ pub(crate) unsafe fn divide_cage(
             // SAFETY: the pieces before `index` are placeholders of their
             // own, and the rest one placeholder starting at this piece;
             // nothing claims or maps any of them.
-            unsafe { release_cage(base, 0, &pieces[..=index]) };
+            unsafe { release_cage(base, size, &pieces[..=index]) };
             return Err(code);
         }
     }
     Ok(())
 }
 
-/// Releases the placeholder or region at each piece's start: a cage's
-/// every piece once divided, the words page among them (`Cage::words_page`).
+/// Releases every placeholder and region of the cage's `size` bytes: each
+/// piece once divided, the words page among them (`Cage::words_page`), and
+/// whatever a failed give-back left apart inside a piece -- a code zone's
+/// chunk placeholders its coalesce did not merge, a region still reserved
+/// -- so that none stays reserved for the process's life. Every
+/// allocation is found before any is released: once one is, another
+/// thread may reserve its range, which the walk must not meet.
 ///
 /// # Safety
-/// `base` is a cage `reserve_cage` or `reserve_cage_at` made; each
-/// piece's start begins a placeholder of it or a region it claimed, and
+/// `base` is a cage `reserve_cage` or `reserve_cage_at` made, `size`
+/// long, each of whose bytes lies in a placeholder or a region of it, and
 /// nothing refers into any of them.
 pub(crate) unsafe fn release_cage(
     base: NonNull<u8>,
-    _size: usize,
-    pieces: &[std::ops::Range<usize>],
+    size: usize,
+    _pieces: &[std::ops::Range<usize>],
 ) {
-    for piece in pieces {
-        // SAFETY: as the caller guarantees.
+    use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let start = base.as_ptr().addr();
+    let mut allocations = Vec::new();
+    let mut address = start;
+    while address < start + size {
+        // SAFETY: `MEMORY_BASIC_INFORMATION` is plain data, for which
+        // all-zero is a valid value.
+        let mut information: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a query reads nothing the program owns and writes only
+        // the structure it is given.
+        let written = unsafe {
+            VirtualQuery(
+                base.as_ptr().wrapping_add(address - start).cast::<c_void>(),
+                &mut information,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if written == 0 || information.RegionSize == 0 {
+            break;
+        }
+        let allocation = information.AllocationBase.addr();
+        if information.State != MEM_FREE
+            && allocation >= start
+            && allocations.last() != Some(&allocation)
+        {
+            allocations.push(allocation);
+        }
+        address = information.BaseAddress.addr() + information.RegionSize;
+    }
+    for allocation in allocations {
+        // SAFETY: as the caller guarantees: each is a placeholder or a
+        // region of the cage, which nothing refers into.
         unsafe {
             VirtualFree(
-                base.as_ptr().wrapping_add(piece.start).cast::<c_void>(),
+                base.as_ptr()
+                    .wrapping_add(allocation - start)
+                    .cast::<c_void>(),
                 0,
                 MEM_RELEASE,
             )
@@ -756,19 +798,21 @@ pub(crate) unsafe fn claim_region(address: *mut u8, bytes: usize) -> Result<(), 
 
 /// Gives a region back to the cage: its pages decommitted, which frees
 /// them and their commit charge, and the reservation turned back into the
-/// placeholder it replaced.
+/// placeholder it replaced. An error leaves the region a reservation,
+/// which a claim cannot take, and the caller keeps it claimed; the cage's
+/// release frees it (`release_cage`).
 ///
 /// # Safety
 /// The range is a region `claim_region` claimed, and nothing refers into it.
-pub(crate) unsafe fn return_region(address: *mut u8, bytes: usize) {
+pub(crate) unsafe fn return_region(address: *mut u8, bytes: usize) -> Result<(), i32> {
+    #[cfg(test)]
+    if super::give_back_refused() {
+        return Err(0);
+    }
     // SAFETY: as the caller guarantees; decommitting pages never committed
-    // changes nothing.
-    let decommitted = unsafe { VirtualFree(address.cast::<c_void>(), bytes, MEM_DECOMMIT) };
-    debug_assert!(
-        decommitted != 0,
-        "VirtualFree(MEM_DECOMMIT) failed: {}",
-        last_error()
-    );
+    // changes nothing. Its failure needs no answer of its own: the release
+    // below frees every page of the range, committed or not.
+    let _ = unsafe { VirtualFree(address.cast::<c_void>(), bytes, MEM_DECOMMIT) };
     // SAFETY: as above; the reservation is one `claim_region` made from a
     // placeholder, which this makes it again.
     let returned = unsafe {
@@ -778,11 +822,11 @@ pub(crate) unsafe fn return_region(address: *mut u8, bytes: usize) {
             MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
         )
     };
-    debug_assert!(
-        returned != 0,
-        "giving a region back failed: {}",
-        last_error()
-    );
+    if returned == 0 {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// Maps chunk `chunk`: a fresh section, `SEC_RESERVE` as ZGC creates its
@@ -979,10 +1023,13 @@ pub(crate) unsafe fn decommit_code(
     Ok(true)
 }
 
+/// Unmaps a zone's views: whether a caged zone's regions are each one
+/// placeholder again, which only then may be claimed again.
+///
 /// # Safety
 /// `mapping` is a live mapping this crate made, `bytes` long, and nothing
 /// refers into it.
-pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) {
+pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) -> bool {
     // SAFETY: the whole zone is ours and unused, as the caller guarantees.
     let _ = unsafe { decommit_code(mapping, 0, bytes) };
     match mapping.caged {
@@ -991,16 +1038,25 @@ pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) {
                 // SAFETY: every chunk is a placeholder again, mapped by nothing.
                 unsafe { release_placeholders(base, bytes) };
             }
+            true
         }
         Some([executable_capacity, writable_capacity]) => {
+            // A refused coalesce leaves the chunks apart, as the system's
+            // refusal would.
+            #[cfg(test)]
+            if super::give_back_refused() {
+                return false;
+            }
+            let mut returned = true;
             for (base, capacity) in [
                 (mapping.executable, executable_capacity),
                 (mapping.writable, writable_capacity),
             ] {
                 // SAFETY: every chunk is a placeholder again, mapped by
                 // nothing, and with the rest of the region they make it up.
-                unsafe { coalesce_placeholders(base, capacity) };
+                returned &= unsafe { coalesce_placeholders(base, capacity) }.is_ok();
             }
+            returned
         }
     }
 }
