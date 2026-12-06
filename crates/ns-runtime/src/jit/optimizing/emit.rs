@@ -2225,7 +2225,7 @@ mod tests {
                 entered: id,
             },
             own_slot_base: 3,
-            entered_level: crate::jit::macro_assembler::KnownLevel {
+            entered_level: crate::jit::optimizing::snapshot::KnownLevel {
                 word: 0x39,
                 length: 3,
             },
