@@ -4,8 +4,8 @@ kind: performance
 areas: [library]
 priority: P3
 status: open
-opened: 2026-12-06
-origin: "From `core-library.md`, \"Large integers\"; as upstream `num-bigint` does."
+opened: 2026-09-29
+origin: "From `core-library.md`, \"Large integers\"; as upstream `num-bigint` does. In `docs/OPEN-WORK.md` at the latest since `bba7ac9e` (2026-09-29)."
 ---
 
 ### What is slow or unexplained

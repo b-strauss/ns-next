@@ -4,8 +4,8 @@ kind: performance
 areas: [interpreter]
 priority: P2
 status: open
-opened: 2026-12-06
-origin: "From `execution.md`, \"What `Top`, `Value` and `Number` cost\"."
+opened: 2026-09-28
+origin: "From `execution.md`, \"What `Top`, `Value` and `Number` cost\". In `docs/OPEN-WORK.md` at the latest since `192716cd` (2026-09-28)."
 related: [263]
 ---
 

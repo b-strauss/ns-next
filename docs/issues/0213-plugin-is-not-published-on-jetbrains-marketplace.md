@@ -4,8 +4,8 @@ kind: enhancement
 areas: [plugin]
 priority: P3
 status: open
-opened: 2026-12-06
-origin: "From `editor-support.md`, \"Planned later\" (a plain bullet of the section, no bold lead)."
+opened: 2026-09-28
+origin: "From `editor-support.md`, \"Planned later\" (a plain bullet of the section, no bold lead). In `docs/OPEN-WORK.md` at the latest since `192716cd` (2026-09-28)."
 ---
 
 ### Motivation

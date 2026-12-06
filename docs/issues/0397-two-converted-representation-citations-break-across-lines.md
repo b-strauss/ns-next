@@ -4,8 +4,8 @@ kind: documentation
 areas: [compiler, jit]
 priority: P3
 status: open
-opened: 2026-12-06
-origin: "Listed in `docs/OPEN-WORK.md`, \"Goldens and documentation\", without a date or source."
+opened: 2026-09-28
+origin: "Listed in `docs/OPEN-WORK.md`, \"Goldens and documentation\", without a date or source. In `docs/OPEN-WORK.md` at the latest since `192716cd` (2026-09-28)."
 ---
 
 ### What to do

@@ -4,8 +4,8 @@ kind: enhancement
 areas: [analyzer, image]
 priority: P3
 status: open
-opened: 2026-12-06
-origin: "From `editor-support.md`, \"Planned later\"."
+opened: 2026-10-04
+origin: "From `editor-support.md`, \"Planned later\". In `docs/OPEN-WORK.md` at the latest since `4b3f34af` (2026-10-04)."
 ---
 
 ### Motivation

@@ -4,8 +4,8 @@ kind: spec-deviation
 areas: [syntax]
 priority: P2
 status: open
-opened: 2026-12-06
-origin: "From the specification's gap `syntax.gap.chain`; `frontend.md`, \"Possible future extensions\". The OPEN-WORK item covers chains and object literals together; split into two issues."
+opened: 2026-09-28
+origin: "From the specification's gap `syntax.gap.chain`; `frontend.md`, \"Possible future extensions\". The OPEN-WORK item covers chains and object literals together; split into two issues. In `docs/OPEN-WORK.md` at the latest since `192716cd` (2026-09-28)."
 ---
 
 ### What the specification says

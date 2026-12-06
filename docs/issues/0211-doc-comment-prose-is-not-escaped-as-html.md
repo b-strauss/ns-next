@@ -4,8 +4,8 @@ kind: bug
 areas: [analyzer, plugin]
 priority: P2
 status: open
-opened: 2026-12-06
-origin: "From `editor-support.md`, \"Doc comments\"."
+opened: 2026-11-01
+origin: "From `editor-support.md`, \"Doc comments\". In `docs/OPEN-WORK.md` at the latest since `b01bccd3` (2026-11-01)."
 ---
 
 ### What happens

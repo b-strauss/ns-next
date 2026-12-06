@@ -4,8 +4,8 @@ kind: performance
 areas: [compiler, library]
 priority: P3
 status: open
-opened: 2026-12-06
-origin: "From the core library's loops; Primordial Soup's compiler inlines both."
+opened: 2026-09-30
+origin: "From the core library's loops; Primordial Soup's compiler inlines both. In `docs/OPEN-WORK.md` at the latest since `8ba4be06` (2026-09-30)."
 ---
 
 ### What is slow or unexplained

@@ -4,8 +4,8 @@ kind: enhancement
 areas: [library]
 priority: P3
 status: open
-opened: 2026-12-06
-origin: "From `core-library.md`; each class is added when a module on `corpus/runnable.toml` or a program under `benchmarks/` asks for it."
+opened: 2026-10-06
+origin: "From `core-library.md`; each class is added when a module on `corpus/runnable.toml` or a program under `benchmarks/` asks for it. In `docs/OPEN-WORK.md` at the latest since `ff59ba18` (2026-10-06)."
 ---
 
 ### Motivation

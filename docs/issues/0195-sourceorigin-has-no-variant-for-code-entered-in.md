@@ -4,8 +4,8 @@ kind: enhancement
 areas: [debugger]
 priority: P3
 status: open
-opened: 2026-12-06
-origin: "From `object-model.md`, \"Source retention and provenance\"."
+opened: 2026-10-05
+origin: "From `object-model.md`, \"Source retention and provenance\". In `docs/OPEN-WORK.md` at the latest since `515e5aa9` (2026-10-05)."
 ---
 
 ### Motivation
