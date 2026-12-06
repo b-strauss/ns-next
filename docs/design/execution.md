@@ -13868,8 +13868,12 @@ but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
   twin's, leaves a filled slot's return from a reified frame to the
   interpreter. So no return of machine code leaves its frame reified, the
   twin's entry frame included, whose pop by the run loop would divorce
-  it too -- a debug build refuses one that does (`vm::run`'s
-  `Resumption::Returned`);
+  it too -- a debug build refuses one that does, at the return to the
+  run loop of the frame it entered machine code at
+  (`vm::machine_code_switch`'s `Resumption::Returned`) and at the return
+  of a body an interpreter's send called through the call stub or the
+  closure call stub (`jit::call_through`), every prologue writing the
+  reified word nil there;
 - its `MakeClosure`s make the closure over the frame inline
   (`closures::make_closure`, deciding the retained registers by the
   snapshot's `retains`), as the baseline twin's do, where the lean copy

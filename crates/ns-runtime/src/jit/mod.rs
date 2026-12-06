@@ -9433,6 +9433,21 @@ fn call_through(
     mutator.jit.cut_declined_for_a_method_exit = false;
     let kind = enter_block(mutator, &zone_code, call_stub, &block);
     if kind == ExitKind::Returned as u64 {
+        // Every return machine code makes divorces a reified frame itself,
+        // the called one's too, which no run loop pops: a debug build,
+        // whose every prologue writes the reified word nil, holds the
+        // callee, laid on the slots, to being unreified once it returned,
+        // as `vm::machine_code_switch` holds the entry's frame.
+        #[cfg(debug_assertions)]
+        {
+            let frame_address = mutator.heap.activation_stack_base_address() as u64
+                + (Heap::register_base_words(register_base) + u64::from(argument_base))
+                    * u64::from(sends::REGISTER_BYTES.unsigned_abs());
+            debug_assert!(
+                !mutator.heap.machine_frame_reified(frame_address, slots),
+                "internal: machine code returned from a called frame it left reified"
+            );
+        }
         // No exit took the seed.
         mutator.jit.walk.clear();
         return Called::Returned {

@@ -3411,7 +3411,10 @@ fn machine_code_switch<'gc>(
                 // Every return machine code makes divorces a reified frame
                 // itself, so that a frame it returns from anywhere -- a
                 // called one, which no run loop pops, among them -- is
-                // divorced as the interpreter's pop divorces it.
+                // divorced as the interpreter's pop divorces it. Held here
+                // for the frame the run loop entered machine code at, and
+                // in `jit::call_through` for one an interpreter's send
+                // called.
                 debug_assert!(
                     mutator.heap.activation_reified(activation).is_none(),
                     "internal: machine code returned from a frame it left reified"
