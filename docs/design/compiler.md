@@ -487,6 +487,10 @@ start — never to the statement base, which would clobber the enclosing stateme
 still-live registers: the guard register, the branch's result register, an
 already-evaluated sibling argument.
 
+Open: [issue 112](../issues/0112-compiler-reuses-no-register-within-statement-and-keeps.md),
+the compiler reuses no register within a statement and keeps no liveness
+across statements.
+
 ### The value-register invariant
 
 **An expression's value register must still hold that value when its consumer
@@ -842,6 +846,13 @@ zero, which the primitive turns into an error
 primitive's own message as the recorded `stderr`. The reference lowering
 compiles every one of these as a plain send and is held to the same recorded
 answers, which is what makes it the oracle for this step.
+
+Open: [issue 105](../issues/0105-integerbinary-takes-no-immediate-operand.md),
+`IntegerBinary` takes no immediate operand;
+[issue 106](../issues/0106-successful-integerbinary-executes-jump-past-its-fallback-send.md),
+a successful `IntegerBinary` executes a `Jump` past its fallback send;
+[issue 111](../issues/0111-a-cascade-binary-integer-sends-never-take-integerbinary.md),
+a cascade's binary integer sends never take `IntegerBinary`.
 
 ## Mirror sends
 
@@ -1437,6 +1448,10 @@ optimization the optimized lowering gains later — registers reused across
 statements, a liveness analysis, more inlined selectors, eventually a JIT that
 can be compared against both — is checked against a naive baseline that does
 not move.
+
+Open: [issue 229](../issues/0229-the-reference-lowering-is-still-the-oracle.md),
+the reference lowering is still the oracle the user wants removed
+eventually.
 
 ### What it checks, and what it cannot
 

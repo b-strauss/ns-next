@@ -288,6 +288,9 @@ offset only, so this cannot recurse -- but it renders Rust internals such as
 `ObjectReference(@336)`, useless in a message meant for a Newspeak programmer.
 `Heap::describe` answers "the String \"foo\"" instead.
 
+Open: [issue 124](../issues/0124-object-reads-heap-for-every-two-distinct-objects.md),
+`Object>>==` reads the heap for every two distinct objects.
+
 ## Three layers, not one
 
 Milestone 1 had a single `ClassData` carrying identity, behaviour and layout
@@ -516,6 +519,10 @@ around that code — caching the class object per enclosing instance, detecting 
 cyclic definition, applying the mixin — is dispatch-side work, and a
 compiler-side copy of it would drift from the interpreter's in exactly the way
 the rule that `vm.rs` holds no dispatch logic exists to prevent.
+
+Open: [issue 118](../issues/0118-private-nested-class-sent-from-subclass-instance-never.md),
+a private nested class sent from a subclass instance never takes the
+cached field.
 
 ## Module loading
 
@@ -865,6 +872,10 @@ recomputes every per-application fact, `LevelFacts` included, while each
 metaclass keeps its class side, tracked by mixin id
 ([liveness-and-reflection.md](liveness-and-reflection.md), "A
 MirrorBuilder and an atomic install").
+
+Open: [issue 130](../issues/0130-application-lists-declared-slots-of-its-whole-chain.md),
+an application lists the declared slots of its whole chain, quadratic in
+its depth.
 
 ### A value object's four conditions
 
@@ -3120,6 +3131,10 @@ underway at the same index, whose clause is still on the stack and which
 resets it itself -- so a cyclic definition in that creation's clause is
 still diagnosed. The tests are `builtins/reflection.rs`'s, under both
 lowerings.
+
+Open: [issue 99](../issues/0099-bench-megamorphic-ns-is-1-3-to-3.md),
+`bench_megamorphic.ns` is 1.3 to 3.1% slower since road step 5b1,
+undiagnosed.
 
 ### The display
 

@@ -1430,6 +1430,9 @@ follows the live families, not the most it ever held.
 (`sites_moved`) and the decoded closures' ranges still recorded
 (`loose_ranges`).
 
+Open: [issue 113](../issues/0113-factory-and-initializer-push-probes-family-map-for.md),
+a factory and initializer push probes the family map for its base.
+
 #### `site_index`'s rule
 
 A send whose number lies outside its code's family runs uncached
@@ -1801,6 +1804,9 @@ debug check of the cells (`Interpreter::verify_cells`, the install stress
 mode) also verifies that no record outlives its entry, that every cell
 and every walk reads as its record, and every `Regular` application's class objects
 against it (`Heap::verify_regular_applications`).
+
+Open: [issue 98](../issues/0098-initializer-leaf-copies-its-decided-step-through-memory.md),
+the initializer leaf copies its decided `Step` through memory.
 
 #### Invalidation
 
@@ -2452,3 +2458,6 @@ reclaimable.
   changes ("3c — The dispatch id in the object header" above;
   [execution.md](execution.md), "What 3c moved"). Since road step 3a the id
   is 22 bits of the header word ("The guard in the header word" above).
+
+Open: [issue 119](../issues/0119-private-lexical-site-is-guarded-on-n-application.md),
+a private lexical site is guarded on N's application, not its mixin.

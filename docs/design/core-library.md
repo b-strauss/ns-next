@@ -716,6 +716,11 @@ names, `at:put:` — and the `Primitive` it runs. Every mirror selector ends
 in `ifFail:`; its arguments are the subject (the kernel method's `self`),
 the leaf's own arguments, and the failure block.
 
+Open: [issue 110](../issues/0110-to-do-and-to-by-do-are-sent.md),
+`to:do:` and `to:by:do:` are sent, not inlined;
+[issue 125](../issues/0125-string-search-leaf-copies-whole-receiver-on-every.md),
+`String`'s search leaf copies the whole receiver on every call.
+
 ### The platform
 
 The platform a module is handed (§8.3) is an instance of the nested class
@@ -1482,6 +1487,16 @@ its rounding to a double and its exact comparison with a float ("The
 numeric tower" below), but no code is taken from it, so it has no entry
 in `THIRD-PARTY-NOTICES.md`.
 
+Open: [issue 120](../issues/0120-largeinteger-prints-and-parses-in-time-quadratic-in.md),
+a `LargeInteger` prints and parses in time quadratic in its digits;
+[issue 121](../issues/0121-arbitraryinteger-gcd-is-quadratic-and-image-decoder-runs.md),
+`ArbitraryInteger::gcd` is quadratic, and the image decoder runs it on
+every fraction;
+[issue 122](../issues/0122-burnikel-ziegler-division-copies-divisor-at-every-block.md),
+Burnikel-Ziegler division copies the divisor at every block and level;
+[issue 123](../issues/0123-largeinteger-arithmetic-copies-its-operands-digits-out.md),
+`LargeInteger` arithmetic copies its operands' digits out.
+
 ## A non-integral literal is a binary float
 
 §5.1.1: "Non-integral numbers denote an object that obeys the protocol of class
@@ -2002,6 +2017,9 @@ test, `OBJECT_CLASS_ACCESSORS` with `Object>>ByteArray` beside
 `isKindOfByteArray` as a quick method. The leaves decline an instance of a
 subclass, as `Array`'s and `String`'s do.
 
+Open: [issue 126](../issues/0126-bytearray-bulk-operations-move-one-byte-at-time.md),
+a `ByteArray`'s bulk operations move one byte at a time.
+
 ### The sequence protocol is a mixin
 
 `first`, `last`, `keysAndValuesDo:`, `indexOf:`, `copyFrom:to:`,
@@ -2110,6 +2128,10 @@ allocating nothing, an ASCII string's code points being its bytes. Decoding
 can fail, so `String`'s methods take only strings, as they already do, and
 a predicate never fails on an encoding; the conversion is written out.
 
+Open: [issue 127](../issues/0127-string-needle-is-encoded-again-at-every-candidate.md),
+a `String` needle is encoded again at every candidate position of a
+`ByteArray` search.
+
 ### UTF-8
 
 Decided with the user on 2026-10-12:
@@ -2174,6 +2196,9 @@ UTF-8; `byteCount`; and `codePointCount`.
   the selector sent, so a crafted builder never ends in a
   `MessageNotUnderstood` or wrong text. A builder its own factory made
   always passes.
+
+Open: [issue 128](../issues/0128-stringbuilder-addcodepoint-grows-for-four-bytes-even-for.md),
+`StringBuilder>>addCodePoint:` grows for four bytes even for ASCII.
 
 ### The typed arrays
 
@@ -2725,6 +2750,10 @@ stress modes run the passes above at their own safepoints, the move stress
 mode forwards every word through `pointer_ranges`, and the scavenge stress
 mode's check of the remembered set reads `pointer_ranges` too, so it
 counts weak words.
+
+Open: [issue 129](../issues/0129-image-encoder-ephemeron-fixpoint-rescans-its-pending-list.md),
+the image encoder's ephemeron fixpoint rescans its pending list each
+round.
 
 ### The image
 
@@ -3606,6 +3635,13 @@ Rust beside them.
   would become a check -- the image decoder would have a `SendMirror` arm
   and refuse it by mode -- and the verification an untrusted image needs
   would be switched off for the artifact or paid at every boot.
+
+Open: [issue 102](../issues/0102-release-binary-without-embedded-shipped-code-boots-from.md),
+a release binary without the embedded shipped code boots from source
+silently;
+[issue 236](../issues/0236-debug-builds-reference-lowered-boot-compiles-source.md),
+debug builds' reference-lowered boot compiles the shipped source instead
+of decoding an artifact.
 
 ### Where the library source lives, and how modules are found
 

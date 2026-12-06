@@ -592,6 +592,9 @@ the classes the walk was given; and `tests/image.rs`, which round-trips reified
 mixins -- a program's, a shipped one's and one of a class not yet built --
 and a program holding mirrors, and refuses every crafted mixin record.
 
+Open: [issue 100](../issues/0100-mirror-walks-again-what-it-walked-moment-ago.md),
+a mirror walks again what it walked a moment ago.
+
 ### A MirrorBuilder and an atomic install
 
 A program holding `platform mirrors` edits a class -- its header's slots,

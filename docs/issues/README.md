@@ -80,9 +80,72 @@ index is current.
 <!-- index -->
 | # | Title | Kind | Areas | Priority |
 |---|---|---|---|---|
+| [130](0130-application-lists-declared-slots-of-its-whole-chain.md) | An application lists the declared slots of its whole chain, quadratic in its depth | bug | interpreter, memory | P1 |
 | [6](0006-resolver-limit-of-1-024-clauses-has-no.md) | The resolver's limit of 1,024 `<:` clauses has no rule in the language chapters | specification | compiler | P2 |
+| [46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md) | The optimizing tier keeps no number unboxed and has no raw area | enhancement | jit, memory | P2 |
+| [49](0049-the-optimizing-tier-has-no-escape-analysis-and.md) | The optimizing tier has no escape analysis and no late inlining, so a value object is always allocated | enhancement | jit, memory | P2 |
+| [50](0050-the-optimizing-tier-has-no-range-analysis.md) | The optimizing tier has no range analysis | enhancement | jit | P2 |
+| [82](0082-call-from-machine-code-into-callee-without-machine.md) | A call from machine code into a callee without machine code is a full exit | performance | jit, interpreter, memory | P2 |
+| [83](0083-array-new-leaves-machine-code-through-two-leaf.md) | `Array new:` leaves machine code through two leaf calls | performance | jit, library | P2 |
+| [84](0084-string-runs-through-a-leaf.md) | `String`'s `,` runs through a leaf | performance | jit, library | P2 |
+| [95](0095-vm-run-reloads-mutator-pointer-from-its-frame.md) | `vm::run` reloads the `Mutator` pointer from its frame | investigation | interpreter | P2 |
+| [96](0096-builtins-execute-result-comes-back-through-store-forwarding.md) | `builtins::execute`'s result comes back through a store-forwarding stall | performance | interpreter | P2 |
+| [99](0099-bench-megamorphic-ns-is-1-3-to-3.md) | `bench_megamorphic.ns` is 1.3 to 3.1% slower since road step 5b1, undiagnosed | investigation | interpreter | P2 |
+| [101](0101-boot-from-source-spends-3-4-ms-parsing.md) | A boot from source spends 3.4 ms parsing `Kernel.ns` | performance | syntax | P2 |
+| [102](0102-release-binary-without-embedded-shipped-code-boots-from.md) | A release binary without the embedded shipped code boots from source silently | enhancement | tooling | P2 |
+| [107](0107-tail-send-keeps-its-sender-tail-calls-are.md) | A tail send keeps its sender: tail calls are not eliminated | spec-deviation | interpreter, debugger | P2 |
+| [109](0109-initializeslot-checks-value-slot-on-every-store-not.md) | `InitializeSlot` checks a value's slot on every store, not once per activation | performance | interpreter | P2 |
+| [116](0116-road-step-6-arrays-part-is-1-7.md) | Road step 6's arrays part is +1.7% on NBody, not measured again alone | investigation | memory, interpreter | P2 |
+| [121](0121-arbitraryinteger-gcd-is-quadratic-and-image-decoder-runs.md) | `ArbitraryInteger::gcd` is quadratic, and the image decoder runs it on every fraction | performance | library, image | P2 |
+| [237](0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md) | ParserCombinators and Splay run slower than Primordial Soup's interpreter | investigation | jit, interpreter | P2 |
+| [240](0240-cd-runs-20-6-times-behind-java.md) | CD runs 20.6 times behind Java | investigation | jit | P2 |
+| [263](0263-bench-new2-ns-is-3-6-slower-since.md) | `bench_new2.ns` is 3.6% slower since `Top`, `Value` and `Number` | performance | interpreter | P2 |
+| [324](0324-runtime-pays-for-comment-attachment-and-discards-comments.md) | The runtime pays for comment attachment and discards the comments | performance | syntax, interpreter | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
+| [43](0043-the-stress-verification-of-every-cell-makes-the.md) | The stress verification of every cell makes the slowest golden 32% slower under the scavenge stress mode | performance | jit, tooling | P3 |
+| [75](0075-an-integerbinary-with-a-mixed-operation-answers-no.md) | An `IntegerBinary` with a mixed operation answers no known kind | performance | jit | P3 |
+| [76](0076-whether-pointer-compression-pays-is-unmeasured.md) | Whether pointer compression pays is unmeasured | research | memory, jit | P3 |
+| [85](0085-optimizing-tier-inlines-no-factory-initializer-or-nested.md) | The optimizing tier inlines no factory, initializer or nested class's accessor | performance | jit | P3 |
+| [86](0086-several-sends-still-leave-machine-code-after-profile.md) | Several sends still leave machine code after the profile's findings, none looked into | investigation | jit, library, memory | P3 |
+| [87](0087-bit-operations-stubs-shift-without-bmi2-shlx-sarx.md) | The bit operations' stubs shift without BMI2's `shlx`, `sarx` and `lzcnt` | performance | jit | P3 |
+| [88](0088-whether-target-cpu-x86-64-v2-pays-on.md) | Whether `target-cpu=x86-64-v2` pays on the Rust side is unmeasured | investigation | interpreter, memory, tooling | P3 |
+| [89](0089-each-float-row-stub-carries-its-own-copy.md) | Each float row stub carries its own copy of the box and the return | performance | jit | P3 |
+| [90](0090-five-families-of-jit-techniques-beyond-the-stages.md) | Five families of JIT techniques beyond the ten stages are options, none decided | research | jit | P3 |
+| [91](0091-nothing-uses-that-a-slot-is-immutable.md) | Nothing in the compiler or the JIT uses that a slot is immutable | research | jit, compiler | P3 |
+| [92](0092-research-directions-for-the-jit.md) | Research directions for the JIT are options, none designed or measured | research | jit, image | P3 |
+| [93](0093-recompilee-walk-takes-snapshot-tree-and-plan-at.md) | The recompilee walk takes a snapshot tree and a plan at every step | investigation | jit | P3 |
+| [94](0094-depth-flag-continuation-push-takes-is-dead.md) | The depth flag a continuation's push takes is dead | code-quality | interpreter | P3 |
+| [97](0097-three-values-of-send-push-and-return-path.md) | Three values of the send, push and return path cross by value through memory | investigation | interpreter, memory | P3 |
+| [98](0098-initializer-leaf-copies-its-decided-step-through-memory.md) | The initializer leaf copies its decided `Step` through memory | investigation | jit, interpreter | P3 |
+| [100](0100-mirror-walks-again-what-it-walked-moment-ago.md) | A mirror walks again what it walked a moment ago | performance | library | P3 |
+| [103](0103-a-threaded-run-loop-through-become-is-unmeasured.md) | A threaded run loop through `become` is unmeasured | investigation | interpreter | P3 |
+| [104](0104-debug-build-protects-no-vacated-page-against-generated.md) | A debug build protects no vacated page against generated code's stale loads | enhancement | memory, jit | P3 |
+| [105](0105-integerbinary-takes-no-immediate-operand.md) | `IntegerBinary` takes no immediate operand | performance | compiler, interpreter | P3 |
+| [106](0106-successful-integerbinary-executes-jump-past-its-fallback-send.md) | A successful `IntegerBinary` executes a `Jump` past its fallback send | performance | compiler, interpreter | P3 |
+| [108](0108-mutator-builtin-classes-is-vec-whose-bounds-check.md) | `Mutator.builtin_classes` is a `Vec` whose bounds check sits at every inlined `act` | performance | interpreter | P3 |
+| [110](0110-to-do-and-to-by-do-are-sent.md) | `to:do:` and `to:by:do:` are sent, not inlined | performance | compiler, library | P3 |
+| [111](0111-a-cascade-binary-integer-sends-never-take-integerbinary.md) | A cascade's binary integer sends never take `IntegerBinary` | performance | compiler | P3 |
+| [112](0112-compiler-reuses-no-register-within-statement-and-keeps.md) | The compiler reuses no register within a statement and keeps no liveness across statements | performance | compiler | P3 |
+| [113](0113-factory-and-initializer-push-probes-family-map-for.md) | A factory and initializer push probes the family map for its base | performance | interpreter | P3 |
+| [114](0114-clean-block-is-made-afresh-with-reified-frame.md) | A clean block is made afresh, with a reified frame, at every `MakeClosure` | performance | compiler | P3 |
+| [115](0115-two-sites-still-build-vec-before-they-allocate.md) | Two sites still build a `Vec` before they allocate | performance | library, interpreter, memory | P3 |
+| [117](0117-future-among-leaf-operands-leaves-machine-code.md) | A future among a leaf's operands leaves machine code | performance | jit | P3 |
+| [118](0118-private-nested-class-sent-from-subclass-instance-never.md) | A private nested class sent from a subclass instance never takes the cached field | performance | interpreter | P3 |
+| [119](0119-private-lexical-site-is-guarded-on-n-application.md) | A private lexical site is guarded on N's application, not its mixin | performance | interpreter | P3 |
+| [120](0120-largeinteger-prints-and-parses-in-time-quadratic-in.md) | A `LargeInteger` prints and parses in time quadratic in its digits | performance | library | P3 |
+| [122](0122-burnikel-ziegler-division-copies-divisor-at-every-block.md) | Burnikel-Ziegler division copies the divisor at every block and level | performance | library | P3 |
+| [123](0123-largeinteger-arithmetic-copies-its-operands-digits-out.md) | `LargeInteger` arithmetic copies its operands' digits out | performance | library, memory | P3 |
+| [124](0124-object-reads-heap-for-every-two-distinct-objects.md) | `Object>>==` reads the heap for every two distinct objects | performance | library | P3 |
+| [125](0125-string-search-leaf-copies-whole-receiver-on-every.md) | `String`'s search leaf copies the whole receiver on every call | performance | library | P3 |
+| [126](0126-bytearray-bulk-operations-move-one-byte-at-time.md) | A `ByteArray`'s bulk operations move one byte at a time | performance | library, memory | P3 |
+| [127](0127-string-needle-is-encoded-again-at-every-candidate.md) | A `String` needle is encoded again at every candidate position of a `ByteArray` search | performance | library | P3 |
+| [128](0128-stringbuilder-addcodepoint-grows-for-four-bytes-even-for.md) | `StringBuilder>>addCodePoint:` grows for four bytes even for ASCII | performance | library | P3 |
+| [129](0129-image-encoder-ephemeron-fixpoint-rescans-its-pending-list.md) | The image encoder's ephemeron fixpoint rescans its pending list each round | performance | image | P3 |
+| [131](0131-stress-gate-takes-about-561-s-on-development.md) | The stress gate takes about 561 s on the development machine | performance | tooling | P3 |
+| [229](0229-the-reference-lowering-is-still-the-oracle.md) | The reference lowering is still the oracle the user wants removed eventually | design-question | compiler | P3 |
+| [235](0235-dev-profile-opt-level-2-against-1-is.md) | The dev profile's `opt-level = 2` against 1 is unmeasured on the stress runs | investigation | tooling | P3 |
+| [236](0236-debug-builds-reference-lowered-boot-compiles-source.md) | Debug builds' reference-lowered boot compiles the shipped source instead of decoding an artifact | design-question | compiler, tooling | P3 |
 <!-- end index -->

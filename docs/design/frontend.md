@@ -484,6 +484,9 @@ source, 0.81-0.84 ms against 0.97-1.04 ms, 17 % less; on Windows' heap
 83.1-83.5 ms against 91.1-93.3 ms and 2.16-2.19 ms against 2.42-2.47 ms,
 9 % and 11 % less. `parse_for_editor` moved the same.
 
+Open: [issue 324](../issues/0324-runtime-pays-for-comment-attachment-and-discards-comments.md),
+the runtime pays for comment attachment and discards the comments.
+
 ## AST
 
 `ast.rs`: `Module`, `ClassDeclaration`, `ClassBody`, `Member`,

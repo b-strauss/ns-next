@@ -1808,6 +1808,10 @@ What to look at next is in OPEN-WORK.md, "Unexplained measurements and
 unmeasured decisions": CD against CPython, the send- and object-heavy
 programs against CPython, and the comparison in containers.
 
+Open: [issue 237](../issues/0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md),
+ParserCombinators and Splay run slower than Primordial Soup's
+interpreter.
+
 #### Every night, on a shared runner
 
 `.github/workflows/benchmarks.yml` repeats the comparison every night that
@@ -2525,6 +2529,9 @@ survives the pool; the eleven Are We Fast Yet programs measured only at
 of `vm::run` and `run_stretch`, not made, since no part changes the send
 path's code on purpose.
 
+Open: [issue 116](../issues/0116-road-step-6-arrays-part-is-1-7.md),
+road step 6's arrays part is +1.7% on NBody, not measured again alone.
+
 ### What a send costs, and where it goes
 
 Milestone 4's design rests on a decomposition rather than on the aggregate. The
@@ -3209,6 +3216,9 @@ re-entries had stopped such a recursion at 1,000 levels. With the marker in
 the cache slot the check is one read, and
 `goldens/runtime/depth-limit/recursion_through_the_nested_class_accessor_is_bounded_by_the_activation_limit.ns`
 takes 0.3 s again.
+
+Open: [issue 94](../issues/0094-depth-flag-continuation-push-takes-is-dead.md),
+the depth flag a continuation's push takes is dead.
 
 ### What 2b moved
 
@@ -5142,6 +5152,12 @@ gained cost less than the scatter between builds. These figures are not
 comparable with the core library's move above, which was a different sitting on
 a differently loaded machine.
 
+Open: [issue 109](../issues/0109-initializeslot-checks-value-slot-on-every-store-not.md),
+`InitializeSlot` checks a value's slot on every store, not once per
+activation;
+[issue 263](../issues/0263-bench-new2-ns-is-3-6-slower-since.md),
+`bench_new2.ns` is 3.6% slower since `Top`, `Value` and `Number`.
+
 ### What mixin application cost
 
 §6.2's mixin application -- one class level per `<:` clause, between a
@@ -5558,6 +5574,10 @@ it: here its plain layout is the fast one.
 tree a sitting. The base's medians were 5.49 ms and 5.58 ms (10th to 90th
 percentile 5.21–5.89 and 5.19–6.08), the head's 5.56 ms and 5.63 ms
 (5.27–5.91 and 5.32–6.17): 0.05–0.07 ms apart, inside the scatter.
+
+Open: [issue 108](../issues/0108-mutator-builtin-classes-is-vec-whose-bounds-check.md),
+`Mutator.builtin_classes` is a `Vec` whose bounds check sits at every
+inlined `act`.
 
 ### What `True` and `False` as quick methods cost
 
@@ -6477,6 +6497,9 @@ still 0.27 ms shorter than before, since it never builds `TimeFactory` or
 and one machine; the boot's spans, 0.5 ms apart, lie far outside their own
 run-to-run spread (min to max 1.70–1.98 against 1.19–1.34 ms for the hello).
 
+Open: [issue 101](../issues/0101-boot-from-source-spends-3-4-ms-parsing.md),
+a boot from source spends 3.4 ms parsing `Kernel.ns`.
+
 ### What simultaneous slots cost
 
 Simultaneous slots ([object-model.md](object-model.md), "Simultaneous
@@ -7011,6 +7034,12 @@ representation"): `vm::run` reloads the `Mutator` pointer from its frame
 where `master` keeps it in a register, and `builtins::execute`'s result
 comes back through a stack copy written by narrow stores, which `master`
 pays as well.
+
+Open: [issue 95](../issues/0095-vm-run-reloads-mutator-pointer-from-its-frame.md),
+`vm::run` reloads the `Mutator` pointer from its frame;
+[issue 96](../issues/0096-builtins-execute-result-comes-back-through-store-forwarding.md),
+`builtins::execute`'s result comes back through a store-forwarding
+stall.
 
 ### What overlapping windows moved
 
@@ -10034,6 +10063,16 @@ materializes" time instantiation); each task's share of a program's
 change, which only the tasks' interim measurements, one build a side,
 give; Linux x64 and AArch64; and Java and CPython measured again.
 
+Open: [issue 83](../issues/0083-array-new-leaves-machine-code-through-two-leaf.md),
+`Array new:` leaves machine code through two leaf calls;
+[issue 84](../issues/0084-string-runs-through-a-leaf.md), `String`'s `,`
+runs through a leaf;
+[issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md),
+several sends still leave machine code after the profile's findings,
+none looked into;
+[issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md), CD runs
+20.6 times behind Java.
+
 ## The trampoline
 
 Sends do not recurse on the Rust stack. Every running activation lives on the
@@ -10626,6 +10665,10 @@ or whose JIT can remove the cost: SOMns materializes the frame for every block
 (`prior-art/somns/src/som/interpreter/nodes/literals/BlockNode.java`,
 `frame.materialize()`) and relies on Graal's partial escape analysis, which
 removes the materialization only when the block is inlined.
+
+Open: [issue 114](../issues/0114-clean-block-is-made-afresh-with-reified-frame.md),
+a clean block is made afresh, with a reified frame, at every
+`MakeClosure`.
 
 ### The closure keeps its defining activation
 
@@ -11274,6 +11317,9 @@ host's send has no instruction to run again: a forcing that was to run one
 and finds the run's floor below it ends the run with an error
 (`interpreter::future::host_passed_a_future`).
 
+Open: [issue 117](../issues/0117-future-among-leaf-operands-leaves-machine-code.md),
+a future among a leaf's operands leaves machine code.
+
 ## The loop over locals
 
 `vm::run` keeps the running frame's state in local variables of one loop
@@ -11470,6 +11516,9 @@ encoding came after the eight-byte value ([object-model.md](object-model.md),
 loop actually moves -- one tagged word -- and the interpreter stays the first
 tier in front of the JIT, as Cog's does. What it moved is "What the compact
 instruction encoding moved" above.
+
+Open: [issue 103](../issues/0103-a-threaded-run-loop-through-become-is-unmeasured.md),
+a threaded run loop through `become` is unmeasured.
 
 ### What it starts from
 
@@ -11799,6 +11848,10 @@ Four rules keep the path in registers, and a gate holds them.
   -- stalled a tenth of `bench_new2`'s samples ("What the optimizing
   tier's foundation moved").
 
+Open: [issue 97](../issues/0097-three-values-of-send-push-and-return-path.md),
+three values of the send, push and return path cross by value through
+memory.
+
 ### The checked run loop
 
 A debugger's checked evaluation -- the editor's hover, which must change
@@ -11922,6 +11975,9 @@ settle.
 marks — `on:do:`, whose `^self value` is a tail send — is never skipped, or
 `signal` would no longer find its handler. `ensure:` is never in tail
 position, since `onUnwind value` follows `self value`.
+
+Open: [issue 107](../issues/0107-tail-send-keeps-its-sender-tail-calls-are.md),
+a tail send keeps its sender: tail calls are not eliminated.
 
 ## Overlapping register windows
 
@@ -13400,6 +13456,12 @@ blocks, the leaves' view of a scope) and `mod.rs` (`OptimizedMetadata`,
 `CopyDependencies`, `find_recompilee`, the poll's re-entry); and
 `heap/tables.rs`'s table from dispatch id to application.
 
+Open: [issue 85](../issues/0085-optimizing-tier-inlines-no-factory-initializer-or-nested.md),
+the optimizing tier inlines no factory, initializer or nested class's
+accessor;
+[issue 93](../issues/0093-recompilee-walk-takes-snapshot-tree-and-plan-at.md),
+the recompilee walk takes a snapshot tree and a plan at every step.
+
 ### The snapshot tree and the plan
 
 `SnapshotTree::take` snapshots the body, as stage 1 does, and walks
@@ -14087,6 +14149,14 @@ into optimized code" above); the rest is not, and this section says only what is
 `prior-art/jdk/src/hotspot/share/`, V8's to `prior-art/v8/src/` but for
 its design documents, under `prior-art/v8/docs/`.
 
+Open: [issue 90](../issues/0090-five-families-of-jit-techniques-beyond-the-stages.md),
+five families of JIT techniques beyond the ten stages are options, none
+decided;
+[issue 91](../issues/0091-nothing-uses-that-a-slot-is-immutable.md),
+nothing in the compiler or the JIT uses that a slot is immutable;
+[issue 92](../issues/0092-research-directions-for-the-jit.md), research
+directions for the JIT are options, none designed or measured.
+
 ### The compiler thread and the snapshot
 
 - **The optimizing compiler runs on a thread of its own and never
@@ -14263,6 +14333,9 @@ with their home ("Inlining" above). What is not:
   `optimizeIntegerLoop` shows how easily one goes wrong ("fix this: must
   check upper bound against maxInt", `compiler/loopOpt.cpp:385-405`).
 
+Open: [issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
+the optimizing tier keeps no number unboxed and has no raw area.
+
 ### Closures, frames and non-local return in inlined scopes
 
 What is built compiles a block with its home and eliminates it where
@@ -14319,6 +14392,10 @@ a value's lazy slot, `self` leaving a value's initializer before its
 slots are filled, whether the bulk forward may take a value, and values
 flattened into other objects and arrays
 ([object-model.md](object-model.md), "A value object's four conditions").
+
+Open: [issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md),
+the optimizing tier has no escape analysis and no late inlining, so a
+value object is always allocated.
 
 ### Invalidation
 
@@ -14418,6 +14495,9 @@ the next:
 9. **Escape analysis and late inlining**, the four value-object questions
    first.
 10. **Range analysis.**
+
+Open: [issue 50](../issues/0050-the-optimizing-tier-has-no-range-analysis.md),
+the optimizing tier has no range analysis.
 
 ## The baseline JIT's foundation
 
@@ -15447,6 +15527,13 @@ sends and the inline caches in machine code.
   that declines or is refused may have written those slots -- which nothing
   reads after the send but the send itself, re-executed -- and nothing else.
 
+Open: [issue 43](../issues/0043-the-stress-verification-of-every-cell-makes-the.md),
+the stress verification of every cell makes the slowest golden 32%
+slower under the scavenge stress mode;
+[issue 87](../issues/0087-bit-operations-stubs-shift-without-bmi2-shlx-sarx.md),
+the bit operations' stubs shift without BMI2's `shlx`, `sarx` and
+`lzcnt`.
+
 ### The entry at a send
 
 Decided with the user on 2026-10-29
@@ -15939,6 +16026,10 @@ the stack they expect -- Cog abandoned `longjmp` because MSVC's unwinder
 - **A panic never unwinds through machine code**: a leaf returns its
   failure as a value, and a panic in one aborts.
 
+Open: [issue 82](../issues/0082-call-from-machine-code-into-callee-without-machine.md),
+a call from machine code into a callee without machine code is a full
+exit.
+
 ### Fixed registers and the calling convention
 
 The internal convention is ns-next's own; only the entry and the leaf
@@ -16225,6 +16316,13 @@ or more, and a result to box with eden full. The goldens under
   whether BMI2's `shlx` and `sarx` and `lzcnt` pay for a detection,
   are an item of their own ([OPEN-WORK.md](../OPEN-WORK.md), "Planned:
   performance and representation").
+
+Open: [issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
+an `IntegerBinary` with a mixed operation answers no known kind;
+[issue 88](../issues/0088-whether-target-cpu-x86-64-v2-pays-on.md),
+whether `target-cpu=x86-64-v2` pays on the Rust side is unmeasured;
+[issue 89](../issues/0089-each-float-row-stub-carries-its-own-copy.md),
+each float row stub carries its own copy of the box and the return.
 
 ### The register cache
 

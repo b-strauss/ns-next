@@ -521,6 +521,9 @@ what the host needs is `CLAUDE.md`'s, "Working in this
 repository", and [execution.md](execution.md), "Tests", has the image and
 why its QEMU is the one it is.
 
+Open: [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
+the stress gate takes about 561 s on the development machine.
+
 ### The gates in the CI
 
 The development machine ran the end of every batch until 2026-11-30;
@@ -593,6 +596,10 @@ commit gate bounding them; a night the archives 6 (Linux), 9 (macOS) and
 33, 25 and 34, `release-checks` on macOS 14, and the night 54 minutes in
 all. Before the archive every stress job built the suite itself: on
 Windows about ten of a job's thirteen minutes.
+
+Open: [issue 235](../issues/0235-dev-profile-opt-level-2-against-1-is.md),
+the dev profile's `opt-level = 2` against 1 is unmeasured on the stress
+runs.
 
 ### The tests a gate leaves out
 

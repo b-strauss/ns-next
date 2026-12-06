@@ -3564,6 +3564,12 @@ instance and withheld value itself ([object-model.md](object-model.md),
 per activation from the block's `outer_reach`" stands, since the divorce
 keeps that rule.
 
+Open: [issue 76](../issues/0076-whether-pointer-compression-pays-is-unmeasured.md),
+whether pointer compression pays is unmeasured;
+[issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md),
+a debug build protects no vacated page against generated code's stale
+loads.
+
 ## Generations
 
 Built by road step 4 on 2026-10-04
@@ -4160,6 +4166,9 @@ error ("… cannot allocate an Array of … elements"). That probe cannot
 tell whether an overcommitting system will later grant the pages, and it
 compares the object against the old space's size rather than its free
 room ([OPEN-WORK.md](../OPEN-WORK.md)).
+
+Open: [issue 115](../issues/0115-two-sites-still-build-vec-before-they-allocate.md),
+two sites still build a `Vec` before they allocate.
 
 ### What the path keeps
 
