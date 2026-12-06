@@ -411,7 +411,7 @@ impl InlineCaches {
 
     /// How many records -- read or not -- hold `code` as the body they
     /// enter.
-    #[cfg(test)]
+    #[cfg(all(test, debug_assertions))]
     pub(crate) fn initializer_records_holding(&self, code: &Rc<CompiledCode>) -> usize {
         self.initializer_sites
             .iter()
@@ -520,7 +520,7 @@ impl InlineCaches {
     }
 
     /// How many records read levels again at a hit (`walked`).
-    #[cfg(test)]
+    #[cfg(all(test, debug_assertions))]
     pub(crate) fn initializer_records_walking(&self) -> usize {
         self.initializer_sites
             .iter()

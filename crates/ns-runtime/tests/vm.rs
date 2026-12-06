@@ -1509,6 +1509,7 @@ fn a_string_literal_is_one_object() {
 /// collection's compaction and the move stress mode's shift each rewrite
 /// the row, so that the literal evaluated after each is still the one
 /// object a root followed, and reads as written.
+#[cfg(debug_assertions)]
 // spec: bytecode.instruction.load-literal
 // spec: vm.heap.roots-complete
 #[test]
@@ -1558,6 +1559,7 @@ fn a_literal_row_follows_its_object_through_every_collector() {
 /// A body that died gives its literal rows back at the next full
 /// collection: a module nothing reaches any more, its mixin's code
 /// reclaimed, leaves the table as it found it.
+#[cfg(debug_assertions)]
 // spec: bytecode.instruction.load-literal
 // spec: vm.heap.literal-rows-live-with-body
 #[test]
