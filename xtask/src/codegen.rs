@@ -86,17 +86,20 @@ struct Budget {
 /// held.
 const BUDGETS: &[Budget] = &[
     // Measured 9,342 instructions and 49 wide loads, 88 and 5 under the
-    // budget. 42 of them came with the profile's counting instantiation
-    // and are layout, not counting: no count is made on this copy's path
-    // -- every test of `RunMode::COUNTING` folds away and its calls are
-    // the same as before -- and about 15 of them are `run`'s one test of
-    // the flag, its cold call of `run_counting` and the frame it copies
-    // for it. The act's notes stand out of line
-    // (`interpreter::counting::act_counted`): inline, folded away all the
-    // same, they cost 366. 42 more, and two wide loads, are the run's
-    // floor set and set back around the run (`JitState::replace_run_floor`),
-    // once a host run and outside its loop, which the switch's search
-    // after an exit reads (`jit::switch_candidate`).
+    // budget: 9,192 and 47 before the profile's counting instantiation,
+    // which added 42 instructions; the send path's changes after it, 66
+    // more, to 9,300 before the run's floor, which added the last 42 and
+    // two wide loads. The counting instantiation's 42 are layout, not
+    // counting: no count is made on this copy's path -- every test of
+    // `RunMode::COUNTING` folds away and its calls are the same as before
+    // -- and about 15 of them are `run`'s one test of the flag, its cold
+    // call of `run_counting` and the frame it copies for it. The act's
+    // notes stand out of line (`interpreter::counting::act_counted`):
+    // inline, folded away all the same, they cost 366. The floor's 42 are
+    // the run's floor set and set back around the run
+    // (`JitState::replace_run_floor`), once a host run and outside its
+    // loop, which the switch's search after an exit reads
+    // (`jit::switch_candidate`).
     Budget {
         function: "ns_runtime::vm::run",
         instructions: 9_430,
