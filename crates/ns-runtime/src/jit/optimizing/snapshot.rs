@@ -1104,9 +1104,15 @@ fn super_sends_read_as_never_run() -> bool {
     }
 }
 
-/// The registers tainted before each instruction of `code`, as
-/// `CompiledCode::tainted_before` answers them, from one pass and without
-/// keeping them on the body: a snapshot owns its copy.
+/// The registers tainted before each instruction of `code` by the leftover
+/// analysis, from one pass and without keeping them on the body: a
+/// snapshot owns its copy. Not the inlined blocks' ended temporaries,
+/// which `CompiledCode::tainted_before` adds: the allocation's check holds
+/// every edge to the dead set at its successor's top, which a stretch --
+/// ending where its evaluation's value was read, not where control flow
+/// stops reading the registers -- does not follow; the collector's
+/// pre-pass nils those registers in the frame all the same
+/// (`r[vm.compiler.inlined-temporaries-fresh]`).
 pub(crate) fn tainted_before_each(code: &CompiledCode) -> Vec<Vec<Range<u16>>> {
     let instructions = code.instructions();
     let program_counters: Vec<u32> = (0..instructions.len())
@@ -1118,12 +1124,6 @@ pub(crate) fn tainted_before_each(code: &CompiledCode) -> Vec<Vec<Range<u16>>> {
         code.register_count,
         &program_counters,
     )
-    .into_iter()
-    .zip(&program_counters)
-    .map(|(tainted, program_counter)| {
-        leftovers::with_ended_temporaries(tainted, &code.inlined_lifetimes, *program_counter)
-    })
-    .collect()
 }
 
 impl Snapshot {

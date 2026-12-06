@@ -1655,10 +1655,11 @@ at the instruction it runs next, or at the send or signal it stopped at
 -- they are dead, and every reader of the frame's registers treats them
 so: the collector's pre-pass nils them before it traces the frame, a
 frame object, a suspension's copy and a debugger's evaluation take
-nothing from them, and the optimizing tier holds no value of theirs at
-an interrupt point, so that between a loop's turns, in its condition
-and in the handlers of that signal no earlier evaluation's temporaries
-are kept. A debug build checks every compiled body: where a register of
+nothing from them, so that between a loop's turns, in its condition and
+in the handlers of that signal no earlier evaluation's temporaries are
+kept. Optimized code may hold such a register's last value in its frame
+word at an interrupt point, since its allocation follows the leftover
+analysis alone, which the pre-pass nils all the same. A debug build checks every compiled body: where a register of
 such a block is live, the instruction stands in one of its stretches or
 among the writes that start an evaluation afresh. The debugger names each temporary over
 its block's instructions only, and in a block made inside it where that

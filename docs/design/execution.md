@@ -10821,10 +10821,17 @@ registers, so that the signal and its handlers keep no temporary
 registers are dead, as a callee's leftovers are: the set the collector's
 pre-pass nils at a frame's program counter holds them
 (`bytecode::leftovers::with_ended_temporaries`, `Heap::trace_stack`), and
-every other reader of a frame's registers -- a frame object's copy, a
-suspension, the debugger, which shows such a temporary as unavailable,
-and the optimizing tier's snapshot, which holds no value of theirs at an
-interrupt point -- reads that same set. A frame's program counter is the
+every other reader of a frame's interpreted registers -- a frame
+object's copy, a suspension, the debugger, which shows such a temporary
+as unavailable -- reads that same set. The optimizing tier's snapshot
+does not (`snapshot::tainted_before_each`): the allocation's check holds
+every edge's frame words to the dead set at the successor's top, and a
+stretch, which ends where its evaluation's value was read rather than
+where control flow leaves the registers unread, can name a register dead
+at a jump and not where it lands; with the leftover analysis alone the
+optimized code may write such a register's last value back at an
+interrupt point, and the pre-pass nils it at the next collection, the
+frame being the interpreter's word for word there. A frame's program counter is the
 instruction it runs next, or the send or signal it stopped at, and a
 machine frame is the interpreter's word for word wherever the collector
 sees it, so one stretch rule serves the interpreter, baseline and

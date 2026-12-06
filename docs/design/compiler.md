@@ -599,8 +599,14 @@ path that signals `NonBooleanReceiver` (`close_inlined_evaluations`). Wherever
 a frame stands outside every stretch of a block's registers, they are as dead
 as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
 to the set `CompiledCode::tainted_before` answers, so the collector's pre-pass
-nils them, and a frame object, a suspension's copy, the debugger's reads and
-the optimizing tier's snapshot take nothing from them. A debug build checks
+nils them, and a frame object, a suspension's copy and the debugger's reads
+take nothing from them. The optimizing tier's snapshot keeps the leftover
+analysis alone (`snapshot::tainted_before_each`): its allocation is checked
+edge by edge against a dead set that follows control flow, which a
+stretch, ending where its evaluation's value was read, does not; there an
+ended evaluation's register is a register no instruction reads before it
+writes it, whose frame word the pre-pass nils at the next collection all
+the same. A debug build checks
 every body (`check_inlined_lifetimes`): a register of such a block live at an
 instruction outside its stretches and its evaluation's fresh start is a
 compiler defect. A nil at each evaluation's end would cost a store per

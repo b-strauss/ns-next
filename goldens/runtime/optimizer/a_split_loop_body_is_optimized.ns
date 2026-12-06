@@ -1,0 +1,38 @@
+/// A loop body whose temporaries a conditional's arm writes is split: its
+/// first copy keeps them in registers, and the turn whose conditional's
+/// receiver is no Boolean makes their vector and goes on in the second
+/// copy. The vector lives only on that path and in that copy, so the
+/// optimizing compiler, asked for the body at its first spend, compiles a
+/// frame whose vector register is dead in every later turn's first copy,
+/// and the sum is the interpreter's.
+class ASplitLoopBodyIsOptimized = Object new () (
+  /// No Boolean, but answers `ifTrue:` as `true` does.
+  class Truthy = () (
+    /// Evaluates `block`.
+    public ifTrue: block = (
+      ^block value.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      truthy = Truthy new.
+      turn ::= 0.
+      sum ::= 0.
+    |
+    [turn < 40] whileTrue: [
+      |
+        held
+        receiver
+      |
+      held:: turn.
+      receiver:: (turn \\ 7) = 0 ifTrue: [truthy] ifFalse: [true].
+      receiver ifTrue: [held:: held + 1].
+      sum:: sum + held.
+      turn:: turn + 1.
+    ].
+    platform transcript
+        show: sum printString;
+        newLine.
+  )
+)
