@@ -1201,6 +1201,7 @@ fn graph_scope_of(
         register_count: u16::try_from(snapshot.register_count())
             .expect("internal: a body names at most u16::MAX registers"),
         tainted_before: snapshot.tainted_before.clone(),
+        inlined_lifetimes: snapshot.inlined_lifetimes.clone(),
         block,
         eliminated_before,
         class: None,
@@ -4142,6 +4143,7 @@ mod tests {
                 })
                 .collect(),
             tainted_before: tainted_before_each(&code),
+            inlined_lifetimes: code.inlined_lifetimes.clone(),
             fallback_taken: vec![false; code.instructions().len()],
             sites: vec![None; code.instructions().len()],
             customization: None,

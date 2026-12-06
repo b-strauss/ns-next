@@ -10831,7 +10831,11 @@ where control flow leaves the registers unread, can name a register dead
 at a jump and not where it lands; with the leftover analysis alone the
 optimized code may write such a register's last value back at an
 interrupt point, and the pre-pass nils it at the next collection, the
-frame being the interpreter's word for word there. A frame's program counter is the
+frame being the interpreter's word for word there. What a frame keeps
+for a poll's entry to read back (`metadata::kept_at`) leaves such a
+register out, and the replay of the entry takes its word as the `nil`
+the pre-pass stored, so a frame switched into the copy or gone back in
+after a collection at the poll reads none of them. A frame's program counter is the
 instruction it runs next, or the send or signal it stopped at, and a
 machine frame is the interpreter's word for word wherever the collector
 sees it, so one stretch rule serves the interpreter, baseline and

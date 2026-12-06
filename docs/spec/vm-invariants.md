@@ -1659,7 +1659,8 @@ nothing from them, so that between a loop's turns, in its condition and
 in the handlers of that signal no earlier evaluation's temporaries are
 kept. Optimized code may hold such a register's last value in its frame
 word at an interrupt point, since its allocation follows the leftover
-analysis alone, which the pre-pass nils all the same. A debug build checks every compiled body: where a register of
+analysis alone, which the pre-pass nils all the same; a frame entering
+optimized code at a poll reads none of them back. A debug build checks every compiled body: where a register of
 such a block is live, the instruction stands in one of its stretches or
 among the writes that start an evaluation afresh. The debugger names each temporary over
 its block's instructions only, and in a block made inside it where that

@@ -1515,6 +1515,57 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A loop whose body is split at a conditional's fallback path: its
+/// inlined blocks' temporaries -- `held`, `receiver` and their vector --
+/// live only within their stretches, so at the loop's head, past the
+/// turn's last read of them, the collector's pre-pass nils their frame
+/// words.
+const A_SPLIT_LOOP_BODY: &str = indoc! {"
+    class Subject = Object new () (
+      class Truthy = () (
+        public ifTrue: block = (
+          ^block value
+        )
+      )
+      public run = (
+        |
+          truthy = Truthy new.
+          turn ::= 0.
+          sum ::= 0.
+        |
+        [turn < 40] whileTrue: [
+          |
+            held
+            receiver
+          |
+          held:: turn.
+          receiver:: (turn \\\\ 7) = 0 ifTrue: [truthy] ifFalse: [true].
+          receiver ifTrue: [held:: held + 1].
+          sum:: sum + held.
+          turn:: turn + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame interpreted at the loop's backward jump switches into the
+    /// optimized copy at the poll of its head after a collection there,
+    /// which nilled the words of the inlined blocks' temporaries: the
+    /// poll's entry reads none of them back, and the sum is the
+    /// interpreter's.
+    #[cfg(debug_assertions)]
+    // spec: vm.compiler.inlined-temporaries-fresh
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_poll_entry_reads_no_word_of_an_ended_inlined_temporary(lowering) {
+        let (mut interpreter, class) = load_with(A_SPLIT_LOOP_BODY, lowering);
+        interpreter.set_optimize_stress(true);
+        interpreter.set_stress_collect(true);
+        assert_eq!(run(&mut interpreter, &class), 820);
+    }
+}
+
 /// Whether the copies a test counts are pinned here: under no stress mode
 /// that frees or compiles again the code a run made -- by its
 /// compactions, collections, suspensions and moves, or by leaving machine

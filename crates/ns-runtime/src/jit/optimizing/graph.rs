@@ -13,7 +13,7 @@
 //! (`Node::calls_leaf`).
 use std::ops::Range;
 
-use crate::bytecode::{HEADER_REGISTERS, IntegerOperation};
+use crate::bytecode::{HEADER_REGISTERS, InlinedLifetime, IntegerOperation, leftovers};
 use crate::heap::{ApplicationIndex, CodeId, Immediate};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::integer_operations::SmallIntegerOperation;
@@ -89,6 +89,9 @@ pub(crate) struct GraphScope {
     /// body's instructions, in its own numbering
     /// (`Snapshot::tainted_before`).
     pub(crate) tainted_before: Vec<Vec<Range<u16>>>,
+    /// The stretches of the body's inlined blocks' registers
+    /// (`Snapshot::inlined_lifetimes`).
+    pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
     /// For a block's scope, the eliminated block whose `value` it runs:
     /// its activation's closure is that block, made by the exit.
     pub(crate) block: Option<EliminatedId>,
@@ -980,6 +983,16 @@ impl Graph {
         tainted_at(&self.scopes, scope, program_counter)
     }
 
+    /// The physical registers whose inlined blocks' stretches have ended
+    /// at the top of `block`, at its `taint_point` (`ended_at`).
+    pub(crate) fn ended_at_top(&self, block: BlockId) -> Vec<Range<u16>> {
+        if self.scopes.is_empty() {
+            return Vec::new();
+        }
+        let (scope, program_counter) = self.block(block).taint_point;
+        ended_at(&self.scopes, scope, program_counter)
+    }
+
     /// `scope` and every scope it is inlined into, innermost first.
     #[cfg(test)]
     pub(crate) fn chain(&self, scope: ScopeId) -> Vec<ScopeId> {
@@ -1163,4 +1176,35 @@ pub(crate) fn tainted_at(
     }
     tainted.retain(|range| !range.is_empty());
     tainted
+}
+
+/// The physical registers of the inlined blocks whose stretches have
+/// ended at `program_counter` of `scope` and at the send each scope it is
+/// inlined into stopped at: registers the allocation's dead sets need not
+/// hold dead, since a stretch does not follow control flow, but whose
+/// frame words the collector's pre-pass nils all the same
+/// (`r[vm.compiler.inlined-temporaries-fresh]`).
+pub(crate) fn ended_at(
+    scopes: &[GraphScope],
+    scope: ScopeId,
+    program_counter: u32,
+) -> Vec<Range<u16>> {
+    let mut ended = Vec::new();
+    let mut stopped = Some((scope, program_counter));
+    while let Some((id, program_counter)) = stopped {
+        let owner = &scopes[id.0 as usize];
+        ended.extend(
+            leftovers::with_ended_temporaries(
+                Vec::new(),
+                &owner.inlined_lifetimes,
+                program_counter,
+            )
+            .into_iter()
+            .map(|range| {
+                range.start.saturating_add(owner.offset)..range.end.saturating_add(owner.offset)
+            }),
+        );
+        stopped = owner.parent;
+    }
+    ended
 }

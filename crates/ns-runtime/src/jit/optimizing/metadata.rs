@@ -21,6 +21,7 @@ use ns_assembler::Register;
 use super::graph::{BlockId, Graph, GraphScope, Node, ScopeId, ValueId, ValueKind};
 use super::liveness::{Intervals, Positions, block_order, intervals_knowing, poll_target};
 use super::verify::VerifyError;
+use crate::bytecode::leftovers;
 use crate::heap::{ApplicationIndex, CodeId};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::macro_assembler::Roles;
@@ -621,18 +622,28 @@ pub(crate) struct PollRestore {
 
 /// The registers of the frame words the frame keeps at the interrupt
 /// point `described`, in the physical frame's numbering: every register
-/// of its chain the leftover analysis leaves to the frame, which the
-/// collector traces and keeps current.
-fn kept_at(described: &InterruptPoint) -> Vec<u16> {
+/// of its chain the leftover analysis leaves to the frame and no inlined
+/// block's stretch has ended at, which the collector traces and keeps
+/// current. The allocation does not know the ended stretches -- its
+/// dead sets follow control flow, which a stretch does not -- but the
+/// pre-pass nils those registers all the same, so a poll's entry reads
+/// none of them back (`r[vm.compiler.inlined-temporaries-fresh]`).
+fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
     described
         .scopes
         .iter()
         .flat_map(|scope| {
+            let ended = leftovers::with_ended_temporaries(
+                Vec::new(),
+                &graph.scope(scope.scope).inlined_lifetimes,
+                scope.program_counter,
+            );
             scope
                 .locations
                 .iter()
-                .filter(|(_, location)| {
+                .filter(move |(own, location)| {
                     matches!(location, Location::FrameWord | Location::EliminatedBlock(_))
+                        && !ended.iter().any(|range| range.contains(own))
                 })
                 .map(move |(own, _)| scope.offset + own)
         })
@@ -661,7 +672,7 @@ pub(crate) fn poll_restores(
     described: &InterruptPoint,
     position: u32,
 ) -> Option<Vec<PollRestore>> {
-    let kept = kept_at(described);
+    let kept = kept_at(graph, described);
     let mut restores = Vec::new();
     for polled in allocation.poll_values.get(&position)? {
         // A value read on: every clean binding the code may read it back
@@ -822,7 +833,7 @@ pub(crate) fn entry_facts(
             .scopes
             .iter()
             .any(|stopped| graph.scope(stopped.scope).block.is_some());
-    let mut checked = kept_at(described);
+    let mut checked = kept_at(graph, described);
     for stopped in &described.scopes {
         let scope = graph.scope(stopped.scope);
         checked.push(scope.header_register(super::graph::HeaderBinding::Receiver));
@@ -899,7 +910,7 @@ fn replay_reentry(
     (block, head): (BlockId, BlockId),
     (end_use, end_definition, live_at_head): (u32, u32, &[ValueId]),
 ) -> Result<(), VerifyError> {
-    let kept = kept_at(described);
+    let kept = kept_at(graph, described);
     let mut reentered = stopped.clone();
     for (register, word) in reentered.words.iter_mut().enumerate() {
         if !u16::try_from(register).is_ok_and(|number| kept.contains(&number)) {
@@ -1255,6 +1266,13 @@ fn enters(
         }
     }
     let tainted_there = graph.tainted_at_top(successor);
+    // Past a poll's entry the pre-pass has also nilled the registers of
+    // every inlined block whose stretch ended there.
+    let ended_there = if reentered_live.is_some() {
+        graph.ended_at_top(successor)
+    } else {
+        Vec::new()
+    };
     for (register, assumed) in entry.bindings.iter().enumerate() {
         let phi = block
             .phis
@@ -1276,8 +1294,8 @@ fn enters(
         }
         // The interpreter's word of a register tainted there is what no
         // one reads, whatever it holds.
-        let tainted_word =
-            u16::try_from(register).is_ok_and(|number| tainted(&tainted_there, number));
+        let tainted_word = u16::try_from(register)
+            .is_ok_and(|number| tainted(&tainted_there, number) || tainted(&ended_there, number));
         // Past a poll's entry a tainted register's word may be the `nil`
         // the collector's pre-pass stored, whatever binding the head keeps
         // of it: no instruction reads it before writing it, and a value

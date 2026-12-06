@@ -17,8 +17,8 @@ use std::rc::Rc;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
-    CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction, IntegerOperation, Literal,
-    falls_through, jump_target, leftovers,
+    CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
+    IntegerOperation, Literal, falls_through, jump_target, leftovers,
 };
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
@@ -1043,6 +1043,11 @@ pub(crate) struct Snapshot {
     /// pre-pass nils. An interrupt point owes the frame word of every
     /// other register its value (`metadata::verify_allocation`).
     pub(crate) tainted_before: Vec<Vec<Range<u16>>>,
+    /// The stretches of the body's inlined blocks' registers
+    /// (`CompiledCode::inlined_lifetimes`): outside them the collector's
+    /// pre-pass nils those registers too, so a frame keeps no word of
+    /// theirs there (`metadata::kept_at`).
+    pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
     /// For each instruction, whether it is an `IntegerBinary` whose
     /// fallback send's site has cached `Float` receivers and no other
     /// (`InlineCaches::saw_only_receivers_of`): float arithmetic, which
@@ -1178,6 +1183,7 @@ impl Snapshot {
                 .map(|instruction| SnapshotInstruction::of_instruction(instruction, heap))
                 .collect(),
             tainted_before: tainted_before_each(code),
+            inlined_lifetimes: code.inlined_lifetimes.clone(),
             fallback_taken,
             sites: Self::sites_of(&instructions, code.family_size, caches, feedback_base),
             customization,

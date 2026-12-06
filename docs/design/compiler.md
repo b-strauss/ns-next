@@ -606,7 +606,8 @@ edge by edge against a dead set that follows control flow, which a
 stretch, ending where its evaluation's value was read, does not; there an
 ended evaluation's register is a register no instruction reads before it
 writes it, whose frame word the pre-pass nils at the next collection all
-the same. A debug build checks
+the same, and which a poll's entry therefore never reads back
+(`metadata::kept_at`). A debug build checks
 every body (`check_inlined_lifetimes`): a register of such a block live at an
 instruction outside its stretches and its evaluation's fresh start is a
 compiler defect. A nil at each evaluation's end would cost a store per
