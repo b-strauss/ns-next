@@ -878,7 +878,11 @@ an application lists the declared slots of its whole chain, quadratic in
 its depth;
 [issue 329](../issues/0329-host-interpreter-instantiate-builds-its-factory-body-afresh.md),
 a host's `Interpreter::instantiate` builds its factory body afresh on
-every call.
+every call;
+[issue 355](../issues/0355-the-instantiation-refusals-selector-and-receiver-are-untested.md),
+the instantiation refusals' selector and receiver are untested;
+[issue 375](../issues/0375-new-as-compiled-code-reviews-left-four-small.md),
+`new` as compiled code's reviews left four small cleanups.
 
 ### A value object's four conditions
 
@@ -1920,7 +1924,9 @@ Open: [issue 225](../issues/0225-a-private-slot-of-a-mixin-applied-twice.md),
 which application's private slot a lower method reads is unpinned for a
 mixin applied twice;
 [issue 300](../issues/0300-no-golden-pins-drop-of-type-arguments-on.md),
-no golden pins the drop of type arguments on a `<:` clause's receiver.
+no golden pins the drop of type arguments on a `<:` clause's receiver;
+[issue 383](../issues/0383-every-mixin-level-gets-a-metaclass.md), every
+`<:` level gets a metaclass no program sends to.
 
 ## Class sides and metaclasses
 
@@ -2924,7 +2930,12 @@ a `String` outside Latin-1 takes four bytes a code point;
 a superseded class side held after its instance side was dropped names
 itself `class side`;
 [issue 330](../issues/0330-code-row-records-first-mixinmethod-that-registered-its.md),
-a code row records the first `MixinMethod` that registered its body.
+a code row records the first `MixinMethod` that registered its body;
+[issue 349](../issues/0349-road-step-3a-left-test-gaps-in-application.md),
+road step 3a left test gaps in the application cache, the formats and
+the closures;
+[issue 384](../issues/0384-road-step-3a-code-reviews-left-stale-names.md),
+road step 3a's code reviews left stale names and comments.
 
 ### What a slot access checks
 
@@ -3154,7 +3165,9 @@ lowerings.
 
 Open: [issue 99](../issues/0099-bench-megamorphic-ns-is-1-3-to-3.md),
 `bench_megamorphic.ns` is 1.3 to 3.1% slower since road step 5b1,
-undiagnosed.
+undiagnosed;
+[issue 366](../issues/0366-nested-class-reshape-test-never-runs-hit-on.md),
+the nested-class reshape test never runs a hit on a stale guard.
 
 ### The display
 

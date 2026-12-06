@@ -2058,7 +2058,9 @@ Open: [issue 295](../issues/0295-load-does-not-check-that-mixin-level-sits.md),
 load does not check that a mixin level sits directly above a class of
 its applying row;
 [issue 296](../issues/0296-an-own-index-bound-is-unchecked-at-load.md),
-an `own_index` bound is unchecked at load.
+an `own_index` bound is unchecked at load;
+[issue 352](../issues/0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md),
+the decoder's refusal of a wrongly sized class placeholder has no test.
 
 ## Reading an artifact
 
@@ -2577,7 +2579,9 @@ graph does not reach;
 [issue 301](../issues/0301-image-encoder-does-not-refuse-module-class-handed.md),
 the image encoder does not refuse a module class handed twice;
 [issue 334](../issues/0334-a-module-on-another-drive-is-refused.md), a
-module on another drive or share than its project is refused.
+module on another drive or share than its project is refused;
+[issue 363](../issues/0363-the-packaged-artifact-left-test-gaps.md), the
+packaged artifact left test gaps.
 
 ## The image under generations
 
@@ -2874,7 +2878,9 @@ module;
 a level over a shipped class side cannot be written into an image;
 [issue 282](../issues/0282-refusal-of-level-over-shipped-class-side-prints.md),
 the refusal of a level over a shipped class side prints the mixin as
-`class side`.
+`class side`;
+[issue 356](../issues/0356-encoder-refusal-of-class-record-without-metaclass-has.md),
+the encoder's refusal of a class record without a metaclass has no test.
 
 ## Planned: suspend and resume
 

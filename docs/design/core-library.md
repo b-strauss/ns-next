@@ -733,7 +733,10 @@ a ready-made instance decoded from an image is not re-checked against
 `isKindOfArray` or `isKindOfString` true without being one;
 [issue 306](../issues/0306-instance-of-program-subclass-of-string-passes-string.md),
 an instance of a program's subclass of `String` passes the String checks
-it then fails.
+it then fails;
+[issue 382](../issues/0382-same-named-nested-value-classes-hash-alike.md),
+same-named nested value classes under different enclosing values hash
+alike.
 
 ### The platform
 
@@ -1931,7 +1934,12 @@ the numeric tower's slow paths are unmeasured on their own;
 a `Float`'s floored `\\` can answer the divisor itself;
 [issue 309](../issues/0309-exact-divisor-too-small-for-double-beside-float.md),
 an exact divisor too small for a double beside a `Float` signals
-division by zero.
+division by zero;
+[issue 365](../issues/0365-numbers-sub-project-left-goldens-and-unit-tests.md),
+the numbers sub-project left goldens and unit tests out;
+[issue 389](../issues/0389-numbers-sub-project-reviews-left-exactness-visibility-and.md),
+the numbers sub-project's reviews left exactness, visibility and comment
+leftovers.
 
 ## `ByteArray`, `StringBuilder` and the views
 
@@ -2059,7 +2067,10 @@ test, `OBJECT_CLASS_ACCESSORS` with `Object>>ByteArray` beside
 subclass, as `Array`'s and `String`'s do.
 
 Open: [issue 126](../issues/0126-bytearray-bulk-operations-move-one-byte-at-time.md),
-a `ByteArray`'s bulk operations move one byte at a time.
+a `ByteArray`'s bulk operations move one byte at a time;
+[issue 379](../issues/0379-bytearray-sub-project-reviews-left-duplicated-checks-and.md),
+the `ByteArray` sub-project's reviews left duplicated checks and loose
+conversions.
 
 ### The sequence protocol is a mixin
 
@@ -2429,7 +2440,9 @@ refuses a view or a builder whose slots an image crafted with an
 
 Open: [issue 302](../issues/0302-object-printstring-answers-object-for-every-object-whose.md),
 `Object>>printString` answers `an Object` for every object whose class
-does not override it.
+does not override it;
+[issue 345](../issues/0345-the-bytearray-sub-project-left-test-gaps.md),
+the `ByteArray` sub-project left test gaps.
 
 ### The bootstrap and the image take them
 
@@ -3695,7 +3708,10 @@ a release binary without the embedded shipped code boots from source
 silently;
 [issue 236](../issues/0236-debug-builds-reference-lowered-boot-compiles-source.md),
 debug builds' reference-lowered boot compiles the shipped source instead
-of decoding an artifact.
+of decoding an artifact;
+[issue 378](../issues/0378-road-step-5a-reviews-left-assertions-duplicate-texts.md),
+road step 5a's reviews left assertions, duplicate texts and comments
+that say less or more than the code.
 
 ### Where the library source lives, and how modules are found
 
@@ -5370,6 +5386,9 @@ of metaclasses by `isMeta` and `name`, the identity of class objects by a
 class mirror's `=` -- but not that `Metaclass` refuses instantiation, since
 a mirror reached by navigation does not hand `Metaclass` out; those
 goldens are not written yet ([OPEN-WORK.md](../OPEN-WORK.md)).
+
+Open: [issue 392](../issues/0392-reflective-checks-of-representation-are-not-in-goldens.md),
+the reflective checks of the representation are not in goldens.
 
 ### The pull future
 

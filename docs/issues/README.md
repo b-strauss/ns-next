@@ -94,6 +94,7 @@ index is current.
 | [305](0305-string-withall-answers-nil-for-argument-that-answers.md) | `String withAll:` answers nil for an argument that answers `isKindOfArray` or `isKindOfString` true without being one | bug, wrong-output | library | P1 |
 | [308](0308-a-float-floored-can-answer-the-divisor-itself.md) | A `Float`'s floored `\\` can answer the divisor itself | bug, wrong-output | library | P1 |
 | [309](0309-exact-divisor-too-small-for-double-beside-float.md) | An exact divisor too small for a double beside a `Float` signals division by zero | bug | library | P1 |
+| [380](0380-nested-inlined-conditionals-compile-to-code-that-doubles.md) | Nested inlined conditionals compile to code that doubles with each level | bug | compiler | P1 |
 | [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
 | [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
 | [6](0006-resolver-limit-of-1-024-clauses-has-no.md) | The resolver's limit of 1,024 `<:` clauses has no rule in the language chapters | specification | compiler | P2 |
@@ -217,6 +218,18 @@ index is current.
 | [332](0332-compaction-that-frees-live-body-forgets-optimization-budget.md) | A compaction that frees a live body forgets the optimization budget it spent | bug | jit | P2 |
 | [333](0333-release-binaries-hold-the-building-machine-paths.md) | Release binaries hold the building machine's paths | bug | tooling | P2 |
 | [334](0334-a-module-on-another-drive-is-refused.md) | A module on another drive or share than its project is refused | design-question | tooling, image | P2 |
+| [335](0335-no-test-holds-what-rejected-image-load-allocates.md) | No test holds what a rejected image load allocates | missing-test | image | P2 |
+| [343](0343-no-model-test-explores-the-poll-words-ordering.md) | No model test explores the poll words' ordering | missing-test | debugger, memory | P2 |
+| [345](0345-the-bytearray-sub-project-left-test-gaps.md) | The `ByteArray` sub-project left test gaps | missing-test | memory, library, image | P2 |
+| [349](0349-road-step-3a-left-test-gaps-in-application.md) | Road step 3a left test gaps in the application cache, the formats and the closures | missing-test | interpreter, memory, image | P2 |
+| [351](0351-pointer-ranges-test-has-no-short-block-and.md) | `pointer_ranges`' test has no short block and no `IndexablePointers` case | missing-test | memory | P2 |
+| [357](0357-no-test-overruns-depth-limit-reserve-with-doesnotunderstand.md) | No test overruns the depth limit's reserve with a `doesNotUnderstand:` | missing-test | interpreter | P2 |
+| [359](0359-no-fixture-lands-wrong-inlined-depth-correction-on.md) | No fixture lands a wrong inlined-depth correction on a frame with a same-index local | missing-test | compiler | P2 |
+| [361](0361-no-generated-or-fuzzed-programs-are-compared-under.md) | No generated or fuzzed programs are compared under both lowerings | missing-test | compiler | P2 |
+| [364](0364-road-step-4-unit-tests-leave-out-several.md) | Road step 4's unit tests leave out several collector paths | missing-test | memory | P2 |
+| [366](0366-nested-class-reshape-test-never-runs-hit-on.md) | The nested-class reshape test never runs a hit on a stale guard | missing-test | interpreter | P2 |
+| [371](0371-codegen-gate-does-not-see-what-fat-lto.md) | The codegen gate does not see what fat LTO inlines | bug | tooling | P2 |
+| [386](0386-strings-go-through-codepoints-where-packed-words-could.md) | Strings go through `CodePoints` where the packed words could serve directly | performance | memory, library | P2 |
 | [399](0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md) | Going on from an uncaught `MessageNotUnderstood` ends the run | enhancement | debugger, plugin, library | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
@@ -348,4 +361,55 @@ index is current.
 | [325](0325-files-are-parsed-one-after-another-where-they.md) | Files are parsed one after another where they could be parsed in parallel | performance | syntax, tooling | P3 |
 | [326](0326-the-syntax-tree-allocates-every-node.md) | The syntax tree allocates every node and moves large nodes by value | performance | syntax | P3 |
 | [329](0329-host-interpreter-instantiate-builds-its-factory-body-afresh.md) | A host's `Interpreter::instantiate` builds its factory body afresh on every call | performance | interpreter | P3 |
+| [336](0336-no-dap-test-drives-debug-session-of-loaded.md) | No DAP test drives a debug session of a loaded image | missing-test | debugger, image | P3 |
+| [337](0337-no-stress-mode-asks-stopped-frame-for-its.md) | No stress mode asks a stopped frame for its code | missing-test | devtool, debugger | P3 |
+| [338](0338-reviews-of-developer-tool-stage-2-left-test.md) | The reviews of the developer tool's stage 2 left test gaps in the listings | missing-test | devtool | P3 |
+| [339](0339-trace-rarer-events-are-not-run-end-to.md) | The trace's rarer events are not run end to end | missing-test | devtool, plugin, tooling | P3 |
+| [340](0340-no-runide-check-covers-core-library-as-ide.md) | No `runIde` check covers the core library as the IDE draws it | missing-test | plugin | P3 |
+| [341](0341-no-runide-check-covers-step-filters-as-ide.md) | No `runIde` check covers the step filters as the IDE draws them | missing-test | plugin | P3 |
+| [342](0342-play-button-debug-is-untested-through-platform-own.md) | The play button's Debug is untested through the platform's own launcher | missing-test | plugin | P3 |
+| [344](0344-road-step-8-fifth-stage-left-back-edge.md) | Road step 8's fifth stage left the back-edge wait and the zone replacement untested | missing-test | jit | P3 |
+| [346](0346-that-parenthesised-literal-block-is-still-inlined-is.md) | That a parenthesised literal block is still inlined is pinned only by its golden's output | missing-test | compiler | P3 |
+| [347](0347-no-test-fixes-where-language-server-formatting-edit.md) | No test fixes where the language server's formatting edit ends for a document ending with a line break | missing-test | analyzer | P3 |
+| [348](0348-parse-for-editor-answer-to-source-too-long.md) | `parse_for_editor`'s answer to a source too long for a span has no test | missing-test | syntax | P3 |
+| [350](0350-reservation-prefix-growing-back-after-protect-readwrite-has.md) | `Reservation::prefix` growing back after `protect(ReadWrite)` has no test | missing-test | memory | P3 |
+| [352](0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md) | The decoder's refusal of a wrongly sized class placeholder has no test | missing-test | image | P3 |
+| [353](0353-fresh-range-refusing-range-past-u32-and-decoded.md) | `fresh_range` refusing a range past `u32`, and a decoded closure's base write-back, have no test | missing-test | interpreter | P3 |
+| [354](0354-no-test-aims-at-superclass-clause-own-activation.md) | No test aims a `^` at a superclass clause's own activation | missing-test | image, interpreter | P3 |
+| [355](0355-the-instantiation-refusals-selector-and-receiver-are-untested.md) | The instantiation refusals' selector and receiver are untested | missing-test | interpreter | P3 |
+| [356](0356-encoder-refusal-of-class-record-without-metaclass-has.md) | The encoder's refusal of a class record without a metaclass has no test | missing-test | image | P3 |
+| [358](0358-tests-collector-rs-give-back-test-proves-little.md) | `tests/collector.rs`'s give-back test proves little and runs in debug builds only | missing-test | memory | P3 |
+| [360](0360-integerbinary-two-patched-jump-targets-are-pinned-only.md) | `IntegerBinary`'s two patched jump targets are pinned only by snapshots | missing-test | compiler | P3 |
+| [362](0362-the-editor-ide-path-has-no-automated-test.md) | The editor's IDE path has no automated test | missing-test | plugin, analyzer | P3 |
+| [363](0363-the-packaged-artifact-left-test-gaps.md) | The packaged artifact left test gaps | missing-test | image, tooling | P3 |
+| [365](0365-numbers-sub-project-left-goldens-and-unit-tests.md) | The numbers sub-project left goldens and unit tests out | missing-test | library | P3 |
+| [367](0367-no-test-checks-accessible-words-end-after-reservation.md) | No test checks the accessible words' end after `Reservation::record_failure` | missing-test | memory | P3 |
+| [368](0368-workspace-takes-mimalloc-from-its-repository-at-tag.md) | The workspace takes mimalloc from its repository at a tag, not from crates.io | code-quality | tooling, memory | P3 |
+| [369](0369-inlining-corpus-tests-hang-on-order-symbols-are.md) | The inlining corpus's tests hang on the order symbols are interned in | code-quality | jit | P3 |
+| [370](0370-every-optimizing-compile-collects-inlining-plan-decisions-whether.md) | Every optimizing compile collects the inlining plan's decisions whether or not anything reads them | performance | jit, devtool | P3 |
+| [372](0372-the-aarch64-encoder-sources-are-unfetched.md) | The AArch64 encoder's sources are unfetched | documentation | jit | P3 |
+| [373](0373-cast-lints-reviews-left-unbuilt-32-bit-paths.md) | The cast lints' reviews left unbuilt 32-bit paths and unexplained narrowings | code-quality | tooling, library, analyzer | P3 |
+| [374](0374-four-frame-accessors-debug-assert-only-that-frame.md) | Four frame accessors debug-assert only that the frame is not married | code-quality | memory | P3 |
+| [375](0375-new-as-compiled-code-reviews-left-four-small.md) | `new` as compiled code's reviews left four small cleanups | code-quality | compiler, memory, image | P3 |
+| [376](0376-java-benchmarks-reviews-left-harness-and-comment-leftovers.md) | The Java benchmarks' reviews left harness and comment leftovers | code-quality | tooling | P3 |
+| [377](0377-which-gates-change-needs-is-read-off-table.md) | Which gates a change needs is read off the table by hand | enhancement | tooling | P3 |
+| [378](0378-road-step-5a-reviews-left-assertions-duplicate-texts.md) | Road step 5a's reviews left assertions, duplicate texts and comments that say less or more than the code | code-quality | memory, library | P3 |
+| [379](0379-bytearray-sub-project-reviews-left-duplicated-checks-and.md) | The `ByteArray` sub-project's reviews left duplicated checks and loose conversions | code-quality | memory, library, image | P3 |
+| [381](0381-fallback-closure-reloads-its-scope-indirection-vector-on.md) | A fallback closure reloads its scope's indirection vector on every access | performance | compiler | P3 |
+| [382](0382-same-named-nested-value-classes-hash-alike.md) | Same-named nested value classes under different enclosing values hash alike | design-question | library | P3 |
+| [383](0383-every-mixin-level-gets-a-metaclass.md) | Every `<:` level gets a metaclass no program sends to | design-question | interpreter, image | P3 |
+| [384](0384-road-step-3a-code-reviews-left-stale-names.md) | Road step 3a's code reviews left stale names and comments | code-quality | memory, image, interpreter | P3 |
+| [385](0385-every-collection-and-every-move-rebuilds-inverse-symbol.md) | Every collection and every move rebuilds the inverse symbol map through a temporary `Vec` | performance | memory | P3 |
+| [387](0387-collector-test-name-does-not-say-it-scavenges.md) | A collector test's name does not say it scavenges at every safepoint | code-quality | memory | P3 |
+| [388](0388-document-symbols-rs-effective-answers-option-that-is.md) | `document_symbols.rs`'s `effective` answers an `Option` that is always `Some` | code-quality | analyzer | P3 |
+| [389](0389-numbers-sub-project-reviews-left-exactness-visibility-and.md) | The numbers sub-project's reviews left exactness, visibility and comment leftovers | code-quality | library | P3 |
+| [390](0390-developer-tool-stage-2-leaves-leaf-table-assertion.md) | The developer tool's stage 2 leaves a leaf-table assertion and a fallback arm loose | code-quality | jit, devtool | P3 |
+| [391](0391-golden-cannot-name-stress-modes-it-is-written.md) | A golden cannot name the stress modes it is written for | enhancement | tooling | P3 |
+| [392](0392-reflective-checks-of-representation-are-not-in-goldens.md) | The reflective checks of the representation are not in goldens | missing-test | library | P3 |
+| [393](0393-amplification-bound-of-rejected-load-counts-records-with.md) | The amplification bound of a rejected load counts records with two-byte class tags | documentation | image, memory | P3 |
+| [394](0394-spec-6-3-factory-is-class-side-member.md) | `spec_6_3_factory_is_a_class_side_member.ns` has no rationale comment citing §6.3 | documentation | tooling | P3 |
+| [395](0395-golden-toml-records-trailing-spaces-in-stdout-editor.md) | A golden's `.toml` records trailing spaces in `stdout` an editor could strip | code-quality | tooling | P3 |
+| [396](0396-six-golden-proposals-from-2026-09-18-audits.md) | Six golden proposals from the 2026-09-18 audits are not built | missing-test | syntax, library | P3 |
+| [397](0397-two-converted-representation-citations-break-across-lines.md) | Two "Converted representation" citations break across lines | documentation | compiler, jit | P3 |
+| [398](0398-project-reaches-its-modules-through-manifest-app-ns.md) | `a_project_reaches_its_modules_through_the_manifest/App.ns`'s comment claims more than the golden pins | documentation | tooling | P3 |
 <!-- end index -->

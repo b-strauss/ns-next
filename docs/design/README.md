@@ -433,6 +433,20 @@ We Fast Yet benchmark is added to the harness tuple, its project file and
 when it is instantiated; `run_benchmarks` takes the list of benchmarks it
 runs one by one from that `.toml`.
 
+Open: [issue 391](../issues/0391-golden-cannot-name-stress-modes-it-is-written.md),
+a golden cannot name the stress modes it is written for;
+[issue 394](../issues/0394-spec-6-3-factory-is-class-side-member.md),
+`spec_6_3_factory_is_a_class_side_member.ns` has no rationale comment
+citing §6.3;
+[issue 395](../issues/0395-golden-toml-records-trailing-spaces-in-stdout-editor.md),
+a golden's `.toml` records trailing spaces in `stdout` an editor could
+strip;
+[issue 396](../issues/0396-six-golden-proposals-from-2026-09-18-audits.md),
+six golden proposals from the 2026-09-18 audits are not built;
+[issue 398](../issues/0398-project-reaches-its-modules-through-manifest-app-ns.md),
+`a_project_reaches_its_modules_through_the_manifest/App.ns`'s comment
+claims more than the golden pins.
+
 ## Gates
 
 These are non-regression gates, not suggestions. Each has caught a real
@@ -528,7 +542,12 @@ repository", and [execution.md](execution.md), "Tests", has the image and
 why its QEMU is the one it is.
 
 Open: [issue 131](../issues/0131-stress-gate-takes-about-561-s-on-development.md),
-the stress gate takes about 561 s on the development machine.
+the stress gate takes about 561 s on the development machine;
+[issue 373](../issues/0373-cast-lints-reviews-left-unbuilt-32-bit-paths.md),
+the cast lints' reviews left unbuilt 32-bit paths and unexplained
+narrowings;
+[issue 377](../issues/0377-which-gates-change-needs-is-read-off-table.md),
+which gates a change needs is read off the table by hand.
 
 ### The gates in the CI
 

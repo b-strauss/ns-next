@@ -1083,6 +1083,10 @@ judge it by its value and rewrite the word to it, with the same test
 (`r[vm.heap.resolved-future-judged-by-value]`;
 [core-library.md](core-library.md), "The heap and the collectors").
 
+Open: [issue 351](../issues/0351-pointer-ranges-test-has-no-short-block-and.md),
+`pointer_ranges`' test has no short block and no `IndexablePointers`
+case.
+
 ### The move stress mode
 
 The brand checks what Rust locals hold; it cannot check that the list above
@@ -1590,7 +1594,12 @@ Open: [issue 297](../issues/0297-memory-bound-under-crafted-artifact-is-proporti
 the memory bound under a crafted artifact is proportional but large;
 [issue 298](../issues/0298-list-reservation-in-image-decoder-is-capped-in.md),
 a list's reservation in the image decoder is capped in elements, not
-bytes.
+bytes;
+[issue 335](../issues/0335-no-test-holds-what-rejected-image-load-allocates.md),
+no test holds what a rejected image load allocates;
+[issue 393](../issues/0393-amplification-bound-of-rejected-load-counts-records-with.md),
+the amplification bound of a rejected load counts records with two-byte
+class tags.
 
 ### The shape: mark, compact, forward
 
@@ -2152,6 +2161,10 @@ is what the zone's writer counts committed, the pages it commits again
 before it writes past them, which for a POSIX shared memory object may be
 less than the system still holds.
 
+Open: [issue 358](../issues/0358-tests-collector-rs-give-back-test-proves-little.md),
+`tests/collector.rs`'s give-back test proves little and runs in debug
+builds only.
+
 ### Weak references
 
 In the space, four things are weak: the canonical symbol table, the table
@@ -2395,7 +2408,10 @@ interner;
 [issue 299](../issues/0299-heap-traced-size-counts-canonical-symbol-table-empty.md),
 `Heap::traced_size` counts the canonical symbol table's empty slots;
 [issue 327](../issues/0327-program-made-symbol-image-carries-becomes-permanent-at.md),
-a program-made symbol an image carries becomes permanent at load.
+a program-made symbol an image carries becomes permanent at load;
+[issue 385](../issues/0385-every-collection-and-every-move-rebuilds-inverse-symbol.md),
+every collection and every move rebuilds the inverse symbol map through
+a temporary `Vec`.
 
 ### Frames, the activation stack and the marriage
 
@@ -2488,6 +2504,9 @@ because the home of a non-local return hangs on it
 therefore retains its frame and, through that frame's `sender`/`home`,
 possibly a chain. That is the semantics rather than a defect, and it is what
 `bench_block.ns` measures.
+
+Open: [issue 374](../issues/0374-four-frame-accessors-debug-assert-only-that-frame.md),
+four frame accessors debug-assert only that the frame is not married.
 
 ### The gates the collector needs
 
@@ -2584,6 +2603,11 @@ theirs, the objects lying in the space, and the collections a table's
 growth limit requested (`CollectorStatistics.table_collections`, "The
 trigger and the growth policy"), on one line to stderr after the run
 (`crates/ns-cli/src/entry.rs`).
+
+Open: [issue 364](../issues/0364-road-step-4-unit-tests-leave-out-several.md),
+road step 4's unit tests leave out several collector paths;
+[issue 387](../issues/0387-collector-test-name-does-not-say-it-scavenges.md),
+a collector test's name does not say it scavenges at every safepoint.
 
 ### How the collector is measured
 
@@ -2926,6 +2950,13 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   native stack are read there too (`native_stack.rs`), for the entry's
   check of its room ([execution.md](execution.md), "The native stack
   carries the return addresses").
+
+Open: [issue 350](../issues/0350-reservation-prefix-growing-back-after-protect-readwrite-has.md),
+`Reservation::prefix` growing back after `protect(ReadWrite)` has no
+test;
+[issue 367](../issues/0367-no-test-checks-accessible-words-end-after-reservation.md),
+no test checks the accessible words' end after
+`Reservation::record_failure`.
 
 ### The cage
 
@@ -3403,6 +3434,10 @@ Measured again on 2026-11-29 under mimalloc 3.7.1 (pinned release builds,
 `goldens/library/platform/hello.ns` 6.8 ms under both versions,
 `ns-next-analyzer parse-corpus corpus/modules` 68.1 ms under 3.3.2 against
 66.1 ms under 3.7.1.
+
+Open: [issue 368](../issues/0368-workspace-takes-mimalloc-from-its-repository-at-tag.md),
+the workspace takes mimalloc from its repository at a tag, not from
+crates.io.
 
 ## The object space
 

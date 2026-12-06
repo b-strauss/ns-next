@@ -1187,7 +1187,10 @@ the structure view's marking of nested value classes is a one-file
 approximation;
 [issue 315](../issues/0315-plugin-structure-view-keeps-stale-tree-after-timeout.md),
 the plugin's structure view keeps a stale tree after a timeout and sends
-duplicate requests.
+duplicate requests;
+[issue 388](../issues/0388-document-symbols-rs-effective-answers-option-that-is.md),
+`document_symbols.rs`'s `effective` answers an `Option` that is always
+`Some`.
 
 ### Formatting
 
@@ -1566,7 +1569,10 @@ tests of the commands `parse`, `parse-corpus`, `disasm` (with its snapshots) and
 
 Open: [issue 318](../issues/0318-editor-parse-agrees-with-parse-assumes-parse-accepts.md),
 `the_editor_parse_agrees_with_parse` assumes `parse` accepts no module
-with a warning.
+with a warning;
+[issue 347](../issues/0347-no-test-fixes-where-language-server-formatting-edit.md),
+no test fixes where the language server's formatting edit ends for a
+document ending with a line break.
 
 ## The plugin, `editors/jetbrains/`
 
@@ -2545,6 +2551,13 @@ a pull request that changes `editors/jetbrains/`, in the CI. A change to
 `crates/ns-syntax/src/lexer.rs` must be mirrored in `NewspeakLexer.kt` in the
 same commit, or the comparison fails.
 
+Open: [issue 340](../issues/0340-no-runide-check-covers-core-library-as-ide.md),
+no `runIde` check covers the core library as the IDE draws it;
+[issue 341](../issues/0341-no-runide-check-covers-step-filters-as-ide.md),
+no `runIde` check covers the step filters as the IDE draws them;
+[issue 342](../issues/0342-play-button-debug-is-untested-through-platform-own.md),
+the play button's Debug is untested through the platform's own launcher.
+
 ## Known gaps
 
 Reviewed and deliberately left for later; none affects a module that parses
@@ -2592,7 +2605,9 @@ and resolves cleanly in a JetBrains IDE today.
   configuration of the plugin's.
 
 Open: [issue 175](../issues/0175-stage-4-of-debugger-leaves-four-plugin-cases.md),
-stage 4 of the debugger leaves four plugin cases untested.
+stage 4 of the debugger leaves four plugin cases untested;
+[issue 362](../issues/0362-the-editor-ide-path-has-no-automated-test.md),
+the editor's IDE path has no automated test.
 
 ## Planned later
 

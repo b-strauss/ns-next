@@ -985,6 +985,10 @@ determines; and the
 decoder requires no dense call-site numbering on the wire, because it assigns
 a family's numbers itself ("Bytecode and image").
 
+Open: [issue 353](../issues/0353-fresh-range-refusing-range-past-u32-and-decoded.md),
+`fresh_range` refusing a range past `u32`, and a decoded closure's base
+write-back, have no test.
+
 #### The state lives per heap
 
 The cache entries live in a table the step state owns (`Mutator.caches`, an

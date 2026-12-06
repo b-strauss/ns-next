@@ -1019,4 +1019,6 @@ editor recovery's work budget is the whole parse's;
 editor recovery gives two diagnostics for the one missing `=` of `class
 Module () (`;
 [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md),
-editor recovery can describe one token two ways at one span.
+editor recovery can describe one token two ways at one span;
+[issue 348](../issues/0348-parse-for-editor-answer-to-source-too-long.md),
+`parse_for_editor`'s answer to a source too long for a span has no test.

@@ -922,6 +922,10 @@ conclude both. The one decision is `inlined_scopes`, which the trace of
 the events (`optimize_one`) and `record_plan` both ask. Without printed
 plans every compile's events are written.
 
+Open: [issue 370](../issues/0370-every-optimizing-compile-collects-inlining-plan-decisions-whether.md),
+every optimizing compile collects the inlining plan's decisions whether
+or not anything reads them.
+
 ### The filter
 
 `TraceFilter` (`trace_events/filter.rs`) delivers the events of the
@@ -1009,6 +1013,9 @@ CLI's and the MCP server's tests strip every stress mode from the child,
 and on a target without a JIT the MCP server's assert what the answer
 says there (`installs: none`) while the CLI's assert nothing.
 
+Open: [issue 339](../issues/0339-trace-rarer-events-are-not-run-end-to.md),
+the trace's rarer events are not run end to end.
+
 ## Stage 2: printing code
 
 **Built** (2026-11-20;
@@ -1023,7 +1030,13 @@ a window of any listing a traced session's file holds.
 
 Open: [issue 214](../issues/0214-ns-next-analyzer-has-no-heap-dump-deeper.md),
 `ns-next-analyzer` has no heap dump, deeper image inspection or code
-listing command.
+listing command;
+[issue 338](../issues/0338-reviews-of-developer-tool-stage-2-left-test.md),
+the reviews of the developer tool's stage 2 left test gaps in the
+listings;
+[issue 390](../issues/0390-developer-tool-stage-2-leaves-leaf-table-assertion.md),
+the developer tool's stage 2 leaves a leaf-table assertion and a
+fallback arm loose.
 
 ### The runtime's half
 
@@ -1254,6 +1267,9 @@ install's listing has them, and the mark is the return of the frame's
 one call at its program counter (`ProgramCounterMap`'s `returns`). The
 top frame of a stop runs in the interpreter, so its machine code is
 `None`; a caller that called from machine code has one.
+
+Open: [issue 337](../issues/0337-no-stress-mode-asks-stopped-frame-for-its.md),
+no stress mode asks a stopped frame for its code.
 
 ### The hosts
 

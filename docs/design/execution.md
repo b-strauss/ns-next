@@ -1154,6 +1154,9 @@ reviewer has to catch. The same holds for the `HostResult` a host receives
 `HostSignal` and `HostError` have no `Debug` either. Tests unwrap through a
 local `expect_ok` helper.
 
+Open: [issue 354](../issues/0354-no-test-aims-at-superclass-clause-own-activation.md),
+no test aims a `^` at a superclass clause's own activation.
+
 ## Measurements
 
 `ns-next bench` times the entry send alone — parsing, resolving, bootstrapping and
@@ -1636,6 +1639,9 @@ and, for the `bench` figures, what each timed `main:args:` does once per
 application -- instantiating the harness and the benchmark module --
 which they include and whose share was not measured.
 
+Open: [issue 376](../issues/0376-java-benchmarks-reviews-left-harness-and-comment-leftovers.md),
+the Java benchmarks' reviews left harness and comment leftovers.
+
 ### Against Java
 
 Measured on 2026-11-09 at `33726ed2` (the baseline JIT and the optimizing
@@ -2102,6 +2108,10 @@ trace per side from one debug-info build each, so layout effects of a few
 percent are not excluded, and which could not split code inlined into
 `vm::run`; and the decode amplification, which is computed, not measured
 ([memory.md](memory.md), "The amplification bound of a rejected load").
+
+Open: [issue 386](../issues/0386-strings-go-through-codepoints-where-packed-words-could.md),
+strings go through `CodePoints` where the packed words could serve
+directly.
 
 ### What the object space moved
 
@@ -9992,6 +10002,9 @@ which would separate the compiler's share from the edition's and the
 refactors'. The JIT's machine code is the macro assembler's and the
 same on both sides, so what moved is the Rust that LLVM compiles.
 
+Open: [issue 371](../issues/0371-codegen-gate-does-not-see-what-fat-lto.md),
+the codegen gate does not see what fat LTO inlines.
+
 ### What the profile's findings moved
 
 **Measured 2026-12-05, `8642a576` against `master` (`bdc965e5`)**, by
@@ -10449,6 +10462,9 @@ have, or a stack-pointer check, as V8 and HotSpot have: both trip at different
 depths under the two lowerings, whose activations differ in number and size,
 and the second also between a debug and a release build.
 
+Open: [issue 357](../issues/0357-no-test-overruns-depth-limit-reserve-with-doesnotunderstand.md),
+no test overruns the depth limit's reserve with a `doesNotUnderstand:`.
+
 ### A superclass chain nests one activation per level
 
 A level's initializer invokes its superclass's from inside its own
@@ -10891,6 +10907,10 @@ variable any branch writes), and sending `mustBeBoolean` on a conditional's
 fallback path as Cog does, which would change recorded outcomes and make
 inlining observable.
 
+Open: [issue 381](../issues/0381-fallback-closure-reloads-its-scope-indirection-vector-on.md),
+a fallback closure reloads its scope's indirection vector on every
+access.
+
 ### Inlined blocks with temporaries
 
 A literal block a control-flow send inlines may declare temporaries
@@ -11160,6 +11180,9 @@ activation that actually created a fallback closure is.
 run-time error, not a panic, on a mismatch (`interpreter::locals::load_vector`
 and `store_vector`, whose error names `indirectionVector`); code the compiler
 produced never has one.
+
+Open: [issue 397](../issues/0397-two-converted-representation-citations-break-across-lines.md),
+two "Converted representation" citations break across lines.
 
 ### The image format
 
@@ -15995,6 +16018,9 @@ for a template, the idioms it lacks to the macro assembler; nothing below
 changes. A new architecture adds an encoder and the macro assembler's
 per-architecture idioms; nothing above changes.
 
+Open: [issue 372](../issues/0372-the-aarch64-encoder-sources-are-unfetched.md),
+the AArch64 encoder's sources are unfetched.
+
 ### Executable memory
 
 - **Strict W^X on every platform.** V8, HotSpot and Cog run code pages
@@ -17349,6 +17375,12 @@ lookup's remembered answers ("The code zone").
   and `GIT_DIR` names the worktree's part of it. A WSL distribution
   is not used, since its setup would live on the machine instead of in
   the repository.
+
+Open: [issue 344](../issues/0344-road-step-8-fifth-stage-left-back-edge.md),
+road step 8's fifth stage left the back-edge wait and the zone
+replacement untested;
+[issue 369](../issues/0369-inlining-corpus-tests-hang-on-order-symbols-are.md),
+the inlining corpus's tests hang on the order symbols are interned in.
 
 ### Stages
 

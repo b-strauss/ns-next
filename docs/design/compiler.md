@@ -692,6 +692,10 @@ selector and receiver are identical under both lowerings and for every
 receiver. A loop's behaviour is the library's to define, so there is no message
 a program could implement to answer a non-Boolean condition.
 
+Open: [issue 346](../issues/0346-that-parenthesised-literal-block-is-still-inlined-is.md),
+that a parenthesised literal block is still inlined is pinned only by
+its golden's output.
+
 ### Lexical addressing inside an inlined block
 
 The resolver assigned `OuterLocal { depth, index }` by counting **scopes** — every
@@ -714,6 +718,10 @@ the body lowering the block holds in registers of its own, and a block made
 inside it in what it was handed (`inlined_variable_access`). Lexical and super sends are
 unaffected: they resolve against the frame's receiver and `current_class`, which
 an inlined block shares.
+
+Open: [issue 359](../issues/0359-no-fixture-lands-wrong-inlined-depth-correction-on.md),
+no fixture lands a wrong inlined-depth correction on a frame with a
+same-index local.
 
 ### `^` inside an inlined block
 
@@ -856,7 +864,9 @@ Open: [issue 105](../issues/0105-integerbinary-takes-no-immediate-operand.md),
 [issue 106](../issues/0106-successful-integerbinary-executes-jump-past-its-fallback-send.md),
 a successful `IntegerBinary` executes a `Jump` past its fallback send;
 [issue 111](../issues/0111-a-cascade-binary-integer-sends-never-take-integerbinary.md),
-a cascade's binary integer sends never take `IntegerBinary`.
+a cascade's binary integer sends never take `IntegerBinary`;
+[issue 360](../issues/0360-integerbinary-two-patched-jump-targets-are-pinned-only.md),
+`IntegerBinary`'s two patched jump targets are pinned only by snapshots.
 
 ## Mirror sends
 
@@ -1412,7 +1422,10 @@ the resolver's limit of 1,024 `<:` clauses has no rule in the language
 chapters;
 [issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md),
 a valid method whose body is one long chain of messages aborts `ns-next
-run`.
+run`;
+[issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md),
+nested inlined conditionals compile to code that doubles with each
+level.
 
 ## Reading the output
 
@@ -1462,7 +1475,9 @@ not move.
 
 Open: [issue 229](../issues/0229-the-reference-lowering-is-still-the-oracle.md),
 the reference lowering is still the oracle the user wants removed
-eventually.
+eventually;
+[issue 361](../issues/0361-no-generated-or-fuzzed-programs-are-compared-under.md),
+no generated or fuzzed programs are compared under both lowerings.
 
 ### What it checks, and what it cannot
 

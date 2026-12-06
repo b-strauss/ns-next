@@ -2405,7 +2405,11 @@ the debugger tests' machine-code assertions skip every stress mode;
 [issue 184](../issues/0184-stage-5-of-debugger-tests-assert-too-little.md),
 stage 5 of the debugger's tests assert too little or not at all;
 [issue 284](../issues/0284-debugger-test-runs-close-to-its-event-wait.md),
-a debugger test runs close to its event wait under MOVES.
+a debugger test runs close to its event wait under MOVES;
+[issue 336](../issues/0336-no-dap-test-drives-debug-session-of-loaded.md),
+no DAP test drives a debug session of a loaded image;
+[issue 343](../issues/0343-no-model-test-explores-the-poll-words-ordering.md),
+no model test explores the poll words' ordering.
 
 ### What stage 1 moved
 
