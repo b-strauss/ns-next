@@ -60,7 +60,7 @@ is cleared in the slide, so no separate pass clears marks; but every
 survivor's header is written.
 
 `docs/design/memory.md`, "Compaction and forwarding", describes the
-table; nothing there or in `docs/OPEN-WORK.md` treats a live prefix.
+table; nothing there or in `docs/issues/` treats a live prefix.
 
 ## What other systems do
 

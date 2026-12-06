@@ -524,7 +524,8 @@ string's, a symbol's, a value list's and a `LargeInteger`'s digit count
 frame's among them, and counts of heap objects, which only the heap's
 memory bounds since a handle became a 64-bit offset, so a write past about
 four billion objects aborts rather than refusing
-([OPEN-WORK.md](../OPEN-WORK.md)); declaration, statement and instruction
+([issue 290](../issues/0290-writing-image-of-more-than-about-four-billion.md));
+declaration, statement and instruction
 counts by source, whose `Span` offsets are 32-bit --
 `ns_syntax::lex`, which `parse` goes through, refuses a source of more than
 `u32::MAX` bytes with a parse diagnostic before lexing it -- and the symbol
@@ -892,7 +893,7 @@ index, and 4 (`CLASS_METACLASS`), which named their metaclasses, are retired
 described the root's superclass by builtin class tag: a stale image's
 reference meets an unknown tag. A second class record applying a module's
 root row, beside the one the module section names, is not refused
-([OPEN-WORK.md](../OPEN-WORK.md)).
+([issue 145](../issues/0145-second-class-record-applying-module-root-row-still.md)).
 
 **Shipped names** (`r[image.shipped-names]`). Immediately before the graph:
 a `u32` count, then per
@@ -2400,8 +2401,8 @@ passes it so, and `--script=` is refused as a name no project holds
 `build` takes no `--script`. It does not send `main:args:`, so it has no
 arguments to take, and `load` takes its arguments after `--` like any
 start; a script recorded into an image would need a section of the image
-format of its own ([OPEN-WORK.md](../OPEN-WORK.md), "Planned: images,
-liveness and reflection").
+format of its own
+([issue 199](../issues/0199-image-records-no-script-build-takes-no-script.md)).
 
 **Module order** is fixed and shared by everything that loads or writes
 modules: the application module first (a source file, or a project's
@@ -2479,7 +2480,8 @@ host has hashed refuses a started write even where the graph does not
 reach it (`a_started_write_refuses_a_hashed_shipped_class_of_another_module`).
 Only a host can hash such an object before `main:args:`, so no `build`
 meets it; whether a started write should drop those hashes instead is
-open ([OPEN-WORK.md](../OPEN-WORK.md)). The loader
+open ([issue 218](../issues/0218-a-started-write-refuses-a-hashed-shipped-object.md)).
+The loader
 refuses such a started image too ("Shipped names" below). An application
 that reached the platform could only have been handed it, and nothing hands
 one out before `main:args:`. The image carries every module's source text,
@@ -2519,7 +2521,7 @@ is `u32_length`'s of a 32-bit length, which would need a string, a list
 or an integer of more than 2^32 bytes or elements. A level over a shipped class side, which
 names a shipped metaclass's mixin no shipped name names, is reachable
 and refused (`a_level_over_a_shipped_class_side_is_refused`;
-[OPEN-WORK.md](../OPEN-WORK.md)).
+[issue 281](../issues/0281-level-over-shipped-class-side-cannot-be-written.md)).
 
 **Loading.** `load` reads the image with `image::load`, which decodes and
 verifies it as "Verification" describes, and refuses one that is not started
@@ -2827,7 +2829,8 @@ stands, and the decoder refuses the same, `Top` and `Activation` among
 them, as `ShippedNameNotAllowed` ("Verification" above). A class accessor
 counts wherever it is declared in the module, by the class name it answers
 (`shipped_world.rs`, `accessed_classes`), which is right while every shipped
-class is declared directly in its root ([OPEN-WORK.md](../OPEN-WORK.md)).
+class is declared directly in its root
+([issue 146](../issues/0146-shipped-class-accessor-is-matched-by-class-name.md)).
 So `ByteArray`, `StringBuilder` and `DataView`, and `TypedArray` and the ten
 typed arrays, named by their module, `TypedArraysFactory TypedArray`,
 `TypedArraysFactory Int16Array` and so on, stand as values, superclasses and
@@ -2866,7 +2869,8 @@ instance and stays untrusted input. An image of a running world
 kernel, a module instance or an `Activation`, and a crafted frame could pass
 one to the program's code. Such an image is loaded only when its host
 decides to, and decoding it still never panics; a check over each body's
-dataflow that would close the gap is open ([OPEN-WORK.md](../OPEN-WORK.md)).
+dataflow that would close the gap is open
+([issue 144](../issues/0144-running-world-image-is-trusted-no-dataflow-check.md)).
 
 Open: [issue 144](../issues/0144-running-world-image-is-trusted-no-dataflow-check.md),
 a running world's image is trusted: no dataflow check lets it be
@@ -3041,7 +3045,7 @@ nested declaration was edited, live and through an image
 older version runs is not carried: nothing reads it yet -- a method mirror
 reads the current version's methods -- and the link from a body to its
 text comes with the activation mirror that will read it
-([OPEN-WORK.md](../OPEN-WORK.md)).
+([issue 189](../issues/0189-body-has-no-link-to-declaration-text-that.md)).
 
 **A loaded program is edited from the text the image carries.** The
 loader never parses; an edit of a mixin decoded from an image assembles

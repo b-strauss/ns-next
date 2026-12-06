@@ -28,7 +28,9 @@
 > write barrier, makes closures, calls blocks, forces futures and cuts a
 > non-local return in machine code, and it exits to the interpreter
 > mainly at an error, a poll that found a request and an unwind it
-> cannot cut ([OPEN-WORK.md](../OPEN-WORK.md) lists the other exits left);
+> cannot cut
+> ([issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md)
+> lists the other exits left);
 > a body that keeps exiting is abandoned and revived by the
 > decay of its exits or by its interpreted entries, and the code zone is
 > compacted and frees the code of dead bodies, so a run that keeps
@@ -1820,9 +1822,12 @@ What it found:
   That boxing and allocation are what separates them is the reading the
   programs suggest, not a measured cause.
 
-What to look at next is in OPEN-WORK.md, "Unexplained measurements and
-unmeasured decisions": CD against CPython, the send- and object-heavy
-programs against CPython, and the comparison in containers.
+What to look at next: CD
+([issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md)), the
+send- and object-heavy programs against CPython
+([issue 241](../issues/0241-storage-is-one-send-and-object-heavy-program.md)),
+and the comparison in containers
+([issue 219](../issues/0219-the-comparison-runs-only-natively.md)).
 
 Open: [issue 219](../issues/0219-the-comparison-runs-only-natively.md),
 the comparison with Java and Python runs only natively, never in
@@ -2176,7 +2181,8 @@ their ranges. The gains are where road step 3a's profile put its costs
 no longer make a call into the system allocator per object or drop one per
 dead object, and a guard or a field is one load from the space's base rather
 than two through a slot's pointer. The three slower programs were not
-profiled, so what slows them is not known ([OPEN-WORK.md](../OPEN-WORK.md)).
+profiled, so what slows them is not known
+([issue 261](../issues/0261-mandelbrot-bench-loop-ns-and-nbody-are-slower.md)).
 
 **The first sitting** measured what each half of the branch did, against the
 same base, before the inlining fix:
@@ -2363,7 +2369,8 @@ full-collection pause is unchanged (Havlak 6.6 to 6.3 ms, DeltaBlue 3.4 to
 full collections come from survivors tenured early -- a full survivor space
 or the adaptive threshold -- or from a graph that is long-lived and rightly
 tenured, the statistics line cannot say: it reports no promoted bytes, no
-survivor occupancy and no threshold ([OPEN-WORK.md](../OPEN-WORK.md)). Its
+survivor occupancy and no threshold
+([issue 259](../issues/0259-why-havlak-still-makes-85-full-collections-cannot.md)). Its
 live-object count is not comparable across the trees either: after, it
 counts every object lying in the space, eden's dead ones not yet scavenged
 included (`bench_new.ns` reports 220,116 against 4,176).
@@ -2429,7 +2436,8 @@ zeroing, 1.5 to 2 ms on this machine, which a 1–5 ms program under `bench
 --iterations 10` shows as 3% to 7%; the full collections it no longer runs
 repay it only once it has cycled eden. A smaller eden or one pre-faulted
 when the heap is made would trade it differently, and neither was measured
-([OPEN-WORK.md](../OPEN-WORK.md)). Sieve's 5,000-element array, 40 KB, is
+([issue 258](../issues/0258-eden-first-touch-costs-short-allocating-programs-1.md)).
+Sieve's 5,000-element array, 40 KB, is
 allocated old under the 32 KiB rule, so a long Sieve run still collects in
 full, less often than before: over 1,500 runs `World::collect` holds 3.6%
 of the after tree's samples against 8.1% of the before tree's.
@@ -2911,7 +2919,8 @@ stack. Nothing re-enters the run loop from Rust ("No re-entry from Rust"
 below), so that is the front end and the compiler, whose depth the parser's
 nesting ceiling bounds, except along a chain of messages: it nests a send
 per message through its receivers, as deep as the source is long, and the
-compiler walks it by recursion ([OPEN-WORK.md](../OPEN-WORK.md)). The
+compiler walks it by recursion
+([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)). The
 suite runs the deepest nesting the parser accepts through every stage on
 libtest's default 2 MiB threads in a debug build —
 `the_deepest_module_the_parser_accepts_round_trips` and
@@ -5493,7 +5502,8 @@ and the head is as far above them as before, so the shifted symbol ids
 explain none of `bench_block.ns`'s gap. The seed did move the base's plain
 build from 17.30 to 18.53 ms, a layout change like any other. On
 `bench_new.ns` the head's plain build is again the one 3% above the rest.
-The review's two other hypotheses remain open ([OPEN-WORK.md](../OPEN-WORK.md)):
+The review's two other hypotheses remain open
+([issue 262](../issues/0262-bench-block-ns-is-4-4-slower-since.md)):
 the kernel's extra `Value`-level class object,
 which shifts every later arena index and dispatch id by one, and hardware
 counters.
@@ -5564,7 +5574,8 @@ cache's hit, since folded into `inline_cache::decided_miss`) from 909 to 926,
 growth is the same one, the new `fast_path` arm at each place `act` is inlined
 into it; that was not isolated. Storing the builtin classes in a fixed-size array rather than a
 `Vec` would drop `builtin_class`'s bounds check from each of those sites; it
-waits on a bootstrap restructuring ([OPEN-WORK.md](../OPEN-WORK.md)).
+waits on a bootstrap restructuring
+([issue 108](../issues/0108-mutator-builtin-classes-is-vec-whose-bounds-check.md)).
 
 Means in ms per layout, the four sittings pooled:
 
@@ -7084,8 +7095,9 @@ the block alignment varies; the alignment of a function's blocks other than
 six builds were made the day before from its checkout with the same flags,
 and checked unchanged by a fresh disassembly; both sides were timed in the
 same sittings. Two costs the stage leaves are open
-([OPEN-WORK.md](../OPEN-WORK.md), "Planned: performance and
-representation"): `vm::run` reloads the `Mutator` pointer from its frame
+([issue 95](../issues/0095-vm-run-reloads-mutator-pointer-from-its-frame.md),
+[issue 96](../issues/0096-builtins-execute-result-comes-back-through-store-forwarding.md)):
+`vm::run` reloads the `Mutator` pointer from its frame
 where `master` keeps it in a register, and `builtins::execute`'s result
 comes back through a stack copy written by narrow stores, which `master`
 pays as well.
@@ -7268,8 +7280,9 @@ remaining +0.9% is the return path**: the flags read of the third point,
 which the frame layout makes, and `vm::finish` and `vm::resume_caller`,
 about 550 and 340-600 samples above stage 1 in both builds profiled,
 their samples on the loads after the pop -- the top it stored, the
-popped continuation ([OPEN-WORK.md](../OPEN-WORK.md), "Unexplained measurements and
-unmeasured decisions"). Against `601a4a26`, the twenty-four programs,
+popped continuation
+([issue 250](../issues/0250-deltablueton80-is-0-9-slower-after-overlapping-register.md)).
+Against `601a4a26`, the twenty-four programs,
 three builds a side, two sittings pooled, measured a geometric mean of
 -0.17% (-0.12% and -0.21% in the sittings), no program slower with its
 builds separated, Queens and Storage faster in the second sitting.
@@ -7382,8 +7395,8 @@ other offsets within their 4 KiB pages, and RichardsTon80, which spends
 no sample in the collector, measured about 1.3% slower (+0.6% to +1.6%
 in four timings); out of line it is level. That is placement, not code
 the change runs, and a later growth of the collector's code can move those
-functions again ([OPEN-WORK.md](../OPEN-WORK.md), "Unexplained
-measurements and unmeasured decisions").
+functions again
+([issue 251](../issues/0251-send-and-return-functions-move-with-collector-code.md)).
 
 Under `NS_NEXT_STRESS_SCAVENGE`, which scavenges at nearly every
 safepoint, the walk costs about what the scavenge's own trace of the
@@ -7590,7 +7603,9 @@ into a stack slot that the merged push code reads back in sixteen bytes, a
 store-forwarding stall that holds about 6% of `bench_new.ns`'s samples and
 that removing would speed every push; and the extra word of `SendKey`
 ([dispatch.md](dispatch.md), "A send, step by step") is not isolated by a
-measurement ([OPEN-WORK.md](../OPEN-WORK.md)).
+measurement
+([issue 96](../issues/0096-builtins-execute-result-comes-back-through-store-forwarding.md),
+[issue 252](../issues/0252-sendkey-word-for-current-class-is-not-isolated.md)).
 
 What the measurement did not cover: the final measurement is one sitting,
 one machine and operating system, not idle; data layout (symbol ids, object
@@ -7966,8 +7981,8 @@ then Sieve +3.1%, `bench_while` +2.8%, Permute +2.5%, Json +2.2%,
 DeltaBlue +2.0% and Bounce +2.0%: **the interpreter is slower than
 `master`'s**, by the work stage 3 added to the run loop, the push and the
 miss path, which the bisection below narrows but does not name. It is left
-open ([OPEN-WORK.md](../OPEN-WORK.md), "Unexplained measurements and
-unmeasured decisions").
+open
+([issue 248](../issues/0248-interpreter-is-1-35-slower-than-before-stage.md)).
 
 | Source | JIT off (ms) | its builds | JIT on (ms) | its builds | Change | Builds separated |
 |---|---|---|---|---|---|---|
@@ -8312,8 +8327,8 @@ search's steps in registers. What the table still shows slower:
 - `bench_loop` (+5.1%) runs machine code instruction for instruction
   the same as at `ac680b5e`; the larger stubs before it move its body
   in the code zone, and padding the zone alone moves the same binary
-  by up to 7% ("A program in machine code measures where its bodies
-  land in the code zone" in [OPEN-WORK.md](../OPEN-WORK.md)).
+  by up to 7%
+  ([issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md)).
 - Queens (+1.2%): builds a and b of both sides lie within 0.3%; the
   gap is `ac680b5e`'s build c, about 1.5% faster than its own a and b
   in every round. What remains is the check before an interpreted
@@ -8395,8 +8410,9 @@ extra samples of its profile all lie in the zone. `bench_loop`'s -4.7%
 is the same placement going the other way: it is back at the time it
 had before "What closures in machine code moved" measured it 5.1%
 slower. Sampling the zone's placement as the builds sample `vm::run`'s
-is open ("A program in machine code measures where its bodies land in
-the code zone" in [OPEN-WORK.md](../OPEN-WORK.md)). `bench_recursion`
+is open
+([issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md)).
+`bench_recursion`
 against `master` is the fallback closure's cost described above.
 
 ### What reclamation moved
@@ -8414,8 +8430,9 @@ builds also lay their code zones out at three paddings, a none, b 208
 bytes before the stubs and 32 before the bodies, c 96 and 176
 (`NS_NEXT_ZONE_STUB_PADDING`, `NS_NEXT_ZONE_BODY_PADDING`, read at build
 time), so that its pool samples the zone's placement as it samples
-`vm::run`'s ("A program in machine code measures where its bodies land
-in the code zone" in [OPEN-WORK.md](../OPEN-WORK.md)); the two older
+`vm::run`'s
+([issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md));
+the two older
 trees predate the paddings, and their builds put the stubs and the
 bodies at one place each. Between `aed12e0c` and `5c081206` lie part 4d
 -- the zone's compaction and the freeing of dead bodies' code, the
@@ -8508,8 +8525,8 @@ by the same table.
 - `bench_megamorphic` (+2.8% against `master`) is level with t15 (+0.1%),
   which this sitting measured 2.7% slower than `master` already; its
   loop runs interpreted ("What closures in machine code moved"), and the
-  item "`bench_megamorphic.ns` since road step 5b1" in
-  [OPEN-WORK.md](../OPEN-WORK.md) keeps it.
+  issue "`bench_megamorphic.ns` since road step 5b1"
+  ([issue 99](../issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)) keeps it.
 
 **What the JIT and the collector did.** A binary of `5136aa26` built as
 build a, with a temporary print of `Interpreter::jit_statistics` and
@@ -9910,8 +9927,8 @@ timed run):
 - **Mandelbrot**'s remaining 1,268,099 act-leaf calls are integer
   operations: `byteAccumulator << 1` once a pixel (750 × 750 × 2 runs,
   1,125,000) and `bitXor:` once a byte (about 141,000) -- the bit
-  operations [OPEN-WORK.md](../OPEN-WORK.md) has templates for as an
-  item of its own. As far as the counts show, no `Float` operation
+  operations [issue 87](../issues/0087-bit-operations-stubs-shift-without-bmi2-shlx-sarx.md)
+  has templates for. As far as the counts show, no `Float` operation
   reaches a leaf or a send.
 - **NBody**'s 3,000,611 over 500,000 `advance:` calls are six a step,
   its non-`Float` sends (its `to:do:` loops' `bodies size` among them),
@@ -9929,7 +9946,7 @@ calls; a profile or a sampling of retired instructions, and a padding
 sweep for Sieve; AArch64, which runs under QEMU only, and Linux x64;
 and `master` as shipped, without `target-cpu`, so that whether
 x86-64-v2 pays on the Rust side is not measured
-([OPEN-WORK.md](../OPEN-WORK.md)).
+([issue 88](../issues/0088-whether-target-cpu-x86-64-v2-pays-on.md)).
 
 ### What Rust 1.100.0 moved
 
@@ -9995,7 +10012,8 @@ its first insert. Never inlining the equality walk instead cost Richards
 2.3%, since its `=` is hot there ("Keeping the hot path in registers").
 `execute` saves five registers now. The codegen gate did not see the
 saves, since the library's listing it reads is compiled without the
-binary's LTO and saves two there ([OPEN-WORK.md](../OPEN-WORK.md)).
+binary's LTO and saves two there
+([issue 371](../issues/0371-codegen-gate-does-not-see-what-fat-lto.md)).
 
 **Not covered**: Linux x64 and AArch64; `master` built with 1.100.0,
 which would separate the compiler's share from the edition's and the
@@ -10073,8 +10091,8 @@ moved". What each difference is:
   (Task 10), and `Vector2D`'s instantiation through the initializer
   cell (Task 8). Its time no longer goes to the interpreter: a timed
   profile counts 2,450 interpreted sends where the tree before made 66.5
-  million cache hits alone ([OPEN-WORK.md](../OPEN-WORK.md), "CD runs
-  slower on ns-next than on CPython").
+  million cache hits alone
+  ([issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md)).
 - **DeltaBlue 3.6 times, Richards and RichardsTon80 3.1 times, Havlak
   2.3 times and Json 2.0 times as fast**: the row stubs and their nodes
   (`nil == x`, a Symbol's `=`, `==`, the sizes, the bit operations), the
@@ -10127,7 +10145,7 @@ Java's lead 9.9 times on that mean (19.7 there), largest on NBody,
 
 **What still leaves machine code**, from `--trace=profile` readings of
 a release build of `8642a576` (one iteration of each program, the four of
-[OPEN-WORK.md](../OPEN-WORK.md)'s measurement items also `--timed
+the measurement items then open also `--timed
 --warm-up 1000 --measure 5000`, and the Splay driver): `Array new:`
 through the leaf stub at the send of `Array` and the mirror method leaf
 of `arrayClass:new:ifFail:`, most of the calls left in CD, DeltaBlue,
@@ -10138,7 +10156,10 @@ Splay driver, 5.6 million; `Float`'s `sin` and `cos` in CD, 25,000 an
 iteration each; `Object>>=` through `object:equals:ifFail:` in
 DeltaBlueTon80, 31,371; and Havlak's abandoned bodies, 74 abandoned
 and revived an iteration (147 before), `Som/Vector>>forEach:` entered
-interpreted 80,213 times. The items are in OPEN-WORK.md.
+interpreted 80,213 times. The items are
+[issue 83](../issues/0083-array-new-leaves-machine-code-through-two-leaf.md),
+[issue 84](../issues/0084-string-runs-through-a-leaf.md) and
+[issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md).
 
 **Not covered**: `bench_new`, `bench_new2`, `bench_newarg` and
 `bench_do`, which are not under `benchmarks/micro` (the initializer
@@ -10424,7 +10445,7 @@ L and L + 1 and the overruns of the machinery, a `pass`'s included.
   its condition and body. `Mutator::push_continuation` still takes the
   flag of the activation a continuation replaces, which the loop forwards,
   but no continuation now replaces an exempt one
-  ([OPEN-WORK.md](../OPEN-WORK.md)). The
+  ([issue 94](../issues/0094-depth-flag-continuation-push-takes-is-dead.md)). The
   mark rides on the arguments rather than in a field of its own
   because the field measured 4–8% slower ("What the trampoline moved" above);
   so a future native that activates a block with no arguments for any other
@@ -11682,8 +11703,9 @@ caches in the stream contradict "a cache records what the lookup decided; it
 never decides" and the code one mixin shares with every application of it.
 Computed goto and threading have no stable Rust form: `become`, which a
 tail-call-threaded loop needs, is experimental in Rust 1.100.0 (checked on
-2026-11-16; [OPEN-WORK.md](../OPEN-WORK.md) holds the experiment that would
-size its gain). What carries over is what all three share: constants with
+2026-11-16; [issue 103](../issues/0103-a-threaded-run-loop-through-become-is-unmeasured.md)
+holds the experiment that would size its gain). What carries over is what
+all three share: constants with
 their own opcodes, an integer immediate, sends specialized by arity, and
 everything rare or wide kept out of the common form.
 
@@ -11880,8 +11902,8 @@ Four rules keep the path in registers, and a gate holds them.
   measured at, so that it does not grow
   (`what_the_hot_path_passes_through_memory_stays_the_size_it_was_measured_at`,
   `what_a_pop_answers_stays_the_size_it_was_measured_at`), and whether to
-  lend them is open ([OPEN-WORK.md](../OPEN-WORK.md), "Three values of
-  the send, push and return path cross by value through memory").
+  lend them is open
+  ([issue 97](../issues/0097-three-values-of-send-push-and-return-path.md)).
 - **Nothing larger is moved through a `Result`, an `enum` or a `match`
   there; it is lent.** The activation header is built once, in
   `Mutator::push_placed`'s callers, and lent `&mut` to `push_above` and
@@ -12369,11 +12391,12 @@ a generated JIT is two implementations of every instruction, which drift.
 The interpreter would instead be emitted by the macro assembler road step
 8 builds. It is decided only once the instruction set and the frame
 layout settle and that macro assembler exists
-([OPEN-WORK.md](../OPEN-WORK.md), "Open design questions").
+([issue 222](../issues/0222-whether-the-interpreter-tier-is-generated.md)).
 Before that, a tail-call interpreter -- a handler per instruction, each
 ending in a guaranteed tail call to the next, which Rust gives only with
 `become`, unstable in Rust 1.100.0 (November 2026) -- would measure the gain of fixed
-registers without a generated tier (the same question in OPEN-WORK.md).
+registers without a generated tier
+([issue 103](../issues/0103-a-threaded-run-loop-through-become-is-unmeasured.md)).
 
 Steps 1 to 6 of the road give a very good interpreter on a modern object
 representation; road step 8 reaches Cog's class, and road step 9 Strongtalk's and
@@ -13136,8 +13159,8 @@ and with it; a compaction moves each copy on its own and judges the pair
 by its more used copy, since the cells and the row raise the optimized
 code's usage (`jit/zone.rs`). A compaction that frees a live body clears
 its budget row (`Heap::forget_optimization_budget`), which its next
-compile arms afresh ([OPEN-WORK.md](../OPEN-WORK.md), "A compaction that
-frees a live body forgets the optimization budget it spent").
+compile arms afresh
+([issue 332](../issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md)).
 `--jit-statistics` prints the tier's counters: requests, bodies
 optimized and customized copies, the compile time, optimized exits, of
 them the deopt stress mode's forced exits and the traps, abandoned
@@ -16345,7 +16368,8 @@ or more, and a result to box with eden full. The goldens under
   `prior-art/opensmalltalk-vm/src/spur64.cog/cogitX64WIN64.c:15432-15497`),
   not code inline at every arithmetic site: a site stays the size of a
   send, and the stub, about 455 bytes on x64, is shared by every site
-  of its row (30 stubs, about 14 KB a zone; [OPEN-WORK.md](../OPEN-WORK.md)
+  of its row (30 stubs, about 14 KB a zone;
+  [issue 89](../issues/0089-each-float-row-stub-carries-its-own-copy.md)
   has the shared tail that would shrink them).
 - **Optimized code computes a `Float` operation as a tagged node.** A
   type-case arm on a `Float` receiver whose callee is a float row is a
@@ -16425,8 +16449,8 @@ or more, and a result to box with eden full. The goldens under
   check, no feature selection in the macro assembler, and no stress
   mode for base forms; templates for `Integer`'s bit operations, and
   whether BMI2's `shlx` and `sarx` and `lzcnt` pay for a detection,
-  are an item of their own ([OPEN-WORK.md](../OPEN-WORK.md), "Planned:
-  performance and representation").
+  are an issue of their own
+  ([issue 87](../issues/0087-bit-operations-stubs-shift-without-bmi2-shlx-sarx.md)).
 
 Open: [issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
 an `IntegerBinary` with a mixed operation answers no known kind;

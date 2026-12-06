@@ -370,11 +370,19 @@ from its access modifier, or `class` when it has none; either is `nil`
 when the code was built without its source. Mirrors read private and
 protected members alike, as both prior arts' do (`Mirrors.ns:1628`,
 `prior-art/newspeak/MirrorsForSqueak.ns:1220-1222`): holding the
-capability is the access check. Not in this step, each an item of
-[OPEN-WORK.md](../OPEN-WORK.md): `evaluate:`, `perform:`, `instances`,
-`referringObjects`, the activation and thread mirrors, metadata (§4.3), a
-lazy slot's value through `getSlot:`, and the indexed elements of an
-`Array` or a `String` in `slots`.
+capability is the access check. Not in this step, each an issue:
+`evaluate:` and `perform:`
+([issue 190](../issues/0190-an-object-mirror-cannot-evaluate-or-perform.md)),
+`instances` and `referringObjects`
+([issue 191](../issues/0191-class-mirror-has-no-instances-and-object-mirror.md)),
+the activation and thread mirrors
+([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)),
+metadata (§4.3;
+[issue 142](../issues/0142-no-mirror-answers-a-declaration-metadata.md)), a
+lazy slot's value through `getSlot:`
+([issue 192](../issues/0192-object-mirror-getslot-refuses-lazy-slot-name.md)),
+and the indexed elements of an `Array` or a `String` in `slots`
+([issue 193](../issues/0193-objectmirror-slots-lists-no-indexed-elements.md)).
 
 **A mirror sends its reflectee nothing** (`r[semantics.reflection.mirrors]`).
 An object mirror's `getClass`,
@@ -1379,7 +1387,8 @@ the user on 2026-11-22 (1 to 8) and 2026-11-27 (8's interface, 9, 10 and
    module lists -- `ns-cli`'s `known_modules`, the trace filter, the DAP
    agent -- which learn no module from source; wiring a new module into
    either, and a class object of one made by Newspeak code, are batch
-   C's ([OPEN-WORK.md](../OPEN-WORK.md)).
+   C's ([issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md),
+   [issue 185](../issues/0185-module-declared-from-source-is-no-module-of.md)).
 8. **`installAtomically:` installs several builders as one.** Each
    builder's operations are spliced into its module's text in the order
    given, the builders of one module composing on one text; every module
@@ -1583,10 +1592,11 @@ the texts of two declarations and the splice around multi-byte text
 entry, whose key does not name N, with a lookup made without N's private
 member, which the global entry of the same send is checked with, and
 skips megamorphic sites, sites of loose ranges and entries whose key no
-live object has. What the batch leaves open is in
-[OPEN-WORK.md](../OPEN-WORK.md): an install from inside a clause of a
-creation in progress, a re-parenting onto or off a builtin with a native
-representation, and a debugger evaluation at the collection's safepoint.
+live object has. What the batch leaves open: an install from inside a
+clause of a creation in progress, a re-parenting onto or off a builtin
+with a native representation, and a debugger evaluation at the
+collection's safepoint
+([issue 186](../issues/0186-no-test-pins-debugger-evaluation-at-install-collection.md)).
 
 Open: [issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md),
 a whole application cannot be developed in the debugger from an empty
@@ -1643,7 +1653,7 @@ goes through `build` then `load` again.
   body for its text -- a method mirror reads the current version's
   methods -- so an image carries the texts of the rows it writes, and the
   link from a body to its text comes with the activation mirror that will
-  read it ([OPEN-WORK.md](../OPEN-WORK.md)).
+  read it ([issue 189](../issues/0189-body-has-no-link-to-declaration-text-that.md)).
 
 Edit-and-continue is then a special case: a mirror on the suspended activation,
 plus a method replacement, plus the ability to resume.

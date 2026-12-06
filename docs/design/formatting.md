@@ -561,8 +561,8 @@ permissions and replaces a symlink with a file.
 ## What is deliberately not done
 
 - **Range formatting and formatting on type** (`textDocument/rangeFormatting`,
-  `onTypeFormatting`) -- left open ([OPEN-WORK.md](../OPEN-WORK.md),
-  "Planned: editor support and the analyzer").
+  `onTypeFormatting`) -- left open
+  ([issue 202](../issues/0202-language-server-has-no-range-formatting-and-no.md)).
 - **Wrapping comments.** A comment's text is the author's; only its
   indentation moves.
 - **Normalising literals.** A literal keeps its spelling (rule 18).
@@ -570,8 +570,9 @@ permissions and replaces a symlink with a file.
   and options of any kind.
 
 The known limits of the layout -- a long tail on a hugged block's `]` line,
-a group breaking where breaking does not shorten the line -- are in
-[OPEN-WORK.md](../OPEN-WORK.md), "Known defects and gaps".
+a group breaking where breaking does not shorten the line -- are
+[issue 319](../issues/0319-long-tail-on-hugged-block-line-can-pass.md) and
+[issue 320](../issues/0320-formatter-may-break-group-where-breaking-does-not.md).
 
 ## Prior art
 

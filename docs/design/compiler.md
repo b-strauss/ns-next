@@ -1400,7 +1400,7 @@ reserves anything for it ([image-format.md](image-format.md),
 | Literals and constants per body | none | each is an instruction, so the instruction limit bounds them; a table past 16 bits takes the wide form | 152 table literals (`LanguageUiDescriptionRegistry.ns`) |
 | Slots per class | none | an `own_index` is a `u32`, and an object's word count has an overflow word | 147 (`NewspeakGrammar.ns`) |
 | Cascade length | none | a cascade holds one receiver register, and the instruction limit bounds its messages | 86 (`Browsing.ns`) |
-| Message chain length | none | every length is valid Newspeak, and the instruction limit bounds it. The compiler still recurses along a chain and overflows at about 20,000 links, so the instruction limit is not yet the real bound there (`OPEN-WORK.md`) | 17 (`NewspeakGrammar.ns`) |
+| Message chain length | none | every length is valid Newspeak, and the instruction limit bounds it. The compiler still recurses along a chain and overflows at about 20,000 links, so the instruction limit is not yet the real bound there ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)) | 17 (`NewspeakGrammar.ns`) |
 | String and symbol literal length | none | only the module's size, which a `Span`'s `u32` offsets bound, and the image's `u32` length | 36,775 bytes (`DeploymentManager.ns`) |
 
 The instruction limit keeps every instruction index, jump target and table
@@ -1409,7 +1409,8 @@ does not bound the code of a nested inlined conditional. That conditional's
 fallback closure compiles its blocks again, which multiplies the bodies and
 call sites of one code family with each level of nesting, but each body
 stays small: about 17 instructions in the ten-deep construct of
-`OPEN-WORK.md`. So a small source can compile to a family of a million
+[issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md).
+So a small source can compile to a family of a million
 bodies that no limit on one body refuses. With the argument limit, an
 argument count fits a byte, and every program that compiles can be
 packaged. The clause limit
@@ -1821,7 +1822,8 @@ it does a `SendPublic` and only hands `push_step` the fact that it was one.
 No continuation replaces an exempt activation: `Mutator::push_continuation`
 still takes a flag that would carry the exemption over from the activation
 it replaces, which the VM forwards from the popped entry, but nothing that
-pushes through it now pops an exempt one ([OPEN-WORK.md](../OPEN-WORK.md)). `&` and
+pushes through it now pops an exempt one
+([issue 94](../issues/0094-depth-flag-continuation-push-takes-is-dead.md)). `&` and
 `|` share `and:`'s and `or:`'s native, so their block carries the mark as
 well, but no lowering emits a `SendInlinable` for them, since `recognize` does
 not accept them ([execution.md](execution.md), "The depth limit").

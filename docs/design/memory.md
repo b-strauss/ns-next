@@ -435,7 +435,8 @@ file next starts from a list rather than from rediscovery.
   `&Heap` borrow, and the borrow checker enforces the rest.
   Whether to lend the encoder its
   records, or `LargeInteger` arithmetic its operands, is a measurement
-  ([OPEN-WORK.md](../OPEN-WORK.md)); the encoder is not on a measured path.
+  ([issue 123](../issues/0123-largeinteger-arithmetic-copies-its-operands-digits-out.md));
+  the encoder is not on a measured path.
 
 Open: [issue 269](../issues/0269-whether-batching-two-heap-accessor-calls-still-pays.md),
 whether batching two heap accessor calls still pays is unmeasured.
@@ -1493,7 +1494,7 @@ least three bytes longer per class it names than counted, each record's
 ratio above is an upper bound: a metaclass record is at least 23 bytes for
 its 112, 4.9x, and 5.9x and 6.3x with the decoder's tables. The bounds stay
 safe; tightening the record figures in the doc comment and here together is
-open ([OPEN-WORK.md](../OPEN-WORK.md)).
+open ([issue 393](../issues/0393-amplification-bound-of-rejected-load-counts-records-with.md)).
 
 **So the transient peak of a rejected load is about 8x of the graph
 section's bytes in a release build (a graph of one-byte values, one that is
@@ -2212,7 +2213,7 @@ young object, so
 neither pass needs the write barrier; a program's store into a weak slot
 takes it like every store (`Heap::weak_array_set_element`). The finalizer
 is held and never run until the actors' event loop gives it a turn to run
-in ([OPEN-WORK.md](../OPEN-WORK.md)).
+in ([issue 197](../issues/0197-an-ephemeron-finalizer-is-held-and-never-run.md)).
 
 **The canonical symbol table is weak** (`canonical_symbols`,
 `Heap::prune_canonical_symbols`; `r[vm.heap.symbol-canonical]`). As a strong
@@ -2354,7 +2355,9 @@ answers with the Ephemeron's refusal of a value as its key).
   never a number, so no tag is added, and the decoder interns every text
   of an image's symbol table: a program-made symbol an image carries
   becomes permanent at load (`r[image.load.symbols]`), bounded by the images
-  loaded ([OPEN-WORK.md](../OPEN-WORK.md); `tests/image.rs`'s
+  loaded
+  ([issue 327](../issues/0327-program-made-symbol-image-carries-becomes-permanent-at.md);
+  `tests/image.rs`'s
   `an_image_keeps_a_program_made_symbol`).
 
 **The table of reified mixins is weak** (`mixin_objects`,
@@ -3576,7 +3579,8 @@ objects lie end to end from the region's start up to its top.
   `std::alloc::handle_alloc_error`, as a failed `Vec` push does, so
   allocation stays infallible and no hot path carries a `Result`
   (decided with the user on 2026-10-03). A Newspeak-level out-of-memory
-  error is open ([OPEN-WORK.md](../OPEN-WORK.md)).
+  error is open
+  ([issue 289](../issues/0289-running-out-of-memory-aborts-the-process.md)).
 - **No page is protected, in either build** (decided with the user on
   2026-10-03, and kept for the nursery on 2026-10-04). The accessors lend
   only `[0, old top)`, so a stale offset at or above the top -- into the
@@ -3586,7 +3590,8 @@ objects lie end to end from the region's start up to its top.
   build poisons what a scavenge vacates instead ("Finding a missed
   barrier: the scavenge stress mode"). Protecting the vacated pages pays
   when code dereferences addresses itself, which is road step 8's
-  generated code; it is open until then ([OPEN-WORK.md](../OPEN-WORK.md)).
+  generated code; it is open until then
+  ([issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md)).
 - **The space belongs to a `Heap`**, never to a thread or the process,
   because an actor is meant to be a per-heap scope
   ([liveness-and-reflection.md](liveness-and-reflection.md)).
@@ -3677,7 +3682,7 @@ road step 4's constants await the user's confirmation.
 - **Every nursery region keeps 264 bytes free past what it fills**
   (`REGION_SLACK`, `8 * 33`), so that the move stress mode's shift of up
   to 256 bytes never pushes an object out of its region (chosen by the
-  plan; [OPEN-WORK.md](../OPEN-WORK.md)).
+  plan; [issue 260](../issues/0260-road-step-4-constants-await-confirmation.md)).
 - **The nursery is committed whole when the heap is made**, with the old
   space's first 256 KiB (chosen by the plan); the old space grows as "The
   trigger and the growth policy" says.
@@ -4033,7 +4038,7 @@ Decided with the user on 2026-10-04:
    (HotSpot's `TargetSurvivorRatio=50`, `MaxTenuringThreshold=15`). The
    sizes are measured in [execution.md](execution.md), "What generations
    moved"; what a smaller eden would trade is open
-   ([OPEN-WORK.md](../OPEN-WORK.md)).
+   ([issue 258](../issues/0258-eden-first-touch-costs-short-allocating-programs-1.md)).
 4. **An image load tenures once, between the shipped-name section and the
    graph pass.** Spur, Primordial Soup, Strongtalk and HotSpot's CDS all
    load into a heap that holds nothing young; here the bootstrap's objects
@@ -4051,7 +4056,7 @@ change and each stated where it is built above: eden's 512 KiB reserve,
 the eden-spent rule, `REGION_SLACK`, the old space's first commit past the
 nursery, a scavenge that leaves resolved futures alone, and the
 remembered-set verification under the stress mode only
-([OPEN-WORK.md](../OPEN-WORK.md)).
+([issue 260](../issues/0260-road-step-4-constants-await-confirmation.md)).
 
 ## Inline allocation
 
@@ -4226,7 +4231,8 @@ needs no probe; a larger one is asked of `Heap::fields_fit`, as a
 error ("… cannot allocate an Array of … elements"). That probe cannot
 tell whether an overcommitting system will later grant the pages, and it
 compares the object against the old space's size rather than its free
-room ([OPEN-WORK.md](../OPEN-WORK.md)).
+room ([issue 287](../issues/0287-program-chosen-size-can-get-process-oom-killed.md),
+[issue 288](../issues/0288-large-array-bytearray-or-weakarray-that-fits-old.md)).
 
 Open: [issue 115](../issues/0115-two-sites-still-build-vec-before-they-allocate.md),
 two sites still build a `Vec` before they allocate;
@@ -4456,7 +4462,7 @@ moved".
   2026-10-03). The accessors lend only `[0, old top)`, so a stale offset at or
   above the top already finds no word; the protection pays when code
   dereferences addresses itself, which is road step 8's baseline JIT
-  ([OPEN-WORK.md](../OPEN-WORK.md)).
+  ([issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md)).
 - **A missed write barrier is found by verification and poisoning, not by
   page protection** (decided with the user on 2026-10-04): the scavenge
   stress mode verifies the remembered set before each scavenge it runs, as
@@ -4486,7 +4492,7 @@ moved".
   failed `Vec` push does, through `std::alloc::handle_alloc_error` (decided
   with the user on 2026-10-03). Allocation stays infallible, so no hot path
   carries a `Result`; a Newspeak-level out-of-memory error is open
-  ([OPEN-WORK.md](../OPEN-WORK.md)).
+  ([issue 289](../issues/0289-running-out-of-memory-aborts-the-process.md)).
 - **A `ByteArray`'s data lie at a 32-byte address, through a reserve of
   three words that every mover realigns** (decided with the user on
   2026-10-12, built on 2026-10-13): AVX2's width, so no 32-byte load

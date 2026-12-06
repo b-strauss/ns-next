@@ -620,7 +620,8 @@ after it:
 
 There is no `@deprecated`, no `@since`, `@author` or `@version`, and no
 `[Name]` link: a reference stays in backticks until go to definition
-exists (`OPEN-WORK.md`, "Planned: editor support and the analyzer").
+exists ([issue 203](../issues/0203-language-server-has-no-go-to-definition-and.md),
+[issue 208](../issues/0208-a-doc-comment-cannot-link-to-a-declaration.md)).
 
 **The sections.** The hover and the rendered view show the known tags after
 the description as the platform's section table, the one Java's rendered
@@ -1280,7 +1281,7 @@ the plugin bundles the analyzer and takes `ns-next` from the settings,
 and when the two differ, the library's text -- the runtime's -- matches
 no shipped text of the analyzer's, `Kernel.ns` is answered as an
 ordinary module, and its breakable lines are only approximate
-(`docs/OPEN-WORK.md`).
+([issue 316](../issues/0316-core-library-breakable-lines-need-analyzer-and-ns.md)).
 
 The answer is compiled on a worker thread of its own, which the server
 spawns at the first request and asks synchronously, handing it the
@@ -1313,8 +1314,7 @@ exact answer; and below what the worker's stack holds: it reserves
 compiles a chain of 80,000 and overflows below 100,000. Pinned by
 `a_chain_past_the_cap_answers_null_lines_and_the_server_serves_on`. The
 guard goes when the compiler takes a chain link by link
-([OPEN-WORK.md](../OPEN-WORK.md), "A valid method whose body is one long
-chain of messages aborts `ns-next run`").
+([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
 
 Open: [issue 316](../issues/0316-core-library-breakable-lines-need-analyzer-and-ns.md),
 the core library's breakable lines need the analyzer and `ns-next` to be
@@ -2114,7 +2114,8 @@ module's ("Breakable lines") -- provided the bundled analyzer and the
 settings' `ns-next` are the same build, since only then is the library's
 text, the runtime's, one of the analyzer's shipped texts; a library of
 another build is answered as ordinary modules, its breakable lines
-approximate (`docs/OPEN-WORK.md`).
+approximate
+([issue 316](../issues/0316-core-library-breakable-lines-need-analyzer-and-ns.md)).
 
 **Pruning.** Every use of a fingerprint directory -- a look that shows
 it, a debug session against it -- sets the time of the marker

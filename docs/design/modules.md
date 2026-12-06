@@ -67,7 +67,8 @@ that changes its id or version changes the identity of the same module
 path ends in `.ns`, a one-file program's too, so `ns-next run Solo.txt` is
 refused ([image-format.md](image-format.md), "Packaging"). A module on
 another drive or share than the project has no path relative to it and is
-refused ([OPEN-WORK.md](../OPEN-WORK.md)); a verbatim path, `\\?\C:\…`,
+refused ([issue 334](../issues/0334-a-module-on-another-drive-is-refused.md));
+a verbatim path, `\\?\C:\…`,
 lies on the drive its plain form names. SOMns
 identifies a module the same way, by its path relative to a base directory
 and its class's name (`prior-art/somns`, `MixinDefinition.java:865-889`),
@@ -158,7 +159,8 @@ lexer does not change -- metadata are comments lexically -- and the
 formatter keeps them
 where they are, which it does already: a factory of many annotated
 parameters breaks one keyword a line (formatting rule 3). Exposing metadata
-through the mirrors, as §4.3 asks, is open ([OPEN-WORK.md](../OPEN-WORK.md)).
+through the mirrors, as §4.3 asks, is open
+([issue 142](../issues/0142-no-mirror-answers-a-declaration-metadata.md)).
 
 **7. What a factory parameter expects is documentation only.**
 

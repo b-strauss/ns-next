@@ -60,7 +60,8 @@ the records. An ordinary synchronous send is untouched.
   `r[semantics.actor.remote-representation]`).
 - How a turn waits for a promise is open: callbacks and pipelining as
   Bracha and E have them, `await`, or a parked stack
-  (`docs/OPEN-WORK.md`, the actors' entry; `docs/design/specification.md`,
+  (`docs/issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md`;
+  `docs/design/specification.md`,
   "The second batch's deviations", decision 4).
 - Values are built and all four of §3.1.1's conditions enforced; every
   shipped module root is `= Value`, and the platform is a value

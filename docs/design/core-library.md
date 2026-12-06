@@ -335,7 +335,7 @@ any other message: inlining without a guard would skip the lookup of
 conditionals, would need a guard on the receiver and the send as its
 fallback ([compiler.md](compiler.md)). Whether that pays is to be decided
 by measuring the Are We Fast Yet benchmarks, which loop with both
-([OPEN-WORK.md](../OPEN-WORK.md)). The increment is `current + step`
+([issue 110](../issues/0110-to-do-and-to-by-do-are-sent.md)). The increment is `current + step`
 rather than Primordial Soup's `step + current`. An `Integer` receiver
 with a `Float` bound or step counts too, since an integer's arithmetic
 and ordering meet a `Float` argument: `1 to: 2 by: 0.5 do:` answers `1`,
@@ -1417,7 +1417,8 @@ and `-1 << 63` is exactly `-2^63`, beyond 61 bits and so a `LargeInteger`
 count raises an error that says the count must be non-negative. A result
 whose digits cannot be reserved raises "cannot allocate" rather than
 aborting: `ArbitraryInteger::shift_left` reserves with `try_reserve_exact`,
-the probe a large `Array new:` makes too, because the count is the program's ([OPEN-WORK.md](../OPEN-WORK.md)
+the probe a large `Array new:` makes too, because the count is the program's
+([issue 287](../issues/0287-program-chosen-size-can-get-process-oom-killed.md)
 says what that does not yet cover). `0 << n` answers `0` without
 allocating. The selector and its meaning are Primordial Soup's
 (`prior-art/primordialsoup/newspeak/KernelForPrimordialSoup.ns:1599`).
@@ -1443,7 +1444,8 @@ sign tests read the digits in place (`Heap::with_large_integer`), and
 arithmetic copies both operands out into `ArbitraryInteger`s
 (`Heap::large_integer`) and allocates its result through
 `Mutator::new_integer`; lending the operands to the arithmetic as well is
-open work ([OPEN-WORK.md](../OPEN-WORK.md)). That is why the arithmetic is
+open work ([issue 123](../issues/0123-largeinteger-arithmetic-copies-its-operands-digits-out.md)).
+That is why the arithmetic is
 ns-next's own rather than a crate's: a crate's numbers live in its own `Vec`
 in the Rust heap, which is the payload split the object layout removed, and
 every operation would copy between the two. The
@@ -1493,7 +1495,8 @@ and algorithm D -- first chosen, so that multiplying and dividing very long
 operands does not stay at Toom-3's and algorithm D's cost. **Not taken:**
 `num-bigint`'s divide-and-conquer radix conversion, so `printString` of an
 integer of *n* digits costs time quadratic in *n*
-([OPEN-WORK.md](../OPEN-WORK.md)). The adapted code is checked against
+([issue 120](../issues/0120-largeinteger-prints-and-parses-in-time-quadratic-in.md)).
+The adapted code is checked against
 `i128`, against schoolbook multiplication across every threshold
 (`every_algorithm_agrees_with_schoolbook` in `multiplication.rs`, beside
 the transform's and the division's own cross-checks), against values
@@ -1553,7 +1556,8 @@ class `Fraction`. This is a bug"), and it names the open design question —
 whether a user chooses the numeric implementation — rather than settling it.
 ns-next settles it with a class of its own for exact decimals, `Decimal`,
 and a literal of its own, `2.50s`, both a gap until a batch builds them
-(`r[semantics.gap.decimal]`; [OPEN-WORK.md](../OPEN-WORK.md)).
+(`r[semantics.gap.decimal]`;
+[issue 139](../issues/0139-decimal-and-its-literal-are-not-built.md)).
 
 ## A NaN equals a NaN
 
@@ -2111,7 +2115,9 @@ The levels `IndexedCollection` adds under `Array`, `ByteArray` and
 The mixin's range helpers check a non-Integer bound through `Array`'s
 range leaf, on an empty `Array` made for the check, so that the texts are
 `Array`'s; that error's receiver is that `Array`, not the collection the
-program sent to ([OPEN-WORK.md](../OPEN-WORK.md)). A user subclass of
+program sent to
+([issue 303](../issues/0303-indexedcollection-range-checks-refuse-non-integer-bound-with.md)).
+A user subclass of
 `Array` reaches the mixin's methods through `super` like any other
 (`goldens/library/builtin-subclass/a_subclass_of_array_takes_the_sequence_protocol`).
 
@@ -2155,7 +2161,7 @@ sequence protocol, and `Collection`'s:
   requires an Integer, a ByteArray or a String, got …", as the canonical
   implementation refuses it where the design was silent. A `String` needle
   is encoded again at every candidate position
-  ([OPEN-WORK.md](../OPEN-WORK.md)).
+  ([issue 127](../issues/0127-string-needle-is-encoded-again-at-every-candidate.md)).
 - **`replaceFrom:to:with:startingAt:`** takes a `ByteArray` or a `String`
   as its source in its leaf and is right when source and receiver overlap
   (`memmove`); `,` takes either and answers a `ByteArray`. Any other
@@ -2167,7 +2173,8 @@ sequence protocol, and `Collection`'s:
   `ByteArray` among the values; a content hash on a mutable object would
   move under a `Map`'s key. `printString` is `Object`'s, "an Object", as
   `Array`'s is, so a refusal text built in Newspeak renders a `ByteArray`
-  argument that way ([OPEN-WORK.md](../OPEN-WORK.md)).
+  argument that way
+  ([issue 302](../issues/0302-object-printstring-answers-object-for-every-object-whose.md)).
   `isKindOfByteArray` and `isKindOfCollection` answer `true`.
 - **Not adopted:** `asString` and `copyStringFrom:to:` (`String fromUtf8:`
   instead), `copyByteArrayFrom:to:` (`copyFrom:to:` already answers a
@@ -2268,7 +2275,8 @@ Decided with the user on 2026-10-12:
   `Uint8Array` is all but empty, a view of width one whose elements are a
   `ByteArray`'s, kept so that the family is whole. Not built:
   `Uint8ClampedArray` (JavaScript's canvas case) and `Float16Array` (Rust
-  has no stable `f16`; with the GPU API, [OPEN-WORK.md](../OPEN-WORK.md)).
+  has no stable `f16`; with the GPU API,
+  [issue 137](../issues/0137-typed-arrays-have-no-float16array-bulk-leaves-or.md)).
 - **A view over a whole `ByteArray`.** `new: size` allocates a zero-filled,
   aligned `ByteArray` of `size` × the width, a size that is no `Integer`,
   is negative or cannot be allocated being an `ArgumentError` carrying the
@@ -2418,7 +2426,8 @@ and none leaves a half-changed state: `at:put:`, `add:` and
 `describe`, and `String`'s own `startsWith:` already did the same, so
 `ByteArray withAll: {'x'}` says "withAll: requires an Integer from 0 to
 255, got 'x'", where a leaf's text says `got the String "x"`; unifying the two forms is open with the `printString` of a
-`ByteArray` ([OPEN-WORK.md](../OPEN-WORK.md)).
+`ByteArray`
+([issue 302](../issues/0302-object-printstring-answers-object-for-every-object-whose.md)).
 
 The goldens are under `goldens/library/` -- `byte-array/`, `string/`
 (`a_string_converts_to_and_from_utf8`,
@@ -2645,7 +2654,7 @@ fired ephemeron to a finalization process through a semaphore, and
 JavaScript, whose `FinalizationRegistry` runs between turns, all answer it
 with a scheduler ns-next does not have. The slot is there so that the API
 is whole, and running it comes with the actors' event loop
-([OPEN-WORK.md](../OPEN-WORK.md)).
+([issue 197](../issues/0197-an-ephemeron-finalizer-is-held-and-never-run.md)).
 
 **A user subclass gets no payload**, as of every builtin ("The shape of a
 kernel method" below). `allocate_for_factory` (`interpreter/instantiate.rs`)
@@ -2693,7 +2702,7 @@ which the mirror leaves, the image encoder and the tests use. That is so
 that an ordinary object's slot pays nothing for the format (decided with
 the user on 2026-10-16): accessors that took both formats cost Havlak,
 CD and DeltaBlueTon80 0.7 to 1.7%, in the mutator rather than the
-collectors ([OPEN-WORK.md](../OPEN-WORK.md)).
+collectors.
 The slots an `Ephemeron` declares are therefore reached only by its
 leaves, and its instantiation writes none of them: they have no
 initializer.
@@ -3653,8 +3662,8 @@ sources makes the artifact stale, and the task builds and writes it. A
 process whose generation would refuse runs the task all the same, so that
 the gate refuses with it. A release binary built without the artifact
 boots from source too, which a later packaging has to rule out
-([OPEN-WORK.md](../OPEN-WORK.md), "A release binary without the embedded
-shipped code boots from source"). The tests in `shipped_code/mod.rs` run in
+([issue 102](../issues/0102-release-binary-without-embedded-shipped-code-boots-from.md)).
+The tests in `shipped_code/mod.rs` run in
 the `commit` gate: `the_optimized_boot_decodes_the_embedded_code` fails
 when the artifact is missing or stale, saying to run
 `cargo xtask shipped-code` -- a bare `cargo nextest run` without it is red, the gate
@@ -4733,8 +4742,8 @@ needs a name for.
   size is the program's and an abort is not catchable: a length below the
   large-object threshold is allocated young, where eden is committed, and
   a larger one is probed by `Heap::fields_fit`, as a `ByteArray`'s size
-  is ([OPEN-WORK.md](../OPEN-WORK.md) says what that probe does not yet
-  cover). The array is allocated nil-filled with nothing built beside it
+  is ([issue 288](../issues/0288-large-array-bytearray-or-weakarray-that-fits-old.md)
+  says what that probe does not yet cover). The array is allocated nil-filled with nothing built beside it
   ([memory.md](memory.md), "Arrays without a `Vec`"). A `List` over a fixed array needs a sized array; this is what
   it grows into.
 - **`CollectionsFactory.ns`, built**, in the factory pattern ("The
@@ -4846,8 +4855,9 @@ needs a name for.
   table and every probe ends at an empty bucket. `hashtable_ ::= rehash` is a
   `lazy` slot (§6.3.3), so the table is rebuilt from `data_` whenever it
   is `nil`; that an image writes a lazy slot's value, where §6.3.3 intends
-  it never be persisted, is [OPEN-WORK.md](../OPEN-WORK.md)'s "Whether an
-  image carries a lazy slot's value". A lookup answers the key's index in
+  it never be persisted, is
+  [issue 234](../issues/0234-an-image-writes-a-lazy-slot-value.md). A
+  lookup answers the key's index in
   `data_`, so that no operation reads the table twice. `removeKey:`
   overwrites the key in `data_` with `data_` itself, and the key's bucket
   stays in the probe chain as a tombstone that lookups pass. The public
@@ -5054,8 +5064,9 @@ and `=` inline, the tables were filled by `whileTrue:` and the data array
 became the removed mark. The remainder is the read of a private slot per
 element, a getter send in this VM, and the modification check after every
 block, which is all of DeltaBlue's loss; it was accepted with the user on
-2026-10-10, and the ways out are [OPEN-WORK.md](../OPEN-WORK.md)'s "The
-collections' remaining cost". The Are We Fast Yet benchmarks have since
+2026-10-10, and the ways out are
+[issue 273](../issues/0273-collections-remaining-cost-havlak-6-3-and-deltablue.md)'s.
+The Are We Fast Yet benchmarks have since
 taken the SOM collection library of their own
 (`benchmarks/are-we-fast-yet/newspeak/Som.ns`), as every Are We Fast Yet
 port does, so none of them measures these collections any longer.
@@ -5385,7 +5396,8 @@ a result's class by `(ObjectMirror reflecting: x) getClass name`, a chain
 of metaclasses by `isMeta` and `name`, the identity of class objects by a
 class mirror's `=` -- but not that `Metaclass` refuses instantiation, since
 a mirror reached by navigation does not hand `Metaclass` out; those
-goldens are not written yet ([OPEN-WORK.md](../OPEN-WORK.md)).
+goldens are not written yet
+([issue 392](../issues/0392-reflective-checks-of-representation-are-not-in-goldens.md)).
 
 Open: [issue 392](../issues/0392-reflective-checks-of-representation-are-not-in-goldens.md),
 the reflective checks of the representation are not in goldens.
@@ -5722,7 +5734,9 @@ RandomTests and ActivationMirrorTesting need mirror protocol, `DateTime`,
   hierarchy, decided with the user on 2026-11-24, turns `Collection` into
   a mixin applied to `Object` and to `Value`
   ([specification.md](specification.md), "The second batch's
-  deviations", decision 3; [OPEN-WORK.md](../OPEN-WORK.md)). Leaves stand where Primordial Soup has
+  deviations", decision 3;
+  [issue 140](../issues/0140-tuple-literal-is-mutable-array-and-read-only.md)).
+  Leaves stand where Primordial Soup has
   primitives -- `Array`'s `copyFrom:to:` and
   `replaceFrom:to:with:startingAt:`, `String`'s two searches and
   `withAll:`, and the kernel-private activation's `methodName` for

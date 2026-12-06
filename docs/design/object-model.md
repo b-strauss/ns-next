@@ -3061,7 +3061,8 @@ bypasses the check.
 **What the shape cost.** Measured against master (`4c6fe489`) and between
 the tasks, three pinned release builds a side: every program within noise,
 `bench_megamorphic.ns` at +1.3-2.1%, at the edge of build noise and not
-diagnosed ([OPEN-WORK.md](../OPEN-WORK.md), "Next"). Two shapes measured
+diagnosed ([issue 99](../issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)).
+Two shapes measured
 worse and were not built. Any heap read inlined into `act`'s slot arm slowed
 every slot accessor, public ones included, by 7-11%, so the check is out of
 line. Without the verified pair a site whose entry recorded one class's
@@ -3390,16 +3391,17 @@ Squeak uses `become:` often, on few objects; Strongtalk is eager too, its
 `oopPrimitives::become` two-way and deoptimizing every process first
 (`prior-art/strongtalk/vm/prims/oop_prims.cpp:60-77`). Lazy forwarding can
 be added later behind the same bulk-forward seam, if a measurement shows
-`become:` frequent ([OPEN-WORK.md](../OPEN-WORK.md), "Open design
-questions"). The cost accepted is that a change of one object's class to a
+`become:` frequent
+([issue 228](../issues/0228-become-is-an-eager-bulk-forward.md)). The cost
+accepted is that a change of one object's class to a
 class of another shape would pay a whole walk for one object. The canonical
 Newspeak's `ObjectMirror>>setClass:` forwards nothing: it calls
 `changeClassOf:to:`, which rewrites the class word in place
 (`prior-art/newspeak/MirrorsForSqueak.ns:1364-1366`), and Primordial Soup
 offers no `setClass:` at all, its tests of it empty
 (`prior-art/primordialsoup/newspeak/MirrorTesting.ns:772-775`). A
-shape-changing `setClass:` is deferred beyond road step 5b2a (`OPEN-WORK.md`,
-"Reflection beyond road step 5b2a").
+shape-changing `setClass:` is deferred beyond road step 5b2a
+([issue 227](../issues/0227-no-setclass-changes-an-object-to-another-shape.md)).
 
 **Only mirrors reach it** (`r[runtime.forward-identity]`,
 `r[runtime.vm-mirror]`). No program sends `become:`: `Object` declares no
@@ -3711,4 +3713,4 @@ revisited.
   initializer instructions have no cache of their own. Left for later:
   the futures of simultaneous slots, which stay in Rust, and the
   scalarization of values in the optimizing JIT
-  ([OPEN-WORK.md](../OPEN-WORK.md)).
+  ([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md)).

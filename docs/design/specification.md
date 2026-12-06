@@ -421,7 +421,9 @@ belongs to. The decisions, taken on 2026-11-23 and 2026-11-24:
    compiles, so that a module with `<-:` on a path never taken runs on.
    Nothing of the repository's own sends `<-:`; twelve corpus modules
    do, and only parse. How a turn waits for a promise is open for the
-   batch that builds actors (`docs/OPEN-WORK.md`): callbacks and promise
+   batch that builds actors
+   ([issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md)):
+   callbacks and promise
    pipelining as Bracha and E have it, `await` as Swift's actors have it
    (a reentrant actor whose state may change at each `await`), or a
    parked stack as Go's goroutines and Java's virtual threads have it (no
@@ -445,7 +447,8 @@ belongs to. The decisions, taken on 2026-11-23 and 2026-11-24:
    the combinators, a subject's `match:` deciding what it reveals, as
    Felix Geller's `NSPatternMatching.ns` in Bracha's canonical
    implementation has them -- is a topic of its own
-   (`docs/OPEN-WORK.md`), weighed against Scala's extractors, Rust's
+   ([issue 141](../issues/0141-pattern-literal-signals-gap-pattern-matching-is-not.md)),
+   weighed against Scala's extractors, Rust's
    `match` and Java's record patterns.
 7. **Reflection (Bracha §8.2).** Bracha's three requirements become rules
    of the book: several reflective changes installed at once and
@@ -456,9 +459,9 @@ belongs to. The decisions, taken on 2026-11-23 and 2026-11-24:
    complete install ([liveness-and-reflection.md](liveness-and-reflection.md),
    "The complete install") for several builders, superclasses,
    nested classes and classes declared from source, built since, the debugger's stage
-   6 for `ActivationMirror`, and a topic of its own in
-   `docs/OPEN-WORK.md` for changing an individual object's class, which no
-   plan covers yet.
+   6 for `ActivationMirror`, and an issue of its own
+   ([issue 227](../issues/0227-no-setclass-changes-an-object-to-another-shape.md))
+   for changing an individual object's class, which no plan covers yet.
 8. **A module root's clauses (Bracha §6.1).** The root rule
    ([object-model.md](object-model.md), "The root rule": the seven
    combinations of `Object` and `Value`, anything else a resolve error

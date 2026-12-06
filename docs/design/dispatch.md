@@ -51,8 +51,7 @@ The walk takes a chain of messages, `a b c + d …`, link by link
 recursion into each receiver would, because the chain nests as deep as the
 source is long and no depth guard bounds it ([frontend.md](frontend.md),
 "Recovery", rule 7). The compiler still recurses along one
-([OPEN-WORK.md](../OPEN-WORK.md), "Defects that change a correct program's
-output").
+([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
 
 Newspeak's algorithm is two-phase, not a single linear scope walk:
 

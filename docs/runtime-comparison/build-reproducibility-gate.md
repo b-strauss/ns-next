@@ -47,7 +47,8 @@ runs it, about the time the `images` group's builds take now.
   two builds' bytes.
 - An image names each module by its path relative to the project, its
   id and its version (`docs/design/modules.md`); a module on another
-  drive than its project is an open item of `docs/OPEN-WORK.md`.
+  drive than its project is an open issue,
+  `docs/issues/0334-a-module-on-another-drive-is-refused.md`.
 
 ## What other systems do
 

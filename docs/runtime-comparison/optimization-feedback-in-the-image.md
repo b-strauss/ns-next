@@ -55,9 +55,9 @@ has no warm-up figures to compare against
   dispatch ids are rebuilt at load (`docs/design/dispatch.md`, the five
   refinements; `docs/design/image-format.md`, "What is *not*
   serialized").
-- `docs/OPEN-WORK.md` lists "Less warm-up: machine code or profiles
-  kept across runs ... an image could carry them" among the optimizing
-  tier's later topics.
+- `docs/issues/0090-five-families-of-jit-techniques-beyond-the-stages.md`
+  lists "Less warm-up: machine code or profiles kept across runs ... an
+  image could carry them" among the optimizing tier's later topics.
 - The optimizing tier compiles from a snapshot of a body and its
   callees' feedback (`jit/optimizing/snapshot.rs`, `tree.rs`), and the
   inlining plan is a value the trace already prints
@@ -78,7 +78,8 @@ section skips it
 (`prior-art/newspeak/EASTASIA_DESIGN_2026-11-23.md:991-999`, `:260-262`).
 The idea is Strongtalk's inlining database. V8's code cache and
 HotSpot's class-data sharing keep compiled code or profiles across
-runs, as `docs/OPEN-WORK.md` notes.
+runs, as `docs/issues/0090-five-families-of-jit-techniques-beyond-the-stages.md`
+notes.
 
 ## How ns-next could build it
 

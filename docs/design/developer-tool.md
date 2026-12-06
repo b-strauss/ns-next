@@ -33,7 +33,8 @@ receiver, delivered as sums at a host run's end and at each stop, and
 the plugin shows them in a Profile tab and at the sends ("The
 profile"; decisions 40 to 45). The shell is
 stage 4 ("Planned: the stages"). A profiler of time
-is not part of it ([OPEN-WORK.md](../OPEN-WORK.md), "A profiler").
+is not part of it
+([issue 215](../issues/0215-there-is-no-profiler-measuring-time-per-method.md)).
 
 ## What exists
 
@@ -998,8 +999,8 @@ runs drops for a reclaimed id (`dropped`), in a build with debug
 assertions only, since only a host's collection
 (`Interpreter::collect_now`) falls between the run-out that records a
 request and the safepoint that compiles it. What no test reaches is
-[OPEN-WORK.md](../OPEN-WORK.md)'s "The trace's rarer events end to
-end". The plan's declines are unit tests in `jit/optimizing/plan.rs`, the filter's
+[issue 339](../issues/0339-trace-rarer-events-are-not-run-end-to.md).
+The plan's declines are unit tests in `jit/optimizing/plan.rs`, the filter's
 and the names' in their modules; their trace, the declines of callees
 that are no body folded per copy beside a body's own `declined`, is
 `declines_of_no_body_are_folded_per_copy`, and the counting in
@@ -2181,8 +2182,8 @@ prologue refused -- and every send the interpreter makes, by kind, call
 site and receiver application, and delivers the sums as one batch at a
 host run's end and at every debugger stop, as lines, as trace-file
 records, in the MCP server's trace tools and in the plugin's Profile
-tab. It counts; it measures no time ([OPEN-WORK.md](../OPEN-WORK.md),
-"A profiler").
+tab. It counts; it measures no time
+([issue 215](../issues/0215-there-is-no-profiler-measuring-time-per-method.md)).
 
 Open: [issue 215](../issues/0215-there-is-no-profiler-measuring-time-per-method.md),
 there is no profiler measuring time per method and per send site.

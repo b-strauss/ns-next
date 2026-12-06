@@ -2293,8 +2293,8 @@ not.
   model test of the agent and the two writers in the style of `loom`,
   which would explore every interleaving the memory model allows, does
   not exist; it needs `loom` as a dev-dependency, to be justified when it
-  is built ([OPEN-WORK.md](../OPEN-WORK.md), "A model test of the poll
-  words' ordering").
+  is built
+  ([issue 343](../issues/0343-no-model-test-explores-the-poll-words-ordering.md)).
 - **The breakpoint stress mode** (above) patches every statement start
   of every body it finds running at a safepoint -- every body whose first
   entry is interpreted -- goes on at each, and holds every
@@ -3014,7 +3014,8 @@ It runs on the stopped thread above the frame as ordinary program code,
 without the VM mirror; breakpoints it meets are skipped, as IntelliJ skips
 them by default, and an error it raises is its result, the program's
 frames untouched ("Evaluation" below). Its source takes a `SourceOrigin`
-of its own ([OPEN-WORK.md](../OPEN-WORK.md)).
+of its own
+([issue 195](../issues/0195-sourceorigin-has-no-variant-for-code-entered-in.md)).
 
 Primordial Soup compiles the expression with a debug mapper that rewrites
 every access to a frame variable into an access through the activation,
@@ -5417,7 +5418,7 @@ refused leaves the program stopped where it was, nothing begun.
   declaration's text, stages the changed declarations through builders and
   installs them atomically. What the install cannot do -- a shipped class,
   a superclass change, nested classes added, replaced or removed
-  ([OPEN-WORK.md](../OPEN-WORK.md), "Reflection beyond road step 5b2a") --
+  ([issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)) --
   is refused as a whole and reported, as IntelliJ reports a schema change
   it cannot apply. Breakpoints are set again on the new bodies by source
   position.
