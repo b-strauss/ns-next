@@ -1911,23 +1911,40 @@ impl<'a> Lowerer<'a> {
         )
     }
 
-    /// Whether a statement of one of `blocks`, each lowered inline into this
-    /// body, can write `register`: asked one resolver scope deeper than the
-    /// send that inlines them.
+    /// Whether anything of one of `blocks` lowered inline into this body can
+    /// write `register`: asked one resolver scope deeper than the send that
+    /// inlines them. That is every item `lower_inline_items` lowers -- the
+    /// initializers of the block's temporaries as well as its statements,
+    /// since an initializer can assign an enclosing local or read a split
+    /// temporary into its register as a statement can. A simultaneous
+    /// initializer is lowered as its future's block, a real block that
+    /// writes none of this body's registers (`simultaneous::future_block`).
     fn inlined_blocks_write_register<'b>(
         &self,
         blocks: impl IntoIterator<Item = &'b ast::BlockExpression>,
         register: u16,
         inlined_depth: u16,
     ) -> bool {
-        blocks
-            .into_iter()
-            .flat_map(|block| block.body.statements.iter())
-            .any(|statement| match &statement.kind {
-                StatementKind::Expression(expression) | StatementKind::Return(expression) => {
-                    self.writes_register(expression, register, inlined_depth + 1)
-                }
-            })
+        blocks.into_iter().any(|block| {
+            let initializers = block
+                .body
+                .temporaries
+                .iter()
+                .filter(|temporary| !temporary.simultaneous)
+                .filter_map(|temporary| temporary.initializer.as_ref());
+            let statements = block
+                .body
+                .statements
+                .iter()
+                .map(|statement| match &statement.kind {
+                    StatementKind::Expression(expression) | StatementKind::Return(expression) => {
+                        expression
+                    }
+                });
+            initializers
+                .chain(statements)
+                .any(|expression| self.writes_register(expression, register, inlined_depth + 1))
+        })
     }
 
     /// Returns the register holding `expression`'s value.
@@ -6313,6 +6330,43 @@ mod tests {
         // carries none, since nothing about it is looked up at run time.
         assert_eq!(code.family_size, 1);
         assert_eq!(code.outer_reach, 0);
+    }
+
+    /// A mirror send's failure block is lowered into this body with the
+    /// initializers of its temporaries, so an initializer that assigns a
+    /// local read before the send as an operand makes the operand a copy:
+    /// the array's first element is not `x`'s own register, which its last
+    /// element reads after the send.
+    // spec: vm.compiler.value-register
+    #[test]
+    fn an_initializer_in_a_mirror_sends_failure_block_copies_an_operand_it_assigns() {
+        let code = lower_kernel_method(indoc! {"
+            foo: argument = (
+              | x ::= 1. |
+              ^{x. vmMirror string: self concatenate: argument ifFail: [ | t = x:: 5. | nil ]. x}
+            )
+        "});
+        let instructions = code.instructions();
+        let Some(Instruction::MakeArray {
+            element_registers, ..
+        }) = instructions
+            .iter()
+            .find(|instruction| matches!(instruction, Instruction::MakeArray { .. }))
+        else {
+            panic!("expected the array: {instructions:?}");
+        };
+        let (first, own) = (element_registers[0], element_registers[2]);
+        assert_ne!(
+            first, own,
+            "the initializer writes `x` before the array reads its first element: {instructions:?}"
+        );
+        assert!(
+            instructions.contains(&Instruction::Move {
+                destination: first,
+                source: own
+            }),
+            "the first element is a copy out of `x`: {instructions:?}"
+        );
     }
 
     /// The instance initializer and a lazy slot's getter run against the

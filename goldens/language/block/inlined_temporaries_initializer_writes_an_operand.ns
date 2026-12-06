@@ -1,0 +1,121 @@
+/// An inlined block's temporaries are initialized in the body that inlines
+/// the block, so an initializer that assigns an enclosing local writes that
+/// body's register as an assignment among the block's statements would, and
+/// an operand read before the block has to be copied out first (CLAUDE.md,
+/// "An expression's value register must still hold that value when its
+/// consumer executes").
+///
+/// Each method reads x as an operand, then evaluates an inlined block whose
+/// temporary's initializer assigns x, and answers what the operand read: 1,
+/// the value x had when it was read. A loop's condition, a loop's body and
+/// a loop as a send's argument are no conditional, so no fallback closure
+/// marks x as written by any send; a conditional's arm is pinned beside
+/// them.
+class InlinedTemporariesInitializerWritesAnOperand = Object new () (
+  /// The condition of `whileTrue` as an array's later element.
+  inAConditionOfWhileTrue = (
+    |
+      x ::= 1.
+    |
+    ^{
+      x.
+      [
+        |
+          t = x:: 5.
+        |
+        false.
+      ] whileTrue.
+      x.
+    }.
+  )
+
+  /// The condition of `whileFalse` as an array's later element.
+  inAConditionOfWhileFalse = (
+    |
+      x ::= 1.
+    |
+    ^{
+      x.
+      [
+        |
+          t = x:: 6.
+        |
+        true.
+      ] whileFalse.
+      x.
+    }.
+  )
+
+  /// The body of `whileFalse:` as an array's later element.
+  inALoopBody = (
+    |
+      x ::= 1.
+      done ::= false.
+    |
+    ^{
+      x.
+      [done] whileFalse: [
+        |
+          t = x:: 4.
+        |
+        done:: true.
+      ].
+      x.
+    }.
+  )
+
+  /// A loop as the later argument of a keyword send.
+  inALaterArgument = (
+    |
+      x ::= 1.
+    |
+    ^self pair: x with: [
+      |
+        t = x:: 7.
+      |
+      false.
+    ] whileTrue.
+  )
+
+  /// An arm of `ifTrue:` as an array's later element.
+  inAConditionalsArm = (
+    |
+      x ::= 1.
+    |
+    ^{
+      x.
+      true ifTrue: [
+        |
+          t = x:: 9.
+        |
+        t.
+      ].
+      x.
+    }.
+  )
+
+  /// Answers `one` and `two` in an array.
+  pair: one with: two = (
+    ^{one. two}.
+  )
+
+  /// Shows the elements of `elements` apart by a space, and a newline.
+  show: elements on: transcript = (
+    1 to: elements size do: [:index |
+      index > 1 ifTrue: [transcript show: ' '].
+      transcript show: (elements at: index) printString.
+    ].
+    transcript newLine.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    self show: self inAConditionOfWhileTrue on: transcript.
+    self show: self inAConditionOfWhileFalse on: transcript.
+    self show: self inALoopBody on: transcript.
+    self show: self inALaterArgument on: transcript.
+    self show: self inAConditionalsArm on: transcript.
+  )
+)

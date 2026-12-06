@@ -11087,8 +11087,12 @@ literals: an assignment writes the register when its value expression does,
 when its target resolves to that register in this frame, or when its target is
 a setter send and `a_send_can_write`; a send or a cascade writes it when
 `a_send_can_write` or when its receiver or any message's arguments do; a
-recognized inlinable form walks its receiver and its blocks' statements
-instead. An assignment through a setter copies its value only under the same
+recognized inlinable form, and a mirror send's failure block, walk the
+receiver and every item lowered into the body from their blocks -- the
+initializers of a block's temporaries as well as its statements, since an
+initializer can assign an enclosing local as a statement can
+(`inlined_blocks_write_register`; pinned by
+`goldens/language/block/inlined_temporaries_initializer_writes_an_operand.ns`). An assignment through a setter copies its value only under the same
 condition.
 
 `inlined_depth` is the one subtle parameter. The resolver counts every block
