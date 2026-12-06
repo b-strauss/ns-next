@@ -740,7 +740,8 @@ edited.
 
 r[semantics.gap.reflection.object-class]
 Bracha §8.2 lets a program change the class of an individual object. No
-mirror of ns-next does; it is a topic of its own in `docs/OPEN-WORK.md`.
+mirror of ns-next does; it is an issue of its own,
+`docs/issues/0227-no-setclass-changes-an-object-to-another-shape.md`.
 
 r[semantics.gap.reflection.activation]
 Bracha §8.2 lets a program reach the current activation and its

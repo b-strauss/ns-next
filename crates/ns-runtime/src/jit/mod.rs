@@ -2,7 +2,7 @@
 //! assembler's idioms (`macro_assembler`) and entered and left through the
 //! entry and exit stubs (`stubs`), its sends finding what their cells do
 //! not hold through the polymorphic and megamorphic stubs (`targets`)
-//! (`docs/design/execution.md`, "Planned: the baseline JIT"). This module holds what lies around the code: the
+//! (`docs/design/execution.md`, "The baseline JIT"). This module holds what lies around the code: the
 //! slot on each body that counts its entries and names its machine code
 //! (`JitSlot`), the per-interpreter state with the code zone (`JitState`),
 //! the compile trigger (`note_entry`), and the run loop's one way into
@@ -72,7 +72,8 @@ use macro_assembler::Spend;
 
 /// The code zone's size unless a test asks for another. A first guess
 /// within the 128 MiB bound: the size is chosen by measurement once
-/// bodies run as machine code (`docs/OPEN-WORK.md`, road step 8).
+/// bodies run as machine code
+/// (`docs/issues/0011-the-code-zones-default-size-of-16-mib.md`).
 pub(crate) const DEFAULT_ZONE_BYTES: usize = 16 << 20;
 
 /// The entry at which a body is compiled: its second, as Cog compiles a
@@ -1572,7 +1573,7 @@ struct InstalledDispatching {
 }
 
 /// Which of the JIT's two compilers made a body's machine code
-/// (`docs/design/execution.md`, "Planned: the optimizing JIT"). Optimized
+/// (`docs/design/execution.md`, "The optimizing JIT"). Optimized
 /// code lives beside its body's baseline code, never in its place: a push,
 /// a compiled call and a machine entry row enter it, while a frame that
 /// goes on mid-body -- returned to, switched at a back edge, resumed after
@@ -5115,7 +5116,7 @@ pub(crate) fn note_entry(
         // A body two interpreters ran in turn would be compiled again at
         // every switch, each time leaving its old code in the other's
         // zone; no body is run by two interpreters today
-        // (`docs/OPEN-WORK.md`, road step 8).
+        // (`docs/issues/0019-a-body-shared-by-two-interpreters-would-be.md`).
         COMPILED => {
             if state.may_compile_now(slot) {
                 compile_into_slot(state, code, feedback_base, literal_base, method, trigger);
@@ -7152,8 +7153,8 @@ fn rearm_optimization_budget(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>,
 
 /// Compiles the optimized code of every body whose budget ran out since
 /// the last safepoint (`JitState::optimization_requests`) and installs it
-/// beside the body's baseline code (`docs/design/execution.md`, "Planned:
-/// the optimizing JIT"). Run at the run loop's safepoint
+/// beside the body's baseline code (`docs/design/execution.md`, "The
+/// optimizing JIT"). Run at the run loop's safepoint
 /// (`Interpreter::safepoint`), between two stretches, where no return
 /// address into the zone exists; the compile reads only its snapshot, and
 /// the install only appends, so neither collects nor moves code.

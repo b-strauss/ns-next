@@ -40,7 +40,10 @@ principles that decide between options are in `docs/design/README.md`,
    adapted file.
 3. **The constraints the repository already fixes.** Read the design document
    for the aspect (`docs/design/README.md` maps them) and `CLAUDE.md`'s
-   invariants; an option that breaks one is not an option.
+   invariants; an option that breaks one is not an option. Read the open
+   issues of the aspect's areas too (`docs/issues/README.md`, the index):
+   an option may close an open defect or make one worse, and each option
+   says which.
 4. **The cost of each option**: the hot-path cost, the memory, and what it
    forecloses later (the JIT, edit-and-continue, images). Compare by the
    finished system, not by the next step's gain.
@@ -73,4 +76,8 @@ principles that decide between options are in `docs/design/README.md`,
 ## Afterwards
 
 A decision lands in the living design document for that aspect, in the
-present tense, and anything it leaves open goes into `docs/OPEN-WORK.md`.
+present tense. A design decided but not built stays there, says that it
+is not built, and names the issue filed for its work
+(`filing-an-issue`). A decision that answers a `design-question` issue closes
+it, its `resolution` the decision and where it is described; anything it
+leaves open is filed as an issue (`filing-an-issue`).

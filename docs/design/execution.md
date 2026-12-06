@@ -15,7 +15,7 @@
 > as words moved"), and a send's own callee lies on its argument slots,
 > which are the callee's first registers (road step 7a′, "Overlapping
 > register windows"). The contract compiled frames will keep with
-> interpreted ones is written (road step 7c, "Planned: the
+> interpreted ones is written (road step 7c, "The
 > deoptimization contract"), and the baseline JIT is built, road step 8's
 > six stages, on x64 and on AArch64 Linux and Apple, the AArch64 port run
 > under QEMU and not yet measured ("The baseline JIT's foundation"): a body
@@ -28,13 +28,15 @@
 > write barrier, makes closures, calls blocks, forces futures and cuts a
 > non-local return in machine code, and it exits to the interpreter
 > mainly at an error, a poll that found a request and an unwind it
-> cannot cut ([OPEN-WORK.md](../OPEN-WORK.md) lists the other exits left);
+> cannot cut
+> ([issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md)
+> lists the other exits left);
 > a body that keeps exiting is abandoned and revived by the
 > decay of its exits or by its interpreted entries, and the code zone is
 > compacted and frees the code of dead bodies, so a run that keeps
 > compiling does so in a zone of fixed size ("Stage 4: closures, non-local
 > return, allocation and the barrier", "The code zone"). The optimizing
-> JIT is designed in ten stages ("Planned: the optimizing JIT") and its
+> JIT is designed in ten stages ("The optimizing JIT") and its
 > first three and its sixth are built, the foundation ("The optimizing
 > tier's foundation"), speculation ("Speculation"), inlining
 > ("Inlining") and on-stack replacement into optimized code:
@@ -65,7 +67,7 @@
 > code and every copy that inlined it, the baseline lowers a patched
 > slot as an exit to the interpreter's `Breakpoint` arm, and the
 > optimizing tier neither optimizes nor inlines a patched body
-> ("Invalidation", "Planned: the baseline JIT";
+> ("Invalidation", "The baseline JIT";
 > [debugger.md](debugger.md), "Where the original lives").
 > **Code:** `crates/ns-runtime/src/heap.rs` (the activation stack, the frame
 > objects, the `ActivationReference` and `FrameReference` handles, every read and write of an
@@ -161,6 +163,10 @@ created, the exception machinery asking for its `Activation` object, an
 unwind naming it as its target, the depth limit's reserve, or a suspension,
 which moves a running activation off the stack into its frame ("Suspending
 and resuming" below).
+
+Open: [issue 293](../issues/0293-into-initializer-that-is-still-running-ends-run.md),
+a `^` into an initializer that is still running ends the run as an
+internal error.
 
 ### The model, and the one place ns-next differs from it
 
@@ -637,7 +643,7 @@ serializes reified frames only, and is written when nothing is running
 
 An activation can leave the stack before it returns and come back to it
 later: it is *suspended* into its frame object and *resumed* from it. That is
-the landing point of every later deoptimization (road step 7b, "Planned: JIT
+the landing point of every later deoptimization (road step 7b, "JIT
 tiers"). A frame object is in one of three states
 (`r[vm.activation.marriage]`), told by its married word
 (`frame_field::MARRIED`):
@@ -1006,6 +1012,9 @@ all do ([debugger.md](debugger.md), "9. A stop waits at the run loop's
 safepoint", "The stop"): the `Breakpoint` arm leaves its stretch for the
 safepoint with the frame standing at the patched slot.
 
+Open: [issue 249](../issues/0249-vm-run-stack-frame-grew-from-744-to.md),
+`vm::run`'s stack frame grew from 744 to 904 bytes.
+
 ## Unwinding
 
 A closure's `home` is the reified frame of the method, initializer or
@@ -1147,6 +1156,9 @@ reviewer has to catch. The same holds for the `HostResult` a host receives
 `HostSignal` and `HostError` have no `Debug` either. Tests unwrap through a
 local `expect_ok` helper.
 
+Open: [issue 354](../issues/0354-no-test-aims-at-superclass-clause-own-activation.md),
+no test aims a `^` at a superclass clause's own activation.
+
 ## Measurements
 
 `ns-next bench` times the entry send alone — parsing, resolving, bootstrapping and
@@ -1163,7 +1175,10 @@ Never judge performance from a debug build.
 Every figure in this section is a median of a whole-program benchmark on one
 machine. Only numbers measured against each other in one sitting are compared
 here; a figure carried across sessions says more about the machine's load than
-about the code.
+about the code. Nor does one build stand for its tree: `bench_block.ns`
+measures 16% apart between two builds of the same tree, a standing caveat of
+the protocol and no defect, so a comparison pools several builds per tree, as
+the `measuring-performance` skill's protocol does.
 
 ### The Are We Fast Yet benchmarks
 
@@ -1626,6 +1641,9 @@ and, for the `bench` figures, what each timed `main:args:` does once per
 application -- instantiating the harness and the benchmark module --
 which they include and whose share was not measured.
 
+Open: [issue 376](../issues/0376-java-benchmarks-reviews-left-harness-and-comment-leftovers.md),
+the Java benchmarks' reviews left harness and comment leftovers.
+
 ### Against Java
 
 Measured on 2026-11-09 at `33726ed2` (the baseline JIT and the optimizing
@@ -1698,12 +1716,15 @@ application's setup and only one discarded warm-up run where Java's are
 a steady state after two seconds, which favours Java slightly; one
 machine and one JVM; and no JVM tuning. What remains of
 the gap is what the stages of road step 9 after inlining are for
-(OPEN-WORK.md, "Next"). The later comparison, "Against Java and CPython"
+([ROADMAP.md](../ROADMAP.md), step 9). The later comparison, "Against Java and CPython"
 below, replaces this one as the baseline: the ports were aligned since --
 the SOM class library in the Newspeak ports, Sieve and Queens filling
 their arrays in a loop in every port, Java's Json reading its characters
 as an `int` -- and `Float` moved into machine code, so the two
 comparisons' figures are not directly comparable.
+
+Open: [issue 59](../issues/0059-one-of-mandelbrots-nine-steady-state-medians-was.md),
+one of Mandelbrot's nine steady-state medians was slow.
 
 ### Against Java and CPython
 
@@ -1804,9 +1825,21 @@ What it found:
   That boxing and allocation are what separates them is the reading the
   programs suggest, not a measured cause.
 
-What to look at next is in OPEN-WORK.md, "Unexplained measurements and
-unmeasured decisions": CD against CPython, the send- and object-heavy
-programs against CPython, and the comparison in containers.
+What to look at next: CD
+([issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md)), the
+send- and object-heavy programs against CPython
+([issue 241](../issues/0241-storage-is-one-send-and-object-heavy-program.md)),
+and the comparison in containers
+([issue 219](../issues/0219-the-comparison-runs-only-natively.md)).
+
+Open: [issue 219](../issues/0219-the-comparison-runs-only-natively.md),
+the comparison with Java and Python runs only natively, never in
+containers with PyPy;
+[issue 237](../issues/0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md),
+ParserCombinators and Splay run slower than Primordial Soup's
+interpreter;
+[issue 238](../issues/0238-interpreter-runs-at-0-2-to-0-6.md), the
+interpreter runs at 0.2× to 0.6× Primordial Soup's.
 
 #### Every night, on a shared runner
 
@@ -1989,6 +2022,10 @@ encoding saves, which is counted in "The compact instruction encoding"
 ("The forms compared"), not measured as a working set; and code
 that runs wide forms, which no measured program reaches.
 
+Open: [issue 271](../issues/0271-memory-compact-instruction-encoding-saves-is-counted-not.md),
+the memory the compact instruction encoding saves is counted, not
+measured.
+
 ### What the object representation moved
 
 Measured on 2026-10-03 on the same machine (Windows 11, Intel Core Ultra 9
@@ -2080,6 +2117,10 @@ percent are not excluded, and which could not split code inlined into
 `vm::run`; and the decode amplification, which is computed, not measured
 ([memory.md](memory.md), "The amplification bound of a rejected load").
 
+Open: [issue 386](../issues/0386-strings-go-through-codepoints-where-packed-words-could.md),
+strings go through `CodePoints` where the packed words could serve
+directly.
+
 ### What the object space moved
 
 Measured on 2026-10-03 on the same machine (Windows 11, Intel Core Ultra 9
@@ -2143,7 +2184,8 @@ their ranges. The gains are where road step 3a's profile put its costs
 no longer make a call into the system allocator per object or drop one per
 dead object, and a guard or a field is one load from the space's base rather
 than two through a slot's pointer. The three slower programs were not
-profiled, so what slows them is not known ([OPEN-WORK.md](../OPEN-WORK.md)).
+profiled, so what slows them is not known
+([issue 261](../issues/0261-mandelbrot-bench-loop-ns-and-nbody-are-slower.md)).
 
 **The first sitting** measured what each half of the branch did, against the
 same base, before the inlining fix:
@@ -2232,6 +2274,9 @@ NBody and `bench_loop.ns` are slower, since none of the three was profiled
 after the fix; the profile, one trace per side from one debug-info build
 each; the working set of one build a side, measured once; and the commit
 charge, which the working set does not show.
+
+Open: [issue 261](../issues/0261-mandelbrot-bench-loop-ns-and-nbody-are-slower.md),
+Mandelbrot, `bench_loop.ns` and NBody are slower after the object space.
 
 ### What generations moved
 
@@ -2327,7 +2372,8 @@ full-collection pause is unchanged (Havlak 6.6 to 6.3 ms, DeltaBlue 3.4 to
 full collections come from survivors tenured early -- a full survivor space
 or the adaptive threshold -- or from a graph that is long-lived and rightly
 tenured, the statistics line cannot say: it reports no promoted bytes, no
-survivor occupancy and no threshold ([OPEN-WORK.md](../OPEN-WORK.md)). Its
+survivor occupancy and no threshold
+([issue 259](../issues/0259-why-havlak-still-makes-85-full-collections-cannot.md)). Its
 live-object count is not comparable across the trees either: after, it
 counts every object lying in the space, eden's dead ones not yet scavenged
 included (`bench_new.ns` reports 220,116 against 4,176).
@@ -2393,7 +2439,8 @@ zeroing, 1.5 to 2 ms on this machine, which a 1–5 ms program under `bench
 --iterations 10` shows as 3% to 7%; the full collections it no longer runs
 repay it only once it has cycled eden. A smaller eden or one pre-faulted
 when the heap is made would trade it differently, and neither was measured
-([OPEN-WORK.md](../OPEN-WORK.md)). Sieve's 5,000-element array, 40 KB, is
+([issue 258](../issues/0258-eden-first-touch-costs-short-allocating-programs-1.md)).
+Sieve's 5,000-element array, 40 KB, is
 allocated old under the 32 KiB rule, so a long Sieve run still collects in
 full, less often than before: over 1,500 runs `World::collect` holds 3.6%
 of the after tree's samples against 8.1% of the before tree's.
@@ -2404,6 +2451,11 @@ program and tree; the background load above; the second sitting repeated
 the first's three build orders rather than continuing the rotation; and
 nothing measured argues for or against eden's 512 KiB reserve or the 32 KiB
 large-object limit.
+
+Open: [issue 258](../issues/0258-eden-first-touch-costs-short-allocating-programs-1.md),
+eden's first touch costs the short allocating programs 1.5% to 6.8%;
+[issue 259](../issues/0259-why-havlak-still-makes-85-full-collections-cannot.md),
+why Havlak still makes 85 full collections cannot be seen.
 
 ### What inline allocation moved
 
@@ -2524,6 +2576,9 @@ survives the pool; the eleven Are We Fast Yet programs measured only at
 `--timed` and the collector statistics; and the `dumpbin /disasm` check
 of `vm::run` and `run_stretch`, not made, since no part changes the send
 path's code on purpose.
+
+Open: [issue 116](../issues/0116-road-step-6-arrays-part-is-1-7.md),
+road step 6's arrays part is +1.7% on NBody, not measured again alone.
 
 ### What a send costs, and where it goes
 
@@ -2867,7 +2922,8 @@ stack. Nothing re-enters the run loop from Rust ("No re-entry from Rust"
 below), so that is the front end and the compiler, whose depth the parser's
 nesting ceiling bounds, except along a chain of messages: it nests a send
 per message through its receivers, as deep as the source is long, and the
-compiler walks it by recursion ([OPEN-WORK.md](../OPEN-WORK.md)). The
+compiler walks it by recursion
+([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)). The
 suite runs the deepest nesting the parser accepts through every stage on
 libtest's default 2 MiB threads in a debug build —
 `the_deepest_module_the_parser_accepts_round_trips` and
@@ -3209,6 +3265,12 @@ re-entries had stopped such a recursion at 1,000 levels. With the marker in
 the cache slot the check is one read, and
 `goldens/runtime/depth-limit/recursion_through_the_nested_class_accessor_is_bounded_by_the_activation_limit.ns`
 takes 0.3 s again.
+
+Open: [issue 94](../issues/0094-depth-flag-continuation-push-takes-is-dead.md),
+the depth flag a continuation's push takes is dead;
+[issue 264](../issues/0264-bench-loop-ns-and-bench-block-ns-are.md),
+`bench_loop.ns` and `bench_block.ns` are 1.4–1.9% slower after removing
+the re-entries.
 
 ### What 2b moved
 
@@ -4085,6 +4147,9 @@ global entries, no site polymorphic or megamorphic — and, for the eighth:
 
 The one block was allocated when the site went polymorphic and given back
 when it went megamorphic, which is why the table holds one and uses none.
+
+Open: [issue 266](../issues/0266-bench-do-ns-shifts-without-cause-on-code.md),
+`bench_do.ns` shifts without a cause on code a change does not execute.
 
 #### Which half of the lexical key costs the send benchmarks
 
@@ -4994,6 +5059,10 @@ build time ([core-library.md](core-library.md), "Where the library source
 lives, and how modules are found") is not called for by this figure; it stays the named next step if
 the kernel grows until it is.
 
+Open: [issue 265](../issues/0265-bench-newarg-ns-and-bench-new-ns-are.md),
+`bench_newarg.ns` and `bench_new.ns` are slower without primitive
+methods, and four instantiating sources after mixin application.
+
 ### What `Top`, `Value` and `Number` cost
 
 Giving the core library the specification's object model
@@ -5141,6 +5210,12 @@ the two baseline builds, so the three classes and seven methods the kernel
 gained cost less than the scatter between builds. These figures are not
 comparable with the core library's move above, which was a different sitting on
 a differently loaded machine.
+
+Open: [issue 109](../issues/0109-initializeslot-checks-value-slot-on-every-store-not.md),
+`InitializeSlot` checks a value's slot on every store, not once per
+activation;
+[issue 263](../issues/0263-bench-new2-ns-is-3-6-slower-since.md),
+`bench_new2.ns` is 3.6% slower since `Top`, `Value` and `Number`.
 
 ### What mixin application cost
 
@@ -5430,7 +5505,8 @@ and the head is as far above them as before, so the shifted symbol ids
 explain none of `bench_block.ns`'s gap. The seed did move the base's plain
 build from 17.30 to 18.53 ms, a layout change like any other. On
 `bench_new.ns` the head's plain build is again the one 3% above the rest.
-The review's two other hypotheses remain open ([OPEN-WORK.md](../OPEN-WORK.md)):
+The review's two other hypotheses remain open
+([issue 262](../issues/0262-bench-block-ns-is-4-4-slower-since.md)):
 the kernel's extra `Value`-level class object,
 which shifts every later arena index and dispatch id by one, and hardware
 counters.
@@ -5442,6 +5518,9 @@ There were 25 rounds of the six layout binaries rotating, in two sittings, so
 (10th to 90th percentile 4.83–5.23 and 4.79–5.20). The head's were 4.93 ms and
 4.90 ms (4.80–5.11 and 4.73–5.14). The kernel's applied level costs less than
 the scatter.
+
+Open: [issue 262](../issues/0262-bench-block-ns-is-4-4-slower-since.md),
+`bench_block.ns` is 4.4% slower since the value conditions.
 
 ### What the class accessors cost
 
@@ -5498,7 +5577,8 @@ cache's hit, since folded into `inline_cache::decided_miss`) from 909 to 926,
 growth is the same one, the new `fast_path` arm at each place `act` is inlined
 into it; that was not isolated. Storing the builtin classes in a fixed-size array rather than a
 `Vec` would drop `builtin_class`'s bounds check from each of those sites; it
-waits on a bootstrap restructuring ([OPEN-WORK.md](../OPEN-WORK.md)).
+waits on a bootstrap restructuring
+([issue 108](../issues/0108-mutator-builtin-classes-is-vec-whose-bounds-check.md)).
 
 Means in ms per layout, the four sittings pooled:
 
@@ -5558,6 +5638,13 @@ it: here its plain layout is the fast one.
 tree a sitting. The base's medians were 5.49 ms and 5.58 ms (10th to 90th
 percentile 5.21–5.89 and 5.19–6.08), the head's 5.56 ms and 5.63 ms
 (5.27–5.91 and 5.32–6.17): 0.05–0.07 ms apart, inside the scatter.
+
+Open: [issue 108](../issues/0108-mutator-builtin-classes-is-vec-whose-bounds-check.md),
+`Mutator.builtin_classes` is a `Vec` whose bounds check sits at every
+inlined `act`;
+[issue 268](../issues/0268-vm-run-growth-from-fast-path-arm-and.md),
+`vm::run`'s growth from the `fast_path` arm and the looping `vm::unwind`
+was never timed on its own.
 
 ### What `True` and `False` as quick methods cost
 
@@ -6477,6 +6564,11 @@ still 0.27 ms shorter than before, since it never builds `TimeFactory` or
 and one machine; the boot's spans, 0.5 ms apart, lie far outside their own
 run-to-run spread (min to max 1.70–1.98 against 1.19–1.34 ms for the hello).
 
+Open: [issue 101](../issues/0101-boot-from-source-spends-3-4-ms-parsing.md),
+a boot from source spends 3.4 ms parsing `Kernel.ns`;
+[issue 275](../issues/0275-3-5-ms-of-precompiled-shipped-code-gain.md),
+3.5 ms of the precompiled shipped code's gain lie outside the boot.
+
 ### What simultaneous slots cost
 
 Simultaneous slots ([object-model.md](object-model.md), "Simultaneous
@@ -7006,11 +7098,18 @@ the block alignment varies; the alignment of a function's blocks other than
 six builds were made the day before from its checkout with the same flags,
 and checked unchanged by a fresh disassembly; both sides were timed in the
 same sittings. Two costs the stage leaves are open
-([OPEN-WORK.md](../OPEN-WORK.md), "Planned: performance and
-representation"): `vm::run` reloads the `Mutator` pointer from its frame
+([issue 95](../issues/0095-vm-run-reloads-mutator-pointer-from-its-frame.md),
+[issue 96](../issues/0096-builtins-execute-result-comes-back-through-store-forwarding.md)):
+`vm::run` reloads the `Mutator` pointer from its frame
 where `master` keeps it in a register, and `builtins::execute`'s result
 comes back through a stack copy written by narrow stores, which `master`
 pays as well.
+
+Open: [issue 95](../issues/0095-vm-run-reloads-mutator-pointer-from-its-frame.md),
+`vm::run` reloads the `Mutator` pointer from its frame;
+[issue 96](../issues/0096-builtins-execute-result-comes-back-through-store-forwarding.md),
+`builtins::execute`'s result comes back through a store-forwarding
+stall.
 
 ### What overlapping windows moved
 
@@ -7104,7 +7203,7 @@ overlapping the windows costs the interpreter nothing on the geometric
 mean; what it removes -- the copy of every argument into the callee's
 window -- is what compiled frames would otherwise pay too, and the
 header between the arguments and the temporaries is the layout compiled
-frames keep too ("Planned: the deoptimization contract").
+frames keep too ("The deoptimization contract").
 
 What the measurement did not cover is what "What contiguous arguments
 moved" lists; stage 1 + forget is a tree built for the comparison, not a
@@ -7184,11 +7283,15 @@ remaining +0.9% is the return path**: the flags read of the third point,
 which the frame layout makes, and `vm::finish` and `vm::resume_caller`,
 about 550 and 340-600 samples above stage 1 in both builds profiled,
 their samples on the loads after the pop -- the top it stored, the
-popped continuation ([OPEN-WORK.md](../OPEN-WORK.md), "Unexplained measurements and
-unmeasured decisions"). Against `601a4a26`, the twenty-four programs,
+popped continuation
+([issue 250](../issues/0250-deltablueton80-is-0-9-slower-after-overlapping-register.md)).
+Against `601a4a26`, the twenty-four programs,
 three builds a side, two sittings pooled, measured a geometric mean of
 -0.17% (-0.12% and -0.21% in the sittings), no program slower with its
 builds separated, Queens and Storage faster in the second sitting.
+
+Open: [issue 250](../issues/0250-deltablueton80-is-0-9-slower-after-overlapping-register.md),
+DeltaBlueTon80 is 0.9% slower after overlapping the register windows.
 
 ### What the leftover analysis moved
 
@@ -7295,8 +7398,8 @@ other offsets within their 4 KiB pages, and RichardsTon80, which spends
 no sample in the collector, measured about 1.3% slower (+0.6% to +1.6%
 in four timings); out of line it is level. That is placement, not code
 the change runs, and a later growth of the collector's code can move those
-functions again ([OPEN-WORK.md](../OPEN-WORK.md), "Unexplained
-measurements and unmeasured decisions").
+functions again
+([issue 251](../issues/0251-send-and-return-functions-move-with-collector-code.md)).
 
 Under `NS_NEXT_STRESS_SCAVENGE`, which scavenges at nearly every
 safepoint, the walk costs about what the scavenge's own trace of the
@@ -7310,6 +7413,9 @@ idle; data layout, which neither `-C metadata` nor the block alignment
 varies; the deep probes are one source, five runs a build, and the stress
 figure comes from a build with debug assertions, so it includes their
 checks.
+
+Open: [issue 251](../issues/0251-send-and-return-functions-move-with-collector-code.md),
+the send and return functions move with the collector's code size.
 
 ### What `new` as compiled code moved
 
@@ -7500,7 +7606,9 @@ into a stack slot that the merged push code reads back in sixteen bytes, a
 store-forwarding stall that holds about 6% of `bench_new.ns`'s samples and
 that removing would speed every push; and the extra word of `SendKey`
 ([dispatch.md](dispatch.md), "A send, step by step") is not isolated by a
-measurement ([OPEN-WORK.md](../OPEN-WORK.md)).
+measurement
+([issue 96](../issues/0096-builtins-execute-result-comes-back-through-store-forwarding.md),
+[issue 252](../issues/0252-sendkey-word-for-current-class-is-not-isolated.md)).
 
 What the measurement did not cover: the final measurement is one sitting,
 one machine and operating system, not idle; data layout (symbol ids, object
@@ -7510,6 +7618,12 @@ No micro source instantiates a class whose levels run no code (a factory
 started at its `Return`), nor exercises `super` sends or body-less
 declarations: their correctness is held by the goldens and the debug
 cross-check, their speed is unmeasured.
+
+Open: [issue 253](../issues/0253-store-forwarding-stall-in-push-step-framekind-write.md),
+a store-forwarding stall in `push_step`'s `FrameKind` write;
+[issue 254](../issues/0254-no-micro-source-covers-trivial-instantiation-super-sends.md),
+no micro source covers trivial instantiation, `super` sends or body-less
+declarations.
 
 ### What the handler-search leaf moved
 
@@ -7626,7 +7740,7 @@ of `value` and `value:` -- measured both slower than the sends,
 against 1.05, since a hit in a send's inline cache reaches the leaf for
 less than a mirror send's own dispatch. The cost is the baseline JIT's to
 recover, by inlining the loop's sends into it (road step 8,
-[OPEN-WORK.md](../OPEN-WORK.md)).
+[ROADMAP.md](../ROADMAP.md)).
 
 ### What the baseline JIT's foundation moved
 
@@ -7870,8 +7984,8 @@ then Sieve +3.1%, `bench_while` +2.8%, Permute +2.5%, Json +2.2%,
 DeltaBlue +2.0% and Bounce +2.0%: **the interpreter is slower than
 `master`'s**, by the work stage 3 added to the run loop, the push and the
 miss path, which the bisection below narrows but does not name. It is left
-open ([OPEN-WORK.md](../OPEN-WORK.md), "Unexplained measurements and
-unmeasured decisions").
+open
+([issue 248](../issues/0248-interpreter-is-1-35-slower-than-before-stage.md)).
 
 | Source | JIT off (ms) | its builds | JIT on (ms) | its builds | Change | Builds separated |
 |---|---|---|---|---|---|---|
@@ -7992,6 +8106,9 @@ because it is fast. The exit
 budget's 64 is a guess that the measurement only shows does no harm on
 these programs.
 
+Open: [issue 248](../issues/0248-interpreter-is-1-35-slower-than-before-stage.md),
+the interpreter is 1.35% slower than before stage 3.
+
 ### What the entry at a send moved
 
 **Measured 2026-10-29, `f9f77574` against `master` (`53591b77`)**, by the
@@ -8087,8 +8204,7 @@ interim measurement. Stage 4 removed the cost: a closure's activation
 is a compiled call, as a method's is, and `bench_block` measured 87.9%
 faster than the tree before it ("What closures in machine code
 moved"); a block the interpreter pushes itself still pays it
-([OPEN-WORK.md](../OPEN-WORK.md), "A block the interpreter pushes above
-its sender's window pays the bridge").
+([issue 13](../issues/0013-a-block-the-interpreter-pushes-itself-pays-the.md)).
 
 ### What allocation and the barrier in machine code moved
 
@@ -8213,8 +8329,8 @@ search's steps in registers. What the table still shows slower:
 - `bench_loop` (+5.1%) runs machine code instruction for instruction
   the same as at `ac680b5e`; the larger stubs before it move its body
   in the code zone, and padding the zone alone moves the same binary
-  by up to 7% ("A program in machine code measures where its bodies
-  land in the code zone" in [OPEN-WORK.md](../OPEN-WORK.md)).
+  by up to 7%
+  ([issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md)).
 - Queens (+1.2%): builds a and b of both sides lie within 0.3%; the
   gap is `ac680b5e`'s build c, about 1.5% faster than its own a and b
   in every round. What remains is the check before an interpreted
@@ -8296,8 +8412,9 @@ extra samples of its profile all lie in the zone. `bench_loop`'s -4.7%
 is the same placement going the other way: it is back at the time it
 had before "What closures in machine code moved" measured it 5.1%
 slower. Sampling the zone's placement as the builds sample `vm::run`'s
-is open ("A program in machine code measures where its bodies land in
-the code zone" in [OPEN-WORK.md](../OPEN-WORK.md)). `bench_recursion`
+is open
+([issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md)).
+`bench_recursion`
 against `master` is the fallback closure's cost described above.
 
 ### What reclamation moved
@@ -8315,8 +8432,9 @@ builds also lay their code zones out at three paddings, a none, b 208
 bytes before the stubs and 32 before the bodies, c 96 and 176
 (`NS_NEXT_ZONE_STUB_PADDING`, `NS_NEXT_ZONE_BODY_PADDING`, read at build
 time), so that its pool samples the zone's placement as it samples
-`vm::run`'s ("A program in machine code measures where its bodies land
-in the code zone" in [OPEN-WORK.md](../OPEN-WORK.md)); the two older
+`vm::run`'s
+([issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md));
+the two older
 trees predate the paddings, and their builds put the stubs and the
 bodies at one place each. Between `aed12e0c` and `5c081206` lie part 4d
 -- the zone's compaction and the freeing of dead bodies' code, the
@@ -8409,8 +8527,8 @@ by the same table.
 - `bench_megamorphic` (+2.8% against `master`) is level with t15 (+0.1%),
   which this sitting measured 2.7% slower than `master` already; its
   loop runs interpreted ("What closures in machine code moved"), and the
-  item "`bench_megamorphic.ns` since road step 5b1" in
-  [OPEN-WORK.md](../OPEN-WORK.md) keeps it.
+  issue "`bench_megamorphic.ns` since road step 5b1"
+  ([issue 99](../issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)) keeps it.
 
 **What the JIT and the collector did.** A binary of `5136aa26` built as
 build a, with a temporary print of `Interpreter::jit_statistics` and
@@ -8523,6 +8641,13 @@ bounded by its floor or its limit, not by the iteration count:
   decommits in all; the damping gives all of the excess back down to 2
   MiB. The cells grow only in the churns that grow the sites, and the
   machine entry and application id tables by one doubling at most.
+
+Open: [issue 246](../issues/0246-bench-signal-ns-is-0-9-slower-for.md),
+`bench_signal.ns` is 0.9% slower for the inline count of an abandoned
+body's entries;
+[issue 247](../issues/0247-bench-recursion-ns-is-0-7-slower-than.md),
+`bench_recursion.ns` is 0.7% slower than `master` after the reifying
+twin.
 
 ### What on-stack replacement moved
 
@@ -8767,6 +8892,10 @@ only if the mean was faster beyond noise and no program slower beyond
 noise; neither held, so `d73361b7` reverted it ("Safepoints and the
 depth limit" has the decision).
 
+Open: [issue 242](../issues/0242-interpreter-eight-helpers-vm-run-no-longer-inlines.md),
+the interpreter's eight helpers `vm::run` no longer inlines are not
+measured by the final protocol.
+
 ### What a register cache would move
 
 **Measured 2026-11-03 on `master` (`08fd5728`), before building it**,
@@ -8892,7 +9021,7 @@ stores every register the interpreter would
 (`prior-art/v8/docs/compiler/sparkplug/compiler-sparkplug.md:19`, `:77`),
 and leaves register allocation to Maglev. So the baseline reads and
 writes the slots, and register allocation is road step 9's ("The
-register cache" in "Planned: the baseline JIT"). Decided with the user
+register cache" in "The baseline JIT"). Decided with the user
 on 2026-11-03.
 
 ### What the optimizing tier's foundation moved
@@ -8907,7 +9036,7 @@ sitting, the order of the six binaries rotated each round;
 `--iterations 3` for CD, Havlak, Mandelbrot, NBody and DeltaBlue and
 `--iterations 8` for the rest. Each cell is a side's medians per build
 pooled by geometric mean, in milliseconds. Between the two trees lies
-road step 9's first stage ("Planned: the optimizing JIT"): the graph,
+road step 9's first stage ("The optimizing JIT"): the graph,
 linear scan, the emitters, the metadata, the budget baseline code
 spends, the synchronous compile installed at a safepoint, and the
 optimize and deopt stress modes.
@@ -9149,7 +9278,7 @@ the six binaries rotated each round; `--iterations 3` for CD, Havlak,
 Mandelbrot, NBody and DeltaBlue and `--iterations 8` for the rest. Each
 cell is a side's medians per build pooled by geometric mean, in
 milliseconds. Between the two trees lies road step 9's second stage
-("Planned: the optimizing JIT", "Stages"): customized copies of method
+("The optimizing JIT", "Stages"): customized copies of method
 bodies and their dispatching entries, own slots at fixed offsets,
 guards and traps at arithmetic, conditionals and sites never executed,
 versions, and the invalidation per application.
@@ -9350,7 +9479,7 @@ held to the eight performance cores (the mask `0xC03C03`) from its
 start; `--iterations 3` for CD, Havlak, Mandelbrot, NBody and DeltaBlue
 and `--iterations 8` for the rest. Each cell is a side's medians per
 build pooled by geometric mean, in milliseconds. Between the two trees
-lies road step 9's third stage ("Planned: the optimizing JIT",
+lies road step 9's third stage ("The optimizing JIT",
 "Inlining"): the snapshot tree and the inlining plan, inlined method
 scopes and their type-cases, always-inlined accessors and indexed
 access, blocks compiled with their home and eliminated, the copies'
@@ -9657,7 +9786,7 @@ separated, each in one sitting, the first having measured +2.4% and
 and 939: such a run comes about once in thirty-five since the block
 is eliminated, and never in more than seventy of `71f65b83`'s; 68 runs
 with `--jit-statistics`, none of them slow, gave identical statistics
-(`OPEN-WORK.md`).
+([issue 58](../issues/0058-about-one-nbody-run-in-thirty-five-is.md)).
 
 - *Permute*, 70% faster: `to:by:do:`'s block, which the closure of
   its `step < 0` conditional for a non-Boolean reached by reference,
@@ -9800,8 +9929,8 @@ timed run):
 - **Mandelbrot**'s remaining 1,268,099 act-leaf calls are integer
   operations: `byteAccumulator << 1` once a pixel (750 × 750 × 2 runs,
   1,125,000) and `bitXor:` once a byte (about 141,000) -- the bit
-  operations [OPEN-WORK.md](../OPEN-WORK.md) has templates for as an
-  item of its own. As far as the counts show, no `Float` operation
+  operations [issue 87](../issues/0087-bit-operations-stubs-shift-without-bmi2-shlx-sarx.md)
+  has templates for. As far as the counts show, no `Float` operation
   reaches a leaf or a send.
 - **NBody**'s 3,000,611 over 500,000 `advance:` calls are six a step,
   its non-`Float` sends (its `to:do:` loops' `bodies size` among them),
@@ -9819,7 +9948,7 @@ calls; a profile or a sampling of retired instructions, and a padding
 sweep for Sieve; AArch64, which runs under QEMU only, and Linux x64;
 and `master` as shipped, without `target-cpu`, so that whether
 x86-64-v2 pays on the Rust side is not measured
-([OPEN-WORK.md](../OPEN-WORK.md)).
+([issue 88](../issues/0088-whether-target-cpu-x86-64-v2-pays-on.md)).
 
 ### What Rust 1.100.0 moved
 
@@ -9885,12 +10014,16 @@ its first insert. Never inlining the equality walk instead cost Richards
 2.3%, since its `=` is hot there ("Keeping the hot path in registers").
 `execute` saves five registers now. The codegen gate did not see the
 saves, since the library's listing it reads is compiled without the
-binary's LTO and saves two there ([OPEN-WORK.md](../OPEN-WORK.md)).
+binary's LTO and saves two there
+([issue 371](../issues/0371-codegen-gate-does-not-see-what-fat-lto.md)).
 
 **Not covered**: Linux x64 and AArch64; `master` built with 1.100.0,
 which would separate the compiler's share from the edition's and the
 refactors'. The JIT's machine code is the macro assembler's and the
 same on both sides, so what moved is the Rust that LLVM compiles.
+
+Open: [issue 371](../issues/0371-codegen-gate-does-not-see-what-fat-lto.md),
+the codegen gate does not see what fat LTO inlines.
 
 ### What the profile's findings moved
 
@@ -9960,8 +10093,8 @@ moved". What each difference is:
   (Task 10), and `Vector2D`'s instantiation through the initializer
   cell (Task 8). Its time no longer goes to the interpreter: a timed
   profile counts 2,450 interpreted sends where the tree before made 66.5
-  million cache hits alone ([OPEN-WORK.md](../OPEN-WORK.md), "CD runs
-  slower on ns-next than on CPython").
+  million cache hits alone
+  ([issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md)).
 - **DeltaBlue 3.6 times, Richards and RichardsTon80 3.1 times, Havlak
   2.3 times and Json 2.0 times as fast**: the row stubs and their nodes
   (`nil == x`, a Symbol's `=`, `==`, the sizes, the bit operations), the
@@ -10014,7 +10147,7 @@ Java's lead 9.9 times on that mean (19.7 there), largest on NBody,
 
 **What still leaves machine code**, from `--trace=profile` readings of
 a release build of `8642a576` (one iteration of each program, the four of
-[OPEN-WORK.md](../OPEN-WORK.md)'s measurement items also `--timed
+the measurement items then open also `--timed
 --warm-up 1000 --measure 5000`, and the Splay driver): `Array new:`
 through the leaf stub at the send of `Array` and the mirror method leaf
 of `arrayClass:new:ifFail:`, most of the calls left in CD, DeltaBlue,
@@ -10025,7 +10158,10 @@ Splay driver, 5.6 million; `Float`'s `sin` and `cos` in CD, 25,000 an
 iteration each; `Object>>=` through `object:equals:ifFail:` in
 DeltaBlueTon80, 31,371; and Havlak's abandoned bodies, 74 abandoned
 and revived an iteration (147 before), `Som/Vector>>forEach:` entered
-interpreted 80,213 times. The items are in OPEN-WORK.md.
+interpreted 80,213 times. The items are
+[issue 83](../issues/0083-array-new-leaves-machine-code-through-two-leaf.md),
+[issue 84](../issues/0084-string-runs-through-a-leaf.md) and
+[issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md).
 
 **Not covered**: `bench_new`, `bench_new2`, `bench_newarg` and
 `bench_do`, which are not under `benchmarks/micro` (the initializer
@@ -10033,6 +10169,18 @@ cell's own interim measurements in "Sends, returns and the exit that
 materializes" time instantiation); each task's share of a program's
 change, which only the tasks' interim measurements, one build a side,
 give; Linux x64 and AArch64; and Java and CPython measured again.
+
+Open: [issue 83](../issues/0083-array-new-leaves-machine-code-through-two-leaf.md),
+`Array new:` leaves machine code through two leaf calls;
+[issue 84](../issues/0084-string-runs-through-a-leaf.md), `String`'s `,`
+runs through a leaf;
+[issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md),
+several sends still leave machine code after the profile's findings,
+none looked into;
+[issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md), CD runs
+20.6 times behind Java;
+[issue 241](../issues/0241-storage-is-one-send-and-object-heavy-program.md),
+storage is the one send- and object-heavy program still near CPython.
 
 ## The trampoline
 
@@ -10299,7 +10447,7 @@ L and L + 1 and the overruns of the machinery, a `pass`'s included.
   its condition and body. `Mutator::push_continuation` still takes the
   flag of the activation a continuation replaces, which the loop forwards,
   but no continuation now replaces an exempt one
-  ([OPEN-WORK.md](../OPEN-WORK.md)). The
+  ([issue 94](../issues/0094-depth-flag-continuation-push-takes-is-dead.md)). The
   mark rides on the arguments rather than in a field of its own
   because the field measured 4–8% slower ("What the trampoline moved" above);
   so a future native that activates a block with no arguments for any other
@@ -10336,6 +10484,9 @@ Why the limit is a count and not a memory bound, as Cog and Primordial Soup
 have, or a stack-pointer check, as V8 and HotSpot have: both trip at different
 depths under the two lowerings, whose activations differ in number and size,
 and the second also between a debug and a release build.
+
+Open: [issue 357](../issues/0357-no-test-overruns-depth-limit-reserve-with-doesnotunderstand.md),
+no test overruns the depth limit's reserve with a `doesNotUnderstand:`.
 
 ### A superclass chain nests one activation per level
 
@@ -10431,6 +10582,10 @@ compiled code that runs in the loop like any method. This was step 2a of
 Milestone 4, decided 2026-09-13, and it is what the root discipline stands on
 ([memory.md](memory.md), "No Rust frame is live below a safepoint"): between
 two instructions no Rust frame between the host and the loop holds a value.
+Because `do:` delivers each element through a `value:` send, no element
+builds a `StepArguments::Owned` vector of one value, and `StepArguments` has
+no one-value variant to spare such a vector: one changes `Step`'s layout,
+which measured as a 4–8% risk to the send path.
 
 A trampoline step answers an activation together with a `Continuation`, the
 continuation is a row of the side table of continuations the activation's
@@ -10582,7 +10737,7 @@ the new frame allocated old and born remembered
 the activation from its new frame is a resume from a suspended frame
 ("Suspending and resuming" above), which exists; continuing a decoded frame
 does not, since an image carries nothing of the side table
-([image-format.md](image-format.md), "Planned: suspend and resume"). The
+([image-format.md](image-format.md), "Suspend and resume"). The
 document already accepts that entering the debugger forces the
 frames it touches out of their fast representation; this is the same step, one
 level below the JIT.
@@ -10626,6 +10781,10 @@ or whose JIT can remove the cost: SOMns materializes the frame for every block
 (`prior-art/somns/src/som/interpreter/nodes/literals/BlockNode.java`,
 `frame.materialize()`) and relies on Graal's partial escape analysis, which
 removes the materialization only when the block is inlined.
+
+Open: [issue 114](../issues/0114-clean-block-is-made-afresh-with-reified-frame.md),
+a clean block is made afresh, with a reified frame, at every
+`MakeClosure`.
 
 ### The closure keeps its defining activation
 
@@ -10774,6 +10933,10 @@ Rejected: converting fallback closures like any other block (a vector for every
 variable any branch writes), and sending `mustBeBoolean` on a conditional's
 fallback path as Cog does, which would change recorded outcomes and make
 inlining observable.
+
+Open: [issue 381](../issues/0381-fallback-closure-reloads-its-scope-indirection-vector-on.md),
+a fallback closure reloads its scope's indirection vector on every
+access.
 
 ### Inlined blocks with temporaries
 
@@ -11045,6 +11208,9 @@ run-time error, not a panic, on a mismatch (`interpreter::locals::load_vector`
 and `store_vector`, whose error names `indirectionVector`); code the compiler
 produced never has one.
 
+Open: [issue 397](../issues/0397-two-converted-representation-citations-break-across-lines.md),
+two "Converted representation" citations break across lines.
+
 ### The image format
 
 Tags follow "assigned once, never renumbered or reused"
@@ -11274,6 +11440,9 @@ host's send has no instruction to run again: a forcing that was to run one
 and finds the run's floor below it ends the run with an error
 (`interpreter::future::host_passed_a_future`).
 
+Open: [issue 117](../issues/0117-future-among-leaf-operands-leaves-machine-code.md),
+a future among a leaf's operands leaves machine code.
+
 ## The loop over locals
 
 `vm::run` keeps the running frame's state in local variables of one loop
@@ -11471,6 +11640,9 @@ loop actually moves -- one tagged word -- and the interpreter stays the first
 tier in front of the JIT, as Cog's does. What it moved is "What the compact
 instruction encoding moved" above.
 
+Open: [issue 103](../issues/0103-a-threaded-run-loop-through-become-is-unmeasured.md),
+a threaded run loop through `become` is unmeasured.
+
 ### What it starts from
 
 **The dispatch findings** of "Where the 3% goes" above: with `Instruction`
@@ -11537,8 +11709,9 @@ caches in the stream contradict "a cache records what the lookup decided; it
 never decides" and the code one mixin shares with every application of it.
 Computed goto and threading have no stable Rust form: `become`, which a
 tail-call-threaded loop needs, is experimental in Rust 1.100.0 (checked on
-2026-11-16; [OPEN-WORK.md](../OPEN-WORK.md) holds the experiment that would
-size its gain). What carries over is what all three share: constants with
+2026-11-16; [issue 103](../issues/0103-a-threaded-run-loop-through-become-is-unmeasured.md)
+holds the experiment that would size its gain). What carries over is what
+all three share: constants with
 their own opcodes, an integer immediate, sends specialized by arity, and
 everything rare or wide kept out of the common form.
 
@@ -11735,8 +11908,8 @@ Four rules keep the path in registers, and a gate holds them.
   measured at, so that it does not grow
   (`what_the_hot_path_passes_through_memory_stays_the_size_it_was_measured_at`,
   `what_a_pop_answers_stays_the_size_it_was_measured_at`), and whether to
-  lend them is open ([OPEN-WORK.md](../OPEN-WORK.md), "Three values of
-  the send, push and return path cross by value through memory").
+  lend them is open
+  ([issue 97](../issues/0097-three-values-of-send-push-and-return-path.md)).
 - **Nothing larger is moved through a `Result`, an `enum` or a `match`
   there; it is lent.** The activation header is built once, in
   `Mutator::push_placed`'s callers, and lent `&mut` to `push_above` and
@@ -11798,6 +11971,10 @@ Four rules keep the path in registers, and a gate holds them.
   `Option<Installed>` -- written field by field, read back as one word
   -- stalled a tenth of `bench_new2`'s samples ("What the optimizing
   tier's foundation moved").
+
+Open: [issue 97](../issues/0097-three-values-of-send-push-and-return-path.md),
+three values of the send, push and return path cross by value through
+memory.
 
 ### The checked run loop
 
@@ -11891,37 +12068,12 @@ layout, on leaves that are `master`'s instruction for instruction, where
 ([developer-tool.md](developer-tool.md), "The profile", "What it
 costs").
 
-## Planned: tail calls, skipped but kept
+## Tail calls, skipped but kept
 
-**Status: a direction the user set on 2026-09-25, not designed and not
-built.** Today every send pushes an activation and nothing is eliminated.
-§3.6 specifies tail-call elimination through the continuation object —
-when the sender has nothing left to do, the invoked activation's
-continuation is the sender's own — "to the extent that it is observable",
-marks it "Unimplemented", and in the same section requires that
-"programming environments must always allow developers to retain
-activations during debugging", noting that elimination "runs counter to
-Newspeak philosophy" when it throws history away.
-
-**The direction is the middle way, not a debug switch.** Making elimination
-depend on a debug mode was considered and rejected for two reasons:
-elimination is observable through stack depth, so a program that runs with
-it would hit the depth limit without it, and the recorded outcomes would
-depend on the mode; and a live system has no mode decided in advance — the
-debugger opens on an uncaught error, a `halt` or an interrupt, by which time
-eliminated activations would be gone. Instead, when it is built, a tail send
-**skips** the sender in the continuation — the return goes straight to the
-sender's continuation, which is what makes the stack not grow — while the
-skipped activations stay reachable for the debugger, as the specification's
-split between continuation and activation allows; MIT Scheme's bounded
-history of eliminated frames is the prior art for keeping the recent ones
-visible without keeping all of them. How much is kept is for the design to
-settle.
-
-**One constraint is fixed already:** an activation the exception machinery
-marks — `on:do:`, whose `^self value` is a tail send — is never skipped, or
-`signal` would no longer find its handler. `ensure:` is never in tail
-position, since `onUnwind value` follows `self value`.
+Open: [issue 107](../issues/0107-tail-send-keeps-its-sender-tail-calls-are.md),
+a tail send keeps its sender: tail calls are not eliminated;
+[issue 232](../issues/0232-how-much-history-a-tail-call-keeps.md), how
+much history a tail call keeps is undecided.
 
 ## Overlapping register windows
 
@@ -12107,18 +12259,24 @@ forces, four ways around it measured no better, and the branch as a whole
 is 1.34% faster than before the leftover analysis with no program slower
 ("What overlapping windows moved", "What the leftover analysis moved").
 
-## Planned: JIT tiers
+## JIT tiers
 
-Would change: hot code runs as optimized machine code. The baseline tier
-is built (road step 8) and the optimizing tier designed ("Planned: the
-optimizing JIT" below), its first three stages and its sixth built ("The
-optimizing tier's foundation", "Speculation", "Inlining", "On-stack
-replacement into optimized code"); the tiering model is sketched in
+**Partial:** hot code runs as machine code. The baseline tier is built
+(road step 8) and the optimizing tier designed ("The optimizing JIT"
+below), its first three stages and its sixth built ("The optimizing
+tier's foundation", "Speculation", "Inlining", "On-stack replacement
+into optimized code"), its other stages issues of their own
+([issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
+[issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
+[issue 47](../issues/0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md),
+[issue 48](../issues/0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md),
+[issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md),
+[issue 50](../issues/0050-the-optimizing-tier-has-no-range-analysis.md)); the tiering model is sketched in
 [liveness-and-reflection.md](liveness-and-reflection.md), and the constraint
 that binds every tier is that no native code may ever enter an image. The
 tiers are the last three steps of the road to a high-performance VM (decided
 with the user on 2026-09-29; the whole order is in
-[OPEN-WORK.md](../OPEN-WORK.md), "The road to a high-performance VM"). They
+[ROADMAP.md](../ROADMAP.md)). They
 build on the representation steps before them -- the memory layer, the
 eight-byte value, the object space with its header word, class word and inline
 fields, generations and inline allocation ([memory.md](memory.md),
@@ -12143,9 +12301,9 @@ Each step gets its own design when it comes up.
   later deoptimization, lazy as Primordial Soup's `CreateBaseFrame` and
   Cog's `makeBaseFrameFor` are, with a sixth stress mode that runs every
   golden on from suspended frames; `retry` keeps popping down to its
-  `on:do:` activation, which is never skipped ("Planned: tail calls,
+  `on:do:` activation, which is never skipped ("Tail calls,
   skipped but kept"), and the decoder refuses every frame not marked
-  uncontinuable ([image-format.md](image-format.md), "Planned: suspend
+  uncontinuable ([image-format.md](image-format.md), "Suspend
   and resume").
   **7a**, frames as words with a fixed header, every word tagged, so no
   stack map is needed, as in Cog, Strongtalk and Primordial Soup, is
@@ -12168,14 +12326,14 @@ Each step gets its own design when it comes up.
   moved"), neither a push nor a pop writing a scratch register since the
   leftover analysis decides what the collector nils ("What the leftover
   analysis moved"). **7c** is written: the deoptimization contract and
-  the protocol between interpreted and compiled frames, "Planned: the
+  the protocol between interpreted and compiled frames, "The
   deoptimization contract" below, which steps 8 and 9 build to.
 - **Step 8, a baseline JIT**, Cog's class: every method compiled without
   speculation, the inline caches and the allocation fast path emitted into
   the code, values kept in registers, for x64 and arm64, since images are
   portable across architectures. Executable memory comes from `ns-memory`
   ([memory.md](memory.md), "The memory layer"). Designed on 2026-10-27:
-  "Planned: the baseline JIT" below; all six of its stages are built,
+  "The baseline JIT" below; all six of its stages are built,
   the AArch64 encoder the last ("The baseline JIT's foundation",
   "Stages").
 - **Step 9, an optimizing JIT with type feedback, inlining and deoptimization**,
@@ -12184,7 +12342,7 @@ Each step gets its own design when it comes up.
   they are not inlined -- slot accessors, `outer` sends, kernel methods that
   forward to the VM mirror -- and deoptimizing when a speculation fails.
   Its compiler allocates machine registers over a body, which the
-  baseline does not ("The register cache" in "Planned: the baseline
+  baseline does not ("The register cache" in "The baseline
   JIT"): a frame register's value kept across instructions and merges,
   and a comparison fused with the branch that tests it, taken on the
   flags. Its
@@ -12194,40 +12352,22 @@ Each step gets its own design when it comes up.
   ("The Are We Fast Yet benchmarks"), and with
   `prior-art/newspeak-benchmarks`, a separate suite -- DeltaBlue, Richards,
   Splay, parser combinators and micro-benchmarks -- with Java versions of five of its programs.
-  Designed on 2026-11-04 and 2026-11-05: "Planned: the optimizing JIT"
+  Designed on 2026-11-04 and 2026-11-05: "The optimizing JIT"
   below, in ten stages, the first three of them and the sixth built
   ("The optimizing tier's foundation", "Speculation", "Inlining",
   "On-stack replacement into optimized code").
-
-**Open: whether the interpreter tier is generated by the JIT's backend.**
-`vm::run` is a Rust `match` loop, compiled by LLVM, which decides where the
-program counter, the register base and the mutator live and has twice
-cost 10-28% through codegen ("Keeping the hot path in registers");
-`vm::run` holds about 60-70% of `bench_send.ns`'s samples. JSC's LLInt is
-written in offlineasm, V8's Ignition handlers are built by its optimizing
-compiler's backend, and HotSpot's template interpreter is generated at
-start-up by its macro assembler; each keeps the program counter, the
-frame and the dispatch base in fixed machine registers and leaves no
-compiler between the design and the instructions, which typically gives
-1.3-2x on interpreter-bound code. LuaJIT's interpreter is hand-written
-assembly, which is not the option here: a hand-written interpreter beside
-a generated JIT is two implementations of every instruction, which drift.
-The interpreter would instead be emitted by the macro assembler road step
-8 builds. It is decided only once the instruction set and the frame
-layout settle and that macro assembler exists
-([OPEN-WORK.md](../OPEN-WORK.md), "Open design questions").
-Before that, a tail-call interpreter -- a handler per instruction, each
-ending in a guaranteed tail call to the next, which Rust gives only with
-`become`, unstable in Rust 1.100.0 (November 2026) -- would measure the gain of fixed
-registers without a generated tier (the same question in OPEN-WORK.md).
 
 Steps 1 to 6 of the road give a very good interpreter on a modern object
 representation; road step 8 reaches Cog's class, and road step 9 Strongtalk's and
 HotSpot's.
 
-## Planned: the deoptimization contract
+Open: [issue 222](../issues/0222-whether-the-interpreter-tier-is-generated.md),
+whether the interpreter tier is generated by the JIT's backend is
+undecided.
 
-The contract road steps 8 and 9 build to (road step 7c, decided with
+## The deoptimization contract
+
+**Partial:** the contract road steps 8 and 9 build to (road step 7c, decided with
 the user on 2026-10-27; its frames of inlined scopes decided again with
 the user on 2026-11-07). It says where a compiled frame lives, how
 control passes between interpreted and compiled code, when a compiled
@@ -12236,8 +12376,10 @@ activation may assume. The baseline JIT and the optimizing tier's first
 three stages are built to it ("The baseline JIT's foundation", "The
 optimizing tier's foundation", "Speculation", "Inlining"); what is not
 built yet is said where it stands: the raw area (the optimizing tier's
-stage 5), a frame object for an inlined activation and the
-non-local return into an inlined home (stage 4). A frame stopped at a
+stage 5, [issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)),
+a frame object for an inlined activation and the non-local return into
+an inlined home (stage 4,
+[issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md)). A frame stopped at a
 poll of optimized code is deoptimized on demand in every JIT build: the
 exit writes the inlined scopes' headers, but a poll's exit defers the
 blocks the copy eliminated, and `jit::deoptimize_stopped_at_poll` makes
@@ -12311,7 +12453,7 @@ section are to the generated C under
   upwards and a native call needs a stack that grows downwards; they are
   on the thread's own stack rather than a reservation of their own so
   that a call into Rust needs no switch of stacks, as HotSpot's and V8's
-  need none ("Planned: the baseline JIT", "The native stack carries the
+  need none ("The baseline JIT", "The native stack carries the
   return addresses"). It holds only the return addresses of the
   compiled frames above the run loop's latest entry into machine code,
   and the frame's own base register addresses the activation stack.
@@ -12601,6 +12743,9 @@ sees.
   code, as Strongtalk's `vframe`s read (`prims/vframe_prims.cpp:67-214`),
   stays open to the debugger.
 
+Open: [issue 401](../issues/0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md),
+the debugger reads an inlined activation only after an exit.
+
 ### Non-local return and unwinding
 
 - **Machine code cuts a non-local return itself**
@@ -12617,7 +12762,7 @@ sees.
   return on over them (`jit/cut.rs`); an unwind marker never lies inside an
   optimized frame, since "What is observed is never inlined". The cut of a
   return into an inlined home from a block not compiled with it is stage 4's
-  ("Planned: the optimizing JIT", "Closures, frames and non-local return in
+  ("The optimizing JIT", "Closures, frames and non-local return in
   inlined scopes").
 
 ### A closure created in an inlined scope
@@ -12634,13 +12779,13 @@ baseline body's reifying twin; in an inlined scope the plan sends the callee
 instead, where the block would be created on a way that ran, and a
 `MakeClosure` left on a way that never ran is a trap or an exit. Taking a
 frame object that stands for the inlined activation as its home, so that
-optimized code creates such a block itself, is stage 4's ("Planned: the
+optimized code creates such a block itself, is stage 4's ("The
 optimizing JIT", "Closures, frames and non-local return in inlined scopes",
 below).
 
 ## The optimizing tier's foundation
 
-Road step 9's first stage is built ("Planned: the optimizing JIT",
+Road step 9's first stage is built ("The optimizing JIT",
 "Stages" below): a second kind of machine code per body, compiled
 from a snapshot of the body at the run loop's safepoint, into an SSA graph whose values a linear scan keeps in
 machine registers between interrupt points, and emitted through the
@@ -12670,11 +12815,19 @@ metadata and the allocation's verifier), `emit.rs` (the code) and
 budget rows), and in `jit/mod.rs` the budget leaf's work, the request,
 the compile and install at the safepoint, the entries and abandonment.
 
+Open: [issue 54](../issues/0054-the-optimizing-tiers-first-stage-left-three-unmeasured.md),
+the optimizing tier's first stage left three unmeasured costs;
+[issue 56](../issues/0056-the-optimizing-tiers-first-stage-left-test-gaps.md),
+the optimizing tier's first stage left test gaps;
+[issue 62](../issues/0062-a-debug-builds-allocation-verification-takes-a-quarter.md),
+a debug build's allocation verification takes a quarter to a third of
+its optimizing compiles.
+
 ### One tier, an SSA graph, the macro assembler
 
 The shape was decided with the road step's design (2026-11-04 and
 2026-11-05); Strongtalk's, HotSpot's and V8's citations here are as in
-"Planned: the optimizing JIT" below.
+"The optimizing JIT" below.
 
 - **One optimizing tier above the baseline, Maglev's shape**: a control
   flow graph in SSA form, built in one pass over a body's register
@@ -12877,6 +13030,15 @@ metadata only for a copy with an inlined scope or an eliminated block
 a copy of the body's own scope alone needs none, its frame being its
 one activation.
 
+Open: [issue 51](../issues/0051-optimized-code-takes-no-immediate-literal-as-an.md),
+optimized code takes no immediate literal as an operand;
+[issue 52](../issues/0052-optimized-code-does-not-fuse-a-smallinteger-comparison.md),
+optimized code does not fuse a `SmallInteger` comparison with the branch
+that tests it;
+[issue 53](../issues/0053-a-fast-paths-merge-writes-back-and-reloads.md),
+a fast path's merge writes back and reloads every dirty binding on its
+fallback way.
+
 ### The code
 
 `emit.rs` emits the baseline's prologue (`sends::prologue`), then each
@@ -12901,6 +13063,9 @@ refusal recorded on its slot (`JitSlot::optimized_refused`), which no
 change of its baseline code's state clears: a recompile of the baseline
 code, after an abandonment or a compaction that freed it, arms a full
 budget, whose spend then parks the row again and requests nothing.
+
+Open: [issue 55](../issues/0055-two-rules-of-optimized-codes-emission-are-not.md),
+two rules of optimized code's emission are not checked by a debug build.
 
 ### The two tiers' entries
 
@@ -12978,8 +13143,8 @@ and with it; a compaction moves each copy on its own and judges the pair
 by its more used copy, since the cells and the row raise the optimized
 code's usage (`jit/zone.rs`). A compaction that frees a live body clears
 its budget row (`Heap::forget_optimization_budget`), which its next
-compile arms afresh ([OPEN-WORK.md](../OPEN-WORK.md), "A compaction that
-frees a live body forgets the optimization budget it spent").
+compile arms afresh
+([issue 332](../issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md)).
 `--jit-statistics` prints the tier's counters: requests, bodies
 optimized and customized copies, the compile time, optimized exits, of
 them the deopt stress mode's forced exits and the traps, abandoned
@@ -13047,7 +13212,7 @@ entries, abandonment and the zone's handling of optimized code.
 
 ## Speculation
 
-Road step 9's second stage is built ("Planned: the optimizing JIT",
+Road step 9's second stage is built ("The optimizing JIT",
 "Stages" below), on the foundation above: a method body's optimized
 code is compiled per key, one copy for each receiver application and
 entered application whose frames ran the body's budget out, and reads
@@ -13068,6 +13233,10 @@ the geometric mean of the twenty-seven sources against `master`, and
 `Snapshot::sites` and `Snapshot::customization`, `build::guard_of`,
 `Node::OwnSlotLoad`, the traps' cold paths in `emit.rs`), and
 `interpreter/inline_cache.rs` (the executed and trapped bits).
+
+Open: [issue 67](../issues/0067-speculations-tests-run-long-under-stress-pairs-skip.md),
+speculation's tests run long under stress pairs, skip a pin, or cannot
+fail on their own.
 
 ### The key and the copies
 
@@ -13136,6 +13305,9 @@ the Rust side on every call took 1.4% of CD's samples ("What
 speculation moved"). A body with more copies than the rows hold is
 called through the lookup, which reaches every copy (`jit::called`).
 
+Open: [issue 66](../issues/0066-a-method-bodys-keyed-copies-are-searched-linearly.md),
+a method body's keyed copies are searched linearly.
+
 ### The dispatching entry
 
 A `super` or private lexical site's cell is guarded by S's or N's
@@ -13172,9 +13344,13 @@ remaps every row's entry; its committed pages are given back after a
 full collection as the machine entry table's are
 ([memory.md](memory.md), "Giving committed memory back"). A copy past
 the eighth stands in no row: a `super` or private lexical send of its
-key runs the baseline code ([OPEN-WORK.md](../OPEN-WORK.md)). Counting
+key runs the baseline code ([issue 63](../issues/0063-a-copy-past-dispatchingrows-is-reached-by-no.md)). Counting
 machine code counts the calls the stub entered a copy by
 (`JitStatistics::dispatched_calls`).
+
+Open: [issue 63](../issues/0063-a-copy-past-dispatchingrows-is-reached-by-no.md),
+a copy past `DISPATCHING_ROWS` is reached by no `super` or private
+lexical send.
 
 ### Own slots at fixed offsets
 
@@ -13249,6 +13425,15 @@ and the copy is made not entrant at a second trap at a site that
 trapped before -- the same speculation failed again -- or at its
 `TRAP_LIMIT`th trap, 5, Strongtalk's `UncommonRecompileLimit`
 (`runtime/uncommonBranch.cpp:121-221`).
+
+Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
+an inlined loop condition's non-Boolean path keeps its exit;
+[issue 65](../issues/0065-a-bodys-budget-and-a-sites-trapped-bit.md), a
+body's budget and a site's trapped bit are shared by every key of the
+body;
+[issue 70](../issues/0070-a-lazy-slots-getter-and-with-a-future.md), a
+lazy slot's getter and `==` with a future trap again at every such
+instance.
 
 ### Versions and the refusal for good
 
@@ -13369,7 +13554,7 @@ cannot fail on its own.
 
 ## Inlining
 
-Road step 9's third stage is built ("Planned: the optimizing JIT",
+Road step 9's third stage is built ("The optimizing JIT",
 "Stages" below), on the two before it: a copy inlines. Before its graph
 is built, a tree of snapshots of the body and its callees is taken and
 a plan made over it; a send whose receivers the caches recorded is a
@@ -13399,6 +13584,18 @@ nodes, `compiled_ways`), `graph.rs` (`GraphScope`, `Node::CurrentClass`,
 blocks, the leaves' view of a scope) and `mod.rs` (`OptimizedMetadata`,
 `CopyDependencies`, `find_recompilee`, the poll's re-entry); and
 `heap/tables.rs`'s table from dispatch id to application.
+
+Open: [issue 58](../issues/0058-about-one-nbody-run-in-thirty-five-is.md),
+about one NBody run in thirty-five is slow since its `do:` block is
+eliminated;
+[issue 71](../issues/0071-the-barrier-of-an-inlined-setter-or-atput.md),
+the barrier of an inlined setter or `at:put:` calls its leaf out of line
+and spills every live value;
+[issue 85](../issues/0085-optimizing-tier-inlines-no-factory-initializer-or-nested.md),
+the optimizing tier inlines no factory, initializer or nested class's
+accessor;
+[issue 93](../issues/0093-recompilee-walk-takes-snapshot-tree-and-plan-at.md),
+the recompilee walk takes a snapshot tree and a plan at every step.
 
 ### The snapshot tree and the plan
 
@@ -13553,6 +13750,15 @@ the processes pinned to the performance cores): Richards 9.28 to 9.35
 ms on `master`, 6.63 to 6.81 ms with the stub, 4.97 to 5.11 ms with
 the compare.
 
+Open: [issue 60](../issues/0060-a-block-handed-on-through-a-local-loses.md),
+a block handed on through a local loses its inlining bonus;
+[issue 61](../issues/0061-valueofparameter-and-cullparameter-stay-sends-and-weigh-as.md),
+`ValueOfParameter` and `CullParameter` stay sends and weigh as cheap as
+an accessor;
+[issue 69](../issues/0069-a-builtin-classs-accessor-a-block-activating-quick.md),
+outer sends of fixed structure, a builtin class's accessor, a
+block-activating quick method and a checked arm are sent, not expressed.
+
 ### Inlined scopes in the frame
 
 **An inlined scope lies at the interpreter's position**
@@ -13701,9 +13907,13 @@ has its copy, Strongtalk's stop at young optimized code
 code spends no budget, so no row says how long a copy has run since its
 install, and a request for a pair with a copy is dropped. A caller
 optimized first thus never inlines a callee that grew hot after it; the
-callee is optimized alone ([OPEN-WORK.md](../OPEN-WORK.md), "An
-optimized caller is never recompiled to inline a callee that became hot
-later").
+callee is optimized alone ([issue 72](../issues/0072-an-optimized-caller-is-never-recompiled-to-inline.md)).
+
+Open: [issue 57](../issues/0057-the-recompilee-walk-never-takes-a-home-with.md),
+the recompilee walk never takes a home with a loop of its own;
+[issue 72](../issues/0072-an-optimized-caller-is-never-recompiled-to-inline.md),
+an optimized caller is never recompiled to inline a callee that became
+hot later.
 
 ### Back into optimized code at a poll
 
@@ -13745,10 +13955,12 @@ the poll never reads, live only for the stores of its dirty bindings,
 from a kept word one of them names or else as `nil`, written only into
 words nothing reads. A value read on that no such word holds gives the
 poll no entry, and its exit is any interrupt point's
-([OPEN-WORK.md](../OPEN-WORK.md), "A poll whose entry cannot restore a
-value keeps the full exit"). `--jit-statistics` counts the three
+([issue 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md)). `--jit-statistics` counts the three
 outcomes: `poll_reentries`, `poll_deoptimizations` and
 `polls_without_an_entry`.
+
+Open: [issue 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md),
+a poll whose entry cannot restore a value keeps the full exit.
 
 ### On-stack replacement into optimized code
 
@@ -14013,6 +14225,9 @@ field -- instructions, tainted registers, sites, fallback layout,
 literal rows -- is read by the graph, its metadata or the emitter, so a
 kept snapshot is kept whole.
 
+Open: [issue 243](../issues/0243-reified-frame-is-never-folded-into-caller-copy.md),
+a reified frame is never folded into a caller's copy.
+
 ### Dependencies
 
 A copy records at its install what it relied on beyond its key
@@ -14073,19 +14288,28 @@ inlined, type-case arms, blocks eliminated and made, inlined frames
 written by exits, budget exits and recompilees above, and the polls'
 three outcomes.
 
-## Planned: the optimizing JIT
+## The optimizing JIT
 
-Would change: hot code is recompiled, along the receiver types the inline
-caches recorded, into optimized machine code that inlines sends, keeps
-numbers unboxed in machine registers and deoptimizes when a speculation
-fails. Road step 9, designed with the user on 2026-11-04 and 2026-11-05 in
-fourteen decisions, built to the contract above. Its first three
-stages, the foundation, speculation and inlining, and its sixth,
-on-stack replacement into optimized code, are built ("The optimizing
-tier's foundation", "Speculation", "Inlining" and "On-stack replacement
-into optimized code" above); the rest is not, and this section says only what is not. Strongtalk's citations are to `prior-art/strongtalk/vm/`, HotSpot's to
+**Partial:** hot code is recompiled, along the receiver types the inline
+caches recorded, into optimized machine code that inlines sends and
+deoptimizes when a speculation fails. Road step 9, designed with the user
+on 2026-11-04 and 2026-11-05 in fourteen decisions, built to the contract
+above. Its first three stages, the foundation, speculation and inlining,
+and its sixth, on-stack replacement into optimized code, are built ("The
+optimizing tier's foundation", "Speculation", "Inlining" and "On-stack
+replacement into optimized code" above); each part below says what of it
+is built, and its `Open:` paragraph names the issues that hold the rest
+of the design. Strongtalk's citations are to `prior-art/strongtalk/vm/`, HotSpot's to
 `prior-art/jdk/src/hotspot/share/`, V8's to `prior-art/v8/src/` but for
 its design documents, under `prior-art/v8/docs/`.
+
+Open: [issue 90](../issues/0090-five-families-of-jit-techniques-beyond-the-stages.md),
+five families of JIT techniques beyond the ten stages are options, none
+decided;
+[issue 91](../issues/0091-nothing-uses-that-a-slot-is-immutable.md),
+nothing in the compiler or the JIT uses that a slot is immutable;
+[issue 92](../issues/0092-research-directions-for-the-jit.md), research
+directions for the JIT are options, none designed or measured.
 
 ### The compiler thread and the snapshot
 
@@ -14094,23 +14318,7 @@ its design documents, under `prior-art/v8/docs/`.
   safepoint, Strongtalk's `RScope` tree (`compiler/rscope.cpp`), down to
   what the inlining limits could take, with no handle, since machine
   code loads literals through the heap's tables, and compiles it there,
-  synchronously ("Inlining", "The snapshot tree and the plan"). What is
-  not: an epoch per application in the tree, the bodies' instructions
-  made shareable across threads or copied, and the thread, which
-  compiles from the tree
-  alone and writes the code through the zone's writable view. A finished
-  compile requests a safepoint; there the mutator checks the epoch of
-  every application the code rests on and installs it, or discards it
-  and requests the compile again, as V8 retries a compile whose
-  dependencies changed (`compiler/compilation-dependencies.cc:1455-1518`)
-  and HotSpot discards one under `Compile_lock`
-  (`ci/ciEnv.cpp:975-996`). The body runs its baseline code meanwhile,
-  its budget parked. The same compiler runs synchronously on the same
-  snapshot for the tests and the stress modes. Reading the live heap
-  from the thread, HotSpot's and V8's way, is not an option: the heap is
-  one thread's, `CompiledCode` holds `Cell`s and `MixinMethod`s live in
-  `Rc`s, `ns-runtime` forbids `unsafe`, and the brand forbids a handle
-  outside `World::enter`.
+  synchronously ("Inlining", "The snapshot tree and the plan").
 - **The baseline compiler stays synchronous** (decided 2026-11-05): its
   share of a run is 0.01% to 4.2%, nearly all of it in the warm-up
   ("What on-stack replacement moved"), where a thread would leave bodies
@@ -14118,6 +14326,10 @@ its design documents, under `prior-art/v8/docs/`.
   of a callee, so that warm-up exits more and an exit budget could
   abandon a body that would never exit again. It is measured again only
   if its share of a program rises well past what was measured.
+
+Open: [issue 48](../issues/0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md),
+the optimizing compiler runs synchronously at the safepoint, on no
+thread of its own.
 
 ### When a body is optimized
 
@@ -14128,20 +14340,8 @@ the loops of Newspeak are methods taking blocks -- `Number>>to:do:`,
 `Array>>do:`, `Closure>>whileTrue:` -- whose block sends are shared by
 every caller and so megamorphic, and only the body that creates the
 block, compiled with the loop and the block inlined, has the block as a
-constant. What is not:
+constant.
 
-- **The walk up to a home called once**: a frame enters its copy at a
-  loop's head ("On-stack replacement into optimized code"), so the
-  recompilee walk could go up to a block's home called once, whose
-  running activation would enter the copy inlining the block at the
-  home's loop, where today it stops below such a home
-  (`called_repeatedly`; "Inlining", "The recompilee walk").
-- **A copy grows old**: a spend measure in optimized code, so that a
-  copy installed long ago is no longer young and the walk may request
-  its frame again, and a recompile of a live copy -- its version raised,
-  compiled, installed in its place -- so that a caller optimized first
-  inlines a callee that grew hot after it, as Strongtalk recompiles an
-  old nmethod (`code/nmethod.cpp:970-979`; [OPEN-WORK.md](../OPEN-WORK.md)).
 
 ### Feedback
 
@@ -14154,31 +14354,10 @@ caches"), the type-cases' arms in the cache's order, through the table
 from dispatch id back to application; frequencies of bodies come from
 their budgets, within a body from loop depth, as Strongtalk derives
 them from callee counts (`compiler/rscope.cpp:337-346`; "Inlining",
-"The snapshot tree and the plan"). What is not:
+"The snapshot tree and the plan").
 
-- **Counts only at polymorphic and megamorphic sites**: a count per
-  polymorphic entry; a megamorphic site keeps a profile of four rows of
-  guard and count and a count of the rest, taken over from its
-  polymorphic block, a row replaced as in Space-Saving (Metwally,
-  Agrawal and El Abbadi, 2005) -- the smallest row's count plus one -- so
-  that any type above a fifth of the sends holds a row however late it
-  first appears. A monomorphic site counts nothing. HotSpot counts at
-  every virtual call and its profiling tier runs about 30% slower for it
-  (`compiler/compilationPolicy.hpp:130, 204`).
-- **Counting in windows**: every polymorphic and megamorphic stub has a
-  counting and a non-counting variant, and the cell's entry address
-  selects which, part of the JIT's state a cell's entry is a function
-  of. A window counts every send of its site; when it is full a leaf
-  switches the cell to the non-counting stub, which then costs exactly
-  what it costs today. An invalidation, a trap at the site and a full
-  collection, which halves the counts, arm it again. The compiler orders
-  a type-case by frequency, leaves a type below a threshold to a send,
-  and at a megamorphic site whose leading type has 90% of the sends,
-  HotSpot's `TypeProfileMajorReceiverPercent` (`opto/c2_globals.hpp:721`),
-  inlines that type behind a real send for the rest
-  (`opto/doCall.cpp:259-346`). Before the counting is built, the share of
-  polymorphic and megamorphic sends in the benchmarks is measured with
-  `JitStatistics`; the window's size and rhythm are measured.
+Open: [issue 47](../issues/0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md),
+polymorphic and megamorphic sites count no receiver frequencies.
 
 ### Customization
 
@@ -14186,12 +14365,11 @@ What is built customizes a method body's own slots per key
 ("Speculation", "The key and the copies", "Own slots at fixed
 offsets"), each inlined callee to its arm's receiver application, its
 own slots read at that application's base, and a block compiled with
-its home to that home's ("Inlining"). What is not: every inherited
-slot a fixed offset too, every send to `self` bound at compile time,
-and every outer walk's structure fixed (the enclosing object is still
-loaded, a class object existing per enclosing instance), whose fixed
-structure inlining is what pays for; a block created by baseline code
-has no home that could customize it.
+its home to that home's ("Inlining").
+
+Open: [issue 402](../issues/0402-optimized-code-fixes-no-inherited-slot.md),
+optimized code fixes no inherited slot, `self` send or outer walk's
+structure.
 
 ### Speculation and its failure
 
@@ -14201,124 +14379,41 @@ executed, and rules out deoptimization loops by versions
 good"); a type-case each of whose arms inlines its callee traps for a
 receiver none of its arms names, where the site never trapped and
 every cached type has an arm, and sends through the site's cell
-otherwise ("Inlining", "The snapshot tree and the plan"). What is not:
-
-- **A trap arms its site's counting window** (stage 7, "Feedback"
-  above), so that the type-case compiled after it orders its arms by
-  the sends counted since.
+otherwise ("Inlining", "The snapshot tree and the plan").
 
 ### Inlining
 
 What is built plans on the snapshot tree by frequency under limits
 measured, inlines type-cases, the always-inlined callees and blocks
-with their home ("Inlining" above). What is not:
+with their home ("Inlining" above).
 
-- **Always inlined, still sent**: outer sends of fixed structure; a
-  builtin class's accessor; and `^<parameter> value` and `cull:`, which
-  activate a block, so that a block a quick method evaluates escapes
-  and its callee is sent.
-  Strongtalk inlines its `always_inline` methods and critical selectors
-  regardless of size (`compiler/inliner.cpp:132-206`) and its
-  primitives through `PrimInliner` (`compiler/primInliner.cpp:823-930`).
-- **`Float` operations are tagged** in optimized code: each
-  `Node::FloatOperation` decodes its operands and encodes or boxes its
-  result ("Floats in machine code"), until stage 5 keeps a `Float64` in
-  a register between them.
-- **A callee whose scope creates a block that escapes** is inlined once
-  optimized code creates the block itself, its home an inlined frame
-  object (stage 4, below): until then the plan sends it.
-- **Late inlining**, C2's (`opto/doCall.cpp:244-254`), inlines after
-  optimization a send whose receiver the graph proved -- an object a
-  callee returns, a value object made and used at once -- as a pass of
-  its own, built with escape analysis.
 
 ### Numbers
 
-- **Each SSA value has a representation**: tagged, Int64 or Float64,
-  chosen by the feedback, as Maglev's nodes carry theirs
-  (`maglev/maglev-ir.h:935-944`; `maglev-graph-builder.cc:1623-1723`).
-- **The 61-bit range is checked only where a value is tagged again.** Two
-  `SmallInteger`s added in 64 bits give the exact result unless 64 bits
-  overflow, so each operation checks only the flag its instruction sets,
-  and the range is checked when the value goes into a slot, an array, a
-  send, the frame or a return; a value that does not fit traps there,
-  the metadata describing the operation and its untagged inputs, and the
-  interpreter computes the `LargeInteger`. A comparison, an index or a
-  loop counter that is never tagged checks no range at all -- which V8,
-  whose small integers are 31 or 32 bits, cannot do.
-- **Floats live raw** in floating-point registers and across a call in
-  the raw area; leaving optimized code, one in `SmallFloat`'s range is
-  tagged, any other allocates a `Float`, which escape analysis removes
-  where it can. A loop phi whose inputs share a representation takes it,
-  Maglev's phi untagging (`maglev/maglev-phi-representation-selector.h:167-313`),
-  so a loop over numbers tags nothing. Mixed arithmetic follows the
-  kernel's semantics exactly and is tested against the interpreter.
-  The operations themselves are built: `floats::emit` computes every
-  float row machine code takes, tagged in and out, for the baseline's
-  row stubs and the third stage's `Node::FloatOperation` ("Floats in
-  machine code"), so this stage turns the node's ends into conversions
-  to and from a raw `Float64` and keeps the operation between them.
-- **Range analysis**, which removes overflow and bounds checks a range
-  proves unnecessary, is a later pass; Strongtalk's
-  `optimizeIntegerLoop` shows how easily one goes wrong ("fix this: must
-  check upper bound against maxInt", `compiler/loopOpt.cpp:385-405`).
+The float operations themselves are built: `floats::emit` computes every
+float row machine code takes, tagged in and out, for the baseline's row
+stubs and the third stage's `Node::FloatOperation` ("Floats in machine
+code"); no number is kept unboxed yet.
+
+Open: [issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
+the optimizing tier keeps no number unboxed and has no raw area.
 
 ### Closures, frames and non-local return in inlined scopes
 
 What is built compiles a block with its home and eliminates it where
 nothing lets it escape, made by the exit that finds it live, and
 compiles its `^` as its home's return ("Inlining", "Blocks with their
-home"). What is not, stage 4:
+home").
 
-- **A frame object in the state "inlined"** stands for an activation the
-  optimizer inlined: inlined code that creates a closure leaving the
-  compile allocates one, naming the physical frame and the scope's index
-  in its metadata, shared by every closure of that scope; a closure
-  costs no more than it does today, where its creation reifies its
-  frame. Every read of such an object -- `enclosingActivation`, the
-  debugger, a mirror, a sender, a variable -- runs after an exit, whose
-  walk writes the scopes as activations and marries the object to the
-  scope's; a normal return of the physical frame divorces it. The plan
-  then inlines a callee whose scope creates a block that escapes,
-  which it sends today. Every reader of frame objects -- the unwinder, the leaves
-  that read activations, the collector, the mirrors, the image encoder
-  -- knows the state; it never reaches an image, which is written after
-  an exit. A block compiled on its own reads its home only
-  through this chain and checks nothing at its entry, since the object
-  is always valid: inlined, married or divorced. Strongtalk's compiled
-  contexts are the model: real
-  objects shaped by the compiler, converted on deoptimization
-  (`compiler/oldCodeGenerator.cpp:625ff`;
-  `runtime/uncommonBranch.cpp:61, 188-218`).
-- **A non-local return into an inlined home** within the running stretch
-  is cut by `cut.rs` down to the physical frame, which continues at the
-  scope's non-local-return continuation, as Strongtalk's `NLRTestNode`
-  compares home and scope (`compiler/oldCodeGenerator.cpp:1355-1402`;
-  `code/stubRoutines.cpp:463-479`); outside the stretch it takes the
-  exit, as "Non-local return and unwinding" above says, as the cut does
-  today for every return into an inlined scope.
+Open: [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
+optimized code makes no frame object for an inlined activation and no
+non-local return into an inlined home.
 
 ### Escape analysis
 
-**Partial escape analysis over the whole graph, for every allocation**
--- closures, inlined frame objects, indirection vectors, `Float` boxes and
-a program's objects alike: an allocation starts virtual, its fields SSA
-values, and is materialized only on the path where it escapes; a merge
-of differing states materializes before the merge; an interrupt point
-describes each virtual object in its metadata, and an exit, as it makes an eliminated block,
-materializes them before anything else, as V8's does
-(`runtime/runtime-compiler.cc:587-618`) and HotSpot's `realloc_objects`
-(`runtime/deoptimization.cpp:356-425`). Graal's partial escape analysis
-(Stadler, Würthinger and Mössenböck, CGO 2014), which SOMns relies on,
-is the model; C2's is flow-insensitive (`opto/escape.cpp`), so an object
-that escapes on one slow path is allocated on every path, and
-Strongtalk's covers only blocks (`MemoizeBlocks`, `compiler/node.cpp:2365ff`).
-A value object, whose `==` is its `=`, is materialized afresh at each
-escape, as far as four questions allow, decided when the stage comes:
-a value's lazy slot, `self` leaving a value's initializer before its
-slots are filled, whether the bulk forward may take a value, and values
-flattened into other objects and arrays
-([object-model.md](object-model.md), "A value object's four conditions").
+Open: [issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md),
+the optimizing tier has no escape analysis and no late inlining, so a
+value object is always allocated.
 
 ### Invalidation
 
@@ -14342,9 +14437,9 @@ dependency kinds (`code/dependencies.hpp:105-170`;
 (`objects/dependent-code.h:37-70`); the lists are closest to the last
 two. The inlined bodies' code ids and feedback bases, which only a full
 collection changes, are still found by a scan of every copy
-(`JitState::copies_depending`). What is not built: each application's
-epoch, which a compile on its own thread checks for every application it
-relied on before it installs (stage 8).
+(`JitState::copies_depending`). Each application's epoch, which a
+compile on its own thread would check, comes with that thread
+([issue 48](../issues/0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md)).
 
 ### Verification
 
@@ -14353,24 +14448,11 @@ optimizing tier's foundation", "Verification") and
 `NS_NEXT_STRESS_INVALIDATE` ("Speculation", "Verification"), with the
 graph's and the allocation's verifiers, the replay of every inlined
 scope's words and of each poll's entry, and the optimizer's goldens
-("Inlining", "Verification"). Not
-built: on-stack replacement at the first back jump under
-`NS_NEXT_STRESS_OPTIMIZE`, as V8's `stress_maglev`
-(`flags/flag-definitions.h:621`), with stage 6;
-`NS_NEXT_STRESS_INLINED_FRAMES`, every read of an inlined frame object
-taking an exit and every non-local return into an inlined home taken in
-turn by its continuation and by the unwinder, with stage 4; the
-verification of representations after every pass, as Maglev's
-`maglev_assert` (`:696-699, 774`), and of each interrupt point's
-metadata against the leftover analysis's liveness once a value lives
-outside its frame word and its eliminated blocks, and assertions in the generated code of the
-types the compiler assumed; and differential tests that run generated
-arithmetic over `SmallInteger`, `LargeInteger`, `SmallFloat` and boxed
-`Float` at the 61-bit, 64-bit and `SmallFloat` bounds optimized and
-interpreted, with stage 5. At every commit run the verifiers, the
-number tests, the passes' own tests and goldens of the optimizer that
-switch `NS_NEXT_STRESS_OPTIMIZE` on per test; a mode joins the gate
-table when it is built.
+("Inlining", "Verification"); a stress mode joins the gate table when it
+is built. The verification the later stages bring is in their issues.
+
+Open: [issue 403](../issues/0403-no-stress-mode-switches-at-the-first-back-jump.md),
+no stress mode switches into optimized code at the first back jump.
 
 ### Stages
 
@@ -14402,26 +14484,29 @@ the next:
    and the copies' dependencies. It measured what inlining moves and
    its limits ("What inlining moved").
 4. **Inlined frame objects** and the non-local return into an inlined
-   home, `NS_NEXT_STRESS_INLINED_FRAMES`.
-5. **Numbers**: the representations, phi untagging, the range checked at
-   tagging, the differential number tests, and the raw area, built with
-   the first unboxed value, since nothing is unboxed before this stage
-   and the area costs the collector a lookup per frame.
+   home ([issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md)).
+5. **Numbers**
+   ([issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)).
 6. **On-stack replacement into optimized code**, built ("On-stack
    replacement into optimized code" above): the normal copy entered at
    a poll's entry by a frame that never left it, after the check of the
    facts the compile derived, the switch stress mode, and the refusal
    traced and profiled.
-7. **Counting at polymorphic and megamorphic sites**, after the
-   measurement of their share.
-8. **The compiler thread.**
-9. **Escape analysis and late inlining**, the four value-object questions
-   first.
-10. **Range analysis.**
+7. **Counting at polymorphic and megamorphic sites**
+   ([issue 47](../issues/0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md)).
+8. **The compiler thread**
+   ([issue 48](../issues/0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md)).
+9. **Escape analysis and late inlining**
+   ([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md)).
+10. **Range analysis**
+    ([issue 50](../issues/0050-the-optimizing-tier-has-no-range-analysis.md)).
+
+Open: [issue 50](../issues/0050-the-optimizing-tier-has-no-range-analysis.md),
+the optimizing tier has no range analysis.
 
 ## The baseline JIT's foundation
 
-Road step 8's six stages are built ("Planned: the baseline JIT",
+Road step 8's six stages are built ("The baseline JIT",
 "Stages" below): the code zone and the x64 encoder; the entry, the exit
 and the instructions without a send; sends and the inline caches in
 machine code -- with the entry at an interpreter's send, which calls a
@@ -14455,7 +14540,7 @@ platforms (decided with the user on 2026-11-03), every x86_64 binary
 built for x86-64-v2 and refusing a processor without it at start
 ("Floats in machine code"). Windows on ARM stays
 interpreted, its calling convention and unwinding ones no stub crosses
-yet ([OPEN-WORK.md](../OPEN-WORK.md)); there, and on every other target,
+yet ([issue 25](../issues/0025-windows-on-arm-runs-interpreted.md)); there, and on every other target,
 `jit::available` answers `false` and every body stays interpreted. x64's
 machine code is the same as that of the tree the AArch64 stage started
 from, by an FNV comparison of every stub and of every body the JIT
@@ -14786,9 +14871,7 @@ the baseline JIT's foundation moved" that of the first two.
     code, and only a short block the interpreter pushes itself -- for an
     `ifTrue:` sent a block that is no literal, an `ifNotNil:`, a mirror
     row's failure block, a future's computation -- is slower for it
-    ("What the entry at a send moved"; [OPEN-WORK.md](../OPEN-WORK.md),
-    "A block the interpreter pushes above its sender's window pays the
-    bridge");
+    ("What the entry at a send moved"; [issue 13](../issues/0013-a-block-the-interpreter-pushes-itself-pays-the.md));
   - a body whose machine code has handed its frame to the interpreter
     `EXIT_BUDGET` (64) times -- an exit at an instruction or a refused
     call, not a poll, nor a call refused for a callee not compiled yet
@@ -14800,7 +14883,7 @@ the baseline JIT's foundation moved" that of the first two.
     `JitStatistics::abandoned_bodies`): it is settled abandoned
     (`FIRST_ABANDONED` to `LAST_ABANDONED`), so
     that neither an interpreter's send nor a push nor a frame returned to
-    enters it, its machine code is freed at once ("Planned: the baseline
+    enters it, its machine code is freed at once ("The baseline
     JIT", "The code zone"), and every cell that names its machine entry
     is written afresh from its entry
     (`InlineCaches::refresh_cells_entering`), which names the refusing
@@ -14904,7 +14987,7 @@ the baseline JIT's foundation moved" that of the first two.
   since none has machine code in either zone and a revival compiles into
   the new one. A
   body that found no room left in the zone counts its
-  entries again instead, and the zone is compacted ("Planned: the
+  entries again instead, and the zone is compacted ("The
   baseline JIT", "The code zone"). A body compiled by another interpreter, whose slot names
   another zone's identity, is compiled again into this one rather than
   entered at an offset that means nothing here. A panic inside a leaf
@@ -14942,6 +15025,22 @@ the baseline JIT's foundation moved" that of the first two.
   zone's compaction and exhaustion, the decay and the revivals, the
   abandoned body's inline count, the lookup by a code address, the
   growth limits and the committed memory given back.
+
+Open: [issue 12](../issues/0012-without-allocation-a-rarely-exiting-body-still-spends.md),
+without allocation, a rarely exiting body still spends a bounded share
+interpreted;
+[issue 21](../issues/0021-the-idioms-scratch-register-is-guarded-by-a.md),
+the idioms' scratch register is guarded by a `debug_assert!` alone;
+[issue 22](../issues/0022-a-panic-inside-a-leaf-aborts-the-process.md),
+a panic inside a leaf aborts the process, so a debug build's
+dead-register read there ends the whole test run;
+[issue 25](../issues/0025-windows-on-arm-runs-interpreted.md), Windows
+on ARM runs interpreted;
+[issue 28](../issues/0028-the-exit-decay-and-the-revival-walk-whole.md),
+the exit decay and the revival walk whole tables;
+[issue 29](../issues/0029-the-jits-statistics-count-other-events-than-their.md),
+the JIT's statistics count other events than their names say, and no
+line prints the decommits.
 
 ### Sends, returns and the exit that materializes
 
@@ -15447,6 +15546,42 @@ sends and the inline caches in machine code.
   that declines or is refused may have written those slots -- which nothing
   reads after the send but the send itself, re-executed -- and nothing else.
 
+Open: [issue 10](../issues/0010-whether-a-send-calls-through-its-cache-cell.md),
+whether a send calls through its cache cell or through a patched direct
+call is unmeasured;
+[issue 15](../issues/0015-a-leaf-call-decides-its-send-again-and.md), a
+leaf call decides its send again and finds its call site by a hash
+lookup;
+[issue 20](../issues/0020-loadframeregister-has-no-unchecked-variant.md),
+`load_frame_register` has no unchecked variant;
+[issue 34](../issues/0034-a-frames-compiled-bit-outlives-the-stop-in.md),
+a frame's compiled bit outlives the stop in machine code its
+documentation names;
+[issue 36](../issues/0036-the-cells-and-the-application-ids-verification-is.md),
+the cells' and the application ids' verification is loose in two places;
+[issue 37](../issues/0037-the-polymorphic-stub-jumps-to-any-entry-but.md),
+the polymorphic stub jumps to any entry but its own on a `VACANT_GUARD`
+cell;
+[issue 38](../issues/0038-a-non-private-lexical-site-computes-n-on.md),
+a non-private lexical site computes N on every guard mismatch;
+[issue 39](../issues/0039-a-switch-gives-up-one-resumption-just-after.md),
+a switch gives up one resumption just after a served collection;
+[issue 41](../issues/0041-road-step-8s-third-stage-left-the-overflow.md),
+road step 8's third stage left the overflow depth, transfers, safepoints
+at compiled pushes and the miss leaf's stack use untested;
+[issue 42](../issues/0042-three-comments-of-the-jits-third-stage-say.md),
+three comments of the JIT's third stage say less or other than the code;
+[issue 43](../issues/0043-the-stress-verification-of-every-cell-makes-the.md),
+the stress verification of every cell makes the slowest golden 32%
+slower under the scavenge stress mode;
+[issue 44](../issues/0044-the-jits-third-stage-left-four-trivial-cleanups.md),
+the JIT's third stage left four trivial cleanups;
+[issue 45](../issues/0045-the-jits-third-stage-left-four-smaller-costs.md),
+the JIT's third stage left four smaller costs;
+[issue 87](../issues/0087-bit-operations-stubs-shift-without-bmi2-shlx-sarx.md),
+the bit operations' stubs shift without BMI2's `shlx`, `sarx` and
+`lzcnt`.
+
 ### The entry at a send
 
 Decided with the user on 2026-10-29
@@ -15565,8 +15700,7 @@ goes on, with no pop and no second reading of the send.
   callee from the slots, as it pushes a body without machine code, and
   so raises the overflow or takes the safepoint, rather
   than run the send again, which would only call the body again. Such a
-  refusal is counted nowhere ([OPEN-WORK.md](../OPEN-WORK.md), "A call
-  refused at the depth bound is counted nowhere").
+  refusal is counted nowhere ([issue 14](../issues/0014-a-call-refused-at-the-depth-bound-is.md)).
 - **The exit's walk starts at the send** (`Walk::seed_call`): the call
   seeds the walk with the sender, its registers, the send's argument
   base and count and the stack's top, as if the sender were a compiled
@@ -15603,6 +15737,15 @@ goes on, with no pop and no second reading of the send.
   way to replace what one names, calls it too: a debug build compares
   every lasting word with what it names at every entry and panics on a
   missed mark, while a release build would run on with the stale word.
+
+Open: [issue 13](../issues/0013-a-block-the-interpreter-pushes-itself-pays-the.md),
+a block the interpreter pushes itself pays the bridge into its machine
+code;
+[issue 14](../issues/0014-a-call-refused-at-the-depth-bound-is.md), a
+call refused at the depth bound is counted by no exit budget;
+[issue 16](../issues/0016-jitentered-is-cold-though-every-push-of-a.md),
+`jit::entered` is `#[cold]` though every push of a compiled body that is
+no send enters through it.
 
 ### The machine words
 
@@ -15712,10 +15855,13 @@ every transfer; `vm::run` measured 7,970 instructions against 7,969 in the
 codegen gate, and no program slower ("What the baseline JIT's foundation
 moved", "The machine words moved").
 
-## Planned: the baseline JIT
+Open: [issue 157](../issues/0157-machinewords-fence-unit-test-tests-nothing.md),
+`MachineWords::fence`'s unit test tests nothing.
 
-Would change: a body that has run twice runs as machine code, for x64 and
-arm64, to the contract above. Road step 8, decided with the user on
+## The baseline JIT
+
+A body that has run twice runs as machine code, for x64 and arm64, to
+the contract above. Road step 8, decided with the user on
 2026-10-27 after reading V8 (`prior-art/v8`), HotSpot (`prior-art/jdk`),
 Cog, Strongtalk, Primordial Soup and SOMns. Its measure is not the
 baseline's own speed alone: the peak of every one of those systems comes
@@ -15784,7 +15930,7 @@ lowering of one instruction:
   V8 runs every tier on one `MacroAssembler` (`src/maglev/maglev-assembler.h:97`,
   `src/compiler/backend/code-generator.h:449`). An idiom is written once
   and every tier, the stubs and a generated interpreter if one comes
-  ("Planned: JIT tiers", "Open") call it, so they cannot drift.
+  ("JIT tiers", "Open") call it, so they cannot drift.
 - **The runtime around the code**: the code zone and its compaction, the
   per-code table between machine addresses and program counters, the
   stubs (send, miss, polymorphic, megamorphic, leaf, exit), the exit that
@@ -15822,6 +15968,12 @@ So a new instruction adds one arm and,
 for a template, the idioms it lacks to the macro assembler; nothing below
 changes. A new architecture adds an encoder and the macro assembler's
 per-architecture idioms; nothing above changes.
+
+Open: [issue 33](../issues/0033-the-architecture-scan-misses-a-register-built-directly.md),
+the architecture scan misses a register built directly, re-exported or
+aliased outside `jit/`;
+[issue 372](../issues/0372-the-aarch64-encoder-sources-are-unfetched.md),
+the AArch64 encoder's sources are unfetched.
 
 ### Executable memory
 
@@ -15938,6 +16090,10 @@ the stack they expect -- Cog abandoned `longjmp` because MSVC's unwinder
   call's, which has returned before any exit.
 - **A panic never unwinds through machine code**: a leaf returns its
   failure as a value, and a panic in one aborts.
+
+Open: [issue 82](../issues/0082-call-from-machine-code-into-callee-without-machine.md),
+a call from machine code into a callee without machine code is a full
+exit.
 
 ### Fixed registers and the calling convention
 
@@ -16143,7 +16299,8 @@ or more, and a result to box with eden full. The goldens under
   `prior-art/opensmalltalk-vm/src/spur64.cog/cogitX64WIN64.c:15432-15497`),
   not code inline at every arithmetic site: a site stays the size of a
   send, and the stub, about 455 bytes on x64, is shared by every site
-  of its row (30 stubs, about 14 KB a zone; [OPEN-WORK.md](../OPEN-WORK.md)
+  of its row (30 stubs, about 14 KB a zone;
+  [issue 89](../issues/0089-each-float-row-stub-carries-its-own-copy.md)
   has the shared tail that would shrink them).
 - **Optimized code computes a `Float` operation as a tagged node.** A
   type-case arm on a `Float` receiver whose callee is a float row is a
@@ -16161,7 +16318,7 @@ or more, and a result to box with eden full. The goldens under
   for a `SmallInteger` arm (`plan::expressed`): `Number`'s `/` is every
   number's whose class does not override it, and any other receiver's
   would always decline. Stage 5 makes the node's ends conversions to
-  and from a raw `Float64` ("Planned: the optimizing JIT", "Numbers").
+  and from a raw `Float64` ("The optimizing JIT", "Numbers").
 - **A result outside the `SmallFloat64` range is boxed inline in
   eden.** `MacroAssembler::float_result` encodes a double the range
   holds as `Value::small_float` does (`tag_float`: rotated left by one,
@@ -16223,8 +16380,22 @@ or more, and a result to box with eden full. The goldens under
   check, no feature selection in the macro assembler, and no stress
   mode for base forms; templates for `Integer`'s bit operations, and
   whether BMI2's `shlx` and `sarx` and `lzcnt` pay for a detection,
-  are an item of their own ([OPEN-WORK.md](../OPEN-WORK.md), "Planned:
-  performance and representation").
+  are an issue of their own
+  ([issue 87](../issues/0087-bit-operations-stubs-shift-without-bmi2-shlx-sarx.md)).
+
+Open: [issue 74](../issues/0074-a-sites-trapped-bit-conflates-a-never-run.md),
+a site's trapped bit conflates a never-run site's trap with a failed
+check;
+[issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
+an `IntegerBinary` with a mixed operation answers no known kind;
+[issue 81](../issues/0081-the-runtimes-hash-tables-do-not-hash-with.md),
+the runtime's hash tables do not hash with `crc32`;
+[issue 88](../issues/0088-whether-target-cpu-x86-64-v2-pays-on.md),
+whether `target-cpu=x86-64-v2` pays on the Rust side is unmeasured;
+[issue 89](../issues/0089-each-float-row-stub-carries-its-own-copy.md),
+each float row stub carries its own copy of the box and the return;
+[issue 220](../issues/0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md),
+a NaN's payload after arithmetic on two NaNs depends on the tier.
 
 ### The register cache
 
@@ -16247,12 +16418,13 @@ load's cost moved the geometric mean by about 2%, so the cache would
 move it by about 1%, inside the noise ("What a register cache would
 move"). Register allocation, and the compare fused with its branch, are
 road step 9's, whose compiler allocates registers over a body
-("Planned: JIT tiers"). Decided with the user on 2026-11-03. Its first
+("JIT tiers"). Decided with the user on 2026-11-03. Its first
 stage keeps values in machine registers between interrupt points by a
 linear scan ("The optimizing tier's foundation"), and measured what
 that alone moves within about 1.7% on the integer loops and sends, as
 forecast ("What the optimizing tier's foundation moved"); the fused
-compare is not built.
+compare is not built
+([issue 52](../issues/0052-optimized-code-does-not-fuse-a-smallinteger-comparison.md)).
 
 ### When a body is compiled
 
@@ -16311,13 +16483,21 @@ compare is not built.
   in the warm-up ("What on-stack replacement moved"). Decided with the
   user on 2026-11-05, for road step 9, which builds the thread, the
   snapshot and the installation at a safepoint for its optimizing
-  compiler alone ("Planned: the optimizing JIT", "The compiler thread
+  compiler alone ("The optimizing JIT", "The compiler thread
   and the snapshot").
 
 Every compile, its trigger and its refusal, a twin's compile, an
 abandonment and a revival are traced in the category `compile`, an
 on-stack replacement's compile and switch in `osr`
 ([developer-tool.md](developer-tool.md), "Stage 1: tracing").
+
+Open: [issue 35](../issues/0035-the-miss-leaf-counts-an-entry-the-interpreter.md),
+the miss leaf counts an entry the interpreter counts again;
+[issue 244](../issues/0244-frame-that-cannot-switch-delays-other-frames-of.md),
+a frame that cannot switch delays the other frames of its body;
+[issue 331](../issues/0331-caller-entered-once-and-compiled-by-on-stack.md),
+a caller entered once and compiled by on-stack replacement can be
+abandoned for good in practice.
 
 ### The code zone
 
@@ -16567,6 +16747,23 @@ that make everything that grows reclaimable (plan
   every golden runs with its bodies freed, compiled again and moved;
   like the exit stress mode, it forces the JIT on.
 
+Open: [issue 11](../issues/0011-the-code-zones-default-size-of-16-mib.md),
+the code zone's default size of 16 MiB is a first guess;
+[issue 18](../issues/0018-a-cell-of-a-body-an-exhausted-zone.md), a cell
+of a body an exhausted zone holds calls the miss leaf on every hit;
+[issue 19](../issues/0019-a-body-shared-by-two-interpreters-would-be.md),
+a body shared by two interpreters would be compiled again at every
+switch between their zones;
+[issue 32](../issues/0032-a-compaction-and-a-site-slide-write-pages.md),
+a compaction and a site slide write pages just before they are given
+back;
+[issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md),
+a program in machine code measures where its bodies land in the code
+zone;
+[issue 332](../issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md),
+a compaction that frees a live body forgets the optimization budget it
+spent.
+
 #### The code of a moved range is freed
 
 A full collection that slides the site ranges
@@ -16656,6 +16853,9 @@ depth count stays in its machine word: kept in `rbp` it moved the mean
 within noise and one program beyond it, slower ("Safepoints and the
 depth limit" above).
 
+Open: [issue 40](../issues/0040-the-depth-words-rest-on-convention.md),
+the depth words rest on convention.
+
 ### What the templates emit inline
 
 Cog's machine code proves each: `SmallInteger` arithmetic with tag checks
@@ -16667,6 +16867,12 @@ threshold and carries on into the slack, the collection waiting for the
 next safepoint (`genCreateFullClosure…`, `:20327-20393`), and the write
 barrier with its early outs -- an immediate value, a young destination, an
 old value, an already remembered object (`:23273-23314`).
+
+Open: [issue 77](../issues/0077-tagged-arithmetic-does-not-use-lea.md),
+tagged arithmetic does not use `lea`;
+[issue 78](../issues/0078-a-comparison-whose-value-is-stored-or-answered.md),
+a comparison whose value is stored or answered is made `true` or `false`
+by a jump.
 
 ### Stage 4: closures, non-local return, allocation and the barrier
 
@@ -16947,6 +17153,18 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   (`r[vm.machine.cut-pops-as-returns-pop]`) is the one routine that reads and
   pops other activations, which no leaf may.
 
+Open: [issue 17](../issues/0017-the-cut-exits-at-every-unwind-marker-and.md),
+the cut exits at every unwind marker and calls a leaf per frame it
+passes;
+[issue 27](../issues/0027-a-rarely-taken-path-in-machine-code-costs.md),
+a rarely taken path in machine code costs an exit;
+[issue 30](../issues/0030-road-step-8s-fourth-stage-left-the-stubs.md),
+road step 8's fourth stage left the stubs, the barrier and the
+reclamation partly untested;
+[issue 31](../issues/0031-heapmachinewordcountbits-relies-on-a-guard-and-a-format.md),
+`Heap::machine_word_count_bits` relies on a guard and a format both
+encoding as 0.
+
 ### A frame reifies only in its body's twin
 
 Decided with the user on 2026-10-31, after the measurement of "What
@@ -17152,6 +17370,15 @@ lookup's remembered answers ("The code zone").
   is not used, since its setup would live on the machine instead of in
   the repository.
 
+Open: [issue 23](../issues/0023-linux-aarch64s-stress-modes-the-code-zones-bsd.md),
+Linux AArch64's stress modes, the code zone's BSD paths and a missing
+instruction-cache flush run under no gate;
+[issue 344](../issues/0344-road-step-8-fifth-stage-left-back-edge.md),
+road step 8's fifth stage left the back-edge wait and the zone
+replacement untested;
+[issue 369](../issues/0369-inlining-corpus-tests-hang-on-order-symbols-are.md),
+the inlining corpus's tests hang on the order symbols are interned in.
+
 ### Stages
 
 Each measured against the tree before it: the code zone and the x64
@@ -17178,14 +17405,17 @@ into machine code after a poll's safepoint, the one compare at a
 compiled push, and the depth count measured in `rbp` and left in its
 machine word ("When a body is compiled", "Polls and the depth check"
 above, "Between the tiers" and "Safepoints and the depth limit" in
-"Planned: the deoptimization contract"; "What on-stack replacement
+"The deoptimization contract"; "What on-stack replacement
 moved"); and the sixth, the AArch64 encoder, its suite passing under
 QEMU ("Fixed registers and the calling convention", "Tests" above). The
 sixth alone is not measured: QEMU times nothing, so AArch64's speed is
-unknown until it runs on hardware ([OPEN-WORK.md](../OPEN-WORK.md)), and
+unknown until it runs on hardware ([issue 24](../issues/0024-aarch64s-speed-is-unmeasured.md)), and
 x64 needed no new measurement, since its machine code is the same as
 that of the tree the stage started from, by an FNV comparison ("The
 baseline JIT's foundation" above).
+
+Open: [issue 24](../issues/0024-aarch64s-speed-is-unmeasured.md),
+AArch64's speed is unmeasured.
 
 ## Decisions
 

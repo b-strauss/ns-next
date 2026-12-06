@@ -178,7 +178,7 @@ arithmetic adapted from the first two and the `Fraction` the third models
 point of comparison throughout and as the source of the Are We Fast Yet
 benchmarks in `benchmarks/are-we-fast-yet/newspeak/` (`docs/design/execution.md`, "The
 Are We Fast Yet benchmarks"); `prior-art/newspeak-benchmarks/` as a suite to
-measure the JIT tiers against (`execution.md`, "Planned: JIT tiers"); and
+measure the JIT tiers against (`execution.md`, "JIT tiers"); and
 `prior-art/strongtalk/` for its inline and lookup caches, its memory
 management and its `become:` (`dispatch.md`, `memory.md`, `object-model.md`).
 `prior-art/are-we-fast-yet/`, `prior-art/v8/` and `prior-art/jdk/` are

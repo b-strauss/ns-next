@@ -8534,7 +8534,8 @@ class Kernel vmMirror: mirror = Value (
     /// this activation handles `exceptionClass` with `handler`, while
     /// `handlerActive` is true (docs/design/core-library.md,
     /// "Exceptions"). The body is a tail send that tail-call elimination
-    /// must never skip (docs/design/execution.md, "Planned: tail calls").
+    /// must never skip (docs/design/execution.md, "Tail calls, skipped but
+    /// kept").
     ///
     /// @param exceptionClass an exception class, whose instances and its
     /// subclasses' this `on:do:` handles, compared by declaration;

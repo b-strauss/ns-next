@@ -39,7 +39,8 @@
 > trees and code ids nothing names, the caches' ranges -- so a program
 > that edits and installs in a loop keeps its tables at a bounded size,
 > road step 5b2c ("What the id has to carry").
-> **Planned:** actors; the debugger and edit-and-continue are
+> Actors are not built ("Concurrency: actors, not threads" names the
+> issue). The debugger and edit-and-continue are
 > [debugger.md](debugger.md)'s, whose first three stages are built: the
 > debugging API at the safepoint -- pausing a running program from
 > another thread, reading its stack and values, continuing and
@@ -129,7 +130,7 @@ only interpreter frames: the exit that leaves machine code for a stop
 materializes every compiled frame of its stretch, and a stop at a poll of
 optimized code, whose exit defers the blocks it eliminated, is deoptimized
 into baseline code before the debugger reads it ([debugger.md](debugger.md),
-"The stop"); a frame the debugger writes, which is planned, will go on
+"The stop"); a frame the debugger writes goes on
 interpreted ([debugger.md](debugger.md), "Writing a frame") — debugging
 and JIT-optimizing the same frame simultaneously is explicitly not a goal.
 
@@ -370,11 +371,19 @@ from its access modifier, or `class` when it has none; either is `nil`
 when the code was built without its source. Mirrors read private and
 protected members alike, as both prior arts' do (`Mirrors.ns:1628`,
 `prior-art/newspeak/MirrorsForSqueak.ns:1220-1222`): holding the
-capability is the access check. Not in this step, each an item of
-[OPEN-WORK.md](../OPEN-WORK.md): `evaluate:`, `perform:`, `instances`,
-`referringObjects`, the activation and thread mirrors, metadata (§4.3), a
-lazy slot's value through `getSlot:`, and the indexed elements of an
-`Array` or a `String` in `slots`.
+capability is the access check. Not in this step, each an issue:
+`evaluate:` and `perform:`
+([issue 190](../issues/0190-an-object-mirror-cannot-evaluate-or-perform.md)),
+`instances` and `referringObjects`
+([issue 191](../issues/0191-class-mirror-has-no-instances-and-object-mirror.md)),
+the activation and thread mirrors
+([issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)),
+metadata (§4.3;
+[issue 142](../issues/0142-no-mirror-answers-a-declaration-metadata.md)), a
+lazy slot's value through `getSlot:`
+([issue 192](../issues/0192-object-mirror-getslot-refuses-lazy-slot-name.md)),
+and the indexed elements of an `Array` or a `String` in `slots`
+([issue 193](../issues/0193-objectmirror-slots-lists-no-indexed-elements.md)).
 
 **A mirror sends its reflectee nothing** (`r[semantics.reflection.mirrors]`).
 An object mirror's `getClass`,
@@ -591,6 +600,22 @@ every class the facets hand out, finding no value a mirror answers but
 the classes the walk was given; and `tests/image.rs`, which round-trips reified
 mixins -- a program's, a shipped one's and one of a class not yet built --
 and a program holding mirrors, and refuses every crafted mixin record.
+
+Open: [issue 100](../issues/0100-mirror-walks-again-what-it-walked-moment-ago.md),
+a mirror walks again what it walked a moment ago;
+[issue 142](../issues/0142-no-mirror-answers-a-declaration-metadata.md),
+no mirror answers a declaration's metadata;
+[issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md),
+no mirror reaches an activation or a thread;
+[issue 190](../issues/0190-an-object-mirror-cannot-evaluate-or-perform.md),
+an object mirror cannot `evaluate:` or `perform:`;
+[issue 192](../issues/0192-object-mirror-getslot-refuses-lazy-slot-name.md),
+an object mirror's `getSlot:` refuses a lazy slot's name;
+[issue 193](../issues/0193-objectmirror-slots-lists-no-indexed-elements.md),
+`ObjectMirror slots` lists no indexed elements;
+[issue 194](../issues/0194-mirror-on-future-program-resolved-answers-by-when.md),
+a mirror on a future the program resolved answers by when the collector
+ran.
 
 ### A MirrorBuilder and an atomic install
 
@@ -1165,6 +1190,15 @@ forward", "Why eager"); editing kernel methods (the open question
 below); and `ActivationMirror` and edit-and-continue
 ([debugger.md](debugger.md), "Hot swap and edit-and-continue").
 
+Open: [issue 187](../issues/0187-syntax-error-found-while-splicing-install-edits-reports.md),
+a syntax error found while splicing an install's edits reports a line of
+a text no builder shows;
+[issue 226](../issues/0226-how-a-replaced-kernel-method-would-be-compiled.md),
+how a replaced kernel method would be compiled is undecided;
+[issue 256](../issues/0256-heap-same-mixin-looks-id-up-for-every.md),
+`Heap::same_mixin` looks an id up for every level that differs by
+reference.
+
 ### The complete install
 
 The install changes everything a class declaration says, atomically
@@ -1184,7 +1218,9 @@ from an empty world: a run without a program, evaluation without a
 stopped frame, new modules joining the project. Batch A is built
 (2026-11-27,
 [its plan](../superpowers/plans/2026-11-27-1554-complete-install.md));
-B and C are planned. The Newspeak implementations are the models
+B and C are decided and not built
+([issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
+[issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md)). The Newspeak implementations are the models
 (`prior-art/newspeak/AtomicInstaller.ns`,
 `prior-art/primordialsoup/newspeak/Mirrors.ns`); JVMTI's
 `RedefineClasses`, which permits only method bodies to change, is not.
@@ -1293,7 +1329,7 @@ the user on 2026-11-22 (1 to 8) and 2026-11-27 (8's interface, 9, 10 and
    text, and loads it back obsolete with no enclosing mixin
    (`Heap::make_loaded_obsolete`), so a running world with its heap stays
    serializable ([image-format.md](image-format.md), "Edited programs in
-   the image"; "Planned: suspend and resume"); a loaded obsolete class's
+   the image"; "Suspend and resume"); a loaded obsolete class's
    reflected name is its own, `Inner`.
 4. **A rename keeps the class's identity**, after Primordial Soup's
    `ClassHeaderBuilder>>name:` (`Mirrors.ns:764-798`): a new name in the
@@ -1354,7 +1390,8 @@ the user on 2026-11-22 (1 to 8) and 2026-11-27 (8's interface, 9, 10 and
    module lists -- `ns-cli`'s `known_modules`, the trace filter, the DAP
    agent -- which learn no module from source; wiring a new module into
    either, and a class object of one made by Newspeak code, are batch
-   C's ([OPEN-WORK.md](../OPEN-WORK.md)).
+   C's ([issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md),
+   [issue 185](../issues/0185-module-declared-from-source-is-no-module-of.md)).
 8. **`installAtomically:` installs several builders as one.** Each
    builder's operations are spliced into its module's text in the order
    given, the builders of one module composing on one text; every module
@@ -1558,10 +1595,28 @@ the texts of two declarations and the splice around multi-byte text
 entry, whose key does not name N, with a lookup made without N's private
 member, which the global entry of the same send is checked with, and
 skips megamorphic sites, sites of loose ranges and entries whose key no
-live object has. What the batch leaves open is in
-[OPEN-WORK.md](../OPEN-WORK.md): an install from inside a clause of a
-creation in progress, a re-parenting onto or off a builtin with a native
-representation, and a debugger evaluation at the collection's safepoint.
+live object has. What the batch leaves open: an install from inside a
+clause of a creation in progress
+([issue 405](../issues/0405-no-test-installs-from-inside-a-clause-of.md)),
+a re-parenting onto or off a builtin with a native representation
+([issue 406](../issues/0406-no-test-re-parents-a-class-onto-or.md)),
+and a debugger evaluation at the collection's safepoint
+([issue 186](../issues/0186-no-test-pins-debugger-evaluation-at-install-collection.md)).
+
+Open: [issue 2](../issues/0002-a-whole-application-cannot-be-developed-in-the.md),
+a whole application cannot be developed in the debugger from an empty
+world;
+[issue 185](../issues/0185-module-declared-from-source-is-no-module-of.md),
+a module declared from source is no module of the tools, and no Newspeak
+code makes its class object;
+[issue 186](../issues/0186-no-test-pins-debugger-evaluation-at-install-collection.md),
+no test pins a debugger evaluation at the install's collection
+safepoint;
+[issue 405](../issues/0405-no-test-installs-from-inside-a-clause-of.md),
+no test installs from inside a clause of a creation in progress;
+[issue 406](../issues/0406-no-test-re-parents-a-class-onto-or.md),
+no test re-parents a class onto or off a builtin with a native
+representation.
 
 ### Edited programs in images
 
@@ -1608,7 +1663,7 @@ goes through `build` then `load` again.
   body for its text -- a method mirror reads the current version's
   methods -- so an image carries the texts of the rows it writes, and the
   link from a body to its text comes with the activation mirror that will
-  read it ([OPEN-WORK.md](../OPEN-WORK.md)).
+  read it ([issue 189](../issues/0189-body-has-no-link-to-declaration-text-that.md)).
 
 Edit-and-continue is then a special case: a mirror on the suspended activation,
 plus a method replacement, plus the ability to resume.
@@ -1634,14 +1689,13 @@ replaced a method there would be seen by a sent mirror send and bypassed by
 both, so the two paths would disagree; the MirrorBuilder's refusal of
 every edit to a shipped mixin, in `asBuilder` and again in
 `Mutator::prepare_edit`, is what seals it
-(`r[vm.mirror.shipped-mixins-never-edited]`). **Open:** how a replaced *kernel*
-method is compiled, should editing kernel methods ever be offered. Its
-primitive-method mark and its `SendMirror` rest on
-`Binding::MirrorSend`, which only shipped core-library source's
-resolution records, and
-recording it for an edit would hand that edit the whole Rust boundary
-([core-library.md](core-library.md), "The VM mirror is the whole Rust
-boundary").
+(`r[vm.mirror.shipped-mixins-never-edited]`).
+
+Open: [issue 189](../issues/0189-body-has-no-link-to-declaration-text-that.md),
+a body has no link to the declaration text that compiled it;
+[issue 226](../issues/0226-how-a-replaced-kernel-method-would-be-compiled.md),
+how a replaced kernel method would be compiled, should editing kernel
+methods ever be offered.
 
 ### An edit replaces the mixin under its id
 
@@ -1819,6 +1873,12 @@ graph is treacherous under shared-memory concurrency. Narrowly scoped data
 parallelism over immutable data could be a deliberate later exception, never the
 default.
 
+Open: [issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md),
+there are no actors: an asynchronous send signals the gap;
+[issue 233](../issues/0233-data-parallelism-over-immutable-data.md),
+data parallelism over immutable data as an exception to the actor model
+is unexplored.
+
 ### Value objects exist; the boundary they cross does not
 
 §3.1.1 defines a deeply immutable "value object" — numbers, strings, symbols,
@@ -1853,9 +1913,8 @@ Near-Java performance for a fully live dynamic language comes from **inline-cach
 feedback, speculative optimization and deoptimization** — the V8 and HotSpot
 path — not from whole-program ahead-of-time assumptions, which liveness forbids
 anyway. The tiers are road steps 7 to 9
-([object-model.md](object-model.md), "Planned: the road to a
-high-performance VM";
-[execution.md](execution.md), "Planned: JIT tiers"), after the object
+([ROADMAP.md](../ROADMAP.md);
+[execution.md](execution.md), "JIT tiers"), after the object
 layout, generations and inline allocation that compiled code builds on.
 
 - **Tier 0 — interpreter.** Always correct, always the deopt and snapshot target.
@@ -1865,10 +1924,10 @@ layout, generations and inline allocation that compiled code builds on.
 - **Tier 2 — optimizing JIT.** Speculative inlining driven by IC feedback, escape
   analysis, unboxing, guarded by deopt (road step 9, designed, its
   first two stages, the foundation and speculation without inlining,
-  built; [execution.md](execution.md), "Planned: the optimizing JIT",
+  built; [execution.md](execution.md), "The optimizing JIT",
   "The optimizing tier's foundation", "Speculation").
 - **Deopt metadata** — safepoint ↔ machine-code position ↔ abstract interpreter
-  state, under the contract of [execution.md](execution.md), "Planned: the
+  state, under the contract of [execution.md](execution.md), "The
   deoptimization contract": every observer runs after machine code's exit to
   the run loop (`r[vm.machine.observers-after-exit]`), which materializes every
   compiled frame as interpreted ones.

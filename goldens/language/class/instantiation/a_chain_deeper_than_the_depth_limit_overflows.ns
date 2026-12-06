@@ -10,7 +10,8 @@
 /// Level's initializer expression is its initializer code. An expression
 /// rather than a slot: an application lists the declared slots of its
 /// whole chain, so a chain of slots this deep costs memory quadratic in
-/// its length (recorded in docs/OPEN-WORK.md for later).
+/// its length
+/// (docs/issues/0130-application-lists-declared-slots-of-its-whole-chain.md).
 class AChainDeeperThanTheDepthLimitOverflows = Object new (
   |
     count ::= 0.

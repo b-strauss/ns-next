@@ -58,8 +58,9 @@ Not built yet, and the limits worth knowing before trying it on real code:
   (`docs/design/developer-tool.md`).
 
 `docs/design/` describes how the system works and how much of each aspect exists;
-`docs/PROGRESS.md` is the milestone chronology beside it, and `docs/OPEN-WORK.md`
-lists everything that is still to be done.
+`docs/PROGRESS.md` is the milestone chronology beside it, `docs/issues/` holds
+everything that is still to be done, one file an issue, `docs/ROADMAP.md` the
+road to a high-performance VM, and `docs/OPEN-WORK.md` names what comes next.
 
 ## Requirements
 
@@ -340,7 +341,9 @@ prior-art/           reference implementations as submodules, read but never bui
 docs/spec/           the specification of ns-next, an mdBook: `cargo xtask spec` renders it; published at https://b-strauss.github.io/ns-next/
 docs/design/         living design documents — start at its README.md
 docs/PROGRESS.md     milestone chronology
-docs/OPEN-WORK.md    everything still to be done, in detail
+docs/OPEN-WORK.md    what comes next
+docs/ROADMAP.md      the road to a high-performance VM
+docs/issues/         everything still to be done, one file an issue
 docs/superpowers/    implementation plans, kept as execution records
 docs/references/     the Newspeak specification, and the papers the design argues from, fetched by `cargo xtask references` (third-party, see PROVENANCE.md)
 ```

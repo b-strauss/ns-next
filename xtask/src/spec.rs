@@ -50,7 +50,7 @@ fn is_identifier(identifier: &str) -> bool {
 }
 
 /// The lines of `text` without their line ends, CRLF or LF.
-fn lines_of(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn lines_of(text: &str) -> impl Iterator<Item = &str> {
     text.split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
 }
@@ -75,7 +75,7 @@ fn fence_of(line: &str) -> Option<(char, usize)> {
 
 /// Where a line of Markdown stands with respect to the fenced code blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place<'a> {
+pub(crate) enum Place<'a> {
     /// Outside every fenced block.
     Outside,
     /// The line that opens a fenced block, with its info string.
@@ -87,7 +87,7 @@ enum Place<'a> {
 }
 
 impl Place<'_> {
-    fn is_outside(self) -> bool {
+    pub(crate) fn is_outside(self) -> bool {
         self == Place::Outside
     }
 }
@@ -95,7 +95,7 @@ impl Place<'_> {
 /// Calls `visit` with each line of `markdown`, its 1-based number, and
 /// where it stands with respect to the fenced code blocks; answers the
 /// line of a fence still open at the end, which hides every line after it.
-fn walk_markdown<'a>(
+pub(crate) fn walk_markdown<'a>(
     markdown: &'a str,
     mut visit: impl FnMut(usize, &'a str, Place<'a>),
 ) -> Option<usize> {
@@ -136,7 +136,7 @@ fn rule_line(line: &str) -> Option<&str> {
 }
 
 /// A path as the book and its messages write it, with `/`.
-fn display(path: &Path) -> String {
+pub(crate) fn display(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
@@ -550,7 +550,7 @@ pub struct Pointer {
 
 /// The Markdown files directly in `directory`, sorted; none when it does
 /// not exist.
-fn markdown_files_in(directory: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn markdown_files_in(directory: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     if !directory.is_dir() {
         return Ok(found);
@@ -570,8 +570,9 @@ fn markdown_files_in(directory: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 /// Every pointer `CLAUDE.md`, the documents directly in `docs/` -- the
-/// open work and the progress among them -- and the design documents
-/// directly below `docs/design/` make to a rule. Only a span that is a
+/// open work and the progress among them -- the design documents
+/// directly below `docs/design/` and the issues under `docs/issues/` make
+/// to a rule. Only a span that is a
 /// backtick, `r[`, the identifier, `]` and a backtick is one, so that
 /// `` `ns-next-analyzer[.exe]` `` is not; a fenced block holds samples and
 /// is skipped. A pointer is no test's reference, so the rendered book lists
@@ -580,6 +581,7 @@ pub fn pointers_in(root: &Path) -> Result<Vec<Pointer>, String> {
     let mut documents = vec![root.join("CLAUDE.md")];
     documents.extend(markdown_files_in(&root.join("docs"))?);
     documents.extend(markdown_files_in(&root.join("docs/design"))?);
+    documents.extend(markdown_files_in(&root.join("docs/issues"))?);
     let mut pointers = Vec::new();
     let mut refusals = Vec::new();
     for path in documents {
@@ -906,15 +908,15 @@ pub fn render(root: &Path, output: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A scratch directory of the test's own below the system's temporary
     /// directory, removed when it is dropped.
-    pub(super) struct Scratch(pub(super) PathBuf);
+    pub(crate) struct Scratch(pub(crate) PathBuf);
 
     impl Scratch {
-        pub(super) fn new(name: &str) -> Scratch {
+        pub(crate) fn new(name: &str) -> Scratch {
             let path = std::env::temp_dir()
                 .join(format!("ns-next-xtask-spec-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
@@ -922,7 +924,7 @@ mod tests {
             Scratch(path)
         }
 
-        pub(super) fn write(&self, relative: &str, contents: &str) {
+        pub(crate) fn write(&self, relative: &str, contents: &str) {
             let path = self.0.join(relative);
             std::fs::create_dir_all(path.parent().expect("a parent"))
                 .expect("create the directory");
@@ -936,7 +938,7 @@ mod tests {
         }
     }
 
-    pub(super) fn repository_root() -> PathBuf {
+    pub(crate) fn repository_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("xtask lies inside the repository")

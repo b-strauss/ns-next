@@ -570,11 +570,16 @@ renders it with mdBook into `target/spec/html/index.html`, each rule
 listing the tests and detectors that name it, which `.github/workflows/spec.yml` runs
 and publishes on GitHub Pages at every push to `master` that can change
 the book (`spec.rs`, the VM invariants' checks in `spec/invariants.rs`;
-`specification.md`); and
+`specification.md`);
 `references`, which downloads the reference papers the repository names
 but does not carry into `docs/references/`, which `.gitignore` keeps out
 of the tree, each held to its SHA-256 (`references.rs`;
-`docs/references/PROVENANCE.md`).
+`docs/references/PROVENANCE.md`); and `issues`, which writes the index
+of the open issues into `docs/issues/README.md` and with `--check`, the
+commit gate's step, checks the issue files -- every header, every body's
+headings and width, every number, every link and path to an issue, every
+`Open:` paragraph naming open issues only -- and that the index is
+current (`issues.rs`; `docs/issues/README.md`).
 
 `docs/spec/` — the specification of ns-next, an mdBook of Markdown
 chapters: an informal overview, the language (its lexical structure,
@@ -653,10 +658,12 @@ a shared runner's numbers show a large regression, never a small change
 
 Read `docs/design/README.md` first — it maps the living design documents and says
 how much of each aspect exists. `docs/PROGRESS.md` is the milestone chronology.
-`docs/OPEN-WORK.md`'s "Next" names the next piece of work, and the rest of it
-lists everything still to be done: remove an item when work closes it, add one
-when a review, measurement or design leaves something open that belongs to a
-future topic or to none the branch works on. A finding the branch's own work
+`docs/OPEN-WORK.md`'s "Next" names the next piece of work, `docs/ROADMAP.md`
+the road to a high-performance VM, and `docs/issues/` everything else still to
+be done, one file an issue (`docs/issues/README.md`): file one when a review,
+measurement or design leaves something open that belongs to a future topic or
+to none the branch works on, and close one -- its file kept, its header saying
+`status: closed`, when and by what -- in the commit whose work closes it. A finding the branch's own work
 caused that belongs to its topic -- a small defect, a missing test, a gap a
 review names -- is fixed on that branch before it is merged, not written there,
 Minors and a re-review's residuals included, each residual by one more fix
@@ -1070,7 +1077,8 @@ carries on from any exit (`r[vm.machine.observers-after-exit]`,
 `Send` as deep as the chain is long, and every chain length is valid
 Newspeak, so no depth guard bounds it: never recurse along a receiver —
 walk `Send::receiver_chain`; `Send` drops itself iteratively. The compiler
-still recurses (`OPEN-WORK.md`) (`frontend.md`, "Recovery", rule 7).
+still recurses (`docs/issues/0277-valid-method-whose-body-is-one-long-chain.md`)
+(`frontend.md`, "Recovery", rule 7).
 
 ## Working in this repository
 
@@ -1127,7 +1135,7 @@ share the machine's threads among them by their measured lengths
 
 | Group | Runs | When |
 |---|---|---|
-| `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those and `corpus/modules`, the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
+| `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; the issue files under `docs/issues/`, their headers, their numbers, every link to them and their index, `cargo xtask issues --check` (`xtask/src/issues.rs`); `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those and `corpus/modules`, the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
 | `analyzer` | the hints' behaviour oracle, profile `hints` | a commit touching `crates/ns-analyzer` |
 | `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
 | `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |
@@ -1275,9 +1283,10 @@ and Are We Fast Yet (`benchmarks/are-we-fast-yet/java/`).
   aspect rather than adding a dated one. Plans live in
   `docs/superpowers/plans/` as `YYYY-MM-DD-HHMM-<name>.md` and are left as
   written once complete.
-- Documentation other than a plan describes the current state — `PROGRESS.md`
-  and `OPEN-WORK.md` included. A statement no longer true is deleted or
-  rewritten, never labelled historical. A reason still true stays.
+- Documentation other than a plan describes the current state — `PROGRESS.md`,
+  `OPEN-WORK.md`, `ROADMAP.md` and an issue's motivation included. A
+  statement no longer true is deleted or rewritten, never labelled
+  historical. A reason still true stays.
 - Before a branch is merged, a fresh session must be able to start from the
   documentation alone (the `finishing-a-batch` skill checks it).
 - A Newspeak module inline in a test is an `indoc! {"…"}` (or `formatdoc!`),

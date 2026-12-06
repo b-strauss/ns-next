@@ -32,8 +32,9 @@ machine code and how the interpreter's sends went, by kind, site and
 receiver, delivered as sums at a host run's end and at each stop, and
 the plugin shows them in a Profile tab and at the sends ("The
 profile"; decisions 40 to 45). The shell is
-stage 4 ("Planned: the stages"). A profiler of time
-is not part of it ([OPEN-WORK.md](../OPEN-WORK.md), "A profiler").
+stage 4 ("Stage 4: the shell"). A profiler of time
+is not part of it
+([issue 215](../issues/0215-there-is-no-profiler-measuring-time-per-method.md)).
 
 ## What exists
 
@@ -717,6 +718,9 @@ the profile was built, not with the user:
   kept events they would push out, and shows them in the Profile tab
   alone.
 
+Open: [issue 216](../issues/0216-developer-tool-stage-4-ns-next-shell-is.md),
+the developer tool's stage 4, `ns-next shell`, is not built.
+
 ## Stage 1: tracing
 
 **Built** (2026-11-18 to 2026-11-20;
@@ -919,6 +923,10 @@ conclude both. The one decision is `inlined_scopes`, which the trace of
 the events (`optimize_one`) and `record_plan` both ask. Without printed
 plans every compile's events are written.
 
+Open: [issue 370](../issues/0370-every-optimizing-compile-collects-inlining-plan-decisions-whether.md),
+every optimizing compile collects the inlining plan's decisions whether
+or not anything reads them.
+
 ### The filter
 
 `TraceFilter` (`trace_events/filter.rs`) delivers the events of the
@@ -991,8 +999,8 @@ runs drops for a reclaimed id (`dropped`), in a build with debug
 assertions only, since only a host's collection
 (`Interpreter::collect_now`) falls between the run-out that records a
 request and the safepoint that compiles it. What no test reaches is
-[OPEN-WORK.md](../OPEN-WORK.md)'s "The trace's rarer events end to
-end". The plan's declines are unit tests in `jit/optimizing/plan.rs`, the filter's
+[issue 339](../issues/0339-trace-rarer-events-are-not-run-end-to.md).
+The plan's declines are unit tests in `jit/optimizing/plan.rs`, the filter's
 and the names' in their modules; their trace, the declines of callees
 that are no body folded per copy beside a body's own `declined`, is
 `declines_of_no_body_are_folded_per_copy`, and the counting in
@@ -1006,6 +1014,9 @@ CLI's and the MCP server's tests strip every stress mode from the child,
 and on a target without a JIT the MCP server's assert what the answer
 says there (`installs: none`) while the CLI's assert nothing.
 
+Open: [issue 339](../issues/0339-trace-rarer-events-are-not-run-end-to.md),
+the trace's rarer events are not run end to end.
+
 ## Stage 2: printing code
 
 **Built** (2026-11-20;
@@ -1017,6 +1028,16 @@ plan, selected by `--print-filter`; the debugger answers a stopped
 frame's code, which the agent's `nsNext/frameCode` and the MCP server's
 `debug_code` pass on, and the MCP server's `debug_trace_listing` answers
 a window of any listing a traced session's file holds.
+
+Open: [issue 214](../issues/0214-ns-next-analyzer-has-no-heap-dump-deeper.md),
+`ns-next-analyzer` has no heap dump, deeper image inspection or code
+listing command;
+[issue 338](../issues/0338-reviews-of-developer-tool-stage-2-left-test.md),
+the reviews of the developer tool's stage 2 left test gaps in the
+listings;
+[issue 390](../issues/0390-developer-tool-stage-2-leaves-leaf-table-assertion.md),
+the developer tool's stage 2 leaves a leaf-table assertion and a
+fallback arm loose.
 
 ### The runtime's half
 
@@ -1247,6 +1268,9 @@ install's listing has them, and the mark is the return of the frame's
 one call at its program counter (`ProgramCounterMap`'s `returns`). The
 top frame of a stop runs in the interpreter, so its machine code is
 `None`; a caller that called from machine code has one.
+
+Open: [issue 337](../issues/0337-no-stress-mode-asks-stopped-frame-for-its.md),
+no stress mode asks a stopped frame for its code.
 
 ### The hosts
 
@@ -2158,8 +2182,11 @@ prologue refused -- and every send the interpreter makes, by kind, call
 site and receiver application, and delivers the sums as one batch at a
 host run's end and at every debugger stop, as lines, as trace-file
 records, in the MCP server's trace tools and in the plugin's Profile
-tab. It counts; it measures no time ([OPEN-WORK.md](../OPEN-WORK.md),
-"A profiler").
+tab. It counts; it measures no time
+([issue 215](../issues/0215-there-is-no-profiler-measuring-time-per-method.md)).
+
+Open: [issue 215](../issues/0215-there-is-no-profiler-measuring-time-per-method.md),
+there is no profiler measuring time per method and per send site.
 
 ### The runtime's half
 
@@ -2410,27 +2437,7 @@ batches; the plugin's `TraceRunTest`, `DecorationsTest`, `TabsTest`
 and `TracedRunEndToEndTest` the sums, the hint, the tab and a real
 run's counts.
 
-## Planned: the stages
+## Stage 4: the shell
 
-### Stage 4: the shell
-
-- `ns-next shell [program]`: reads inputs from standard input, an input
-  continuing while the parser finds it incomplete; prints each value's
-  `printString`, or the error, and goes on.
-- The workspace: an instance whose class holds a slot per workspace
-  variable and `platform`; with a program given, the module declaration by
-  its name.
-- An input runs under the depth limit and its reserve like any program
-  code, and an unhandled error ends the input, not the shell.
-
-## Open questions
-
-Each is decided in its stage's plan.
-
-- **Stage 4:** how an input is compiled -- a method on the workspace's
-  mixin, as the Newspeak IDE does, or a block over a top-level activation
-  (`FrameKind::TopLevel`) -- and how a new workspace variable becomes a
-  slot (an atomic edit through `interpreter/edit.rs` and `install.rs`, or
-  a workspace class rebuilt); whether earlier results are named (`r1`,
-  `r2`, as `newspeak/AI_IDE_Support.ns:4482-4483` does); how an
-  interrupt stops a running input; line editing without a new dependency.
+Open: [issue 216](../issues/0216-developer-tool-stage-4-ns-next-shell-is.md),
+the developer tool's stage 4, `ns-next shell`, is not built.

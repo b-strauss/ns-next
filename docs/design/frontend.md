@@ -484,6 +484,11 @@ source, 0.81-0.84 ms against 0.97-1.04 ms, 17 % less; on Windows' heap
 83.1-83.5 ms against 91.1-93.3 ms and 2.16-2.19 ms against 2.42-2.47 ms,
 9 % and 11 % less. `parse_for_editor` moved the same.
 
+Open: [issue 322](../issues/0322-classdeclaration-class-comment-relies-on-spans.md),
+`ClassDeclaration::class_comment()` relies on spans;
+[issue 324](../issues/0324-runtime-pays-for-comment-attachment-and-discards-comments.md),
+the runtime pays for comment attachment and discards the comments.
+
 ## AST
 
 `ast.rs`: `Module`, `ClassDeclaration`, `ClassBody`, `Member`,
@@ -586,6 +591,12 @@ where recovery found no `(`), `ClassBody::slot_delimiters` (the header's `| |` o
 `BlockExpression::delimiters` (the `[ ]`; `None` for a block the compiler
 builds). Nothing in the runtime reads them.
 
+Open: [issue 325](../issues/0325-files-are-parsed-one-after-another-where-they.md),
+files are parsed one after another where they could be parsed in
+parallel;
+[issue 326](../issues/0326-the-syntax-tree-allocates-every-node.md), the
+syntax tree allocates every node and moves large nodes by value.
+
 ## What is kept but ignored, and what a reprint drops
 
 Typed-Newspeak declaration syntax parses and is kept in the syntax tree as
@@ -620,19 +631,10 @@ and lowers to `Literal::Unbuilt(Unbuilt::PatternLiteral)`, which raises
 and `<l>` `Pattern literal: l`, and there is no `Pattern` class for either
 to reach (decision 6 there).
 
-**Planned (noted with the user on 2026-09-28): lower a pattern literal to
-the send §5.1.9 defines.** `<_>` becomes `Pattern wildcard`, `<l>` becomes
-`Pattern literal: l`, and a keyword pattern `<x: 1 y: ?z>` becomes
-`Pattern keywords: kws patterns: pats`, with `kws` the list of its keyword
-symbols and `pats` the list of its values -- `_`, a literal, a `?name`
-variable pattern or a nested pattern, each lowered the same way. `Pattern` is
-an implicit-receiver send, so whatever the environment binds it to answers:
-by default `Object`'s accessor to the library's class, and until a library
-provides one, a clean `doesNotUnderstand: #Pattern` instead of the gap's
-error. This needs a pattern AST in place of today's source text, which
-`parse_pattern_literal` already walks; the library side has prior art in the
-corpus, `corpus/modules/NSPatternMatching.ns` (`<val: ?y> => [ y ]`).
-Closing it closes the gap `r[semantics.gap.pattern]`.
+Open: [issue 141](../issues/0141-pattern-literal-signals-gap-pattern-matching-is-not.md),
+a pattern literal signals the gap, since pattern matching is not built;
+lowering it to the send §5.1.9 defines (noted with the user on
+2026-09-28) is the issue's proposal.
 
 The asynchronous send and the pattern literal each fail loudly where they
 run. Each is a gap of
@@ -743,6 +745,11 @@ a design of its own rather than a conformance fix:
   it is ambiguous with a parenthesized expression and a keyword send; SOMns,
   the one prior art that implements it, prefixes it with its own keyword,
   `objL()( ... )`, for exactly that reason.
+
+Open: [issue 133](../issues/0133-chains-5-4-4-are-not-parsed.md), chains
+(`:|`, §5.4.4) are not parsed;
+[issue 134](../issues/0134-object-literals-5-1-10-are-not-parsed.md),
+object literals (§5.1.10) are not parsed.
 
 ## `:=` is refused
 
@@ -959,8 +966,9 @@ them.
    on 1 MiB. `Send`'s `Clone` takes the chain link by link as well, and so
    do the printer and `Module::without_positions` ([formatting.md](formatting.md)).
    The compiler, and the AST's derived `PartialEq` and `Debug`, still
-   recurse along a chain ([OPEN-WORK.md](../OPEN-WORK.md),
-   "Defects that change a correct program's output").
+   recurse along a chain
+   ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md),
+   [issue 278](../issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md)).
 
 **Left as it is.** An unfinished body whose next line is a valid expression
 is read as that expression: in `first = ( x foo. bar = ( 2 )` followed by
@@ -976,8 +984,9 @@ or `^dict at:` above `second = ( ^2 )` makes the method `+ second` or
 pins the reading. A nested class missing its `)` takes the members after it
 as its own, since nothing but indentation could say otherwise; they
 survive, with their spans. An editor folds such a file worse, never
-wrongly. The recovery's known limits are in [OPEN-WORK.md](../OPEN-WORK.md),
-"Known defects and gaps".
+wrongly. The recovery's known limits are
+[issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md), [issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
+[issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) and [issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md).
 
 `crates/ns-syntax/tests/recovery.rs` holds one test per typical in-progress
 edit -- half a method, a statement after `^`, an unclosed block, a nested
@@ -990,3 +999,19 @@ there too, with the methods and the diagnostics it gives;
 `recovery_work_tests` hold the recovery to its budget, counted in steps per
 token rather than timed; `ast.rs`'s
 `a_long_chain_of_sends_drops_on_a_small_stack` pins the link-by-link drop.
+
+Open: [issue 278](../issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md),
+the AST's derived `PartialEq` and `Debug` recurse along a chain of
+messages;
+[issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
+editor recovery keeps only the first of more than 128 consecutive
+unclosed methods;
+[issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
+editor recovery's work budget is the whole parse's;
+[issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md),
+editor recovery gives two diagnostics for the one missing `=` of `class
+Module () (`;
+[issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md),
+editor recovery can describe one token two ways at one span;
+[issue 348](../issues/0348-parse-for-editor-answer-to-source-too-long.md),
+`parse_for_editor`'s answer to a source too long for a span has no test.

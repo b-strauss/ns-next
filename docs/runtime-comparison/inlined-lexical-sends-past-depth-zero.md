@@ -23,7 +23,9 @@ sending it `new`, for example -- would go from a call through a cache
 cell to a few loads.
 
 What the inlining gains on ns-next was not measured. One measurement
-points at the program: `docs/OPEN-WORK.md` records ParserCombinators,
+points at the program:
+`docs/issues/0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md`
+records ParserCombinators,
 of Primordial Soup's benchmark runner, at 0.37 times Primordial Soup's
 interpreter under ns-next's JIT, unexplained and unprofiled; how much
 of that is lexical sends is unknown. Eastasia's design names

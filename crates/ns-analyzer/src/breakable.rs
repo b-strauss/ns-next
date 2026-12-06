@@ -35,8 +35,7 @@ pub const METHOD: &str = "newspeak/breakableLines";
 /// today is under the cap and gets its exact answer; the worker's
 /// `WORKER_STACK_BYTES` hold a chain of this length in a debug build with
 /// room to spare. The cap goes when the compiler takes a chain link by
-/// link (`docs/OPEN-WORK.md`, "A valid method whose body is one long
-/// chain of messages aborts `ns-next run`").
+/// link (`docs/issues/0277-valid-method-whose-body-is-one-long-chain.md`).
 pub const MAX_NESTED_SENDS: usize = 20_000;
 
 /// The worker's stack: reserved, not committed, so its size costs address

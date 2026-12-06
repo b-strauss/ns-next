@@ -435,7 +435,11 @@ file next starts from a list rather than from rediscovery.
   `&Heap` borrow, and the borrow checker enforces the rest.
   Whether to lend the encoder its
   records, or `LargeInteger` arithmetic its operands, is a measurement
-  ([OPEN-WORK.md](../OPEN-WORK.md)); the encoder is not on a measured path.
+  ([issue 123](../issues/0123-largeinteger-arithmetic-copies-its-operands-digits-out.md));
+  the encoder is not on a measured path.
+
+Open: [issue 269](../issues/0269-whether-batching-two-heap-accessor-calls-still-pays.md),
+whether batching two heap accessor calls still pays is unmeasured.
 
 ## Checked roots and a collector
 
@@ -1080,6 +1084,10 @@ judge it by its value and rewrite the word to it, with the same test
 (`r[vm.heap.resolved-future-judged-by-value]`;
 [core-library.md](core-library.md), "The heap and the collectors").
 
+Open: [issue 351](../issues/0351-pointer-ranges-test-has-no-short-block-and.md),
+`pointer_ranges`' test has no short block and no `IndexablePointers`
+case.
+
 ### The move stress mode
 
 The brand checks what Rust locals hold; it cannot check that the list above
@@ -1205,7 +1213,7 @@ it would have covered the four re-entry paths without removing them. It was
 rejected because the paths were to go anyway — core-library's rule that a native
 must not call back into Newspeak, and suspension and the debugger, need them
 gone ([core-library.md](core-library.md), [image-format.md](image-format.md),
-"Planned: suspend and resume") — and with them gone, as they now are, Nova's
+"Suspend and resume") — and with them gone, as they now are, Nova's
 machinery would stand with nothing to root, its `unbind` a hole in the static
 guarantee.
 A `Scoped` value is also retained for the whole call, past its last use, which
@@ -1486,7 +1494,7 @@ least three bytes longer per class it names than counted, each record's
 ratio above is an upper bound: a metaclass record is at least 23 bytes for
 its 112, 4.9x, and 5.9x and 6.3x with the decoder's tables. The bounds stay
 safe; tightening the record figures in the doc comment and here together is
-open ([OPEN-WORK.md](../OPEN-WORK.md)).
+open ([issue 393](../issues/0393-amplification-bound-of-rejected-load-counts-records-with.md)).
 
 **So the transient peak of a rejected load is about 8x of the graph
 section's bytes in a release build (a graph of one-byte values, one that is
@@ -1582,6 +1590,17 @@ each placeholder was its own heap allocation with the same lifetime, plus a
 refcount and an allocator round trip per record; the space makes each
 placeholder one bump of the old space's top. The collector's interest here is
 the peak, not a lifetime bug.
+
+Open: [issue 297](../issues/0297-memory-bound-under-crafted-artifact-is-proportional-but.md),
+the memory bound under a crafted artifact is proportional but large;
+[issue 298](../issues/0298-list-reservation-in-image-decoder-is-capped-in.md),
+a list's reservation in the image decoder is capped in elements, not
+bytes;
+[issue 335](../issues/0335-no-test-holds-what-rejected-image-load-allocates.md),
+no test holds what a rejected image load allocates;
+[issue 393](../issues/0393-amplification-bound-of-rejected-load-counts-records-with.md),
+the amplification bound of a rejected load counts records with two-byte
+class tags.
 
 ### The shape: mark, compact, forward
 
@@ -1710,6 +1729,9 @@ edges, an old one that names a young one included. The difference from a
 move is the direction: a move walks every object because everything counts
 as live, while the collector starts at the roots and reaches an object only
 along an edge.
+
+Open: [issue 255](../issues/0255-what-reclamation-of-ids-costs-full-collection-is.md),
+what the reclamation of ids costs a full collection is unmeasured.
 
 ### Compaction and forwarding
 
@@ -2140,6 +2162,10 @@ is what the zone's writer counts committed, the pages it commits again
 before it writes past them, which for a POSIX shared memory object may be
 less than the system still holds.
 
+Open: [issue 358](../issues/0358-tests-collector-rs-give-back-test-proves-little.md),
+`tests/collector.rs`'s give-back test proves little and runs in debug
+builds only.
+
 ### Weak references
 
 In the space, four things are weak: the canonical symbol table, the table
@@ -2187,7 +2213,7 @@ young object, so
 neither pass needs the write barrier; a program's store into a weak slot
 takes it like every store (`Heap::weak_array_set_element`). The finalizer
 is held and never run until the actors' event loop gives it a turn to run
-in ([OPEN-WORK.md](../OPEN-WORK.md)).
+in ([issue 197](../issues/0197-an-ephemeron-finalizer-is-held-and-never-run.md)).
 
 **The canonical symbol table is weak** (`canonical_symbols`,
 `Heap::prune_canonical_symbols`; `r[vm.heap.symbol-canonical]`). As a strong
@@ -2329,7 +2355,9 @@ answers with the Ephemeron's refusal of a value as its key).
   never a number, so no tag is added, and the decoder interns every text
   of an image's symbol table: a program-made symbol an image carries
   becomes permanent at load (`r[image.load.symbols]`), bounded by the images
-  loaded ([OPEN-WORK.md](../OPEN-WORK.md); `tests/image.rs`'s
+  loaded
+  ([issue 327](../issues/0327-program-made-symbol-image-carries-becomes-permanent-at.md);
+  `tests/image.rs`'s
   `an_image_keeps_a_program_made_symbol`).
 
 **The table of reified mixins is weak** (`mixin_objects`,
@@ -2376,6 +2404,17 @@ An inline-cache entry holds no handle by construction, so
 it survives a collection untouched and simply misses when its guard no longer
 matches. Compiled code holds none either: `Literal::Symbol` is an interner
 index, not an object.
+
+Open: [issue 158](../issues/0158-compiling-image-text-again-for-debugger-metadata-grows.md),
+compiling an image's text again for the debugger's metadata grows the
+interner;
+[issue 299](../issues/0299-heap-traced-size-counts-canonical-symbol-table-empty.md),
+`Heap::traced_size` counts the canonical symbol table's empty slots;
+[issue 327](../issues/0327-program-made-symbol-image-carries-becomes-permanent-at.md),
+a program-made symbol an image carries becomes permanent at load;
+[issue 385](../issues/0385-every-collection-and-every-move-rebuilds-inverse-symbol.md),
+every collection and every move rebuilds the inverse symbol map through
+a temporary `Vec`.
 
 ### Frames, the activation stack and the marriage
 
@@ -2468,6 +2507,9 @@ because the home of a non-local return hangs on it
 therefore retains its frame and, through that frame's `sender`/`home`,
 possibly a chain. That is the semantics rather than a defect, and it is what
 `bench_block.ns` measures.
+
+Open: [issue 374](../issues/0374-four-frame-accessors-debug-assert-only-that-frame.md),
+four frame accessors debug-assert only that the frame is not married.
 
 ### The gates the collector needs
 
@@ -2564,6 +2606,11 @@ theirs, the objects lying in the space, and the collections a table's
 growth limit requested (`CollectorStatistics.table_collections`, "The
 trigger and the growth policy"), on one line to stderr after the run
 (`crates/ns-cli/src/entry.rs`).
+
+Open: [issue 364](../issues/0364-road-step-4-unit-tests-leave-out-several.md),
+road step 4's unit tests leave out several collector paths;
+[issue 387](../issues/0387-collector-test-name-does-not-say-it-scavenges.md),
+a collector test's name does not say it scavenges at every safepoint.
 
 ### How the collector is measured
 
@@ -2754,7 +2801,7 @@ in the workspace with `unsafe` code, and `ns-runtime` keeps
 interface is safe again -- a malformed range is an error value, and a slice is
 lent only over memory that is committed and accessible -- so everything above
 it keeps the compiler-checked guarantee. This is step 1 of the road in
-[OPEN-WORK.md](../OPEN-WORK.md), "The road to a high-performance VM". The
+[ROADMAP.md](../ROADMAP.md). The
 heap is its user: each `Heap`'s object space is one `Reservation` ("The
 object space" below), eden's top is that reservation's bump cursor
 ("Inline allocation"), and the heap's activation stack is a second
@@ -2906,6 +2953,16 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   native stack are read there too (`native_stack.rs`), for the entry's
   check of its room ([execution.md](execution.md), "The native stack
   carries the return addresses").
+
+Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
+`map_code` is an `unsafe fn` its safety section does not need, and two
+smaller leftovers;
+[issue 350](../issues/0350-reservation-prefix-growing-back-after-protect-readwrite-has.md),
+`Reservation::prefix` growing back after `protect(ReadWrite)` has no
+test;
+[issue 367](../issues/0367-no-test-checks-accessible-words-end-after-reservation.md),
+no test checks the accessible words' end after
+`Reservation::record_failure`.
 
 ### The cage
 
@@ -3384,6 +3441,10 @@ Measured again on 2026-11-29 under mimalloc 3.7.1 (pinned release builds,
 `ns-next-analyzer parse-corpus corpus/modules` 68.1 ms under 3.3.2 against
 66.1 ms under 3.7.1.
 
+Open: [issue 368](../issues/0368-workspace-takes-mimalloc-from-its-repository-at-tag.md),
+the workspace takes mimalloc from its repository at a tag, not from
+crates.io.
+
 ## The object space
 
 Built by road step 3b on 2026-10-03
@@ -3521,7 +3582,8 @@ objects lie end to end from the region's start up to its top.
   `std::alloc::handle_alloc_error`, as a failed `Vec` push does, so
   allocation stays infallible and no hot path carries a `Result`
   (decided with the user on 2026-10-03). A Newspeak-level out-of-memory
-  error is open ([OPEN-WORK.md](../OPEN-WORK.md)).
+  error is open
+  ([issue 289](../issues/0289-running-out-of-memory-aborts-the-process.md)).
 - **No page is protected, in either build** (decided with the user on
   2026-10-03, and kept for the nursery on 2026-10-04). The accessors lend
   only `[0, old top)`, so a stale offset at or above the top -- into the
@@ -3531,7 +3593,8 @@ objects lie end to end from the region's start up to its top.
   build poisons what a scavenge vacates instead ("Finding a missed
   barrier: the scavenge stress mode"). Protecting the vacated pages pays
   when code dereferences addresses itself, which is road step 8's
-  generated code; it is open until then ([OPEN-WORK.md](../OPEN-WORK.md)).
+  generated code; it is open until then
+  ([issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md)).
 - **The space belongs to a `Heap`**, never to a thread or the process,
   because an actor is meant to be a per-heap scope
   ([liveness-and-reflection.md](liveness-and-reflection.md)).
@@ -3563,6 +3626,15 @@ instance and withheld value itself ([object-model.md](object-model.md),
 "`become:` is an eager bulk forward", "What the forward refuses"). "Decided
 per activation from the block's `outer_reach`" stands, since the divorce
 keeps that rule.
+
+Open: [issue 76](../issues/0076-whether-pointer-compression-pays-is-unmeasured.md),
+whether pointer compression pays is unmeasured;
+[issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md),
+a debug build protects no vacated page against generated code's stale
+loads;
+[issue 289](../issues/0289-running-out-of-memory-aborts-the-process.md),
+running out of memory aborts the process; there is no Newspeak-level
+out-of-memory error.
 
 ## Generations
 
@@ -3610,7 +3682,7 @@ generations moved".
 - **Every nursery region keeps 264 bytes free past what it fills**
   (`REGION_SLACK`, `8 * 33`), so that the move stress mode's shift of up
   to 256 bytes never pushes an object out of its region (chosen by the
-  plan; [OPEN-WORK.md](../OPEN-WORK.md)).
+  plan, confirmed below).
 - **The nursery is committed whole when the heap is made**, with the old
   space's first 256 KiB (chosen by the plan); the old space grows as "The
   trigger and the growth policy" says.
@@ -3966,7 +4038,7 @@ Decided with the user on 2026-10-04:
    (HotSpot's `TargetSurvivorRatio=50`, `MaxTenuringThreshold=15`). The
    sizes are measured in [execution.md](execution.md), "What generations
    moved"; what a smaller eden would trade is open
-   ([OPEN-WORK.md](../OPEN-WORK.md)).
+   ([issue 258](../issues/0258-eden-first-touch-costs-short-allocating-programs-1.md)).
 4. **An image load tenures once, between the shipped-name section and the
    graph pass.** Spur, Primordial Soup, Strongtalk and HotSpot's CDS all
    load into a heap that holds nothing young; here the bootstrap's objects
@@ -3979,12 +4051,12 @@ Decided with the user on 2026-10-04:
    nothing, the builds all run before the tenure, and nothing between the
    tenure and the graph pass allocates.
 
-The plan also chose constants for the user to confirm, each one line to
-change and each stated where it is built above: eden's 512 KiB reserve,
-the eden-spent rule, `REGION_SLACK`, the old space's first commit past the
-nursery, a scavenge that leaves resolved futures alone, and the
-remembered-set verification under the stress mode only
-([OPEN-WORK.md](../OPEN-WORK.md)).
+The plan also chose constants, each one line to change and each stated
+where it is built above: eden's 512 KiB reserve, the eden-spent rule,
+`REGION_SLACK`, the old space's first commit past the nursery, a
+scavenge that leaves resolved futures alone, and the remembered-set
+verification under the stress mode only. The user confirmed all six on
+2026-12-06; a change to one is a measurement's to argue for.
 
 ## Inline allocation
 
@@ -4008,6 +4080,11 @@ Cog's shape, in which an allocation only requests a collection, is the
 one followed here. It is also the shape the JIT tiers take over, as
 Cogit's `genPrimitiveNew` and `genCreateFullClosure:…` do in machine code
 (`cogitX64SysV.c:17412`, `:20080`).
+
+Open: [issue 79](../issues/0079-allocation-does-not-prefetch-the-lines-past-the.md),
+allocation does not prefetch the lines past the bump pointer;
+[issue 80](../issues/0080-a-large-object-is-filled-with-nil-store.md), a
+large object is filled with `nil` store by store.
 
 ### The fast path
 
@@ -4159,7 +4236,14 @@ needs no probe; a larger one is asked of `Heap::fields_fit`, as a
 error ("… cannot allocate an Array of … elements"). That probe cannot
 tell whether an overcommitting system will later grant the pages, and it
 compares the object against the old space's size rather than its free
-room ([OPEN-WORK.md](../OPEN-WORK.md)).
+room ([issue 287](../issues/0287-program-chosen-size-can-get-process-oom-killed.md),
+[issue 288](../issues/0288-large-array-bytearray-or-weakarray-that-fits-old.md)).
+
+Open: [issue 115](../issues/0115-two-sites-still-build-vec-before-they-allocate.md),
+two sites still build a `Vec` before they allocate;
+[issue 288](../issues/0288-large-array-bytearray-or-weakarray-that-fits-old.md),
+a large `Array`, `ByteArray` or `WeakArray` that fits the old space but
+not its free room still aborts.
 
 ### What the path keeps
 
@@ -4359,7 +4443,7 @@ moved".
   inline allocation build on it (road steps 4 and 6). The memory layer, the eight-byte value, the object space,
   generations, mirrors and atomic installation over an eager `become:`, and
   inline allocation are steps 1 to 6 of the road in
-  [OPEN-WORK.md](../OPEN-WORK.md), "The road to a high-performance VM".
+  [ROADMAP.md](../ROADMAP.md).
 - **One reservation per heap, contiguous and committed as it grows**
   (built: `Reservation`, which holds each heap's object space), because
   a handle is an offset from a fixed base, so the base cannot move and the
@@ -4383,7 +4467,7 @@ moved".
   2026-10-03). The accessors lend only `[0, old top)`, so a stale offset at or
   above the top already finds no word; the protection pays when code
   dereferences addresses itself, which is road step 8's baseline JIT
-  ([OPEN-WORK.md](../OPEN-WORK.md)).
+  ([issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md)).
 - **A missed write barrier is found by verification and poisoning, not by
   page protection** (decided with the user on 2026-10-04): the scavenge
   stress mode verifies the remembered set before each scavenge it runs, as
@@ -4413,7 +4497,7 @@ moved".
   failed `Vec` push does, through `std::alloc::handle_alloc_error` (decided
   with the user on 2026-10-03). Allocation stays infallible, so no hot path
   carries a `Result`; a Newspeak-level out-of-memory error is open
-  ([OPEN-WORK.md](../OPEN-WORK.md)).
+  ([issue 289](../issues/0289-running-out-of-memory-aborts-the-process.md)).
 - **A `ByteArray`'s data lie at a 32-byte address, through a reserve of
   three words that every mover realigns** (decided with the user on
   2026-10-12, built on 2026-10-13): AVX2's width, so no 32-byte load

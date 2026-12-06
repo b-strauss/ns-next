@@ -487,6 +487,10 @@ start — never to the statement base, which would clobber the enclosing stateme
 still-live registers: the guard register, the branch's result register, an
 already-evaluated sibling argument.
 
+Open: [issue 112](../issues/0112-compiler-reuses-no-register-within-statement-and-keeps.md),
+the compiler reuses no register within a statement and keeps no liveness
+across statements.
+
 ### The value-register invariant
 
 **An expression's value register must still hold that value when its consumer
@@ -565,6 +569,10 @@ precondition the same-frame case always could. In every case the resolver
 never binds an assignment to a parameter or an immutable local, so the only
 write to a read-only local's register is its own initialization, a statement
 of its own that no expression's `rest` can contain.
+
+Open: [issue 279](../issues/0279-read-only-local-closure-captures-before-its-initializer.md),
+a read-only local a closure captures before its initializer runs reads
+nil under the optimized lowering.
 
 ## Control-flow inlining
 
@@ -684,6 +692,10 @@ selector and receiver are identical under both lowerings and for every
 receiver. A loop's behaviour is the library's to define, so there is no message
 a program could implement to answer a non-Boolean condition.
 
+Open: [issue 346](../issues/0346-that-parenthesised-literal-block-is-still-inlined-is.md),
+that a parenthesised literal block is still inlined is pinned only by
+its golden's output.
+
 ### Lexical addressing inside an inlined block
 
 The resolver assigned `OuterLocal { depth, index }` by counting **scopes** — every
@@ -706,6 +718,10 @@ the body lowering the block holds in registers of its own, and a block made
 inside it in what it was handed (`inlined_variable_access`). Lexical and super sends are
 unaffected: they resolve against the frame's receiver and `current_class`, which
 an inlined block shares.
+
+Open: [issue 359](../issues/0359-no-fixture-lands-wrong-inlined-depth-correction-on.md),
+no fixture lands a wrong inlined-depth correction on a frame with a
+same-index local.
 
 ### `^` inside an inlined block
 
@@ -812,22 +828,6 @@ in the measurement ([execution.md](execution.md), "What leaf inlining
 moved"), and moving the fallback out of line is a follow-up rather than
 something the numbers demand.
 
-**Planned: inverting the branch sense to drop the `Jump`.** An out-of-line
-fallback block is not the cheaper form -- it would make `statement_program_counter`
-ranges non-contiguous. The cheaper form inverts what `target` means:
-`IntegerBinary` would jump to `target` on *success*, landing past the send,
-and fall through into the immediately following `SendPublic` when it
-declines. `vm::run` polls a safepoint only on a backward jump (`target <=
-program_counter`), so the forward jump costs no safepoint, and the hot path
-becomes one dispatch with no `Jump` instruction at all. **This requires
-retiring tag 33 and taking the next free instruction tag (41 today, per
-`image/opcodes.rs`) for the changed instruction**, because the
-meaning of `target` changes and a stale artifact would otherwise decode into
-a different, perfectly valid program and run it silently
-(`r[bytecode.wire.tag-assigned-once]`).
-`patch_target`, `finish`, `jump_target`, `check_shape` and `no_branch` need
-no change, because the field itself is unchanged.
-
 **Testing.** The paths the guard declines are pinned by recorded answers,
 since a fast path that quietly answered where the primitive would have
 raised passes every other test there is.
@@ -842,6 +842,15 @@ zero, which the primitive turns into an error
 primitive's own message as the recorded `stderr`. The reference lowering
 compiles every one of these as a plain send and is held to the same recorded
 answers, which is what makes it the oracle for this step.
+
+Open: [issue 105](../issues/0105-integerbinary-takes-no-immediate-operand.md),
+`IntegerBinary` takes no immediate operand;
+[issue 106](../issues/0106-successful-integerbinary-executes-jump-past-its-fallback-send.md),
+a successful `IntegerBinary` executes a `Jump` past its fallback send;
+[issue 111](../issues/0111-a-cascade-binary-integer-sends-never-take-integerbinary.md),
+a cascade's binary integer sends never take `IntegerBinary`;
+[issue 360](../issues/0360-integerbinary-two-patched-jump-targets-are-pinned-only.md),
+`IntegerBinary`'s two patched jump targets are pinned only by snapshots.
 
 ## Mirror sends
 
@@ -1375,7 +1384,7 @@ reserves anything for it ([image-format.md](image-format.md),
 | Literals and constants per body | none | each is an instruction, so the instruction limit bounds them; a table past 16 bits takes the wide form | 152 table literals (`LanguageUiDescriptionRegistry.ns`) |
 | Slots per class | none | an `own_index` is a `u32`, and an object's word count has an overflow word | 147 (`NewspeakGrammar.ns`) |
 | Cascade length | none | a cascade holds one receiver register, and the instruction limit bounds its messages | 86 (`Browsing.ns`) |
-| Message chain length | none | every length is valid Newspeak, and the instruction limit bounds it. The compiler still recurses along a chain and overflows at about 20,000 links, so the instruction limit is not yet the real bound there (`OPEN-WORK.md`) | 17 (`NewspeakGrammar.ns`) |
+| Message chain length | none | every length is valid Newspeak, and the instruction limit bounds it. The compiler still recurses along a chain and overflows at about 20,000 links, so the instruction limit is not yet the real bound there ([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)) | 17 (`NewspeakGrammar.ns`) |
 | String and symbol literal length | none | only the module's size, which a `Span`'s `u32` offsets bound, and the image's `u32` length | 36,775 bytes (`DeploymentManager.ns`) |
 
 The instruction limit keeps every instruction index, jump target and table
@@ -1384,13 +1393,24 @@ does not bound the code of a nested inlined conditional. That conditional's
 fallback closure compiles its blocks again, which multiplies the bodies and
 call sites of one code family with each level of nesting, but each body
 stays small: about 17 instructions in the ten-deep construct of
-`OPEN-WORK.md`. So a small source can compile to a family of a million
+[issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md).
+So a small source can compile to a family of a million
 bodies that no limit on one body refuses. With the argument limit, an
 argument count fits a byte, and every program that compiles can be
 packaged. The clause limit
 replaces the two ceilings that existed before it: the class object's
 23-bit clause field, which keeps its headroom, and the initializer's
 `u16` step count.
+
+Open: [issue 6](../issues/0006-resolver-limit-of-1-024-clauses-has-no.md),
+the resolver's limit of 1,024 `<:` clauses has no rule in the language
+chapters;
+[issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md),
+a valid method whose body is one long chain of messages aborts `ns-next
+run`;
+[issue 380](../issues/0380-nested-inlined-conditionals-compile-to-code-that-doubles.md),
+nested inlined conditionals compile to code that doubles with each
+level.
 
 ## Reading the output
 
@@ -1423,6 +1443,10 @@ bodies named in the tools' method syntax ("Stage 1: tracing"). Printing
 the code a run makes, machine code included, and a shell are its stages
 2 and 3, designed there and not built.
 
+Open: [issue 201](../issues/0201-disasm-initializer-leaves-out-factory-of-class-that.md),
+`disasm --initializer` leaves out the factory of a class that declares
+none.
+
 ## The reference lowering
 
 The compiler has a second, deliberately naive lowering, `compiler/reference.rs`,
@@ -1433,6 +1457,12 @@ optimization the optimized lowering gains later — registers reused across
 statements, a liveness analysis, more inlined selectors, eventually a JIT that
 can be compared against both — is checked against a naive baseline that does
 not move.
+
+Open: [issue 229](../issues/0229-the-reference-lowering-is-still-the-oracle.md),
+the reference lowering is still the oracle the user wants removed
+eventually;
+[issue 361](../issues/0361-no-generated-or-fuzzed-programs-are-compared-under.md),
+no generated or fuzzed programs are compared under both lowerings.
 
 ### What it checks, and what it cannot
 
@@ -1776,7 +1806,8 @@ it does a `SendPublic` and only hands `push_step` the fact that it was one.
 No continuation replaces an exempt activation: `Mutator::push_continuation`
 still takes a flag that would carry the exemption over from the activation
 it replaces, which the VM forwards from the popped entry, but nothing that
-pushes through it now pops an exempt one ([OPEN-WORK.md](../OPEN-WORK.md)). `&` and
+pushes through it now pops an exempt one
+([issue 94](../issues/0094-depth-flag-continuation-push-takes-is-dead.md)). `&` and
 `|` share `and:`'s and `or:`'s native, so their block carries the mark as
 well, but no lowering emits a `SendInlinable` for them, since `recognize` does
 not accept them ([execution.md](execution.md), "The depth limit").

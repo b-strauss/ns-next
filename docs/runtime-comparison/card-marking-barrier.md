@@ -20,7 +20,8 @@ very well.
 
 The programs to decide it are those that write pointers into old
 objects in their hot loops: Havlak, CD, DeltaBlue, Storage, the
-collections' growth. `docs/OPEN-WORK.md` notes that the send- and
+collections' growth. `docs/issues/0241-storage-is-one-send-and-object-heavy-program.md`
+notes that the send- and
 object-heavy programs are barely ahead of CPython and that where their
 time goes was not profiled; the barrier's share is one of the unknowns
 a measurement would settle. No source measured the alternative: neither
@@ -61,7 +62,8 @@ as "simpler, and cheaper to emit" than Strongtalk's cards
   (`r[vm.heap.old-allocations-born-remembered]`), which is what lets
   initializing stores skip the barrier.
 - A frame's copies are remembered (`r[vm.heap.frame-copies-remembered]`).
-- `docs/OPEN-WORK.md`, under the optimizing tier's later stages, plans
+- `docs/issues/0090-five-families-of-jit-techniques-beyond-the-stages.md`,
+  among the optimizing tier's later techniques, plans
   "Code in step with the collector: a write barrier left out where the
   target is provably young" -- an elision that works with either
   barrier.

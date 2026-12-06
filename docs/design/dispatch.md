@@ -51,8 +51,7 @@ The walk takes a chain of messages, `a b c + d …`, link by link
 recursion into each receiver would, because the chain nests as deep as the
 source is long and no depth guard bounds it ([frontend.md](frontend.md),
 "Recovery", rule 7). The compiler still recurses along one
-([OPEN-WORK.md](../OPEN-WORK.md), "Defects that change a correct program's
-output").
+([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
 
 Newspeak's algorithm is two-phase, not a single linear scope walk:
 
@@ -165,12 +164,10 @@ Newspeak's algorithm is two-phase, not a single linear scope walk:
    `doesNotUnderstand:` -- together showing the answer depends on neither
    the name nor what an unrelated namesake happens to declare.
 
-   **Open: the class side's scope.** Both sides of a class declaration
-   contribute to one member set. The specification is silent on whether an
-   instance-side method sees class-side declarations lexically; the canonical
-   compiler scopes the class side apart (`compileClassSide:`). Nothing on
-   `corpus/runnable.toml` or among the fixtures depends on the difference, so it
-   stays as it is until a program does.
+Open: [issue 223](../issues/0223-the-resolver-lives-in-ns-runtime.md),
+the resolver lives in `ns-runtime`, not in a crate of its own;
+[issue 224](../issues/0224-the-class-side-shares-one-member-set.md), the
+class side shares one member set with the instance side.
 
 ### Binding variants
 
@@ -980,6 +977,10 @@ determines; and the
 decoder requires no dense call-site numbering on the wire, because it assigns
 a family's numbers itself ("Bytecode and image").
 
+Open: [issue 353](../issues/0353-fresh-range-refusing-range-past-u32-and-decoded.md),
+`fresh_range` refusing a range past `u32`, and a decoded closure's base
+write-back, have no test.
+
 #### The state lives per heap
 
 The cache entries live in a table the step state owns (`Mutator.caches`, an
@@ -1261,6 +1262,9 @@ entries from `NS_NEXT_GLOBAL_CACHE_ENTRIES`, which the suite uses to run
 every fixture with a cache of one group, where every insertion contends for
 the same two slots.
 
+Open: [issue 267](../issues/0267-the-global-cache-replacement-rule-is-unmeasured.md),
+the global cache's replacement rule is unmeasured.
+
 #### The cells beside the entries
 
 Machine code reads the caches as data, not as the entries themselves, which
@@ -1430,6 +1434,9 @@ follows the live families, not the most it ever held.
 (`sites_moved`) and the decoded closures' ranges still recorded
 (`loose_ranges`).
 
+Open: [issue 113](../issues/0113-factory-and-initializer-push-probes-family-map-for.md),
+a factory and initializer push probes the family map for its base.
+
 #### `site_index`'s rule
 
 A send whose number lies outside its code's family runs uncached
@@ -1510,6 +1517,9 @@ to build ("Every target is a function of its key and its site" below;
 [object-model.md](object-model.md), "Instantiation"). A
 handler target builds the message array per send and calls the handler, and
 nothing is checked ahead of it.
+
+Open: [issue 252](../issues/0252-sendkey-word-for-current-class-is-not-isolated.md),
+`SendKey`'s word for `current_class` is not isolated by a measurement.
 
 #### Every target is a function of its key and its site
 
@@ -1801,6 +1811,9 @@ debug check of the cells (`Interpreter::verify_cells`, the install stress
 mode) also verifies that no record outlives its entry, that every cell
 and every walk reads as its record, and every `Regular` application's class objects
 against it (`Heap::verify_regular_applications`).
+
+Open: [issue 98](../issues/0098-initializer-leaf-copies-its-decided-step-through-memory.md),
+the initializer leaf copies its decided `Step` through memory.
 
 #### Invalidation
 
@@ -2452,3 +2465,6 @@ reclaimable.
   changes ("3c — The dispatch id in the object header" above;
   [execution.md](execution.md), "What 3c moved"). Since road step 3a the id
   is 22 bits of the header word ("The guard in the header word" above).
+
+Open: [issue 119](../issues/0119-private-lexical-site-is-guarded-on-n-application.md),
+a private lexical site is guarded on N's application, not its mixin.

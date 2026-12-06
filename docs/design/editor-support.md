@@ -42,7 +42,7 @@
 > projects"; [developer-tool.md](developer-tool.md), "Stage 3: the
 > developer tool in the IDE").
 > Range formatting, formatting on type, go to definition, find usages and
-> further platforms are planned ("Planned later").
+> further platforms are open ("What comes later").
 
 Without a plugin, editing `.ns` files in a JetBrains IDE means editing plain
 text. This document describes the editor support that replaces it: syntax
@@ -101,7 +101,7 @@ no machine-specific paths.
 
 **Out of scope, for now.** Navigation (go to definition, find usages),
 completion, and formatting a range or as you type. Each is described under
-"Planned later", with what it would need.
+"What comes later", with the issue that holds what it would need.
 
 ## Architecture
 
@@ -575,6 +575,10 @@ there is no class to hold its last to -- and the range must be one
 `VersionRange::parse` reads; an id in the reserved namespace is no
 warning, since a library may expect a shipped module.
 
+Open: [issue 200](../issues/0200-editor-misses-reserved-id-in-program-file-that.md),
+the editor misses a reserved id in a program's file that stands at a
+shipped source's place.
+
 ### Doc comments
 
 A doc comment carries Java's block tags, under Newspeak's names, and an
@@ -616,7 +620,8 @@ after it:
 
 There is no `@deprecated`, no `@since`, `@author` or `@version`, and no
 `[Name]` link: a reference stays in backticks until go to definition
-exists (`OPEN-WORK.md`, "Planned: editor support and the analyzer").
+exists ([issue 203](../issues/0203-language-server-has-no-go-to-definition-and.md),
+[issue 208](../issues/0208-a-doc-comment-cannot-link-to-a-declaration.md)).
 
 **The sections.** The hover and the rendered view show the known tags after
 the description as the platform's section table, the one Java's rendered
@@ -656,6 +661,20 @@ parameter, an `@answers` or a `@factory` is no warning: the core library's
 documentation test holds its own modules to that
 (`crates/ns-runtime/tests/core_library_documentation.rs`; `CLAUDE.md`,
 "Conventions"), and other code is free to say less.
+
+Open: [issue 206](../issues/0206-deprecated-is-not-a-doc-comment-tag.md),
+`@deprecated` is not a doc comment tag;
+[issue 207](../issues/0207-since-author-and-version-are-not-doc-comment.md),
+`@since`, `@author` and `@version` are not doc comment tags;
+[issue 208](../issues/0208-a-doc-comment-cannot-link-to-a-declaration.md),
+a doc comment cannot link to a declaration;
+[issue 209](../issues/0209-there-is-no-completion-and-so-no-member.md),
+there is no completion, and so no member summary in it;
+[issue 210](../issues/0210-override-doc-comment-cannot-take-its-overridden-method.md),
+an override's doc comment cannot take its overridden method's
+documentation;
+[issue 211](../issues/0211-doc-comment-prose-is-not-escaped-as-html.md),
+a doc comment's prose is not escaped as HTML.
 
 ### Hints
 
@@ -864,6 +883,9 @@ titles say; after the first, the editor offers "Make `count` read-only".
   the goldens pin a program's form along with its behaviour, the benchmarks
   stay close to the programs they adapt, and `corpus/` stays upstream's
   verbatim copy.
+
+Open: [issue 205](../issues/0205-the-hints-cover-no-class-header-slot.md),
+the hints cover no class header slot.
 
 ### A radix number's sign
 
@@ -1161,6 +1183,16 @@ breadcrumbs show the class and method at the caret, and IntelliJ's sticky
 lines follow; the tree survives a half-typed method; and it fills on first
 open.
 
+Open: [issue 204](../issues/0204-structure-view-marking-of-nested-value-classes-is.md),
+the structure view's marking of nested value classes is a one-file
+approximation;
+[issue 315](../issues/0315-plugin-structure-view-keeps-stale-tree-after-timeout.md),
+the plugin's structure view keeps a stale tree after a timeout and sends
+duplicate requests;
+[issue 388](../issues/0388-document-symbols-rs-effective-answers-option-that-is.md),
+`document_symbols.rs`'s `effective` answers an `Option` that is always
+`Some`.
+
 ### Formatting
 
 `textDocument/formatting` formats the open document's text with
@@ -1249,7 +1281,7 @@ the plugin bundles the analyzer and takes `ns-next` from the settings,
 and when the two differ, the library's text -- the runtime's -- matches
 no shipped text of the analyzer's, `Kernel.ns` is answered as an
 ordinary module, and its breakable lines are only approximate
-(`docs/OPEN-WORK.md`).
+([issue 316](../issues/0316-core-library-breakable-lines-need-analyzer-and-ns.md)).
 
 The answer is compiled on a worker thread of its own, which the server
 spawns at the first request and asks synchronously, handing it the
@@ -1282,8 +1314,11 @@ exact answer; and below what the worker's stack holds: it reserves
 compiles a chain of 80,000 and overflows below 100,000. Pinned by
 `a_chain_past_the_cap_answers_null_lines_and_the_server_serves_on`. The
 guard goes when the compiler takes a chain link by link
-([OPEN-WORK.md](../OPEN-WORK.md), "A valid method whose body is one long
-chain of messages aborts `ns-next run`").
+([issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)).
+
+Open: [issue 316](../issues/0316-core-library-breakable-lines-need-analyzer-and-ns.md),
+the core library's breakable lines need the analyzer and `ns-next` to be
+one build.
 
 ### Method names
 
@@ -1531,6 +1566,13 @@ tests of the commands `parse`, `parse-corpus`, `disasm` (with its snapshots) and
   file on POSIX, the four-slash UNC form, an IP literal, a separator and the
   device namespaces `.` and `?` (as host, encoded, or in the four-slash form)
   refused, and the URIs that name no file.
+
+Open: [issue 318](../issues/0318-editor-parse-agrees-with-parse-assumes-parse-accepts.md),
+`the_editor_parse_agrees_with_parse` assumes `parse` accepts no module
+with a warning;
+[issue 347](../issues/0347-no-test-fixes-where-language-server-formatting-edit.md),
+no test fixes where the language server's formatting edit ends for a
+document ending with a line break.
 
 ## The plugin, `editors/jetbrains/`
 
@@ -2072,7 +2114,8 @@ module's ("Breakable lines") -- provided the bundled analyzer and the
 settings' `ns-next` are the same build, since only then is the library's
 text, the runtime's, one of the analyzer's shipped texts; a library of
 another build is answered as ordinary modules, its breakable lines
-approximate (`docs/OPEN-WORK.md`).
+approximate
+([issue 316](../issues/0316-core-library-breakable-lines-need-analyzer-and-ns.md)).
 
 **Pruning.** Every use of a fingerprint directory -- a look that shows
 it, a debug session against it -- sets the time of the marker
@@ -2109,6 +2152,10 @@ names no module and its breakpoints stay unverified. A shipped frame
 comes with the library file's path, which the debugger opens directly
 ([debugger.md](debugger.md), "The agent's sources", "The JetBrains
 plugin").
+
+Open: [issue 317](../issues/0317-project-plugin-once-took-for-newspeak-project-keeps.md),
+a project the plugin once took for a Newspeak project keeps its core
+library.
 
 ## Build and packaging
 
@@ -2505,6 +2552,13 @@ a pull request that changes `editors/jetbrains/`, in the CI. A change to
 `crates/ns-syntax/src/lexer.rs` must be mirrored in `NewspeakLexer.kt` in the
 same commit, or the comparison fails.
 
+Open: [issue 340](../issues/0340-no-runide-check-covers-core-library-as-ide.md),
+no `runIde` check covers the core library as the IDE draws it;
+[issue 341](../issues/0341-no-runide-check-covers-step-filters-as-ide.md),
+no `runIde` check covers the step filters as the IDE draws them;
+[issue 342](../issues/0342-play-button-debug-is-untested-through-platform-own.md),
+the play button's Debug is untested through the platform's own launcher.
+
 ## Known gaps
 
 Reviewed and deliberately left for later; none affects a module that parses
@@ -2551,17 +2605,19 @@ and resolves cleanly in a JetBrains IDE today.
   starts no image, so `ns-next load --debug-connect` has no run
   configuration of the plugin's.
 
-## Planned later
+Open: [issue 175](../issues/0175-stage-4-of-debugger-leaves-four-plugin-cases.md),
+stage 4 of the debugger leaves four plugin cases untested;
+[issue 362](../issues/0362-the-editor-ide-path-has-no-automated-test.md),
+the editor's IDE path has no automated test.
 
-- **Range formatting and formatting on type.** `textDocument/rangeFormatting`
-  and `textDocument/onTypeFormatting`, for the selection or the line just
-  typed. The printer lays out a whole module from its tree, so a range
-  needs the enclosing members printed and only their edit answered, and a
-  half-typed line does not parse at all, which the printer refuses
-  ([formatting.md](formatting.md), "What is deliberately not done").
-- **Navigation.** Go to definition and find usages need an AST for a file
-  that does not parse, while it is typed; the fault-tolerant parse exists
-  ([frontend.md](frontend.md), "Recovery"). What remains is `definition` and
-  `references` in the server.
-- **More platforms.** A CI build producing the other five binaries into
-  `bin/<os>-<arch>/`. The repository has no CI yet.
+## What comes later
+
+Open: [issue 202](../issues/0202-language-server-has-no-range-formatting-and-no.md),
+the language server has no range formatting and no formatting on type;
+[issue 203](../issues/0203-language-server-has-no-go-to-definition-and.md),
+the language server has no go to definition and no find usages;
+[issue 212](../issues/0212-no-ci-build-makes-language-server-other-five.md),
+no CI build makes the language server's other five `bin/<os>-<arch>/`
+binaries;
+[issue 213](../issues/0213-plugin-is-not-published-on-jetbrains-marketplace.md),
+the plugin is not published on the JetBrains Marketplace.

@@ -18,7 +18,7 @@
 > and `new` as compiled code: a factory body and per-level initializer
 > bodies the compiler emits, reached through the inline caches like any
 > send ("Instantiation"); the rest of the road to a high-performance VM
-> -- the JIT tiers -- is planned ("Planned: the road to a
+> -- the JIT tiers -- is in [ROADMAP.md](../ROADMAP.md) ("The road to a
 > high-performance VM").
 > **Code:** `crates/ns-runtime/src/heap.rs` (the handle types and every read
 > and write of one), `heap/value.rs` (`Value`, `ValueKind`, `Word`, the
@@ -288,6 +288,9 @@ offset only, so this cannot recurse -- but it renders Rust internals such as
 `ObjectReference(@336)`, useless in a message meant for a Newspeak programmer.
 `Heap::describe` answers "the String \"foo\"" instead.
 
+Open: [issue 124](../issues/0124-object-reads-heap-for-every-two-distinct-objects.md),
+`Object>>==` reads the heap for every two distinct objects.
+
 ## Three layers, not one
 
 Milestone 1 had a single `ClassData` carrying identity, behaviour and layout
@@ -516,6 +519,10 @@ around that code — caching the class object per enclosing instance, detecting 
 cyclic definition, applying the mixin — is dispatch-side work, and a
 compiler-side copy of it would drift from the interpreter's in exactly the way
 the rule that `vm.rs` holds no dispatch logic exists to prevent.
+
+Open: [issue 118](../issues/0118-private-nested-class-sent-from-subclass-instance-never.md),
+a private nested class sent from a subclass instance never takes the
+cached field.
 
 ## Module loading
 
@@ -865,6 +872,17 @@ recomputes every per-application fact, `LevelFacts` included, while each
 metaclass keeps its class side, tracked by mixin id
 ([liveness-and-reflection.md](liveness-and-reflection.md), "A
 MirrorBuilder and an atomic install").
+
+Open: [issue 130](../issues/0130-application-lists-declared-slots-of-its-whole-chain.md),
+an application lists the declared slots of its whole chain, quadratic in
+its depth;
+[issue 329](../issues/0329-host-interpreter-instantiate-builds-its-factory-body-afresh.md),
+a host's `Interpreter::instantiate` builds its factory body afresh on
+every call;
+[issue 355](../issues/0355-the-instantiation-refusals-selector-and-receiver-are-untested.md),
+the instantiation refusals' selector and receiver are untested;
+[issue 375](../issues/0375-new-as-compiled-code-reviews-left-four-small.md),
+`new` as compiled code's reviews left four small cleanups.
 
 ### A value object's four conditions
 
@@ -1902,6 +1920,14 @@ decoder's root-section reader refuses what the encoder cannot write
 which is untrusted input, cannot bring the rule back.
 `goldens/language/module/root_*` pin one defect each.
 
+Open: [issue 225](../issues/0225-a-private-slot-of-a-mixin-applied-twice.md),
+which application's private slot a lower method reads is unpinned for a
+mixin applied twice;
+[issue 300](../issues/0300-no-golden-pins-drop-of-type-arguments-on.md),
+no golden pins the drop of type arguments on a `<:` clause's receiver;
+[issue 383](../issues/0383-every-mixin-level-gets-a-metaclass.md), every
+`<:` level gets a metaclass no program sends to.
+
 ## Class sides and metaclasses
 
 §3.2 reifies the class hierarchy: "Each class is an instance of a unique
@@ -2324,6 +2350,9 @@ and cheap to carry.
   can add a variant for code entered live in the debugger without changing the
   type its call sites depend on.
 
+Open: [issue 195](../issues/0195-sourceorigin-has-no-variant-for-code-entered-in.md),
+`SourceOrigin` has no variant for code entered in the debugger.
+
 ## Handles into the object space
 
 `Rc<RefCell<Object>>` was the Milestone 1 model, and an arena of boxed
@@ -2358,52 +2387,15 @@ the exception machinery naming it. So an activation nothing reifies costs no
 allocation and leaves nothing behind, and one that is reified is stored the
 way every other object is. See [execution.md](execution.md), "Activations".
 
-## Planned: the road to a high-performance VM
+## The road to a high-performance VM
 
-Would change: the object representation becomes the one the reference engines
-with a JIT share -- Cog's Spur, Strongtalk and HotSpot, with Primordial Soup
-beside them -- adapted where Newspeak's nesting requires it, and the JIT tiers
-follow on it. Decided with the user on 2026-09-29; the canonical order is
-[OPEN-WORK.md](../OPEN-WORK.md), "The road to a high-performance VM". The
-representation steps are built; the steps still to come are planned in
-[execution.md](execution.md) and [core-library.md](core-library.md). The
-road, each step landing green on its own:
-
-1. **The memory layer** -- a crate of its own that reserves one contiguous
-   address range and commits it on demand ([memory.md](memory.md),
-   "The memory layer").
-2. **An eight-byte value**, on the arena of the time -- built: its first plan,
-   `LargeInteger` ([core-library.md](core-library.md), "Large integers"),
-   and its second, the tagged word ("Values and objects" above).
-   - **After road step 2, the compact instruction encoding** -- built:
-     eight-byte instructions designed against the one-word value
-     ([execution.md](execution.md), "The compact instruction encoding").
-3. **The object space** -- one header word, the class word, the fields
-   inline, in two plans, both built: **3a, the representation** on the
-   arena ("The object layout" below), and **3b, the space**
-   ([memory.md](memory.md), "The object space").
-4. **Generations** -- built ([memory.md](memory.md), "Generations").
-5. **Mirrors and atomic installation**, built on `become:` as an eager bulk
-   forward ("`become:` is an eager bulk forward" below;
-   [liveness-and-reflection.md](liveness-and-reflection.md), "Mirrors and
-   MirrorBuilder"; decided with the user on 2026-10-05), in five plans:
-   5a, mirrors that read, and 5b1, the VM's half of live editing -- the
-   mixin id that carries every version, the forward and the recorded
-   guards -- built; 5b2a, the MirrorBuilder and the atomic install,
-   built; 5b2b, declaration texts and edited programs in images, built;
-   5b2c, the reclaiming of ids, built.
-6. **Inline allocation in the interpreter** -- built ([memory.md](memory.md),
-   "Inline allocation"; "Instantiation" above).
-   - **After road step 6, `new` as compiled code** -- built: the primary
-     factory and the initializers run as code the compiler emits, as both
-     references do ("Instantiation" above).
-7. **The execution model for compiled code** ([execution.md](execution.md),
-   "Planned: JIT tiers").
-   - **Between road steps 7 and 8, real Newspeak bodies for `whileTrue:`,
-     `whileFalse:` and `do:`** -- built ([core-library.md](core-library.md),
-     "Real bodies for control flow and `do:`").
-8. **A baseline JIT**, and
-9. **an optimizing JIT** ([execution.md](execution.md), "Planned: JIT tiers").
+The object representation is the one the reference engines with a JIT
+share -- Cog's Spur, Strongtalk and HotSpot, with Primordial Soup beside
+them -- adapted where Newspeak's nesting requires it, and the JIT tiers
+follow on it. The road's steps, their order (decided with the user on
+2026-09-29), what each built and what of them is open are in
+[ROADMAP.md](../ROADMAP.md); the representation steps are built, and
+the JIT tiers are designed in [execution.md](execution.md), "JIT tiers".
 
 ## The object layout
 
@@ -2895,6 +2887,19 @@ element and register accessor indexes the object's own block
 a valid program produces raises an ordinary Newspeak error, never a panic
 (`r[vm.heap.field-access-total]`).
 
+Open: [issue 138](../issues/0138-string-outside-latin-1-takes-four-bytes-code.md),
+a `String` outside Latin-1 takes four bytes a code point;
+[issue 328](../issues/0328-superseded-class-side-held-after-its-instance-side.md),
+a superseded class side held after its instance side was dropped names
+itself `class side`;
+[issue 330](../issues/0330-code-row-records-first-mixinmethod-that-registered-its.md),
+a code row records the first `MixinMethod` that registered its body;
+[issue 349](../issues/0349-road-step-3a-left-test-gaps-in-application.md),
+road step 3a left test gaps in the application cache, the formats and
+the closures;
+[issue 384](../issues/0384-road-step-3a-code-reviews-left-stale-names.md),
+road step 3a's code reviews left stale names and comments.
+
 ### What a slot access checks
 
 Built by road step 5b1 (2026-10-18,
@@ -3019,7 +3024,8 @@ bypasses the check.
 **What the shape cost.** Measured against master (`4c6fe489`) and between
 the tasks, three pinned release builds a side: every program within noise,
 `bench_megamorphic.ns` at +1.3-2.1%, at the edge of build noise and not
-diagnosed ([OPEN-WORK.md](../OPEN-WORK.md), "Next"). Two shapes measured
+diagnosed ([issue 99](../issues/0099-bench-megamorphic-ns-is-1-3-to-3.md)).
+Two shapes measured
 worse and were not built. Any heap read inlined into `act`'s slot arm slowed
 every slot accessor, public ones included, by 7-11%, so the check is out of
 line. Without the verified pair a site whose entry recorded one class's
@@ -3120,6 +3126,12 @@ underway at the same index, whose clause is still on the stack and which
 resets it itself -- so a cyclic definition in that creation's clause is
 still diagnosed. The tests are `builtins/reflection.rs`'s, under both
 lowerings.
+
+Open: [issue 99](../issues/0099-bench-megamorphic-ns-is-1-3-to-3.md),
+`bench_megamorphic.ns` is 1.3 to 3.1% slower since road step 5b1,
+undiagnosed;
+[issue 366](../issues/0366-nested-class-reshape-test-never-runs-hit-on.md),
+the nested-class reshape test never runs a hit on a stale guard.
 
 ### The display
 
@@ -3342,16 +3354,17 @@ Squeak uses `become:` often, on few objects; Strongtalk is eager too, its
 `oopPrimitives::become` two-way and deoptimizing every process first
 (`prior-art/strongtalk/vm/prims/oop_prims.cpp:60-77`). Lazy forwarding can
 be added later behind the same bulk-forward seam, if a measurement shows
-`become:` frequent ([OPEN-WORK.md](../OPEN-WORK.md), "Open design
-questions"). The cost accepted is that a change of one object's class to a
+`become:` frequent
+([issue 228](../issues/0228-become-is-an-eager-bulk-forward.md)). The cost
+accepted is that a change of one object's class to a
 class of another shape would pay a whole walk for one object. The canonical
 Newspeak's `ObjectMirror>>setClass:` forwards nothing: it calls
 `changeClassOf:to:`, which rewrites the class word in place
 (`prior-art/newspeak/MirrorsForSqueak.ns:1364-1366`), and Primordial Soup
 offers no `setClass:` at all, its tests of it empty
 (`prior-art/primordialsoup/newspeak/MirrorTesting.ns:772-775`). A
-shape-changing `setClass:` is deferred beyond road step 5b2a (`OPEN-WORK.md`,
-"Reflection beyond road step 5b2a").
+shape-changing `setClass:` is deferred beyond road step 5b2a
+([issue 227](../issues/0227-no-setclass-changes-an-object-to-another-shape.md)).
 
 **Only mirrors reach it** (`r[runtime.forward-identity]`,
 `r[runtime.vm-mirror]`). No program sends `become:`: `Object` declares no
@@ -3448,6 +3461,12 @@ naming no enclosing row. An image carries an obsolete tree the graph
 reaches, and the loader registers it obsolete with no enclosing row
 (`Heap::make_loaded_obsolete`; [image-format.md](image-format.md),
 "Edited programs in the image").
+
+Open: [issue 227](../issues/0227-no-setclass-changes-an-object-to-another-shape.md),
+no `setClass:` changes an object's class to one of another shape;
+[issue 228](../issues/0228-become-is-an-eager-bulk-forward.md),
+`become:` is an eager bulk forward, and lazy forwarding is not
+revisited.
 
 ## Decisions
 
@@ -3657,4 +3676,4 @@ reaches, and the loader registers it obsolete with no enclosing row
   initializer instructions have no cache of their own. Left for later:
   the futures of simultaneous slots, which stay in Rust, and the
   scalarization of values in the optimizing JIT
-  ([OPEN-WORK.md](../OPEN-WORK.md)).
+  ([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md)).

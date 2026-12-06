@@ -15,9 +15,8 @@ an `ensure:` block does not run. With an error signalled while some
 memory is still left, the unwinder runs, `ensure:` blocks release what
 they guard, and the program decides. The known case where a length a
 probe accepted still finds no room, and aborts where an `ArgumentError`
-was meant (`docs/OPEN-WORK.md`, "A large `Array`, `ByteArray` or
-`WeakArray` that fits the old space but not its free room still
-aborts"), would end in the error it intended.
+was meant (`docs/issues/0288-large-array-bytearray-or-weakarray-that-fits-old.md`),
+would end in the error it intended.
 
 Nothing to measure; the gain is that the process lives.
 
@@ -25,7 +24,7 @@ Nothing to measure; the gain is that the process lives.
 
 The reason for today's rule is cost: allocation is infallible, "so that
 allocation stays infallible and no hot path carries a `Result`"
-(`docs/OPEN-WORK.md`, "Running out of memory aborts the process").
+(`docs/issues/0289-running-out-of-memory-aborts-the-process.md`).
 Keeping the hot path as it is means the error cannot come from the
 allocation itself. It can come from the cold side: the inline bump
 already compares against a limit below the scavenge threshold and
@@ -48,7 +47,7 @@ large request is probed first, as array creation is.
   `std::alloc::handle_alloc_error` (`heap.rs`, `out_of_memory`,
   `crates/ns-runtime/src/heap.rs:2664`). "An error a program can
   handle, signalled before the space is exhausted, is not designed"
-  (`docs/OPEN-WORK.md`).
+  (`docs/issues/0289-running-out-of-memory-aborts-the-process.md`).
 - A size the program chose is probed before allocation --
   `Heap::array_fits`, `byte_array_fits`, `weak_array_fits` -- and
   answers an `ArgumentError`; the probe compares against the old

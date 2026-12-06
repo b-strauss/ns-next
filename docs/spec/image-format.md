@@ -807,16 +807,16 @@ checked or cannot go wrong:
   instance of a value class is rebuilt from its record, and its slots
   are not initialized again. A crafted image can therefore hand back a
   value whose slot holds a mutable object. That is a wrong answer, never
-  a crash: every slot access is bounded by its object. (`docs/OPEN-WORK.md`,
-  "Known defects and gaps".)
+  a crash: every slot access is bounded by its object.
+  (`docs/issues/0294-ready-made-instance-decoded-from-image-is-not.md`.)
 - **A second class record applying a module's root row**, beside the one
   the module section names. It builds a class of that declaration, as a
   run could, and the module's root stays the record the section names.
-  (`docs/OPEN-WORK.md`, "Planned: images, liveness and reflection".)
+  (`docs/issues/0145-second-class-record-applying-module-root-row-still.md`.)
 - **That a level sits directly above a class of its applying row.** The
   initializer instructions check every level they reach as they run, and
-  signal an error rather than reach past it. (`docs/OPEN-WORK.md`,
-  "Known defects and gaps".)
+  signal an error rather than reach past it.
+  (`docs/issues/0295-load-does-not-check-that-mixin-level-sits.md`.)
 
 What a body leaves to the run is given by
 [`bytecode.verify.not-checked`](bytecode.md#r-bytecode.verify.not-checked).
@@ -1059,7 +1059,7 @@ Its frames may hold the kernel, a module's instance or an `Activation` in
 their registers, as frames of shipped code do in a running world, and a
 crafted frame could hand one to the program's code. So a host loads such
 an image only when it decides to trust it, and the load still never
-panics (`docs/OPEN-WORK.md`, "A running world's image is trusted").
+panics (`docs/issues/0144-running-world-image-is-trusted-no-dataflow-check.md`).
 
 ## Writing an image
 
@@ -1225,8 +1225,8 @@ is written with its value, as any slot is: a slot filled before the write
 answers that value after a load without running its initializer again,
 and an empty one runs its initializer at its first read after it. §6.3.3
 intends that a lazy slot need never be persisted; whether an image should
-carry its value is open (`docs/OPEN-WORK.md`, "Whether an image carries a
-lazy slot's value").
+carry its value is open
+(`docs/issues/0234-an-image-writes-a-lazy-slot-value.md`).
 
 r[image.write.source]
 An image with source carries every declaration's text as the world now
@@ -1358,8 +1358,8 @@ refuses:
   no shipped name names a level over one, so
   ``image encoding cannot serialize a level that `<:` clause 1 of class `Listy` added: it applies the shipped mixin class side, which no shipped name names``
   refuses a level over `List class`, while one over `List` is written
-  (`docs/OPEN-WORK.md`, "A level over a shipped class side cannot be
-  written into an image"). One more refusal of this kind guards what no
+  (`docs/issues/0281-level-over-shipped-class-side-cannot-be-written.md`).
+  One more refusal of this kind guards what no
   host can reach today: a reified mixin compiled from shipped source that
   no shipped name names, with
   `image encoding refuses the reified mixin <name>: it is compiled from shipped source, and no shipped name names it`;
@@ -1383,9 +1383,9 @@ refuses:
 r[image.write.limits]
 Every object id and every object count an image holds is a `u32`, so an
 image holds fewer than 2^32 objects; a writer handed a graph of more
-aborts today, where it should refuse (`docs/OPEN-WORK.md`, "Writing an
-image of more than about four billion objects aborts instead of
-refusing"). A length a running program decides that does not fit its
+aborts today, where it should refuse
+(`docs/issues/0290-writing-image-of-more-than-about-four-billion.md`). A
+length a running program decides that does not fit its
 field is refused instead,
 such as a register list of more than 65,535 registers, with
 `image encoding cannot write a register list of 65536: it does not fit the image format's 16-bit field`;

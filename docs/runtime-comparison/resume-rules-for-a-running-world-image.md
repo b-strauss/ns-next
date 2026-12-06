@@ -23,7 +23,7 @@ save).
   ships.
 - **A known layout for the stack.** The control state a suspended
   program needs beyond its frames is the part
-  `docs/design/image-format.md`, "Planned: suspend and resume", names
+  `docs/design/image-format.md`, "Suspend and resume", names
   as missing; a format that has it is a worked example.
 - **Identity of a run.** An id minted per start and carried as an
   image's lineage tells two resumptions of one image apart, and is what

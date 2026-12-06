@@ -1,7 +1,7 @@
 /// A loop of moves, constants and `SmallInteger` arithmetic, summing the
 /// integers up to a million. The method runs twice, so that its second run
 /// is the machine code it compiles to at its second entry, every back edge
-/// polling for a safepoint (`docs/design/execution.md`, "Planned: the
+/// polling for a safepoint (`docs/design/execution.md`, "The
 /// baseline JIT").
 class CountingLoop = Object new () (
   sumTo: limit = (

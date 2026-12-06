@@ -1,4 +1,4 @@
-//! The optimizing compiler (`docs/design/execution.md`, "Planned: the
+//! The optimizing compiler (`docs/design/execution.md`, "The
 //! optimizing JIT"): it compiles from a snapshot of a body, taken at the
 //! run loop's safepoint, so that its work reads nothing the interpreter can
 //! change.
@@ -69,7 +69,7 @@ pub(crate) fn compile(
 }
 
 /// The optimized code of `tree`'s root, compiled as `role` with
-/// `macro_assembler` (`docs/design/execution.md`, "Planned: the
+/// `macro_assembler` (`docs/design/execution.md`, "The
 /// optimizing JIT"): the callees the inlining plan takes inlined
 /// (`plan::plan`), its graph built (and, in a debug build, verified),
 /// its values allocated to registers and its interrupt points described

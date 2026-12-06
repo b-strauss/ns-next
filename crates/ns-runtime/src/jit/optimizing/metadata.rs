@@ -1,5 +1,5 @@
-//! The interrupt points' metadata (`docs/design/execution.md`, "Planned:
-//! the deoptimization contract", "Optimized frames"): for every point at
+//! The interrupt points' metadata (`docs/design/execution.md`, "The
+//! deoptimization contract", "Optimized frames"): for every point at
 //! which an observer may read optimized code's frame -- every frame node,
 //! every back edge's poll, every trap -- the chain of scopes it stops
 //! in, innermost first, and for each its program counter, which of the

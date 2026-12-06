@@ -1,0 +1,94 @@
+---
+name: briefing-subagents
+description: Use when writing the prompt or brief for a dispatched ns-next subagent — an implementer, fixer, reviewer, measurer or investigator — or when choosing which model a subagent runs on, especially when the subagent will run commands, make commits or measure.
+---
+
+# Briefing subagents in ns-next
+
+## Overview
+
+A subagent inherits nothing from the controller's session: not the standing
+instructions, not the memories, not what was learned earlier in the
+conversation. Only what the brief states travels. So every convention that
+applies to its work is written into the brief, every time.
+
+## What a brief contains
+
+Beside the task itself -- the findings it fixes with their full text or the
+report file they are in, what was already ruled out, the decisions the user
+took that bound it -- a brief carries a constraints block with each item
+below that applies:
+
+1. **Commits.** Conventional commits (`feat:`, `fix:`, `perf:`, `test:`,
+   `docs:`, `chore:`), the message written to a file and committed with
+   `git commit -F <file>`, and the attribution trailer. The
+   `Co-Authored-By:` line names the **subagent's own model**, never the
+   controller's; every other attribution line (`Claude-Session:`) is given
+   verbatim. If a plan dictates literal commit messages, the trailer is
+   part of each one.
+2. **Work in progress, never pushed.** A subagent implementing part of a
+   batch is told that its commits are work in progress until the pull
+   request's checks pass (`CLAUDE.md`, "The gates"), and that it never
+   pushes, opens or changes a pull request and never files or closes an
+   issue under `docs/issues/` unless the brief says so: it reports, and
+   the controller does those (`filing-an-issue`).
+3. **Commands in the foreground.** Every command in the foreground, never
+   with `run_in_background`; `timeout: 600000` passed explicitly on every
+   long command (builds, suites, stress runs, measurements), since a
+   command that outlives the default timeout is moved to the background
+   automatically; never report or stop while any background work of its
+   own is still running.
+4. **Gates.** The rows of `CLAUDE.md`'s table "The gates" this task runs,
+   named: `cargo xtask gates commit` before every commit that changes more
+   than Markdown, `analyzer` and `memory` where their paths change, and --
+   only where the brief says so, since the CI runs them -- the runtime's
+   end gates (`release-checks`, `codegen`, `images`, `caches`, each stress
+   run as `cargo xtask gates stress --only "stress <MODE>"`). A subagent
+   that copies the whole list from `CLAUDE.md` runs them per commit. A
+   focused test run claimed as CI-equivalent -- above all under a stress
+   mode -- follows `cargo xtask shipped-code` on the current sources, or is
+   run through `--only`, which regenerates it: a Rust edit makes the
+   embedded shipped code stale, the boot then compiles the shipped source,
+   and a run can differ from the CI's. Tests that call debug-only helpers
+   carry `#[cfg(debug_assertions)]` above their `// spec:` lines.
+5. **Findings older than the branch** are reported, not fixed: the user
+   says where they belong (`handling-review-findings`). A reviewer's brief
+   names the open issues of the areas it reviews, from the index
+   `docs/issues/README.md`, so that it reports a known defect as "known,
+   issue 42" rather than as a new finding.
+6. **Names.** Every code sample in the brief follows the written-out names
+   (`mutator`, not `m`; `program_counter`, not `pc`). Subagents copy
+   samples verbatim.
+7. **Where to work.** An implementer or fixer works on the checked-out
+   feature branch in the main working directory, no worktree. A reviewer
+   is read-only: it works in a detached worktree under `.temp/` it creates
+   and removes, builds there only with a target directory inside it, and
+   writes nothing but its report file.
+8. **Measurements.** By the `measuring-performance` skill, release builds
+   only. While a measurement runs, nothing else builds or runs tests on the
+   machine: a reviewer dispatched beside it is told to read only.
+
+## One committing agent at a time
+
+Two agents committing in one working directory interleave their changes
+and their gate runs. Dispatch the next committing agent only when the last
+has reported, or send it the further work (`SendMessage`) as a task after
+its current ones. Read-only reviewers in their own worktrees may run beside
+it.
+
+## Choosing the model
+
+| Work | Model |
+|---|---|
+| Implementers, task reviews, scoped re-reviews, fix rounds, investigations, measurements | Opus or Sonnet, as the work warrants |
+| The one final review of the whole branch, and the comparison reports | Fable |
+
+Fable hits the session limit often; a Fable dispatch that hits it is resumed
+after the reset, not re-dispatched from scratch.
+
+## While it runs
+
+Never wait on a notification alone. When a subagent reports that it stopped
+with background work running, or has been quiet for a while, check `git log`,
+its report file and `ListAgents`. If the work is committed and the report
+complete, stop the agent and continue. Wait only in bounded stretches.

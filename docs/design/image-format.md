@@ -32,7 +32,8 @@
 > document keeps the mechanism, the reasoning and the history. The
 > decoder refuses a send, and a method record, whose argument count is
 > not its selector's ("Verification").
-> **Planned:** suspend and resume.
+> An image cannot suspend a running program and resume it ("Suspend and
+> resume" names the issue).
 > **Code:** `crates/ns-runtime/src/image/` — `mod.rs` (`package`, `snapshot`,
 > `load`), `encode.rs`, `decode.rs`, `mixins.rs`, `modules.rs`, `texts.rs`,
 > `shipped_names.rs`, `fingerprint.rs`, `symbols.rs`, `opcodes.rs`,
@@ -111,7 +112,7 @@ graph's one root is an application to be started. The image with heap state
 that liveness asks for ([liveness-and-reflection.md](liveness-and-reflection.md))
 is the same artifact written at another point of the same run --
 mid-execution rather than before `main:args:`, resumed rather than started
-("Planned: suspend and resume"). Bracha's position -- "Ideally, you have
+("Suspend and resume"). Bracha's position -- "Ideally, you have
 images and a binary format … what is important is that you do not have just
 an image" ([An Image Problem](https://gbracha.blogspot.com/2009/10/image-problem.html))
 -- is met the way upstream meets it: the deployment artifact is an image
@@ -524,7 +525,8 @@ string's, a symbol's, a value list's and a `LargeInteger`'s digit count
 frame's among them, and counts of heap objects, which only the heap's
 memory bounds since a handle became a 64-bit offset, so a write past about
 four billion objects aborts rather than refusing
-([OPEN-WORK.md](../OPEN-WORK.md)); declaration, statement and instruction
+([issue 290](../issues/0290-writing-image-of-more-than-about-four-billion.md));
+declaration, statement and instruction
 counts by source, whose `Span` offsets are 32-bit --
 `ns_syntax::lex`, which `parse` goes through, refuses a source of more than
 `u32::MAX` bytes with a parse diagnostic before lexing it -- and the symbol
@@ -892,7 +894,7 @@ index, and 4 (`CLASS_METACLASS`), which named their metaclasses, are retired
 described the root's superclass by builtin class tag: a stale image's
 reference meets an unknown tag. A second class record applying a module's
 root row, beside the one the module section names, is not refused
-([OPEN-WORK.md](../OPEN-WORK.md)).
+([issue 145](../issues/0145-second-class-record-applying-module-root-row-still.md)).
 
 **Shipped names** (`r[image.shipped-names]`). Immediately before the graph:
 a `u32` count, then per
@@ -1225,6 +1227,12 @@ what "verbatim" promises for every other object.
 `a_hash_given_to_a_tag_named_object_survives_build_and_load` in
 `crates/ns-cli/tests/build_load.rs` pins the result end to end.
 
+Open: [issue 145](../issues/0145-second-class-record-applying-module-root-row-still.md),
+a second class record applying a module's root row still loads;
+[issue 290](../issues/0290-writing-image-of-more-than-about-four-billion.md),
+writing an image of more than about four billion objects aborts instead
+of refusing.
+
 ## How frames actually get into an image
 
 Only as objects something reaches. A running activation lives on the
@@ -1256,7 +1264,7 @@ snapshot.
 
 The mechanism exists because the liveness design requires a running world,
 including an open debugger session, to round-trip. What is missing to actually
-use it that way is control flow, not format; see "Planned: suspend and resume".
+use it that way is control flow, not format; see "Suspend and resume".
 
 ## Source
 
@@ -2048,6 +2056,14 @@ with bytes appended — or a truncated, then padded, one — load as something
 its author did not write; see `bytes_after_the_last_section_are_refused_not_ignored`
 in `crates/ns-runtime/tests/image.rs`.
 
+Open: [issue 295](../issues/0295-load-does-not-check-that-mixin-level-sits.md),
+load does not check that a mixin level sits directly above a class of
+its applying row;
+[issue 296](../issues/0296-an-own-index-bound-is-unchecked-at-load.md),
+an `own_index` bound is unchecked at load;
+[issue 352](../issues/0352-decoder-refusal-of-wrongly-sized-class-placeholder-has.md),
+the decoder's refusal of a wrongly sized class placeholder has no test.
+
 ## Reading an artifact
 
 `disasm` accepts an artifact as well as a `.ns` file: the same decoder that
@@ -2138,6 +2154,12 @@ ones someone thought to write out.
 
 Export rests on the carried source, never on decompiling the code
 ("Decisions" below).
+
+Open: [issue 291](../issues/0291-load-print-source-of-project-prints-every-module.md),
+`load --print-source` of a project prints every module's source with
+nothing between them;
+[issue 292](../issues/0292-disasm-of-an-artifact-reaches-module-0-only.md),
+`disasm` of an artifact reaches module 0 only.
 
 ## Packaging
 
@@ -2380,8 +2402,8 @@ passes it so, and `--script=` is refused as a name no project holds
 `build` takes no `--script`. It does not send `main:args:`, so it has no
 arguments to take, and `load` takes its arguments after `--` like any
 start; a script recorded into an image would need a section of the image
-format of its own ([OPEN-WORK.md](../OPEN-WORK.md), "Planned: images,
-liveness and reflection").
+format of its own
+([issue 199](../issues/0199-image-records-no-script-build-takes-no-script.md)).
 
 **Module order** is fixed and shared by everything that loads or writes
 modules: the application module first (a source file, or a project's
@@ -2459,7 +2481,8 @@ host has hashed refuses a started write even where the graph does not
 reach it (`a_started_write_refuses_a_hashed_shipped_class_of_another_module`).
 Only a host can hash such an object before `main:args:`, so no `build`
 meets it; whether a started write should drop those hashes instead is
-open ([OPEN-WORK.md](../OPEN-WORK.md)). The loader
+open ([issue 218](../issues/0218-a-started-write-refuses-a-hashed-shipped-object.md)).
+The loader
 refuses such a started image too ("Shipped names" below). An application
 that reached the platform could only have been handed it, and nothing hands
 one out before `main:args:`. The image carries every module's source text,
@@ -2499,7 +2522,7 @@ is `u32_length`'s of a 32-bit length, which would need a string, a list
 or an integer of more than 2^32 bytes or elements. A level over a shipped class side, which
 names a shipped metaclass's mixin no shipped name names, is reachable
 and refused (`a_level_over_a_shipped_class_side_is_refused`;
-[OPEN-WORK.md](../OPEN-WORK.md)).
+[issue 281](../issues/0281-level-over-shipped-class-side-cannot-be-written.md)).
 
 **Loading.** `load` reads the image with `image::load`, which decodes and
 verifies it as "Verification" describes, and refuses one that is not started
@@ -2550,6 +2573,18 @@ and the paths); the schema and the reader in agreement
 and mutation and truncation tests for the module section, the shipped-name
 section, `FLAG_START`, the fingerprint and the retired tags and flag
 (`crates/ns-runtime/tests/image.rs`).
+
+Open: [issue 199](../issues/0199-image-records-no-script-build-takes-no-script.md),
+an image records no script: `build` takes no `--script`;
+[issue 218](../issues/0218-a-started-write-refuses-a-hashed-shipped-object.md),
+a started write refuses a hashed shipped object of another module its
+graph does not reach;
+[issue 301](../issues/0301-image-encoder-does-not-refuse-module-class-handed.md),
+the image encoder does not refuse a module class handed twice;
+[issue 334](../issues/0334-a-module-on-another-drive-is-refused.md), a
+module on another drive or share than its project is refused;
+[issue 363](../issues/0363-the-packaged-artifact-left-test-gaps.md), the
+packaged artifact left test gaps.
 
 ## The image under generations
 
@@ -2795,7 +2830,8 @@ stands, and the decoder refuses the same, `Top` and `Activation` among
 them, as `ShippedNameNotAllowed` ("Verification" above). A class accessor
 counts wherever it is declared in the module, by the class name it answers
 (`shipped_world.rs`, `accessed_classes`), which is right while every shipped
-class is declared directly in its root ([OPEN-WORK.md](../OPEN-WORK.md)).
+class is declared directly in its root
+([issue 146](../issues/0146-shipped-class-accessor-is-matched-by-class-name.md)).
 So `ByteArray`, `StringBuilder` and `DataView`, and `TypedArray` and the ten
 typed arrays, named by their module, `TypedArraysFactory TypedArray`,
 `TypedArraysFactory Int16Array` and so on, stand as values, superclasses and
@@ -2829,55 +2865,37 @@ encoder refuses to package either ("Packaging" above).
 
 **A running world's image is trusted.** A started image holds no module
 instance and stays untrusted input. An image of a running world
--- a snapshot today, a suspended one later ("Planned: suspend and resume")
+-- a snapshot today, a suspended one later ("Suspend and resume")
 -- may hold frames of shipped code whose registers legitimately hold the
 kernel, a module instance or an `Activation`, and a crafted frame could pass
 one to the program's code. Such an image is loaded only when its host
 decides to, and decoding it still never panics; a check over each body's
-dataflow that would close the gap is open ([OPEN-WORK.md](../OPEN-WORK.md)).
+dataflow that would close the gap is open
+([issue 144](../issues/0144-running-world-image-is-trusted-no-dataflow-check.md)).
 
-## Planned: suspend and resume
+Open: [issue 144](../issues/0144-running-world-image-is-trusted-no-dataflow-check.md),
+a running world's image is trusted: no dataflow check lets it be
+untrusted input;
+[issue 146](../issues/0146-shipped-class-accessor-is-matched-by-class-name.md),
+a shipped class accessor is matched by class name across the whole
+module;
+[issue 281](../issues/0281-level-over-shipped-class-side-cannot-be-written.md),
+a level over a shipped class side cannot be written into an image;
+[issue 282](../issues/0282-refusal-of-level-over-shipped-class-side-prints.md),
+the refusal of a level over a shipped class side prints the mixin as
+`class side`;
+[issue 356](../issues/0356-encoder-refusal-of-class-record-without-metaclass-has.md),
+the encoder's refusal of a class record without a metaclass has no test.
 
-An image cannot be taken mid-execution, and the obstacle is control flow rather
-than format. A reified frame is fully encoded, every running activation is an
-entry on the explicit activation stack ([execution.md](execution.md),
-"Activations"), and nothing a running computation does holds a Rust frame: the
-activation stack is its only copy, since sends do not recurse through the Rust
-call stack ([execution.md](execution.md), "The trampoline") and nothing
-re-enters the run loop from Rust ([execution.md](execution.md), "No re-entry
-from Rust"). What is missing is a yield path out of `vm::run`, a re-entry point
-that would continue a decoded frame at its `program_counter`, and an encoding
-for what each activation's `Continuation` carries in Rust: a nested class's
-`NestedClassCreation`, the unwind an `ensure:` block's return carries
-on (`Unwind`, holding a `PendingUnwind`: its target frame and whether it returns
-a value, restarts or terminates), the end of the run a VM error's `signal`
-returns into (`VmErrorSignalled`) and the instruction a future's forcing
-runs again (`Reexecute`) -- and, once the debugger evaluates expressions,
-the return of an expression it evaluates into its stop, named here for
-completeness: no
-image is written while an evaluation runs, so it is never encoded
-([debugger.md](debugger.md), "Evaluation"). An image records none of them today, and a
-suspended activation without its continuation would resume without the
-rest of the class creation, the unwind or the instruction it belongs to. The depth limit's
-reserve (`Mutator.depth_reserve`), a frame held while an error near the limit is
-signalled, would have to travel with the stack as well
-([execution.md](execution.md), "The depth limit"). Every reified frame has
-room for its registers, since a frame object is allocated with its code's
-full register count ([object-model.md](object-model.md), "The object
-layout"). Suspending the whole stack into its frames exists
-(`Heap::suspend_activations`, [execution.md](execution.md), "Suspending and
-resuming"), which is the same operation a debugger performs on the frames it
-touches — and the same operation upstream performs, since Cog flushes its
-stack zone to contexts (`divorceAllFrames`) before taking a snapshot — but
-what a suspended frame cannot hold lives in the heap's side table of
-suspensions, and an image carries nothing of it. An activation's
-`program_counter` being stored only at sends, `MakeClosure`,
-`NonLocalReturn` and as the run loop leaves for a safepoint is *not* an
-obstacle: a suspension happens only at a safepoint, where it is current.
+## Suspend and resume
+
+**Partial:** an image cannot be taken mid-execution yet
+([issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md));
+what is built is the rule every frame an image carries keeps today.
 
 **Every frame an image carries has returned, and the decoder holds it to
 that** (decided with the user on 2026-10-24; [execution.md](execution.md),
-"Planned: JIT tiers"). The runtime resumes a frame only while it is
+"JIT tiers"). The runtime resumes a frame only while it is
 suspended, which its married word records and the decoder never writes, so
 a decoded frame is never married or resumed, and a `^` into a decoded home
 is `cannotReturn` whatever its record says
@@ -2898,6 +2916,9 @@ continuable frame, so it has to lift that refusal, and before it does,
 verify everything a resumable frame carries -- the program counter against
 the body, the entered level against its application -- and encode the side
 table's rows.
+
+Open: [issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md),
+an image cannot suspend a running program and resume it.
 
 ## Edited programs in the image
 
@@ -2992,7 +3013,7 @@ nested declaration was edited, live and through an image
 older version runs is not carried: nothing reads it yet -- a method mirror
 reads the current version's methods -- and the link from a body to its
 text comes with the activation mirror that will read it
-([OPEN-WORK.md](../OPEN-WORK.md)).
+([issue 189](../issues/0189-body-has-no-link-to-declaration-text-that.md)).
 
 **A loaded program is edited from the text the image carries.** The
 loader never parses; an edit of a mixin decoded from an image assembles
@@ -3301,10 +3322,7 @@ shipped world.
 
 ## Open questions
 
-- **Whether upstream strips source at packaging time.** A measurement of four
-  `.vfuel` artifacts concluded that nothing is stripped, ~44% long text runs in
-  each. `CompilerApp.ns`'s `keepSource: (appName = 'TestRunner')` shows a switch
-  that is false for every ordinary application, which sits in tension with that.
-  Both can be true — different toolchain, or the measured runs were selectors
-  rather than source — but the claim should be re-checked rather than left
-  standing.
+Open: [issue 198](../issues/0198-whether-upstream-strips-source-at-packaging-time-is.md),
+whether upstream strips source at packaging time is unsettled;
+[issue 230](../issues/0230-how-an-image-writes-external-state.md), how
+an image writes an object holding external state is undecided.

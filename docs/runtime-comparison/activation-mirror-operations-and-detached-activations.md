@@ -46,7 +46,7 @@ No cost to an image beyond the frame records it can already hold.
 
 - No mirror reaches an activation
   (`r[semantics.gap.reflection.activation]`); `ActivationMirror` is
-  stage 6 of the debugger (`docs/design/debugger.md`, "Planned: the
+  stage 6 of the debugger (`docs/design/debugger.md`, "The
   order of building it").
 - The debugging API has the operations in Rust: a stop's frames, each
   frame's receiver, method, position and named variables
@@ -66,7 +66,7 @@ No cost to an image beyond the frame records it can already hold.
   of optimized code deoptimizes the stopped frame
   (`docs/design/debugger.md`, "The debugging API at the safepoint").
 - Every frame an image carries has returned, and the decoder holds it
-  to that (`docs/design/image-format.md`, "Planned: suspend and
+  to that (`docs/design/image-format.md`, "Suspend and
   resume").
 
 ## What other systems do

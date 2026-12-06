@@ -72,8 +72,9 @@ default-filter = "binary(hinted_goldens) and not test(/^hinted::[a-z]+::benchmar
 # The suite under a stress mode or without the JIT (`cargo xtask gates
 # stress`, which runs eighteen of them at once, so the gate's time is the
 # work of all of them, plus the tail of the slowest tests where a mode makes
-# a few of them run for minutes; `docs/OPEN-WORK.md`, "The stress gate's
-# time"). It leaves out the crates that cannot reach the runtime --
+# a few of them run for minutes;
+# `docs/issues/0131-stress-gate-takes-about-561-s-on-development.md`). It
+# leaves out the crates that cannot reach the runtime --
 # `ns-syntax` and `ns-assembler`, which depend on no crate of the
 # workspace -- so that no new test there runs eighteen times at once, and
 # `ns-memory`, the platform layer, which reads no switch; `xtask`, which
