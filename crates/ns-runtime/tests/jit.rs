@@ -1,5 +1,5 @@
 //! The baseline JIT's compile trigger and its state per interpreter
-//! (`docs/design/execution.md`, "Planned: the baseline JIT", "When a body
+//! (`docs/design/execution.md`, "The baseline JIT", "When a body
 //! is compiled"). What a compiled body computes is the goldens' to pin,
 //! under both lowerings; these pin when a body is compiled, whose zone it
 //! runs from, and what happens when the zone is full.
@@ -925,8 +925,7 @@ ns_runtime::for_each_lowering! {
 /// send, uncached, which exits, so that it never reaches its backward
 /// jump there, while its blocks, which no activation runs at a
 /// safepoint, are freed at every compaction, which clears their budgets
-/// (`docs/OPEN-WORK.md`, "A compaction that frees a live body forgets
-/// the optimization budget it spent").
+/// (`docs/issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md`).
 fn spends_no_budget_in_a_loop(lowering: Lowering) -> bool {
     let suspending = std::env::var_os("NS_NEXT_STRESS_SUSPEND")
         .is_some_and(|value| !value.is_empty() && value != "0");
@@ -1000,9 +999,9 @@ fn a_full_collection_keeps_what_is_left_of_a_budget() {
             // No budget runs out: the compactions free `step:`, which no
             // activation runs between two of its calls, and clear its
             // budget, so that its next compile arms a full one
-            // (`docs/OPEN-WORK.md`, "A compaction that frees a live body
-            // forgets the optimization budget it spent"); the exemption
-            // goes with that item. `run` spends nothing either: its first
+            // (`docs/issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md`);
+            // the exemption goes with that issue. `run` spends nothing
+            // either: its first
             // call of `step:` after each compaction misses and finds it
             // uncompiled, counting its entries afresh, so that the miss
             // refuses the call (`jit::note_entry_by_call`) and `run`
@@ -10067,7 +10066,7 @@ ns_runtime::for_each_lowering! {
     /// abandoned for the rest of the test: the callee's machine code is
     /// then called from the interpreter through the call stub, which the
     /// last run's assertion admits beside a call through the caller's cell
-    /// (`docs/OPEN-WORK.md`, "Known defects and gaps").
+    /// (`docs/issues/0331-caller-entered-once-and-compiled-by-on-stack.md`).
     fn a_rare_exit_without_allocation_does_not_end_a_long_run_interpreted(lowering) {
         let (mut interpreter, class) = load_with(ALLOCATION_FREE, lowering);
         interpreter.set_jit_counting(true);

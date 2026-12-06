@@ -79,7 +79,8 @@ struct Budget {
 /// so the counts: it re-measures every budget by the same rule, in the
 /// commit that bumps the toolchain.
 ///
-/// `builtins::execute`'s wide loads include the stall `docs/OPEN-WORK.md`
+/// `builtins::execute`'s wide loads include the stall
+/// `docs/issues/0096-builtins-execute-result-comes-back-through-store-forwarding.md`
 /// keeps open (its result comes back through memory, and `vm::run` copies
 /// it out); the budgets keep their number from growing. The cold refusals
 /// (`push_refused`, `push_past_the_limit`) are not on the path and are not

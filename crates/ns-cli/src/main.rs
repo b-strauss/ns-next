@@ -273,7 +273,9 @@ enum Command {
 /// recurses on it is the front end and the compiler, whose depth the parser's
 /// nesting ceiling bounds -- except along a chain of messages, which nests as
 /// deep as the source is long and which the compiler still walks by
-/// recursion (`docs/OPEN-WORK.md`). The test suite runs the deepest nesting the parser
+/// recursion
+/// (`docs/issues/0277-valid-method-whose-body-is-one-long-chain.md`).
+/// The test suite runs the deepest nesting the parser
 /// accepts through every stage on libtest's default 2 MiB threads in a debug
 /// build; this is four times that. Reserved, not committed: only what a
 /// program uses is backed by memory. The thread itself is needed regardless,

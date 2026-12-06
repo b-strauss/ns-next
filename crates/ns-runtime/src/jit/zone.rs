@@ -538,7 +538,8 @@ impl JitState {
     /// written then -- but for one compiled again into another
     /// interpreter's zone, whose cells here could still name it: that
     /// rests on no body being run by two interpreters
-    /// (`docs/OPEN-WORK.md`, "A body shared by two interpreters"). A frame
+    /// (`docs/issues/0019-a-body-shared-by-two-interpreters-would-be.md`).
+    /// A frame
     /// stopped in a body its slot no longer names resumes interpreted
     /// (`jit::resumed`).
     pub(crate) fn free_dead_bodies(&mut self) {

@@ -2775,7 +2775,8 @@ struct FrameFields<'gc> {
 /// Running out of memory: the reservation is used up or the operating
 /// system refused a commit. Aborts, as a failed allocation of the Rust
 /// allocator does, so that no allocation carries a `Result` (decided with
-/// the user on 2026-10-03; a Newspeak-level error is `docs/OPEN-WORK.md`'s).
+/// the user on 2026-10-03; a Newspeak-level error is
+/// `docs/issues/0289-running-out-of-memory-aborts-the-process.md`).
 /// `bytes` is what the failed request asked for: an allocation's size, or
 /// what a commit asked for beyond what was committed.
 #[cold]
@@ -9341,7 +9342,7 @@ impl<'gc> Heap<'gc> {
     /// Pushes a send's own callee on the send's `argument_count` slots from
     /// register `argument_base` of the window `register_base` names -- the
     /// innermost activation's, whose registers above the slots are dead
-    /// (`docs/design/execution.md`, "Planned: overlapping register
+    /// (`docs/design/execution.md`, "Overlapping register
     /// windows") -- so that the slots are the callee's arguments, copied
     /// nowhere: its header goes where the slots end, then
     /// `temporary_count` nils. Every slot must hold its argument already.
@@ -18524,7 +18525,7 @@ mod tests {
     /// a flag, 24 bytes: one more than two scalars, so it comes back
     /// through memory. Pinned at the size it was measured at, so that it
     /// does not grow; whether it can come back in two scalars is open
-    /// (`docs/OPEN-WORK.md`).
+    /// (`docs/issues/0097-three-values-of-send-push-and-return-path.md`).
     #[cfg(all(target_pointer_width = "64", not(debug_assertions)))]
     #[test]
     fn what_a_pop_answers_stays_the_size_it_was_measured_at() {

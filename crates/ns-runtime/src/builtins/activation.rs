@@ -298,7 +298,7 @@ fn method_name<'gc>(mutator: &Mutator<'gc>, frame: FrameReference<'gc>) -> Optio
 /// It reifies nothing it passes, so that a signal allocates the same
 /// however many activations lie between it and its handler, and a frame a
 /// compiled tier ran is not turned back into interpreted ones only for
-/// being passed (`docs/design/execution.md`, "Planned: the deoptimization
+/// being passed (`docs/design/execution.md`, "The deoptimization
 /// contract", "Observers"). While the debugger evaluates an expression the
 /// walk ends at the evaluation's base: a handler of the program's below it
 /// would catch the expression's error and unwind the program's frames

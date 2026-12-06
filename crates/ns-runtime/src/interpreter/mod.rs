@@ -345,7 +345,7 @@ impl<'gc> StepArguments<'gc> {
 /// on its argument slots, which then are the callee's arguments
 /// (`Mutator::push_on_slots`), or copies them into the window of any other
 /// activation (`Heap::push_activation`), so nothing gathers them anywhere
-/// in between (`docs/design/execution.md`, "Planned: overlapping register
+/// in between (`docs/design/execution.md`, "Overlapping register
 /// windows"). Reading one is reading a register of a
 /// live activation: good while the sender stays where it is, which it does
 /// from the send's start to its push -- no collection runs inside a
@@ -3494,7 +3494,8 @@ impl<'gc> Mutator<'gc> {
     /// activation below it, which `push_step` checks. A method is counted
     /// whatever it replaces. No continuation replaces an exempt activation
     /// any more -- every exempt one delivers -- so everything pushed here
-    /// is counted, and the flag is open work (`docs/OPEN-WORK.md`).
+    /// is counted, and the flag is open work
+    /// (`docs/issues/0094-depth-flag-continuation-push-takes-is-dead.md`).
     ///
     /// It takes the flag rather than the whole `Popped`, whose continuation
     /// `resume` has consumed by then: a version that took the `Popped` and
@@ -5248,7 +5249,7 @@ mod tests {
     /// pushes' results, as large as the `Signal` they may carry (the
     /// decision itself and the `Signal` are pinned above). Pinned at the size they were measured
     /// at, so that they do not grow; whether to lend them instead is open
-    /// (`docs/OPEN-WORK.md`).
+    /// (`docs/issues/0097-three-values-of-send-push-and-return-path.md`).
     #[cfg(all(target_pointer_width = "64", not(debug_assertions)))]
     #[test]
     fn what_the_hot_path_passes_through_memory_stays_the_size_it_was_measured_at() {

@@ -1,5 +1,5 @@
 //! The optimizing compiler's input: a snapshot of a body, taken once at the
-//! run loop's safepoint (`docs/design/execution.md`, "Planned: the
+//! run loop's safepoint (`docs/design/execution.md`, "The
 //! optimizing JIT"). Everything the compiler reads of the body is here --
 //! the body's facts and its instructions, a closure's block named by its
 //! code id rather than held as an `Rc` -- so the snapshot is `Send` and a
