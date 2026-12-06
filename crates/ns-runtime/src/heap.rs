@@ -23127,8 +23127,9 @@ mod tests {
             heap.pop_activation(sender);
         }
 
-        /// A named temporary is never tainted, whatever the body has
-        /// written: the push fills it, and only the body writes it.
+        /// A named temporary no inlined block declares is never tainted,
+        /// whatever the body has written: the push fills it, and only the
+        /// body writes it.
         #[test]
         fn a_collection_keeps_the_named_locals() {
             let mut heap = Heap::new();

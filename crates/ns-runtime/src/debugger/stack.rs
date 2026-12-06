@@ -1240,21 +1240,24 @@ struct Reader<'reader, 'gc> {
     heap: &'reader Heap<'gc>,
     frame: Frame<'gc>,
     code: &'reader CompiledCode,
-    /// The registers the leftover analysis finds tainted before the
-    /// frame's stored program counter.
+    /// The registers tainted before the frame's stored program counter
+    /// (`CompiledCode::tainted_before`): the leftover analysis's, with the
+    /// temporaries of every inlined block whose evaluation the frame does
+    /// not stand in.
     tainted: &'reader [Range<u16>],
 }
 
 impl<'gc> Reader<'_, 'gc> {
     /// Register `register` of the frame itself, if it is a named one --
     /// an argument, or one past the header's numbers and below the first
-    /// scratch register -- the leftover analysis does not find tainted:
-    /// the collector's pre-pass nils such a register (`Heap::trace_stack`)
-    /// and a suspension nils it in the frame object, since it may hold a
-    /// word a callee or a popped frame left -- a stale handle, or a debug
-    /// build's poison, whose read is refused. The analysis taints no
-    /// register below `local_count` today, since a push fills them all;
-    /// the check keeps the reader to it should that change.
+    /// scratch register -- that is not tainted: the collector's pre-pass
+    /// nils such a register (`Heap::trace_stack`) and a suspension nils it
+    /// in the frame object, since it may hold a word a callee or a popped
+    /// frame left -- a stale handle, or a debug build's poison, whose read
+    /// is refused -- or an ended evaluation's object. Below `local_count`
+    /// the tainted ones are an inlined block's temporaries outside every
+    /// stretch of theirs (`leftovers::with_ended_temporaries`), which the
+    /// check keeps the reader from.
     fn own(&self, register: u16) -> Option<Value<'gc>> {
         let tainted = self.tainted.iter().any(|range| range.contains(&register));
         (is_named_register(self.code, register) && !tainted)
