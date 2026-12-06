@@ -1887,8 +1887,9 @@ not.
   again, and one of a block without at the copy's start; between two
   runs the one `Jump` over the second copy; after the last -- or after
   the evaluation's start, in a copy that records nothing, as
-  `[ | t | ]` -- the nil that drops a second copy's vector and the nil a
-  block that answers no statement's value answers. None of these is a
+  `[ | t | ]` -- the nil a block that answers no statement's value
+  answers; no nil drops a second copy's vector, which the body's inlined
+  lifetimes leave dead past the copy. None of these is a
   statement's: no step stops at one, none sends and none raises. Every
   record of an inline block's item lies in one of its copies -- it
   starts inside one, or, empty, at its end -- and is exactly the range

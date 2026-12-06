@@ -111,6 +111,26 @@ reads a register that is dead along any path from the body's entry to it
 register is dead -- and a reference lowering, an image and every
 compiled body are held to this rule.
 
+r[bytecode.register.inlined-lifetimes]
+A body carries its *inlined lifetimes*: entries of a range of its named
+registers -- the temporaries and the indirection vector's register of a
+block a control-flow send inlines, which lie past its own vector's
+register and below its local count -- and a range of its instructions.
+The registers of an entry are live only at the instructions of that
+entry and of every other entry with the same registers. A frame standing
+at an instruction outside all of them -- the instruction it runs next,
+or the one it stopped at below a callee or a signal -- holds nothing in
+those registers that it reads again: each evaluation of the block writes
+them before it reads them. They are dead there, as a callee's leftovers
+are ([`bytecode.register.leftovers`](#r-bytecode.register.leftovers)),
+and the collector nils them before it traces the frame, as does every
+copy of the frame's registers
+([`vm.compiler.inlined-temporaries-fresh`](vm-invariants.md#r-vm.compiler.inlined-temporaries-fresh)).
+The entries are in canonical order: by their registers' start, then by
+their instructions' start; two entries with the same registers have
+instruction ranges apart and ascending, and two with different registers
+have register ranges apart.
+
 ## Limits
 
 r[bytecode.limit.instructions]
@@ -876,17 +896,23 @@ A body is written as, in this order: its kind's tag (`u8`); its argument
 count, register count, copied count and local count (each `u16`); its
 source span's start and end (each `u32`); its statement map, a `u32`
 count of entries, each a statement's index and its range's start and end
-(each `u32`); whether its sends are uncached (`u8`, 0 or 1); its
-instruction count (`u32`); and its instructions. Its outer reach, whether
-it addresses its own slots and its family size are not written: the
-decoder derives them from the instructions, as the compiler does.
+(each `u32`); its inlined lifetimes
+([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)),
+a `u32` count of entries, each a register range's start and end (each
+`u16`) and an instruction range's start and end (each `u32`); whether its
+sends are uncached (`u8`, 0 or 1); its instruction count (`u32`); and its
+instructions. Its outer reach, whether it addresses its own slots and its
+family size are not written: the decoder derives them from the
+instructions, as the compiler does.
 
 The fields of a body's record, in order, each with its width;
 `statements` is the statement map, a `u32` count and that many entries of
-three `u32`s, and `instructions` the instructions themselves:
+three `u32`s, `lifetimes` the inlined lifetimes, a `u32` count and that
+many entries of two `u16`s and two `u32`s, and `instructions` the
+instructions themselves:
 
 ```spec-table wire-body
-kind:u8  argument_count:u16  register_count:u16  copied_count:u16  local_count:u16  source_start:u32  source_end:u32  statement_map:statements  uncached:u8  instruction_count:u32  instructions:instructions
+kind:u8  argument_count:u16  register_count:u16  copied_count:u16  local_count:u16  source_start:u32  source_end:u32  statement_map:statements  inlined_lifetimes:lifetimes  uncached:u8  instruction_count:u32  instructions:instructions
 ```
 
 r[bytecode.wire.instruction]
@@ -1012,10 +1038,14 @@ code-kind          retired                      1
 code-kind          retired                      2
 code-kind          retired                      3
 code-kind          retired                      4
-code-kind          Method                       5
-code-kind          Block                        6
-code-kind          Initializer                  7
-code-kind          SuperclassClause             8
+code-kind          retired                      5
+code-kind          retired                      6
+code-kind          retired                      7
+code-kind          retired                      8
+code-kind          Method                       9
+code-kind          Block                        10
+code-kind          Initializer                  11
+code-kind          SuperclassClause             12
 ```
 
 The layouts, an instruction's or a literal's operands after its tag:
@@ -1304,6 +1334,18 @@ r[bytecode.verify.send-arity]
     selector takes, so a send of fewer would hand it an argument it was
     not given and a send of more one it never reads; no lowering emits
     either.
+
+r[bytecode.verify.inlined-lifetimes]
+13. Every inlined lifetime names a non-empty range of registers at or
+    above the argument count plus 13 plus the copied count and at most
+    the local count -- never an argument, the header's numbers, a copied
+    value or a scratch register a callee may lie on -- and a non-empty
+    range of instructions within the body, and the lifetimes are in
+    canonical order
+    ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)).
+    The decoder does not check that a body writes those registers before
+    it reads them where a lifetime leaves them dead: a body that does not
+    reads nil there, which it could load there itself.
 
 r[bytecode.verify.not-checked]
 The decoder checks no more of a body than these rules. In particular it

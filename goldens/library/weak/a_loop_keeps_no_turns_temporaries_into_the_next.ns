@@ -1,0 +1,114 @@
+/// A collection between two turns of a loop finds nothing the last turn's
+/// temporaries held: a turn's evaluation of the body, and of the
+/// condition, ends with the turn, as a real block's activation ends when
+/// it returns. Each case collects in the part of the loop the temporary's
+/// block is not in and prints the WeakArray element its object went to: a
+/// body's temporary from the next turn's condition, a condition's
+/// temporary from the body, a temporary a block writes, which lives in a
+/// vector, a split block's temporary, which a conditional on no Boolean
+/// moves into its vector, and the temporaries of a loop a fallback
+/// closure runs. Each stores its object through a method of its own, so
+/// that no register but the temporary holds it.
+class ALoopKeepsNoTurnsTemporariesIntoTheNext = Object new () (
+  /// No Boolean, but answers `ifTrue:` and `ifTrue:ifFalse:` as `true`
+  /// does, so that a conditional sent to it takes its fallback path.
+  class Truthy = () (
+    /// Evaluates `block`.
+    public ifTrue: block = (
+      ^block value.
+    )
+
+    /// Evaluates `trueBlock`.
+    public ifTrue: trueBlock ifFalse: falseBlock = (
+      ^trueBlock value.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 8.
+      truthy = Truthy new.
+      turns ::= 0.
+    |
+    [
+      kernel garbageCollect.
+      self show: (weak at: 1) on: transcript.
+      turns:: turns + 1.
+      turns < 3.
+    ] whileTrue: [
+      |
+        body
+      |
+      body:: Object new.
+      self store: body in: weak at: 1.
+    ].
+    turns:: 0.
+    [
+      |
+        condition
+      |
+      condition:: Object new.
+      self store: condition in: weak at: 2.
+      turns:: turns + 1.
+      turns < 3.
+    ] whileTrue: [
+      kernel garbageCollect.
+      self show: (weak at: 2) on: transcript.
+    ].
+    turns:: 0.
+    [
+      kernel garbageCollect.
+      self show: (weak at: 3) on: transcript.
+      turns:: turns + 1.
+      turns < 3.
+    ] whileTrue: [
+      |
+        boxed
+      |
+      [:object | boxed:: object] value: Object new.
+      self store: boxed in: weak at: 3.
+    ].
+    turns:: 0.
+    [
+      kernel garbageCollect.
+      self show: (weak at: 4) on: transcript.
+      turns:: turns + 1.
+      turns < 3.
+    ] whileTrue: [
+      |
+        split
+      |
+      (turns > 1 ifTrue: [truthy] ifFalse: [true]) ifTrue: [split:: Object new] ifFalse: [nil].
+      self store: split in: weak at: 4.
+    ].
+    turns:: 0.
+    truthy ifTrue: [
+      [
+        kernel garbageCollect.
+        self show: (weak at: 5) on: transcript.
+        turns:: turns + 1.
+        turns < 3.
+      ] whileTrue: [
+        |
+          inner
+        |
+        inner:: Object new.
+        self store: inner in: weak at: 5.
+      ].
+    ].
+  )
+
+  /// Prints `object` on `transcript`, a line of its own.
+  show: object on: transcript = (
+    transcript
+        show: object printString;
+        newLine.
+  )
+
+  /// Stores `object` in `weak` at `index`.
+  store: object in: weak at: index = (
+    weak at: index put: object.
+  )
+)

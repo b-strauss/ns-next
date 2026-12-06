@@ -35,14 +35,16 @@
 //! The decoder's refusal (`image::decode`'s `verify_body`) and a debug
 //! build's check of every compiled body call `check`; the collector's
 //! pre-pass (`Heap::trace_stack`) asks `tainted_at` through each body's
-//! `TaintedSets`, which keeps what it answered.
+//! `TaintedSets`, which keeps what it answered with the temporaries of the
+//! inlined blocks whose evaluation the frame does not stand in added
+//! (`with_ended_temporaries`).
 
 use std::cell::{Cell, Ref, RefCell};
 use std::ops::Range;
 
 use super::{
-    CompiledCode, INSTRUCTION_LIMIT, Instruction, falls_through, jump_target, register_written,
-    registers_read,
+    CompiledCode, INSTRUCTION_LIMIT, InlinedLifetime, Instruction, falls_through, jump_target,
+    register_written, registers_read,
 };
 
 /// The parser's nesting limit (`ns_syntax`'s `MAX_DEPTH`): how many guarded
@@ -175,6 +177,45 @@ pub(crate) fn tainted_at(
     }
 }
 
+/// `tainted`, the sorted disjoint ranges `tainted_at` answers before
+/// `program_counter`, with the registers of every inlined block whose
+/// temporaries live in no stretch of `lifetimes` there added: a frame
+/// standing there reads none of them before its block's next evaluation
+/// writes them afresh, so they are as dead as a callee's leftovers, and
+/// whatever an ended evaluation left in them is nilled with those
+/// (`InlinedLifetime`; `r[vm.compiler.inlined-temporaries-fresh]`). The
+/// answer is sorted and disjoint again, adjacent ranges joined.
+/// `lifetimes` is in canonical order, so that one block's stretches stand
+/// together.
+pub(crate) fn with_ended_temporaries(
+    mut tainted: Vec<Range<u16>>,
+    lifetimes: &[InlinedLifetime],
+    program_counter: u32,
+) -> Vec<Range<u16>> {
+    let mut added = false;
+    for block in lifetimes.chunk_by(|first, second| first.registers == second.registers) {
+        let live = block
+            .iter()
+            .any(|lifetime| lifetime.instructions.contains(&program_counter));
+        if !live && !block[0].registers.is_empty() {
+            tainted.push(block[0].registers.clone());
+            added = true;
+        }
+    }
+    if !added {
+        return tainted;
+    }
+    tainted.sort_unstable_by_key(|range| range.start);
+    let mut joined: Vec<Range<u16>> = Vec::with_capacity(tainted.len());
+    for range in tainted {
+        match joined.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => joined.push(range),
+        }
+    }
+    joined
+}
+
 /// The tainted sets the collector's pre-pass has asked of one body, each
 /// under the program counter it was asked at, filled from `tainted_at` the
 /// first time a frame stands there and kept for every collection after:
@@ -184,9 +225,10 @@ pub(crate) fn tainted_at(
 /// What it can reach, per body: one entry per program counter a frame was
 /// met at, so at most one per instruction, each 24 bytes and 4 per range
 /// of its set; a set's ranges are disjoint and apart, so it holds at most
-/// half the body's scratch registers as ranges, plus one -- in practice
-/// one or two. A body of `n` instructions and `s` scratch registers thus
-/// keeps at most `n` entries of `24 + 4 (s / 2 + 1)` bytes, however many
+/// half the body's registers as ranges, plus one -- in practice one or
+/// two, and a range of each inlined block's temporaries the frame does not
+/// stand in. A body of `n` instructions and `s` registers thus keeps at
+/// most `n` entries of `24 + 4 (s / 2 + 1)` bytes, however many
 /// collections ask. It lives as long as its body, which a full collection
 /// gives back once nothing names it (`heap/tables.rs`).
 #[derive(Default)]
@@ -269,6 +311,8 @@ impl TaintedSets {
         );
         let mut sets = self.sets.borrow_mut();
         for (program_counter, registers) in program_counters.iter().zip(answers) {
+            let registers =
+                with_ended_temporaries(registers, &code.inlined_lifetimes, *program_counter);
             if let Err(position) =
                 sets.binary_search_by_key(program_counter, |set| set.program_counter)
             {

@@ -1021,12 +1021,15 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 r[vm.activation.dead-registers-nilled]
 Before any trace of the activation stack reads a frame's words, every
 register the frame does not read before writing it, as of the program
-counter its header stores, is overwritten with nil; the analysis is
-answered only for a body that passed the body check, since an answer for
-a malformed one would nil live registers.
+counter its header stores, is overwritten with nil, and so is every
+register of an inlined block whose temporaries live in no stretch of the
+body's inlined lifetimes there; the analysis is answered only for a body
+that passed the body check, since an answer for a malformed one would nil
+live registers.
 
 Protects:
 [`bytecode.register.leftovers`](bytecode.md#r-bytecode.register.leftovers),
+[`bytecode.register.inlined-lifetimes`](bytecode.md#r-bytecode.register.inlined-lifetimes),
 [`bytecode.verify.leftovers`](bytecode.md#r-bytecode.verify.leftovers),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)
 
@@ -1635,16 +1638,29 @@ among them, holds that evaluation's temporaries -- a copy, or that
 evaluation's vector -- and never the next one's; a temporary written
 inside such a conditional, or written after such a closure was made,
 lives in the vector wherever such a closure is made
-(`vm.compiler.inlined-temporaries-split`). Where an evaluation of the block ends -- once a
-loop is left, and once a conditional's arm or a mirror send's failure
-block has given its value -- every register of its temporaries and its
-vector register are nil, so that the frame keeps nothing an ended
-evaluation held, as a block's activation keeps nothing once it returned
-(`runtime.memory.weak`); a loop sets them once, where it is left, never
-at each turn, and once more on the path that signals
-`NonBooleanReceiver` for a condition's value that is no Boolean, the
-condition's and the last turn's body's alike, after the value the signal
-carries was moved out of them. The debugger names each temporary over
+(`vm.compiler.inlined-temporaries-split`). The frame keeps nothing an
+ended evaluation held, as a block's activation keeps nothing once it
+returned (`runtime.memory.weak`), and no instruction sets the registers
+to nil for it: the body records, for each lowering of the block, the
+stretch of instructions from the evaluation's first item to the
+instruction that last reads its value -- a conditional's arm and a
+mirror send's failure block to the move of the value into their result,
+a loop's condition to the branch that tests it, a loop's body to its
+back edge, each turn an evaluation of its own -- and, on the path that
+signals `NonBooleanReceiver` for a condition's value that is no Boolean,
+the move of that value out of the condition's registers
+([`bytecode.register.inlined-lifetimes`](bytecode.md#r-bytecode.register.inlined-lifetimes)).
+Wherever a frame stands outside every stretch of a block's registers --
+at the instruction it runs next, or at the send or signal it stopped at
+-- they are dead, and every reader of the frame's registers treats them
+so: the collector's pre-pass nils them before it traces the frame, a
+frame object, a suspension's copy and a debugger's evaluation take
+nothing from them, and the optimizing tier holds no value of theirs at
+an interrupt point, so that between a loop's turns, in its condition
+and in the handlers of that signal no earlier evaluation's temporaries
+are kept. A debug build checks every compiled body: where a register of
+such a block is live, the instruction stands in one of its stretches or
+among the writes that start an evaluation afresh. The debugger names each temporary over
 its block's instructions only, and in a block made inside it where that
 block, or a frame between it and the frame that lowers the inlined
 block, was handed the temporary, or else, read in the lowering frame's
@@ -1694,8 +1710,9 @@ the fallback path lowered in that very copy -- in the fragment of every
 loop between, and so in the copies of the blocks between that the
 fragment lowers, never in those the loop itself lowers -- whatever the
 blocks between lower again; the copies
-join where the evaluation ends, both nilling the temporaries and the
-vector register there. A body that grows past the instruction limit with
+join where the evaluation ends, one stretch of the block's registers
+covering both, so that the vector is dead wherever the frame stands
+past it. A body that grows past the instruction limit with
 its blocks split is compiled again with none split. A statement lowered
 in both copies keeps its source position in each, so a breakpoint patches
 both and a step stops in whichever runs, and the debugger names each

@@ -490,6 +490,20 @@ impl<'bytes, 'grammar> Walker<'bytes, 'grammar> {
                         }
                     }
                 }
+                "lifetimes" => {
+                    let count = self.unsigned(4);
+                    self.record(&field_path, Field::Number(count));
+                    for index in 0..count {
+                        for (part, width) in [
+                            ("registers_start", 2),
+                            ("registers_end", 2),
+                            ("instructions_start", 4),
+                            ("instructions_end", 4),
+                        ] {
+                            self.scalar(width, &format!("{field_path}[{index}].{part}"));
+                        }
+                    }
+                }
                 "instructions" => {
                     let count = self.number(&format!("{path}.instruction_count"));
                     for index in 0..count {

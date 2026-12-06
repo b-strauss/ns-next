@@ -587,10 +587,25 @@ simultaneous clause's futures resolved at its end. The capture analysis keys suc
 a block `BodyKey::Inlined(span)` and decides its temporaries' places as a frame's
 locals', counting only the loops inside the block, since each evaluation has its
 own; a block made in one evaluation is handed a copy or that evaluation's vector.
-Where an evaluation ends -- a loop left, a conditional's arm or a mirror send's
-failure block having given its value -- `end_inlined_temporaries` sets every
-temporary's register and the vector register to `nil`, so that the frame keeps
-nothing an ended evaluation held.
+The frame keeps nothing an ended evaluation held, and no instruction nils
+it: the body carries its *inlined lifetimes* (`CompiledCode::inlined_lifetimes`,
+`bytecode::InlinedLifetime`; `r[bytecode.register.inlined-lifetimes]`), the
+stretches of instructions over which each block's registers live, from the
+evaluation's first item to where the inlined form has read its value -- a
+conditional's or a mirror send's `Move` into its result, a loop condition's
+test, a loop body's back edge, each turn an evaluation of its own -- and, for
+a loop's condition, the `Move` of a value that is no Boolean out of it on the
+path that signals `NonBooleanReceiver` (`close_inlined_evaluations`). Wherever
+a frame stands outside every stretch of a block's registers, they are as dead
+as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
+to the set `CompiledCode::tainted_before` answers, so the collector's pre-pass
+nils them, and a frame object, a suspension's copy, the debugger's reads and
+the optimizing tier's snapshot take nothing from them. A debug build checks
+every body (`check_inlined_lifetimes`): a register of such a block live at an
+instruction outside its stretches and its evaluation's fresh start is a
+compiler defect. A nil at each evaluation's end would cost a store per
+register at every conditional's join and every turn of a loop, where an
+evaluation also ends; the stretches cost nothing at run time.
 The fallback closure of a conditional inside the block reaches its frame's own
 locals by reference, which would read a later evaluation's temporary, so it is
 handed the temporaries it needs as a converted block would be, and a temporary
@@ -604,7 +619,10 @@ temporaries in their registers, and a conditional's fallback path makes the
 vector, stores them into it and jumps to the same conditional's fallback path
 in the second copy, which reads and writes them there
 (`lower_inline_block_body`, `lower_fallback_or_split`; [execution.md](execution.md),
-"Splitting a block at its fallback paths"). The
+"Splitting a block at its fallback paths"); a split block's vector register
+lives only from each fallback path's `MakeVector` to its jump and over the
+second copy, so that it is dead all through a later evaluation's first copy.
+The
 debugger names each temporary over its block's instructions only
 ([debugger.md](debugger.md), "The metadata").
 

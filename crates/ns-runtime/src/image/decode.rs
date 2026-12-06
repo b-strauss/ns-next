@@ -570,6 +570,23 @@ pub enum DecodeError {
         end: usize,
         instructions: usize,
     },
+    /// An inlined lifetime naming no register, a register outside the
+    /// body's named locals -- below its copied values' end or at or past
+    /// its local count --, or an empty stretch or one past the body's
+    /// instructions (`r[bytecode.verify.inlined-lifetimes]`).
+    InlinedLifetimeOutOfRange {
+        index: usize,
+        registers: std::ops::Range<u16>,
+        instructions: std::ops::Range<u32>,
+        local_count: u16,
+        instruction_count: usize,
+    },
+    /// An inlined lifetime out of canonical order: before the one ahead of
+    /// it, or overlapping it -- two blocks' registers, or one block's
+    /// stretches (`r[bytecode.verify.inlined-lifetimes]`).
+    InlinedLifetimesOutOfOrder {
+        index: usize,
+    },
     /// More arguments than registers: an activation is pushed with
     /// `register_count - argument_count` temporaries, which underflows here.
     ArgumentsExceedRegisters {
@@ -1233,6 +1250,20 @@ impl std::fmt::Display for DecodeError {
                 f,
                 "statement {statement}'s instructions {start}..{end} are not a range of a body of {instructions} instruction(s)"
             ),
+            DecodeError::InlinedLifetimeOutOfRange {
+                index,
+                registers,
+                instructions,
+                local_count,
+                instruction_count,
+            } => write!(
+                f,
+                "inlined lifetime {index}, registers {}..{} over instructions {}..{}, is not a range of named locals below a local count of {local_count} over a body of {instruction_count} instruction(s)",
+                registers.start, registers.end, instructions.start, instructions.end
+            ),
+            DecodeError::InlinedLifetimesOutOfOrder { index } => {
+                write!(f, "inlined lifetime {index} is not past the one before it")
+            }
             DecodeError::ArgumentsExceedRegisters {
                 argument_count,
                 register_count,
@@ -2149,6 +2180,56 @@ fn verify_send_arities(body: usize, instructions: &[Instruction]) -> Result<(), 
     Ok(())
 }
 
+/// Holds a body's inlined lifetimes to what the collector's pre-pass reads
+/// them as (`bytecode::leftovers::with_ended_temporaries`): it nils a
+/// stretch's registers in a frame standing in none of their stretches, so
+/// each names named locals only -- past the arguments, the header's numbers
+/// and the copied values, below the local count, where no callee lies --
+/// over instructions of the body, and they stand in canonical order, which
+/// gathers one block's stretches and keeps two blocks' registers apart, so
+/// that no block's stretch is taken for another's
+/// (`r[bytecode.verify.inlined-lifetimes]`). A crafted image can still nil
+/// a named local its own body reads, as it could write nil there itself:
+/// what it cannot is reach a register the body does not name.
+fn verify_inlined_lifetimes(
+    code: &CompiledCode,
+    instruction_count: usize,
+) -> Result<(), DecodeError> {
+    let lowest =
+        u32::from(code.argument_count) + u32::from(HEADER_REGISTERS) + u32::from(code.copied_count);
+    let mut previous: Option<&crate::bytecode::InlinedLifetime> = None;
+    for (index, lifetime) in code.inlined_lifetimes.iter().enumerate() {
+        let registers = &lifetime.registers;
+        let stretch = &lifetime.instructions;
+        let within = registers.start < registers.end
+            && u32::from(registers.start) >= lowest
+            && registers.end <= code.local_count
+            && stretch.start < stretch.end
+            && stretch.end as usize <= instruction_count;
+        if !within {
+            return Err(DecodeError::InlinedLifetimeOutOfRange {
+                index,
+                registers: registers.clone(),
+                instructions: stretch.clone(),
+                local_count: code.local_count,
+                instruction_count,
+            });
+        }
+        if let Some(previous) = previous {
+            let ordered = if previous.registers == *registers {
+                stretch.start >= previous.instructions.end
+            } else {
+                registers.start >= previous.registers.end
+            };
+            if !ordered {
+                return Err(DecodeError::InlinedLifetimesOutOfOrder { index });
+            }
+        }
+        previous = Some(lifetime);
+    }
+    Ok(())
+}
+
 fn verify_body(code: &CompiledCode, instructions: &[Instruction]) -> Result<(), DecodeError> {
     // Every activation is pushed with `register_count - argument_count`
     // temporaries, a `u16` subtraction.
@@ -2178,6 +2259,7 @@ fn verify_body(code: &CompiledCode, instructions: &[Instruction]) -> Result<(), 
             });
         }
     }
+    verify_inlined_lifetimes(code, instructions.len())?;
     // The VM fetches the instruction at `program_counter` at the top of the
     // loop and again after every fall-through, so an empty body -- or one
     // whose last instruction falls through -- indexes past its end. Not
@@ -2542,10 +2624,10 @@ fn decode_code(
     // `encode::code_kind_tag`'s numbers; a retired one
     // (`opcodes::RETIRED_CODE_KIND_TAGS`) is refused as never assigned.
     let kind = match reader.read_u8()? {
-        5 => CodeKind::Method,
-        6 => CodeKind::Block,
-        7 => CodeKind::Initializer,
-        8 => CodeKind::SuperclassClause,
+        9 => CodeKind::Method,
+        10 => CodeKind::Block,
+        11 => CodeKind::Initializer,
+        12 => CodeKind::SuperclassClause,
         tag => {
             return Err(DecodeError::InvalidTag {
                 what: "code kind",
@@ -2588,6 +2670,17 @@ fn decode_code(
         let range_end = reader.read_u32()? as usize;
         statement_program_counter.push((statement, range_start..range_end));
     }
+    // Held to the body by `verify_inlined_lifetimes` once it is read.
+    let lifetime_count = reader.read_u32()? as usize;
+    let mut inlined_lifetimes = reserve_for(lifetime_count, reader);
+    for _ in 0..lifetime_count {
+        let registers = reader.read_u16()?..reader.read_u16()?;
+        let instructions = reader.read_u32()?..reader.read_u32()?;
+        inlined_lifetimes.push(crate::bytecode::InlinedLifetime {
+            registers,
+            instructions,
+        });
+    }
     // Whether this body's sends were compiled uncached (`encode::encode_code`).
     // A number is no longer part of the artifact -- `decode_instruction`
     // builds every send with a placeholder, `CallSite::UNCACHED` for an
@@ -2615,7 +2708,7 @@ fn decode_code(
     // `outer_reach`, never on the wire, reads each nested block's own, which is
     // already filled because post-order puts a block's code before its
     // parent's.
-    Ok(CompiledCode::from_builder(
+    let mut code = CompiledCode::from_builder(
         kind,
         builder,
         argument_count,
@@ -2624,7 +2717,9 @@ fn decode_code(
         local_count,
         statement_program_counter,
         source,
-    ))
+    );
+    code.inlined_lifetimes = inlined_lifetimes.into_boxed_slice();
+    Ok(code)
 }
 
 /// Refuses an arity or argument count past `ARGUMENT_LIMIT`, `what` naming

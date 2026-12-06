@@ -393,6 +393,7 @@ impl Out {
             outer_reach: _,
             addresses_own_slots: _,
             unwind_marker,
+            inlined_lifetimes,
             source,
             // A heap's answer, valid only in that heap; the decoded body
             // starts with none.
@@ -429,6 +430,13 @@ impl Out {
         self.option(unwind_marker.as_ref(), |out, marker| {
             out.unwind_marker(*marker);
         });
+        self.length(inlined_lifetimes.len());
+        for lifetime in inlined_lifetimes {
+            self.u16(lifetime.registers.start);
+            self.u16(lifetime.registers.end);
+            self.u32(lifetime.instructions.start);
+            self.u32(lifetime.instructions.end);
+        }
         self.span(*source);
         self.length(instructions.len());
         for instruction in &instructions {

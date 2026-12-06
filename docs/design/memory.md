@@ -853,7 +853,13 @@ check").
   control on -- a send, which the frame resumes after, an instruction
   that met an unresolved future, which it runs again, or an instruction
   that raised an error, below whose `signal` the frame stays while the
-  handler runs (`tainted_at`'s doc comment names each write). A frame
+  handler runs (`tainted_at`'s doc comment names each write). To that
+  set the registers of every inlined block whose temporaries live in no
+  stretch of the body's inlined lifetimes at that program counter are
+  added (`leftovers::with_ended_temporaries`;
+  `r[bytecode.register.inlined-lifetimes]`): an evaluation that ended
+  keeps nothing alive, as a real block's returned activation keeps
+  nothing ([compiler.md](compiler.md), "Control-flow inlining"). A frame
   whose callee lies on its slots stopped at that send, which taints every
   register from its slot end, so it loses as well every register from
   there to its own window's end. A

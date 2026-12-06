@@ -638,6 +638,15 @@ pub struct CompiledCode {
     /// body an image decodes carries none; the embedded shipped code stores
     /// it, so a kernel body decoded from there carries its marker.
     pub unwind_marker: Option<UnwindMarker>,
+    /// The instructions over which the temporaries of each inlined block
+    /// with temporaries this body lowers -- and its indirection vector's
+    /// register -- are live, in canonical order
+    /// (`InlinedLifetime`): outside every range of its registers a frame
+    /// running this body holds nothing there that it reads again, and the
+    /// collector's pre-pass nils them as it nils a callee's leftovers
+    /// (`tainted_before`; `r[vm.compiler.inlined-temporaries-fresh]`).
+    /// Empty for a body without such a block. Written by both wires.
+    pub inlined_lifetimes: Box<[InlinedLifetime]>,
     pub source: Span,
     /// This body's id in the heap that last asked (`Heap::code_id`), so a
     /// closure or frame made of it finds its id without the heap's map.
@@ -692,6 +701,7 @@ pub(crate) struct CompiledCodeFields<'code> {
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) addresses_own_slots: &'code bool,
     pub(crate) unwind_marker: &'code Option<UnwindMarker>,
+    pub(crate) inlined_lifetimes: &'code [InlinedLifetime],
     pub(crate) source: &'code Span,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) code_id_cache: &'code crate::heap::CodeIdCache,
@@ -793,6 +803,7 @@ impl CompiledCode {
             local_count,
             statement_program_counter,
             unwind_marker: None,
+            inlined_lifetimes: Box::default(),
             source,
             code_id_cache: crate::heap::CodeIdCache::default(),
             literal_base_cache: crate::heap::LiteralBaseCache::default(),
@@ -819,6 +830,7 @@ impl CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            inlined_lifetimes,
             source,
             code_id_cache,
             literal_base_cache,
@@ -838,6 +850,7 @@ impl CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            inlined_lifetimes,
             source,
             code_id_cache,
             literal_base_cache,
@@ -1047,6 +1060,7 @@ impl PartialEq for CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            inlined_lifetimes,
             source,
             code_id_cache: _,
             literal_base_cache: _,
@@ -1069,6 +1083,7 @@ impl PartialEq for CompiledCode {
             && *outer_reach == other.outer_reach
             && *addresses_own_slots == other.addresses_own_slots
             && *unwind_marker == other.unwind_marker
+            && *inlined_lifetimes == other.inlined_lifetimes
             && *source == other.source
             && self.instruction_count() == other.instruction_count()
             && (0..self.instruction_count()).all(|index| {
@@ -1106,6 +1121,7 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         outer_reach,
         addresses_own_slots,
         unwind_marker: _,
+        inlined_lifetimes,
         source: _,
         code_id_cache: _,
         literal_base_cache: _,
@@ -1122,6 +1138,10 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         && *local_count == again.local_count
         && *outer_reach == again.outer_reach
         && *addresses_own_slots == again.addresses_own_slots
+        // The metadata names an inlined block's temporaries where the body
+        // compiled again keeps them live; a running body that nils them
+        // elsewhere would show a value the pre-pass may have taken.
+        && *inlined_lifetimes == again.inlined_lifetimes
         && running.instruction_count() == again.instruction_count()
         && (0..running.instruction_count())
             .all(|index| instructions_alike(&running.instruction(index), &again.instruction(index)))
@@ -1152,6 +1172,35 @@ fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
         }
         _ => running.is_identical_to(again),
     }
+}
+
+/// One stretch of instructions over which the temporaries of an inlined
+/// block with temporaries live in the frame that lowers the block: its
+/// `registers` -- every register of the block's temporaries and its
+/// vector's register, contiguous below the body's local count -- and the
+/// `instructions` of one evaluation's part, from its first item to the
+/// instruction that last reads its value (`compiler::lower`'s
+/// `close_inlined_evaluations`). A block lowered more than once -- a split
+/// block's two copies, a loop's fragment and the loop, a condition and the
+/// move of its value on the path that signals -- has a stretch for each
+/// part, with the same registers.
+///
+/// A frame whose program counter stands in no stretch of a block's
+/// registers holds nothing there that it reads again: each evaluation
+/// writes them afresh before it reads them. So the collector's pre-pass
+/// nils them there (`bytecode::leftovers::with_ended_temporaries`), and a
+/// loop keeps no turn's temporaries into the next, as a real block's
+/// activation keeps nothing once it returned
+/// (`r[vm.compiler.inlined-temporaries-fresh]`).
+///
+/// A body's stretches are in canonical order, which the image decoder
+/// holds an image to (`r[bytecode.verify.inlined-lifetimes]`): by their
+/// registers' start, then their instructions' start; two blocks' registers
+/// apart, one block's stretches apart and in order of their instructions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlinedLifetime {
+    pub registers: Range<u16>,
+    pub instructions: Range<u32>,
 }
 
 /// What makes an activation matter to the unwinder

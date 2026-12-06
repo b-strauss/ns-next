@@ -616,8 +616,9 @@ fn initializer_items(declaration: &ast::ClassDeclaration, kind: InitializerBody)
 /// name again -- and one of a block without at the copy's start; between
 /// two runs the one `Jump` over the second copy; and after the last --
 /// or after the evaluation's start, where the copy records nothing --
-/// the nil that drops a second copy's vector and the nil a block that
-/// answers no statement's value answers. Each record's own bounds are
+/// the nil a block that answers no statement's value answers; no nil
+/// drops a second copy's vector, which the body's inlined lifetimes leave
+/// dead past the copy (`r[bytecode.register.inlined-lifetimes]`). Each record's own bounds are
 /// held to the lowering's measure of its item (`check_inline_records`).
 /// Answers whether a run starts at the first item.
 fn check_inline_copy(
@@ -764,7 +765,7 @@ fn check_inline_copy(
         }
     }
     let last_end = runs.last().map_or(evaluation_start, |run| run.1);
-    let nils = usize::from(runs.len() > 1) + usize::from(block.answers_nil);
+    let nils = usize::from(block.answers_nil);
     let trailing = (last_end..instructions.end).collect::<Vec<_>>();
     let nil_at = |index: &u32| {
         matches!(

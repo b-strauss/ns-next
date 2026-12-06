@@ -1079,3 +1079,84 @@ fn the_parser_accepts_no_deeper_nesting() {
         "the parser accepts {deepest} nested blocks; raise PARSER_NESTING_LIMIT and re-derive the bound"
     );
 }
+
+fn lifetime(registers: Range<u16>, instructions: Range<u32>) -> InlinedLifetime {
+    InlinedLifetime {
+        registers,
+        instructions,
+    }
+}
+
+// spec: bytecode.register.inlined-lifetimes
+// spec: vm.compiler.inlined-temporaries-fresh
+#[test]
+fn an_inlined_blocks_registers_are_dead_outside_every_stretch_of_theirs() {
+    // Two blocks: r14..r16 over two stretches, r16 over one.
+    let lifetimes = [
+        lifetime(14..16, 2..5),
+        lifetime(14..16, 8..10),
+        lifetime(16..17, 4..9),
+    ];
+    // Inside a stretch of each, nothing is added.
+    assert_eq!(
+        with_ended_temporaries(spans(&[(20, 22)]), &lifetimes, 4),
+        spans(&[(20, 22)])
+    );
+    // Past the first block's first stretch, before its second, inside the
+    // second block's: only the first block's registers are dead.
+    assert_eq!(
+        with_ended_temporaries(spans(&[(20, 22)]), &lifetimes, 6),
+        vec![14..16, 20..22]
+    );
+    // A stretch's end is past it, and both blocks' registers join into
+    // one range, as does a leftover that touches them.
+    assert_eq!(
+        with_ended_temporaries(spans(&[(17, 18)]), &lifetimes, 10),
+        spans(&[(14, 18)])
+    );
+    assert_eq!(
+        with_ended_temporaries(Vec::new(), &lifetimes, 0),
+        spans(&[(14, 17)])
+    );
+    // A body without inlined lifetimes keeps its leftovers as they are.
+    assert_eq!(
+        with_ended_temporaries(spans(&[(20, 22)]), &[], 6),
+        spans(&[(20, 22)])
+    );
+}
+
+// spec: bytecode.register.inlined-lifetimes
+// spec: vm.compiler.inlined-temporaries-fresh
+#[test]
+fn the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries() {
+    // What the collector's pre-pass, a frame object's copy and the
+    // debugger read: a frame standing outside a block's stretches finds
+    // its temporaries among the registers it may not read.
+    let mut code = CompiledCode::new(
+        crate::bytecode::CodeKind::Method,
+        vec![
+            load(14),
+            send(16, vec![14], 16),
+            load(15),
+            Instruction::Return { register: 15 },
+        ],
+        1,
+        18,
+        0,
+        vec![(0, 0..4)],
+        ns_syntax::Span::new(0, 0),
+    );
+    code.local_count = 16;
+    code.inlined_lifetimes = vec![lifetime(14..15, 0..2)].into_boxed_slice();
+    assert!(
+        !code
+            .tainted_before(1)
+            .iter()
+            .any(|range| range.contains(&14))
+    );
+    assert!(
+        code.tainted_before(2)
+            .iter()
+            .any(|range| range.contains(&14))
+    );
+}

@@ -11,8 +11,8 @@ use crate::ArbitraryInteger;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
-    CallSite, CodeBuilder, CodeKind, CompiledCode, Instruction, IntegerOperation, Literal,
-    UnwindMarker,
+    CallSite, CodeBuilder, CodeKind, CompiledCode, InlinedLifetime, Instruction, IntegerOperation,
+    Literal, UnwindMarker,
 };
 use crate::mixin::{
     AccessorKind, ClassAccessor, ClauseMessage, DeclarationText, Factory, MethodEntry,
@@ -320,6 +320,16 @@ impl Decoder<'_> {
             })
             .collect();
         let unwind_marker = self.option(Decoder::unwind_marker);
+        let inlined_lifetimes = (0..self.reader.length())
+            .map(|_| {
+                let registers = self.reader.u16()..self.reader.u16();
+                let instructions = self.reader.u32()..self.reader.u32();
+                InlinedLifetime {
+                    registers,
+                    instructions,
+                }
+            })
+            .collect();
         let source = self.span();
         let mut builder = CodeBuilder::new();
         for _ in 0..self.reader.length() {
@@ -337,6 +347,7 @@ impl Decoder<'_> {
             source,
         );
         code.unwind_marker = unwind_marker;
+        code.inlined_lifetimes = inlined_lifetimes;
         Rc::new(code)
     }
 

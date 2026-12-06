@@ -10799,18 +10799,42 @@ registers after its own vector register (`Layout::inlined`): the frame, and
 each conditional's fallback closure between the frame and the block, which
 lowers the block inline in turn. `lower_inline_block_body` starts each
 evaluation with the new vector, each other temporary set to `nil` and each
-initializer in declaration order (`begin_inlined_temporaries`). Where an
-evaluation ends, each inlined form sets the block's temporaries' registers
-and its vector register to `nil` (`end_inlined_temporaries`): a conditional
-after its arm's `Move` into the result, a mirror send after its failure
-block's, and a loop once at its exit, which both its condition's and its
-body's reach -- nothing per turn, since the next turn sets them afresh. A
-real block's activation keeps nothing once it returned, and the collector's
-pre-pass never nils a named register (`bytecode::leftovers`), so without
-it the frame would keep the last evaluation's objects alive until the
-method returns, a `WeakArray` element the reference lowering clears
-surviving a collection
-(`goldens/library/weak/an_inlined_block_keeps_nothing_once_it_ends.ns`).
+initializer in declaration order (`begin_inlined_temporaries`). A real
+block's activation keeps nothing once it returned, so the frame must keep
+nothing an ended evaluation held, or it would keep the last evaluation's
+objects alive until the method returns -- or, in a loop, the last turn's
+through the next turn's condition and body -- a `WeakArray` element the
+reference lowering clears surviving a collection
+(`goldens/library/weak/an_inlined_block_keeps_nothing_once_it_ends.ns`,
+`goldens/library/weak/a_loop_keeps_no_turns_temporaries_into_the_next.ns`).
+No instruction nils them. The body records, for each lowering of the
+block, the stretch of instructions over which its registers live
+(`CompiledCode::inlined_lifetimes`; `r[bytecode.register.inlined-lifetimes]`):
+from the evaluation's first item to where the inlined form has read its
+value -- a conditional's arm and a mirror send's failure block to their
+`Move` into the result, a loop's condition to the branch that tests it, a
+loop's body to its back edge, each turn an evaluation of its own -- and,
+on the path that signals `NonBooleanReceiver` for a condition's value that
+is no Boolean, the one `Move` of that value out of the condition's
+registers, so that the signal and its handlers keep no temporary
+(`close_inlined_evaluations`). Outside every stretch of theirs a block's
+registers are dead, as a callee's leftovers are: the set the collector's
+pre-pass nils at a frame's program counter holds them
+(`bytecode::leftovers::with_ended_temporaries`, `Heap::trace_stack`), and
+every other reader of a frame's registers -- a frame object's copy, a
+suspension, the debugger, which shows such a temporary as unavailable,
+and the optimizing tier's snapshot, which holds no value of theirs at an
+interrupt point -- reads that same set. A frame's program counter is the
+instruction it runs next, or the send or signal it stopped at, and a
+machine frame is the interpreter's word for word wherever the collector
+sees it, so one stretch rule serves the interpreter, baseline and
+optimized code alike. The stretches cost nothing at run time, where a
+nil at each evaluation's end would be a store per register at every
+conditional's join and every turn of a loop, and the dead set is computed
+once per program counter (`TaintedSets`). A debug build holds every body to them
+(`check_inlined_lifetimes`): wherever a register of such a block is live,
+the instruction lies in one of its stretches or among the writes that
+start its evaluation afresh.
 
 ### Splitting a block at its fallback paths
 
@@ -10836,8 +10860,11 @@ the jump lands at its conditional's fallback path inside that item, so the
 instructions of the item before the landing are code no path runs --
 verified, compiled by the JIT, and harmless -- and not a path a reader
 should follow. The first copy jumps over it to the join, or, as a loop's body, straight to
-the loop's head, and both nil the temporaries and the vector register where
-the evaluation ends. A fallback path jumps at most once, so at most one
+the loop's head. The vector register's stretches are each fallback path's,
+from its `MakeVector` to its jump, and the second copy's, never the first
+copy's, so that one evaluation's vector is dead all through a later one's
+first copy, a loop's later turns included
+(`goldens/library/weak/a_kept_arms_turn_keeps_nothing_once_it_ends.ns`). A fallback path jumps at most once, so at most one
 second copy follows each split block, whatever the conditionals inside it.
 
 The jump lands mid-copy, so the two copies must agree on every register: both

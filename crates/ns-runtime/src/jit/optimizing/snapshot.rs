@@ -1118,6 +1118,12 @@ pub(crate) fn tainted_before_each(code: &CompiledCode) -> Vec<Vec<Range<u16>>> {
         code.register_count,
         &program_counters,
     )
+    .into_iter()
+    .zip(&program_counters)
+    .map(|(tainted, program_counter)| {
+        leftovers::with_ended_temporaries(tainted, &code.inlined_lifetimes, *program_counter)
+    })
+    .collect()
 }
 
 impl Snapshot {

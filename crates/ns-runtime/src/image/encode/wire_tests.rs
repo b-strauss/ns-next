@@ -820,7 +820,7 @@ fn each_instruction_is_written_as_the_book_lays_it_out() {
 // spec: bytecode.wire.body
 #[test]
 fn a_body_is_written_as_the_book_lays_it_out() {
-    let code = CompiledCode::new(
+    let mut code = CompiledCode::new(
         CodeKind::Method,
         vec![Instruction::Return { register: 13 }],
         1,
@@ -829,6 +829,11 @@ fn a_body_is_written_as_the_book_lays_it_out() {
         vec![(0, 0..1)],
         Span::new(3, 9),
     );
+    code.inlined_lifetimes = vec![crate::bytecode::InlinedLifetime {
+        registers: 14..16,
+        instructions: 0..1,
+    }]
+    .into_boxed_slice();
     let mut written = Writer::new();
     encode_code(
         &mut written,
@@ -854,6 +859,13 @@ fn a_body_is_written_as_the_book_lays_it_out() {
                 for number in [0, 0, 1] {
                     expected.write_u32(number);
                 }
+            }
+            "inlined_lifetimes:lifetimes" => {
+                expected.write_u32(1);
+                expected.write_u16(14);
+                expected.write_u16(16);
+                expected.write_u32(0);
+                expected.write_u32(1);
             }
             "uncached:u8" => expected.write_u8(0),
             "instruction_count:u32" => expected.write_u32(1),

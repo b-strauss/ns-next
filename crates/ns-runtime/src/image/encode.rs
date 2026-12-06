@@ -249,10 +249,10 @@ impl CodeIds {
 /// (`opcodes::RETIRED_CODE_KIND_TAGS`).
 pub fn code_kind_tag(kind: CodeKind) -> u8 {
     match kind {
-        CodeKind::Method => 5,
-        CodeKind::Block => 6,
-        CodeKind::Initializer => 7,
-        CodeKind::SuperclassClause => 8,
+        CodeKind::Method => 9,
+        CodeKind::Block => 10,
+        CodeKind::Initializer => 11,
+        CodeKind::SuperclassClause => 12,
     }
 }
 
@@ -355,6 +355,19 @@ fn encode_code(
         writer.write_u32(u32_field("statement index", *statement));
         writer.write_u32(u32_field("statement program counter", range.start));
         writer.write_u32(u32_field("statement program counter", range.end));
+    }
+    // The stretches over which each inlined block's temporaries live, which
+    // the collector's pre-pass reads; the decoder holds them to the body
+    // (`decode::verify_inlined_lifetimes`).
+    writer.write_u32(u32_field(
+        "inlined lifetime count",
+        code.inlined_lifetimes.len(),
+    ));
+    for lifetime in &code.inlined_lifetimes {
+        writer.write_u16(lifetime.registers.start);
+        writer.write_u16(lifetime.registers.end);
+        writer.write_u32(lifetime.instructions.start);
+        writer.write_u32(lifetime.instructions.end);
     }
     // A call-site number is no longer part of the artifact -- the decoder
     // derives it from a family's emission order once every body is read

@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ns_runtime::bytecode::{
-    BodyLimit, CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction, IntegerOperation,
-    Literal, Unbuilt,
+    BodyLimit, CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
+    IntegerOperation, Literal, Unbuilt,
 };
 use ns_runtime::image;
 use ns_runtime::image::opcodes::*;
@@ -1192,6 +1192,7 @@ fn a_make_closure_code_id_out_of_range_is_a_decode_error_not_a_panic() {
     writer.write_u32(0); // source.start
     writer.write_u32(0); // source.end
     writer.write_u32(0); // no statement_program_counter entries
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
     writer.write_u32(1); // one instruction ...
     writer.write_u8(OPCODE_MAKE_CLOSURE);
@@ -1222,6 +1223,7 @@ fn a_forward_make_closure_code_id_is_a_decode_error_not_a_panic() {
     writer.write_u32(0);
     writer.write_u32(0);
     writer.write_u32(0);
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
     writer.write_u32(1); // one instruction ...
     writer.write_u8(OPCODE_MAKE_CLOSURE);
@@ -1256,11 +1258,11 @@ fn an_invalid_code_kind_tag_is_a_decode_error_not_a_panic() {
 }
 
 /// A code table naming a retired code kind -- the clause-message kind, or a
-/// kind of the layout before `local_count` -- meets the refusal of
-/// a tag never assigned.
+/// kind of the layouts before `local_count` and before the inlined
+/// lifetimes -- meets the refusal of a tag never assigned.
 #[test]
 fn a_retired_code_kind_tag_is_refused() {
-    assert_eq!(RETIRED_CODE_KIND_TAGS, [0, 1, 2, 3, 4]);
+    assert_eq!(RETIRED_CODE_KIND_TAGS, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
     for tag in RETIRED_CODE_KIND_TAGS {
         let mut writer = encode::Writer::new();
         writer.write_u32(1);
@@ -1291,6 +1293,7 @@ fn an_invalid_instruction_tag_is_a_decode_error_not_a_panic() {
     writer.write_u32(0);
     writer.write_u32(0);
     writer.write_u32(0);
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
     writer.write_u32(1); // one instruction ...
     writer.write_u8(53); // ... one past the last real tag
@@ -1323,6 +1326,7 @@ fn one_method_code_table(
     writer.write_u32(0); // source.start
     writer.write_u32(0); // source.end
     writer.write_u32(0); // no statement_program_counter entries
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(uncached);
     writer.write_u32(instruction_count);
     write_instructions(&mut writer);
@@ -1460,6 +1464,7 @@ fn an_invalid_or_retired_literal_tag_is_a_decode_error_not_a_panic() {
         writer.write_u32(0);
         writer.write_u32(0);
         writer.write_u32(0);
+        writer.write_u32(0); // no inlined lifetimes
         writer.write_boolean(false); // not compiled uncached
         writer.write_u32(1); // one instruction ...
         writer.write_u8(OPCODE_LOAD_LITERAL);
@@ -3075,6 +3080,7 @@ fn an_invalid_integer_operation_tag_is_a_decode_error_not_a_panic() {
     writer.write_u32(0);
     writer.write_u32(0);
     writer.write_u32(0);
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
     writer.write_u32(1); // one instruction ...
     writer.write_u8(OPCODE_INTEGER_BINARY);
@@ -3237,6 +3243,7 @@ fn code_table_with_nested_blocks(levels: usize) -> Vec<u8> {
         writer.write_u32(0); // source.start
         writer.write_u32(0); // source.end
         writer.write_u32(0); // no statement_program_counter entries
+        writer.write_u32(0); // no inlined lifetimes
         writer.write_boolean(false); // not compiled uncached
         match creates {
             Some(block) => {
@@ -8896,6 +8903,135 @@ fn a_statement_map_leaving_its_body_is_refused() {
             )
         );
     }
+}
+
+/// A method of one argument, eighteen registers and a local count of 16,
+/// whose two instructions are a `nil` load and a return, with
+/// `lifetimes`: registers 14 and 15 are its only named locals past its
+/// argument and its header's numbers.
+fn body_with_lifetimes(lifetimes: Vec<InlinedLifetime>) -> Rc<CompiledCode> {
+    let mut code = CompiledCode::new(
+        CodeKind::Method,
+        vec![
+            Instruction::LoadLiteral {
+                destination: 16,
+                literal: Literal::Nil,
+            },
+            Instruction::Return { register: 16 },
+        ],
+        1,
+        18,
+        0,
+        vec![(0, 0..2)],
+        Span::new(0, 0),
+    );
+    code.local_count = 16;
+    code.inlined_lifetimes = lifetimes.into_boxed_slice();
+    Rc::new(code)
+}
+
+fn lifetime(
+    registers: std::ops::Range<u16>,
+    instructions: std::ops::Range<u32>,
+) -> InlinedLifetime {
+    InlinedLifetime {
+        registers,
+        instructions,
+    }
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn inlined_lifetimes_in_canonical_order_within_the_body_are_accepted() {
+    let code = body_with_lifetimes(vec![
+        lifetime(14..15, 0..1),
+        lifetime(14..15, 1..2),
+        lifetime(15..16, 0..2),
+    ]);
+    assert_eq!(decode::verify_code_table(&table_of(vec![code])), Ok(()));
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused() {
+    // Each would have the collector's pre-pass nil what no inlined block
+    // holds: an argument, a header's number, a scratch register a callee
+    // lies on, or nothing at all, or stand at no instruction of the body.
+    // A backwards range is built field by field: clippy refuses the
+    // literal.
+    let no_registers = std::ops::Range { start: 15, end: 14 };
+    let no_instructions = std::ops::Range { start: 1, end: 1 };
+    for (registers, instructions) in [
+        (0..1, 0..1),
+        (13..15, 0..1),
+        (15..17, 0..1),
+        (no_registers, 0..1),
+        (14..15, no_instructions),
+        (14..15, 1..3),
+    ] {
+        let code = body_with_lifetimes(vec![lifetime(registers.clone(), instructions.clone())]);
+        let error = decode::verify_code_table(&table_of(vec![code]))
+            .expect_err("a lifetime past the named locals or the body");
+        assert_eq!(
+            error,
+            decode::DecodeError::InlinedLifetimeOutOfRange {
+                index: 0,
+                registers: registers.clone(),
+                instructions: instructions.clone(),
+                local_count: 16,
+                instruction_count: 2,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "inlined lifetime 0, registers {}..{} over instructions {}..{}, is not a range of named locals below a local count of 16 over a body of 2 instruction(s)",
+                registers.start, registers.end, instructions.start, instructions.end
+            )
+        );
+    }
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn inlined_lifetimes_out_of_canonical_order_are_refused() {
+    // Out of order, overlapping one block's stretch, or two blocks'
+    // registers overlapping: the pre-pass would take one block's stretch
+    // for another's, or none for its own.
+    for lifetimes in [
+        vec![lifetime(15..16, 0..1), lifetime(14..15, 0..1)],
+        vec![lifetime(14..15, 0..2), lifetime(14..15, 1..2)],
+        vec![lifetime(14..15, 1..2), lifetime(14..15, 0..1)],
+        vec![lifetime(14..16, 0..1), lifetime(15..16, 1..2)],
+    ] {
+        let code = body_with_lifetimes(lifetimes);
+        let error =
+            decode::verify_code_table(&table_of(vec![code])).expect_err("lifetimes out of order");
+        assert_eq!(
+            error,
+            decode::DecodeError::InlinedLifetimesOutOfOrder { index: 1 }
+        );
+        assert_eq!(
+            error.to_string(),
+            "inlined lifetime 1 is not past the one before it"
+        );
+    }
+}
+
+// spec: bytecode.wire.body
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn inlined_lifetimes_round_trip_through_the_code_table() {
+    let code = body_with_lifetimes(vec![lifetime(14..15, 0..1), lifetime(15..16, 0..2)]);
+    let mut writer = encode::Writer::new();
+    let mut table = symbols::Builder::new();
+    encode::encode_code_table(&mut writer, &[], std::slice::from_ref(&code), &mut table)
+        .expect("the table encodes");
+    let bytes = writer.into_bytes();
+    let mut reader = decode::Reader::new(&bytes);
+    let decoded =
+        decode::decode_code_table(&mut reader, &table.build()).expect("the table decodes");
+    assert_eq!(decoded.codes[0].inlined_lifetimes, code.inlined_lifetimes);
 }
 
 // spec: bytecode.verify.control-flow
@@ -21103,6 +21239,7 @@ fn code_header(
     writer.write_u32(0); // source.start
     writer.write_u32(0); // source.end
     writer.write_u32(0); // no statement_program_counter entries
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
 }
 
