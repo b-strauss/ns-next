@@ -105,14 +105,14 @@
 > the shipped frames as library frames ("The JetBrains plugin"); none
 > of it adds to the hot path of a program run without a debugger ("What
 > stage 5 moved"). Everything else is planned: hot swap,
-> edit-and-continue and `ActivationMirror` (stage 6) ("Planned: the
+> edit-and-continue and `ActivationMirror` (stage 6) ("The
 > order of building it"). The
 > design rests on nineteen decisions, eighteen made with the user, nine
 > on 2026-11-10, stage 2's six and stage 3's two on 2026-11-12 and the
 > MCP server's sessions on 2026-11-22, and one, the claim of the MCP
 > server's files, in that batch's plan ("The decisions"), on the
 > mechanisms they imply, stage 4's questions among them, decided on
-> 2026-11-14 ("Planned: the mechanisms"), and leaves the
+> 2026-11-14 ("The mechanisms"), and leaves the
 > questions in "Open questions" to be decided. It builds on groundwork
 > that exists: reified activations and the activation stack, suspension
 > into frames, the statement→program-counter table, stable call-site
@@ -399,7 +399,7 @@ debugging API at the safepoint". What it and the later stages build on:
 
 ## The debugging API at the safepoint
 
-Stages 1 to 5 of the debugger ("Planned: the order of building it") are
+Stages 1 to 5 of the debugger ("The order of building it") are
 built: the VM's side of decisions 7 and 9 and of decision 1 but for
 `ActivationMirror`; the metadata of decisions 4, 5
 and 10 to 15, which give a stopped frame its name, its place and its
@@ -1576,13 +1576,6 @@ An object the debugger marks outlives its stop, held by the attachment
 until it is unmarked, as JDWP's `DisableCollection` holds an object id
 ("Marking objects"); a value is pinned past its stop in no other way --
 an id the IDE keeps names nothing at a later stop -- which is still open.
-Planned: a `ByteArray`'s and a `String`'s elements are read by the
-heap's accessors and paged; and a Newspeak
-collection (`List`, `Map`, `Set` of `CollectionsFactory.ns`), which shows
-its slots, is shown by a renderer that runs Newspeak code (`size`, `do:`,
-`printString`) as an evaluation ("Evaluation") under a limit of time and
-sends, skipping breakpoints as every evaluation does.
-
 Open: [issue 151](../issues/0151-values-view-has-no-renderer-for-newspeak-collection.md),
 the values view has no renderer for a Newspeak collection;
 [issue 152](../issues/0152-values-view-shows-no-elements-of-bytearray-or.md),
@@ -2600,7 +2593,7 @@ time, after the
 specification, the prior art (`prior-art/jdk`, `v8`, `opensmalltalk-vm`,
 `primordialsoup`, `newspeak`, `somns`) and the repository's invariants.
 Each states the choice and the reasons the alternatives were rejected; the
-mechanisms each implies are in "Planned: the mechanisms". Decisions 2,
+mechanisms each implies are in "The mechanisms". Decisions 2,
 3, 5, 7 to 19 are built; of decision 1 the debugging API and its first
 client, the DAP agent ("The debugging API at the safepoint"), without
 `ActivationMirror`; of decision 4 the tables, the stops at statement
@@ -3047,7 +3040,7 @@ uses, never a re-entry of the loop from Rust
 ([execution.md](execution.md), "No re-entry from Rust"). The debugger
 therefore needs no yield path out of `vm::run`; that remains the image's
 need, for a snapshot taken mid-execution
-([image-format.md](image-format.md), "Planned: suspend and resume").
+([image-format.md](image-format.md), "Suspend and resume").
 
 HotSpot's thread waits inside the runtime call that posts the JVMTI event,
 V8's embedder runs a message loop while paused (`runMessageLoopOnPause`,
@@ -3719,7 +3712,7 @@ to the name. The rule needs locks every client of the filesystem sees,
 which a network filesystem whose locks are local to each client breaks
 ("The MCP server", "The trace file").
 
-## Planned: the mechanisms
+## The mechanisms
 
 What building the decisions changes, found by checking them against the
 code and the invariants in `CLAUDE.md` in three reviews; each is part of the
@@ -3727,10 +3720,9 @@ design, not an option, unless it names an open question ("Open
 questions"). The mechanisms stages 1 and 2 built -- the poll words as
 atomics, the commands served while the program runs, reading the stack at
 a stop, compiling the metadata again and the values a stop holds -- are
-described in "The debugging API at the safepoint", with what of them is
-still planned; a mechanism below that stage 3, 4 or 5 built says so,
-and what of it is still planned, in its first line; one that says
-nothing is planned whole.
+described in "The debugging API at the safepoint"; a mechanism below that
+stage 3, 4 or 5 built says so in its first line, and what of a mechanism
+is not built stands in the issues its `Open:` paragraph names.
 
 ### Where the original lives
 
@@ -3903,8 +3895,8 @@ A restart and a forced return leave none: the stop that starts one goes
 on without paying the token it owes (`Served::Unwind`), since a restart
 does not pop its activation and would otherwise go past the one-shot at
 its first statement, and the step out a forced return begins drops the
-token it sets for the frame on top, which the unwind pops. Planned:
-edit-and-continue drops it explicitly too. Breakpoints an
+token it sets for the frame on top, which the unwind pops. What
+edit-and-continue does with it is open ([issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md)). Breakpoints an
 evaluation goes past neither consume nor drop it: the arm decides so
 before it takes the tokens (`Breakpoints::evaluating`), and the stop
 names the top frame afresh once the evaluation is over, the suspend
@@ -4435,7 +4427,7 @@ assignable"` or `"a ^ cannot leave an evaluation"`.
   on. `Event::Stopped` is sent once per stop, `Event::Evaluated` once per
   evaluation. While the evaluation runs a safepoint serves the commands
   queued meanwhile, and a pause aborts it ("Aborting" below). The variant
-  is named in [image-format.md](image-format.md), "Planned: suspend and
+  is named in [image-format.md](image-format.md), "Suspend and
   resume", for completeness; no image is written while an evaluation runs,
   so it is never encoded, and the encoder, which writes dead frames only,
   has no match over continuations.
@@ -5413,55 +5405,6 @@ refused leaves the program stopped where it was, nothing begun.
 
 ### Hot swap and edit-and-continue
 
-- **Hot swap** is the MirrorBuilder's install of the changed classes of a
-  saved module: the agent compares the module's new text with each
-  declaration's text, stages the changed declarations through builders and
-  installs them atomically. What the install cannot do -- a shipped class,
-  a superclass change, nested classes added, replaced or removed
-  ([issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)) --
-  is refused as a whole and reported, as IntelliJ reports a schema change
-  it cannot apply. Breakpoints are set again on the new bodies by source
-  position.
-- **Edit-and-continue** recompiles the edited method -- new instructions,
-  new register count, new statement table -- and moves its activations
-  onto the new code. The top activation goes on at a statement boundary:
-  its current statement restarts, or its first. A pending activation,
-  stopped mid-statement in a send, is restarted at its current statement
-  or its first; every frame above it is unwound first, its `ensure:` blocks
-  run. Statements of the old and the new body are matched by source, not
-  by index; values move by name through both bodies' variable tables, a
-  variable that moved between a register and the indirection vector
-  included; added locals start `nil`. A variable a live closure of the
-  activation shares through the indirection vector keeps the same vector
-  object, and one a live closure copied cannot move into a vector; an edit
-  that would need either is applied by unwinding the activation and
-  restarting it at its first statement, or refused. A running activation is an entry in
-  a stack where an entry in the middle cannot grow, so it is divorced into
-  a newly allocated, larger frame object, every reference to the old frame
-  rewritten through the bulk forward behind `become:`
-  (`Heap::forward_identity`) -- which has no `may_be_forwarded` lock of
-  its own and rewrites every object, the stack's words, the side tables of
-  suspended activations and continuations -- pending unwinds among them --
-  and the host roots, the agent's `Root`s among them, while
-  `world::forward_identity` forwards the step roots, `Mutator.depth_reserve`
-  among them; the debugger forwards only handles it holds outside these,
-  and the object forwarded to must never have been hashed. Its callers are
-  the mirror leaf and the install; the debugger becomes a third (the
-  sentence in `Heap::forward_identity`'s doc that names one caller is
-  stale already) -- the new frame allocated old and born
-  remembered, and execution continues from the new frame as from any
-  suspended one, resumed onto the stack when something returns into it
-  ([execution.md](execution.md), "Suspending and resuming";
-  [object-model.md](object-model.md), "The object layout"). That is the
-  same move as forcing a frame out of optimized code, one level down.
-  Activations of the old body's blocks keep running the old block code.
-  Cog forces the contexts running a changed method back to bytecode
-  program counters the same way (`primitiveVoidVMStateForMethod`,
-  `widowOrForceToBytecodePC`, `opensmalltalk-vm/src/spur64.cog/cointerp.c:28733`,
-  `:25937`), and Primordial Soup restarts a frame in the method looked up
-  afresh (`restart:withLookup:` and `lookupNewMethod:`,
-  `primordialsoup/newspeak/Mirrors.ns:2325-2337`, `:2307-2315`).
-
 Open: [issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
 a saved module's text cannot be hot-swapped into a running program from
 the debugger;
@@ -6186,27 +6129,13 @@ be a thread of its own ([liveness-and-reflection.md](liveness-and-reflection.md)
 
 ### The time a step took
 
-The agent measures the wall time from the resume to the stop, minus the
-time it spent serving commands meanwhile, and sends it with the `stopped`
-event, which the plugin shows inline as IntelliJ does. It is planned in
-no stage yet (decided with the user on 2026-11-15): neither stage 5 nor
-stage 6 builds it ("Planned: the order of building it").
-
 Open: [issue 148](../issues/0148-time-step-took-is-not-shown-inline.md),
 the time a step took is not shown inline.
 
 ## Open questions
 
-Raised by the reviews of these decisions and of stage 1; each is to be
-decided with the user, one at a time, before the stage that needs it.
-The proposal is a proposal.
-
-- **Watchpoints on slots.** Whether a slot's reads and writes can be
-  breakpoints. Own-slot accesses are inline instructions, and machine code
-  stores with an inline barrier, so a watchpoint needs every body that
-  accesses the slot patched, or its layout level marked. Proposal: patch
-  the own-slot instructions of the slot's level, found through the
-  metadata.
+Open: [issue 400](../issues/0400-whether-a-slot-can-be-a-breakpoint.md),
+whether a slot's reads and writes can be breakpoints is undecided.
 
 ## The MCP server
 
@@ -7067,10 +6996,10 @@ breakpoint over a scripted agent and stops at a temporary one with the
 real runtime (`NewspeakBreakpointTypesTest`;
 [editor-support.md](editor-support.md), "Plugin testing and gates").
 
-Planned: the plugin will add, over that client, a hot-swap action on the
-agent's own requests, and inline values and step times.
-
-Open: [issue 149](../issues/0149-plugin-shows-no-variable-values-inline-in-editor.md),
+Open: [issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
+a saved module's text cannot be hot-swapped into a running program from
+the debugger; [issue 148](../issues/0148-time-step-took-is-not-shown-inline.md), the time a step took is not shown inline;
+[issue 149](../issues/0149-plugin-shows-no-variable-values-inline-in-editor.md),
 the plugin shows no variable values inline in the editor;
 [issue 171](../issues/0171-an-unverified-method-breakpoint-warns-at-every-resend.md),
 an unverified method breakpoint warns at every resend;
@@ -7085,9 +7014,9 @@ only;
 [issue 283](../issues/0283-plugin-debugger-test-timed-out-once-under-load.md),
 a plugin debugger test timed out once under load.
 
-## Planned: the order of building it
+## The order of building it
 
-Stage 6 remains. Stage 1, the
+**Partial:** stage 6 remains (below). Stage 1, the
 debugging API at the safepoint -- stopping, the command channel and the
 commands served while running, the atomic poll words and pause, the
 deoptimization of a stop at a poll of optimized code in every build, the
@@ -7117,13 +7046,12 @@ server"). The stages keep their numbers, which the text above refers
 to.
 
 6. Hot swap, then edit-and-continue of running activations;
-   `ActivationMirror` for programs.
-
-After stage 6: attaching to an `ns-next` started without `--debug`,
-through a trigger of each platform's -- a signal on POSIX, a named event
-on Windows -- that starts the agent, as the JVM's Attach API does, and an
-authentication that has no secret from the launch (decided with the user
-on 2026-11-16; its own questions are decided then).
+   `ActivationMirror` for programs
+   ([issue 1](../issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md),
+   [issue 9](../issues/0009-edit-and-continue-of-running-activations-is-not.md),
+   [issue 188](../issues/0188-no-mirror-reaches-an-activation-or-a-thread.md)).
+   Decided with the user on 2026-11-11: the debugger goes on before road
+   step 9 resumes.
 
 Open: [issue 150](../issues/0150-debugger-cannot-attach-to-ns-next-started-without.md),
 the debugger cannot attach to an `ns-next` started without `--debug`.

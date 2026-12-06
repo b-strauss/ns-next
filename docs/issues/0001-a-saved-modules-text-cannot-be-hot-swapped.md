@@ -20,7 +20,7 @@ debugger's stage 6 -- hot swap, then edit-and-continue of running
 activations ([issue 9](0009-edit-and-continue-of-running-activations-is-not.md)), and `ActivationMirror` for programs
 ([issue 188](0188-no-mirror-reaches-an-activation-or-a-thread.md)) -- decided with the user on 2026-11-11: the
 debugger goes on before road step 9 resumes
-([debugger.md](../design/debugger.md), "Planned: the order of building
+([debugger.md](../design/debugger.md), "The order of building
 it"). Hot swap is split into three batches, the complete install, hot
 swap in the debugger and developing in an empty world ([issue 2](0002-a-whole-application-cannot-be-developed-in-the.md));
 the first is built (2026-11-27;
@@ -76,7 +76,7 @@ running frames in the old code
 
 ### Where
 
-- [debugger.md](../design/debugger.md), "Hot swap and edit-and-continue", "Exceptions", "Planned: the order of building it"
+- [debugger.md](../design/debugger.md), "Hot swap and edit-and-continue", "Exceptions", "The order of building it"
 - [liveness-and-reflection.md](../design/liveness-and-reflection.md), "The complete install"
 - `interpreter/install.rs`, `interpreter/edit.rs`
 - `crates/ns-cli/src/debug/` (the DAP agent), `crates/ns-cli/src/mcp/`, `editors/jetbrains/` (the plugin's debugger)

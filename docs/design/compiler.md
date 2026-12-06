@@ -828,22 +828,6 @@ in the measurement ([execution.md](execution.md), "What leaf inlining
 moved"), and moving the fallback out of line is a follow-up rather than
 something the numbers demand.
 
-**Planned: inverting the branch sense to drop the `Jump`.** An out-of-line
-fallback block is not the cheaper form -- it would make `statement_program_counter`
-ranges non-contiguous. The cheaper form inverts what `target` means:
-`IntegerBinary` would jump to `target` on *success*, landing past the send,
-and fall through into the immediately following `SendPublic` when it
-declines. `vm::run` polls a safepoint only on a backward jump (`target <=
-program_counter`), so the forward jump costs no safepoint, and the hot path
-becomes one dispatch with no `Jump` instruction at all. **This requires
-retiring tag 33 and taking the next free instruction tag (41 today, per
-`image/opcodes.rs`) for the changed instruction**, because the
-meaning of `target` changes and a stale artifact would otherwise decode into
-a different, perfectly valid program and run it silently
-(`r[bytecode.wire.tag-assigned-once]`).
-`patch_target`, `finish`, `jump_target`, `check_shape` and `no_branch` need
-no change, because the field itself is unchanged.
-
 **Testing.** The paths the guard declines are pinned by recorded answers,
 since a fast path that quietly answered where the primitive would have
 raised passes every other test there is.

@@ -97,11 +97,25 @@ index is current.
 | [380](0380-nested-inlined-conditionals-compile-to-code-that-doubles.md) | Nested inlined conditionals compile to code that doubles with each level | bug | compiler | P1 |
 | [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
 | [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
+| [3](0003-optimized-code-makes-no-frame-object-for-an.md) | Optimized code makes no frame object for an inlined activation and no non-local return into an inlined home | enhancement | jit | P2 |
 | [6](0006-resolver-limit-of-1-024-clauses-has-no.md) | The resolver's limit of 1,024 `<:` clauses has no rule in the language chapters | specification | compiler | P2 |
 | [9](0009-edit-and-continue-of-running-activations-is-not.md) | Edit-and-continue of running activations is not built | enhancement | debugger, interpreter, jit, memory | P2 |
+| [13](0013-a-block-the-interpreter-pushes-itself-pays-the.md) | A block the interpreter pushes itself pays the bridge into its machine code | performance | jit, interpreter | P2 |
+| [15](0015-a-leaf-call-decides-its-send-again-and.md) | A leaf call decides its send again and finds its call site by a hash lookup | performance | jit, interpreter | P2 |
+| [23](0023-linux-aarch64s-stress-modes-the-code-zones-bsd.md) | Linux AArch64's stress modes, the code zone's BSD paths and a missing instruction-cache flush run under no gate | missing-test | jit, memory, tooling | P2 |
+| [30](0030-road-step-8s-fourth-stage-left-the-stubs.md) | Road step 8's fourth stage left the stubs, the barrier and the reclamation partly untested | missing-test | jit, memory | P2 |
+| [33](0033-the-architecture-scan-misses-a-register-built-directly.md) | The architecture scan misses a register built directly, re-exported or aliased outside `jit/` | missing-test | jit, tooling | P2 |
+| [35](0035-the-miss-leaf-counts-an-entry-the-interpreter.md) | The miss leaf counts an entry the interpreter counts again | bug | jit | P2 |
+| [36](0036-the-cells-and-the-application-ids-verification-is.md) | The cells' and the application ids' verification is loose in two places | missing-test | jit | P2 |
+| [41](0041-road-step-8s-third-stage-left-the-overflow.md) | Road step 8's third stage left the overflow depth, transfers, safepoints at compiled pushes and the miss leaf's stack use untested | missing-test | jit | P2 |
 | [46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md) | The optimizing tier keeps no number unboxed and has no raw area | enhancement | jit, memory | P2 |
+| [47](0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md) | Polymorphic and megamorphic sites count no receiver frequencies | enhancement | jit, interpreter | P2 |
+| [48](0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md) | The optimizing compiler runs synchronously at the safepoint, on no thread of its own | enhancement | jit | P2 |
 | [49](0049-the-optimizing-tier-has-no-escape-analysis-and.md) | The optimizing tier has no escape analysis and no late inlining, so a value object is always allocated | enhancement | jit, memory | P2 |
 | [50](0050-the-optimizing-tier-has-no-range-analysis.md) | The optimizing tier has no range analysis | enhancement | jit | P2 |
+| [56](0056-the-optimizing-tiers-first-stage-left-test-gaps.md) | The optimizing tier's first stage left test gaps | missing-test | jit | P2 |
+| [58](0058-about-one-nbody-run-in-thirty-five-is.md) | About one NBody run in thirty-five is slow since its `do:` block is eliminated | investigation | jit | P2 |
+| [68](0068-no-gate-runs-the-stress-modes-in-pairs.md) | No gate runs the stress modes in pairs | missing-test | tooling, jit | P2 |
 | [82](0082-call-from-machine-code-into-callee-without-machine.md) | A call from machine code into a callee without machine code is a full exit | performance | jit, interpreter, memory | P2 |
 | [83](0083-array-new-leaves-machine-code-through-two-leaf.md) | `Array new:` leaves machine code through two leaf calls | performance | jit, library | P2 |
 | [84](0084-string-runs-through-a-leaf.md) | `String`'s `,` runs through a leaf | performance | jit, library | P2 |
@@ -231,13 +245,68 @@ index is current.
 | [371](0371-codegen-gate-does-not-see-what-fat-lto.md) | The codegen gate does not see what fat LTO inlines | bug | tooling | P2 |
 | [386](0386-strings-go-through-codepoints-where-packed-words-could.md) | Strings go through `CodePoints` where the packed words could serve directly | performance | memory, library | P2 |
 | [399](0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md) | Going on from an uncaught `MessageNotUnderstood` ends the run | enhancement | debugger, plugin, library | P2 |
+| [402](0402-optimized-code-fixes-no-inherited-slot.md) | Optimized code fixes no inherited slot, `self` send or outer walk's structure | enhancement | jit | P2 |
+| [403](0403-no-stress-mode-switches-at-the-first-back-jump.md) | No stress mode switches into optimized code at the first back jump | missing-test | jit | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
 | [8](0008-many-vm-invariants-bundle-several-clauses-under-one.md) | Many VM invariants bundle several clauses under one identifier | specification | tooling | P3 |
+| [10](0010-whether-a-send-calls-through-its-cache-cell.md) | Whether a send calls through its cache cell or through a patched direct call is unmeasured | investigation | jit | P3 |
+| [11](0011-the-code-zones-default-size-of-16-mib.md) | The code zone's default size of 16 MiB is a first guess | investigation | jit, memory | P3 |
+| [12](0012-without-allocation-a-rarely-exiting-body-still-spends.md) | Without allocation, a rarely exiting body still spends a bounded share interpreted | performance | jit | P3 |
+| [14](0014-a-call-refused-at-the-depth-bound-is.md) | A call refused at the depth bound is counted by no exit budget | performance | jit, interpreter | P3 |
+| [16](0016-jitentered-is-cold-though-every-push-of-a.md) | `jit::entered` is `#[cold]` though every push of a compiled body that is no send enters through it | performance | jit | P3 |
+| [17](0017-the-cut-exits-at-every-unwind-marker-and.md) | The cut exits at every unwind marker and calls a leaf per frame it passes | performance | jit | P3 |
+| [18](0018-a-cell-of-a-body-an-exhausted-zone.md) | A cell of a body an exhausted zone holds calls the miss leaf on every hit | performance | jit | P3 |
+| [19](0019-a-body-shared-by-two-interpreters-would-be.md) | A body shared by two interpreters would be compiled again at every switch between their zones | performance | jit | P3 |
+| [20](0020-loadframeregister-has-no-unchecked-variant.md) | `load_frame_register` has no unchecked variant | code-quality | jit | P3 |
+| [21](0021-the-idioms-scratch-register-is-guarded-by-a.md) | The idioms' scratch register is guarded by a `debug_assert!` alone | code-quality | jit | P3 |
+| [22](0022-a-panic-inside-a-leaf-aborts-the-process.md) | A panic inside a leaf aborts the process, so a debug build's dead-register read there ends the whole test run | code-quality | jit | P3 |
+| [24](0024-aarch64s-speed-is-unmeasured.md) | AArch64's speed is unmeasured | investigation | jit | P3 |
+| [25](0025-windows-on-arm-runs-interpreted.md) | Windows on ARM runs interpreted | enhancement | jit, memory | P3 |
+| [26](0026-mapcode-is-an-unsafe-fn-its-safety-section.md) | `map_code` is an `unsafe fn` its safety section does not need, and two smaller leftovers | code-quality | memory, jit | P3 |
+| [27](0027-a-rarely-taken-path-in-machine-code-costs.md) | A rarely taken path in machine code costs an exit | performance | jit | P3 |
+| [28](0028-the-exit-decay-and-the-revival-walk-whole.md) | The exit decay and the revival walk whole tables | performance | jit | P3 |
+| [29](0029-the-jits-statistics-count-other-events-than-their.md) | The JIT's statistics count other events than their names say, and no line prints the decommits | code-quality | jit, tooling | P3 |
+| [31](0031-heapmachinewordcountbits-relies-on-a-guard-and-a-format.md) | `Heap::machine_word_count_bits` relies on a guard and a format both encoding as 0 | code-quality | memory | P3 |
+| [32](0032-a-compaction-and-a-site-slide-write-pages.md) | A compaction and a site slide write pages just before they are given back | performance | jit, memory | P3 |
+| [34](0034-a-frames-compiled-bit-outlives-the-stop-in.md) | A frame's compiled bit outlives the stop in machine code its documentation names | code-quality | jit, interpreter | P3 |
+| [37](0037-the-polymorphic-stub-jumps-to-any-entry-but.md) | The polymorphic stub jumps to any entry but its own on a `VACANT_GUARD` cell | code-quality | jit | P3 |
+| [38](0038-a-non-private-lexical-site-computes-n-on.md) | A non-private lexical site computes N on every guard mismatch | performance | jit, interpreter | P3 |
+| [39](0039-a-switch-gives-up-one-resumption-just-after.md) | A switch gives up one resumption just after a served collection | performance | jit, interpreter | P3 |
+| [40](0040-the-depth-words-rest-on-convention.md) | The depth words rest on convention | code-quality | jit, interpreter | P3 |
+| [42](0042-three-comments-of-the-jits-third-stage-say.md) | Three comments of the JIT's third stage say less or other than the code | documentation | jit, library | P3 |
 | [43](0043-the-stress-verification-of-every-cell-makes-the.md) | The stress verification of every cell makes the slowest golden 32% slower under the scavenge stress mode | performance | jit, tooling | P3 |
+| [44](0044-the-jits-third-stage-left-four-trivial-cleanups.md) | The JIT's third stage left four trivial cleanups | code-quality | jit, memory | P3 |
+| [45](0045-the-jits-third-stage-left-four-smaller-costs.md) | The JIT's third stage left four smaller costs | performance | jit, interpreter, memory | P3 |
+| [51](0051-optimized-code-takes-no-immediate-literal-as-an.md) | Optimized code takes no immediate literal as an operand | performance | jit | P3 |
+| [52](0052-optimized-code-does-not-fuse-a-smallinteger-comparison.md) | Optimized code does not fuse a `SmallInteger` comparison with the branch that tests it | performance | jit | P3 |
+| [53](0053-a-fast-paths-merge-writes-back-and-reloads.md) | A fast path's merge writes back and reloads every dirty binding on its fallback way | performance | jit | P3 |
+| [54](0054-the-optimizing-tiers-first-stage-left-three-unmeasured.md) | The optimizing tier's first stage left three unmeasured costs | performance | jit | P3 |
+| [55](0055-two-rules-of-optimized-codes-emission-are-not.md) | Two rules of optimized code's emission are not checked by a debug build | code-quality | jit | P3 |
+| [57](0057-the-recompilee-walk-never-takes-a-home-with.md) | The recompilee walk never takes a home with a loop of its own | performance | jit | P3 |
+| [59](0059-one-of-mandelbrots-nine-steady-state-medians-was.md) | One of Mandelbrot's nine steady-state medians was slow | investigation | jit | P3 |
+| [60](0060-a-block-handed-on-through-a-local-loses.md) | A block handed on through a local loses its inlining bonus | performance | jit | P3 |
+| [61](0061-valueofparameter-and-cullparameter-stay-sends-and-weigh-as.md) | `ValueOfParameter` and `CullParameter` stay sends and weigh as cheap as an accessor | performance | jit | P3 |
+| [62](0062-a-debug-builds-allocation-verification-takes-a-quarter.md) | A debug build's allocation verification takes a quarter to a third of its optimizing compiles | performance | jit, tooling | P3 |
+| [63](0063-a-copy-past-dispatchingrows-is-reached-by-no.md) | A copy past `DISPATCHING_ROWS` is reached by no `super` or private lexical send | performance | jit | P3 |
+| [64](0064-an-inlined-loop-conditions-non-boolean-path-keeps.md) | An inlined loop condition's non-Boolean path keeps its exit | performance | jit | P3 |
+| [65](0065-a-bodys-budget-and-a-sites-trapped-bit.md) | A body's budget and a site's trapped bit are shared by every key of the body | performance | jit | P3 |
+| [66](0066-a-method-bodys-keyed-copies-are-searched-linearly.md) | A method body's keyed copies are searched linearly | performance | jit, memory | P3 |
+| [67](0067-speculations-tests-run-long-under-stress-pairs-skip.md) | Speculation's tests run long under stress pairs, skip a pin, or cannot fail on their own | missing-test | jit, tooling | P3 |
+| [69](0069-a-builtin-classs-accessor-a-block-activating-quick.md) | Outer sends of fixed structure, a builtin class's accessor, a block-activating quick method and a checked arm are sent, not expressed | performance | jit | P3 |
+| [70](0070-a-lazy-slots-getter-and-with-a-future.md) | A lazy slot's getter and `==` with a future trap again at every such instance | performance | jit | P3 |
+| [71](0071-the-barrier-of-an-inlined-setter-or-atput.md) | The barrier of an inlined setter or `at:put:` calls its leaf out of line and spills every live value | performance | jit, memory | P3 |
+| [72](0072-an-optimized-caller-is-never-recompiled-to-inline.md) | An optimized caller is never recompiled to inline a callee that became hot later | performance | jit | P3 |
+| [73](0073-a-poll-whose-entry-cannot-restore-a-value.md) | A poll whose entry cannot restore a value keeps the full exit | performance | jit | P3 |
+| [74](0074-a-sites-trapped-bit-conflates-a-never-run.md) | A site's trapped bit conflates a never-run site's trap with a failed check | performance | jit | P3 |
 | [75](0075-an-integerbinary-with-a-mixed-operation-answers-no.md) | An `IntegerBinary` with a mixed operation answers no known kind | performance | jit | P3 |
 | [76](0076-whether-pointer-compression-pays-is-unmeasured.md) | Whether pointer compression pays is unmeasured | research | memory, jit | P3 |
+| [77](0077-tagged-arithmetic-does-not-use-lea.md) | Tagged arithmetic does not use `lea` | performance | jit | P3 |
+| [78](0078-a-comparison-whose-value-is-stored-or-answered.md) | A comparison whose value is stored or answered is made `true` or `false` by a jump | performance | jit | P3 |
+| [79](0079-allocation-does-not-prefetch-the-lines-past-the.md) | Allocation does not prefetch the lines past the bump pointer | performance | jit, memory | P3 |
+| [80](0080-a-large-object-is-filled-with-nil-store.md) | A large object is filled with `nil` store by store | performance | jit, memory | P3 |
+| [81](0081-the-runtimes-hash-tables-do-not-hash-with.md) | The runtime's hash tables do not hash with `crc32` | performance | jit, memory | P3 |
 | [85](0085-optimizing-tier-inlines-no-factory-initializer-or-nested.md) | The optimizing tier inlines no factory, initializer or nested class's accessor | performance | jit | P3 |
 | [86](0086-several-sends-still-leave-machine-code-after-profile.md) | Several sends still leave machine code after the profile's findings, none looked into | investigation | jit, library, memory | P3 |
 | [87](0087-bit-operations-stubs-shift-without-bmi2-shlx-sarx.md) | The bit operations' stubs shift without BMI2's `shlx`, `sarx` and `lzcnt` | performance | jit | P3 |
@@ -412,4 +481,6 @@ index is current.
 | [396](0396-six-golden-proposals-from-2026-09-18-audits.md) | Six golden proposals from the 2026-09-18 audits are not built | missing-test | syntax, library | P3 |
 | [397](0397-two-converted-representation-citations-break-across-lines.md) | Two "Converted representation" citations break across lines | documentation | compiler, jit | P3 |
 | [398](0398-project-reaches-its-modules-through-manifest-app-ns.md) | `a_project_reaches_its_modules_through_the_manifest/App.ns`'s comment claims more than the golden pins | documentation | tooling | P3 |
+| [400](0400-whether-a-slot-can-be-a-breakpoint.md) | Whether a slot's reads and writes can be breakpoints is undecided | design-question | debugger, jit | P3 |
+| [401](0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md) | The debugger reads an inlined activation only after an exit | enhancement | debugger, jit | P3 |
 <!-- end index -->

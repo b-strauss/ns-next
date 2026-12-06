@@ -42,7 +42,7 @@
 > projects"; [developer-tool.md](developer-tool.md), "Stage 3: the
 > developer tool in the IDE").
 > Range formatting, formatting on type, go to definition, find usages and
-> further platforms are planned ("Planned later").
+> further platforms are open ("What comes later").
 
 Without a plugin, editing `.ns` files in a JetBrains IDE means editing plain
 text. This document describes the editor support that replaces it: syntax
@@ -101,7 +101,7 @@ no machine-specific paths.
 
 **Out of scope, for now.** Navigation (go to definition, find usages),
 completion, and formatting a range or as you type. Each is described under
-"Planned later", with what it would need.
+"What comes later", with the issue that holds what it would need.
 
 ## Architecture
 
@@ -2610,20 +2610,7 @@ stage 4 of the debugger leaves four plugin cases untested;
 [issue 362](../issues/0362-the-editor-ide-path-has-no-automated-test.md),
 the editor's IDE path has no automated test.
 
-## Planned later
-
-- **Range formatting and formatting on type.** `textDocument/rangeFormatting`
-  and `textDocument/onTypeFormatting`, for the selection or the line just
-  typed. The printer lays out a whole module from its tree, so a range
-  needs the enclosing members printed and only their edit answered, and a
-  half-typed line does not parse at all, which the printer refuses
-  ([formatting.md](formatting.md), "What is deliberately not done").
-- **Navigation.** Go to definition and find usages need an AST for a file
-  that does not parse, while it is typed; the fault-tolerant parse exists
-  ([frontend.md](frontend.md), "Recovery"). What remains is `definition` and
-  `references` in the server.
-- **More platforms.** A CI build producing the other five binaries into
-  `bin/<os>-<arch>/`. The repository has no CI yet.
+## What comes later
 
 Open: [issue 202](../issues/0202-language-server-has-no-range-formatting-and-no.md),
 the language server has no range formatting and no formatting on type;

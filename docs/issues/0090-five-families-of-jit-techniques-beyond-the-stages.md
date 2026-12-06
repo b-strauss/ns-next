@@ -13,7 +13,7 @@ related: [92, 240]
 
 **Further JIT techniques, options beyond the ten stages** (noted with
 the user on 2026-11-10 as options, none decided). The ten stages of
-"Planned: the optimizing JIT" already plan unboxed numbers, counting
+"The optimizing JIT" already plan unboxed numbers, counting
 at polymorphic sites, the compiler thread, partial escape analysis
 with late inlining and range analysis, and on-stack replacement into
 optimized code is built; a sea of nodes, a second optimizing tier now and Cranelift
@@ -43,7 +43,7 @@ a measurement on the programs of "Against Java and CPython":
   succeeded there, since a leaf that declines or fails keeps its
   fallback path.
 - **A better register allocator**: a graph-colouring or SSA-based one
-  (`regalloc2`, which "Planned: the optimizing JIT" keeps possible
+  (`regalloc2`, which "The optimizing JIT" keeps possible
   behind the same interface) if a measurement shows the linear scan
   limits the peak.
 - **Code in step with the collector**: a write barrier left out where
@@ -66,6 +66,6 @@ Strongtalk's and V8's line rather than extend it.
 
 ### Where
 
-- [execution.md](../design/execution.md), "Planned: the optimizing JIT", "Stages"
+- [execution.md](../design/execution.md), "The optimizing JIT", "Stages"
 - [execution.md](../design/execution.md), "On-stack replacement into optimized code"
 - `builtins/effect.rs`

@@ -16,7 +16,7 @@ related: [107]
 while the skipped activations stay reachable for the debugger, as §3.6's
 split between continuation and activation allows; how much is kept is
 for the design to settle ([execution.md](../design/execution.md),
-"Planned: tail calls, skipped but kept").
+"Tail calls, skipped but kept").
 
 ### Options
 
@@ -33,5 +33,5 @@ is never skipped.
 
 ### Where
 
-- [execution.md](../design/execution.md), "Planned: tail calls, skipped but kept"
+- [execution.md](../design/execution.md), "Tail calls, skipped but kept"
 - `r[semantics.gap.tail-calls]`

@@ -32,7 +32,8 @@
 > document keeps the mechanism, the reasoning and the history. The
 > decoder refuses a send, and a method record, whose argument count is
 > not its selector's ("Verification").
-> **Planned:** suspend and resume.
+> **Open:** suspend and resume
+> ([issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md)).
 > **Code:** `crates/ns-runtime/src/image/` — `mod.rs` (`package`, `snapshot`,
 > `load`), `encode.rs`, `decode.rs`, `mixins.rs`, `modules.rs`, `texts.rs`,
 > `shipped_names.rs`, `fingerprint.rs`, `symbols.rs`, `opcodes.rs`,
@@ -111,7 +112,7 @@ graph's one root is an application to be started. The image with heap state
 that liveness asks for ([liveness-and-reflection.md](liveness-and-reflection.md))
 is the same artifact written at another point of the same run --
 mid-execution rather than before `main:args:`, resumed rather than started
-("Planned: suspend and resume"). Bracha's position -- "Ideally, you have
+("Suspend and resume"). Bracha's position -- "Ideally, you have
 images and a binary format … what is important is that you do not have just
 an image" ([An Image Problem](https://gbracha.blogspot.com/2009/10/image-problem.html))
 -- is met the way upstream meets it: the deployment artifact is an image
@@ -1263,7 +1264,7 @@ snapshot.
 
 The mechanism exists because the liveness design requires a running world,
 including an open debugger session, to round-trip. What is missing to actually
-use it that way is control flow, not format; see "Planned: suspend and resume".
+use it that way is control flow, not format; see "Suspend and resume".
 
 ## Source
 
@@ -2864,7 +2865,7 @@ encoder refuses to package either ("Packaging" above).
 
 **A running world's image is trusted.** A started image holds no module
 instance and stays untrusted input. An image of a running world
--- a snapshot today, a suspended one later ("Planned: suspend and resume")
+-- a snapshot today, a suspended one later ("Suspend and resume")
 -- may hold frames of shipped code whose registers legitimately hold the
 kernel, a module instance or an `Activation`, and a crafted frame could pass
 one to the program's code. Such an image is loaded only when its host
@@ -2886,48 +2887,15 @@ the refusal of a level over a shipped class side prints the mixin as
 [issue 356](../issues/0356-encoder-refusal-of-class-record-without-metaclass-has.md),
 the encoder's refusal of a class record without a metaclass has no test.
 
-## Planned: suspend and resume
+## Suspend and resume
 
-An image cannot be taken mid-execution, and the obstacle is control flow rather
-than format. A reified frame is fully encoded, every running activation is an
-entry on the explicit activation stack ([execution.md](execution.md),
-"Activations"), and nothing a running computation does holds a Rust frame: the
-activation stack is its only copy, since sends do not recurse through the Rust
-call stack ([execution.md](execution.md), "The trampoline") and nothing
-re-enters the run loop from Rust ([execution.md](execution.md), "No re-entry
-from Rust"). What is missing is a yield path out of `vm::run`, a re-entry point
-that would continue a decoded frame at its `program_counter`, and an encoding
-for what each activation's `Continuation` carries in Rust: a nested class's
-`NestedClassCreation`, the unwind an `ensure:` block's return carries
-on (`Unwind`, holding a `PendingUnwind`: its target frame and whether it returns
-a value, restarts or terminates), the end of the run a VM error's `signal`
-returns into (`VmErrorSignalled`) and the instruction a future's forcing
-runs again (`Reexecute`) -- and, once the debugger evaluates expressions,
-the return of an expression it evaluates into its stop, named here for
-completeness: no
-image is written while an evaluation runs, so it is never encoded
-([debugger.md](debugger.md), "Evaluation"). An image records none of them today, and a
-suspended activation without its continuation would resume without the
-rest of the class creation, the unwind or the instruction it belongs to. The depth limit's
-reserve (`Mutator.depth_reserve`), a frame held while an error near the limit is
-signalled, would have to travel with the stack as well
-([execution.md](execution.md), "The depth limit"). Every reified frame has
-room for its registers, since a frame object is allocated with its code's
-full register count ([object-model.md](object-model.md), "The object
-layout"). Suspending the whole stack into its frames exists
-(`Heap::suspend_activations`, [execution.md](execution.md), "Suspending and
-resuming"), which is the same operation a debugger performs on the frames it
-touches — and the same operation upstream performs, since Cog flushes its
-stack zone to contexts (`divorceAllFrames`) before taking a snapshot — but
-what a suspended frame cannot hold lives in the heap's side table of
-suspensions, and an image carries nothing of it. An activation's
-`program_counter` being stored only at sends, `MakeClosure`,
-`NonLocalReturn` and as the run loop leaves for a safepoint is *not* an
-obstacle: a suspension happens only at a safepoint, where it is current.
+**Partial:** an image cannot be taken mid-execution yet
+([issue 143](../issues/0143-image-cannot-suspend-running-program-and-resume-it.md));
+what is built is the rule every frame an image carries keeps today.
 
 **Every frame an image carries has returned, and the decoder holds it to
 that** (decided with the user on 2026-10-24; [execution.md](execution.md),
-"Planned: JIT tiers"). The runtime resumes a frame only while it is
+"JIT tiers"). The runtime resumes a frame only while it is
 suspended, which its married word records and the decoder never writes, so
 a decoded frame is never married or resumed, and a `^` into a decoded home
 is `cannotReturn` whatever its record says
@@ -3353,14 +3321,6 @@ shipped world.
   source.
 
 ## Open questions
-
-- **Whether upstream strips source at packaging time.** A measurement of four
-  `.vfuel` artifacts concluded that nothing is stripped, ~44% long text runs in
-  each. `CompilerApp.ns`'s `keepSource: (appName = 'TestRunner')` shows a switch
-  that is false for every ordinary application, which sits in tension with that.
-  Both can be true — different toolchain, or the measured runs were selectors
-  rather than source — but the claim should be re-checked rather than left
-  standing.
 
 Open: [issue 198](../issues/0198-whether-upstream-strips-source-at-packaging-time-is.md),
 whether upstream strips source at packaging time is unsettled;

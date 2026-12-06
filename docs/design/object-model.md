@@ -2427,12 +2427,12 @@ road, each step landing green on its own:
      factory and the initializers run as code the compiler emits, as both
      references do ("Instantiation" above).
 7. **The execution model for compiled code** ([execution.md](execution.md),
-   "Planned: JIT tiers").
+   "JIT tiers").
    - **Between road steps 7 and 8, real Newspeak bodies for `whileTrue:`,
      `whileFalse:` and `do:`** -- built ([core-library.md](core-library.md),
      "Real bodies for control flow and `do:`").
 8. **A baseline JIT**, and
-9. **an optimizing JIT** ([execution.md](execution.md), "Planned: JIT tiers").
+9. **an optimizing JIT** ([execution.md](execution.md), "JIT tiers").
 
 ## The object layout
 

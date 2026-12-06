@@ -90,7 +90,7 @@ And from recent research, rarely in production:
 
 ### Where
 
-- [execution.md](../design/execution.md), "Planned: the optimizing JIT"
+- [execution.md](../design/execution.md), "The optimizing JIT"
 - [image-format.md](../design/image-format.md)
 - `CopyDependencies`, `jit::free_for_patch`
 - Further JIT techniques: [issue 90](0090-five-families-of-jit-techniques-beyond-the-stages.md)

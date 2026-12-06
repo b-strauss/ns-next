@@ -1213,7 +1213,7 @@ it would have covered the four re-entry paths without removing them. It was
 rejected because the paths were to go anyway — core-library's rule that a native
 must not call back into Newspeak, and suspension and the debugger, need them
 gone ([core-library.md](core-library.md), [image-format.md](image-format.md),
-"Planned: suspend and resume") — and with them gone, as they now are, Nova's
+"Suspend and resume") — and with them gone, as they now are, Nova's
 machinery would stand with nothing to root, its `unbind` a hole in the static
 guarantee.
 A `Scoped` value is also retained for the whole call, past its last use, which
@@ -2954,7 +2954,10 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   check of its room ([execution.md](execution.md), "The native stack
   carries the return addresses").
 
-Open: [issue 350](../issues/0350-reservation-prefix-growing-back-after-protect-readwrite-has.md),
+Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
+`map_code` is an `unsafe fn` its safety section does not need, and two
+smaller leftovers;
+[issue 350](../issues/0350-reservation-prefix-growing-back-after-protect-readwrite-has.md),
 `Reservation::prefix` growing back after `protect(ReadWrite)` has no
 test;
 [issue 367](../issues/0367-no-test-checks-accessible-words-end-after-reservation.md),
@@ -4080,6 +4083,11 @@ Cog's shape, in which an allocation only requests a collection, is the
 one followed here. It is also the shape the JIT tiers take over, as
 Cogit's `genPrimitiveNew` and `genCreateFullClosure:…` do in machine code
 (`cogitX64SysV.c:17412`, `:20080`).
+
+Open: [issue 79](../issues/0079-allocation-does-not-prefetch-the-lines-past-the.md),
+allocation does not prefetch the lines past the bump pointer;
+[issue 80](../issues/0080-a-large-object-is-filled-with-nil-store.md), a
+large object is filled with `nil` store by store.
 
 ### The fast path
 

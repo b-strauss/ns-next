@@ -12,7 +12,7 @@ related: [46]
 ### Motivation
 
 Road step 9's tenth and last stage, range analysis, is not built
-([execution.md](../design/execution.md), "Planned: the optimizing JIT",
+([execution.md](../design/execution.md), "The optimizing JIT",
 "Stages").
 
 ### Proposal
@@ -31,4 +31,4 @@ cited above as a warning.
 
 ### Where
 
-- [execution.md](../design/execution.md), "Planned: the optimizing JIT", "Numbers", "Stages"
+- [execution.md](../design/execution.md), "The optimizing JIT", "Numbers", "Stages"

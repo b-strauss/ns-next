@@ -631,19 +631,10 @@ and lowers to `Literal::Unbuilt(Unbuilt::PatternLiteral)`, which raises
 and `<l>` `Pattern literal: l`, and there is no `Pattern` class for either
 to reach (decision 6 there).
 
-**Planned (noted with the user on 2026-09-28): lower a pattern literal to
-the send §5.1.9 defines.** `<_>` becomes `Pattern wildcard`, `<l>` becomes
-`Pattern literal: l`, and a keyword pattern `<x: 1 y: ?z>` becomes
-`Pattern keywords: kws patterns: pats`, with `kws` the list of its keyword
-symbols and `pats` the list of its values -- `_`, a literal, a `?name`
-variable pattern or a nested pattern, each lowered the same way. `Pattern` is
-an implicit-receiver send, so whatever the environment binds it to answers:
-by default `Object`'s accessor to the library's class, and until a library
-provides one, a clean `doesNotUnderstand: #Pattern` instead of the gap's
-error. This needs a pattern AST in place of today's source text, which
-`parse_pattern_literal` already walks; the library side has prior art in the
-corpus, `corpus/modules/NSPatternMatching.ns` (`<val: ?y> => [ y ]`).
-Closing it closes the gap `r[semantics.gap.pattern]`.
+Open: [issue 141](../issues/0141-pattern-literal-signals-gap-pattern-matching-is-not.md),
+a pattern literal signals the gap, since pattern matching is not built;
+lowering it to the send §5.1.9 defines (noted with the user on
+2026-09-28) is the issue's proposal.
 
 The asynchronous send and the pattern literal each fail loudly where they
 run. Each is a gap of

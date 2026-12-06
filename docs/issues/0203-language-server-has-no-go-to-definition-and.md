@@ -12,6 +12,13 @@ origin: "From `editor-support.md`, \"Planned later\"."
 
 **Navigation** — go to definition, find usages — `definition` and `references` in the server, on the fault-tolerant parse that exists ([frontend.md](../design/frontend.md), "Recovery").
 
+### Proposal
+
+**Navigation.** Go to definition and find usages need an AST for a file
+that does not parse, while it is typed; the fault-tolerant parse exists
+([frontend.md](../design/frontend.md), "Recovery"). What remains is `definition` and
+`references` in the server.
+
 ### Where
 
 - [frontend.md](../design/frontend.md), "Recovery"

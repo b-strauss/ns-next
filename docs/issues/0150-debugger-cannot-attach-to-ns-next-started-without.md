@@ -10,8 +10,8 @@ origin: "The debugger's roadmap in `docs/OPEN-WORK.md`. Planned after the debugg
 
 ### Motivation
 
-After stage 6: attaching to an `ns-next` started without `--debug` ([debugger.md](../design/debugger.md), "Planned: the order of building it").
+After stage 6: attaching to an `ns-next` started without `--debug` ([debugger.md](../design/debugger.md), "The order of building it").
 
 ### Where
 
-- [debugger.md](../design/debugger.md), "Planned: the order of building it"
+- [debugger.md](../design/debugger.md), "The order of building it"

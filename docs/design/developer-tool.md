@@ -32,7 +32,7 @@ machine code and how the interpreter's sends went, by kind, site and
 receiver, delivered as sums at a host run's end and at each stop, and
 the plugin shows them in a Profile tab and at the sends ("The
 profile"; decisions 40 to 45). The shell is
-stage 4 ("Planned: the stages"). A profiler of time
+stage 4 ("Stage 4: the shell"). A profiler of time
 is not part of it
 ([issue 215](../issues/0215-there-is-no-profiler-measuring-time-per-method.md)).
 
@@ -2437,27 +2437,7 @@ batches; the plugin's `TraceRunTest`, `DecorationsTest`, `TabsTest`
 and `TracedRunEndToEndTest` the sums, the hint, the tab and a real
 run's counts.
 
-## Planned: the stages
+## Stage 4: the shell
 
-### Stage 4: the shell
-
-- `ns-next shell [program]`: reads inputs from standard input, an input
-  continuing while the parser finds it incomplete; prints each value's
-  `printString`, or the error, and goes on.
-- The workspace: an instance whose class holds a slot per workspace
-  variable and `platform`; with a program given, the module declaration by
-  its name.
-- An input runs under the depth limit and its reserve like any program
-  code, and an unhandled error ends the input, not the shell.
-
-## Open questions
-
-Each is decided in its stage's plan.
-
-- **Stage 4:** how an input is compiled -- a method on the workspace's
-  mixin, as the Newspeak IDE does, or a block over a top-level activation
-  (`FrameKind::TopLevel`) -- and how a new workspace variable becomes a
-  slot (an atomic edit through `interpreter/edit.rs` and `install.rs`, or
-  a workspace class rebuilt); whether earlier results are named (`r1`,
-  `r2`, as `newspeak/AI_IDE_Support.ns:4482-4483` does); how an
-  interrupt stops a running input; line editing without a new dependency.
+Open: [issue 216](../issues/0216-developer-tool-stage-4-ns-next-shell-is.md),
+the developer tool's stage 4, `ns-next shell`, is not built.

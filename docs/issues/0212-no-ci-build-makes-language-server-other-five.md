@@ -14,6 +14,11 @@ origin: "From `editor-support.md`, \"Planned later\"."
 
 Checked 2026-12-06: the item's "the repository has no CI" is stale -- `.github/workflows/tests.yml` and the other workflows exist -- but none builds the plugin's bundled `bin/<os>-<arch>/` binaries (`ServerBinaryLocator.kt` looks them up there).
 
+### Proposal
+
+**More platforms.** A CI build producing the other five binaries into
+`bin/<os>-<arch>/`. The repository has no CI yet.
+
 ### Where
 
 - `bin/<os>-<arch>/`

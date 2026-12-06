@@ -39,7 +39,9 @@
 > trees and code ids nothing names, the caches' ranges -- so a program
 > that edits and installs in a loop keeps its tables at a bounded size,
 > road step 5b2c ("What the id has to carry").
-> **Planned:** actors; the debugger and edit-and-continue are
+> **Open:** actors
+> ([issue 196](../issues/0196-there-are-no-actors-asynchronous-send-signals-gap.md));
+> the debugger and edit-and-continue are
 > [debugger.md](debugger.md)'s, whose first three stages are built: the
 > debugging API at the safepoint -- pausing a running program from
 > another thread, reading its stack and values, continuing and
@@ -1326,7 +1328,7 @@ the user on 2026-11-22 (1 to 8) and 2026-11-27 (8's interface, 9, 10 and
    text, and loads it back obsolete with no enclosing mixin
    (`Heap::make_loaded_obsolete`), so a running world with its heap stays
    serializable ([image-format.md](image-format.md), "Edited programs in
-   the image"; "Planned: suspend and resume"); a loaded obsolete class's
+   the image"; "Suspend and resume"); a loaded obsolete class's
    reflected name is its own, `Inner`.
 4. **A rename keeps the class's identity**, after Primordial Soup's
    `ClassHeaderBuilder>>name:` (`Mirrors.ns:764-798`): a new name in the
@@ -1907,7 +1909,7 @@ path — not from whole-program ahead-of-time assumptions, which liveness forbid
 anyway. The tiers are road steps 7 to 9
 ([object-model.md](object-model.md), "Planned: the road to a
 high-performance VM";
-[execution.md](execution.md), "Planned: JIT tiers"), after the object
+[execution.md](execution.md), "JIT tiers"), after the object
 layout, generations and inline allocation that compiled code builds on.
 
 - **Tier 0 — interpreter.** Always correct, always the deopt and snapshot target.
@@ -1917,10 +1919,10 @@ layout, generations and inline allocation that compiled code builds on.
 - **Tier 2 — optimizing JIT.** Speculative inlining driven by IC feedback, escape
   analysis, unboxing, guarded by deopt (road step 9, designed, its
   first two stages, the foundation and speculation without inlining,
-  built; [execution.md](execution.md), "Planned: the optimizing JIT",
+  built; [execution.md](execution.md), "The optimizing JIT",
   "The optimizing tier's foundation", "Speculation").
 - **Deopt metadata** — safepoint ↔ machine-code position ↔ abstract interpreter
-  state, under the contract of [execution.md](execution.md), "Planned: the
+  state, under the contract of [execution.md](execution.md), "The
   deoptimization contract": every observer runs after machine code's exit to
   the run loop (`r[vm.machine.observers-after-exit]`), which materializes every
   compiled frame as interpreted ones.

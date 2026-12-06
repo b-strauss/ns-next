@@ -5985,9 +5985,9 @@ ceilings; a private nested class's cached field for a subclass instance;
 
 Plan: [resuming-frames](superpowers/plans/2026-10-24-0140-resuming-frames.md);
 [execution.md](design/execution.md), "Suspending and resuming",
-"Unwinding", "Planned: JIT tiers"; [memory.md](design/memory.md), "Frames,
+"Unwinding", "JIT tiers"; [memory.md](design/memory.md), "Frames,
 the activation stack and the marriage", "What the collector traces";
-[image-format.md](design/image-format.md), "Planned: suspend and resume".
+[image-format.md](design/image-format.md), "Suspend and resume".
 
 Decided with the user on 2026-10-24: road step 7 is cut into four parts,
 7b, 7a, 7a′ and 7c, in that order, 7a (frames as words in one contiguous
@@ -6298,7 +6298,7 @@ What the batch leaves open is in [OPEN-WORK.md](OPEN-WORK.md): road step
 ## The deoptimization contract, road step 7c (2026-10-27)
 
 Decided with the user on 2026-10-27, the last part of road step 7, and
-written, not built: [execution.md](design/execution.md), "Planned: the
+written, not built: [execution.md](design/execution.md), "The
 deoptimization contract", which road steps 8 and 9 build to. Every
 observer of an activation runs only after machine code's exit to the run
 loop, and the exit materializes every compiled frame as interpreted
@@ -6325,7 +6325,7 @@ bodies for the loops and `do:`, next.
 ## The handler search as a leaf (2026-10-27)
 
 Decided with the user on 2026-10-27, after road step 7c, which asked for
-it ([execution.md](design/execution.md), "Planned: the deoptimization
+it ([execution.md](design/execution.md), "The deoptimization
 contract", "Observers"). `Exception>>invokeNextHandler` walked the
 senders through `activationSender:`, which reified every activation it
 passed -- a frame object each; it now steps with one leaf,
@@ -6407,7 +6407,7 @@ measured; road step 8, the baseline JIT, next.
 ## The baseline JIT's foundation (2026-10-28)
 
 Road step 8, designed with the user on 2026-10-27
-([execution.md](design/execution.md), "Planned: the baseline JIT"), its
+([execution.md](design/execution.md), "The baseline JIT"), its
 first two stages built ("The baseline JIT's foundation"). `ns-memory`
 gained the code zone: one reservation of at most 128 MiB mapped twice,
 an executable view and a writable one its one writer stores through,
@@ -6913,7 +6913,7 @@ road step 9, the optimizing JIT, next.
 
 Designed with the user on 2026-11-04 and 2026-11-05 in fourteen
 decisions, and written first, its first stage built the next day
-(below): [execution.md](design/execution.md), "Planned: the optimizing
+(below): [execution.md](design/execution.md), "The optimizing
 JIT". One optimizing tier above the baseline, an SSA control-flow graph
 in Maglev's shape built in one pass over the register bytecode, its
 nodes emitting through the repository's own

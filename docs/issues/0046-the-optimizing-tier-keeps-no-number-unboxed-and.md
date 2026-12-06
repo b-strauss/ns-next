@@ -12,7 +12,7 @@ related: [49, 50, 75, 76]
 ### Motivation
 
 Road step 9's fifth stage, numbers, with the raw area, is not built
-([execution.md](../design/execution.md), "Planned: the optimizing JIT",
+([execution.md](../design/execution.md), "The optimizing JIT",
 "Numbers", "Stages"). Pointer compression is decided only once the
 optimizing JIT keeps floats unboxed in registers ([issue 76](0076-whether-pointer-compression-pays-is-unmeasured.md)).
 
@@ -57,7 +57,7 @@ row stubs and the third stage's `Node::FloatOperation` ("Floats in
 machine code"), so this stage turns the node's ends into conversions
 to and from a raw `Float64` and keeps the operation between them.
 
-From "Planned: the deoptimization contract", "Where a compiled frame
+From "The deoptimization contract", "Where a compiled frame
 lives":
 
 **Optimized code may declare a raw area** in its frame, a range of
@@ -99,7 +99,7 @@ above.
 
 ### Where
 
-- [execution.md](../design/execution.md), "Planned: the optimizing JIT", "Numbers", "Inlining", "Verification", "Stages"
-- [execution.md](../design/execution.md), "Planned: the deoptimization contract", "Where a compiled frame lives", "Optimized frames"
+- [execution.md](../design/execution.md), "The optimizing JIT", "Numbers", "Inlining", "Verification", "Stages"
+- [execution.md](../design/execution.md), "The deoptimization contract", "Where a compiled frame lives", "Optimized frames"
 - [execution.md](../design/execution.md), "Floats in machine code"
 - `jit/floats.rs`, `Node::FloatOperation`

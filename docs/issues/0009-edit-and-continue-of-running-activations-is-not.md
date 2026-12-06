@@ -14,7 +14,7 @@ related: [1, 188, 226, 227]
 The debugger's stage 6 is hot swap, then edit-and-continue of running
 activations, and `ActivationMirror` for programs (decided with the user
 on 2026-11-11: the debugger goes on before road step 9 resumes;
-[debugger.md](../design/debugger.md), "Planned: the order of building
+[debugger.md](../design/debugger.md), "The order of building
 it"). Road step 5's complete install (2026-11-27) leaves it unbuilt,
 beside a shape-changing `setClass:` ([issue 227](0227-no-setclass-changes-an-object-to-another-shape.md)), editing
 kernel methods ([issue 226](0226-how-a-replaced-kernel-method-would-be-compiled.md)) and `ActivationMirror`
@@ -100,7 +100,7 @@ cited above.
 
 ### Where
 
-- [debugger.md](../design/debugger.md), "Hot swap and edit-and-continue", "Stopping at and going past a breakpoint", "Planned: the order of building it"
+- [debugger.md](../design/debugger.md), "Hot swap and edit-and-continue", "Stopping at and going past a breakpoint", "The order of building it"
 - [liveness-and-reflection.md](../design/liveness-and-reflection.md), "The complete install"
 - [execution.md](../design/execution.md), "Suspending and resuming"
 - `Heap::forward_identity`, `world::forward_identity`

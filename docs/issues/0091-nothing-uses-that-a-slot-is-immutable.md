@@ -18,7 +18,7 @@ which gives it no setter, know it; read-only locals have their
 counterpart, never copied protectively ("Fewer protective copies").
 After its initializer, an immutable slot is written only through a
 mirror or by `become:`'s bulk forward, which both already invalidate
-optimized copies ("Invalidation" in "Planned: the optimizing JIT").
+optimized copies ("Invalidation" in "The optimizing JIT").
 Six optimizations rest on that:
 
 ### Options and prior art
@@ -60,4 +60,4 @@ there but 3 and 4 assume nothing; a lazy slot only once filled. 1 and
 
 ### Where
 
-- [execution.md](../design/execution.md), "Planned: the optimizing JIT", "Fewer protective copies", "Customization"
+- [execution.md](../design/execution.md), "The optimizing JIT", "Fewer protective copies", "Customization"

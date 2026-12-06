@@ -50,7 +50,7 @@ in the debugger from an empty world, follows it.
 **The debugger's stage 6: hot swap, then edit-and-continue of running
 activations, and `ActivationMirror` for programs** (decided with the
 user on 2026-11-11: the debugger goes on before road step 9 resumes;
-[debugger.md](design/debugger.md), "Planned: the order of building
+[debugger.md](design/debugger.md), "The order of building
 it"). Hot swap installs a saved module's changed declarations through
 the MirrorBuilder's atomic install and sets the breakpoints again on the
 new bodies; edit-and-continue recompiles an edited method and moves its
@@ -86,11 +86,11 @@ deoptimization**, Strongtalk's and HotSpot's class: hot code recompiled
 along the receiver types the inline caches recorded, built to the
 deoptimization contract road step 7c wrote and on the feedback, frames,
 assembler and code zone road step 8 left for it
-([execution.md](design/execution.md), "Planned: JIT tiers", "Planned:
-the deoptimization contract"; the entry in "The road to a
+([execution.md](design/execution.md), "JIT tiers",
+"The deoptimization contract"; the entry in "The road to a
 high-performance VM" below). Designed with the user on 2026-11-04 and
 2026-11-05 in fourteen decisions ([execution.md](design/execution.md),
-"Planned: the optimizing JIT"): one tier, an SSA control-flow graph in
+"The optimizing JIT"): one tier, an SSA control-flow graph in
 Maglev's shape, the repository's own backend, a compiler thread fed a
 snapshot, customization per receiver application, traps by default,
 inlining planned by frequency, unboxed numbers, frame objects for
@@ -141,7 +141,7 @@ frame enters the copy's twin").
 
 When the work returns to road step 9, its next stage is the **fourth, inlined frame objects
 and the non-local return into an inlined home**, with `NS_NEXT_STRESS_INLINED_FRAMES`
-("Planned: the optimizing JIT", "Closures, frames and non-local return
+("The optimizing JIT", "Closures, frames and non-local return
 in inlined scopes", "Stages"), which lifts the plan's rule that sends
 every callee whose scope would create a block that escapes; it gets its
 design questions and its plan when it comes up.
@@ -203,7 +203,7 @@ carries the return addresses", "Tests"); AArch64 is unmeasured, since
 QEMU times nothing. Road step 8 as a whole, Cog's class, for x64 and
 arm64, is "The road to a high-performance VM" below.
 Road step 7 is complete: 7c wrote the contract the JIT tiers build
-to ([execution.md](design/execution.md), "Planned: the deoptimization
+to ([execution.md](design/execution.md), "The deoptimization
 contract"). The step between 7 and 8 is built: `Closure>>whileTrue:` and
 `whileFalse:` and `Array>>do:` are Newspeak loops, whose sends the JIT
 sees through
@@ -491,7 +491,7 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
   the sixth stress mode, runs every golden on from suspended frames, and
   the decoder refuses every frame not marked uncontinuable
   ([execution.md](design/execution.md), "Suspending and resuming";
-  [image-format.md](design/image-format.md), "Planned: suspend and
+  [image-format.md](design/image-format.md), "Suspend and
   resume"). **7a is built**: frames as words with a fixed header, every
   word tagged, in one contiguous reservation of `ns-memory`, the depth
   limit kept and a byte bound added only as a net
@@ -509,7 +509,7 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
   writing a scratch register ("What the leftover analysis moved").
   **7c is written** (2026-10-27): the deoptimization contract and the
   protocol between interpreted and compiled frames
-  ([execution.md](design/execution.md), "Planned: the deoptimization
+  ([execution.md](design/execution.md), "The deoptimization
   contract") -- compiled frames at the interpreter's positions on the
   activation stack, no header word written on the hot path, return
   addresses on the native stack of the thread that runs the
@@ -536,7 +536,7 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
   moved".
 - **Step 8, a baseline JIT -- built**, Cog's class, for x64 and arm64, to the
   contract of 7c, designed ([execution.md](design/execution.md),
-  "Planned: the baseline JIT"), its first two stages built (2026-10-27,
+  "The baseline JIT"), its first two stages built (2026-10-27,
   [their plan](superpowers/plans/2026-10-27-2047-baseline-jit-foundation.md);
   "The baseline JIT's foundation"), its third, sends and the caches in
   machine code, built (2026-10-29,
@@ -854,7 +854,7 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
 - **Step 9, an optimizing JIT** with type feedback, inlining and
   deoptimization, Strongtalk's and HotSpot's class, designed with the user
   on 2026-11-04 and 2026-11-05 ([execution.md](design/execution.md),
-  "Planned: the optimizing JIT"), in ten stages, the first three built:
+  "The optimizing JIT"), in ten stages, the first three built:
   the foundation (2026-11-06; "The optimizing tier's foundation");
   speculation with customization, traps and invalidation (2026-11-06
   and 2026-11-07; "Speculation"); inlining (2026-11-07 to 2026-11-09;
@@ -953,8 +953,8 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
       apart from the back edges' spend would let the walk take it, and
       a walk that took a home called once would have its running
       activation enter the copy at its loop's head, as a frame enters
-      its own copy there ([execution.md](design/execution.md), "Planned:
-      the optimizing JIT", "The walk up to a home called once").
+      its own copy there ([execution.md](design/execution.md),
+      "The optimizing JIT", "The walk up to a home called once").
     - *NBody's rare slow run*: since NBody's `do:` block is eliminated,
       about one run in thirty-five takes 1.01 s or more against 0.93 to
       0.96 s; `71f65b83` had none in seventy. No slow run has been seen
@@ -1146,5 +1146,5 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
     instructions are optional before ARMv8.1, so the hash there needs
     its own answer.
 
-Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
+Steps 7 to 9: [execution.md](design/execution.md), "JIT tiers".
 

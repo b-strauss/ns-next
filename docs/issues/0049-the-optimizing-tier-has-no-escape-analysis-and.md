@@ -13,7 +13,7 @@ related: [46, 85]
 
 Road step 9's ninth stage, escape analysis and late inlining, the four
 value-object questions first, is not built
-([execution.md](../design/execution.md), "Planned: the optimizing JIT",
+([execution.md](../design/execution.md), "The optimizing JIT",
 "Escape analysis", "Stages"). Factories, initializers and nested
 classes' accessors are not inlined today, so an instantiation's
 allocation stays out of a copy's graph ([issue 85](0085-optimizing-tier-inlines-no-factory-initializer-or-nested.md)).
@@ -63,7 +63,7 @@ inlines after optimization a send whose receiver the graph proved -- an
 object a callee returns, a value object made and used at once -- as a
 pass of its own, built with escape analysis.
 
-From "Planned: the deoptimization contract", "Optimized frames": not
+From "The deoptimization contract", "Optimized frames": not
 built is a constant, an indirection vector or a box to materialize,
 which only a value held outside its frame word across an interrupt point
 needs -- an unboxed number (stage 5, [issue 46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)) or an object
@@ -81,6 +81,6 @@ analysis (`opto/escape.cpp`) and late inlining
 
 ### Where
 
-- [execution.md](../design/execution.md), "Planned: the optimizing JIT", "Escape analysis", "Inlining", "Stages"
-- [execution.md](../design/execution.md), "Planned: the deoptimization contract", "Optimized frames"
+- [execution.md](../design/execution.md), "The optimizing JIT", "Escape analysis", "Inlining", "Stages"
+- [execution.md](../design/execution.md), "The deoptimization contract", "Optimized frames"
 - [object-model.md](../design/object-model.md), "A value object's four conditions"

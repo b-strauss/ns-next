@@ -3767,20 +3767,16 @@ the host -- the boot for `PlatformFactory`, the loader for a module an
 image names -- takes an entry from the table directly
 (`build_shipped_module`, `resolved_shipped_module`).
 
-**Planned: the module namespace on the mirror.** For the modules there are,
-the namespace belongs on the mirror (decided with the user on 2026-09-21): a
-primitive that looks a module up in a table the CLI filled in advance, rather
-than a namespace builtin of its own or an invented factory convention.
-Nothing would touch the file system at run time, which is what linking
-statically means here. Later the same primitive falls back to the file system
-on a miss, so dynamic loading extends one primitive and changes neither
-`Kernel.ns` nor anything else on the Newspeak side. Its first half is
-built: `moduleInstanceNamed:` ("The platform and collections as
+**Partial: the module namespace on the mirror.** For the modules there
+are, the namespace belongs on the mirror (decided with the user on
+2026-09-21): a primitive that looks a module up in a table, rather than a
+namespace builtin of its own or an invented factory convention. Its first
+half is built: `moduleInstanceNamed:` ("The platform and collections as
 core-library modules" below) looks a name up among the module instances
 recorded from the table the binary carries, and `shippedModuleClassNamed:`
-builds an entry's root class on its first demand. The table itself is
-still the host's rather than the mirror's, and the fallback to the file
-system comes with user modules.
+builds an entry's root class on its first demand. The table the mirror's
+rather than the host's, and the fallback to the file system, are
+[issue 135](../issues/0135-table-of-shipped-modules-is-still-host-and.md).
 
 **Start-up is measured, not assumed.** Compiling the shipped source cost a
 hello program's boot 13.6 ms on the measuring workstation once the library
@@ -4007,7 +4003,7 @@ handler search marries only the context it finds (`primitiveFindHandlerContext`,
 so a signal allocates the same however deep below its handler it is
 raised, and a frame a compiled tier ran is never turned back into
 interpreted ones for being passed ([execution.md](execution.md),
-"Planned: the deoptimization contract", "Observers");
+"The deoptimization contract", "Observers");
 `crates/ns-runtime/tests/exceptions.rs`'s
 `a_handler_search_reifies_no_frame_it_passes` pins it under both lowerings.
 A `^` out of a handler block is
@@ -4319,7 +4315,7 @@ by their shipped names like every kernel class
 ([image-format.md](image-format.md), "Verification"). A snapshot in the
 middle of an unwind is no more possible than one in the middle of a loop:
 the continuations "carry the unwind on" and "end the run with this VM
-error" join the list [image-format.md](image-format.md)'s "Planned: suspend
+error" join the list [image-format.md](image-format.md)'s "Suspend
 and resume" says that step must encode; the "has this `ensure:` block run"
 flag is a local of the frame and travels in its record already.
 
@@ -4333,8 +4329,8 @@ and the host's outcome is unchanged.
 
 **Tail calls.** An `on:do:` activation is never skipped by a later
 tail-call elimination, since its `^self value` is a tail send and `signal`
-would no longer find the handler ([execution.md](execution.md), "Planned:
-tail calls, skipped but kept").
+would no longer find the handler ([execution.md](execution.md),
+"Tail calls, skipped but kept").
 
 **Pinned by** the goldens under `goldens/library/exception/` (the index errors under
 `goldens/library/collection/` and `goldens/library/string/`, the depth limit's under
@@ -5460,7 +5456,7 @@ in Newspeak, every send of the loop -- `value`, `value:`, `at:` -- is an
 ordinary virtual send with a call site of its own, which road step 8's
 baseline JIT and the tiers after it see through ([object-model.md](object-model.md),
 "Planned: the road to a high-performance VM"; [execution.md](execution.md),
-"Planned: JIT tiers"). Before a JIT the loop is more sends than the leaf it
+"JIT tiers"). Before a JIT the loop is more sends than the leaf it
 replaced, which is why it came as late as it could, right before the JIT
 ([execution.md](execution.md), "What Newspeak loop bodies moved"). The loop
 is written out in `do:` rather than as `1 to: count do:`, which is a send to

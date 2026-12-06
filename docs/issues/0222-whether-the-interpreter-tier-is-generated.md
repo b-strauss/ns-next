@@ -20,7 +20,7 @@ are, it would keep the program counter, the register base and the
 mutator in fixed machine registers and be free of LLVM's codegen
 surprises, typically 1.3-2x on interpreter-bound code (`vm::run` holds
 about 60-70% of `bench_send.ns`'s samples). In
-[execution.md](../design/execution.md), "Planned: JIT tiers": `vm::run`
+[execution.md](../design/execution.md), "JIT tiers": `vm::run`
 has twice cost 10-28% through codegen ("Keeping the hot path in
 registers").
 
@@ -56,5 +56,5 @@ through `become` is [issue 103](0103-a-threaded-run-loop-through-become-is-unmea
 
 ### Where
 
-- [execution.md](../design/execution.md), "Planned: JIT tiers", "Keeping the hot path in registers"
+- [execution.md](../design/execution.md), "JIT tiers", "Keeping the hot path in registers"
 - `vm::run`

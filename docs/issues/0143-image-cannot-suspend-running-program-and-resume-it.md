@@ -10,9 +10,9 @@ origin: "The decoder's refusal of continuable frames decided with the user on 20
 
 ### Motivation
 
-**Suspend and resume.** Needs a yield path out of `vm::run`, a re-entry that continues a decoded frame, and an encoding for the side table of suspended activations -- every `Continuation` variant (`NestedClass`, holding a `NestedClassCreation`, `Unwind`, `VmErrorSignalled`, `Reexecute`, `ReturnToSuspended`), the counting, the entered level -- and for `depth_reserve`; suspending the whole stack into its frames exists (`Heap::suspend_activations`). The decoder refuses every frame not marked uncontinuable (decided with the user on 2026-10-24), so suspend and resume has to lift that refusal, and verify everything a resumable frame carries before it does: the program counter against the body, the entered level against its application; `home` against `kind` is checked already. A top-level frame names no code and so cannot be resumed (`Heap::resume_activation` takes the body from the frame); the runtime never pushes one today, but a REPL's top-level activation would. [image-format.md](../design/image-format.md), "Planned: suspend and resume".
+**Suspend and resume.** Needs a yield path out of `vm::run`, a re-entry that continues a decoded frame, and an encoding for the side table of suspended activations -- every `Continuation` variant (`NestedClass`, holding a `NestedClassCreation`, `Unwind`, `VmErrorSignalled`, `Reexecute`, `ReturnToSuspended`), the counting, the entered level -- and for `depth_reserve`; suspending the whole stack into its frames exists (`Heap::suspend_activations`). The decoder refuses every frame not marked uncontinuable (decided with the user on 2026-10-24), so suspend and resume has to lift that refusal, and verify everything a resumable frame carries before it does: the program counter against the body, the entered level against its application; `home` against `kind` is checked already. A top-level frame names no code and so cannot be resumed (`Heap::resume_activation` takes the body from the frame); the runtime never pushes one today, but a REPL's top-level activation would. [image-format.md](../design/image-format.md), "Suspend and resume".
 
-From [image-format.md](../design/image-format.md), "Planned: suspend and resume":
+From [image-format.md](../design/image-format.md), "Suspend and resume":
 
 An image cannot be taken mid-execution, and the obstacle is control flow rather
 than format. A reified frame is fully encoded, every running activation is an
@@ -53,7 +53,7 @@ obstacle: a suspension happens only at a safepoint, where it is current.
 
 **Every frame an image carries has returned, and the decoder holds it to
 that** (decided with the user on 2026-10-24; [execution.md](../design/execution.md),
-"Planned: JIT tiers"). The runtime resumes a frame only while it is
+"JIT tiers"). The runtime resumes a frame only while it is
 suspended, which its married word records and the decoder never writes, so
 a decoded frame is never married or resumed, and a `^` into a decoded home
 is `cannotReturn` whatever its record says
@@ -77,7 +77,7 @@ table's rows.
 
 ### Where
 
-- [image-format.md](../design/image-format.md), "Planned: suspend and resume"
+- [image-format.md](../design/image-format.md), "Suspend and resume"
 - `vm::run`
 - `Heap::suspend_activations`
 - `Heap::resume_activation`
