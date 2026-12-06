@@ -76,6 +76,8 @@ principles that decide between options are in `docs/design/README.md`,
 ## Afterwards
 
 A decision lands in the living design document for that aspect, in the
-present tense. A decision that answers a `design-question` issue closes
+present tense. A design decided but not built stays there, says that it
+is not built, and names the issue filed for its work
+(`filing-an-issue`). A decision that answers a `design-question` issue closes
 it, its `resolution` the decision and where it is described; anything it
 leaves open is filed as an issue (`filing-an-issue`).
