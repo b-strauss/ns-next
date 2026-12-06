@@ -51,7 +51,8 @@ The header's fields stand in this order, one a line:
   behaviour; `P2` wrong or missing without a wrong result; `P3` an
   improvement without a defect;
 - `status` -- `open` or `closed`, and for a closed issue `closed`, its
-  date, no earlier than `opened`, and `resolution`, double-quoted, what closed it;
+  date, no earlier than `opened`, and `resolution`, double-quoted, what
+  closed it;
 - `opened` -- the date it was found, or the earliest date its origin
   bounds it by, `YYYY-MM-DD`, a date the calendar has;
 - `origin` -- double-quoted, where it was found: the review, measurement
@@ -497,5 +498,5 @@ and that the index is current.
 | [401](0401-the-debugger-reads-an-inlined-activation-only-after-an-exit.md) | The debugger reads an inlined activation only after an exit | enhancement | debugger, jit | P3 |
 | [404](0404-no-debugger-goldens-script-a-session-against-its.md) | No debugger golden scripts a session against its expected stops | missing-test | debugger, tooling | P3 |
 | [407](0407-dap-agent-answers-no-breakpointlocations-request.md) | The DAP agent answers no `breakpointLocations` request | enhancement | debugger | P3 |
-| [408](0408-ctrl-c-does-not-pause-a-run-through.md) | Ctrl-C does not pause a run through the interrupt word | enhancement | debugger, interpreter | P3 |
+| [408](0408-ctrl-c-does-not-pause-a-run-through.md) | Ctrl-C does not pause a run through the poll words | enhancement | debugger, interpreter | P3 |
 <!-- end index -->

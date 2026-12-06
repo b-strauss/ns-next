@@ -12,8 +12,8 @@ origin: "The debugger's design, decision 6, 2026-11-10 (`debugger.md`, \"6. The 
 
 DAP's `breakpointLocations` names the breakable places of a line and
 their variants within a session. The agent in `ns-cli` serves every
-request stages 1 to 5 need but this one; a client other than the
-JetBrains plugin, which takes the places from the language server's
+request stages 1 to 5 need; this one it does not, and a client other
+than the JetBrains plugin, which takes the places from the language server's
 `newspeak/breakableLines` before any session runs, has no way to ask the
 running program for them.
 
