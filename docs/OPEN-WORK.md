@@ -15,6 +15,22 @@ when they were written.
 
 ## Next
 
+**A placement policy for the code zone** (decided with the user on
+2026-12-06, after the profile's findings): where a body, its loops and
+the stubs land in the zone moves programs by a few percent on machine
+code that is instruction for instruction the same -- CD 2.2% slower
+after the inlined lifetimes on a 64-byte phase and an install order,
+level once every body was aligned to 64 bytes. The batch decides a
+policy -- aligned loop heads padded with NOPs, hot stubs on their own
+cache lines, or what the measurements argue for instead -- with the
+`ns-assembler` encodings it needs on x64 and AArch64, and measures it
+against the lottery the protocol samples by its zone paddings. The
+evidence is the item "A program in machine code measures where its
+bodies land in the code zone" under "Unexplained measurements and
+unmeasured decisions" below ([execution.md](design/execution.md),
+"Measurements"). It needs its questions decided and a plan of its own;
+hot swap's second batch follows it.
+
 **Hot swap in the debugger, the second of hot swap's three batches**
 (batch B, split with the user on 2026-11-22;
 [liveness-and-reflection.md](design/liveness-and-reflection.md), "The
@@ -115,7 +131,13 @@ and a `SmallInteger`'s mixed rows computed bit for bit as their leaves
 compute them, through row stubs in baseline code and as tagged nodes in
 optimized code, every x86_64 binary built for x86-64-v2; measured
 -10.1% on the geometric mean against `master`, Mandelbrot 75% and NBody
-72% faster ("What floats in machine code moved").
+72% faster ("What floats in machine code moved"). Its sixth stage,
+on-stack replacement into optimized code, is built ahead of its turn
+(2026-12-05 and 2026-12-06; "On-stack replacement into optimized
+code"): a frame interpreted at a loop's backward jump enters its copy
+at the poll of the loop's head once every fact the code past the poll
+assumes holds, a reified frame the copy's optimized twin ("A reified
+frame enters the copy's twin").
 
 When the work returns to road step 9, its next stage is the **fourth, inlined frame objects
 and the non-local return into an inlined home**, with `NS_NEXT_STRESS_INLINED_FRAMES`
@@ -880,8 +902,9 @@ Java counterparts in `benchmarks/are-we-fast-yet/java/`, Python ones in
   speculation with customization, traps and invalidation (2026-11-06
   and 2026-11-07; "Speculation"); inlining (2026-11-07 to 2026-11-09;
   "Inlining"); and the sixth ahead of its turn, on-stack replacement
-  into optimized code (2026-12-05; "On-stack replacement into optimized
-  code"); then frame objects for inlined activations, next; numbers,
+  into optimized code, a reified frame's into its copy's optimized twin
+  (2026-12-05 and 2026-12-06; "On-stack replacement into optimized
+  code", "A reified frame enters the copy's twin"); then frame objects for inlined activations, next; numbers,
   with the raw area; counting at polymorphic and megamorphic sites; the compiler thread;
   escape analysis with late inlining; range analysis. The first stage
   measured the budget (240,000 instructions, a sixth of it after a
@@ -2626,7 +2649,7 @@ Steps 7 to 9: [execution.md](design/execution.md), "Planned: JIT tiers".
   --trace=<categories>`, narrowed by `--trace-filter`, passed on by
   `debug_start` into a trace file of the MCP server's. Stage 2, printing
   code, is built: bytecode, baseline,
-  twin and optimized machine code at install and the inlining plan,
+  twin, optimized and optimized twin machine code at install and the inlining plan,
   written by `--print-bytecode`, `--print-code` and `--print-inlining`,
   machine code decoded by `iced-x86` and `yaxpeax-arm` in `ns-cli`, and
   a stopped frame's code through `nsNext/frameCode` and `debug_code`.
@@ -3074,7 +3097,8 @@ constructs not built yet, each a rule whose identifier holds the segment
   level. `bench_running_maximum.ns`'s hot loop, the same code, moved 25 bytes
   inside its body when a cold arm before it shrank.
   Open: whether a placement policy (aligned loop heads, hot stubs on their
-  own lines) measures better than the lottery.
+  own lines) measures better than the lottery -- the next batch ("Next"
+  above).
 - **`bench_signal.ns` 0.9% slower for the inline count of an abandoned
   body's entries** (2026-11-01), against stage 4's tree before the
   reclamation, builds separated (18.756 against 18.582 ms): every

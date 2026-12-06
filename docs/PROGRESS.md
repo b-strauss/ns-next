@@ -90,7 +90,7 @@ first.
 | `Message` to Primordial Soup's protocol, from a trial run of its test suites -- `Message` immutable with the primary factory `selector:arguments:`, a String selector its Symbol, arguments in a Collection a new Array and nil `{}`, `Message selector:`; `MessageNotUnderstood receiver:message:`; a message sent with the wrong number of arguments not understood, where a leaf or a slot accessor read or dropped one at exit status 0 (`runtime.message-send`); `IndexedCollection` handed out by `platform kernel` and `platform collections`; no class over a metaclass (`semantics.class.metaclass-not-subclassed`) | Complete | 2026-12-01 | -- |
 | An effect class on every row of the VM mirror, and the editor's hover evaluated checked -- each of the 278 rows pure, heap read, heap write (of what it allocates, its subject or an identity hash), control, reflective, input, output or resource, by one exhaustive match (`builtins/effect.rs`, `vm.mirror.effect-classified`); a checked evaluation, interpreted in the run loop's second instantiation, writing only what it made since its allocation marks, running a leaf by its class, drawing identity hashes from a counter of its own, moving no object, and refused with the change it would make (`interpreter/checked.rs`, `vm.activation.evaluation-checked`); the DAP agent checking an `evaluate` of the context `hover`, the plugin's value hint sending it over the expression the language server's `newspeak/expressionAt` answers | Complete | 2026-12-02 | [mirror-effect-classes](superpowers/plans/2026-12-02-0127-mirror-effect-classes.md) |
 | The profile of what leaves machine code -- the trace's eighth category, `profile`, counting every leaf call, exit and refused push by kind, call site and receiver application, the miss leaf's refusals and the stub that declined told apart, through a second table of counting leaves an entry hands machine code while the category is on, the plain leaves holding nothing of it; every send the interpreter makes counted by what decided it, and every push by its body's state, in a third instantiation of the run loop entered once per host run (`vm::RunMode`: `Plain`, `Checked`, `Counting`); the sums delivered at a host run's end and at every debugger stop, as lines, trace-file records, the MCP server's `profile` and `profile-sites` lists and a method's `profile` part, and the plugin's Profile tab, `counted` send hints and "Show in Profile"; a run without it within noise of one before it, Json within about 1% on a spread across sittings and Richards within about 0.5% on a spread across layouts, each straddling zero, on leaves that are `master`'s instruction for instruction | Complete | 2026-12-03 | [exit-profile](superpowers/plans/2026-12-02-2231-exit-profile.md) |
-| The profile's findings -- the guarded nested-class stub for private and `super` chains; row stubs and optimized nodes for `nil`, `true` and `false`'s `=`, `==`, a Symbol's `=`, the sizes, a String's `at:` and the `SmallInteger` bit operations, `\` and `abs`; the initializer cell, polymorphic up to four records and megamorphic beyond, a record walking the irregular levels it read and verifying the clauses; each String, Symbol, `LargeInteger` and boxed `Float` literal made once in the literal table; blocks with temporaries inlined and split at their fallback paths; the supertype display inline in the application id table's rows; the cage, every region machine code reads at a fixed offset of one aligned reservation at a random base; and on-stack replacement into the normal optimized copy at a loop's head -- CD 8.1 times, DeltaBlue 3.6 times and Richards 3.1 times faster, -48.6% on the geometric mean of the Are We Fast Yet programs, nothing slower | Complete | 2026-12-05 | [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md) |
+| The profile's findings -- the guarded nested-class stub for private and `super` chains; row stubs and optimized nodes for `nil`, `true` and `false`'s `=`, `==`, a Symbol's `=`, the sizes, a String's `at:` and the `SmallInteger` bit operations, `\` and `abs`; the initializer cell, polymorphic up to four records and megamorphic beyond, a record walking the irregular levels it read and verifying the clauses; each String, Symbol, `LargeInteger` and boxed `Float` literal made once in the literal table; blocks with temporaries inlined and split at their fallback paths; the supertype display inline in the application id table's rows; the cage, every region machine code reads at a fixed offset of one aligned reservation at a random base; on-stack replacement into the normal optimized copy at a loop's head, and a reified frame into its copy's optimized twin, compiled from the plan the copy keeps; and an inlined block's temporaries dead outside the stretches each body records, its inlined lifetimes, which the collector's pre-pass nils and the decoder holds every image's reads to -- CD 8.1 times, DeltaBlue 3.6 times and Richards 3.1 times faster, -48.6% on the geometric mean of the Are We Fast Yet programs, nothing slower | Complete | 2026-12-06 | [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9549,7 +9549,7 @@ decisions 40 to 44).
   mirror method leaf; Splay for its initializers, `String`'s `,` and
   `nil = x`.
 
-## The profile's findings (2026-12-05)
+## The profile's findings (2026-12-06)
 
 Plan: [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md).
 Branch `feature/profile-findings`. The causes the `profile` category
@@ -9623,15 +9623,67 @@ design sections named.
   poll of the loop's head, once a check in Rust holds every fact the code
   past the poll assumes, read off the compile
   (`vm.machine.switch-into-optimized-code`); a refusal is no trap, traced
-  and counted; the seventeenth stress mode, `NS_NEXT_STRESS_SWITCH`.
+  and counted, and one for a reason that lasts as long as the frames --
+  another scope chain, receiver class or feedback base, a reified frame,
+  an eliminated block, no poll -- asks for the recompile walk instead;
+  the seventeenth stress mode, `NS_NEXT_STRESS_SWITCH`.
+- **The optimized twin** ([execution.md](design/execution.md), "A
+  reified frame enters the copy's twin"; the user's choice of
+  2026-12-05): a reified frame switching at a loop's head enters its
+  copy's optimized twin, compiled at the first such switch from the
+  copy's own plan and never planned again, so that it is the copy's plan,
+  graph and polls by construction; its returns divorce the frame, its
+  `MakeClosure`s close over it and it stores its program counter
+  wherever the interpreter does (`vm.machine.reify-only-in-twin`); it is
+  freed with its copy, named by no cell or row, traced and listed as the
+  tier `optimized-twin` (`[optimize] optimized-twin`,
+  `optimized-twin-held`), counted by `--jit-statistics` and shown in the
+  plugin's Methods tab in a column of its own; a twin the full zone holds
+  keeps its own need and asks for the safepoint that compacts, and a
+  reified frame its copy can never take waits without an exit. Each copy
+  keeps for it the plan and the snapshots the plan laid out, not the
+  tree the plan read (the user's choice of 2026-12-06): the recipes CD's
+  live copies hold fell from 2.08 to 0.63 MB, DeltaBlue's from 1.42 to
+  0.79 MB and Havlak's from 1.23 to 0.61 MB.
+- **The inlined blocks' lifetimes** ([compiler.md](design/compiler.md),
+  "Control-flow inlining"; [memory.md](design/memory.md), "What the
+  collector traces"): the final review found a loop keeping the last
+  turn's temporaries alive where the reference lowering's returned
+  activations keep none. Each body now records, for every lowering of a
+  block with temporaries, the stretches over which its registers live
+  (`bytecode.register.inlined-lifetimes`); outside them they are dead as
+  a callee's leftovers are -- the collector's pre-pass nils them, a
+  suspension and the debugger take nothing from them, a returned frame
+  keeps none in its frame object and a poll's entry reads none back --
+  and the leftover analysis refuses a body that reads one where it may
+  have been nilled, a debug build's every compiled body and the
+  decoder's every image body (`bytecode.verify.inlined-lifetimes`). A
+  body record carries them, so the image's code kind tags 5 to 8 were
+  retired for 9 to 12 and the embedded shipped code is format 8.
+- **What the final review found besides**: the protective-copy walk
+  missed an inlined block's temporaries' initializers, so that an operand
+  read before a loop whose temporary's initializer assigned it answered
+  the new value under the optimized lowering
+  (`vm.compiler.value-register`); a host's class setter left the
+  initializer cells naming the chain as it was until an install, now
+  vacated by the end of the host's entry; and a cage region the system
+  did not take back whole was freed all the same in a release build, now
+  kept claimed until the cage is released, Windows' release finding
+  every allocation in the cage (`vm.heap.fixed-layout`).
 - **What it moved** ([execution.md](design/execution.md), "What the
   profile's findings moved"): CD 87.6%, Sieve 76.1%, DeltaBlue 72.5%,
   Richards 67.2%, Havlak 56.6% and Json 49.2% faster, -48.6% over the
   sixteen Are We Fast Yet programs and -41.8% over the twenty-four
   sources, nothing separated slower; CD 2.9 times CPython's score of
-  2026-11-10, which it was 0.4 times of.
-- **Left open** ([OPEN-WORK.md](OPEN-WORK.md)): the exit-budget rule,
-  implemented and reverted, behind a call into an interpreted callee as a
-  transition; `Array new:` and `String`'s `,` through leaves; the
-  optimizing tier inlining no factory or initializer; and the smaller
-  leaves the readings still show.
+  2026-11-10, which it was 0.4 times of. Measured again after the inlined
+  lifetimes, the geometric mean over twenty-five sources moved +0.18%,
+  CD 2.2% slower on optimized code otherwise instruction for instruction
+  the same: the code zone's placement lottery, which aligning every body
+  to 64 bytes levels; decided with the user on 2026-12-06 to merge and
+  make a placement policy for the code zone the next batch.
+- **Left open** ([OPEN-WORK.md](OPEN-WORK.md)): the code zone's
+  placement policy, next; the exit-budget rule, implemented and
+  reverted, behind a call into an interpreted callee as a transition;
+  `Array new:` and `String`'s `,` through leaves; the optimizing tier
+  inlining no factory or initializer; a reified frame never folded into
+  a caller's copy; and the smaller leaves the readings still show.
