@@ -460,10 +460,13 @@ mod tests {
             writer.write(crate::CodeOffset(0), &[0xc3]).expect("room");
             assert_eq!(writer.bytes(0..1), Some(vec![0xc3]));
         }
-        assert!(matches!(
-            cage.code_zone(2, 3, 8 * MEBIBYTE),
-            Err(MemoryError::InvalidRange)
-        ));
+        // A zone outside the cage is not bounded by the cage's regions.
+        if platform::CODE_ZONE_IN_CAGE {
+            assert!(matches!(
+                cage.code_zone(2, 3, 8 * MEBIBYTE),
+                Err(MemoryError::InvalidRange)
+            ));
+        }
     }
 
     /// The refusal of a Windows division, which only a placeholder can
