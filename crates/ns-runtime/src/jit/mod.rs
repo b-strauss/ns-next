@@ -1469,9 +1469,10 @@ struct InstalledBody {
     /// the data word holding the twin's address of it: 0 while the body
     /// has no twin.
     twin_transfers: Vec<TwinTransferWord>,
-    /// The bytes a compile of the twin needed, its alignment's slack
-    /// included, when it last found no room; 0 if none did, as
-    /// `JitSlot::needed` is the lean body's.
+    /// The bytes a compile of the twin needed -- a lean body's twin, or a
+    /// copy's optimized twin -- its alignment's slack included, when it
+    /// last found no room; 0 if none did, as `JitSlot::needed` is the
+    /// lean body's.
     twin_needed: u32,
     /// The settings the body was compiled under.
     settings: CompileSettings,
@@ -7231,6 +7232,7 @@ fn optimize(
             (lean, feedback_base, settings, key),
             optimized,
             (metadata, dependencies),
+            None,
         )
     });
     let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -7603,7 +7605,10 @@ fn trace_inlining(
 /// call returns are recorded as the baseline's are, so that a leaf and
 /// the exit's walk find the send each of its calls returns to; its
 /// program-counter map has no instruction's start, since no frame goes
-/// on mid-body in optimized code.
+/// on mid-body in optimized code. `twin_of_copy` names the copy whose
+/// optimized twin `optimized` is, which keeps what the twin needs when
+/// the zone has no room for it (`InstalledBody::twin_needed`), as the
+/// lean body keeps what a copy needs.
 #[cfg(ns_jit)]
 fn install_optimized(
     state: &mut JitState,
@@ -7617,6 +7622,7 @@ fn install_optimized(
     ),
     optimized: optimizing::emit::OptimizedBody,
     (metadata, dependencies): (Option<Rc<OptimizedMetadata>>, CopyDependencies),
+    twin_of_copy: Option<u32>,
 ) -> Result<(u32, Option<PendingCode>), Refusal> {
     let optimizing::emit::OptimizedBody {
         code: assembled,
@@ -7682,7 +7688,10 @@ fn install_optimized(
         // the zone stays exhausted, as for a baseline compile.
         if *refusal == Refusal::ZoneFull {
             state.wanted_bytes = state.wanted_bytes.max(needed);
-            state.bodies[lean as usize].optimized_needed = needed;
+            match twin_of_copy {
+                Some(copy) => state.bodies[copy as usize].twin_needed = needed,
+                None => state.bodies[lean as usize].optimized_needed = needed,
+            }
         }
     })?;
     state.bodies[index as usize].push_entry = push_entry;
@@ -7700,7 +7709,10 @@ fn install_optimized(
 /// the copy's twin"). Installed beside the copy, linked to it and freed with it; no
 /// cell, dispatching row or machine entry row names it. `None` where the
 /// copy is gone, its twin was refused, or the zone has no room, for which
-/// a compaction is asked, as for any compile that finds none. Called only
+/// a compaction is asked of the next safepoint, requested, and the twin's
+/// need kept on the copy (`InstalledBody::twin_needed`), so that while the
+/// zone stays exhausted a twin known not to fit is held, as any compile
+/// that finds no room is. Called only
 /// by the switch of a reified frame, outside machine code: an install
 /// only appends.
 #[cfg(ns_jit)]
@@ -7715,8 +7727,23 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
         Some(method) => Some(method.upgrade()?),
         None => None,
     };
-    let (lean, feedback_base, settings, key) =
-        (body.baseline?, body.feedback_base, body.settings, body.key);
+    let (lean, feedback_base, settings, key, needed) = (
+        body.baseline?,
+        body.feedback_base,
+        body.settings,
+        body.key,
+        body.twin_needed,
+    );
+    // While the zone is exhausted, a twin known not to fit the room left
+    // is not compiled and emitted in vain at every switch: the compile is
+    // held, as any other is.
+    if !mutator.jit.may_compile_needing(needed) {
+        hold_compile_of(&mut mutator.jit, &code, None);
+        if mutator.jit.compaction_requested {
+            mutator.heap.request_safepoint();
+        }
+        return None;
+    }
     let mut macro_assembler = macro_assembler::MacroAssembler::new(macro_assembler::Abi::host());
     macro_assembler.set_count_back_edges(settings.counting);
     macro_assembler.set_annotating(settings.annotate);
@@ -7749,6 +7776,7 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
             (lean, feedback_base, settings, key),
             optimized,
             (metadata, CopyDependencies::default()),
+            Some(copy),
         )
     });
     match installation {
@@ -7759,15 +7787,22 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
             let copy_body = &mut state.bodies[copy as usize];
             copy_body.optimized_twin = Some(twin);
             copy_body.twin_recipe = None;
+            copy_body.twin_needed = 0;
             state.statistics.optimized_twins += 1;
             Some(twin)
         }
+        // The compaction is asked of the next safepoint, which is asked
+        // for: the reified frame may be a caller's, whose own code polls
+        // no sooner than any other's.
         Err(Refusal::ZoneFull) => {
             if mutator.jit.zone_exhausted {
-                mutator.jit.hold_compile();
+                hold_compile_of(&mut mutator.jit, &code, None);
             } else {
                 mutator.jit.compaction_requested = true;
                 mutator.jit.zone_exhausted = true;
+            }
+            if mutator.jit.compaction_requested {
+                mutator.heap.request_safepoint();
             }
             None
         }
@@ -12343,6 +12378,51 @@ mod tests {
                 crate::jit::optimize_requested(mutator);
                 assert!(mutator.jit.optimized(&hot).is_some());
                 assert_eq!(mutator.jit.bodies[lean as usize].optimized_needed, 0);
+            });
+        }
+
+        /// No room for a copy's optimized twin is the twin's own need,
+        /// kept on the copy and never taken for what the body's copies
+        /// need, and the compaction it asks for is asked of a safepoint
+        /// it requests; while the zone stays exhausted the twin is held,
+        /// not compiled again, and with the room it needed it is compiled.
+        #[test]
+        fn a_full_zone_at_the_optimized_twins_install_keeps_its_own_need() {
+            let mut interpreter = pinning_the_budget();
+            interpreter.enter(|mutator| {
+                let hot = body_with_a_loop();
+                enter_twice(&mut mutator.jit, &hot);
+                crate::jit::after_compile_trigger(mutator);
+                mutator
+                    .jit
+                    .optimization_requests
+                    .push(crate::jit::OptimizationRequest::uncustomized(&hot));
+                crate::jit::optimize_requested(mutator);
+                let (lean, copy) = (hot.jit.map.get(), hot.jit.optimized.get());
+                assert_ne!(copy, crate::jit::NO_BODY, "the body is optimized");
+                let zone = mutator.jit.zone.as_mut().expect("a zone");
+                zone.limit = zone.next_offset;
+                mutator.heap.clear_safepoint_request();
+                assert_eq!(crate::jit::optimized_twin(mutator, copy), None);
+                let needed = mutator.jit.bodies[copy as usize].twin_needed;
+                assert!(needed > 0, "the twin's need is kept on its copy");
+                assert_eq!(
+                    mutator.jit.bodies[lean as usize].optimized_needed, 0,
+                    "what the copies need is left alone"
+                );
+                assert!(mutator.jit.compaction_requested());
+                assert!(
+                    mutator.heap.safepoint_requested(),
+                    "a safepoint is asked for"
+                );
+                let held = mutator.jit.held_compiles;
+                assert_eq!(crate::jit::optimized_twin(mutator, copy), None);
+                assert_eq!(mutator.jit.held_compiles, held + 1, "held");
+                assert_eq!(mutator.jit.statistics.optimized_twins, 0);
+                let zone = mutator.jit.zone.as_mut().expect("a zone");
+                zone.limit = zone.next_offset + needed;
+                assert!(crate::jit::optimized_twin(mutator, copy).is_some());
+                assert_eq!(mutator.jit.bodies[copy as usize].twin_needed, 0);
             });
         }
 

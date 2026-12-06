@@ -13921,7 +13921,10 @@ scopes, which optimized code keeps no reified word for; the refusal
 `frame-reified` remains for such a chain -- a reified frame a caller's
 copy would fold in, which still takes its own copy's twin -- and for a
 copy whose twin was refused or found no room, the zone then compacted as
-for any compile; once refused, a twin is never compiled again for that
+for any compile -- at the next safepoint, which the switch requests, the
+twin's need kept on its copy (`InstalledBody::twin_needed`), so that
+while the zone stays exhausted a twin known not to fit is held rather
+than compiled again; once refused, a twin is never compiled again for that
 copy, and its frames' run-outs no longer exit (above). A frame the
 debugger may write goes on interpreted, as every such frame does (`r[vm.machine.written-frame-goes-on-interpreted]`);
 a frame a debugger's stop only read, which the stop reified, switches
