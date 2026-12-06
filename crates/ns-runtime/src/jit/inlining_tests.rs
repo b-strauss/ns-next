@@ -2005,7 +2005,7 @@ const BUILTIN_CLASS_ACCESSOR: &str = indoc! {"
 /// of `arrayClass` loads the `Array` class from the machine words as a
 /// simple node, and sends nothing, and the optimized code answers as the
 /// interpreter.
-// spec: vm.machine.class-words-rewritten
+// spec: vm.machine.registers-held-between-frame-nodes
 #[test]
 fn a_builtin_class_accessor_is_expressed() {
     use crate::jit::optimizing::graph::Node;

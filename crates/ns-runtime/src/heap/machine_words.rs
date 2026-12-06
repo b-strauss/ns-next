@@ -68,9 +68,8 @@ const BUILTIN_CLASSES: usize = 37;
 /// the callee closure and whether it counts 29 and 30, a future's class
 /// word and header 31 and 32, the unpointed budget 33, the deopt stress
 /// mode's countdown 34, a boxed `Float`'s header 36, and the builtin
-/// classes 37 to 74, in `BuiltinClass::ALL`'s order; 20 and 35, which
-/// held the `Array` and the `Float` class before every builtin class had
-/// its word, and the rest are free for the later stages.
+/// classes 37 to 74, in `BuiltinClass::ALL`'s order; 20, 35 and the rest
+/// are free for the later stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MachineWord {
     /// Not zero while the run loop's next safepoint must take its slow

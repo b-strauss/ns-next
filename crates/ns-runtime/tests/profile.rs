@@ -2247,7 +2247,6 @@ const BUILTIN_CLASSES: &str = indoc! {"
 /// stub loads the class from the machine words, so that the leaf stub's
 /// `act` is called only before the loop's bodies are compiled.
 // spec: vm.machine.stub-acts-as-interpreter
-// spec: vm.machine.class-words-rewritten
 #[test]
 fn builtin_class_accessors_call_no_leaf() {
     let profile = profile_of(BUILTIN_CLASSES, |_| {});

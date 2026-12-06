@@ -15840,8 +15840,7 @@ theirs with; the rows of the machine entry table committed
 closure and its depth count an interpreter's `value` send hands the closure
 call stub (`CalleeClosure`, `CalleeCounted`), read only right after they were
 written. The area keeps room for the later stages' words (80 words, 73 of them
-taken, the two that held the `Array` and the `Float` class before every
-builtin class had its word among the free ones). Eden's top and limit, which machine code bumps in place, are not among
+taken, words 20 and 35 among the free ones). Eden's top and limit, which machine code bumps in place, are not among
 them: they are the object space reservation's own cursor, which lies in an
 allocation of `ns-memory`'s for the same reason (`ns_memory::SharedCursor`;
 [memory.md](memory.md), "The memory layer"), and which machine code reaches
