@@ -1362,6 +1362,7 @@ fn field_order(word: &str) -> &'static [&'static str] {
         "compiled" => &["trigger", "bytes"],
         "compiled-twin" => &["bytes"],
         "optimized-twin" => &["key", "entered", "bytes"],
+        "optimized-twin-held" => &["key", "entered", "reason"],
         // A compile's refusal has a trigger, an optimizing compile's a key.
         "refused" => &["key", "entered", "trigger", "reason"],
         "held" => &["trigger", "reason"],

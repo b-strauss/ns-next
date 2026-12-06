@@ -58,8 +58,8 @@ use crate::heap::{ActivationReference, ClassReference, CodeId, Heap, RegisterBas
 use crate::interpreter::{DEPTH_RESERVE, FeedbackBase, MAX_ACTIVATION_DEPTH, Mutator};
 use crate::mixin::{DispatchId, MixinApplication, MixinMethod};
 use crate::trace_events::{
-    CodeListing, CompileRefusal, CompileTrigger, HoldReason, OsrRefusal, Pending, PendingKind,
-    PendingListing, Revival, TraceCategory,
+    CodeListing, CompileRefusal, CompileTrigger, HeldCode, HoldReason, OsrRefusal, Pending,
+    PendingKind, PendingListing, Revival, TraceCategory,
 };
 #[cfg(ns_jit)]
 use crate::trace_events::{
@@ -5148,7 +5148,14 @@ pub(crate) fn note_entry(
 fn hold_compile_of(state: &mut JitState, code: &Rc<CompiledCode>, trigger: Option<CompileTrigger>) {
     state.hold_compile();
     if state.tracer.traces(TraceCategory::Compile)
-        && state.tracer.first_hold(code, trigger.is_none())
+        && state.tracer.first_hold(
+            code,
+            if trigger.is_none() {
+                HeldCode::Twin
+            } else {
+                HeldCode::Body
+            },
+        )
     {
         let reason = HoldReason::ZoneFull;
         let kind = match trigger {
@@ -5158,6 +5165,31 @@ fn hold_compile_of(state: &mut JitState, code: &Rc<CompiledCode>, trigger: Optio
         state
             .tracer
             .record(Pending::about(TraceCategory::Compile, code, kind));
+    }
+}
+
+/// Holds the compile of the optimized twin of `code`'s copy for `key`, as
+/// `hold_compile_of` holds a baseline compile, its first hold since that
+/// twin was last installed traced under `optimize`: the twin is the copy's,
+/// so its hold is neither the baseline twin's nor another copy's.
+#[cfg(ns_jit)]
+fn hold_optimized_twin_compile(
+    state: &mut JitState,
+    code: &Rc<CompiledCode>,
+    key: Option<CustomizationKey>,
+) {
+    state.hold_compile();
+    if state.tracer.traces(TraceCategory::Optimize)
+        && state.tracer.first_hold(code, HeldCode::OptimizedTwin(key))
+    {
+        state.tracer.record(Pending::about(
+            TraceCategory::Optimize,
+            code,
+            PendingKind::OptimizedTwinHeld {
+                key,
+                reason: HoldReason::ZoneFull,
+            },
+        ));
     }
 }
 
@@ -7804,7 +7836,7 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     // is not compiled and emitted in vain at every switch: the compile is
     // held, as any other is.
     if !mutator.jit.may_compile_needing(needed) {
-        hold_compile_of(&mut mutator.jit, &code, None);
+        hold_optimized_twin_compile(&mut mutator.jit, &code, key);
         if mutator.jit.compaction_requested {
             mutator.heap.request_safepoint();
         }
@@ -7855,6 +7887,9 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
             copy_body.twin_recipe = None;
             copy_body.twin_needed = 0;
             state.statistics.optimized_twins += 1;
+            if state.tracer.is_on() {
+                state.tracer.optimized_twin_compiled(&code, key);
+            }
             // Traced and listed as the copy is, its code beside its scopes.
             if mutator.jit.tracer.traces(TraceCategory::Optimize) {
                 let installed = &mutator.jit.bodies[twin as usize];
@@ -7878,7 +7913,7 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
         // no sooner than any other's.
         Err(Refusal::ZoneFull) => {
             if mutator.jit.zone_exhausted {
-                hold_compile_of(&mut mutator.jit, &code, None);
+                hold_optimized_twin_compile(&mut mutator.jit, &code, key);
             } else {
                 mutator.jit.compaction_requested = true;
                 mutator.jit.zone_exhausted = true;
@@ -12469,6 +12504,74 @@ mod tests {
                 crate::jit::optimize_requested(mutator);
                 assert!(mutator.jit.optimized(&hot).is_some());
                 assert_eq!(mutator.jit.bodies[lean as usize].optimized_needed, 0);
+            });
+        }
+
+        /// A copy's optimized twin the exhausted zone holds is traced under
+        /// `optimize` as the optimized twin's hold, once while it stays
+        /// held, whatever hold of the body's baseline twin came first.
+        #[test]
+        fn an_optimized_twins_hold_is_traced_as_its_own() {
+            struct Silent;
+            impl crate::trace_events::TraceSink for Silent {
+                fn event(&mut self, _: &crate::trace_events::TraceEvent) {}
+            }
+            let mut interpreter = pinning_the_budget();
+            interpreter.enter(|mutator| {
+                let hot = body_with_a_loop();
+                enter_twice(&mut mutator.jit, &hot);
+                crate::jit::after_compile_trigger(mutator);
+                mutator
+                    .jit
+                    .optimization_requests
+                    .push(crate::jit::OptimizationRequest::uncustomized(&hot));
+                crate::jit::optimize_requested(mutator);
+                let copy = hot.jit.optimized.get();
+                assert_ne!(copy, crate::jit::NO_BODY, "the body is optimized");
+                mutator.jit.tracer.install(
+                    crate::trace_events::TraceSettings {
+                        categories: crate::trace_events::TraceCategories::default()
+                            .with(crate::trace_events::TraceCategory::Compile)
+                            .with(crate::trace_events::TraceCategory::Optimize),
+                        filter: crate::trace_events::TraceFilter::everything(),
+                        printing: crate::trace_events::Printing::default(),
+                        print_filter: crate::trace_events::TraceFilter::everything(),
+                        describe_bodies: false,
+                    },
+                    Box::new(Silent),
+                );
+                // The baseline twin's hold first, which once took the
+                // optimized twin's place in the hold memory.
+                crate::jit::hold_compile_of(&mut mutator.jit, &hot, None);
+                let zone = mutator.jit.zone.as_mut().expect("a zone");
+                zone.limit = zone.next_offset;
+                assert_eq!(crate::jit::optimized_twin(mutator, copy), None);
+                for _ in 0..3 {
+                    assert_eq!(crate::jit::optimized_twin(mutator, copy), None);
+                }
+                let kinds: Vec<_> = mutator.jit.tracer.pending_kinds().collect();
+                let twin_holds = kinds
+                    .iter()
+                    .filter(|(category, kind)| {
+                        *category == crate::trace_events::TraceCategory::Compile
+                            && matches!(kind, crate::trace_events::PendingKind::TwinHeld { .. })
+                    })
+                    .count();
+                let optimized_twin_holds = kinds
+                    .iter()
+                    .filter(|(category, kind)| {
+                        *category == crate::trace_events::TraceCategory::Optimize
+                            && matches!(
+                                kind,
+                                crate::trace_events::PendingKind::OptimizedTwinHeld {
+                                    key: None,
+                                    reason: crate::trace_events::HoldReason::ZoneFull,
+                                }
+                            )
+                    })
+                    .count();
+                assert_eq!(twin_holds, 1, "the baseline twin's hold alone");
+                assert_eq!(optimized_twin_holds, 1, "traced once while held");
             });
         }
 

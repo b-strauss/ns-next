@@ -338,6 +338,16 @@ pub enum TraceEventKind {
         entered: Option<String>,
         bytes: usize,
     },
+    /// The optimized twin of the body's copy was needed by a reified frame
+    /// but its compile was held, for `reason` (`optimized-twin-held`), as
+    /// `TwinHeld` says of the baseline twin: the frame goes on in its
+    /// baseline code. Its first hold since that copy's optimized twin was
+    /// last installed only, each copy's remembered on its own.
+    OptimizedTwinHeld {
+        key: Option<String>,
+        entered: Option<String>,
+        reason: HoldReason,
+    },
     /// The optimizing compiler refused the body's copy for good
     /// (`refused`).
     OptimizationRefused {
@@ -487,6 +497,7 @@ impl TraceEventKind {
             TraceEventKind::OptimizationDeferred { .. } => "deferred",
             TraceEventKind::Optimized { .. } => "optimized",
             TraceEventKind::OptimizedTwin { .. } => "optimized-twin",
+            TraceEventKind::OptimizedTwinHeld { .. } => "optimized-twin-held",
             TraceEventKind::OptimizationRefused { .. } => "refused",
             TraceEventKind::Inlined { .. } => "inlined",
             TraceEventKind::InlineDeclined { .. } => "declined",
@@ -1165,6 +1176,10 @@ pub(crate) enum PendingKind {
         key: Option<CustomizationKey>,
         bytes: usize,
     },
+    OptimizedTwinHeld {
+        key: Option<CustomizationKey>,
+        reason: HoldReason,
+    },
     OptimizationRefused {
         key: Option<CustomizationKey>,
         reason: CompileRefusal,
@@ -1286,6 +1301,7 @@ impl PendingKind {
             | PendingKind::OptimizationDeferred { key, .. }
             | PendingKind::Optimized { key, .. }
             | PendingKind::OptimizedTwin { key, .. }
+            | PendingKind::OptimizedTwinHeld { key, .. }
             | PendingKind::OptimizationRefused { key, .. }
             | PendingKind::Inlined { key, .. }
             | PendingKind::InlineDeclined { key, .. }
@@ -1338,11 +1354,13 @@ pub(crate) struct EventTracer {
     /// for (`Interpreter::trace_events_recorded`).
     recorded: u64,
     names: BodyNames,
-    /// Each body whose compile -- or its twin's, the flag set -- was held
-    /// since it was last compiled, by its address, held weakly as the
-    /// names are: so that a body the exhausted zone holds at every entry
-    /// is traced held once, not at each.
-    held: HashMap<(usize, bool), Weak<CompiledCode>>,
+    /// Each body whose compile -- or its twin's, or the optimized twin's
+    /// of one of its copies -- was held since that code was last compiled,
+    /// by its address and which code it is, held weakly as the names are:
+    /// so that a body the exhausted zone holds at every entry is traced
+    /// held once, not at each, and one code's hold never stands for
+    /// another's.
+    held: HashMap<(usize, HeldCode), Weak<CompiledCode>>,
     /// Each body some frame of which was refused the switch into its
     /// machine code since it was last compiled, by its address, held
     /// weakly, with the loop heads and the reason traced at each: so that
@@ -1353,6 +1371,18 @@ pub(crate) struct EventTracer {
     /// dead ones are dropped: twice what lived at the last drop, so that
     /// the drops cost as much as the inserts, and no more.
     prune_at: usize,
+}
+
+/// Which of a body's codes a held compile was to make
+/// (`EventTracer::first_hold`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum HeldCode {
+    /// The body's baseline code.
+    Body,
+    /// The body's baseline reifying twin.
+    Twin,
+    /// The optimized twin of the body's copy for this key.
+    OptimizedTwin(Option<CustomizationKey>),
 }
 
 /// The loop heads at which a body's frames were refused the switch, each
@@ -1416,17 +1446,17 @@ impl EventTracer {
         self.pending.push(pending);
     }
 
-    /// Whether this is the first hold of `code`'s compile -- its twin's
-    /// for `twin` -- since it was last compiled, remembering it if so.
-    pub(crate) fn first_hold(&mut self, code: &Rc<CompiledCode>, twin: bool) -> bool {
+    /// Whether this is the first hold of the compile of `code`'s `which`
+    /// since that code was last compiled, remembering it if so.
+    pub(crate) fn first_hold(&mut self, code: &Rc<CompiledCode>, which: HeldCode) -> bool {
         let address = Rc::as_ptr(code) as usize;
-        if let Some(held) = self.held.get(&(address, twin))
+        if let Some(held) = self.held.get(&(address, which))
             && held.upgrade().is_some_and(|held| Rc::ptr_eq(&held, code))
         {
             return false;
         }
         self.prune();
-        self.held.insert((address, twin), Rc::downgrade(code));
+        self.held.insert((address, which), Rc::downgrade(code));
         true
     }
 
@@ -1480,8 +1510,22 @@ impl EventTracer {
     /// was compiled, so that its next hold and refusals are traced.
     pub(crate) fn body_compiled(&mut self, code: &Rc<CompiledCode>, twin: bool) {
         let address = Rc::as_ptr(code) as usize;
-        self.held.remove(&(address, twin));
+        let which = if twin { HeldCode::Twin } else { HeldCode::Body };
+        self.held.remove(&(address, which));
         self.osr_refusals.remove(&address);
+    }
+
+    /// Forgets the hold of the optimized twin of `code`'s copy for `key`,
+    /// now that it was installed, so that its next hold is traced. No
+    /// switch into baseline code is the optimized twin's, so the refusals
+    /// of those stay.
+    pub(crate) fn optimized_twin_compiled(
+        &mut self,
+        code: &Rc<CompiledCode>,
+        key: Option<CustomizationKey>,
+    ) {
+        let address = Rc::as_ptr(code) as usize;
+        self.held.remove(&(address, HeldCode::OptimizedTwin(key)));
     }
 
     /// Drops the memories of dead bodies once there are twice as many as
@@ -1504,6 +1548,15 @@ impl EventTracer {
     /// How many events wait for a flush (`Interpreter::trace_queue_length`).
     pub(crate) fn queue_length(&self) -> usize {
         self.pending.len()
+    }
+
+    /// The events waiting for a flush, each with its category, for a test
+    /// that reads what a site recorded without a flush.
+    #[cfg(test)]
+    pub(crate) fn pending_kinds(&self) -> impl Iterator<Item = (TraceCategory, &PendingKind)> {
+        self.pending
+            .iter()
+            .map(|pending| (pending.category, &pending.kind))
     }
 
     /// Whether a sink listens for any category or listing: the test a
@@ -1857,6 +1910,14 @@ fn event_kind(
                 bytes,
             }
         }
+        PendingKind::OptimizedTwinHeld { key, reason } => {
+            let (key, entered) = key_fields(key);
+            TraceEventKind::OptimizedTwinHeld {
+                key,
+                entered,
+                reason,
+            }
+        }
         PendingKind::OptimizationRefused { key, reason } => {
             let (key, entered) = key_fields(key);
             TraceEventKind::OptimizationRefused {
@@ -2100,26 +2161,52 @@ mod tests {
         assert!(tracer.first_osr_refusal(&other, 30, OsrRefusal::OtherFeedbackBase));
     }
 
+    /// A body's own hold, its baseline twin's and each copy's optimized
+    /// twin's are remembered apart: none of them stands for another, and
+    /// the optimized twin's install forgets only its own hold.
+    #[test]
+    fn each_code_of_a_body_is_held_on_its_own() {
+        let mut tracer = EventTracer::default();
+        let code = body();
+        let copy = HeldCode::OptimizedTwin(None);
+        assert!(tracer.first_hold(&code, HeldCode::Twin));
+        assert!(tracer.first_hold(&code, copy), "not the baseline twin's");
+        assert!(tracer.first_hold(&code, HeldCode::Body));
+        assert!(!tracer.first_hold(&code, copy));
+        // The baseline twin compiled leaves the optimized twin's hold.
+        tracer.body_compiled(&code, true);
+        assert!(!tracer.first_hold(&code, copy));
+        assert!(tracer.first_hold(&code, HeldCode::Twin));
+        // The optimized twin installed forgets its hold alone.
+        tracer.optimized_twin_compiled(&code, None);
+        assert!(tracer.first_hold(&code, copy));
+        assert!(!tracer.first_hold(&code, HeldCode::Twin));
+        assert!(!tracer.first_hold(&code, HeldCode::Body));
+    }
+
     /// The memories of dead bodies are dropped once they pass the
     /// threshold, not at every first hold, and a live body's memory stays.
     #[test]
     fn dead_bodies_are_pruned_past_the_threshold() {
         let mut tracer = EventTracer::default();
         let live = body();
-        assert!(tracer.first_hold(&live, false));
+        assert!(tracer.first_hold(&live, HeldCode::Body));
         let mut dropped = Vec::new();
         for _ in 0..FIRST_PRUNE - 1 {
             let code = body();
-            assert!(tracer.first_hold(&code, false));
+            assert!(tracer.first_hold(&code, HeldCode::Body));
             dropped.push(code);
         }
         drop(dropped);
         // Below the threshold, nothing was dropped yet.
         assert_eq!(tracer.held.len(), FIRST_PRUNE);
         let next = body();
-        assert!(tracer.first_hold(&next, false));
+        assert!(tracer.first_hold(&next, HeldCode::Body));
         assert_eq!(tracer.held.len(), 2, "the dead dropped at the threshold");
         assert_eq!(tracer.prune_at, 2);
-        assert!(!tracer.first_hold(&live, false), "a live body's hold stays");
+        assert!(
+            !tracer.first_hold(&live, HeldCode::Body),
+            "a live body's hold stays"
+        );
     }
 }

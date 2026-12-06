@@ -520,6 +520,14 @@ pub(crate) fn event_record(event: &TraceEvent) -> Value {
             fields.key(key, entered);
             fields.value("bytes", *bytes);
         }
+        TraceEventKind::OptimizedTwinHeld {
+            key,
+            entered,
+            reason,
+        } => {
+            fields.key(key, entered);
+            fields.value("reason", reason.name());
+        }
         TraceEventKind::OptimizationRefused {
             key,
             entered,
