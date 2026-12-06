@@ -87,6 +87,13 @@ index is current.
 | [277](0277-valid-method-whose-body-is-one-long-chain.md) | A valid method whose body is one long chain of messages aborts `ns-next run` | bug | compiler, debugger | P1 |
 | [279](0279-read-only-local-closure-captures-before-its-initializer.md) | A read-only local a closure captures before its initializer runs reads nil under the optimized lowering | bug, wrong-output | compiler | P1 |
 | [280](0280-exception-pass-with-no-outer-handler-returns-into.md) | `Exception>>pass` with no outer handler returns into the handler that sent it | bug, wrong-output | library | P1 |
+| [287](0287-program-chosen-size-can-get-process-oom-killed.md) | A program-chosen size can get the process OOM-killed on an overcommitting system | bug | memory, library | P1 |
+| [288](0288-large-array-bytearray-or-weakarray-that-fits-old.md) | A large `Array`, `ByteArray` or `WeakArray` that fits the old space but not its free room still aborts | bug | memory | P1 |
+| [289](0289-running-out-of-memory-aborts-the-process.md) | Running out of memory aborts the process; there is no Newspeak-level out-of-memory error | bug | memory, library | P1 |
+| [290](0290-writing-image-of-more-than-about-four-billion.md) | Writing an image of more than about four billion objects aborts instead of refusing | bug | image | P1 |
+| [305](0305-string-withall-answers-nil-for-argument-that-answers.md) | `String withAll:` answers nil for an argument that answers `isKindOfArray` or `isKindOfString` true without being one | bug, wrong-output | library | P1 |
+| [308](0308-a-float-floored-can-answer-the-divisor-itself.md) | A `Float`'s floored `\\` can answer the divisor itself | bug, wrong-output | library | P1 |
+| [309](0309-exact-divisor-too-small-for-double-beside-float.md) | An exact divisor too small for a double beside a `Float` signals division by zero | bug | library | P1 |
 | [1](0001-a-saved-modules-text-cannot-be-hot-swapped.md) | A saved module's text cannot be hot-swapped into a running program from the debugger | enhancement | debugger, plugin, tooling, library | P2 |
 | [2](0002-a-whole-application-cannot-be-developed-in-the.md) | A whole application cannot be developed in the debugger from an empty world | enhancement | debugger, plugin, tooling | P2 |
 | [6](0006-resolver-limit-of-1-024-clauses-has-no.md) | The resolver's limit of 1,024 `<:` clauses has no rule in the language chapters | specification | compiler | P2 |
@@ -170,7 +177,46 @@ index is current.
 | [266](0266-bench-do-ns-shifts-without-cause-on-code.md) | `bench_do.ns` shifts without a cause on code a change does not execute | investigation | interpreter | P2 |
 | [273](0273-collections-remaining-cost-havlak-6-3-and-deltablue.md) | The collections' remaining cost: Havlak +6.3% and DeltaBlue +4.7% | performance | library | P2 |
 | [278](0278-ast-derived-partialeq-and-debug-recurse-along-chain.md) | The AST's derived `PartialEq` and `Debug` recurse along a chain of messages | bug | syntax | P2 |
+| [281](0281-level-over-shipped-class-side-cannot-be-written.md) | A level over a shipped class side cannot be written into an image | bug | image | P2 |
+| [282](0282-refusal-of-level-over-shipped-class-side-prints.md) | The refusal of a level over a shipped class side prints the mixin as `class side` | bug | image | P2 |
+| [283](0283-plugin-debugger-test-timed-out-once-under-load.md) | A plugin debugger test timed out once under load | bug | plugin, debugger | P2 |
+| [284](0284-debugger-test-runs-close-to-its-event-wait.md) | A debugger test runs close to its event wait under MOVES | bug | debugger, memory | P2 |
+| [286](0286-manifest-quotes-range-with-control-or-format-character.md) | The manifest quotes a range with a control or format character raw | bug | library | P2 |
+| [291](0291-load-print-source-of-project-prints-every-module.md) | `load --print-source` of a project prints every module's source with nothing between them | bug | image, tooling | P2 |
+| [292](0292-disasm-of-an-artifact-reaches-module-0-only.md) | `disasm` of an artifact reaches module 0 only | bug | analyzer, image | P2 |
+| [293](0293-into-initializer-that-is-still-running-ends-run.md) | A `^` into an initializer that is still running ends the run as an internal error | bug | interpreter | P2 |
+| [294](0294-ready-made-instance-decoded-from-image-is-not.md) | A ready-made instance decoded from an image is not re-checked against §3.1.1's value conditions | bug | image | P2 |
+| [295](0295-load-does-not-check-that-mixin-level-sits.md) | Load does not check that a mixin level sits directly above a class of its applying row | bug | image | P2 |
+| [296](0296-an-own-index-bound-is-unchecked-at-load.md) | An `own_index` bound is unchecked at load | bug | image | P2 |
+| [297](0297-memory-bound-under-crafted-artifact-is-proportional-but.md) | The memory bound under a crafted artifact is proportional but large | bug | image | P2 |
+| [298](0298-list-reservation-in-image-decoder-is-capped-in.md) | A list's reservation in the image decoder is capped in elements, not bytes | bug | image | P2 |
+| [301](0301-image-encoder-does-not-refuse-module-class-handed.md) | The image encoder does not refuse a module class handed twice | bug | image | P2 |
+| [302](0302-object-printstring-answers-object-for-every-object-whose.md) | `Object>>printString` answers `an Object` for every object whose class does not override it | bug | library | P2 |
+| [303](0303-indexedcollection-range-checks-refuse-non-integer-bound-with.md) | `IndexedCollection`'s range checks refuse a non-Integer bound with another receiver | bug | library | P2 |
+| [304](0304-number-to-by-do-with-step-of-0.md) | `Number>>to:by:do:` with a step of 0 never ends from a receiver at most `stop` | bug | library | P2 |
+| [306](0306-instance-of-program-subclass-of-string-passes-string.md) | An instance of a program's subclass of `String` passes the String checks it then fails | bug | library | P2 |
+| [307](0307-hash-that-answers-no-integer-surfaces-as-does.md) | A `hash` that answers no Integer surfaces as "does not understand `#\\`" from a `Map` or a `Set` | bug | library | P2 |
+| [310](0310-ns-root-declaring-packageusing-is-refused-with-message.md) | A `.ns` root declaring `packageUsing:` is refused with the message meant for a factory that takes the platform | bug | tooling | P2 |
+| [311](0311-editor-recovery-keeps-only-first-of-more-than.md) | Editor recovery keeps only the first of more than 128 consecutive unclosed methods | bug | syntax | P2 |
+| [312](0312-editor-recovery-work-budget-is-the-whole-parse.md) | Editor recovery's work budget is the whole parse's | bug | syntax | P2 |
+| [313](0313-editor-recovery-gives-two-diagnostics-for-one-missing.md) | Editor recovery gives two diagnostics for the one missing `=` of `class Module () (` | bug | syntax | P2 |
+| [314](0314-editor-recovery-can-describe-one-token-two-ways.md) | Editor recovery can describe one token two ways at one span | bug | syntax | P2 |
+| [315](0315-plugin-structure-view-keeps-stale-tree-after-timeout.md) | The plugin's structure view keeps a stale tree after a timeout and sends duplicate requests | bug | plugin | P2 |
+| [316](0316-core-library-breakable-lines-need-analyzer-and-ns.md) | The core library's breakable lines need the analyzer and `ns-next` to be one build | bug | analyzer, plugin | P2 |
+| [317](0317-project-plugin-once-took-for-newspeak-project-keeps.md) | A project the plugin once took for a Newspeak project keeps its core library | bug | plugin | P2 |
+| [319](0319-long-tail-on-hugged-block-line-can-pass.md) | A long tail on a hugged block's `]` line can pass 100 columns in the formatter | bug | syntax | P2 |
+| [320](0320-formatter-may-break-group-where-breaking-does-not.md) | The formatter may break a group where breaking does not shorten the line | bug | syntax | P2 |
+| [321](0321-ns-next-analyzer-fmt-rename-over-target-drops.md) | `ns-next-analyzer fmt`'s rename over the target drops the file's permissions and replaces a symlink with a file | bug | analyzer | P2 |
+| [322](0322-classdeclaration-class-comment-relies-on-spans.md) | `ClassDeclaration::class_comment()` relies on spans | bug | syntax | P2 |
+| [323](0323-comment-on-its-own-line-before-chain-receiver.md) | A comment on its own line before a chain's receiver or an operand breaks every level around it in the formatter | bug | syntax | P2 |
 | [324](0324-runtime-pays-for-comment-attachment-and-discards-comments.md) | The runtime pays for comment attachment and discards the comments | performance | syntax, interpreter | P2 |
+| [327](0327-program-made-symbol-image-carries-becomes-permanent-at.md) | A program-made symbol an image carries becomes permanent at load | bug | image, memory | P2 |
+| [328](0328-superseded-class-side-held-after-its-instance-side.md) | A superseded class side held after its instance side was dropped names itself `class side` | bug | interpreter, memory | P2 |
+| [330](0330-code-row-records-first-mixinmethod-that-registered-its.md) | A code row records the first `MixinMethod` that registered its body | bug | memory, interpreter | P2 |
+| [331](0331-caller-entered-once-and-compiled-by-on-stack.md) | A caller entered once and compiled by on-stack replacement can be abandoned for good in practice | bug | jit | P2 |
+| [332](0332-compaction-that-frees-live-body-forgets-optimization-budget.md) | A compaction that frees a live body forgets the optimization budget it spent | bug | jit | P2 |
+| [333](0333-release-binaries-hold-the-building-machine-paths.md) | Release binaries hold the building machine's paths | bug | tooling | P2 |
+| [334](0334-a-module-on-another-drive-is-refused.md) | A module on another drive or share than its project is refused | design-question | tooling, image | P2 |
 | [399](0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md) | Going on from an uncaught `MessageNotUnderstood` ends the run | enhancement | debugger, plugin, library | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
@@ -295,4 +341,11 @@ index is current.
 | [272](0272-array-do-with-closure-reads-each-element-through.md) | `Array>>do:` with a closure reads each element through `Heap::array_element` per step | investigation | library | P3 |
 | [274](0274-stringbuilder-state-check-on-every-member-is-unmeasured.md) | `StringBuilder`'s state check on every member is unmeasured | investigation | library | P3 |
 | [275](0275-3-5-ms-of-precompiled-shipped-code-gain.md) | 3.5 ms of the precompiled shipped code's gain lie outside the boot | investigation | interpreter, library | P3 |
+| [285](0285-ns-next-load-walks-whole-heap-for-manifests.md) | `ns-next load` walks the whole heap for the manifests an image kept | performance | image | P3 |
+| [299](0299-heap-traced-size-counts-canonical-symbol-table-empty.md) | `Heap::traced_size` counts the canonical symbol table's empty slots | code-quality | memory | P3 |
+| [300](0300-no-golden-pins-drop-of-type-arguments-on.md) | No golden pins the drop of type arguments on a `<:` clause's receiver | missing-test | compiler | P3 |
+| [318](0318-editor-parse-agrees-with-parse-assumes-parse-accepts.md) | `the_editor_parse_agrees_with_parse` assumes `parse` accepts no module with a warning | code-quality | analyzer | P3 |
+| [325](0325-files-are-parsed-one-after-another-where-they.md) | Files are parsed one after another where they could be parsed in parallel | performance | syntax, tooling | P3 |
+| [326](0326-the-syntax-tree-allocates-every-node.md) | The syntax tree allocates every node and moves large nodes by value | performance | syntax | P3 |
+| [329](0329-host-interpreter-instantiate-builds-its-factory-body-afresh.md) | A host's `Interpreter::instantiate` builds its factory body afresh on every call | performance | interpreter | P3 |
 <!-- end index -->

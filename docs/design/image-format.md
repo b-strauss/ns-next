@@ -1226,7 +1226,10 @@ what "verbatim" promises for every other object.
 `crates/ns-cli/tests/build_load.rs` pins the result end to end.
 
 Open: [issue 145](../issues/0145-second-class-record-applying-module-root-row-still.md),
-a second class record applying a module's root row still loads.
+a second class record applying a module's root row still loads;
+[issue 290](../issues/0290-writing-image-of-more-than-about-four-billion.md),
+writing an image of more than about four billion objects aborts instead
+of refusing.
 
 ## How frames actually get into an image
 
@@ -2051,6 +2054,12 @@ with bytes appended — or a truncated, then padded, one — load as something
 its author did not write; see `bytes_after_the_last_section_are_refused_not_ignored`
 in `crates/ns-runtime/tests/image.rs`.
 
+Open: [issue 295](../issues/0295-load-does-not-check-that-mixin-level-sits.md),
+load does not check that a mixin level sits directly above a class of
+its applying row;
+[issue 296](../issues/0296-an-own-index-bound-is-unchecked-at-load.md),
+an `own_index` bound is unchecked at load.
+
 ## Reading an artifact
 
 `disasm` accepts an artifact as well as a `.ns` file: the same decoder that
@@ -2141,6 +2150,12 @@ ones someone thought to write out.
 
 Export rests on the carried source, never on decompiling the code
 ("Decisions" below).
+
+Open: [issue 291](../issues/0291-load-print-source-of-project-prints-every-module.md),
+`load --print-source` of a project prints every module's source with
+nothing between them;
+[issue 292](../issues/0292-disasm-of-an-artifact-reaches-module-0-only.md),
+`disasm` of an artifact reaches module 0 only.
 
 ## Packaging
 
@@ -2558,7 +2573,11 @@ Open: [issue 199](../issues/0199-image-records-no-script-build-takes-no-script.m
 an image records no script: `build` takes no `--script`;
 [issue 218](../issues/0218-a-started-write-refuses-a-hashed-shipped-object.md),
 a started write refuses a hashed shipped object of another module its
-graph does not reach.
+graph does not reach;
+[issue 301](../issues/0301-image-encoder-does-not-refuse-module-class-handed.md),
+the image encoder does not refuse a module class handed twice;
+[issue 334](../issues/0334-a-module-on-another-drive-is-refused.md), a
+module on another drive or share than its project is refused.
 
 ## The image under generations
 
@@ -2850,7 +2869,12 @@ a running world's image is trusted: no dataflow check lets it be
 untrusted input;
 [issue 146](../issues/0146-shipped-class-accessor-is-matched-by-class-name.md),
 a shipped class accessor is matched by class name across the whole
-module.
+module;
+[issue 281](../issues/0281-level-over-shipped-class-side-cannot-be-written.md),
+a level over a shipped class side cannot be written into an image;
+[issue 282](../issues/0282-refusal-of-level-over-shipped-class-side-prints.md),
+the refusal of a level over a shipped class side prints the mixin as
+`class side`.
 
 ## Planned: suspend and resume
 

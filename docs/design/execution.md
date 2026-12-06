@@ -162,6 +162,10 @@ unwind naming it as its target, the depth limit's reserve, or a suspension,
 which moves a running activation off the stack into its frame ("Suspending
 and resuming" below).
 
+Open: [issue 293](../issues/0293-into-initializer-that-is-still-running-ends-run.md),
+a `^` into an initializer that is still running ends the run as an
+internal error.
+
 ### The model, and the one place ns-next differs from it
 
 The model is Cog's, and Primordial Soup implements it for Newspeak
@@ -16501,7 +16505,10 @@ on-stack replacement's compile and switch in `osr`
 ([developer-tool.md](developer-tool.md), "Stage 1: tracing").
 
 Open: [issue 244](../issues/0244-frame-that-cannot-switch-delays-other-frames-of.md),
-a frame that cannot switch delays the other frames of its body.
+a frame that cannot switch delays the other frames of its body;
+[issue 331](../issues/0331-caller-entered-once-and-compiled-by-on-stack.md),
+a caller entered once and compiled by on-stack replacement can be
+abandoned for good in practice.
 
 ### The code zone
 
@@ -16753,7 +16760,10 @@ that make everything that grows reclaimable (plan
 
 Open: [issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md),
 a program in machine code measures where its bodies land in the code
-zone.
+zone;
+[issue 332](../issues/0332-compaction-that-frees-live-body-forgets-optimization-budget.md),
+a compaction that frees a live body forgets the optimization budget it
+spent.
 
 #### The code of a moved range is freed
 

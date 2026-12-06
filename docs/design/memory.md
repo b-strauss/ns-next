@@ -1586,6 +1586,12 @@ refcount and an allocator round trip per record; the space makes each
 placeholder one bump of the old space's top. The collector's interest here is
 the peak, not a lifetime bug.
 
+Open: [issue 297](../issues/0297-memory-bound-under-crafted-artifact-is-proportional-but.md),
+the memory bound under a crafted artifact is proportional but large;
+[issue 298](../issues/0298-list-reservation-in-image-decoder-is-capped-in.md),
+a list's reservation in the image decoder is capped in elements, not
+bytes.
+
 ### The shape: mark, compact, forward
 
 Decided with the user on 2026-09-20 over the arena the heap then had, and
@@ -2385,7 +2391,11 @@ index, not an object.
 
 Open: [issue 158](../issues/0158-compiling-image-text-again-for-debugger-metadata-grows.md),
 compiling an image's text again for the debugger's metadata grows the
-interner.
+interner;
+[issue 299](../issues/0299-heap-traced-size-counts-canonical-symbol-table-empty.md),
+`Heap::traced_size` counts the canonical symbol table's empty slots;
+[issue 327](../issues/0327-program-made-symbol-image-carries-becomes-permanent-at.md),
+a program-made symbol an image carries becomes permanent at load.
 
 ### Frames, the activation stack and the marriage
 
@@ -3578,7 +3588,10 @@ Open: [issue 76](../issues/0076-whether-pointer-compression-pays-is-unmeasured.m
 whether pointer compression pays is unmeasured;
 [issue 104](../issues/0104-debug-build-protects-no-vacated-page-against-generated.md),
 a debug build protects no vacated page against generated code's stale
-loads.
+loads;
+[issue 289](../issues/0289-running-out-of-memory-aborts-the-process.md),
+running out of memory aborts the process; there is no Newspeak-level
+out-of-memory error.
 
 ## Generations
 
@@ -4181,7 +4194,10 @@ compares the object against the old space's size rather than its free
 room ([OPEN-WORK.md](../OPEN-WORK.md)).
 
 Open: [issue 115](../issues/0115-two-sites-still-build-vec-before-they-allocate.md),
-two sites still build a `Vec` before they allocate.
+two sites still build a `Vec` before they allocate;
+[issue 288](../issues/0288-large-array-bytearray-or-weakarray-that-fits-old.md),
+a large `Array`, `ByteArray` or `WeakArray` that fits the old space but
+not its free room still aborts.
 
 ### What the path keeps
 

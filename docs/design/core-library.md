@@ -721,7 +721,19 @@ Open: [issue 110](../issues/0110-to-do-and-to-by-do-are-sent.md),
 [issue 125](../issues/0125-string-search-leaf-copies-whole-receiver-on-every.md),
 `String`'s search leaf copies the whole receiver on every call;
 [issue 270](../issues/0270-on-immediates-in-hot-loop-pays-two-dispatches.md),
-`==` on immediates in a hot loop pays two dispatches.
+`==` on immediates in a hot loop pays two dispatches;
+[issue 294](../issues/0294-ready-made-instance-decoded-from-image-is-not.md),
+a ready-made instance decoded from an image is not re-checked against
+§3.1.1's value conditions;
+[issue 304](../issues/0304-number-to-by-do-with-step-of-0.md),
+`Number>>to:by:do:` with a step of 0 never ends from a receiver at most
+`stop`;
+[issue 305](../issues/0305-string-withall-answers-nil-for-argument-that-answers.md),
+`String withAll:` answers nil for an argument that answers
+`isKindOfArray` or `isKindOfString` true without being one;
+[issue 306](../issues/0306-instance-of-program-subclass-of-string-passes-string.md),
+an instance of a program's subclass of `String` passes the String checks
+it then fails.
 
 ### The platform
 
@@ -1509,7 +1521,10 @@ Burnikel-Ziegler division copies the divisor at every block and level;
 `LargeInteger` arithmetic copies its operands' digits out;
 [issue 231](../issues/0231-object-identity-compares-two-largeintegers-by-identity.md),
 `Object>>==` compares two `LargeInteger`s by identity, two boxed
-`Float`s by bits.
+`Float`s by bits;
+[issue 287](../issues/0287-program-chosen-size-can-get-process-oom-killed.md),
+a program-chosen size can get the process OOM-killed on an
+overcommitting system.
 
 ## A non-integral literal is a binary float
 
@@ -1911,7 +1926,12 @@ measurable. The 3% figures come from one pinned build per layout, not
 from the pooled protocol.
 
 Open: [issue 257](../issues/0257-numeric-tower-slow-paths-are-unmeasured-on-their.md),
-the numeric tower's slow paths are unmeasured on their own.
+the numeric tower's slow paths are unmeasured on their own;
+[issue 308](../issues/0308-a-float-floored-can-answer-the-divisor-itself.md),
+a `Float`'s floored `\\` can answer the divisor itself;
+[issue 309](../issues/0309-exact-divisor-too-small-for-double-beside-float.md),
+an exact divisor too small for a double beside a `Float` signals
+division by zero.
 
 ## `ByteArray`, `StringBuilder` and the views
 
@@ -2083,6 +2103,10 @@ range leaf, on an empty `Array` made for the check, so that the texts are
 program sent to ([OPEN-WORK.md](../OPEN-WORK.md)). A user subclass of
 `Array` reaches the mixin's methods through `super` like any other
 (`goldens/library/builtin-subclass/a_subclass_of_array_takes_the_sequence_protocol`).
+
+Open: [issue 303](../issues/0303-indexedcollection-range-checks-refuse-non-integer-bound-with.md),
+`IndexedCollection`'s range checks refuse a non-Integer bound with
+another receiver.
 
 ### `ByteArray`'s protocol
 
@@ -2402,6 +2426,10 @@ compaction and the move stress mode in all four positions; and
 refuses a truncated, overlong or mismatched record without a panic, and
 refuses a view or a builder whose slots an image crafted with an
 `ArgumentError`.
+
+Open: [issue 302](../issues/0302-object-printstring-answers-object-for-every-object-whose.md),
+`Object>>printString` answers `an Object` for every object whose class
+does not override it.
 
 ### The bootstrap and the image take them
 
@@ -3794,6 +3822,11 @@ three things follow from that:
 [image-format.md](image-format.md), "Packaging", has the project file, the
 module order and how `run`, `build` and `load` use it.
 
+Open: [issue 285](../issues/0285-ns-next-load-walks-whole-heap-for-manifests.md),
+`ns-next load` walks the whole heap for the manifests an image kept;
+[issue 286](../issues/0286-manifest-quotes-range-with-control-or-format-character.md),
+the manifest quotes a range with a control or format character raw.
+
 ### Exceptions
 
 **Status: built** (designed with the user on 2026-09-25, built the same
@@ -4901,7 +4934,10 @@ needs a name for.
 
 Open: [issue 234](../issues/0234-an-image-writes-a-lazy-slot-value.md),
 an image writes a lazy slot's value, so a filled hash table can outlive
-its keys' hashes.
+its keys' hashes;
+[issue 307](../issues/0307-hash-that-answers-no-integer-surfaces-as-does.md),
+a `hash` that answers no Integer surfaces as "does not understand `#\\`"
+from a `Map` or a `Set`.
 
 #### What changes in the invariants
 

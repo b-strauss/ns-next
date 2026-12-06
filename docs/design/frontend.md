@@ -484,7 +484,9 @@ source, 0.81-0.84 ms against 0.97-1.04 ms, 17 % less; on Windows' heap
 83.1-83.5 ms against 91.1-93.3 ms and 2.16-2.19 ms against 2.42-2.47 ms,
 9 % and 11 % less. `parse_for_editor` moved the same.
 
-Open: [issue 324](../issues/0324-runtime-pays-for-comment-attachment-and-discards-comments.md),
+Open: [issue 322](../issues/0322-classdeclaration-class-comment-relies-on-spans.md),
+`ClassDeclaration::class_comment()` relies on spans;
+[issue 324](../issues/0324-runtime-pays-for-comment-attachment-and-discards-comments.md),
 the runtime pays for comment attachment and discards the comments.
 
 ## AST
@@ -588,6 +590,12 @@ where recovery found no `(`), `ClassBody::slot_delimiters` (the header's `| |` o
 `CodeBody::temporaries_delimiters` (the temporaries' `| |`) and
 `BlockExpression::delimiters` (the `[ ]`; `None` for a block the compiler
 builds). Nothing in the runtime reads them.
+
+Open: [issue 325](../issues/0325-files-are-parsed-one-after-another-where-they.md),
+files are parsed one after another where they could be parsed in
+parallel;
+[issue 326](../issues/0326-the-syntax-tree-allocates-every-node.md), the
+syntax tree allocates every node and moves large nodes by value.
 
 ## What is kept but ignored, and what a reprint drops
 
@@ -1001,4 +1009,14 @@ token rather than timed; `ast.rs`'s
 
 Open: [issue 278](../issues/0278-ast-derived-partialeq-and-debug-recurse-along-chain.md),
 the AST's derived `PartialEq` and `Debug` recurse along a chain of
-messages.
+messages;
+[issue 311](../issues/0311-editor-recovery-keeps-only-first-of-more-than.md),
+editor recovery keeps only the first of more than 128 consecutive
+unclosed methods;
+[issue 312](../issues/0312-editor-recovery-work-budget-is-the-whole-parse.md),
+editor recovery's work budget is the whole parse's;
+[issue 313](../issues/0313-editor-recovery-gives-two-diagnostics-for-one-missing.md),
+editor recovery gives two diagnostics for the one missing `=` of `class
+Module () (`;
+[issue 314](../issues/0314-editor-recovery-can-describe-one-token-two-ways.md),
+editor recovery can describe one token two ways at one span.

@@ -255,6 +255,12 @@ reports its outcome. The project file's schema is
 one another, and the JetBrains plugin bundles it
 ([image-format.md](image-format.md), "Packaging").
 
+Open: [issue 310](../issues/0310-ns-root-declaring-packageusing-is-refused-with-message.md),
+a `.ns` root declaring `packageUsing:` is refused with the message meant
+for a factory that takes the platform;
+[issue 333](../issues/0333-release-binaries-hold-the-building-machine-paths.md),
+release binaries hold the building machine's paths.
+
 ## The goldens
 
 `goldens/` is this runtime's recorded behaviour. A golden is a `.ns` program

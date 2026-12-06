@@ -2403,7 +2403,9 @@ not.
 Open: [issue 156](../issues/0156-debugger-tests-machine-code-assertions-skip-every-stress.md),
 the debugger tests' machine-code assertions skip every stress mode;
 [issue 184](../issues/0184-stage-5-of-debugger-tests-assert-too-little.md),
-stage 5 of the debugger's tests assert too little or not at all.
+stage 5 of the debugger's tests assert too little or not at all;
+[issue 284](../issues/0284-debugger-test-runs-close-to-its-event-wait.md),
+a debugger test runs close to its event wait under MOVES.
 
 ### What stage 1 moved
 
@@ -7074,7 +7076,9 @@ a module shown by reference keeps its first text in the plugin after an
 install;
 [issue 183](../issues/0183-plugin-memory-panel-and-split-debugger-actions-are.md),
 the plugin's memory panel and split-debugger actions are tested by hand
-only.
+only;
+[issue 283](../issues/0283-plugin-debugger-test-timed-out-once-under-load.md),
+a plugin debugger test timed out once under load.
 
 ## Planned: the order of building it
 

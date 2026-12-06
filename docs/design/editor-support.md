@@ -1184,7 +1184,10 @@ open.
 
 Open: [issue 204](../issues/0204-structure-view-marking-of-nested-value-classes-is.md),
 the structure view's marking of nested value classes is a one-file
-approximation.
+approximation;
+[issue 315](../issues/0315-plugin-structure-view-keeps-stale-tree-after-timeout.md),
+the plugin's structure view keeps a stale tree after a timeout and sends
+duplicate requests.
 
 ### Formatting
 
@@ -1309,6 +1312,10 @@ compiles a chain of 80,000 and overflows below 100,000. Pinned by
 guard goes when the compiler takes a chain link by link
 ([OPEN-WORK.md](../OPEN-WORK.md), "A valid method whose body is one long
 chain of messages aborts `ns-next run`").
+
+Open: [issue 316](../issues/0316-core-library-breakable-lines-need-analyzer-and-ns.md),
+the core library's breakable lines need the analyzer and `ns-next` to be
+one build.
 
 ### Method names
 
@@ -1556,6 +1563,10 @@ tests of the commands `parse`, `parse-corpus`, `disasm` (with its snapshots) and
   file on POSIX, the four-slash UNC form, an IP literal, a separator and the
   device namespaces `.` and `?` (as host, encoded, or in the four-slash form)
   refused, and the URIs that name no file.
+
+Open: [issue 318](../issues/0318-editor-parse-agrees-with-parse-assumes-parse-accepts.md),
+`the_editor_parse_agrees_with_parse` assumes `parse` accepts no module
+with a warning.
 
 ## The plugin, `editors/jetbrains/`
 
@@ -2134,6 +2145,10 @@ names no module and its breakpoints stay unverified. A shipped frame
 comes with the library file's path, which the debugger opens directly
 ([debugger.md](debugger.md), "The agent's sources", "The JetBrains
 plugin").
+
+Open: [issue 317](../issues/0317-project-plugin-once-took-for-newspeak-project-keeps.md),
+a project the plugin once took for a Newspeak project keeps its core
+library.
 
 ## Build and packaging
 

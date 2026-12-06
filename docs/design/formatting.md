@@ -407,6 +407,10 @@ A chain of messages is walked link by link, never by recursing into each
 receiver (`send_chain`): consecutive unary or binary links form one run,
 grouped so the level around it breaks first.
 
+Open: [issue 320](../issues/0320-formatter-may-break-group-where-breaking-does-not.md),
+the formatter may break a group where breaking does not shorten the
+line.
+
 ### Block hugging
 
 A keyword message with a block argument (or an argument that hugs, rule 13)
@@ -452,6 +456,10 @@ lowering therefore makes everything breakable that follows a hugged block's
 hugged form, so the measuring again goes to the breakable argument after
 it. A `Line` of a group already taken flat stays a space.
 
+Open: [issue 319](../issues/0319-long-tail-on-hugged-block-line-can-pass.md),
+a long tail on a hugged block's `]` line can pass 100 columns in the
+formatter.
+
 ### Comments and line suffixes
 
 The comments come from the tree (`comments.rs`), each written where its
@@ -463,6 +471,10 @@ comment that ended its line in the source still ends it: it is a
 trailing a token is `Trailing` text, counted only when more follows it on
 its line. A comment that stood on a line of its own keeps one. A block
 comment over several lines is written as `Shifted`.
+
+Open: [issue 323](../issues/0323-comment-on-its-own-line-before-chain-receiver.md),
+a comment on its own line before a chain's receiver or an operand breaks
+every level around it in the formatter.
 
 ### Linear layout
 
@@ -510,6 +522,10 @@ linear in the output.
   `documentFormattingProvider` and answers one `TextEdit` replacing the open
   document's whole text, or none when it is formatted already or does not
   parse ([editor-support.md](editor-support.md), "Formatting").
+
+Open: [issue 321](../issues/0321-ns-next-analyzer-fmt-rename-over-target-drops.md),
+`ns-next-analyzer fmt`'s rename over the target drops the file's
+permissions and replaces a symlink with a file.
 
 ## Guarantees and the tests that hold them
 

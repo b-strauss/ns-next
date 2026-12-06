@@ -875,7 +875,10 @@ MirrorBuilder and an atomic install").
 
 Open: [issue 130](../issues/0130-application-lists-declared-slots-of-its-whole-chain.md),
 an application lists the declared slots of its whole chain, quadratic in
-its depth.
+its depth;
+[issue 329](../issues/0329-host-interpreter-instantiate-builds-its-factory-body-afresh.md),
+a host's `Interpreter::instantiate` builds its factory body afresh on
+every call.
 
 ### A value object's four conditions
 
@@ -1915,7 +1918,9 @@ which is untrusted input, cannot bring the rule back.
 
 Open: [issue 225](../issues/0225-a-private-slot-of-a-mixin-applied-twice.md),
 which application's private slot a lower method reads is unpinned for a
-mixin applied twice.
+mixin applied twice;
+[issue 300](../issues/0300-no-golden-pins-drop-of-type-arguments-on.md),
+no golden pins the drop of type arguments on a `<:` clause's receiver.
 
 ## Class sides and metaclasses
 
@@ -2914,7 +2919,12 @@ a valid program produces raises an ordinary Newspeak error, never a panic
 (`r[vm.heap.field-access-total]`).
 
 Open: [issue 138](../issues/0138-string-outside-latin-1-takes-four-bytes-code.md),
-a `String` outside Latin-1 takes four bytes a code point.
+a `String` outside Latin-1 takes four bytes a code point;
+[issue 328](../issues/0328-superseded-class-side-held-after-its-instance-side.md),
+a superseded class side held after its instance side was dropped names
+itself `class side`;
+[issue 330](../issues/0330-code-row-records-first-mixinmethod-that-registered-its.md),
+a code row records the first `MixinMethod` that registered its body.
 
 ### What a slot access checks
 
