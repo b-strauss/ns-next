@@ -24,6 +24,7 @@
 
 mod archive;
 mod codegen;
+mod issues;
 mod mcp;
 mod references;
 mod runtime_paths;
@@ -43,10 +44,11 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
        cargo xtask nextest-config
        cargo xtask mcp
        cargo xtask spec
+       cargo xtask issues [--check]
        cargo xtask references
 
 groups (CLAUDE.md, \"The gates\", says when each runs):
-  commit               fmt, clippy, the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, parse-corpus, the plugin's check
+  commit               fmt, clippy, the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, parse-corpus, the plugin's check
   analyzer             the hints' behaviour oracle (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -564,6 +566,9 @@ enum Part {
     /// process: a `cargo run -p xtask` step would rebuild the running
     /// executable, which Windows keeps locked.
     Spec,
+    /// The issue files under `docs/issues/`, every link to them and
+    /// their index checked (`issues.rs`), in this process as the book is.
+    Issues,
 }
 
 /// `cargo xtask shipped-code`, run as a fresh process built in a target
@@ -615,6 +620,7 @@ fn group(name: &str) -> Option<Vec<Part>> {
                 &["test", "--workspace", "--doc"],
             )]),
             Part::Spec,
+            Part::Issues,
             Part::Steps(vec![
                 Step::cargo(
                     "corpus parse",
@@ -855,6 +861,16 @@ fn main() -> ExitCode {
     if task == "references" && groups.is_empty() {
         return references::fetch(&repository_root());
     }
+    if task == "issues" {
+        return match groups {
+            [] => report_outcome(issues::run(&repository_root(), false)),
+            [flag] if flag == "--check" => report_outcome(issues::run(&repository_root(), true)),
+            _ => {
+                eprintln!("{USAGE}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if task == "spec" && groups.is_empty() {
         let root = repository_root();
         let output = root.join("target").join("spec");
@@ -941,6 +957,7 @@ fn main() -> ExitCode {
             }
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
+            Part::Issues => run_issues(&root, &mut times),
             Part::ExtractArchive(file) => run_extraction(&root, file, &mut times),
         };
         if let Err(failure) = outcome {
@@ -1171,6 +1188,7 @@ fn part_labels(part: &Part) -> Vec<String> {
         Part::ShippedCode => vec!["shipped code".to_string()],
         Part::Codegen => vec!["codegen".to_string()],
         Part::Spec => vec!["spec book".to_string()],
+        Part::Issues => vec!["issues".to_string()],
         Part::ExtractArchive(_) => vec!["extract the archive".to_string()],
     }
 }
@@ -1338,7 +1356,7 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
                     .map(|step| archive::from_archive(step, root))
                     .collect::<Result<_, _>>()?,
             )),
-            Part::StressSuites(..) | Part::ExtractArchive(_) => converted.push(part),
+            Part::StressSuites(..) | Part::ExtractArchive(_) | Part::Issues => converted.push(part),
             Part::RecordedSuite | Part::Codegen | Part::Spec => {
                 return Err(format!(
                     "`{}` builds, and a gate run from an archive builds nothing",
@@ -1407,6 +1425,20 @@ fn run_spec(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), Stri
     let started = Instant::now();
     let outcome = spec::render(root, &root.join("target").join("spec"));
     times.push(("spec book".to_string(), started.elapsed()));
+    outcome
+}
+
+/// The issue files and their index checked (`issues.rs`), timed as a step
+/// is; in this process, as the book is, since a `cargo run -p xtask` step
+/// would rebuild the running executable.
+fn run_issues(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+    println!(
+        "
+==> issues"
+    );
+    let started = Instant::now();
+    let outcome = issues::run(root, true);
+    times.push(("issues".to_string(), started.elapsed()));
     outcome
 }
 
@@ -1541,6 +1573,7 @@ mod tests {
                 | Part::ShippedCode
                 | Part::Codegen
                 | Part::Spec
+                | Part::Issues
                 | Part::ExtractArchive(_) => None,
             })
             .flatten()
@@ -2139,7 +2172,7 @@ mod tests {
     fn the_commit_group_builds_the_specification() {
         let labels = labels_of(&group("commit").expect("a group")).join(",");
         assert!(
-            labels.contains("doctests,spec book,corpus parse"),
+            labels.contains("doctests,spec book,issues,corpus parse"),
             "{labels}"
         );
     }
