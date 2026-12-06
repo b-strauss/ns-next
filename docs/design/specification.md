@@ -472,3 +472,12 @@ belongs to. The decisions, taken on 2026-11-23 and 2026-11-24:
 - Whether an executable oracle checks the specification later -- a naive
   reference interpreter in Rust, or a mechanized model -- decided once the
   prose stands and shows where it was ambiguous.
+
+Open: [issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md),
+the grammar's PEG stands in `text` blocks no test holds to the parser;
+[issue 5](../issues/0005-libtest-mimic-trial-cannot-name-rule-of-book.md),
+a `libtest-mimic` trial cannot name a rule of the book;
+[issue 7](../issues/0007-book-has-no-chapter-on-core-library.md), the
+book has no chapter on the core library;
+[issue 8](../issues/0008-many-vm-invariants-bundle-several-clauses-under-one.md),
+many VM invariants bundle several clauses under one identifier.

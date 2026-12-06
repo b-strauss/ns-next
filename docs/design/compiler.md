@@ -1392,6 +1392,10 @@ replaces the two ceilings that existed before it: the class object's
 23-bit clause field, which keeps its headroom, and the initializer's
 `u16` step count.
 
+Open: [issue 6](../issues/0006-resolver-limit-of-1-024-clauses-has-no.md),
+the resolver's limit of 1,024 `<:` clauses has no rule in the language
+chapters.
+
 ## Reading the output
 
 `ns-next-analyzer disasm <file.ns> <selector>` prints one body's instructions, compiling

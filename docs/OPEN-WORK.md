@@ -275,49 +275,6 @@ measuring something else. The Are We Fast Yet benchmarks are in the tree
 and measured as [execution.md](design/execution.md), "The Are We Fast Yet
 benchmarks", describes.
 
-## The specification
-
-- **The grammar as a machine-readable block** (2026-11-23). Decision 5 of
-  [specification.md](design/specification.md) has the grammar, the
-  instruction table and the tag table stand in blocks tests hold to the
-  code; the lexical structure's three tables do, but the PEG of
-  `docs/spec/language/grammar.md` stands in `text` blocks nothing reads,
-  so a production and the parser can drift apart unnoticed. What a test
-  would check against it -- the parser's productions, or a parser
-  generated from it run over the corpus -- is undecided.
-- **A `libtest-mimic` trial cannot name a rule** (2026-11-26, with the
-  image format). `xtask/src/spec.rs` reads a `// spec:` line only above
-  a `#[test]`, and `crates/ns-runtime/tests/image_truncations.rs` is a
-  harness of its own (`harness = false`) whose trials are no `#[test]`s,
-  so the truncation of every image it checks names no rule;
-  `image.untrusted` is named by four tests of `tests/image.rs` instead.
-  Whether the checker learns the trials, or the harness names its rules
-  another way, is undecided.
-- **The resolver's limit of 1,024 `<:` clauses has no rule in the
-  language chapters** (2026-11-26, with the image format). The resolver
-  refuses a declaration of more (`resolver/classes.rs`'s
-  `clause_count_error`; [compiler.md](design/compiler.md), "Limits"),
-  and the image chapter's `image.limit.clauses` explains its own limit as
-  "the most a resolved declaration has", but no rule of
-  `docs/spec/language/` states it.
-- **The book has no chapter on the core library** (2026-11-27, with the VM
-  invariants). The behaviour of `ByteArray`, its contents and its format, of
-  a symbol's hash, and of `=` and `hash` for numbers across representations,
-  for fractions and for strings has no rule of the first four parts. The
-  invariants that keep it true -- `r[vm.heap.every-mover-realigns]`,
-  `r[vm.heap.byte-array-own-format]`, `r[vm.heap.symbol-hash-from-text]`,
-  `r[vm.heap.number-one-representation]`, `r[vm.heap.fraction-normal-form]`
-  and `r[vm.heap.string-canonical-width]` -- protect the closest rules
-  instead. Whether the book gets a part on the core library is undecided.
-- **Many VM invariants bundle several clauses under one identifier**
-  (2026-11-27, with the VM invariants). A rule such as
-  `r[vm.heap.id-reclaimed-only-when-unnamed]` or
-  `r[vm.machine.safepoint-request-bits]` states several independent
-  clauses, so a test or a detector that names it may check one clause of
-  it and leave the others unchecked, while the book lists the rule as
-  tested. Splitting each such rule into one rule a clause, each clause
-  with a test or a detector of its own, is future work.
-
 ## The road to a high-performance VM
 
 Decided with the user on 2026-09-29, in this order: nine numbered steps,
