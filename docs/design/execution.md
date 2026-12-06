@@ -13884,12 +13884,15 @@ but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
   each send and initializer invocation, `MakeClosure` and
   `NonLocalReturn`) stores it, whatever step lowers it: a frame node's
   template as the baseline twin's does (the `NonLocalReturn`'s cut
-  handing its program counter to the divorce), and every other step by
-  a `Node::StoreProgramCounter` before anything it lowers -- a send
+  handing its program counter to the divorce), a trap -- a send never
+  executed -- by none, since its exit leaves the send to the
+  interpreter, which stores it, and every other step by a
+  `Node::StoreProgramCounter` before anything it lowers -- a send
   tested by a type-case, an arm always inlined where it is taken without
   a test, a callee entered without a test (a `super` send, a private
-  lexical send at depth 0, the `value` of a block the compile
-  eliminated) and a `MakeClosure` whose block the compile eliminated.
+  lexical send at depth 0, a public send to `self`, the `value` of a
+  block the compile eliminated) and a `MakeClosure` whose block the
+  compile eliminated.
   One place decides it for every step alike
   (`Flat::stores_program_counter`), at the step each instruction's
   lowering begins at (`Flat::begun_at`), which a debug build holds every

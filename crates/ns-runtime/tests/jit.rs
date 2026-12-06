@@ -10608,10 +10608,12 @@ ns_runtime::for_each_lowering! {
 /// the interpreter stores the program counter, other than the
 /// instruction's template -- a send inlined without a test (a `super`
 /// send, a private lexical send at depth 0, the `value:` of a block the
-/// copy eliminates), a send tested by a type-case (`byTypeCase`), a getter
-/// always inlined (`byGetter`), and a `MakeClosure` whose block the copy
-/// eliminates (`byUnused`, after its loop) -- whose program counter the
-/// frame's divorce records, the last the frame stored; `byCut` through
+/// copy eliminates, a public send to `self`, whose application the copy
+/// knows (`bySelf`)), a send tested by a type-case, to a `Base` the copy
+/// cannot know (`byTested`), a getter always inlined (`byGetter`), and a
+/// `MakeClosure` whose block the copy eliminates (`byUnused`, after its
+/// loop) -- whose program counter the frame's divorce records, the last
+/// the frame stored; `byCut` through
 /// the `^` of a block it stores into a slot, so that the copy cannot
 /// eliminate it, which machine code's cut carries out, popping the frame
 /// as its home; and `byReturn` through the `^` of a block the copy
@@ -10694,7 +10696,7 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
           ].
         )
 
-        public byTypeCase = (
+        public bySelf = (
           |
             index ::= 0.
             kept
@@ -10703,6 +10705,19 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
             kept:: [index].
             index:: index + 1.
             (self atLeast: index) ifTrue: [^kept].
+          ].
+        )
+
+        public byTested = (
+          |
+            index ::= 0.
+            kept
+            other = Base new.
+          |
+          [true] whileTrue: [
+            kept:: [index].
+            index:: index + 1.
+            (other reached: index) ifTrue: [^kept].
           ].
         )
 
@@ -10764,8 +10779,12 @@ const SENDS_WITHOUT_A_TEST_IN_THE_TWIN: &str = indoc! {"
         ^receiver byBlock
       )
 
-      public byTypeCase = (
-        ^receiver byTypeCase
+      public bySelf = (
+        ^receiver bySelf
+      )
+
+      public byTested = (
+        ^receiver byTested
       )
 
       public byGetter = (
@@ -10828,7 +10847,8 @@ ns_runtime::for_each_lowering! {
     /// of its own at which the interpreter stores it, whatever step its
     /// copy lowers the instruction by -- a send inlined without a test (a
     /// `super` send, a private lexical send at depth 0, a `value:` of a
-    /// block the copy eliminated), a send tested by a type-case, a getter
+    /// block the copy eliminated, a public send to `self`), a send tested
+    /// by a type-case, a getter
     /// always inlined, a `MakeClosure` whose block the copy eliminated --
     /// so that the frame's divorce, at its return or at a cut whose home
     /// it is, records the one the interpreter's records.
@@ -10840,7 +10860,8 @@ ns_runtime::for_each_lowering! {
             "bySuper",
             "byPrivate",
             "byBlock",
-            "byTypeCase",
+            "bySelf",
+            "byTested",
             "byGetter",
             "byUnused",
             "byCut",
