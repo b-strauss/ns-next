@@ -8,21 +8,6 @@ piece of work.
 
 ## Next
 
-**A placement policy for the code zone** (decided with the user on 2026-12-06,
-after the profile's findings): where a body, its loops and the stubs land in the
-zone moves programs by a few percent on machine code that is instruction for
-instruction the same -- CD 2.2% slower after the inlined lifetimes on a 64-byte
-phase and an install order, level once every body was aligned to 64 bytes. The
-batch decides a policy -- aligned loop heads padded with NOPs, hot stubs on
-their own cache lines, or what the measurements argue for instead -- with the
-`ns-assembler` encodings it needs on x64 and AArch64, and measures it against
-the lottery the protocol samples by its zone paddings. The evidence is the item
-"A program in machine code measures where its bodies land in the code zone"
-([issue 245](issues/0245-program-in-machine-code-measures-where-its-bodies.md);
-[execution.md](design/execution.md), "Measurements"). It needs its questions
-decided and a plan of its own; hot swap's second batch follows it ([issue
-1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md)).
-
 **Hot swap in the debugger, the second of hot swap's three batches** (batch B,
 [issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md), split with
 the user on 2026-11-22;

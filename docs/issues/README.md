@@ -189,7 +189,6 @@ and that the index is current.
 | [240](0240-cd-runs-20-6-times-behind-java.md) | CD runs 20.6 times behind Java | investigation | jit | P2 |
 | [241](0241-storage-is-one-send-and-object-heavy-program.md) | Storage is the one send- and object-heavy program still near CPython | investigation | jit, memory | P2 |
 | [242](0242-interpreter-eight-helpers-vm-run-no-longer-inlines.md) | The interpreter's eight helpers `vm::run` no longer inlines are not measured by the final protocol | investigation | interpreter | P2 |
-| [245](0245-program-in-machine-code-measures-where-its-bodies.md) | A program in machine code measures where its bodies land in the code zone | investigation | jit | P2 |
 | [246](0246-bench-signal-ns-is-0-9-slower-for.md) | `bench_signal.ns` is 0.9% slower for the inline count of an abandoned body's entries | investigation | jit | P2 |
 | [247](0247-bench-recursion-ns-is-0-7-slower-than.md) | `bench_recursion.ns` is 0.7% slower than `master` after the reifying twin | investigation | jit | P2 |
 | [248](0248-interpreter-is-1-35-slower-than-before-stage.md) | The interpreter is 1.35% slower than before stage 3 | investigation | interpreter | P2 |
@@ -261,6 +260,7 @@ and that the index is current.
 | [403](0403-no-stress-mode-switches-at-the-first-back-jump.md) | No stress mode switches into optimized code at the first back jump | missing-test | jit | P2 |
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
+| [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
@@ -499,4 +499,6 @@ and that the index is current.
 | [404](0404-no-debugger-goldens-script-a-session-against-its.md) | No debugger golden scripts a session against its expected stops | missing-test | debugger, tooling | P3 |
 | [407](0407-dap-agent-answers-no-breakpointlocations-request.md) | The DAP agent answers no `breakpointLocations` request | enhancement | debugger | P3 |
 | [408](0408-ctrl-c-does-not-pause-a-run-through.md) | Ctrl-C does not pause a run through the poll words | enhancement | debugger, interpreter | P3 |
+| [410](0410-code-placement-takes-no-account-of-the-processor.md) | Code placement takes no account of the processor it runs on | research | jit | P3 |
+| [411](0411-a-loop-head-is-aligned-however-rarely-it.md) | A loop head is aligned however rarely its loop runs a second time | enhancement | jit | P3 |
 <!-- end index -->

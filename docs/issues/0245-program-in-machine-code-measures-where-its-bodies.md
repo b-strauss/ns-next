@@ -3,9 +3,12 @@ title: "A program in machine code measures where its bodies land in the code zon
 kind: investigation
 areas: [jit]
 priority: P2
-status: open
+status: closed
 opened: 2026-10-30
+closed: 2026-12-06
+resolution: "Its open question became the placement policy decided with the user on 2026-12-06 (execution.md, \"Where machine code lands\"), built and measured by issue 409"
 origin: "Noted 2026-10-30 with the closures in machine code, extended by part 4c and by the inlined lifetimes' measurement."
+related: [409]
 ---
 
 ### What is slow or unexplained
