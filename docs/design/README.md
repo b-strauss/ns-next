@@ -464,9 +464,9 @@ the CI everything else (below, "The gates in the CI"). The suite is every
 crate's, ns-analyzer's included, whose `disasm` and `inspect` tests guard
 the compiler's output and the image format. The commit gate's step
 `issues` (`cargo xtask issues --check`, `xtask/src/issues.rs`) holds the
-issue files to their header, their body's headings and width, their
-numbers, every link to them and every path to them in a tracked file, an
-`Open:` paragraph to beginning after a blank line and naming only open
+issue files to their header, their body's headings and width, every
+fence to a close, their numbers, every link to them and every path to
+them in a file git does not ignore, an `Open:` paragraph to beginning after a blank line and naming only open
 issues, every open issue to a link from a document outside `docs/issues/`,
 and the index to the files. The stress modes run the suite again, each with one of the
 runtime's own stress switches set, and the stress gate runs it once more

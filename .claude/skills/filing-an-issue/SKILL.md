@@ -100,8 +100,9 @@ order of the large steps; both name issues.
   named by `docs/ROADMAP.md` or `docs/OPEN-WORK.md`.
 - **The index:** `cargo xtask issues` writes it; the commit gate's step
   `issues` refuses a stale index, a malformed header, a body's heading
-  out of its kind's order or a line too wide, a number twice, a link or
-  a path in a tracked file to an issue file that is not there, an
+  out of its kind's order or a line too wide, a fence never closed, a
+  number twice, a link or a path in a file git does not ignore to an
+  issue file that is not there, an
   `Open:` line that begins no paragraph, an `Open:` paragraph naming a
   closed issue and an open issue nothing beside the issues names.
 
