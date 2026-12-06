@@ -1185,7 +1185,10 @@ Open: [issue 187](../issues/0187-syntax-error-found-while-splicing-install-edits
 a syntax error found while splicing an install's edits reports a line of
 a text no builder shows;
 [issue 226](../issues/0226-how-a-replaced-kernel-method-would-be-compiled.md),
-how a replaced kernel method would be compiled is undecided.
+how a replaced kernel method would be compiled is undecided;
+[issue 256](../issues/0256-heap-same-mixin-looks-id-up-for-every.md),
+`Heap::same_mixin` looks an id up for every level that differs by
+reference.
 
 ### The complete install
 

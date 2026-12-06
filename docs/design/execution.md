@@ -1006,6 +1006,9 @@ all do ([debugger.md](debugger.md), "9. A stop waits at the run loop's
 safepoint", "The stop"): the `Breakpoint` arm leaves its stretch for the
 safepoint with the frame standing at the patched slot.
 
+Open: [issue 249](../issues/0249-vm-run-stack-frame-grew-from-744-to.md),
+`vm::run`'s stack frame grew from 744 to 904 bytes.
+
 ## Unwinding
 
 A closure's `home` is the reified frame of the method, initializer or
@@ -1163,7 +1166,10 @@ Never judge performance from a debug build.
 Every figure in this section is a median of a whole-program benchmark on one
 machine. Only numbers measured against each other in one sitting are compared
 here; a figure carried across sessions says more about the machine's load than
-about the code.
+about the code. Nor does one build stand for its tree: `bench_block.ns`
+measures 16% apart between two builds of the same tree, a standing caveat of
+the protocol and no defect, so a comparison pools several builds per tree, as
+the `measuring-performance` skill's protocol does.
 
 ### The Are We Fast Yet benchmarks
 
@@ -1813,7 +1819,9 @@ the comparison with Java and Python runs only natively, never in
 containers with PyPy;
 [issue 237](../issues/0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md),
 ParserCombinators and Splay run slower than Primordial Soup's
-interpreter.
+interpreter;
+[issue 238](../issues/0238-interpreter-runs-at-0-2-to-0-6.md), the
+interpreter runs at 0.2× to 0.6× Primordial Soup's.
 
 #### Every night, on a shared runner
 
@@ -1995,6 +2003,10 @@ what each timed `main:args:` does once per application; the memory the
 encoding saves, which is counted in "The compact instruction encoding"
 ("The forms compared"), not measured as a working set; and code
 that runs wide forms, which no measured program reaches.
+
+Open: [issue 271](../issues/0271-memory-compact-instruction-encoding-saves-is-counted-not.md),
+the memory the compact instruction encoding saves is counted, not
+measured.
 
 ### What the object representation moved
 
@@ -2240,6 +2252,9 @@ after the fix; the profile, one trace per side from one debug-info build
 each; the working set of one build a side, measured once; and the commit
 charge, which the working set does not show.
 
+Open: [issue 261](../issues/0261-mandelbrot-bench-loop-ns-and-nbody-are-slower.md),
+Mandelbrot, `bench_loop.ns` and NBody are slower after the object space.
+
 ### What generations moved
 
 Measured on 2026-10-04 on the same machine (Windows 11 Pro 22631, Intel
@@ -2411,6 +2426,11 @@ program and tree; the background load above; the second sitting repeated
 the first's three build orders rather than continuing the rotation; and
 nothing measured argues for or against eden's 512 KiB reserve or the 32 KiB
 large-object limit.
+
+Open: [issue 258](../issues/0258-eden-first-touch-costs-short-allocating-programs-1.md),
+eden's first touch costs the short allocating programs 1.5% to 6.8%;
+[issue 259](../issues/0259-why-havlak-still-makes-85-full-collections-cannot.md),
+why Havlak still makes 85 full collections cannot be seen.
 
 ### What inline allocation moved
 
@@ -3221,7 +3241,10 @@ the cache slot the check is one read, and
 takes 0.3 s again.
 
 Open: [issue 94](../issues/0094-depth-flag-continuation-push-takes-is-dead.md),
-the depth flag a continuation's push takes is dead.
+the depth flag a continuation's push takes is dead;
+[issue 264](../issues/0264-bench-loop-ns-and-bench-block-ns-are.md),
+`bench_loop.ns` and `bench_block.ns` are 1.4–1.9% slower after removing
+the re-entries.
 
 ### What 2b moved
 
@@ -4098,6 +4121,9 @@ global entries, no site polymorphic or megamorphic — and, for the eighth:
 
 The one block was allocated when the site went polymorphic and given back
 when it went megamorphic, which is why the table holds one and uses none.
+
+Open: [issue 266](../issues/0266-bench-do-ns-shifts-without-cause-on-code.md),
+`bench_do.ns` shifts without a cause on code a change does not execute.
 
 #### Which half of the lexical key costs the send benchmarks
 
@@ -5007,6 +5033,10 @@ build time ([core-library.md](core-library.md), "Where the library source
 lives, and how modules are found") is not called for by this figure; it stays the named next step if
 the kernel grows until it is.
 
+Open: [issue 265](../issues/0265-bench-newarg-ns-and-bench-new-ns-are.md),
+`bench_newarg.ns` and `bench_new.ns` are slower without primitive
+methods, and four instantiating sources after mixin application.
+
 ### What `Top`, `Value` and `Number` cost
 
 Giving the core library the specification's object model
@@ -5462,6 +5492,9 @@ There were 25 rounds of the six layout binaries rotating, in two sittings, so
 4.90 ms (4.80–5.11 and 4.73–5.14). The kernel's applied level costs less than
 the scatter.
 
+Open: [issue 262](../issues/0262-bench-block-ns-is-4-4-slower-since.md),
+`bench_block.ns` is 4.4% slower since the value conditions.
+
 ### What the class accessors cost
 
 Answering a predefined class through an accessor on `Object`
@@ -5580,7 +5613,10 @@ percentile 5.21–5.89 and 5.19–6.08), the head's 5.56 ms and 5.63 ms
 
 Open: [issue 108](../issues/0108-mutator-builtin-classes-is-vec-whose-bounds-check.md),
 `Mutator.builtin_classes` is a `Vec` whose bounds check sits at every
-inlined `act`.
+inlined `act`;
+[issue 268](../issues/0268-vm-run-growth-from-fast-path-arm-and.md),
+`vm::run`'s growth from the `fast_path` arm and the looping `vm::unwind`
+was never timed on its own.
 
 ### What `True` and `False` as quick methods cost
 
@@ -6501,7 +6537,9 @@ and one machine; the boot's spans, 0.5 ms apart, lie far outside their own
 run-to-run spread (min to max 1.70–1.98 against 1.19–1.34 ms for the hello).
 
 Open: [issue 101](../issues/0101-boot-from-source-spends-3-4-ms-parsing.md),
-a boot from source spends 3.4 ms parsing `Kernel.ns`.
+a boot from source spends 3.4 ms parsing `Kernel.ns`;
+[issue 275](../issues/0275-3-5-ms-of-precompiled-shipped-code-gain.md),
+3.5 ms of the precompiled shipped code's gain lie outside the boot.
 
 ### What simultaneous slots cost
 
@@ -7222,6 +7260,9 @@ three builds a side, two sittings pooled, measured a geometric mean of
 -0.17% (-0.12% and -0.21% in the sittings), no program slower with its
 builds separated, Queens and Storage faster in the second sitting.
 
+Open: [issue 250](../issues/0250-deltablueton80-is-0-9-slower-after-overlapping-register.md),
+DeltaBlueTon80 is 0.9% slower after overlapping the register windows.
+
 ### What the leftover analysis moved
 
 The leftover analysis, `bytecode::leftovers`, finds from a body's code alone
@@ -7342,6 +7383,9 @@ idle; data layout, which neither `-C metadata` nor the block alignment
 varies; the deep probes are one source, five runs a build, and the stress
 figure comes from a build with debug assertions, so it includes their
 checks.
+
+Open: [issue 251](../issues/0251-send-and-return-functions-move-with-collector-code.md),
+the send and return functions move with the collector's code size.
 
 ### What `new` as compiled code moved
 
@@ -7542,6 +7586,12 @@ No micro source instantiates a class whose levels run no code (a factory
 started at its `Return`), nor exercises `super` sends or body-less
 declarations: their correctness is held by the goldens and the debug
 cross-check, their speed is unmeasured.
+
+Open: [issue 253](../issues/0253-store-forwarding-stall-in-push-step-framekind-write.md),
+a store-forwarding stall in `push_step`'s `FrameKind` write;
+[issue 254](../issues/0254-no-micro-source-covers-trivial-instantiation-super-sends.md),
+no micro source covers trivial instantiation, `super` sends or body-less
+declarations.
 
 ### What the handler-search leaf moved
 
@@ -8023,6 +8073,9 @@ interpreter's speed because their machine code is abandoned, not
 because it is fast. The exit
 budget's 64 is a guess that the measurement only shows does no harm on
 these programs.
+
+Open: [issue 248](../issues/0248-interpreter-is-1-35-slower-than-before-stage.md),
+the interpreter is 1.35% slower than before stage 3.
 
 ### What the entry at a send moved
 
@@ -8556,6 +8609,13 @@ bounded by its floor or its limit, not by the iteration count:
   MiB. The cells grow only in the churns that grow the sites, and the
   machine entry and application id tables by one doubling at most.
 
+Open: [issue 246](../issues/0246-bench-signal-ns-is-0-9-slower-for.md),
+`bench_signal.ns` is 0.9% slower for the inline count of an abandoned
+body's entries;
+[issue 247](../issues/0247-bench-recursion-ns-is-0-7-slower-than.md),
+`bench_recursion.ns` is 0.7% slower than `master` after the reifying
+twin.
+
 ### What on-stack replacement moved
 
 **Measured 2026-11-02, `8fefc2bc` against `master` (`b626155d`)**, by the
@@ -8798,6 +8858,10 @@ is 3.7% slower with its builds separated. The plan kept the variant
 only if the mean was faster beyond noise and no program slower beyond
 noise; neither held, so `d73361b7` reverted it ("Safepoints and the
 depth limit" has the decision).
+
+Open: [issue 242](../issues/0242-interpreter-eight-helpers-vm-run-no-longer-inlines.md),
+the interpreter's eight helpers `vm::run` no longer inlines are not
+measured by the final protocol.
 
 ### What a register cache would move
 
@@ -10074,7 +10138,9 @@ runs through a leaf;
 several sends still leave machine code after the profile's findings,
 none looked into;
 [issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md), CD runs
-20.6 times behind Java.
+20.6 times behind Java;
+[issue 241](../issues/0241-storage-is-one-send-and-object-heavy-program.md),
+storage is the one send- and object-heavy program still near CPython.
 
 ## The trampoline
 
@@ -14084,6 +14150,9 @@ field -- instructions, tainted registers, sites, fallback layout,
 literal rows -- is read by the graph, its metadata or the emitter, so a
 kept snapshot is kept whole.
 
+Open: [issue 243](../issues/0243-reified-frame-is-never-folded-into-caller-copy.md),
+a reified frame is never folded into a caller's copy.
+
 ### Dependencies
 
 A copy records at its install what it relied on beyond its key
@@ -16431,6 +16500,9 @@ abandonment and a revival are traced in the category `compile`, an
 on-stack replacement's compile and switch in `osr`
 ([developer-tool.md](developer-tool.md), "Stage 1: tracing").
 
+Open: [issue 244](../issues/0244-frame-that-cannot-switch-delays-other-frames-of.md),
+a frame that cannot switch delays the other frames of its body.
+
 ### The code zone
 
 Cog's citations in this subsection are to
@@ -16678,6 +16750,10 @@ that make everything that grows reclaimable (plan
   body that has optimized code, which it slides with the rest -- so
   every golden runs with its bodies freed, compiled again and moved;
   like the exit stress mode, it forces the JIT on.
+
+Open: [issue 245](../issues/0245-program-in-machine-code-measures-where-its-bodies.md),
+a program in machine code measures where its bodies land in the code
+zone.
 
 #### The code of a moved range is freed
 

@@ -146,8 +146,25 @@ index is current.
 | [227](0227-no-setclass-changes-an-object-to-another-shape.md) | No `setClass:` changes an object's class to one of another shape | design-question | library, memory, interpreter | P2 |
 | [234](0234-an-image-writes-a-lazy-slot-value.md) | An image writes a lazy slot's value, so a filled hash table can outlive its keys' hashes | design-question | image, library | P2 |
 | [237](0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md) | ParserCombinators and Splay run slower than Primordial Soup's interpreter | investigation | jit, interpreter | P2 |
+| [238](0238-interpreter-runs-at-0-2-to-0-6.md) | The interpreter runs at 0.2× to 0.6× Primordial Soup's | investigation | interpreter | P2 |
+| [239](0239-what-stage-1-of-debugger-moved-is-partly.md) | What stage 1 of the debugger moved is partly unexplained and partly unmeasured | investigation | debugger, interpreter | P2 |
 | [240](0240-cd-runs-20-6-times-behind-java.md) | CD runs 20.6 times behind Java | investigation | jit | P2 |
+| [241](0241-storage-is-one-send-and-object-heavy-program.md) | Storage is the one send- and object-heavy program still near CPython | investigation | jit, memory | P2 |
+| [242](0242-interpreter-eight-helpers-vm-run-no-longer-inlines.md) | The interpreter's eight helpers `vm::run` no longer inlines are not measured by the final protocol | investigation | interpreter | P2 |
+| [245](0245-program-in-machine-code-measures-where-its-bodies.md) | A program in machine code measures where its bodies land in the code zone | investigation | jit | P2 |
+| [246](0246-bench-signal-ns-is-0-9-slower-for.md) | `bench_signal.ns` is 0.9% slower for the inline count of an abandoned body's entries | investigation | jit | P2 |
+| [247](0247-bench-recursion-ns-is-0-7-slower-than.md) | `bench_recursion.ns` is 0.7% slower than `master` after the reifying twin | investigation | jit | P2 |
+| [248](0248-interpreter-is-1-35-slower-than-before-stage.md) | The interpreter is 1.35% slower than before stage 3 | investigation | interpreter | P2 |
+| [250](0250-deltablueton80-is-0-9-slower-after-overlapping-register.md) | DeltaBlueTon80 is 0.9% slower after overlapping the register windows | investigation | interpreter | P2 |
+| [251](0251-send-and-return-functions-move-with-collector-code.md) | The send and return functions move with the collector's code size | investigation | interpreter, memory | P2 |
+| [258](0258-eden-first-touch-costs-short-allocating-programs-1.md) | Eden's first touch costs the short allocating programs 1.5% to 6.8% | investigation | memory | P2 |
+| [261](0261-mandelbrot-bench-loop-ns-and-nbody-are-slower.md) | Mandelbrot, `bench_loop.ns` and NBody are slower after the object space | investigation | memory | P2 |
+| [262](0262-bench-block-ns-is-4-4-slower-since.md) | `bench_block.ns` is 4.4% slower since the value conditions | investigation | interpreter | P2 |
 | [263](0263-bench-new2-ns-is-3-6-slower-since.md) | `bench_new2.ns` is 3.6% slower since `Top`, `Value` and `Number` | performance | interpreter | P2 |
+| [264](0264-bench-loop-ns-and-bench-block-ns-are.md) | `bench_loop.ns` and `bench_block.ns` are 1.4–1.9% slower after removing the re-entries | investigation | interpreter | P2 |
+| [265](0265-bench-newarg-ns-and-bench-new-ns-are.md) | `bench_newarg.ns` and `bench_new.ns` are slower without primitive methods, and four instantiating sources after mixin application | investigation | interpreter, library | P2 |
+| [266](0266-bench-do-ns-shifts-without-cause-on-code.md) | `bench_do.ns` shifts without a cause on code a change does not execute | investigation | interpreter | P2 |
+| [273](0273-collections-remaining-cost-havlak-6-3-and-deltablue.md) | The collections' remaining cost: Havlak +6.3% and DeltaBlue +4.7% | performance | library | P2 |
 | [324](0324-runtime-pays-for-comment-attachment-and-discards-comments.md) | The runtime pays for comment attachment and discards the comments | performance | syntax, interpreter | P2 |
 | [399](0399-going-on-from-an-uncaught-messagenotunderstood-ends-the-run.md) | Going on from an uncaught `MessageNotUnderstood` ends the run | enhancement | debugger, plugin, library | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
@@ -254,4 +271,23 @@ index is current.
 | [233](0233-data-parallelism-over-immutable-data.md) | Data parallelism over immutable data as an exception to the actor model is unexplored | research | interpreter, memory | P3 |
 | [235](0235-dev-profile-opt-level-2-against-1-is.md) | The dev profile's `opt-level = 2` against 1 is unmeasured on the stress runs | investigation | tooling | P3 |
 | [236](0236-debug-builds-reference-lowered-boot-compiles-source.md) | Debug builds' reference-lowered boot compiles the shipped source instead of decoding an artifact | design-question | compiler, tooling | P3 |
+| [243](0243-reified-frame-is-never-folded-into-caller-copy.md) | A reified frame is never folded into a caller's copy | investigation | jit | P3 |
+| [244](0244-frame-that-cannot-switch-delays-other-frames-of.md) | A frame that cannot switch delays the other frames of its body | investigation | jit | P3 |
+| [249](0249-vm-run-stack-frame-grew-from-744-to.md) | `vm::run`'s stack frame grew from 744 to 904 bytes | investigation | interpreter | P3 |
+| [252](0252-sendkey-word-for-current-class-is-not-isolated.md) | `SendKey`'s word for `current_class` is not isolated by a measurement | investigation | interpreter | P3 |
+| [253](0253-store-forwarding-stall-in-push-step-framekind-write.md) | A store-forwarding stall in `push_step`'s `FrameKind` write | performance | interpreter | P3 |
+| [254](0254-no-micro-source-covers-trivial-instantiation-super-sends.md) | No micro source covers trivial instantiation, `super` sends or body-less declarations | investigation | tooling, interpreter | P3 |
+| [255](0255-what-reclamation-of-ids-costs-full-collection-is.md) | What the reclamation of ids costs a full collection is unmeasured | investigation | memory | P3 |
+| [256](0256-heap-same-mixin-looks-id-up-for-every.md) | `Heap::same_mixin` looks an id up for every level that differs by reference | investigation | interpreter, memory | P3 |
+| [257](0257-numeric-tower-slow-paths-are-unmeasured-on-their.md) | The numeric tower's slow paths are unmeasured on their own | investigation | library | P3 |
+| [259](0259-why-havlak-still-makes-85-full-collections-cannot.md) | Why Havlak still makes 85 full collections cannot be seen | investigation | memory | P3 |
+| [260](0260-road-step-4-constants-await-confirmation.md) | Road step 4's constants await the user's confirmation | design-question | memory | P3 |
+| [267](0267-the-global-cache-replacement-rule-is-unmeasured.md) | The global cache's replacement rule is unmeasured | investigation | interpreter | P3 |
+| [268](0268-vm-run-growth-from-fast-path-arm-and.md) | `vm::run`'s growth from the `fast_path` arm and the looping `vm::unwind` was never timed on its own | investigation | interpreter | P3 |
+| [269](0269-whether-batching-two-heap-accessor-calls-still-pays.md) | Whether batching two heap accessor calls still pays is unmeasured | investigation | memory | P3 |
+| [270](0270-on-immediates-in-hot-loop-pays-two-dispatches.md) | `==` on immediates in a hot loop pays two dispatches | investigation | interpreter, library | P3 |
+| [271](0271-memory-compact-instruction-encoding-saves-is-counted-not.md) | The memory the compact instruction encoding saves is counted, not measured | investigation | interpreter, compiler | P3 |
+| [272](0272-array-do-with-closure-reads-each-element-through.md) | `Array>>do:` with a closure reads each element through `Heap::array_element` per step | investigation | library | P3 |
+| [274](0274-stringbuilder-state-check-on-every-member-is-unmeasured.md) | `StringBuilder`'s state check on every member is unmeasured | investigation | library | P3 |
+| [275](0275-3-5-ms-of-precompiled-shipped-code-gain.md) | 3.5 ms of the precompiled shipped code's gain lie outside the boot | investigation | interpreter, library | P3 |
 <!-- end index -->

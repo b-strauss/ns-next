@@ -437,6 +437,9 @@ file next starts from a list rather than from rediscovery.
   records, or `LargeInteger` arithmetic its operands, is a measurement
   ([OPEN-WORK.md](../OPEN-WORK.md)); the encoder is not on a measured path.
 
+Open: [issue 269](../issues/0269-whether-batching-two-heap-accessor-calls-still-pays.md),
+whether batching two heap accessor calls still pays is unmeasured.
+
 ## Checked roots and a collector
 
 **Complete:** the safepoint, the tracing, host roots, the stress mode, the
@@ -1710,6 +1713,9 @@ edges, an old one that names a young one included. The difference from a
 move is the direction: a move walks every object because everything counts
 as live, while the collector starts at the roots and reaches an object only
 along an edge.
+
+Open: [issue 255](../issues/0255-what-reclamation-of-ids-costs-full-collection-is.md),
+what the reclamation of ids costs a full collection is unmeasured.
 
 ### Compaction and forwarding
 
@@ -3589,6 +3595,9 @@ triggers, `Heap::scavenge` and `Heap::compact`), `heap/world.rs`
 safepoint that serves a request, `Interpreter::tenure_now` and the scavenge
 stress mode). What it measured is in [execution.md](execution.md), "What
 generations moved".
+
+Open: [issue 260](../issues/0260-road-step-4-constants-await-confirmation.md),
+road step 4's constants await the user's confirmation.
 
 ### The layout and its constants
 

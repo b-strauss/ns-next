@@ -1266,6 +1266,9 @@ entries from `NS_NEXT_GLOBAL_CACHE_ENTRIES`, which the suite uses to run
 every fixture with a cache of one group, where every insertion contends for
 the same two slots.
 
+Open: [issue 267](../issues/0267-the-global-cache-replacement-rule-is-unmeasured.md),
+the global cache's replacement rule is unmeasured.
+
 #### The cells beside the entries
 
 Machine code reads the caches as data, not as the entries themselves, which
@@ -1518,6 +1521,9 @@ to build ("Every target is a function of its key and its site" below;
 [object-model.md](object-model.md), "Instantiation"). A
 handler target builds the message array per send and calls the handler, and
 nothing is checked ahead of it.
+
+Open: [issue 252](../issues/0252-sendkey-word-for-current-class-is-not-isolated.md),
+`SendKey`'s word for `current_class` is not isolated by a measurement.
 
 #### Every target is a function of its key and its site
 

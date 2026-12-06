@@ -2436,6 +2436,10 @@ stress mode, so only the poll on the ordinary path is timed; Linux,
 AArch64 and Windows on ARM; start-up, memory and `ns-next load`; and the
 poll's cost inside machine code beyond what these programs exercise.
 
+Open: [issue 239](../issues/0239-what-stage-1-of-debugger-moved-is-partly.md),
+what stage 1 of the debugger moved is partly unexplained and partly
+unmeasured.
+
 ### What stage 2 moved
 
 Nothing on the hot path, so stage 2 was not measured. The lowerers take

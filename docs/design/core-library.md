@@ -719,7 +719,9 @@ the leaf's own arguments, and the failure block.
 Open: [issue 110](../issues/0110-to-do-and-to-by-do-are-sent.md),
 `to:do:` and `to:by:do:` are sent, not inlined;
 [issue 125](../issues/0125-string-search-leaf-copies-whole-receiver-on-every.md),
-`String`'s search leaf copies the whole receiver on every call.
+`String`'s search leaf copies the whole receiver on every call;
+[issue 270](../issues/0270-on-immediates-in-hot-loop-pays-two-dispatches.md),
+`==` on immediates in a hot loop pays two dispatches.
 
 ### The platform
 
@@ -1904,6 +1906,10 @@ rate: its class word, read through `Heap::object_class`, cost Richards
 without the block's bounds (`Heap::object_dispatch_id`), costs nothing
 measurable. The 3% figures come from one pinned build per layout, not
 from the pooled protocol.
+
+Open: [issue 257](../issues/0257-numeric-tower-slow-paths-are-unmeasured-on-their.md),
+the numeric tower's slow paths are unmeasured on their own.
+
 ## `ByteArray`, `StringBuilder` and the views
 
 The kernel completion's fifth sub-project ("The kernel completed
@@ -2210,7 +2216,9 @@ UTF-8; `byteCount`; and `codePointCount`.
   always passes.
 
 Open: [issue 128](../issues/0128-stringbuilder-addcodepoint-grows-for-four-bytes-even-for.md),
-`StringBuilder>>addCodePoint:` grows for four bytes even for ASCII.
+`StringBuilder>>addCodePoint:` grows for four bytes even for ASCII;
+[issue 274](../issues/0274-stringbuilder-state-check-on-every-member-is-unmeasured.md),
+`StringBuilder`'s state check on every member is unmeasured.
 
 ### The typed arrays
 
@@ -4992,6 +5000,12 @@ collections' remaining cost". The Are We Fast Yet benchmarks have since
 taken the SOM collection library of their own
 (`benchmarks/are-we-fast-yet/newspeak/Som.ns`), as every Are We Fast Yet
 port does, so none of them measures these collections any longer.
+
+Open: [issue 272](../issues/0272-array-do-with-closure-reads-each-element-through.md),
+`Array>>do:` with a closure reads each element through
+`Heap::array_element` per step;
+[issue 273](../issues/0273-collections-remaining-cost-havlak-6-3-and-deltablue.md),
+the collections' remaining cost: Havlak +6.3% and DeltaBlue +4.7%.
 
 ### What this step did not break
 
