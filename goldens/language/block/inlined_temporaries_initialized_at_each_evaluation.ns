@@ -1,0 +1,97 @@
+/// A block's local with an initializer is initialized at each invocation,
+/// in declaration order, a local declared later still nil while an
+/// earlier one's initializer reads it (§5.1.8, §3.6). An inlined block
+/// does the same at each evaluation.
+///
+/// doubled is turn * 2 at each turn and later reads it. first reads
+/// second, declared after it, so first is nil at every turn though second
+/// held a value at the end of the turn before. The simultaneous clause's
+/// temporaries are resolved afresh at each turn too (§6.3.2), first
+/// reading second's value of the same turn.
+class InlinedTemporariesInitializedAtEachEvaluation = Object new (
+  |
+    transcript ::= nil.
+  |
+) (
+  initialized = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        doubled = turn * 2.
+        later ::= doubled + 1.
+      |
+      transcript
+          show: doubled printString;
+          show: ':';
+          show: later printString;
+          show: ' '.
+      later:: 0.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  declaredLater = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        first = second.
+        second ::= turn.
+      |
+      transcript
+          show: first printString;
+          show: ':';
+          show: second printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  simultaneous = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      ||
+        first = second + 1.
+        second = turn * 10.
+      ||
+      transcript
+          show: first printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  inAConditional: flag = (
+    ^flag ifTrue: [
+      |
+        answer = 'yes'.
+      |
+      answer.
+    ] ifFalse: [
+      |
+        answer = 'no'.
+      |
+      answer.
+    ].
+  )
+
+  public main: platform args: arguments = (
+    transcript:: platform transcript.
+    self initialized.
+    self declaredLater.
+    self simultaneous.
+    transcript
+        show: (self inAConditional: true);
+        show: ' ';
+        show: (self inAConditional: false);
+        newLine.
+  )
+)

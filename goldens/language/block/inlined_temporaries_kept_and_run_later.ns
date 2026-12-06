@@ -1,0 +1,277 @@
+/// An arm of a conditional whose receiver is not a Boolean is sent as a
+/// real closure (§5.1.8), which the receiver may keep and run again --
+/// later in the same evaluation of the block around it, after that
+/// evaluation wrote the temporary again, or in a later one. Each run reads
+/// and writes the temporary of the evaluation that made it, as the rest of
+/// that evaluation does.
+///
+/// The keeper runs each block it is given at once and keeps it.
+/// sameEvaluation: each turn's arm adds 100, the turn adds 10, and the
+/// arm run again adds 100 more: 210 211 212, then each kept arm adds 100
+/// to its own turn's: 310 311 312. laterEvaluation: a Boolean on the even
+/// turns, the keeper on the odd ones: 1000 1101 1002 1103, then the two
+/// kept arms add 100 to their own turns': 1201 1203. readAfter: an arm
+/// that only reads the temporary, which the turn writes after it: 3, then
+/// 9. nested: a keeper's conditional inside a Boolean's arm, a Boolean's
+/// inside a keeper's, and a second keeper's after the first in the same
+/// turn. nonLoop: the block around the arm is a Boolean conditional's
+/// arm, and an initializer of its temporaries sends the keeper. operands:
+/// an argument read before the conditional keeps its value. guard: the
+/// receiver is the temporary the arm writes. chained: the arm writes a
+/// temporary of the loop body and one of an inlined block inside it.
+class InlinedTemporariesKeptAndRunLater = Object new (
+  |
+    transcript ::= nil.
+    private List ::= nil.
+  |
+) (
+  class Keeper = Object new (
+    |
+      public kept = List new.
+    |
+  ) (
+    /// Keeps `block` and answers its value.
+    public ifTrue: block = (
+      kept add: block.
+      ^block value.
+    )
+
+    /// Answers the value of the block kept last, run again.
+    public runLast = (
+      ^kept last value.
+    )
+
+    /// Answers the values of every block kept, each run again, in the
+    /// order they were kept.
+    public runKept = (
+      ^kept collect: [:each | each value].
+    )
+  )
+
+  sameEvaluation: keeper = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        seen
+      |
+      seen:: turn.
+      keeper ifTrue: [seen:: seen + 100].
+      seen:: seen + 10.
+      keeper runLast.
+      transcript
+          show: seen printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  laterEvaluation: keeper = (
+    |
+      turn ::= 0.
+    |
+    [turn < 4] whileTrue: [
+      |
+        seen
+        receiver
+      |
+      seen:: turn.
+      receiver:: turn \\ 2 = 0 ifTrue: [false] ifFalse: [keeper].
+      receiver ifTrue: [seen:: seen + 100].
+      seen:: seen + 1000.
+      transcript
+          show: seen printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  readAfter: keeper = (
+    |
+      turn ::= 0.
+      sum ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        best
+      |
+      best:: turn.
+      keeper ifTrue: [sum:: sum + best].
+      best:: best + 1.
+      turn:: turn + 1.
+    ].
+    transcript
+        show: sum printString;
+        show: ' '.
+    keeper runKept.
+    transcript
+        show: sum printString;
+        newLine.
+  )
+
+  nested: keeper and: second = (
+    |
+      turn ::= 0.
+    |
+    [turn < 2] whileTrue: [
+      |
+        seen
+      |
+      seen:: turn.
+      true ifTrue: [keeper ifTrue: [seen:: seen + 100]].
+      keeper ifTrue: [seen > 0 ifTrue: [seen:: seen + 1000]].
+      second ifTrue: [seen:: seen * 2].
+      seen:: seen + 10000.
+      transcript
+          show: seen printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  nonLoop: keeper = (
+    |
+      first
+      second
+    |
+    first:: true ifTrue: [
+      |
+        seen
+      |
+      seen:: 1.
+      keeper ifTrue: [seen:: seen + 100].
+      seen:: seen + 10.
+      keeper runLast.
+      seen.
+    ].
+    second:: false ifTrue: [
+      nil.
+    ] ifFalse: [
+      |
+        seen ::= 1.
+        other ::= keeper ifTrue: [seen:: seen + 100].
+      |
+      seen:: seen + other.
+      keeper runLast.
+      seen.
+    ].
+    transcript
+        show: first printString;
+        show: ' ';
+        show: second printString;
+        newLine.
+  )
+
+  operands: keeper = (
+    |
+      turn ::= 0.
+    |
+    [turn < 2] whileTrue: [
+      |
+        seen
+      |
+      seen:: turn + 1.
+      transcript
+          show: (self sum: seen and: (keeper ifTrue: [seen:: seen + 100]) and: seen) printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  guard: keeper = (
+    |
+      turn ::= 0.
+    |
+    [turn < 2] whileTrue: [
+      |
+        flag
+      |
+      flag:: keeper.
+      flag ifTrue: [flag:: turn + 7].
+      transcript
+          show: flag printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  chained: keeper = (
+    |
+      turn ::= 0.
+    |
+    [turn < 2] whileTrue: [
+      |
+        around
+      |
+      around:: turn.
+      true ifTrue: [
+        |
+          within
+        |
+        within:: 10.
+        keeper ifTrue: [
+          around:: around + 100.
+          within:: within + 1.
+          around + within.
+        ].
+        within:: within + 1000.
+        around:: around + within.
+      ].
+      transcript
+          show: around printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  /// Answers the sum of `first`, `second` and `third`.
+  sum: first and: second and: third = (
+    ^first + second + third.
+  )
+
+  show: values = (
+    values do: [:each |
+      transcript
+          show: each printString;
+          show: ' '.
+    ].
+    transcript newLine.
+  )
+
+  public main: platform args: arguments = (
+    |
+      keeper
+      second
+    |
+    transcript:: platform transcript.
+    List:: platform collections List.
+    keeper:: Keeper new.
+    self sameEvaluation: keeper.
+    self show: keeper runKept.
+    keeper:: Keeper new.
+    self laterEvaluation: keeper.
+    self show: keeper runKept.
+    self readAfter: Keeper new.
+    keeper:: Keeper new.
+    second:: Keeper new.
+    self nested: keeper and: second.
+    self show: keeper runKept.
+    self show: second runKept.
+    self nested: true and: second.
+    self nonLoop: Keeper new.
+    keeper:: Keeper new.
+    self operands: keeper.
+    self show: keeper runKept.
+    self guard: Keeper new.
+    keeper:: Keeper new.
+    self chained: keeper.
+    self show: keeper runKept.
+  )
+)

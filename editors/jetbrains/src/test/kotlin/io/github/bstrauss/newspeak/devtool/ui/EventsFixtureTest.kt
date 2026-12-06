@@ -43,7 +43,7 @@ class EventsFixtureTest {
 
     private companion object {
         /** `trace.rs`'s `EVENT_KINDS`. */
-        const val EVENT_KINDS = 30
+        const val EVENT_KINDS = 34
 
         const val PROFILE = "profile"
 

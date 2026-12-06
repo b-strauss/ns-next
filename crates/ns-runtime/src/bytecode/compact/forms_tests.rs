@@ -340,6 +340,7 @@ fn every_form() -> Vec<CompactInstruction> {
         Form::InitializeInstance {
             destination: BYTE,
             instance: BYTE,
+            site: HALF,
         },
         Form::CompleteInstance { instance: BYTE },
         Form::CheckAppliedClause {
@@ -353,8 +354,8 @@ fn every_form() -> Vec<CompactInstruction> {
         Form::InitializeAppliedLevel {
             destination: BYTE,
             argument_base: BYTE,
-            steps: HALF,
             arguments: HALF,
+            site: HALF,
         },
         Form::Wide { index: WORD },
         Form::Breakpoint,

@@ -249,10 +249,10 @@ impl CodeIds {
 /// (`opcodes::RETIRED_CODE_KIND_TAGS`).
 pub fn code_kind_tag(kind: CodeKind) -> u8 {
     match kind {
-        CodeKind::Method => 5,
-        CodeKind::Block => 6,
-        CodeKind::Initializer => 7,
-        CodeKind::SuperclassClause => 8,
+        CodeKind::Method => 9,
+        CodeKind::Block => 10,
+        CodeKind::Initializer => 11,
+        CodeKind::SuperclassClause => 12,
     }
 }
 
@@ -356,6 +356,19 @@ fn encode_code(
         writer.write_u32(u32_field("statement program counter", range.start));
         writer.write_u32(u32_field("statement program counter", range.end));
     }
+    // The stretches over which each inlined block's temporaries live, which
+    // the collector's pre-pass reads; the decoder holds them to the body
+    // (`decode::verify_inlined_lifetimes`).
+    writer.write_u32(u32_field(
+        "inlined lifetime count",
+        code.inlined_lifetimes.len(),
+    ));
+    for lifetime in &code.inlined_lifetimes {
+        writer.write_u16(lifetime.registers.start);
+        writer.write_u16(lifetime.registers.end);
+        writer.write_u32(lifetime.instructions.start);
+        writer.write_u32(lifetime.instructions.end);
+    }
     // A call-site number is no longer part of the artifact -- the decoder
     // derives it from a family's emission order once every body is read
     // (`decode::number_call_site_families`). What the wire still has to say
@@ -371,16 +384,17 @@ fn encode_code(
     Ok(())
 }
 
-/// Whether `code`'s own sends are `CallSite::UNCACHED` -- true exactly for a
-/// body the reference lowering compiled, which numbers no send at all
-/// (`compiler::reference`). The optimized lowering numbers every send in a
-/// body uniformly, so one send (if `code` has any) tells the whole body's
-/// story; a body with no sends of its own needs no flag, since
-/// `decode_instruction` never reads it without a send to build.
+/// Whether `code`'s own feedback slots -- its sends' call sites and its
+/// initializer invocations' cells -- are `CallSite::UNCACHED`: true
+/// exactly for a body the reference lowering compiled, which numbers none
+/// (`compiler::reference`). The optimized lowering numbers every one in a
+/// body uniformly, so one (if `code` has any) tells the whole body's
+/// story; a body with none of its own needs no flag, since
+/// `decode_instruction` never reads it without one to build.
 fn compiled_uncached(code: &CompiledCode) -> bool {
     code.instructions()
         .iter()
-        .filter_map(Instruction::call_site)
+        .filter_map(Instruction::feedback_site)
         .next()
         .is_some_and(|site| site == CallSite::UNCACHED)
 }
@@ -662,6 +676,7 @@ fn encode_instruction(
         Instruction::InitializeInstance {
             instance,
             destination,
+            ..
         } => {
             writer.write_u8(OPCODE_INITIALIZE_INSTANCE);
             writer.write_u16(*instance);
@@ -682,6 +697,7 @@ fn encode_instruction(
             argument_base,
             argument_sources,
             destination,
+            ..
         } => {
             writer.write_u8(OPCODE_INITIALIZE_SUPERCLASS);
             writer.write_u16(*steps);
@@ -695,6 +711,7 @@ fn encode_instruction(
             argument_base,
             argument_sources,
             destination,
+            ..
         } => {
             writer.write_u8(OPCODE_INITIALIZE_APPLIED_LEVEL);
             writer.write_u16(*steps);

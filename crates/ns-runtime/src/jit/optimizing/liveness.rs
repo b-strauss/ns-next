@@ -208,11 +208,13 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::CurrentClass { .. }
                 | Node::Overlay { .. }
                 | Node::ResetOwnSlotGuard
+                | Node::StoreProgramCounter { .. }
                 | Node::FieldLoad { .. }
                 | Node::FieldStore { .. }
                 | Node::IdentityCompare { .. }
                 | Node::ClassOf { .. }
                 | Node::IndexedLoad { .. }
+                | Node::IndexedSize { .. }
                 | Node::IndexedStore { .. }
                 | Node::TrapIfNil { .. }
                 | Node::EliminatedBlock { .. } => {}
@@ -275,11 +277,13 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
         | Node::ResetOwnSlotGuard
+        | Node::StoreProgramCounter { .. }
         | Node::FieldLoad { .. }
         | Node::FieldStore { .. }
         | Node::IdentityCompare { .. }
         | Node::ClassOf { .. }
         | Node::IndexedLoad { .. }
+        | Node::IndexedSize { .. }
         | Node::IndexedStore { .. }
         | Node::TrapIfNil { .. }
         | Node::EliminatedBlock { .. } => {}

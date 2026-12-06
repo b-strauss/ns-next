@@ -60,7 +60,11 @@ Create a todo for each item.
    stops, each gone past through the run loop's arm, STEP stops the run at
    the safepoints its schedule picks and takes a burst of steps into, over
    and out from there, the shipped filter on and off, reading the stack at
-   every stop, and INSTALL checks, after every install's commit, every
+   every stop, SWITCH does what OPTIMIZE does and keeps the budget of
+   every body with an optimized copy armed at 0, so that every backward
+   jump of its baseline code leaves for the interpreter, whose next
+   backward jump switches the frame into the copy wherever the copy's
+   facts allow, and INSTALL checks, after every install's commit, every
    cache entry against a fresh lookup for its key and every cell against
    its entry; beside them the run without the JIT, `NS_NEXT_NO_JIT=1`,
    the interpreter alone. Each suite leaves out the tests

@@ -29,7 +29,11 @@ use crate::interpreter::inline_cache::{
 use crate::interpreter::resolve::Chain;
 use crate::mixin::{AccessorKind, DispatchId, MethodFastPath, MixinMethod};
 
+#[cfg(ns_jit)]
+use super::plan::{BlockPlan, InliningPlan, ScopeId};
 use super::plan::{Limits, weight_with};
+#[cfg(ns_jit)]
+use super::snapshot::SnapshotInstruction;
 use super::snapshot::{Customization, Snapshot};
 
 /// What a cache entry's guard says of the receivers it was filled for:
@@ -50,6 +54,11 @@ pub(crate) struct ReceiverFacts {
     /// Whether the guard is a `SmallInteger`'s, whose mixed rows with a
     /// `Float` argument machine code computes (`plan::expressed`).
     pub(crate) small_integer: bool,
+    /// Whether the guard is `UndefinedObject`'s, `True`'s or `False`'s:
+    /// that of `nil`, `true` and `false` -- and of an instance of their
+    /// own class -- whose `=` machine code decides by identity
+    /// (`plan::expressed`).
+    pub(crate) constant: bool,
 }
 
 /// What a cache entry's target says the send reached.
@@ -140,6 +149,65 @@ impl SnapshotTree {
         self.callees
             .get(&code_id)
             .or_else(|| self.blocks.get(&code_id))
+    }
+
+    /// What of the tree a compile under `plan` reads again, which a copy
+    /// keeps to compile its optimized twin from (`compile_twin`): the
+    /// root's snapshot, the snapshot of every scope `plan` made and of
+    /// every block it eliminated, and the candidates of each send `plan`
+    /// inlined a scope at, whose privacy the scope's entry reads
+    /// (`build`). Everything else -- the bodies the walk reached and the
+    /// plan did not take, the other sites' candidates, the budgets and the
+    /// root's receiver facts -- only planning reads, and is dropped.
+    #[cfg(ns_jit)]
+    pub(crate) fn kept_for(self, plan: &InliningPlan) -> SnapshotTree {
+        let snapshot_of_scope = |scope: ScopeId| {
+            self.snapshot_of(plan.scopes[scope.0 as usize].code_id)
+                .expect("internal: the tree holds every planned scope's snapshot")
+        };
+        let mut bodies: HashSet<CodeId> = plan.scopes.iter().map(|scope| scope.code_id).collect();
+        for ((home, program_counter), planned) in &plan.blocks {
+            if let BlockPlan::Eliminated(_) = planned
+                && let SnapshotInstruction::MakeClosure { block, .. } =
+                    &snapshot_of_scope(*home).instructions[*program_counter as usize]
+            {
+                bodies.insert(*block);
+            }
+        }
+        let sites: HashSet<(CodeId, u32)> = plan
+            .scopes
+            .iter()
+            .filter_map(|scope| {
+                let (sender, call) = scope.parent?;
+                let sender = snapshot_of_scope(sender);
+                let facts = sender.sites.get(call as usize).copied().flatten()?;
+                Some((sender.code_id, facts.site))
+            })
+            .collect();
+        let SnapshotTree {
+            root,
+            sites: mut candidates,
+            mut blocks,
+            mut callees,
+            ..
+        } = self;
+        // The root is found as itself, never among the callees it calls.
+        bodies.remove(&root.code_id);
+        callees.retain(|code_id, _| bodies.contains(code_id));
+        blocks.retain(|code_id, _| bodies.contains(code_id));
+        candidates.retain(|key, _| sites.contains(key));
+        callees.shrink_to_fit();
+        blocks.shrink_to_fit();
+        candidates.shrink_to_fit();
+        SnapshotTree {
+            root,
+            sites: candidates,
+            blocks,
+            callees,
+            budgets: HashMap::new(),
+            root_receiver: None,
+            root_entered: None,
+        }
     }
 }
 
@@ -353,6 +421,7 @@ impl Walk<'_> {
             Target::Primitive { primitive, .. } => CalleeFacts::Primitive(*primitive),
             Target::NestedClass { .. }
             | Target::Factory { .. }
+            | Target::Initializer { .. }
             | Target::Vacant
             | Target::Polymorphic { .. }
             | Target::Megamorphic { .. } => CalleeFacts::Other,
@@ -507,7 +576,7 @@ fn target_is_private(target: &Target) -> bool {
         | Target::NestedClass { chain, .. }
         | Target::Primitive { chain, .. }
         | Target::Factory { chain, .. } => *chain == Chain::Private,
-        Target::Vacant => false,
+        Target::Vacant | Target::Initializer { .. } => false,
     }
 }
 
@@ -530,6 +599,13 @@ fn receiver_facts(heap: &Heap, guard: DispatchId) -> Option<ReceiverFacts> {
         applications,
         own_slot_bases,
         small_integer: heap.dispatch_id(crate::heap::Value::small_integer(0)) == guard,
+        constant: [
+            crate::heap::Value::nil(),
+            crate::heap::Value::boolean(true),
+            crate::heap::Value::boolean(false),
+        ]
+        .into_iter()
+        .any(|constant| heap.dispatch_id(constant) == guard),
     })
 }
 

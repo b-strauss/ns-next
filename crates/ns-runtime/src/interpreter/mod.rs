@@ -545,6 +545,14 @@ pub struct Mutator<'gc> {
     /// object; false only during the kernel phase, before `Class` is filled
     /// (`Mutator::give_existing_class_objects_metaclasses`).
     pub(crate) metaclasses_ready: bool,
+    /// The factory body a host's instantiation runs, one per arity
+    /// (`Mutator::decide_instantiation`): one body, so that its
+    /// `InitializeInstance`'s initializer cell is the same at every
+    /// instantiation of that arity and its decision is recorded once, as
+    /// it is for a factory entry's body (`docs/design/dispatch.md`, "The
+    /// initializer cell"). A body holds no handle; nothing traces it.
+    pub(crate) host_factory_bodies:
+        std::collections::HashMap<u16, Rc<crate::bytecode::CompiledCode>>,
     /// (the mixin's id, the superclass application's full-width index) ->
     /// behaviour. Keyed on the superclass's *application*, never on a
     /// superclass class object: a nested superclass has one class object per
@@ -882,6 +890,9 @@ impl Interpreter {
         // harmless: the kernel phase runs the same code through the same
         // safepoints on either boot path, so its schedules stand alike.
         interpreter.install_kernel();
+        // Every class object has its metaclass from here on, and each one
+        // made later is judged as it is made (`Mutator::new_class_object`).
+        interpreter.enter(|mutator| mutator.judge_every_class_object());
         interpreter
     }
 
@@ -967,8 +978,31 @@ impl Interpreter {
     ///     let _ = interpreter.send(&three, Symbol::intern("printString"), &[]);
     /// });
     /// ```
+    ///
+    /// A host may change a class object in place through `Heap`'s public
+    /// class setters, which turns its application `Irregular`; machine
+    /// code compares an initializer record inline and never reads that
+    /// pending change, so the entry vacates the initializer cells before
+    /// it ends, before any code can run again
+    /// (`Mutator::vacate_for_irregular_applications`).
     #[inline(always)]
     pub fn enter<R>(&mut self, body: impl for<'gc> FnOnce(&mut Mutator<'gc>) -> R) -> R {
+        self.world.enter(|mutator| {
+            let answer = body(mutator);
+            mutator.vacate_for_irregular_applications();
+            answer
+        })
+    }
+
+    /// `enter` for the run loop's own entries (`vm.rs`), which vacate
+    /// nothing: no host's class setter runs within one, and the loop's
+    /// stretch stays inlined into `vm::run`, the function the codegen gate
+    /// holds to its budget, as the wrapping closure would not leave it.
+    #[inline(always)]
+    pub(crate) fn enter_in_run<R>(
+        &mut self,
+        body: impl for<'gc> FnOnce(&mut Mutator<'gc>) -> R,
+    ) -> R {
         self.world.enter(body)
     }
 
@@ -1230,7 +1264,12 @@ impl Interpreter {
     /// disagreement, described, otherwise. A test hook.
     #[doc(hidden)]
     pub fn verify_cells(&mut self) -> Result<(), String> {
-        self.enter(|mutator| mutator.caches.verify_cells(&mutator.heap, &mutator.jit))
+        self.enter(|mutator| {
+            mutator
+                .caches
+                .verify_cells(&mutator.heap, &mutator.jit)
+                .and_then(|()| mutator.heap.verify_regular_applications())
+        })
     }
 
     /// The `platform` object, rooted for a host.
@@ -1736,6 +1775,34 @@ impl Interpreter {
         });
     }
 
+    /// Turns the switch stress mode (`NS_NEXT_STRESS_SWITCH`) on or off for
+    /// this interpreter: on, with the optimize stress mode, the budget of
+    /// every body with an optimized copy installed is kept armed at 0, so
+    /// that every frame of its baseline code leaves at its next backward
+    /// jump for a switch into the copy; off, the optimize stress mode left
+    /// on. A test hook, set before the code it is meant for runs.
+    #[doc(hidden)]
+    pub fn set_switch_stress(&mut self, stress: bool) {
+        self.enter(|mutator| {
+            let budget = mutator.jit.set_switch_stress(stress);
+            #[cfg(ns_jit)]
+            crate::jit::rearm_all_budgets(mutator, budget);
+            #[cfg(not(ns_jit))]
+            let _ = budget;
+        });
+    }
+
+    /// Lets a frame interpreted at a loop's backward jump switch into an
+    /// optimized copy there (on by default), or never: off, a frame of a
+    /// body whose copy is installed goes on in its baseline code until its
+    /// next push enters the copy, so that a test pins what the copies of
+    /// the bodies it calls do without its caller's copy taking them in. A
+    /// test hook, set before the code it is meant for runs.
+    #[doc(hidden)]
+    pub fn set_optimized_switch(&mut self, enabled: bool) {
+        self.enter(|mutator| mutator.jit.set_optimized_switch(enabled));
+    }
+
     /// Makes the JIT lower `MakeFuture` to an exit in the bodies it
     /// compiles from now on, so that a body that makes a future at once
     /// exits at once and is never compiled, while it still returns as
@@ -1820,6 +1887,17 @@ impl Interpreter {
     #[doc(hidden)]
     pub fn set_table_floors(&mut self, floors: crate::TableFloors) {
         self.world.set_table_floors(floors);
+    }
+
+    /// Refuses every body that has no range of the literal table yet one
+    /// from now on, as a table with no room does, so that its literals are
+    /// made at every evaluation and machine code loads them through the
+    /// generic leaf (`heap/literal_rows.rs`). A test hook: the path of a
+    /// full table, which no test fills, and a leaf a test places between
+    /// two instructions.
+    #[doc(hidden)]
+    pub fn set_literal_rows_refused(&mut self, refused: bool) {
+        self.enter(|mutator| mutator.heap.set_literal_rows_refused(refused));
     }
 
     /// Sets the threshold and the headroom by which each reservation beside
@@ -3828,6 +3906,7 @@ impl<'gc> Mutator<'gc> {
         if self.metaclasses_ready {
             self.attach_metaclass(class);
         }
+        self.judge_class_object(class);
         class
     }
 
@@ -3877,6 +3956,9 @@ impl<'gc> Mutator<'gc> {
         if self.metaclasses_ready {
             self.attach_metaclass_of(class, class_side);
         }
+        // Its applied clause made its application irregular
+        // (`Heap::class_set_applied_clause`).
+        self.vacate_for_irregular_applications();
         class
     }
 
@@ -4026,6 +4108,7 @@ impl<'gc> Mutator<'gc> {
             .heap
             .register_application(crate::mixin::MixinApplication {
                 index: crate::heap::ApplicationIndex::UNREGISTERED,
+                display: Default::default(),
                 mixin: mixin.clone(),
                 superclass: superclass.cloned(),
                 inherits_value,
@@ -4039,6 +4122,7 @@ impl<'gc> Mutator<'gc> {
                 dispatch_ids,
                 instance_header: None,
                 level_facts,
+                regularity: Default::default(),
             });
         self.applications.insert(key, application.clone());
         application
@@ -4672,6 +4756,93 @@ mod tests {
             assert_eq!(mutator.heap().successor(second), Some(third));
             assert_eq!(mutator.heap().successor(third), None);
             assert!(mutator.heap().receiver_has_level(receiver, first.index()));
+        });
+    }
+
+    /// A receiver's display answers every level of a chain a thousand
+    /// classes deep as a walk of its class objects does -- the levels in
+    /// the primary display and the ones past it, found through the jump
+    /// pointers: an instance of the deepest class has every level, one at
+    /// depth 40 only those up to its own, and none has the level of a
+    /// sibling, in the primary display's depths or past them.
+    // spec: vm.dispatch.class-chain-is-application-chain
+    #[test]
+    fn a_receivers_display_answers_every_level_of_a_deep_chain() {
+        const DEPTH: usize = 1001;
+        const MIDDLE: usize = 40;
+        let classes = (0..DEPTH)
+            .map(|level| match level.checked_sub(1) {
+                None => "  public class C0 = Object new (| public s0 = 0. |) ()".to_owned(),
+                Some(previous) => format!(
+                    "  public class C{level} = C{previous} new (| public s{level} = {level}. |) ()"
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(
+                "
+",
+            );
+        let source = indoc::formatdoc! {"
+            class Chain = Object new () (
+            {classes}
+              public class Sibling = C{sibling_superclass} new (| public t = 0. |) ()
+              public class ShallowSibling = C13 new (| public u = 0. |) ()
+            ) : ()
+        ", sibling_superclass = MIDDLE - 1};
+        let (mut interpreter, chain) = load(&source);
+        let module = expect_ok(interpreter.instantiate(&chain, &[]), "a Chain");
+        let mut classes = Vec::new();
+        for level in 0..DEPTH {
+            classes.push(expect_ok(
+                interpreter.send(&module, Symbol::intern(&format!("C{level}")), &[]),
+                "a level",
+            ));
+        }
+        let siblings = [
+            expect_ok(
+                interpreter.send(&module, Symbol::intern("Sibling"), &[]),
+                "a sibling",
+            ),
+            expect_ok(
+                interpreter.send(&module, Symbol::intern("ShallowSibling"), &[]),
+                "a shallow sibling",
+            ),
+        ];
+        let deepest = expect_ok(interpreter.instantiate(&classes[DEPTH - 1], &[]), "deepest");
+        let middle = expect_ok(interpreter.instantiate(&classes[MIDDLE], &[]), "middle");
+        interpreter.enter(|mutator| {
+            let level_of = |mutator: &Mutator<'_>, class: &Root| {
+                let class = mutator.fetch(class).as_object().expect("a class object");
+                mutator
+                    .heap()
+                    .class_application_index(class)
+                    .expect("an application")
+            };
+            let levels: Vec<_> = classes
+                .iter()
+                .map(|class| level_of(mutator, class))
+                .collect();
+            let (deepest, middle) = (mutator.fetch(&deepest), mutator.fetch(&middle));
+            for depth in [0, 14, 30, 31, 32, 33, 40, 41, 500, 999, 1000] {
+                let level = levels[depth];
+                assert!(mutator.heap().receiver_has_level(deepest, level), "{depth}");
+                assert_eq!(
+                    mutator.heap().receiver_has_level(middle, level),
+                    depth <= MIDDLE,
+                    "{depth}"
+                );
+            }
+            for (depth, level) in levels.iter().enumerate() {
+                assert!(
+                    mutator.heap().receiver_has_level(deepest, *level),
+                    "{depth}"
+                );
+            }
+            for sibling in &siblings {
+                let sibling = level_of(mutator, sibling);
+                assert!(!mutator.heap().receiver_has_level(deepest, sibling));
+                assert!(!mutator.heap().receiver_has_level(middle, sibling));
+            }
         });
     }
 

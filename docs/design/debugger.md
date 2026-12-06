@@ -158,7 +158,7 @@
 > `DEBUGGER_COMMANDS`, `DEBUGGER_STEP`, `DEBUGGER_STOP`,
 > `LOWERS_DEPTH_LIMIT`, `Heap::synchronize_depth_limit`,
 > `Heap::clear_debugger_bits`), `heap/machine_words.rs` (the machine
-> words as atomics behind an `Arc`), `interpreter/safepoint.rs`
+> words as atomics in place), `interpreter/safepoint.rs`
 > (`Interpreter::safepoint`, which serves the debugger first,
 > `SafepointOutcome`, the pause stress mode's schedule), `vm.rs`
 > (`take_safepoint`, `unwind_at_safepoint`), `jit/mod.rs`
@@ -362,7 +362,7 @@ debugging API at the safepoint". What it and the later stages build on:
   when it restarts a frame or forces one to return ("Restart frame and
   force return").
 - **The words the poll reads** are two of the heap's machine words,
-  `Arc<[AtomicU64; WORD_COUNT]>` (`heap/machine_words.rs`), which machine
+  atomics in place (`ns_memory::SharedWords`, `heap/machine_words.rs`), which machine
   code addresses from one base (`BlockWord::MachineWords`) and a clone of
   which the debugger's remote holds on its own thread.
 - **Every declaration keeps its text**, the core library's source is in the
@@ -683,15 +683,15 @@ before the stop or the stop serves it.
 
 ### The poll words as atomics
 
-The heap's machine words are `Arc<[AtomicU64; WORD_COUNT]>`
-(`heap/machine_words.rs`; [execution.md](execution.md), "The machine
-words"), so that a clone of them crosses to the agent's thread; the words
-the poll reads cannot move to an area of their own, since machine code
-reaches every word from the one base. The argument that machine code's
-accesses do not alias the protected `&mut` the mutator is held by during
-an entry carries over: Rust reads and writes the words only through
-shared references to atomics, and machine code through the address
-derived from the `Arc`'s own pointer, which no retag covers. Every hot
+The heap's machine words are atomics in place, in the cage's words page
+or in an `Arc` apart (`ns_memory::SharedWords`, `heap/machine_words.rs`;
+[execution.md](execution.md), "The machine words"), so that a clone of
+them crosses to the agent's thread, and keeps the cage's address space
+reserved while it lives; the words the poll reads cannot move to an area
+of their own, since machine code reaches every word from the one base.
+That machine code's accesses do not alias the protected `&mut` the
+mutator is held by during an entry is argued in execution.md's "The
+machine words". Every hot
 access of the VM's is a `Relaxed` load or store, on x64 and AArch64 the
 plain instruction a `Cell`'s was, so neither the interpreter's poll nor
 machine code's changed.
@@ -1180,9 +1180,48 @@ name, the body's own coming first -- each read where it lives:
   before its vector is made, a register still `nil`, reads `nil`, as
   every temporary does before it is written (decision 13).
 
-A variable entry carries no instruction range: an inlined block declares
-no parameter and no temporary, so every variable a body names is in scope
-over the whole body, `nil` from its start.
+A variable a body or an enclosing scope declares is in scope over the
+whole body, `nil` from its start. The temporary of a block the body
+lowers inline carries its block's instruction range (`VariableEntry::scope`),
+from the first instruction after the block resets it to the block's end, that
+end included, where a frame waiting on a send that ends the block stands;
+a frame elsewhere neither shows nor evaluates in nor assigns it. A block
+made inside such an inlined block that was not handed one of its
+temporaries reads it, if at all, in the register or vector of the frame
+that lowers the inlined block, which holds the evaluation running now: its
+entry (`VariableEntry::while_its_block_runs`) is listed only when that frame
+evaluates the block at most once per activation -- in none of its inlined
+loops, and as no loop's condition or body -- and the block's frame shows,
+evaluates in and assigns it only while that frame runs and stands where its
+own entry for the place is in scope (`stack::shown_variables`), so that the
+one evaluation running is the one the block was made in. Wherever the
+block does not name the temporary so -- the lowering frame evaluates the
+block in a loop, stands elsewhere, returned, or was restarted by a stop
+(below) -- an entry of it whose place is `VariablePlace::Nowhere`, listed
+right after those and before any entry further out of its name, claims
+the name: the temporary is shown as not available, and an evaluation
+naming it is refused as such, so that a variable further out of the same
+name, which the temporary shadows, never stands in for it, as the
+reference lowering's block of a returned frame shows it. A `SetVariable`
+of a mutable temporary is refused the same way; an immutable one is
+passed by for a variable further out, as an assignment passes by every
+local without a setter (`frame_variable_target`), in the program and
+under both lowerings alike. The metadata's check holds every such entry
+to being followed by its claim. A split block's
+temporary is listed at both places, its register and its vector slot, each
+shown where the lowering frame stands in the copy that keeps it there. A
+debugger's restart of that frame begins the activation again, the same one,
+so where the frame stands no longer tells the evaluation a block made before
+the restart from the restarted run's: the debugger records every frame a stop
+restarts (`unwinding::RestartedFrames`), and a block whose lowering frame is
+one of them shows no such entry, whenever it was made. The record names the
+frame object, never the activation's offset, which a popped activation leaves
+for the next push (`r[vm.handle.activation-never-stored]`), and holds it in a
+`WeakArray` of the debugger's, made afresh of the frames still alive at each
+restart, so that it keeps no frame alive; the memory view, which counts every
+object of the space, counts that array among the `WeakArray`s, withheld. A
+block the restarted run makes loses the entry too: nothing a block or a frame
+holds says which run made it, and an entry hidden is never a wrong value.
 
 A frame without metadata keeps its name, which comes from its
 declaration, not from the text: a frame of an image without source shows
@@ -1225,8 +1264,20 @@ form, and the index after it), its named variables (`VariableEntry`: the
 name, the lexical depth in frame scopes, and the place, a `VariablePlace`
 -- `Register`, `Outer { hops, register }` or `Vector { vector, slot }`,
 the vector held in a register of the frame or of one `hops` out), the
-body's own first, parameters before temporaries, then each enclosing
-scope's outward, and, for a factory, the header's factory pattern
+temporaries of the blocks the body lowers inline first, each in scope over
+its block's instructions only (`VariableEntry::scope`), the innermost
+block's first, then the body's own, parameters before temporaries, then each
+enclosing scope's outward, an enclosing frame's inlined blocks around the
+body before its own, each temporary of them where the body or a frame
+between it and that frame was handed it, and otherwise read in that frame's
+own register or vector only for a block it evaluates at most once per
+activation, while it stands there (`VariableEntry::while_its_block_runs`):
+the frame's own register holds the evaluation running now, which need not
+be the one the body was made in -- a frame shows, evaluates in and assigns
+only the variables in scope at its program counter
+(`BodyMetadata::variables_at`) and, of those, the ones of the second kind
+only while the frame that lowers their block stands in it and no stop
+restarted it (`stack::shown_variables`) --, and, for a factory, the header's factory pattern
 (`factory_pattern`), for an initializer body the same, where its header
 stop stands (`header_pattern`). Every span is in the module's current text (decision
 11).
@@ -1515,7 +1566,7 @@ sends, skipping breakpoints as every evaluation does.
 ### The pause stress mode
 
 The pause stress mode (`NS_NEXT_STRESS_PAUSE`, debug builds, one of the
-`stress` gate's sixteen modes; `Interpreter::set_stress_pause` for a
+`stress` gate's seventeen modes; `Interpreter::set_stress_pause` for a
 test, `Interpreter::stress_pauses` the count of its stops) stops the run
 at the safepoints its schedule picks -- paced as the collect and suspend
 modes are (`Pacing::STANDARD`, `StressSchedule`,
@@ -1565,12 +1616,19 @@ instead of the `Debugger`, the safepoint answering
 `SafepointOutcome::Rebuilt` so that the run loop reads the evaluation's
 frame; while it runs, a safepoint serves the commands an attached
 debugger queued and leaves its pause for later, since the debugger never
-sees the stress stop. Each body and name is compiled once
-(`evaluation::StressCompilations`): an evaluation's block is a body of
-its own, which takes a code id as it is pushed, so that compiling the
+sees the stress stop. Each body, name and variable table is compiled
+once (`evaluation::StressCompilations`): an evaluation's block is a body
+of its own, which takes a code id as it is pushed, so that compiling the
 same name at every stop would grow the code id table to its limit and
 make collections no program makes without the mode, which the goldens'
-table check refuses.
+table check refuses. The table the frame shows at the stop -- each
+variable's name, place, assignability and availability -- is part of the
+key, since it is all the resolution and the lowering read of the frame
+and differs between stops of one body: an inlined block's temporary is
+in scope over its block alone, shadows another of its name, lives in its
+register in a split block's first copy and in its vector in the second,
+and is available only as the frame stands
+(`the_pause_stress_mode_reads_a_split_temporary_where_each_stop_holds_it`).
 While the mode is on it holds the stress bit
 (`hold_safepoints_for_stress`), so that every poll comes to the
 safepoint. Every golden and the corpus run under it, so reading a stopped
@@ -1584,7 +1642,7 @@ to its outcome under both lowerings with the mode on and off.
 ### The breakpoint stress mode
 
 The breakpoint stress mode (`NS_NEXT_STRESS_BREAKPOINTS`, debug builds,
-one of the `stress` gate's sixteen modes;
+one of the `stress` gate's seventeen modes;
 `Interpreter::set_stress_breakpoints` for a test,
 `Interpreter::stress_breakpoint_hits` the count of the patches gone past
 since it was switched on) runs every program through the `Breakpoint` arm
@@ -1649,7 +1707,7 @@ is never optimized and the patches keep every body they patched.
 ### The step stress mode
 
 The step stress mode (`NS_NEXT_STRESS_STEP`, debug builds, one of the
-`stress` gate's sixteen modes; `Interpreter::set_stress_step` for a
+`stress` gate's seventeen modes; `Interpreter::set_stress_step` for a
 test, `Interpreter::stress_steps` the count of its steps that stopped,
 `Interpreter::stress_steps_ended` the count of those it ended itself)
 stops the run at the safepoints its schedule picks -- the pause stress
@@ -1804,7 +1862,92 @@ not.
   send entry a send of exactly its call site and every send named by
   one, every variable's registers below the reading body's `local_count`
   and every hop within its lexical depth, every span within the module's
-  text. Only a body past a compiler limit, which raises
+  text, no statement recorded twice. The statement records are held to
+  the declaration's text, parsed again, never to themselves, and held to
+  the code they describe as far as the code tells their bounds. Each copy of an inline block -- a split
+  block's or a loop fragment's lowering it again -- is held to the
+  block's items as its own text declares them (`inline_block`: each
+  initializer, each simultaneous temporary's resolution, each
+  statement): its records, in the order they were made at rising
+  instructions none share, are one or more runs -- a copy of a block
+  with items recording none is refused -- each of the items from one on
+  to the block's end, each record ending where the next of its run
+  begins, the first run the copy itself, each later one a split block's
+  second copy, lowered right after the first and its `Jump` over it; a
+  run that does not start at the first item starts with a record a jump
+  lands in from another record of the same item -- the fallback path's,
+  from that statement's lowering in the other copy -- never from the
+  record before it, whose join or loop exit jumps to the next statement
+  too. The copy holds nothing outside its runs but what the lowering
+  emits around the items, where it emits it (`check_inline_copy`):
+  before the first run the temporaries made fresh -- their nils and
+  their vector (`is_copy_glue`) --, a run of a block with temporaries
+  starting where one of their scopes does and lying wholly in it, its
+  own evaluation's rather than a nested block's that declares a name
+  again, and one of a block without at the copy's start; between two
+  runs the one `Jump` over the second copy; after the last -- or after
+  the evaluation's start, in a copy that records nothing, as
+  `[ | t | ]` -- the nil a block that answers no statement's value
+  answers; no nil drops a second copy's vector, which the body's inlined
+  lifetimes leave dead past the copy. None of these is a
+  statement's: no step stops at one, none sends and none raises. Every
+  record of an inline block's item lies in one of its copies -- it
+  starts inside one, or, empty, at its end -- and is exactly the range
+  the lowering measured that item at there (`check_inline_records`): the
+  lowerer measures each item of each copy around its lowering
+  (`Lowerer::lower_inline_items`, `ItemRange`), as it measures a body's
+  own statements for `statement_program_counter`, never through the
+  statement starts the collector records, and only a collector of the
+  oracle's keeps the measures (`MetadataCollector::keeping_item_ranges`,
+  `again::compile_level_checked`), paired with the running body through
+  `compiles_alike`, so that no body's tables, no code, no image and no
+  shipped artifact holds them. The inline records and the measures are
+  one multiset of ranges and items, each item one its block's text
+  declares, so a record dropped, added, moved, widened or narrowed, its
+  boundary with the next among them, is refused. A record in an inline
+  block lies in a record of the statement around the block, as the
+  lowering nests it, and every jump from within a record lands in that
+  record, at its end or in another record of its statement -- a split
+  block's fallback path into the second copy. Some copy starts at the first item, and every
+  send of the block in a copy lies in a record of its innermost
+  statement in that copy. A body's own records -- in no block it lowers
+  inline -- are those of exactly the items its text declares
+  (`body_items`), in the order it runs them, each the range of the
+  code's statement it lowered, abutting, with only a body's start before
+  them -- one instruction at most, at index 0: the body's own vector of
+  captured locals, as the debugger reads a body's start
+  (`stepping::first_statement`), or a lazy getter's test
+  (`is_body_start`) -- and its end after them (`is_body_end`): a
+  method's and a real block's temporaries' initializers, each
+  simultaneous temporary's resolution, the one item that repeats a span,
+  and its statements; a lazy slot's getter's declaration; a future's
+  block's initializer; an initializer body's (`initializer_items`)
+  clause checks, superclass clause and `<:` clauses -- the full body's
+  all, the standalone body's the superclass clause alone --, then its
+  slots' initializers, the simultaneous ones' resolutions and its
+  `initExprs`; a superclass clause's one statement; and no item of a
+  factory, whose body is synthesized whole. Every record is an item of
+  the body or of a block it lowers inline. So a record dropped,
+  duplicated, its start or end moved by one or to any other position,
+  emptied, moved onto another's instructions -- a nested statement's
+  among them -- or at its width to any position, labelled with another
+  statement or swapped with another, an extra record of a statement,
+  empty or at its width, at any position, any two records dropped, and
+  any boundary between records moved to any position, the records on
+  both sides with it, is refused, with or without a send, in a block lowered inline, nested or not, or
+  in the body itself: both
+  `a_statement_recorded_in_another_copy_of_its_block_fails_the_check`
+  -- over three methods with split blocks, two whose split block starts
+  with a conditional or a loop that sends nothing, and one whose inline
+  blocks nest, among them an arm of a temporary and no statement and a
+  loop condition that declares again a temporary of the arm around it
+  -- and
+  `a_statement_record_dropped_moved_swapped_or_relabelled_fails_the_check`
+  -- over every body of a level with methods, real blocks, a lazy slot,
+  simultaneous clauses and the three initializer bodies -- try every
+  one of these changes of every record of every body, under both
+  lowerings.
+  Only a body past a compiler limit, which raises
   `Literal::BodyTooLarge` first and records no tables, may have none.
   `crates/ns-cli/tests/debug_metadata.rs` runs it over every golden under
   each lowering, from source and without running it, in the default
@@ -2056,6 +2199,7 @@ not.
   statement, beside an exception's stop and in a compiled loop;
   `restarting::*` -- a method, a block, a factory and an initializer
   restarted and forced to return, `ensure:` blocks run, the vector kept, a
+  block made before the restart naming no later evaluation's temporary, a
   clause-less initializer and a body without metadata, an exception's
   machinery unwound, compiled frames below the top, a shipped frame
   refused; `smart_stepping::*` -- the targets in source order, an inlined

@@ -1,11 +1,87 @@
-//! The error a deferred literal raises when the VM executes it, and the
-//! number-literal parsers the compiler uses.
+//! The one object of each literal a body loads, the error a deferred
+//! literal raises when the VM executes it, and the number-literal parsers
+//! the compiler uses.
 
-use crate::bytecode::{BodyLimit, Unbuilt};
+use std::rc::Rc;
+
+use crate::bytecode::{BodyLimit, CompiledCode, Literal, Unbuilt};
 use crate::types::*;
 use crate::{ArbitraryInteger, Symbol};
 
-use super::Signal;
+use super::{Mutator, Signal};
+
+/// Whether `literal`'s value is an object made once for its row of the
+/// literal table (`literal_object`): a String, a Symbol, a
+/// `LargeInteger` and a `Float`, which `Mutator::new_float` boxes outside
+/// the `SmallFloat64` range. Every other literal is a word, made by
+/// nothing, or raises.
+pub(crate) fn made_once(literal: &Literal) -> bool {
+    match literal {
+        Literal::String(_) | Literal::Symbol(_) | Literal::LargeInteger(_) | Literal::Float(_) => {
+            true
+        }
+        Literal::Nil
+        | Literal::Boolean(_)
+        | Literal::SmallInteger(_)
+        | Literal::UnresolvedIdentifier(_)
+        | Literal::BodyTooLarge(_)
+        | Literal::Unbuilt(_) => false,
+    }
+}
+
+/// The one object of the literal in row `literal_index` of `code`
+/// (`EncodedBody::literal_row`), which `made_once` must hold of: the
+/// object its row of the heap's literal table holds, made and kept there
+/// at the literal's first evaluation (`heap/literal_rows.rs`;
+/// `r[bytecode.instruction.load-literal]`). A value object has no
+/// identity of its own, so no `==` tells this one object from an object
+/// made at every evaluation, which a body the table has no room for gets;
+/// only its liveness differs, the row keeping it while the body lives
+/// (`r[runtime.memory.weak]`). Never called by a checked evaluation, which makes a literal
+/// afresh and fills no row: the table is the program's
+/// (`interpreter::checked`). Out of line, so that the run loop's arm,
+/// which `vm::load_literal_into` is inlined into, stays a call
+/// (`xtask/src/codegen.rs`'s budgets).
+#[inline(never)]
+pub(crate) fn literal_object<'gc>(
+    mutator: &mut Mutator<'gc>,
+    code: &Rc<CompiledCode>,
+    literal_index: usize,
+) -> Value<'gc> {
+    let row = mutator.heap.literal_base(code).and_then(|base| {
+        u32::try_from(literal_index)
+            .ok()
+            .and_then(|index| base.checked_add(index))
+    });
+    if let Some(row) = row
+        && let Some(object) = mutator.heap.literal_row(row)
+    {
+        return object;
+    }
+    let object = make_literal(mutator, code.body().literal_of_row(literal_index));
+    if let Some(row) = row {
+        mutator.heap.fill_literal_row(row, object);
+    }
+    object
+}
+
+/// A new object of `literal`, which `made_once` holds of.
+pub(crate) fn make_literal<'gc>(mutator: &mut Mutator<'gc>, literal: &Literal) -> Value<'gc> {
+    match literal {
+        Literal::Float(float) => mutator.new_float(*float),
+        Literal::String(string) => Value::object(mutator.new_string(string.clone())),
+        Literal::Symbol(symbol) => mutator.new_symbol(*symbol),
+        Literal::LargeInteger(integer) => mutator.new_integer(integer.clone()),
+        Literal::Nil
+        | Literal::Boolean(_)
+        | Literal::SmallInteger(_)
+        | Literal::UnresolvedIdentifier(_)
+        | Literal::BodyTooLarge(_)
+        | Literal::Unbuilt(_) => {
+            unreachable!("internal: only a literal made once is made as an object")
+        }
+    }
+}
 
 /// The program-level error a bare identifier raises when it has no binding.
 /// Only a module root's clause receivers are unbound, and the root rule

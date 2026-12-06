@@ -12,8 +12,8 @@ use indoc::{formatdoc, indoc};
 use ns_runtime::trace_events::descriptions::source_checksum;
 use ns_runtime::trace_events::{
     BodyDescription, BodyName, CodeTier, CompactionFreeing, CompileRefusal, CompileTrigger,
-    Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, OsrRefusal,
-    RecompileWalkEnd, RetireReason, SiteState, VacateCause,
+    Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, OptimizedSwitchRefusal,
+    OsrRefusal, ProfileKind, RecompileWalkEnd, RetireReason, SiteState, VacateCause,
 };
 use ns_runtime::{
     Command, DebugRemote, HostResult, HostSignal, Interpreter, LineBreakpoint, ModuleName,
@@ -293,6 +293,170 @@ fn a_body_is_traced_compiled_at_its_second_entry() {
     assert_eq!(category, TraceCategory::Compile);
     assert_eq!(trigger, CompileTrigger::Entry);
     assert!(bytes > 0, "the body took bytes");
+}
+
+/// A loop sent once runs its budget out and is optimized within that
+/// call, and its frame switches into the copy at the loop's head; once a
+/// branch the copy never compiled makes `sum` a `Float`, the copy traps
+/// there and the frame, back at the head, is refused the switch, since the
+/// copy took `sum` for a `SmallInteger`: refused in the `osr` category and
+/// counted in the profile by the reason, never a trap of its own.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_loop_is_traced_switching_into_and_refused_its_optimized_copy() {
+    let source = indoc! {"
+        class Test = Object new () (
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 300000] whileTrue: [
+              index = 200000 ifTrue: [sum:: sum + 0.5].
+              sum:: sum + 1.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
+        )
+    "};
+    let events = traced_spending(
+        source,
+        &[TraceCategory::Osr, TraceCategory::Profile],
+        |interpreter| {
+            interpreter.set_optimization_budget(5_000);
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_suspend(false);
+        },
+    );
+    let run = about(&events, "Test>>run");
+    assert!(
+        run.iter().any(|event| matches!(
+            event.kind,
+            TraceEventKind::OsrOptimizedEntered { folded: 0, .. }
+        )),
+        "the frame switched into its copy: {events:?}"
+    );
+    if a_stress_mode_changes_the_switch() {
+        return;
+    }
+    assert!(
+        run.iter().any(|event| matches!(
+            event.kind,
+            TraceEventKind::OsrOptimizedRefused {
+                reason: OptimizedSwitchRefusal::ValueKind,
+                ..
+            }
+        )),
+        "the frame holding a `Float` is refused: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event.kind,
+            TraceEventKind::Counted {
+                kind: ProfileKind::OptimizedSwitchRefused(OptimizedSwitchRefusal::ValueKind),
+                ..
+            }
+        )),
+        "the refusal is counted in the profile: {events:?}"
+    );
+}
+
+/// A frame whose caller's copy inlined its body at another send is
+/// refused that copy for good -- its scope chain is another -- so its
+/// run-out asks for the walk rather than the switch: its own body is
+/// optimized and the frame switches into that copy, with no refusal at
+/// every budget. `drive:count:`'s copy inlines `spin:` at the send its
+/// short calls ran; the long call runs the other send.
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
+    let source = indoc! {"
+        class Test = Object new () (
+          class A = Object new () (
+            public spin: count = (
+              |
+                sum ::= 0.
+                index ::= 0.
+              |
+              [index < count] whileTrue: [
+                sum:: sum + 1.
+                index:: index + 1.
+              ].
+              ^sum.
+            )
+          )
+
+          drive: receiver count: count = (
+            count > 1000 ifTrue: [^(receiver spin: count) + 1].
+            ^receiver spin: count.
+          )
+
+          public run = (
+            |
+              a = A new.
+              total ::= 0.
+            |
+            1 to: 20000 do: [:turn | total:: total + (self drive: a count: 40)].
+            ^total + (self drive: a count: 3000000).
+          )
+        )
+    "};
+    let events = traced_spending(
+        source,
+        &[TraceCategory::Osr, TraceCategory::Optimize],
+        |interpreter| {
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_suspend(false);
+        },
+    );
+    if a_stress_mode_changes_the_switch() {
+        return;
+    }
+    let spin = about(&events, "Test/A>>spin:");
+    let refused = spin
+        .iter()
+        .filter(|event| matches!(event.kind, TraceEventKind::OsrOptimizedRefused { .. }))
+        .count();
+    assert!(refused <= 1, "refused once at most: {events:?}");
+    assert!(
+        spin.iter()
+            .any(|event| matches!(event.kind, TraceEventKind::Optimized { .. })),
+        "`spin:` is optimized on its own: {events:?}"
+    );
+    assert!(
+        spin.iter().any(|event| matches!(
+            event.kind,
+            TraceEventKind::OsrOptimizedEntered { folded: 0, .. }
+        )),
+        "the frame switches into its own copy: {events:?}"
+    );
+}
+
+/// Whether a stress mode changes which copy a frame at a backward jump
+/// finds, or whether it finds one: by freeing, retiring or compiling
+/// copies at its own moments.
+fn a_stress_mode_changes_the_switch() -> bool {
+    [
+        "MOVES",
+        "COLLECT",
+        "SCAVENGE",
+        "SUSPEND",
+        "ZONE",
+        "JIT",
+        "EXIT",
+        "OPTIMIZE",
+        "DEOPT",
+        "CACHES",
+        "INVALIDATE",
+        "PAUSE",
+        "SWITCH",
+    ]
+    .iter()
+    .any(|mode| {
+        std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
+            .is_some_and(|value| !value.is_empty() && value != "0")
+    })
 }
 
 /// A loop sent once is compiled at a backward jump and its frame switched
@@ -1929,6 +2093,84 @@ fn a_freed_copy_is_traced_with_its_key() {
         )),
         "{events:?}"
     );
+}
+
+/// `run` makes a block every turn of its loop, which reifies its frame,
+/// so that the frame switches into its copy's optimized twin; the
+/// statement no turn reaches is where a breakpoint frees the copy.
+const HOT_LOOP_MAKING_BLOCKS: &str = indoc! {"
+    class Test = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          block
+        |
+        sum < 0 ifTrue: [
+          ^0].
+        [index < 1000000] whileTrue: [
+          block:: [sum:: sum + index].
+          block value.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A copy freed with its optimized twin is traced freed once: the twin,
+/// which goes with its copy, has no line of its own.
+// spec: vm.machine.reify-only-in-twin
+#[test]
+fn a_copy_freed_with_its_optimized_twin_is_traced_once() {
+    let mut remote: Option<DebugRemote> = None;
+    let mut twins = 0;
+    let events = traced_made_by(
+        HOT_LOOP_MAKING_BLOCKS,
+        Factory::Plain,
+        &[TraceCategory::CodeZone],
+        TraceFilter::everything(),
+        |interpreter| {
+            hot_loop_stress_off(interpreter);
+            #[cfg(debug_assertions)]
+            interpreter.set_stress_zone(false);
+        },
+        |interpreter| {
+            twins = interpreter.jit_statistics().optimized_twins;
+            let attached = interpreter.attach_debugger();
+            let offset = HOT_LOOP_MAKING_BLOCKS
+                .find("^0].")
+                .expect("the statement no turn reaches");
+            attached.send(Command::SetBreakpoints {
+                module: ModuleName::named("Test"),
+                breakpoints: vec![LineBreakpoint::at_offset(
+                    u32::try_from(offset).expect("a small source"),
+                )],
+            });
+            remote = Some(attached);
+            true
+        },
+    );
+    drop(remote);
+    if twins == 0 && a_stress_mode_changes_the_switch() {
+        return;
+    }
+    assert!(twins >= 1, "the frame switched into a twin");
+    let freed = about(&events, "Test>>run")
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                &event.kind,
+                TraceEventKind::Freed {
+                    key: Some(key),
+                    tier: CodeTier::Optimized,
+                    cause: FreeCause::Breakpoint,
+                    ..
+                } if key == "Test"
+            )
+        })
+        .count();
+    assert_eq!(freed, 1, "{events:?}");
 }
 
 /// `maker:` makes four closures, each its frame's, once it is told to:

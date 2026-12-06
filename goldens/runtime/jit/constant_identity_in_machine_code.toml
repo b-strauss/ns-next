@@ -1,0 +1,17 @@
+rules = ["semantics.literal.boolean-and-nil", "semantics.value.identity", "semantics.slot.simultaneous", "runtime.vm-mirror"]
+stdout = '''
+2000
+2000
+2000
+1000
+1000
+1000
+1000
+true
+true
+true
+false
+false
+false
+true
+'''

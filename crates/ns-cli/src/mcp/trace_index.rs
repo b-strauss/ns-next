@@ -263,11 +263,12 @@ pub(crate) struct Installs {
     pub(crate) baseline: u32,
     pub(crate) twin: u32,
     pub(crate) optimized: u32,
+    pub(crate) optimized_twin: u32,
 }
 
 impl Installs {
     pub(crate) fn total(self) -> u32 {
-        self.baseline + self.twin + self.optimized
+        self.baseline + self.twin + self.optimized + self.optimized_twin
     }
 }
 
@@ -1093,6 +1094,11 @@ impl TraceIndex {
             } else {
                 tally.listed.optimized
             },
+            optimized_twin: if optimize {
+                tally.announced.optimized_twin
+            } else {
+                tally.listed.optimized_twin
+            },
         }
     }
 
@@ -1303,6 +1309,9 @@ struct RecordHead<'line> {
     /// An event's program counter or loop head.
     #[serde(rename = "at")]
     program_counter: Option<u32>,
+    /// The activations an `osr-optimized-entered` switch folded into its
+    /// copy's frame.
+    folded: Option<u64>,
     key: Option<Cow<'line, str>>,
     entered: Option<Cow<'line, str>>,
     #[serde(rename = "spent-by")]
@@ -1352,6 +1361,8 @@ fn field_order(word: &str) -> &'static [&'static str] {
     match word {
         "compiled" => &["trigger", "bytes"],
         "compiled-twin" => &["bytes"],
+        "optimized-twin" => &["key", "entered", "bytes"],
+        "optimized-twin-held" => &["key", "entered", "reason"],
         // A compile's refusal has a trigger, an optimizing compile's a key.
         "refused" => &["key", "entered", "trigger", "reason"],
         "held" => &["trigger", "reason"],
@@ -1359,7 +1370,8 @@ fn field_order(word: &str) -> &'static [&'static str] {
         "abandoned" => &["exits"],
         "revived" => &["by"],
         "osr-compiled" | "osr-entered" => &["at"],
-        "osr-refused" => &["at", "reason"],
+        "osr-refused" | "osr-optimized-refused" => &["at", "reason"],
+        "osr-optimized-entered" => &["at", "folded"],
         "requested" | "not-due" => &["key", "entered", "spent-by", "walk-end"],
         "dropped" | "invalidated" => &["key", "entered", "cause"],
         "deferred" => &["key", "entered", "reason"],
@@ -1414,6 +1426,7 @@ impl RecordHead<'_> {
             "in-body" => self.in_body.map(Spelled::Body),
             "callee" => self.callee.map(Spelled::Body),
             "count" => number(self.count),
+            "folded" => number(self.folded),
             "reasons" => self.reasons.as_ref().map(|reasons| {
                 let spelled: Vec<String> = reasons
                     .iter()
@@ -1651,6 +1664,7 @@ impl Contents {
                 match head.tier.as_deref() {
                     Some("optimized") => tally.listed.optimized += 1,
                     Some("twin") => tally.listed.twin += 1,
+                    Some("optimized-twin") => tally.listed.optimized_twin += 1,
                     _ => tally.listed.baseline += 1,
                 }
             }
@@ -1775,6 +1789,7 @@ impl Contents {
             match word {
                 "compiled" => tally.announced.baseline += 1,
                 "compiled-twin" => tally.announced.twin += 1,
+                "optimized-twin" => tally.announced.optimized_twin += 1,
                 "optimized" => {
                     tally.announced.optimized += 1;
                     let bytes = head.bytes.unwrap_or(0);
@@ -2423,6 +2438,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_optimized_twin_is_counted_as_an_install_of_its_own_tier() {
+        let mut scratch = Scratch::new("optimized-twin");
+        scratch.header(&["optimize"], &[]);
+        scratch.record(&event_record(&about(
+            7,
+            TraceEventKind::OptimizedTwin {
+                key: None,
+                entered: None,
+                bytes: 900,
+            },
+        )));
+        let index = scratch.caught_up();
+        assert_eq!(index.failure(), None);
+        assert_eq!(
+            index.installs(7),
+            Installs {
+                baseline: 0,
+                twin: 0,
+                optimized: 0,
+                optimized_twin: 1,
+            }
+        );
+    }
+
+    #[test]
     fn tallies_count_installs_and_abandonments() {
         let mut scratch = Scratch::new("tallies");
         scratch.header(&["compile"], &[]);
@@ -2447,7 +2487,8 @@ pub(crate) mod tests {
             Installs {
                 baseline: 3,
                 twin: 0,
-                optimized: 0
+                optimized: 0,
+                optimized_twin: 0,
             }
         );
         let tally = index.body(7).expect("body 7");

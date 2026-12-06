@@ -476,6 +476,7 @@ mod tests {
         let level_facts = crate::mixin::LevelFacts::of_mixin(&mixin);
         let application = heap.register_application(MixinApplication {
             index: crate::heap::ApplicationIndex::UNREGISTERED,
+            display: Default::default(),
             mixin,
             superclass: None,
             inherits_value: false,
@@ -489,6 +490,7 @@ mod tests {
             dispatch_ids: crate::mixin::DispatchIds::NONE,
             instance_header: None,
             level_facts,
+            regularity: Default::default(),
         });
         heap.allocate_self_referential_class(crate::heap::NewClass {
             application,
@@ -551,6 +553,7 @@ mod tests {
         let level_facts = crate::mixin::LevelFacts::of_mixin(&mixin);
         let application = heap.register_application(MixinApplication {
             index: crate::heap::ApplicationIndex::UNREGISTERED,
+            display: Default::default(),
             mixin,
             superclass: super_application,
             inherits_value: false,
@@ -564,6 +567,7 @@ mod tests {
             dispatch_ids: crate::mixin::DispatchIds::NONE,
             instance_header: None,
             level_facts,
+            regularity: Default::default(),
         });
         let class_of_class = dummy_class(heap);
         heap.allocate_class(

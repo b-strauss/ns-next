@@ -296,6 +296,7 @@ pub enum CompactInstruction {
     InitializeInstance {
         destination: u8,
         instance: u8,
+        site: u16,
     },
     CompleteInstance {
         instance: u8,
@@ -311,8 +312,8 @@ pub enum CompactInstruction {
     InitializeAppliedLevel {
         destination: u8,
         argument_base: u8,
-        steps: u16,
         arguments: u16,
+        site: u16,
     },
     Wide {
         index: u32,
@@ -488,6 +489,7 @@ pub struct SuperclassSite {
     selector: Symbol,
     argument_base: u16,
     arguments: Box<[u16]>,
+    call_site: CallSite,
 }
 
 impl SuperclassSite {
@@ -515,6 +517,36 @@ impl SuperclassSite {
     pub fn arguments(&self) -> &[u16] {
         &self.arguments
     }
+
+    /// The initializer cell's slot in the family's range.
+    #[inline(always)]
+    pub fn call_site(&self) -> CallSite {
+        self.call_site
+    }
+}
+
+/// A narrow `InitializeInstance`'s or `InitializeAppliedLevel`'s
+/// initializer cell, and for an `InitializeAppliedLevel` its steps, which
+/// do not fit its slot beside its registers and its argument list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InitializerSite {
+    call_site: CallSite,
+    steps: u16,
+}
+
+impl InitializerSite {
+    /// The initializer cell's slot in the family's range.
+    #[inline(always)]
+    pub fn call_site(&self) -> CallSite {
+        self.call_site
+    }
+
+    /// `InitializeAppliedLevel`'s steps above the activation's class; 0
+    /// for `InitializeInstance`.
+    #[inline(always)]
+    pub fn steps(&self) -> u16 {
+        self.steps
+    }
 }
 
 /// A compiled body as it is stored: the slots and their tables. It has no
@@ -541,8 +573,13 @@ pub struct EncodedBody {
     blocks: Box<[BlockSite]>,
     mirror_sites: Box<[MirrorSite]>,
     superclass_sites: Box<[SuperclassSite]>,
+    initializer_sites: Box<[InitializerSite]>,
     register_lists: Box<[Box<[u16]>]>,
     wide: Box<[Instruction]>,
+    /// The index in `wide` of each wide `LoadLiteral` of an allocated
+    /// literal, ascending: the literal rows past `literals`' are theirs,
+    /// in this order (`literal_row_count`).
+    wide_literals: Box<[u32]>,
 }
 
 /// A copy is another body, in which no breakpoint was set: its slots are
@@ -560,8 +597,10 @@ impl Clone for EncodedBody {
             blocks,
             mirror_sites,
             superclass_sites,
+            initializer_sites,
             register_lists,
             wide,
+            wide_literals,
         } = self;
         EncodedBody {
             slots: (0..slots.len())
@@ -574,8 +613,10 @@ impl Clone for EncodedBody {
             blocks: blocks.clone(),
             mirror_sites: mirror_sites.clone(),
             superclass_sites: superclass_sites.clone(),
+            initializer_sites: initializer_sites.clone(),
             register_lists: register_lists.clone(),
             wide: wide.clone(),
+            wide_literals: wide_literals.clone(),
         }
     }
 }
@@ -597,8 +638,10 @@ pub struct CodeBuilder {
     blocks: Vec<BlockSite>,
     mirror_sites: Vec<MirrorSite>,
     superclass_sites: Vec<SuperclassSite>,
+    initializer_sites: Vec<InitializerSite>,
     register_lists: Vec<Box<[u16]>>,
     wide: Vec<Instruction>,
+    wide_literals: Vec<u32>,
     always_wide: bool,
 }
 
@@ -710,8 +753,10 @@ impl CodeBuilder {
             blocks: Vec::new(),
             mirror_sites: Vec::new(),
             superclass_sites: Vec::new(),
+            initializer_sites: Vec::new(),
             register_lists: Vec::new(),
             wide: Vec::new(),
+            wide_literals: Vec::new(),
             always_wide,
         }
     }
@@ -851,13 +896,17 @@ impl CodeBuilder {
                 ..
             } => {
                 self.register_lists.len() < TABLE_LIMIT
+                    && self.initializer_sites.len() < TABLE_LIMIT
                     && fits(*destination)
                     && fits(*argument_base)
             }
             Instruction::InitializeInstance {
                 instance,
                 destination,
-            } => fits(*instance) && fits(*destination),
+                ..
+            } => {
+                self.initializer_sites.len() < TABLE_LIMIT && fits(*instance) && fits(*destination)
+            }
             Instruction::InitializeSuperclass { destination, .. } => {
                 self.superclass_sites.len() < TABLE_LIMIT && fits(*destination)
             }
@@ -981,6 +1030,11 @@ impl CodeBuilder {
             other => {
                 let index = u32::try_from(self.wide.len())
                     .expect("internal: a body holds at most INSTRUCTION_LIMIT instructions");
+                if let Instruction::LoadLiteral { literal, .. } = &other
+                    && matches!(literal_form(literal), LiteralForm::Allocated)
+                {
+                    self.wide_literals.push(index);
+                }
                 self.wide.push(other);
                 CompactInstruction::Wide { index }
             }
@@ -1379,9 +1433,11 @@ impl CodeBuilder {
             Instruction::InitializeInstance {
                 instance,
                 destination,
+                call_site,
             } => CompactInstruction::InitializeInstance {
                 destination: narrow_register(destination),
                 instance: narrow_register(instance),
+                site: self.push_initializer_site(call_site, 0),
             },
             Instruction::CompleteInstance { instance } => CompactInstruction::CompleteInstance {
                 instance: narrow_register(instance),
@@ -1395,6 +1451,7 @@ impl CodeBuilder {
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => {
                 let site = narrow_index(self.superclass_sites.len());
                 self.superclass_sites.push(SuperclassSite {
@@ -1402,6 +1459,7 @@ impl CodeBuilder {
                     selector,
                     argument_base,
                     arguments: argument_sources.into_boxed_slice(),
+                    call_site,
                 });
                 CompactInstruction::InitializeSuperclass {
                     destination: narrow_register(destination),
@@ -1413,11 +1471,12 @@ impl CodeBuilder {
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => CompactInstruction::InitializeAppliedLevel {
                 destination: narrow_register(destination),
                 argument_base: narrow_register(argument_base),
-                steps,
                 arguments: self.push_register_list(argument_sources),
+                site: self.push_initializer_site(call_site, steps),
             },
             Instruction::SendPublic { .. }
             | Instruction::SendInlinable { .. }
@@ -1537,9 +1596,19 @@ impl CodeBuilder {
             blocks: &self.blocks,
             mirror_sites: &self.mirror_sites,
             superclass_sites: &self.superclass_sites,
+            initializer_sites: &self.initializer_sites,
             register_lists: &self.register_lists,
             wide: &self.wide,
         }
+    }
+
+    /// The entry of `initializer_sites` an eight-byte initializer
+    /// invocation names, which `fits_narrow` admitted below `TABLE_LIMIT`.
+    fn push_initializer_site(&mut self, call_site: CallSite, steps: u16) -> u16 {
+        let site = narrow_index(self.initializer_sites.len());
+        self.initializer_sites
+            .push(InitializerSite { call_site, steps });
+        site
     }
 
     pub fn finish(self) -> EncodedBody {
@@ -1552,8 +1621,10 @@ impl CodeBuilder {
             blocks: self.blocks.into_boxed_slice(),
             mirror_sites: self.mirror_sites.into_boxed_slice(),
             superclass_sites: self.superclass_sites.into_boxed_slice(),
+            initializer_sites: self.initializer_sites.into_boxed_slice(),
             register_lists: self.register_lists.into_boxed_slice(),
             wide: self.wide.into_boxed_slice(),
+            wide_literals: self.wide_literals.into_boxed_slice(),
         }
     }
 }
@@ -1736,6 +1807,13 @@ impl EncodedBody {
         &self.superclass_sites[index]
     }
 
+    /// The site a narrow `InitializeInstance` or `InitializeAppliedLevel`
+    /// names.
+    #[inline(always)]
+    pub fn initializer_site(&self, index: usize) -> &InitializerSite {
+        &self.initializer_sites[index]
+    }
+
     /// The registers a narrow `MakeArray` or `InitializeAppliedLevel`
     /// names: an array's elements, an initializer's arguments.
     #[inline(always)]
@@ -1880,6 +1958,59 @@ impl EncodedBody {
         &self.wide[index]
     }
 
+    /// How many rows the heap's literal table gives the body
+    /// (`heap::literal_rows`): one per entry of `literals`, which a narrow
+    /// `LoadLiteral` names by its index, then one per wide `LoadLiteral` of
+    /// an allocated literal, in the order of the wide table. Each loaded
+    /// literal has a row of its own, so that one object per literal is
+    /// decided by the site alone, and a body without such a literal has no
+    /// row in every encoding, the wide forms of the stress mode included.
+    ///
+    /// A deliberate upper bound: a deferred error literal's entry gets a
+    /// row no evaluation fills. A row named by the literal's own index is
+    /// what lets the run loop's `LoadLiteral` add its operand to the
+    /// body's base and read, with no table from literal to row on the hot
+    /// path, and a count read off two lengths, which every counted entry
+    /// before a compile asks for. The rows left empty cost a word each,
+    /// and a body with no String, Symbol, `LargeInteger` or boxed `Float`
+    /// literal -- almost every body -- gets none.
+    pub(crate) fn literal_row_count(&self) -> usize {
+        self.literals.len() + self.wide_literals.len()
+    }
+
+    /// The row of the literal the instruction at `index` loads, by
+    /// `literal_row_count`'s numbering, read off the instruction without
+    /// its breakpoint; `None` for any instruction but a `LoadLiteral` of
+    /// an allocated literal, narrow or wide: a literal loaded by an opcode
+    /// of its own or a constant is a word, made by nothing. A wide one's
+    /// row is found by a search of `wide_literals`, off the narrow path.
+    pub(crate) fn literal_row(&self, index: usize) -> Option<usize> {
+        match self.original(index) {
+            CompactInstruction::LoadLiteral { literal, .. } => Some(usize::from(literal)),
+            CompactInstruction::Wide { index: wide } => self
+                .wide_literals
+                .binary_search(&wide)
+                .ok()
+                .map(|position| self.literals.len() + position),
+            _ => None,
+        }
+    }
+
+    /// The literal of row `row` (`literal_row`), which must be a loaded
+    /// literal's.
+    pub(crate) fn literal_of_row(&self, row: usize) -> &Literal {
+        match self.literals.get(row) {
+            Some(literal) => literal,
+            None => {
+                let wide = self.wide_literals[row - self.literals.len()];
+                match &self.wide[wide as usize] {
+                    Instruction::LoadLiteral { literal, .. } => literal,
+                    _ => unreachable!("internal: a literal row names a `LoadLiteral`"),
+                }
+            }
+        }
+    }
+
     /// The instruction emitted into slot `index`, exactly as it was emitted.
     pub fn instruction(&self, index: usize) -> Instruction {
         self.tables().decode(self.original(index))
@@ -1905,6 +2036,16 @@ impl EncodedBody {
                 EmittedEntry::SendSite(site) => {
                     visit(Emitted::CallSite(&mut self.send_sites[site].call_site))?;
                 }
+                EmittedEntry::SuperclassSite(site) => {
+                    visit(Emitted::CallSite(
+                        &mut self.superclass_sites[site].call_site,
+                    ))?;
+                }
+                EmittedEntry::InitializerSite(site) => {
+                    visit(Emitted::CallSite(
+                        &mut self.initializer_sites[site].call_site,
+                    ))?;
+                }
                 EmittedEntry::Block(block) => {
                     visit(Emitted::Block(&mut self.blocks[block].code))?;
                 }
@@ -1912,7 +2053,7 @@ impl EncodedBody {
                     let instruction = &mut self.wide[wide];
                     if let Instruction::MakeClosure { code, .. } = instruction {
                         visit(Emitted::Block(code))?;
-                    } else if let Some(call_site) = instruction.call_site_mut() {
+                    } else if let Some(call_site) = instruction.feedback_site_mut() {
                         visit(Emitted::CallSite(call_site))?;
                     }
                 }
@@ -1948,7 +2089,10 @@ impl EncodedBody {
                 }),
                 _ => None,
             },
-            EmittedEntry::SendSite(_) | EmittedEntry::Nothing => None,
+            EmittedEntry::SendSite(_)
+            | EmittedEntry::SuperclassSite(_)
+            | EmittedEntry::InitializerSite(_)
+            | EmittedEntry::Nothing => None,
         })
     }
 
@@ -1966,6 +2110,7 @@ impl EncodedBody {
             blocks: &self.blocks,
             mirror_sites: &self.mirror_sites,
             superclass_sites: &self.superclass_sites,
+            initializer_sites: &self.initializer_sites,
             register_lists: &self.register_lists,
             wide: &self.wide,
         }
@@ -1983,6 +2128,8 @@ pub(crate) struct CreatedBlock<'a> {
 /// Where a slot keeps what `for_each_emitted_mut` visits.
 enum EmittedEntry {
     SendSite(usize),
+    SuperclassSite(usize),
+    InitializerSite(usize),
     Block(usize),
     Wide(usize),
     Nothing,
@@ -2052,11 +2199,15 @@ fn emitted_entry(slot: CompactInstruction) -> EmittedEntry {
         | CompactInstruction::IntegerGreaterOrEqual { .. }
         | CompactInstruction::IntegerEqual { .. }
         | CompactInstruction::AllocateInstance { .. }
-        | CompactInstruction::InitializeInstance { .. }
         | CompactInstruction::CompleteInstance { .. }
-        | CompactInstruction::CheckAppliedClause { .. }
-        | CompactInstruction::InitializeSuperclass { .. }
-        | CompactInstruction::InitializeAppliedLevel { .. } => EmittedEntry::Nothing,
+        | CompactInstruction::CheckAppliedClause { .. } => EmittedEntry::Nothing,
+        CompactInstruction::InitializeSuperclass { site, .. } => {
+            EmittedEntry::SuperclassSite(usize::from(site))
+        }
+        CompactInstruction::InitializeInstance { site, .. }
+        | CompactInstruction::InitializeAppliedLevel { site, .. } => {
+            EmittedEntry::InitializerSite(usize::from(site))
+        }
         CompactInstruction::Breakpoint => {
             debug_assert!(
                 false,
@@ -2241,6 +2392,7 @@ struct Tables<'a> {
     blocks: &'a [BlockSite],
     mirror_sites: &'a [MirrorSite],
     superclass_sites: &'a [SuperclassSite],
+    initializer_sites: &'a [InitializerSite],
     register_lists: &'a [Box<[u16]>],
     wide: &'a [Instruction],
 }
@@ -2248,15 +2400,20 @@ struct Tables<'a> {
 impl Tables<'_> {
     /// What `bytecode::family_size_of` answers over the decoded view: a
     /// send's call site is in `send_sites` whatever its form, a narrow
-    /// block in `blocks`, and every other wide instruction in `wide`. The
+    /// initializer invocation's in `superclass_sites` or
+    /// `initializer_sites`, a narrow block in `blocks`, and every other
+    /// wide instruction in `wide`. The
     /// image decoder asks it of every body it loads, so it decodes nothing
     /// (`docs/design/memory.md`, after "The image decoder never collects").
     fn family_size(&self) -> u32 {
         let sends = self
             .send_sites
             .iter()
-            .filter(|site| site.call_site != CallSite::UNCACHED)
-            .map(|site| site.call_site.number + 1);
+            .map(|site| site.call_site)
+            .chain(self.superclass_sites.iter().map(|site| site.call_site))
+            .chain(self.initializer_sites.iter().map(|site| site.call_site))
+            .filter(|call_site| *call_site != CallSite::UNCACHED)
+            .map(|call_site| call_site.number + 1);
         let blocks = self.blocks.iter().map(|site| site.code.family_size);
         sends
             .chain(blocks)
@@ -2729,9 +2886,11 @@ impl Tables<'_> {
             CompactInstruction::InitializeInstance {
                 destination,
                 instance,
+                site,
             } => Instruction::InitializeInstance {
                 instance: register(instance),
                 destination: register(destination),
+                call_site: self.initializer_sites[usize::from(site)].call_site,
             },
             CompactInstruction::CompleteInstance { instance } => Instruction::CompleteInstance {
                 instance: register(instance),
@@ -2747,19 +2906,24 @@ impl Tables<'_> {
                     argument_base: site.argument_base,
                     argument_sources: site.arguments.to_vec(),
                     destination: register(destination),
+                    call_site: site.call_site,
                 }
             }
             CompactInstruction::InitializeAppliedLevel {
                 destination,
                 argument_base,
-                steps,
                 arguments,
-            } => Instruction::InitializeAppliedLevel {
-                steps,
-                argument_base: register(argument_base),
-                argument_sources: self.register_lists[usize::from(arguments)].to_vec(),
-                destination: register(destination),
-            },
+                site,
+            } => {
+                let site = &self.initializer_sites[usize::from(site)];
+                Instruction::InitializeAppliedLevel {
+                    steps: site.steps,
+                    argument_base: register(argument_base),
+                    argument_sources: self.register_lists[usize::from(arguments)].to_vec(),
+                    destination: register(destination),
+                    call_site: site.call_site,
+                }
+            }
             CompactInstruction::Wide { index } => self.wide[index as usize].clone(),
             CompactInstruction::Breakpoint => {
                 unreachable!(
@@ -3361,6 +3525,9 @@ mod tests {
                 instructions.push(Instruction::InitializeInstance {
                     instance: 4,
                     destination,
+                    call_site: CallSite {
+                        number: u32::from(count),
+                    },
                 });
                 for steps in [0, 1, u16::MAX] {
                     instructions.push(Instruction::CheckAppliedClause {
@@ -3373,12 +3540,16 @@ mod tests {
                         argument_base: destination - 2,
                         argument_sources: arguments.clone(),
                         destination,
+                        call_site: CallSite {
+                            number: u32::from(steps) + 7,
+                        },
                     });
                     instructions.push(Instruction::InitializeAppliedLevel {
                         steps,
                         argument_base: destination - 2,
                         argument_sources: arguments.clone(),
                         destination,
+                        call_site: CallSite::UNCACHED,
                     });
                 }
             }
@@ -3386,6 +3557,7 @@ mod tests {
         instructions.push(Instruction::InitializeInstance {
             instance: 256,
             destination: 2,
+            call_site: CallSite { number: 0 },
         });
         instructions
     }
@@ -3535,6 +3707,53 @@ mod tests {
         }
     }
 
+    /// The literal rows are the allocated literals' alone, in every
+    /// encoding: a wide body numbers its wide `LoadLiteral`s of a String
+    /// past the narrow literals' and gives its other wide instructions --
+    /// a `Return`, a constant -- no row, so a body loading no such literal
+    /// has none at all.
+    // spec: bytecode.instruction.load-literal
+    #[test]
+    fn only_an_allocated_literal_has_a_row_in_every_encoding() {
+        for mut builder in [
+            CodeBuilder::never_wide_by_stress(),
+            CodeBuilder::always_wide(),
+        ] {
+            builder.emit(Instruction::LoadLiteral {
+                destination: 1,
+                literal: Literal::SmallInteger(3),
+            });
+            builder.emit(Instruction::LoadLiteral {
+                destination: 1,
+                literal: Literal::String("first".to_owned()),
+            });
+            builder.emit(Instruction::LoadLiteral {
+                destination: 1,
+                literal: Literal::Nil,
+            });
+            builder.emit(Instruction::LoadLiteral {
+                destination: 1,
+                literal: Literal::String("second".to_owned()),
+            });
+            builder.emit(Instruction::Return { register: 1 });
+            let body = builder.finish();
+            assert_eq!(body.literal_row_count(), 2);
+            let rows: Vec<Option<usize>> = (0..body.len())
+                .map(|index| body.literal_row(index))
+                .collect();
+            assert_eq!(rows, [None, Some(0), None, Some(1), None]);
+            assert!(matches!(body.literal_of_row(0), Literal::String(text) if text == "first"));
+            assert!(matches!(body.literal_of_row(1), Literal::String(text) if text == "second"));
+        }
+        let mut builder = CodeBuilder::always_wide();
+        builder.emit(Instruction::LoadLiteral {
+            destination: 1,
+            literal: Literal::SmallInteger(3),
+        });
+        builder.emit(Instruction::Return { register: 1 });
+        assert_eq!(builder.finish().literal_row_count(), 0);
+    }
+
     // spec: bytecode.compact.choice
     #[test]
     fn past_sixteen_bits_a_table_index_takes_the_wide_form() {
@@ -3610,12 +3829,14 @@ mod tests {
                 argument_base: 2,
                 argument_sources: vec![2, 3],
                 destination: 4,
+                call_site: CallSite { number: 0 },
             },
             Instruction::InitializeAppliedLevel {
                 steps: 2,
                 argument_base: 2,
                 argument_sources: vec![2, 3],
                 destination: 4,
+                call_site: CallSite { number: 0 },
             },
         ];
         for instruction in instructions {

@@ -457,6 +457,7 @@ pub enum Instruction {
     InitializeInstance {
         instance: u16,
         destination: u16,
+        call_site: CallSite,
     },
     /// A factory body's completion: clears the under-construction mark the
     /// allocation set on the instance in `instance`, once its initializer
@@ -491,6 +492,7 @@ pub enum Instruction {
         argument_base: u16,
         argument_sources: Vec<u16>,
         destination: u16,
+        call_site: CallSite,
     },
     /// An initializer's initialization of a level a `<:` clause adds
     /// (§6.2): the own part of the level `steps` above the activation's
@@ -504,6 +506,7 @@ pub enum Instruction {
         argument_base: u16,
         argument_sources: Vec<u16>,
         destination: u16,
+        call_site: CallSite,
     },
 }
 
@@ -635,11 +638,25 @@ pub struct CompiledCode {
     /// body an image decodes carries none; the embedded shipped code stores
     /// it, so a kernel body decoded from there carries its marker.
     pub unwind_marker: Option<UnwindMarker>,
+    /// The instructions over which the temporaries of each inlined block
+    /// with temporaries this body lowers -- and its indirection vector's
+    /// register -- are live, in canonical order
+    /// (`InlinedLifetime`): outside every range of its registers a frame
+    /// running this body holds nothing there that it reads again, and the
+    /// collector's pre-pass nils them as it nils a callee's leftovers
+    /// (`tainted_before`; `r[vm.compiler.inlined-temporaries-fresh]`).
+    /// Empty for a body without such a block. Written by both wires.
+    pub inlined_lifetimes: Box<[InlinedLifetime]>,
     pub source: Span,
     /// This body's id in the heap that last asked (`Heap::code_id`), so a
     /// closure or frame made of it finds its id without the heap's map.
     /// Never on any wire; a copy starts empty.
     pub(crate) code_id_cache: crate::heap::CodeIdCache,
+    /// Where this body's rows start in the literal table of the heap that
+    /// last asked (`Heap::literal_base`), so that a `LoadLiteral` finds its
+    /// literal's one object without the table's map. Never on any wire; a
+    /// copy starts empty.
+    pub(crate) literal_base_cache: crate::heap::LiteralBaseCache,
     /// The registers the collector's pre-pass nils in a frame running this
     /// body, by program counter, filled the first time a frame stands
     /// there (`leftovers::TaintedSets`). Never on any wire; a copy starts
@@ -684,9 +701,12 @@ pub(crate) struct CompiledCodeFields<'code> {
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) addresses_own_slots: &'code bool,
     pub(crate) unwind_marker: &'code Option<UnwindMarker>,
+    pub(crate) inlined_lifetimes: &'code [InlinedLifetime],
     pub(crate) source: &'code Span,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) code_id_cache: &'code crate::heap::CodeIdCache,
+    #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
+    pub(crate) literal_base_cache: &'code crate::heap::LiteralBaseCache,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
     pub(crate) tainted_sets: &'code leftovers::TaintedSets,
     #[expect(dead_code, reason = "named so that a writer decides to leave it out")]
@@ -783,8 +803,10 @@ impl CompiledCode {
             local_count,
             statement_program_counter,
             unwind_marker: None,
+            inlined_lifetimes: Box::default(),
             source,
             code_id_cache: crate::heap::CodeIdCache::default(),
+            literal_base_cache: crate::heap::LiteralBaseCache::default(),
             tainted_sets: leftovers::TaintedSets::default(),
             declaration_code: std::cell::Cell::new(false),
             jit: crate::jit::JitSlot::default(),
@@ -808,8 +830,10 @@ impl CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            inlined_lifetimes,
             source,
             code_id_cache,
+            literal_base_cache,
             tainted_sets,
             declaration_code,
             jit,
@@ -826,8 +850,10 @@ impl CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            inlined_lifetimes,
             source,
             code_id_cache,
+            literal_base_cache,
             tainted_sets,
             declaration_code,
             jit,
@@ -1034,8 +1060,10 @@ impl PartialEq for CompiledCode {
             outer_reach,
             addresses_own_slots,
             unwind_marker,
+            inlined_lifetimes,
             source,
             code_id_cache: _,
+            literal_base_cache: _,
             // What the collector asked of the body, not the body.
             tainted_sets: _,
             // Derived from the mixin the body is attached to, not from the
@@ -1055,6 +1083,7 @@ impl PartialEq for CompiledCode {
             && *outer_reach == other.outer_reach
             && *addresses_own_slots == other.addresses_own_slots
             && *unwind_marker == other.unwind_marker
+            && *inlined_lifetimes == other.inlined_lifetimes
             && *source == other.source
             && self.instruction_count() == other.instruction_count()
             && (0..self.instruction_count()).all(|index| {
@@ -1092,8 +1121,10 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         outer_reach,
         addresses_own_slots,
         unwind_marker: _,
+        inlined_lifetimes,
         source: _,
         code_id_cache: _,
+        literal_base_cache: _,
         tainted_sets: _,
         declaration_code: _,
         jit: _,
@@ -1107,6 +1138,10 @@ pub(crate) fn compiles_alike(running: &CompiledCode, again: &CompiledCode) -> bo
         && *local_count == again.local_count
         && *outer_reach == again.outer_reach
         && *addresses_own_slots == again.addresses_own_slots
+        // The metadata names an inlined block's temporaries where the body
+        // compiled again keeps them live; a running body that nils them
+        // elsewhere would show a value the pre-pass may have taken.
+        && *inlined_lifetimes == again.inlined_lifetimes
         && running.instruction_count() == again.instruction_count()
         && (0..running.instruction_count())
             .all(|index| instructions_alike(&running.instruction(index), &again.instruction(index)))
@@ -1137,6 +1172,37 @@ fn instructions_alike(running: &Instruction, again: &Instruction) -> bool {
         }
         _ => running.is_identical_to(again),
     }
+}
+
+/// One stretch of instructions over which the temporaries of an inlined
+/// block with temporaries live in the frame that lowers the block: its
+/// `registers` -- every register of the block's temporaries and its
+/// vector's register, contiguous below the body's local count -- and the
+/// `instructions` of one evaluation's part, from the writes that start it
+/// afresh to the instruction that last reads its value (`compiler::lower`'s
+/// `close_inlined_evaluations`). A block lowered more than once -- a split
+/// block's two copies, a loop's fragment and the loop, a condition and the
+/// move of its value on the path that signals -- has a stretch for each
+/// part, with the same registers.
+///
+/// A frame whose program counter stands in no stretch of a block's
+/// registers holds nothing there that it reads again: each evaluation
+/// writes them afresh before it reads them, which the leftover analysis
+/// checks (`bytecode::leftovers::check`). So the collector's pre-pass
+/// nils them there (`bytecode::leftovers::with_ended_temporaries`), and a
+/// loop keeps no turn's temporaries into the next, as a real block's
+/// activation keeps nothing once it returned
+/// (`r[vm.compiler.inlined-temporaries-fresh]`).
+///
+/// A body's stretches are in canonical order, which the image decoder
+/// holds an image to (`r[bytecode.verify.inlined-lifetimes]`): by their
+/// registers' start, then their instructions' start; two blocks' registers
+/// apart, one block's stretches apart -- not touching -- and in order of
+/// their instructions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlinedLifetime {
+    pub registers: Range<u16>,
+    pub instructions: Range<u32>,
 }
 
 /// What makes an activation matter to the unwinder
@@ -1197,6 +1263,29 @@ macro_rules! call_site_variants {
     };
 }
 
+/// `call_site_variants!` and the three initializer invocations, whose
+/// initializer cells are numbered among the sends: every variant that
+/// takes a slot in its family's range, which `feedback_site` and
+/// `feedback_site_mut` enumerate alike for the reason `call_site_variants!`
+/// exists.
+macro_rules! feedback_site_variants {
+    ($binding:ident) => {
+        call_site_variants!($binding)
+            | Instruction::InitializeInstance {
+                call_site: $binding,
+                ..
+            }
+            | Instruction::InitializeSuperclass {
+                call_site: $binding,
+                ..
+            }
+            | Instruction::InitializeAppliedLevel {
+                call_site: $binding,
+                ..
+            }
+    };
+}
+
 impl Instruction {
     /// A send's call site; `None` for every other instruction.
     pub fn call_site(&self) -> Option<CallSite> {
@@ -1206,13 +1295,26 @@ impl Instruction {
         }
     }
 
-    /// `call_site`'s mutable twin, for the one place that assigns a call
-    /// site rather than reads one (`EncodedBody::for_each_emitted_mut`,
-    /// through which the image decoder numbers call sites).
-    /// Shares `call_site_variants!` with `call_site` above.
-    pub fn call_site_mut(&mut self) -> Option<&mut CallSite> {
+    /// The feedback slot an instruction takes in its family's range: a
+    /// send's call site, or the initializer cell of `InitializeInstance`,
+    /// `InitializeSuperclass` and `InitializeAppliedLevel`, numbered among
+    /// the family's sends (`docs/design/dispatch.md`, "The initializer
+    /// cell"); `None` for every other instruction. What a family's size
+    /// counts and the image decoder numbers.
+    pub fn feedback_site(&self) -> Option<CallSite> {
         match self {
-            call_site_variants!(site) => Some(site),
+            feedback_site_variants!(site) => Some(*site),
+            _ => None,
+        }
+    }
+
+    /// `feedback_site`'s mutable twin, for the one place that assigns a
+    /// feedback slot rather than reads one (`EncodedBody::for_each_emitted_mut`,
+    /// through which the image decoder numbers them). Shares
+    /// `feedback_site_variants!` with `feedback_site` above.
+    pub fn feedback_site_mut(&mut self) -> Option<&mut CallSite> {
+        match self {
+            feedback_site_variants!(site) => Some(site),
             _ => None,
         }
     }
@@ -1292,6 +1394,65 @@ impl Instruction {
             | Instruction::AllocateInstance { .. }
             | Instruction::CompleteInstance { .. }
             | Instruction::InitializeInstance { .. } => None,
+        }
+    }
+
+    /// Whether the interpreter stores the instruction's program counter
+    /// into its activation's header on every path through it (`vm::run`'s
+    /// doc comment): every send and initializer invocation, whose callee
+    /// runs above the frame and whose return resumes it there (`vm::invoke`,
+    /// `vm::send_mirror`), a `MakeClosure` (`vm::make_closure_into`) and a
+    /// `NonLocalReturn` (`vm::non_local_return`). A machine body whose
+    /// frame is reified stores it at each of them too, so that the frame's
+    /// divorce records what the interpreter's records
+    /// (`r[vm.machine.reify-only-in-twin]`). Every other instruction stores
+    /// it, if at all, only on a path that raises an error or forces a
+    /// future, which machine code leaves to the interpreter by an exit, and
+    /// the interpreter, running the instruction again, stores it. No `_`
+    /// arm, so that a new instruction must decide.
+    pub(crate) fn stores_program_counter(&self) -> bool {
+        match self {
+            Instruction::SendLexical { .. }
+            | Instruction::SendPublic { .. }
+            | Instruction::SendInlinable { .. }
+            | Instruction::SendSuper { .. }
+            | Instruction::SendMirror { .. }
+            | Instruction::InitializeInstance { .. }
+            | Instruction::InitializeSuperclass { .. }
+            | Instruction::InitializeAppliedLevel { .. }
+            | Instruction::MakeClosure { .. }
+            | Instruction::NonLocalReturn { .. } => true,
+            // Stored only where the instruction raises an error
+            // (`vm::raise`) or meets a future it forces
+            // (`vm::resolve_future`, `vm::force_and_reexecute`), or never.
+            Instruction::LoadLiteral { .. }
+            | Instruction::LoadSelf { .. }
+            | Instruction::LoadEnclosingObject { .. }
+            | Instruction::Move { .. }
+            | Instruction::StoreLocal { .. }
+            | Instruction::LoadOuterLocal { .. }
+            | Instruction::StoreOuterLocal { .. }
+            | Instruction::MakeArray { .. }
+            | Instruction::MakeVector { .. }
+            | Instruction::LoadVector { .. }
+            | Instruction::StoreVector { .. }
+            | Instruction::InitializeSlot { .. }
+            | Instruction::ReturnSlotIfFilled { .. }
+            | Instruction::MakeFuture { .. }
+            | Instruction::ResolveFuture { .. }
+            | Instruction::LoadOwnSlot { .. }
+            | Instruction::InitializeSlotProvisionally { .. }
+            | Instruction::Return { .. }
+            | Instruction::ImplicitReturn { .. }
+            | Instruction::SignalNonBoolean { .. }
+            | Instruction::Jump { .. }
+            | Instruction::JumpIfNotBoolean { .. }
+            | Instruction::BranchIfFalse { .. }
+            | Instruction::BranchIfTrue { .. }
+            | Instruction::IntegerBinary { .. }
+            | Instruction::AllocateInstance { .. }
+            | Instruction::CompleteInstance { .. }
+            | Instruction::CheckAppliedClause { .. } => false,
         }
     }
 
@@ -1441,7 +1602,7 @@ pub(crate) fn family_size_of(instructions: &[Instruction]) -> u32 {
         .iter()
         .map(|instruction| match instruction {
             Instruction::MakeClosure { code, .. } => code.family_size,
-            other => match other.call_site() {
+            other => match other.feedback_site() {
                 Some(site) if site != CallSite::UNCACHED => site.number + 1,
                 _ => 0,
             },
@@ -2179,7 +2340,11 @@ fn format_instruction(instruction: &Instruction) -> String {
         Instruction::InitializeInstance {
             instance,
             destination,
-        } => format!("InitializeInstance r{destination} <- r{instance} (arguments)"),
+            call_site,
+        } => format!(
+            "InitializeInstance r{destination} <- r{instance} (arguments) {}",
+            format_call_site(*call_site)
+        ),
         Instruction::CompleteInstance { instance } => format!("CompleteInstance r{instance}"),
         Instruction::CheckAppliedClause { steps, selector } => {
             format!("CheckAppliedClause steps {steps} #{selector}")
@@ -2190,18 +2355,22 @@ fn format_instruction(instruction: &Instruction) -> String {
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => format!(
-            "InitializeSuperclass r{destination} <- steps {steps} #{selector} ({})",
-            argument_slots(*argument_base, argument_sources)
+            "InitializeSuperclass r{destination} <- steps {steps} #{selector} ({}) {}",
+            argument_slots(*argument_base, argument_sources),
+            format_call_site(*call_site)
         ),
         Instruction::InitializeAppliedLevel {
             steps,
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => format!(
-            "InitializeAppliedLevel r{destination} <- steps {steps} ({})",
-            argument_slots(*argument_base, argument_sources)
+            "InitializeAppliedLevel r{destination} <- steps {steps} ({}) {}",
+            argument_slots(*argument_base, argument_sources),
+            format_call_site(*call_site)
         ),
     }
 }
@@ -2481,7 +2650,8 @@ mod tests {
     }
 
     /// The instructions of a compiled `new` disassemble as their names and
-    /// operands, and carry no call site.
+    /// operands, the initializers' feedback slots among them, and carry no
+    /// send's call site.
     #[test]
     fn the_instantiation_instructions_disassemble_with_their_operands() {
         let cases = [
@@ -2493,8 +2663,9 @@ mod tests {
                 Instruction::InitializeInstance {
                     instance: 2,
                     destination: 3,
+                    call_site: CallSite { number: 0 },
                 },
-                "InitializeInstance r3 <- r2 (arguments)",
+                "InitializeInstance r3 <- r2 (arguments) @0",
             ),
             (
                 Instruction::CompleteInstance { instance: 2 },
@@ -2514,8 +2685,9 @@ mod tests {
                     argument_base: 4,
                     argument_sources: vec![4],
                     destination: 5,
+                    call_site: CallSite { number: 0 },
                 },
-                "InitializeSuperclass r5 <- steps 2 #with: (r4)",
+                "InitializeSuperclass r5 <- steps 2 #with: (r4) @0",
             ),
             (
                 Instruction::InitializeAppliedLevel {
@@ -2523,13 +2695,20 @@ mod tests {
                     argument_base: 6,
                     argument_sources: vec![],
                     destination: 6,
+                    call_site: CallSite { number: 0 },
                 },
-                "InitializeAppliedLevel r6 <- steps 3 ()",
+                "InitializeAppliedLevel r6 <- steps 3 () @0",
             ),
         ];
         for (instruction, text) in cases {
             assert_eq!(format_instruction(&instruction), text);
+            // A feedback slot, not a send's call site.
             assert_eq!(instruction.call_site(), None);
+            let initializes = text.starts_with("Initialize");
+            assert_eq!(
+                instruction.feedback_site(),
+                initializes.then_some(CallSite { number: 0 })
+            );
         }
     }
 

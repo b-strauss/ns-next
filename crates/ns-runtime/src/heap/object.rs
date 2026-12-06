@@ -342,7 +342,7 @@ pub(in crate::heap) fn pack_code_points(text: &crate::CodePoints, words: &mut [u
 
 /// How many units one word of a string of `format` holds; `None` for a
 /// format no string has.
-fn units_per_word(format: Format) -> Option<usize> {
+pub(in crate::heap) fn units_per_word(format: Format) -> Option<usize> {
     match format {
         Format::Bytes => Some(BYTES_PER_WORD),
         Format::ThirtyTwoBit => Some(THIRTY_TWO_BIT_UNITS_PER_WORD),

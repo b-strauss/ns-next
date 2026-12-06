@@ -16,6 +16,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::cage::Claim;
 use crate::platform;
 use crate::{MemoryError, Operation};
 
@@ -32,57 +33,62 @@ pub type Leaf<C> = fn(&mut C, [u64; 3]) -> u64;
 /// The words of the block machine code is entered with. Word 0 is the
 /// context's address, word 1 the shim's, word 2 the leaf table's, word 3
 /// the number of leaves; `CodeZone::enter` writes these four on every
-/// entry. Words 4 to 32 belong to the caller (`jit::stubs` defines them).
-pub const ENTRY_BLOCK_WORDS: usize = 33;
+/// entry. Words 4 to 33 belong to the caller (`jit::stubs` defines them).
+pub const ENTRY_BLOCK_WORDS: usize = 34;
 
 /// The block machine code is entered with (`ENTRY_BLOCK_WORDS`), kept from
 /// one entry to the next, so that its caller writes a word only when what
-/// the word names changes rather than at every entry. Its clones share the
-/// one allocation.
+/// the word names changes rather than at every entry. Its clones share its
+/// words.
 ///
-/// The words are `Cell`s behind an `Rc` that is never lent mutably: Rust
-/// reads and writes them only through shared references to
-/// interior-mutable cells, which assert no uniqueness, and machine code
-/// through the pointer `CodeZone::enter` hands it, derived from the `Rc`'s
-/// own pointer without a reference in between, so neither side's access
-/// invalidates the other's. An `Rc` rather than a `Box`: a `Box` is
-/// retagged as unique wherever it moves, as a `&mut` is, which would
-/// invalidate the pointer a later entry hands the code; an `Rc`'s pointer
-/// never is. And the block is an allocation of its own, never words
-/// inside the context `enter` lends the code, which may hold a clone of
-/// it: a leaf's `&mut` context covers the `Rc`, not the words it points
-/// to.
+/// The words lie in place of their own (`in_place`) -- an allocation, or
+/// a cage's words page (`WordsPage::entry_block`) -- never inside the
+/// context `enter` lends the code, which may hold a clone of the block: a
+/// leaf's `&mut` context covers the handle, not the words it names.
 #[derive(Clone)]
 pub struct EntryBlock {
-    words: Rc<[Cell<u64>; ENTRY_BLOCK_WORDS]>,
+    words: crate::in_place::InPlace<[Cell<u64>; ENTRY_BLOCK_WORDS]>,
 }
 
 impl EntryBlock {
     /// A block whose every word is 0.
     pub fn new() -> EntryBlock {
         EntryBlock {
-            words: Rc::new(std::array::from_fn(|_| Cell::new(0))),
+            words: crate::in_place::InPlace::shared(std::array::from_fn(|_| Cell::new(0))),
         }
+    }
+
+    /// A block whose words lie at `words`, a place of a cage's words page
+    /// (`WordsPage::entry_block`).
+    pub(crate) fn in_place(
+        words: crate::in_place::InPlace<[Cell<u64>; ENTRY_BLOCK_WORDS]>,
+    ) -> EntryBlock {
+        EntryBlock { words }
     }
 
     /// Word `index`. Panics on an index at or past `ENTRY_BLOCK_WORDS`.
     #[inline(always)]
     pub fn get(&self, index: usize) -> u64 {
-        self.words[index].get()
+        self.words.get()[index].get()
     }
 
     /// Writes `word` at `index`. Panics on an index at or past
     /// `ENTRY_BLOCK_WORDS`.
     #[inline(always)]
     pub fn set(&self, index: usize, word: u64) {
-        self.words[index].set(word);
+        self.words.get()[index].set(word);
+    }
+
+    /// The first word's address, its provenance exposed.
+    pub fn address(&self) -> usize {
+        self.words.address()
     }
 
     /// The pointer machine code reads and writes the words through: the
-    /// `Rc`'s own, whose provenance covers every word, cast to the words'
-    /// representation -- a `Cell<u64>` is laid out as a `u64`.
+    /// memory's own, whose provenance covers every word, cast to the
+    /// words' representation -- a `Cell<u64>` is laid out as a `u64`.
     fn as_mut_ptr(&self) -> *mut u64 {
-        Rc::as_ptr(&self.words).cast::<u64>().cast_mut()
+        std::ptr::with_exposed_provenance_mut::<u64>(self.words.address())
     }
 }
 
@@ -102,6 +108,10 @@ pub struct CodeZone {
     mapping: platform::CodeMapping,
     size: usize,
     identity: u64,
+    /// The cage's claims of the regions the two views lie in, given back
+    /// once the views are unmapped (`Cage::code_zone`); `None` for a zone
+    /// reserved on its own.
+    claims: Option<[Claim; 2]>,
 }
 
 impl CodeZone {
@@ -118,6 +128,19 @@ impl CodeZone {
     /// `Unsupported` on a system that lacks what a zone needs -- here, at
     /// the zone's making, and never later.
     pub fn reserve(bytes: usize) -> Result<CodeWriter, MemoryError> {
+        let size = Self::checked_size(bytes)?;
+        // SAFETY: mapping touches no memory the program owns, and `size` is
+        // a positive multiple of the code zone granularity.
+        let mapping = unsafe { platform::map_code(size) }.map_err(|code| MemoryError::Refused {
+            operation: Operation::Map,
+            code,
+        })?;
+        Ok(Self::writer(mapping, size, None))
+    }
+
+    /// `bytes` rounded up to the code zone granularity, or why no zone of
+    /// it can be made, as `reserve` answers.
+    pub(crate) fn checked_size(bytes: usize) -> Result<usize, MemoryError> {
         crate::reach::record(crate::reach::Reach::Platform);
         if bytes == 0 || bytes > Self::MAXIMUM_BYTES {
             return Err(MemoryError::InvalidRange);
@@ -138,21 +161,26 @@ impl CodeZone {
         if size > Self::MAXIMUM_BYTES {
             return Err(MemoryError::InvalidRange);
         }
-        // SAFETY: mapping touches no memory the program owns, and `size` is
-        // a positive multiple of the code zone granularity.
-        let mapping = unsafe { platform::map_code(size) }.map_err(|code| MemoryError::Refused {
-            operation: Operation::Map,
-            code,
-        })?;
-        Ok(CodeWriter {
+        Ok(size)
+    }
+
+    /// The one writer of a zone of `size` over `mapping`, holding the
+    /// cage's `claims` of its two views' regions when it lies in a cage.
+    pub(crate) fn writer(
+        mapping: platform::CodeMapping,
+        size: usize,
+        claims: Option<[Claim; 2]>,
+    ) -> CodeWriter {
+        CodeWriter {
             zone: Rc::new(CodeZone {
                 mapping,
                 size,
                 identity: NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed),
+                claims,
             }),
             committed: 0,
             grown: false,
-        })
+        }
     }
 
     /// The reserved size in bytes.
@@ -219,10 +247,11 @@ impl CodeZone {
     /// that address, taken before the entry, would make the code's access
     /// a foreign one to the protected reference, undefined behaviour once
     /// a leaf wrote the word, though no processor notices and Miri cannot
-    /// run machine code to say so. Such words live in allocations the
-    /// context only points to, which no retag of it covers and which Rust
-    /// never borrows mutably while code runs: `ns-runtime`'s machine words
-    /// (`heap/machine_words.rs`, atomics behind an `Arc`), and the object
+    /// run machine code to say so. Such words live in place outside the
+    /// context, which only points to them, so no retag of it covers them,
+    /// and Rust never borrows them mutably while code runs: `ns-runtime`'s
+    /// machine words (`heap/machine_words.rs`, atomics in place --
+    /// `in_place.rs` -- in the cage's words page or apart), and the object
     /// space and the activation stack, reservations of this crate's that
     /// no leaf holds a mutable borrow of once it returns. Their addresses
     /// come from `Reservation::base_address`, the reservation's own
@@ -270,7 +299,14 @@ impl Drop for CodeZone {
     fn drop(&mut self) {
         // SAFETY: the mapping is this zone's own, `size` bytes long, and
         // `&mut self` in `drop` means nothing refers into it any more.
-        unsafe { platform::unmap_code(&self.mapping, self.size) };
+        let returned = unsafe { platform::unmap_code(&self.mapping, self.size) };
+        // Only now, with neither view mapped, may the regions be claimed
+        // again -- and only if they went back whole: a region left apart
+        // stays claimed until the cage is released.
+        match (self.claims.take(), returned) {
+            (Some(claims), false) => claims.into_iter().for_each(Claim::keep),
+            (claims, _) => drop(claims),
+        }
     }
 }
 
@@ -295,7 +331,7 @@ extern "C" fn leaf_shim<C>(block: *mut u64, leaf: u64, first: u64, second: u64, 
     // `EntryBlock`'s `ENTRY_BLOCK_WORDS` cells, which `enter` borrows until
     // the code returns, and the code calls the shim only before it returns;
     // the words are cells, which no shared reference Rust holds to them
-    // forbids reading through the `Rc`'s pointer.
+    // forbids reading through the memory's own pointer (`in_place.rs`).
     let (context, table, count) =
         unsafe { (block.read(), block.add(2).read(), block.add(3).read()) };
     if leaf >= count {

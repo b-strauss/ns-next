@@ -149,11 +149,14 @@ pub struct Memory {
 ///   to V alone. So the contract holds as x64's `imul` sets it, and the
 ///   operation needs no other condition.
 /// - **Clobbers**, the flags undefined afterwards: `and`, `and_immediate`,
-///   `or_immediate`, `xor_immediate`, `shift_left`,
-///   `shift_right_arithmetic`, `shift_right_logical`, `rotate_left`,
-///   `rotate_right` -- x64's
-///   instructions set the flags, AArch64's plain `and`, `orr`, `eor`, `lsl`,
-///   `asr` and `ror` keep them, so neither may be relied on --
+///   `or_register`, `or_immediate`, `xor`, `xor_immediate`, `shift_left`,
+///   `shift_right_arithmetic`, `shift_right_logical`,
+///   `shift_left_by_register`, `shift_right_arithmetic_by_register`,
+///   `rotate_left`, `rotate_right` -- x64's
+///   instructions set the flags -- but a shift by a register holding 0,
+///   which keeps them -- AArch64's plain `and`, `orr`, `eor`, `lsl`,
+///   `lslv`, `asr`, `asrv` and `ror` keep them, so neither may be relied
+///   on --
 ///   `integer_to_float`, `float_to_integer_truncated` and `float_round`,
 ///   whose instructions keep them on both architectures but which the
 ///   contract leaves free to change them, `divide_signed`,
@@ -273,14 +276,26 @@ pub enum Operation {
     And { target: Register, source: Register },
     /// `target := target & value` sign-extended.
     AndImmediate { target: Register, value: i32 },
+    /// `target := target | source`.
+    OrRegister { target: Register, source: Register },
     /// `target := target | value` sign-extended.
     OrImmediate { target: Register, value: i32 },
+    /// `target := target ^ source`.
+    Xor { target: Register, source: Register },
     /// `target := target << count`, `count` below 64.
     ShiftLeft { target: Register, count: u8 },
     /// `target := target >> count`, the sign copied in, `count` below 64.
     ShiftRightArithmetic { target: Register, count: u8 },
     /// `target := target >> count`, zeros shifted in, `count` below 64.
     ShiftRightLogical { target: Register, count: u8 },
+    /// `target := target << count`, the count the low six bits of the
+    /// register `count`. An encoder may require a particular register
+    /// for the count (`Assembler::shift_left_by_register`).
+    ShiftLeftByRegister { target: Register, count: Register },
+    /// `target := target >> count`, the sign copied in, the count the
+    /// low six bits of the register `count`, under
+    /// `ShiftLeftByRegister`'s rule on its register.
+    ShiftRightArithmeticByRegister { target: Register, count: Register },
     /// `target := target ^ value` sign-extended.
     XorImmediate { target: Register, value: i32 },
     /// `target :=` its 64 bits rotated left by `count`, below 64.
@@ -767,9 +782,19 @@ impl<E: Encoder> Assembler<E> {
         self.emit(Operation::AndImmediate { target, value });
     }
 
+    /// `target := target | source`. Clobbers the flags.
+    pub fn or_register(&mut self, target: Register, source: Register) {
+        self.emit(Operation::OrRegister { target, source });
+    }
+
     /// `target := target | value` sign-extended. Clobbers the flags.
     pub fn or_immediate(&mut self, target: Register, value: i32) {
         self.emit(Operation::OrImmediate { target, value });
+    }
+
+    /// `target := target ^ source`. Clobbers the flags.
+    pub fn xor(&mut self, target: Register, source: Register) {
+        self.emit(Operation::Xor { target, source });
     }
 
     /// `target := target << count`; `count` must be below 64. Clobbers
@@ -788,6 +813,25 @@ impl<E: Encoder> Assembler<E> {
     /// below 64. Clobbers the flags.
     pub fn shift_right_logical(&mut self, target: Register, count: u8) {
         self.emit(Operation::ShiftRightLogical { target, count });
+    }
+
+    /// `target := target << count`, by the low six bits of the register
+    /// `count`, which is kept. Clobbers the flags.
+    ///
+    /// An encoder may fix the count's register -- x64's `shl` shifts by
+    /// `cl`, the low byte of [`x64::SHIFT_COUNT`] -- and panics on
+    /// another, as on a register it has no encoding for, and on a
+    /// `target` that is the count's.
+    pub fn shift_left_by_register(&mut self, target: Register, count: Register) {
+        self.emit(Operation::ShiftLeftByRegister { target, count });
+    }
+
+    /// `target := target >> count`, the sign copied in, by the low six
+    /// bits of the register `count`, which is kept, under
+    /// `shift_left_by_register`'s rule on the count's register. Clobbers
+    /// the flags.
+    pub fn shift_right_arithmetic_by_register(&mut self, target: Register, count: Register) {
+        self.emit(Operation::ShiftRightArithmeticByRegister { target, count });
     }
 
     /// `target := target ^ value` sign-extended. Clobbers the flags. On

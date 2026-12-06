@@ -1,0 +1,166 @@
+/// The same as a kept arm in a small block (`inlined_temporaries_kept_and_run_later.ns`),
+/// in a loop body far larger than any the compiler lowers twice: the kept
+/// arm reads and writes the temporary of its own turn, run again later in
+/// that turn and after the loop.
+///
+/// Each turn starts at its number, the arm adds 1000, the turn adds 100
+/// one at a time, and the arm run again adds 1000 more: 2100 2101, then
+/// each kept arm adds 1000 to its own turn's: 3100 3101.
+class InlinedTemporariesKeptPastTheSplitLimit = Object new (
+  |
+    transcript ::= nil.
+    private List ::= nil.
+  |
+) (
+  class Keeper = Object new (
+    |
+      public kept = List new.
+    |
+  ) (
+    /// Keeps `block` and answers its value.
+    public ifTrue: block = (
+      kept add: block.
+      ^block value.
+    )
+
+    /// Answers the value of the block kept last, run again.
+    public runLast = (
+      ^kept last value.
+    )
+
+    /// Answers the values of every block kept, each run again, in the
+    /// order they were kept.
+    public runKept = (
+      ^kept collect: [:each | each value].
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      keeper
+      turn ::= 0.
+    |
+    transcript:: platform transcript.
+    List:: platform collections List.
+    keeper:: Keeper new.
+    [turn < 2] whileTrue: [
+      |
+        seen
+      |
+      seen:: turn.
+      keeper ifTrue: [seen:: seen + 1000].
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      seen:: seen + 1.
+      keeper runLast.
+      transcript
+          show: seen printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+    keeper runKept do: [:each |
+      transcript
+          show: each printString;
+          show: ' '.
+    ].
+    transcript newLine.
+  )
+)

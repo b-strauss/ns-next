@@ -468,6 +468,10 @@ fn every_customized_graph_allocates_and_verifies_on_both_abis() {
             entered: id,
         },
         own_slot_base: 3,
+        entered_level: crate::jit::optimizing::snapshot::KnownLevel {
+            word: 0x39,
+            length: 3,
+        },
     };
     let mut loads = 0;
     for mut snapshot in corpus_of_bodies().into_iter().chain(shipped_bodies()) {

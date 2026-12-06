@@ -35,8 +35,9 @@
 > compiling does so in a zone of fixed size ("Stage 4: closures, non-local
 > return, allocation and the barrier", "The code zone"). The optimizing
 > JIT is designed in ten stages ("Planned: the optimizing JIT") and its
-> first three are built, the foundation ("The optimizing tier's
-> foundation"), speculation ("Speculation") and inlining ("Inlining"):
+> first three and its sixth are built, the foundation ("The optimizing
+> tier's foundation"), speculation ("Speculation"), inlining
+> ("Inlining") and on-stack replacement into optimized code:
 > a body whose budget, spent by its baseline code, runs out is
 > snapshotted and compiled at the next safepoint into an SSA
 > graph, its values kept in machine registers by a linear scan between
@@ -53,7 +54,13 @@
 > reclaimed id free the copies they make stale. A cached send inlines
 > its callees in a type-case, each inlined scope laid out where the
 > interpreter would push its activation, and a copy is freed when
-> anything it inlined changes ("Inlining"). A debugger's breakpoint
+> anything it inlined changes ("Inlining"). A frame interpreted at a
+> loop's backward jump enters the copy -- its own or a caller's that
+> inlined its body -- at that loop's poll once every fact the compile
+> derived for the poll holds of it ("On-stack replacement into optimized
+> code"), a reified frame its copy's optimized twin, compiled on demand
+> from the plan the copy keeps ("A reified frame enters the copy's
+> twin"). A debugger's breakpoint
 > patches its body's slots in place: the patch frees the body's machine
 > code and every copy that inlined it, the baseline lowers a patched
 > slot as an exit to the interpreter's `Breakpoint` arm, and the
@@ -98,7 +105,7 @@
 > stale), the run loop's `Breakpoint` arm in `vm.rs` and its decision in
 > `interpreter/breakpoint.rs`, the patchable slots in
 > `bytecode/compact.rs` (`EncodedBody::patch_all`, `restore_all`, `original`),
-> `heap/machine_words.rs` (the machine words, atomics behind an `Arc`,
+> `heap/machine_words.rs` (the machine words, atomics in place,
 > the safepoint request among them, which an attached debugger's remote
 > arms from its own thread; `crates/ns-runtime/src/debugger/` serves it at
 > the safepoint), `heap/machine_entries.rs` (the machine entry table the
@@ -8456,10 +8463,10 @@ revives them all, and they are compiled again only to be abandoned
 again -- about 29 bodies at each, 13,399 compiles, 3,420 twins and six
 compactions of the zone in four sends. A build that never revives an
 abandoned body ran CD 3.0% faster (2,980 against 3,073 ms, one build a
-side, three rounds); the guarded nested-class accessor stub removes the
-cause ([OPEN-WORK.md](../OPEN-WORK.md), "A nested class's accessor on a
-private or `super` chain exits machine code"), where suppressing the
-revival would end a rarely exiting body's run interpreted again.
+side, three rounds); the guarded nested-class accessor stub has removed
+the cause ("Sends, returns and the exit that materializes"), where
+suppressing the revival would end a rarely exiting body's run interpreted
+again.
 
 **The long run, simulated.** The long-run tests of the reclamation, run
 together in one invocation with a temporary print of
@@ -8688,9 +8695,10 @@ the run's length:
   RichardsTon80 2.2% -- where 35 to 112 compiles fall in a process of
   about 22 to 25 ms, most of it the boot and the project's parse.
 - **CD** is the one long program whose share counts, 2.2% to 2.3% either
-  way: its churn ("What reclamation moved") compiles 3,681 bodies and
+  way: its churn ("What reclamation moved") compiled 3,681 bodies and
   946 twins in one run, abandoned and revived over and over, which the
-  nested-class accessor item in [OPEN-WORK.md](../OPEN-WORK.md) ends.
+  guarded nested-class accessor stub has ended ("Sends, returns and the
+  exit that materializes").
 - **Against the sends alone**, on `bench`, a program whose send takes
   less than a millisecond spends on compiling about as much as one or
   two of its sends -- Bounce 24%, List 20%, Queens 14% of nine sends --
@@ -9050,8 +9058,8 @@ and 4.159 against 4.215, 4.202 and 4.237. What each difference is:
   ("What inlining moved" measures them with the type-cases).
 - **CD churns**: 159 bodies optimized and 136 of them abandoned, with
   8,762 optimized exits, the same pattern as its baseline code's
-  ("What reclamation moved"; `OPEN-WORK.md`, "A nested class's accessor
-  on a private or `super` chain exits machine code"); the compiles take 13.8
+  ("What reclamation moved", a churn the guarded nested-class accessor
+  stub has ended); the compiles take 13.8
   ms against four runs of 3.1 s, 0.1%.
 
 **The optimizer's counters**, `--jit-statistics` on build a with the
@@ -9323,8 +9331,9 @@ changes only CD's abandonments, 4 at 2, 5 at 3 and 6 at 4, with 272,
 
 **Not covered**: AArch64, which runs under QEMU only; the shared
 stubs' mispredictions, which no counter of this machine's profiles
-separated; on-stack replacement into optimized code, stage 6's, so that
-Mandelbrot's one long activation still runs a copy only from its second
+separated; on-stack replacement into optimized code, which these
+builds did not have ("On-stack replacement into optimized code"), so
+that Mandelbrot's one long activation ran a copy only from its second
 `bench` send on; the compiler thread, stage 8's; and the stress and
 end-of-batch gates, which the batch's end runs.
 
@@ -9684,8 +9693,9 @@ with `--jit-statistics`, none of them slow, gave identical statistics
   had run before it handed its block on read as called often.
 
 **Not covered**: AArch64, which runs under QEMU only; on-stack
-replacement into optimized code, stage 6's, so that a long activation
--- Mandelbrot's, and `main:args:` of a program run once -- runs a copy
+replacement into optimized code, which these builds did not have
+("On-stack replacement into optimized code"), so that a long activation
+-- Mandelbrot's, and `main:args:` of a program run once -- ran a copy
 only from its second entry; and the compiler thread, stage 8's.
 
 ### What floats in machine code moved
@@ -9881,6 +9891,148 @@ binary's LTO and saves two there ([OPEN-WORK.md](../OPEN-WORK.md)).
 which would separate the compiler's share from the edition's and the
 refactors'. The JIT's machine code is the macro assembler's and the
 same on both sides, so what moved is the Rust that LLVM compiles.
+
+### What the profile's findings moved
+
+**Measured 2026-12-05, `8642a576` against `master` (`bdc965e5`)**, by
+the `measuring-performance` skill's final protocol: three pinned release
+builds a side with debug information, a, b and c laid out as there, the
+code zones at the same three paddings on both sides; `vm::run` spans
+44.3, 47.6 and 51.3 KB with 451 calls on `master` and 44.7, 48.0 and
+51.7 KB with 459 calls on the branch, and no build has a `run_stretch`
+or a `vm::run` closure of its own. Three rounds in one sitting, the
+order of the six binaries rotated each round, every process held to the
+eight performance cores (the mask `0xC03C03`) from its start;
+`--iterations 3` for CD, Havlak, Mandelbrot, NBody and DeltaBlue and
+`--iterations 8` for the rest. Each cell is a side's medians per build
+pooled by geometric mean, in milliseconds. The branch's builds are of
+`15825c1c`, whose runtime `8642a576` leaves unchanged (it changes only
+a stress suite's weight in `xtask`). Between the two trees lie
+[the plan](../superpowers/plans/2026-12-03-1000-profile-findings.md)'s
+tasks and what their reviews added: the guarded nested-class stub, the
+row stubs of `value:sameAs:ifFail:`, Object's `==`, a Symbol's `=`, the
+sizes, a String's `at:` and the `SmallInteger` bit operations, `\\` and
+`abs`, the optimizing tier's nodes for the same rows, the initializer
+cell, the literal table, blocks with temporaries inlined and split, the
+supertype display, the cage, and on-stack replacement into optimized
+code ("On-stack replacement into optimized code").
+
+| Program | master (ms) | master's builds | branch (ms) | builds | vs master | separated |
+|---|---|---|---|---|---|---|
+| `Bounce` | 0.107 | 0.105–0.109 | 0.078 | 0.076–0.082 | -26.5% | faster |
+| `CD` | 2578.494 | 2560.525–2588.957 | 319.686 | 319.087–320.726 | -87.6% | faster |
+| `DeltaBlue` | 167.828 | 166.088–169.475 | 46.202 | 45.838–46.830 | -72.5% | faster |
+| `DeltaBlueTon80` | 2.146 | 2.134–2.165 | 1.313 | 1.298–1.322 | -38.8% | faster |
+| `Havlak` | 781.534 | 777.952–784.096 | 338.960 | 338.467–339.779 | -56.6% | faster |
+| `Json` | 2.477 | 2.422–2.551 | 1.258 | 1.256–1.260 | -49.2% | faster |
+| `List` | 0.060 | 0.059–0.061 | 0.058 | 0.057–0.059 | -4.0% | faster |
+| `Mandelbrot` | 445.353 | 444.911–445.858 | 437.772 | 437.392–438.299 | -1.7% | faster |
+| `NBody` | 265.603 | 263.456–267.822 | 247.039 | 246.365–248.244 | -7.0% | faster |
+| `Permute` | 0.071 | 0.070–0.071 | 0.071 | 0.069–0.072 | +0.2% | no |
+| `Queens` | 0.076 | 0.075–0.077 | 0.074 | 0.074–0.074 | -1.8% | faster |
+| `Richards` | 9.511 | 9.349–9.728 | 3.120 | 3.083–3.149 | -67.2% | faster |
+| `RichardsTon80` | 1.328 | 1.320–1.340 | 0.430 | 0.426–0.435 | -67.6% | faster |
+| `Sieve` | 0.396 | 0.390–0.401 | 0.095 | 0.094–0.096 | -76.1% | faster |
+| `Storage` | 0.499 | 0.496–0.506 | 0.437 | 0.426–0.448 | -12.4% | faster |
+| `Towers` | 0.266 | 0.254–0.289 | 0.097 | 0.096–0.097 | -63.7% | faster |
+| `bench_block` | 0.288 | 0.283–0.295 | 0.278 | 0.276–0.280 | -3.6% | faster |
+| `bench_loop` | 0.080 | 0.079–0.083 | 0.082 | 0.080–0.083 | +2.1% | no |
+| `bench_megamorphic` | 0.717 | 0.713–0.725 | 0.259 | 0.256–0.262 | -63.8% | faster |
+| `bench_recursion` | 0.523 | 0.502–0.543 | 0.532 | 0.481–0.605 | +1.6% | no |
+| `bench_running_maximum` | 12.073 | 11.914–12.207 | 3.619 | 3.598–3.632 | -70.0% | faster |
+| `bench_send` | 0.081 | 0.079–0.084 | 0.076 | 0.074–0.077 | -6.3% | faster |
+| `bench_signal` | 18.092 | 17.903–18.307 | 17.757 | 17.467–17.973 | -1.9% | no |
+| `bench_while` | 3.198 | 3.150–3.285 | 3.156 | 3.151–3.165 | -1.3% | no |
+
+The geometric mean over the twenty-four sources is -41.8%, the
+branch's builds 1.424, 1.434 and 1.438 against `master`'s 2.463, 2.461
+and 2.452; over the sixteen Are We Fast Yet programs -48.6%, over the
+eight micro sources -25.2%. No row is separated slower; the four not
+separated -- Permute, `bench_loop`, `bench_recursion`, `bench_signal`
+-- lie within their builds' spread, `bench_recursion`'s branch builds
+0.481 to 0.605 ms, the bimodal program of "What floats in machine code
+moved". What each difference is:
+
+- **CD, 8.1 times faster**, from the guarded nested-class stub, which
+  ended its abandonment cascade (Task 1: 174,835 refused calls and
+  3,657 abandoned bodies an iteration before it, none after), the
+  `whileTrue:` loops of `RedBlackTree` with block temporaries inlined
+  (Task 10), and `Vector2D`'s instantiation through the initializer
+  cell (Task 8). Its time no longer goes to the interpreter: a timed
+  profile counts 2,450 interpreted sends where the tree before made 66.5
+  million cache hits alone ([OPEN-WORK.md](../OPEN-WORK.md), "CD runs
+  slower on ns-next than on CPython").
+- **DeltaBlue 3.6 times, Richards and RichardsTon80 3.1 times, Havlak
+  2.3 times and Json 2.0 times as fast**: the row stubs and their nodes
+  (`nil == x`, a Symbol's `=`, `==`, the sizes, the bit operations), the
+  initializer cell and the literal table, each task's interim
+  measurement in its own paragraph ("Sends, returns and the exit that
+  materializes"). Bounce, 27% faster, made its `abs` and `\\` through
+  leaves before (1,426 and 396 an iteration), which their stubs take.
+- **Sieve and Towers**, which none of the tasks aimed at, run 76% and
+  64% faster; their profiles before the branch counted the harness's
+  288 leaf calls and under a hundred others an iteration, so what moved
+  them lies in what every program shares and was not taken apart.
+- **`bench_megamorphic`, 64% faster, only with on-stack replacement
+  into optimized code**: the same three builds of `c9f8e42e`, the
+  branch before the switch, measured it -0.3%, not separated, in an
+  earlier sitting; its one loop runs in a body entered once, which now
+  switches into its copy at the loop's head.
+- **Mandelbrot**, 1.7% faster here and 2.1% in a run of it alone at
+  three iterations, 2.0% at ten, separated in each. In the first
+  sitting of this measurement, at `c9f8e42e`, it measured **+5.2%,
+  separated**, every build and round 467 to 479 ms against 444 to 456:
+  Task 10 inlined its `whileTrue:` loops, whose blocks declare
+  temporaries, so the whole loop nest ran in `mandelbrot:`, sent once a
+  run. The budget ran out in the warm-up run before the first row ended,
+  so the row's tail -- `byteAccumulator << (8 - bitNumber)` and its
+  `bitXor:`, sites the snapshot found never run -- trapped in version 1,
+  as it traps on `master`, where the loop is a block sent once a row and
+  version 2 is entered at the next row; on the branch both versions were
+  entered only at the next run, so two timed runs ran in baseline code,
+  about 470 ms, before 435 ms from the third on (at ten iterations the
+  branch was already 2.0% faster, separated). A build that did not trap
+  on a send never run ran 435 ms from the first timed run. On-stack
+  replacement into the normal optimized copy, decided with the user for
+  it, enters version 2 at the loop's head within the run.
+- **NBody 7.0% faster** from the sizes' row stubs and nodes (Task 6);
+  250,001 calls an iteration of `Array>>do:`'s `collectionSize:`, a
+  send to the mirror in the kernel's body, still go through the leaf
+  shim.
+
+**Against Java and CPython.** The same day, `--timed --warm-up 2000
+--measure 3000` of build a, pinned, three rounds, each cell the median
+of three scores (spread at most 2.6%, Havlak), set against the Java and
+CPython scores of "Against Java and CPython" (2026-11-10, the same
+machine and protocol, not measured again): CD 3.14 runs a second
+against CPython's 1.1 (2.9 times faster; 0.4 there), Storage 1.8 times,
+Mandelbrot 2.1 times, NBody 2.4 times, DeltaBlueTon80 2.8 times,
+Havlak 4.1 times, Json 4.5 times, Richards 4.6 times, DeltaBlue 5.4
+times, the geometric mean over the sixteen 4.5 times (2.2 there), and
+Java's lead 9.9 times on that mean (19.7 there), largest on NBody,
+32.8 times, and CD, 20.6 times.
+
+**What still leaves machine code**, from `--trace=profile` readings of
+a release build of `8642a576` (one iteration of each program, the four of
+[OPEN-WORK.md](../OPEN-WORK.md)'s measurement items also `--timed
+--warm-up 1000 --measure 5000`, and the Splay driver): `Array new:`
+through the leaf stub at the send of `Array` and the mirror method leaf
+of `arrayClass:new:ifFail:`, most of the calls left in CD, DeltaBlue,
+Havlak and Storage, at `Som`'s `Vector` initializer and `append:` and at
+Storage's `buildTreeDepth:with:` (22.2 million of each in Storage's
+timed reading, 10.6 million in DeltaBlue's); `String`'s `,` in the
+Splay driver, 5.6 million; `Float`'s `sin` and `cos` in CD, 25,000 an
+iteration each; `Object>>=` through `object:equals:ifFail:` in
+DeltaBlueTon80, 31,371; and Havlak's abandoned bodies, 74 abandoned
+and revived an iteration (147 before), `Som/Vector>>forEach:` entered
+interpreted 80,213 times. The items are in OPEN-WORK.md.
+
+**Not covered**: `bench_new`, `bench_new2`, `bench_newarg` and
+`bench_do`, which are not under `benchmarks/micro` (the initializer
+cell's own interim measurements in "Sends, returns and the exit that
+materializes" time instantiation); each task's share of a program's
+change, which only the tasks' interim measurements, one build a side,
+give; Linux x64 and AArch64; and Java and CPython measured again.
 
 ## The trampoline
 
@@ -10574,9 +10726,8 @@ but their initialization writes them (§3.6). A mutable local (`| x |`,
    below).
 
 Rules 1 and 2 are Primordial Soup's (`ClosureRewriter1`'s comment and
-`localWriteNode:`). Rule 3 is what ns-next's inlining adds: its inlined blocks
-take no temporaries (`lower_inline_block_body`'s gate), so every variable a loop
-writes is its method's, and textual order alone would let
+`localWriteNode:`). Rule 3 is what ns-next's inlining adds: a variable a loop
+writes outside its own body's temporaries outlives the turn, and textual order alone would let
 `[i < 3] whileTrue: [x:: i. blocks add: [x]. i:: i + 1]` copy `x` and leave the
 first block answering the first `x` instead of the last. Every other captured
 mutable local is copied — the common "declare, set once, then capture" pattern
@@ -10611,8 +10762,9 @@ when it runs.
 `lower_fallback_send` is the one place this is decided: it sets the `Lowerer`'s
 `blocks_by_reference` around the fallback send, so every block literal lowered
 underneath it — the fallback closure itself and anything nested in it — gets a
-by-reference `Layout` (no copied values, no vector, every local in the register
-its resolver index names) instead of a converted one. So the two lowerings of
+by-reference `Layout` (no vector of its own, every local of its frames in the
+register its resolver index names, and as copied values only the temporaries
+of inlined blocks around it, below) instead of a converted one. So the two lowerings of
 one literal differ in more than where they sit:
 `a_real_block_nested_in_an_inlined_block_is_converted_and_its_fallback_copy_is_not`
 (`compiler/lower.rs`) pins both halves of one literal, the converted one
@@ -10622,6 +10774,181 @@ Rejected: converting fallback closures like any other block (a vector for every
 variable any branch writes), and sending `mustBeBoolean` on a conditional's
 fallback path as Cog does, which would change recorded outcomes and make
 inlining observable.
+
+### Inlined blocks with temporaries
+
+A literal block a control-flow send inlines may declare temporaries
+(`r[vm.compiler.inlined-temporaries-fresh]`; [compiler.md](compiler.md),
+"Control-flow inlining"). The capture analysis keys such a block
+`BodyKey::Inlined(span)` and places its temporaries as it places a frame's
+locals, by rules 1 to 4, with two differences. Only the loops opened inside
+the block count for rule 3, since each evaluation has temporaries of its own:
+a closure made in a loop's body that reads a temporary set once per turn is
+handed a copy, and one written after a closure read it lives in a vector
+`MakeVector` makes at the start of each turn. And the fallback closure of a
+conditional inside the block counts as a block between the temporary and
+whatever reads or writes it there, as a real block does: it reaches its
+frame's own locals by reference, and a kept fallback closure run after the
+turn would otherwise read or write the next turn's temporary. So it is
+handed the temporaries it needs when it is made, and a temporary written
+inside such a conditional, or after such a closure was made, lives in the
+turn's vector wherever such a closure is made
+(`goldens/language/block/inlined_temporaries_in_fallback_closures.ns`), and
+only there where the block splits (below).
+
+Every body that lowers the block inline keeps its temporaries in a run of
+registers after its own vector register (`Layout::inlined`): the frame, and
+each conditional's fallback closure between the frame and the block, which
+lowers the block inline in turn. `lower_inline_block_body` starts each
+evaluation with the new vector, each other temporary set to `nil` and each
+initializer in declaration order (`begin_inlined_temporaries`). A real
+block's activation keeps nothing once it returned, so the frame must keep
+nothing an ended evaluation held, or it would keep the last evaluation's
+objects alive until the method returns -- or, in a loop, the last turn's
+through the next turn's condition and body -- a `WeakArray` element the
+reference lowering clears surviving a collection
+(`goldens/library/weak/an_inlined_block_keeps_nothing_once_it_ends.ns`,
+`goldens/library/weak/a_loop_keeps_no_turns_temporaries_into_the_next.ns`).
+No instruction nils them. The body records, for each lowering of the
+block, the stretch of instructions over which its registers live
+(`CompiledCode::inlined_lifetimes`; `r[bytecode.register.inlined-lifetimes]`):
+from the writes that start the evaluation afresh to where the inlined
+form has read its value -- a conditional's arm and a mirror send's failure block to their
+`Move` into the result, a loop's condition to the branch that tests it, a
+loop's body to its back edge, each turn an evaluation of its own -- and,
+on the path that signals `NonBooleanReceiver` for a condition's value that
+is no Boolean, the one `Move` of that value out of the condition's
+registers, so that the signal and its handlers keep no temporary
+(`close_inlined_evaluations`). Outside every stretch of theirs a block's
+registers are dead, as a callee's leftovers are: the set the collector's
+pre-pass nils at a frame's program counter holds them
+(`bytecode::leftovers::with_ended_temporaries`, `Heap::trace_stack`), and
+every other reader of a frame's interpreted registers -- a frame
+object's copy, a suspension, the debugger, which shows such a temporary
+as unavailable -- reads that same set. The optimizing tier's snapshot
+does not (`snapshot::tainted_before_each`): the allocation's check holds
+every edge's frame words to the dead set at the successor's top, and a
+stretch, which ends where its evaluation's value was read rather than
+where control flow leaves the registers unread, can name a register dead
+at a jump and not where it lands; with the leftover analysis alone the
+optimized code may write such a register's last value back at an
+interrupt point, and the pre-pass nils it at the next collection, the
+frame being the interpreter's word for word there. What a frame keeps
+for a poll's entry to read back (`metadata::kept_at`) leaves such a
+register out, and the replay of the entry takes its word as the `nil`
+the pre-pass stored, so a frame switched into the copy or gone back in
+after a collection at the poll reads none of them. A frame's program counter is the
+instruction it runs next, or the send or signal it stopped at, and a
+machine frame is the interpreter's word for word wherever the collector
+sees it, so one stretch rule serves the interpreter, baseline and
+optimized code alike. The stretches cost nothing at run time, where a
+nil at each evaluation's end would be a store per register at every
+conditional's join and every turn of a loop, and the dead set is computed
+once per program counter (`TaintedSets`). The leftover analysis holds every body to them, a debug build's
+compiled ones and every decoded one (`bytecode::leftovers::check`): no
+instruction reads such a block's register where the pre-pass may have
+nilled it ([compiler.md](compiler.md), "Control-flow inlining").
+
+### Splitting a block at its fallback paths
+
+A vector made at every evaluation is an allocation per turn, and a
+`LoadVector` or `StoreVector` at every access, on the paths on which every
+conditional's receiver is a Boolean, which make no closure and need none
+of it. So a block whose temporaries need the vector only for the fallback
+closures of the conditionals inside it -- no real block reaches one of them,
+which would be made on those paths too -- is split
+(`r[vm.compiler.inlined-temporaries-split]`): the capture analysis places
+those temporaries `Place::Split(slot)` (`capture::Walker::split_blocks`), and
+`lower_inline_block_body` lowers the block twice from the same tree. The
+first copy keeps every split temporary in its register and makes no
+vector. A conditional's fallback path in it (`lower_fallback_or_split`)
+makes the vector of each split block around it whose vector is not made
+yet, stores each split temporary's register into its slot and jumps to the
+same conditional's fallback path in the second copy of the outermost such
+block, where the temporaries live in the vector until the evaluation ends:
+a read there is a `LoadVector` into the temporary's own register, a write a
+`StoreVector`. The second copy begins with the first statement, initializer
+or resolution a jump comes from, so that it is no larger than it must be:
+the jump lands at its conditional's fallback path inside that item, so the
+instructions of the item before the landing are code no path runs --
+verified, compiled by the JIT, and harmless -- and not a path a reader
+should follow. The first copy jumps over it to the join, or, as a loop's body, straight to
+the loop's head. The vector register's stretches are each fallback path's,
+from its `MakeVector` to its jump, and the second copy's, never the first
+copy's, so that one evaluation's vector is dead all through a later one's
+first copy, a loop's later turns included
+(`goldens/library/weak/a_kept_arms_turn_keeps_nothing_once_it_ends.ns`). A fallback path jumps at most once, so at most one
+second copy follows each split block, whatever the conditionals inside it.
+
+The jump lands mid-copy, so the two copies must agree on every register: both
+are lowered from the same tree with the same scratch marks, and the clobber
+analysis counts a read of a split temporary as a write of its register
+(`split_register_read`) in both, so both take the same protective copies.
+The landing label is keyed by the conditional's send and the set of blocks
+whose vectors exist, since a fallback path inside nested split blocks exists
+once per combination, and it is recorded in the second copy being lowered
+(`ResumedCopy`, one per copy on `Lowerer::resuming`): every second copy
+being lowered whose jumps come in at the conditional records the fallback
+path lowered there -- an outer block's copy too, for its jump, which carries
+the vectors of the blocks between -- each in its own table, and a copy's
+jumps are patched from that table alone. A loop in the second copy around
+such a conditional would have the jump enter it past its head, which the
+leftover analysis refuses (`bytecode::leftovers`): `lower_while` lowers it
+once more before the loop, as a fragment that runs the rest of the turn the
+jump left and goes on at the loop's head or its exit, the jump landing in the
+fragment; the loop itself is lowered with no second copy's jumps landing in
+it, which come from outside it. So a split block inside another with a loop
+between is lowered again in the fragment and in the loop, each copy with
+second copies and labels of its own, and the outer block's jump lands in the
+fragment's copy, never in the loop's, which the inner block's own jumps of
+that turn land in
+(`goldens/language/block/inlined_temporaries_split_with_a_loop_between.ns`,
+`inlined_temporaries_split_in_a_loops_condition.ns`,
+`inlined_temporaries_split_siblings_behind_loops.ns`).
+
+The size limit, `SPLIT_SIZE_LIMIT`, bounds the code the block's lowering
+emits, counted from above in expression nodes (`capture::Walker::lowered_size`,
+over the regions the walk records -- inlined blocks with temporaries,
+inlined loops, real blocks and the conditionals whose fallback paths may
+jump): both copies, each with every block inside it, a block split inside it
+twice too, and in a second copy each inlined loop around such a conditional
+once more as its fragment, nested loops compounding, so that the code inside
+`d` of them counts `d + 2` times; the second copy is counted whole. A block
+whose code comes to more than 256 keeps the vector at every evaluation, a
+turn of many statements gaining little from the vector's one allocation
+(`goldens/language/block/inlined_temporaries_kept_past_the_split_limit.ns`).
+A body that grows past the instruction limit with its blocks split is
+compiled again with none split (`compiler::lower_family`,
+`Splitting::Refused`), so that splitting never makes a body too large that
+was not. Both copies of a statement keep its source position: a breakpoint
+patches each slot whose entry carries the statement, a step stops in
+whichever copy runs, and the debugger names each split temporary at its
+register over the first copy and at its vector slot over the second
+(`Collected::inlined`). The reference lowering inlines nothing and needs no
+split. A kept arm, run later in the same evaluation or in a later one, reads
+and writes the temporary of the evaluation that made it
+(`goldens/language/block/inlined_temporaries_kept_and_run_later.ns`), and a
+turn that ran the fallback path keeps nothing once it ends
+(`goldens/library/weak/a_kept_arms_turn_keeps_nothing_once_it_ends.ns`).
+
+What it moved (an interim measurement, one pinned release build a side,
+three rounds, affinity to the performance cores): `bench_running_maximum`
+at `--iterations 15`, whose loop body's temporary a conditional's arm
+writes, 4.64 to 5.25 ms before and 3.52 to 3.59 ms after (-24%); CD and
+Havlak at `--iterations 3`, 320 to 323 ms and 334 to 346 ms before, 321 to
+323 ms and 338 to 344 ms after, within their spread; `bench_while` and
+`bench_loop` unchanged.
+
+What it moved, on CD, whose `RedBlackTree>>findNode:` and `treeAt:insert:`
+loop over `[current notNil] whileTrue: [ | comparisonResult | … ]` and
+return `^current` from the body: the profile of one untimed iteration
+counts no `Closure>>whileTrue:` send, `cut-frame` 919,341 -> 0 and `cut`
+346,564 -> 0, and `materialize-frame` 2,237 -> 484. An interim measurement
+(one pinned build of `master`, of the commit before and of this one, three
+rounds, affinity to the performance cores): CD at `--iterations 3` 2.545 to
+2.564 s on `master`, 575 to 591 ms before, 321 to 332 ms after (-44%);
+`bench_while`, `bench_loop` and `bench_block` at `--iterations 15` within
+their spread.
 
 ### Converted representation
 
@@ -10800,8 +11127,12 @@ literals: an assignment writes the register when its value expression does,
 when its target resolves to that register in this frame, or when its target is
 a setter send and `a_send_can_write`; a send or a cascade writes it when
 `a_send_can_write` or when its receiver or any message's arguments do; a
-recognized inlinable form walks its receiver and its blocks' statements
-instead. An assignment through a setter copies its value only under the same
+recognized inlinable form, and a mirror send's failure block, walk the
+receiver and every item lowered into the body from their blocks -- the
+initializers of a block's temporaries as well as its statements, since an
+initializer can assign an enclosing local as a statement can
+(`inlined_blocks_write_register`; pinned by
+`goldens/language/block/inlined_temporaries_initializer_writes_an_operand.ns`). An assignment through a setter copies its value only under the same
 condition.
 
 `inlined_depth` is the one subtle parameter. The resolver counts every block
@@ -10809,9 +11140,10 @@ literal as a scope, including one an inlinable form inlines, but the matching
 `ScopeKind::Inlined` is pushed only while that block is lowered — after
 `lower_operand` asks the question — so the walk increments `inlined_depth` as
 it descends into an inlined block's statements and subtracts it from the
-binding's depth before resolving. It cannot underflow: the inlining gate admits
-no block with parameters or temporaries, so no binding inside an inlined block
-names that block's own scope. Getting it wrong is a missed copy, which is
+binding's depth before resolving. A binding that names an inlined block's own
+scope -- one of its temporaries -- underflows, and `assignment_target_register`
+answers that no operand outside the block can be that register, since nothing
+outside the block names it. Getting it wrong is a missed copy, which is
 silent wrong output at exit status 0, so it is pinned two levels deep both as
 lowering tests and as a golden (`goldens/language/block/writes_two_inlined_levels_deep.ns`,
 whose two loop-only methods cannot be rescued by `branch_assigned`).
@@ -11252,10 +11584,11 @@ unchanged:
 - `constants`, the `Immediate` words `LoadConstant` reads -- a
   `SmallInteger` beyond 32 bits or a `SmallFloat64`, which hold no handle,
   so the code stays heap-independent and needs no `Trace`;
-- `literals`, the `Literal`s `LoadLiteral` allocates afresh each time it
-  runs: a `String`, a `Symbol`, a `LargeInteger`, a `Float` outside the
-  `SmallFloat64` range, and the deferred `UnresolvedIdentifier`,
-  `BodyTooLarge` and `Unbuilt`;
+- `literals`, the `Literal`s `LoadLiteral` makes an object of: a
+  `String`, a `Symbol`, a `LargeInteger` and a `Float` outside the
+  `SmallFloat64` range, each made once and kept in its row of the heap's
+  literal table ([memory.md](memory.md), "The literal table"), and the
+  deferred `UnresolvedIdentifier`, `BodyTooLarge` and `Unbuilt`;
 - `send_sites`, one `SendSite` per send: its selector, its `CallSite`, the
   lexical depth for a `SendLexical`, and, for a wide send, its destination,
   receiver, argument base and argument sources;
@@ -11276,8 +11609,9 @@ unchanged:
 **Constants** (2026-10-02): `LoadNil`, `LoadTrue` and `LoadFalse` take only
 a destination; `LoadSmallInteger` carries an `i32` in the slot, which
 covers every integer literal counted above but 16, without a table read;
-`LoadConstant` reads the `constants` table; `LoadLiteral` reads `literals`
-and allocates. The encoder chooses by the literal, for a lowering and for
+`LoadConstant` reads the `constants` table; `LoadLiteral` reads its
+literal's row of the literal table, and `literals` at the first
+evaluation, which makes the object. The encoder chooses by the literal, for a lowering and for
 the image decoder alike, so the wire format is unchanged.
 
 **Sends** (2026-10-02): `SendPublic`, `SendLexical`, `SendSuper` and
@@ -11777,8 +12111,9 @@ is 1.34% faster than before the leftover analysis with no program slower
 
 Would change: hot code runs as optimized machine code. The baseline tier
 is built (road step 8) and the optimizing tier designed ("Planned: the
-optimizing JIT" below), its first three stages built ("The optimizing
-tier's foundation", "Speculation", "Inlining"); the tiering model is sketched in
+optimizing JIT" below), its first three stages and its sixth built ("The
+optimizing tier's foundation", "Speculation", "Inlining", "On-stack
+replacement into optimized code"); the tiering model is sketched in
 [liveness-and-reflection.md](liveness-and-reflection.md), and the constraint
 that binds every tier is that no native code may ever enter an image. The
 tiers are the last three steps of the road to a high-performance VM (decided
@@ -11860,8 +12195,9 @@ Each step gets its own design when it comes up.
   `prior-art/newspeak-benchmarks`, a separate suite -- DeltaBlue, Richards,
   Splay, parser combinators and micro-benchmarks -- with Java versions of five of its programs.
   Designed on 2026-11-04 and 2026-11-05: "Planned: the optimizing JIT"
-  below, in ten stages, the first three of them built ("The optimizing
-  tier's foundation", "Speculation", "Inlining").
+  below, in ten stages, the first three of them and the sixth built
+  ("The optimizing tier's foundation", "Speculation", "Inlining",
+  "On-stack replacement into optimized code").
 
 **Open: whether the interpreter tier is generated by the JIT's backend.**
 `vm::run` is a Rust `match` loop, compiled by LLVM, which decides where the
@@ -12574,16 +12910,18 @@ baseline code. A push enters the optimized code past its prologue
 (`optimized_push_entry`), and the install writes every cell that called the
 baseline code afresh from its entry and clears the machine entry row, so that
 compiled calls and the closure stubs enter the optimized prologue. A frame
-returned to (`jit::resumed`), switched at a back edge (`jit::at_back_edge`) or
-resumed after a safepoint goes on in the *baseline* code
-(`r[vm.machine.entered-only-at-entries]`) at its program counter, since only
-baseline code has an entry at every instruction; optimized code's
-program-counter map has only its calls' returns, and its polls' entries, kept
-beside it (`InstalledBody::polls`), serve only a frame that left at that poll.
+returned to (`jit::resumed`) or resumed after a safepoint goes on in the
+*baseline* code (`r[vm.machine.entered-only-at-entries]`) at its program
+counter, since only baseline code has an entry at every instruction; optimized
+code's program-counter map has only its calls' returns, and its polls' entries,
+kept beside it (`InstalledBody::polls`), serve a frame that left at that poll
+and a frame switched at the backward jump to that poll's loop head once the
+facts the copy was compiled on are checked against it (`jit::at_back_edge`).
 Leaving optimized code is therefore going on in baseline code or the
 interpreter, which the frame's words, written back, make exact ("Between the
-tiers"), but for a frame that left at a poll and goes back in there
-("Inlining", "Back into optimized code at a poll"). The exit's walk
+tiers"), but for a frame that left at a poll and goes back in there, or that
+switches into the copy at a loop's head ("Inlining", "Back into optimized code
+at a poll", "On-stack replacement into optimized code"). The exit's walk
 (`jit/materialize.rs`) and the leaves find an optimized frame's send by the
 call's return address, as a baseline frame's.
 
@@ -13129,7 +13467,19 @@ the compile eliminates have one arm taken without a test
 (`Node::FieldStore`); a quick method answering a constant, `self` or a
 parameter; a lazy slot's getter, a load and a test that traps on `nil`
 (`Node::TrapIfNil`); `==` (`Node::IdentityCompare`), which traps where
-the words alone do not decide it -- a boxed number, a future; `class`
+the words alone do not decide it -- a boxed number, a future;
+`Value>>=` for an arm whose guard is `nil`'s, `true`'s or `false`'s
+(`ReceiverFacts::constant`), the same node with `constant_receiver`,
+deciding as the row stub of `value:sameAs:ifFail:` does
+(`MacroAssembler::constant_identity`) and trapping where it goes on to
+the leaf -- a receiver that is an instance of the constant's own class,
+a future argument, an argument of the receiver's application
+(`r[vm.machine.row-stub-as-leaf]`) -- so that `nil == x`, `Value>>==`
+inlined, is a compare. The trapped bit lives on the `=` site of the one
+shared `Value>>==` body, so a single future, or object of the constant's
+application, compared there turns the expressed compare off for every
+later compile that inlines `Value>>==`, as a trap does for `==`'s
+identity arm; `class`
 (`Node::ClassOf`); the `SmallInteger` operations `IntegerBinary` has,
 each of whose rows that also takes a `Float` argument -- `Integer`'s
 `+ - * < > <= >= =` -- tries its mixed operation out of line where the
@@ -13142,10 +13492,24 @@ mixed ones only for a `SmallInteger`'s arm (`plan::expressed`) --
 tagged in and out, a result outside the `SmallFloat64` range boxed in
 eden, emitted by the very code the baseline's row stubs run
 (`floats::emit`), declining to a trap where the row's leaf decides --
-stage 5 unboxes it; and `Array`'s and `ByteArray`'s `at:` and `at:put:`
+stage 5 unboxes it; `Array`'s and `ByteArray`'s `at:` and `at:put:`
 (`Node::IndexedLoad`, `Node::IndexedStore`), their bounds and kinds
-checked by traps. A node with a check is laid out only in a copy that
-speculates, at a site that never trapped (`build::Laying::expressed`);
+checked by traps; and a String's `at:` (`LoadKind::CodePoint`, a load
+no store can name) and an `Array`'s and a String's `size`
+(`Node::IndexedSize`), emitted by the
+very idioms the row stubs run (`MacroAssembler::load_code_point`,
+`load_array_size`, `load_string_size`), every receiver of another
+format and every index the leaf refuses a trap (decided with the user
+on 2026-12-03, the profile's findings, Task 6); and a `SmallInteger`'s
+`bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and `abs`, each an
+`IntegerBinary` whose operation is the row's
+(`SmallIntegerOperation::Row`; `abs` without a `right`), taken only for
+a `SmallInteger`'s arm (`plan::expressed`), since `>>`'s row is a
+`LargeInteger`'s too, emitted by the idiom the row stubs and the
+`IntegerBinary` instruction run (`MacroAssembler::small_integer_operation`),
+every case the stub leaves to the leaf a trap (Task 7). A node with a check is
+laid out only in a copy that speculates, at a site that never trapped
+(`build::Laying::expressed`);
 each trap runs the send again, whose error the interpreter raises.
 At an `IntegerBinary`'s fallback send, where its test already failed,
 a `SmallInteger` row is its mixed operation alone. Two `NaN`s' sum
@@ -13172,6 +13536,22 @@ reason it was declined (`InlineDecline`), is traced in the category
 planning, the declines of callees that are no body counted by reason in
 one event per compile ([developer-tool.md](developer-tool.md), "Stage 1:
 tracing", decision 16).
+
+`Value>>=` for `nil`, `true` and `false` was expressed after the row
+stub of `value:sameAs:ifFail:` (decided on 2026-12-03, the profile's
+findings, Task 4): Richards' optimized copies inlined `Value>>==` at
+every `nil == x` and declined its `=` as not expressed, so that the
+send stayed a call through its cell into that stub. One untimed
+iteration's trace (`--trace=profile,optimize,inlining`) counted ten
+`declined-no-body` events naming `not-expressed` in Richards and
+thirteen in the Splay driver; with the compare expressed two remain in
+Richards and six in the Splay driver, none of them `=` of a constant, and the
+profile's counts and traps are unchanged. Interim measurement (one
+pinned build of `master`, of the branch with the row stub and of the
+branch with the compare, `bench --iterations 15`, three rounds rotating,
+the processes pinned to the performance cores): Richards 9.28 to 9.35
+ms on `master`, 6.63 to 6.81 ms with the stub, 4.97 to 5.11 ms with
+the compare.
 
 ### Inlined scopes in the frame
 
@@ -13303,11 +13683,10 @@ goes from a block up to its home only when the home is called often**
 has been called at least `LEAST_HOME_CALLS`, 4, times since its budget
 was armed, its calls its spend divided by its instruction count, since
 its budget is spent by its entries alone; otherwise the walk answers
-the frame below. Until on-stack replacement into optimized code
-(stage 6), a home's running activation never enters its copy, only
-its later calls do: Bounce's `bench`, called once a run, waited a
-budget for its copy, while the block's own copy runs at its loop's
-next turn. A home with a loop of its own is optimized at its own
+the frame below, whose own copy its running activation enters at its
+loop's next turn; a home's running activation enters a copy only at a
+loop of its own or of a body the copy inlined ("On-stack replacement
+into optimized code"). A home with a loop of its own is optimized at its own
 run-out instead, inlining the block if its plan does, since its budget
 row cannot tell its calls from its back edges. HotSpot's call
 predicate is the model (`compiler/compilationPolicy.cpp`,
@@ -13370,6 +13749,269 @@ poll no entry, and its exit is any interrupt point's
 value keeps the full exit"). `--jit-statistics` counts the three
 outcomes: `poll_reentries`, `poll_deoptimizations` and
 `polls_without_an_entry`.
+
+### On-stack replacement into optimized code
+
+**A frame that did not leave the copy enters it at its loop's head**
+(`r[vm.machine.switch-into-optimized-code]`; decided with the user on
+2026-12-04): a frame interpreted at a backward jump -- the body's own, or
+that of a body the copy of a caller within `SWITCH_SEARCH_LENGTH`, 10,
+frames inlined -- enters the copy at the poll of that loop's head
+(`jit::switched_into_optimized`), the copy found through the frame's
+key (`activation_key`, `JitState::copy_of`) or, for a body with no
+customized copy installed for any key -- a body optimized as one copy
+among them --, the uncustomized one, whose root assumes no receiver.
+Without it, a body sent once with its
+loop inside -- Mandelbrot's `mandelbrot:` -- never runs its copy: the
+copy is entered at the next call, which never comes, and a version
+retired for a trap waits for the next call again. It is the poll's
+re-entry ("Back into optimized code at a poll") for a frame that never
+left: the same entry, the same restores (`metadata::poll_restores`), the
+activations the copy inlined folded into its frame
+(`Heap::fold_inlined_scopes`) -- a caller stopped at its send in
+baseline code becomes the copy's frame, its compiled mark cleared --
+but where the poll's re-entry knows the frame left that very code, the
+switch checks first that the frame is one the code may take.
+
+**The trigger is the budget.** An install arms the body's row to run out
+at once (`install_switch_arming`), so that a frame going on in baseline
+code -- the one whose run-out asked for the copy among them -- runs it out
+at its next spend; the budget leaf finds the frame's copy installed
+(`optimization_due`, `Due::Switch`) and the exit leaves the frame to the
+interpreter at the loop's head (`ExitKind::BudgetSpent`), where the next
+backward jump asks `at_back_edge`, which tries the switch before the
+baseline code's entry. Only a backward jump's spend asks: the prologue's
+spend calls a leaf of its own (`Leaf::EntryBudget`, `Spend::Entry`),
+whose run-out stands at no loop's head, so that a frame there runs its
+baseline code on rather than its whole call interpreted, and a body
+without a loop is never sent to the interpreter for a switch it cannot
+make; such a run-out arms the plain wait without an exit
+(`rearm_without_switch`), as before a copy could be switched into. A
+reified frame running its baseline twin runs out as any frame does and
+switches into its copy's optimized twin (below) -- but where its own copy
+can never take it, the copy holding neither a twin nor the recipe to
+compile one, its twin refused for good, or no poll of the copy's own
+scope taking frames, its run-out arms the plain wait without an exit
+(`reified_beyond_its_copy`, reading the frame's reified word, which only
+a twin's code writes), so that such a frame is not sent to the
+interpreter at every budget to be refused there. A frame below a
+caller's copy that inlines it runs out as before and the walk's request
+is dropped where the exit's `switch_candidate` finds such a copy above
+the run's base (`JitState::run_floor`, as `at_back_edge`'s search), none
+of the frames between reified, the copy's own reified only where its
+optimized twin can take it, and its poll taking frames at all -- a poll
+whose facts the frames fail for a reason that lasts as long as they
+live, another scope chain, receiver class or feedback base, a reified
+frame, an eliminated block or no poll, standing for none of them
+(`refusal_lasts`); otherwise the walk goes on as for a frame below no
+copy, and a frame of a pair whose own copy is installed but can never
+take it, which the budget leaf sent for the switch, asks for the walk
+too, its budget waiting the plain wait where the walk goes nowhere
+(pinned by `tests/trace.rs`'s
+`a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own`). `Interpreter::set_optimized_switch`
+turns the switch off for a test that pins what the callees' own copies
+do. A run-out the install armed
+for a frame of another key counts against the plain wait it replaced
+(`armed_for_switch`), so that no key's wait is shortened by another's
+install. A switch refused is no trap -- the speculation did not fail, the
+frame is only not one the copy was compiled for -- and the frame goes on
+in its baseline code, its budget armed again for a try a wait later
+(`rearm_for_switch`), traced as `osr-optimized-refused` with its reason
+and counted in the profile as `optimized-switch-refused`
+([developer-tool.md](developer-tool.md), "The events and their lines",
+"The profile"). `NS_NEXT_STRESS_SWITCH` arms the row at 0 again after
+every run-out of a body with a copy, so that a frame tries the switch at
+every backward jump it takes in baseline code.
+
+**What a frame must hold is read off the compile, not listed**
+(`metadata::entry_facts`, `PollEntry::facts`). The code past a poll
+depends on the machine registers the entry restores from frame words,
+on the frame's and its scopes' header words, on the heap, and on what
+the compile took for granted. The graph takes something for granted
+only in four ways, and each is derived where the compile has it:
+
+1. **A value's definition**: its kind (`ValueKind`: unknown, a
+   `SmallInteger`, a Boolean), the word of a constant, a block the
+   compile eliminated. The graph refines no value along a way -- a
+   guard's success defines no new value the code then reads unchecked
+   elsewhere --, numbers no two nodes as one and moves no node across a
+   loop's head, and a phi's kind is the meet of its inputs', so what the
+   code assumes of a value at the poll is what its definition there
+   gives it. Every register the allocation binds to a polled value
+   (`PolledValue::bound`) whose word the frame keeps -- one the
+   interrupt point's metadata leaves to the frame
+   (`InterruptPoint::kept_at`), or a scope's receiver or current class --
+   names a fact: the first of a value's its kind or word, every other
+   its sameness with the first (`Holds`). A value no kept word holds is
+   a constant the entry restores or is read by nothing past the poll,
+   as the poll's re-entry already requires.
+2. **A binding**: which registers hold one value, the sameness above.
+3. **The scope chain**: each scope's body, instruction, register
+   position and feedback base, and its receiver's application, entered
+   application and current class (`ScopeFact`, from the plan's scopes
+   and their snapshots), checked against the activations from the
+   frame at the jump up to the copy's frame -- each delivering to the
+   next, none of those inlined reified, `Heap::inlined_scopes_stand` as
+   at a poll's re-entry, and the copy's own reified exactly where the
+   code is the copy's optimized twin -- and the root's key guaranteed by
+   the lookup through the frame's own key.
+4. **Dependencies** (`CopyDependencies`), which every change frees the
+   copy for at once, so a copy still installed rests on them.
+
+A poll whose scopes hold a block the compile eliminated, or that run
+one, takes no such frame (`EntryFacts::refused`): the frame holds the
+closure, which the code would not read. The check (`switch_refusal`)
+refuses where a fact does not hold, by its kind
+(`OptimizedSwitchRefusal`), and checks the room the copy's frame needs
+as the poll's re-entry does. The switch stress mode enters every copy
+wherever a frame can, so that every golden runs its copies from the
+middle of their loops.
+
+**A poll's head is an instruction of the looping scope's own.** An
+inlined scope's entry is a step of its own, which a poll would describe
+at the sender's send (`metadata::point_of`, the head's `taint_point`),
+but a backward jump to a scope's instruction 0 targets the step after
+that entry (`Laying::lay_out`'s `steps_of`), so that a poll at a loop's
+head describes the looping scope at the head's own instruction and a
+callee's frame that loops is matched there. Neither lowering makes such
+a jump -- each lays something before every loop's head, the optimized
+lowering the loop's value, `nil` (`compiler/lower.rs`, `lower_loop`),
+and a split block's second copy a jump over the loop's fragment, the
+reference lowering the condition's and the body's closures
+(`compiler/reference.rs`, `while_loop`): a probe over every body the
+suite compiles, the goldens under both lowerings among them, found none
+(2026-12-05) -- but a body an image carries is not held to it
+(`image::decode::verify_body` refuses no backward jump to 0), and its
+frame at such a head is taken as any other.
+
+#### A reified frame enters the copy's twin
+
+The rule is `r[vm.machine.reify-only-in-twin]`, the user's choice of
+2026-12-05. A frame that ran a `MakeClosure` is married to its frame
+object, which its blocks read and write the frame's registers through
+-- under the reference lowering by reference (`LoadOuterLocal`, `StoreOuterLocal`), a
+divorce copying them into the frame object for a block that outlives the
+frame. Optimized code already keeps those registers current across
+every send (`r[vm.machine.registers-held-between-frame-nodes]`); what the
+lean copy lacks is the end: its return pops the frame without the
+divorce, and the cut's divorce and a leaf's view take lean code's frame
+for one never reified. So a reified frame switches into the copy's
+**optimized twin**, compiled at the first such switch
+(`jit::optimized_twin`, `optimizing::compile_twin`) from the copy's own
+recipe (`OptimizedRecipe`, kept on the copy until the twin is compiled
+or refused or the copy freed): the copy's inlining plan, the role and
+the speculation it was compiled under, and of its tree of snapshots only
+what building the graph again reads (`SnapshotTree::kept_for`) -- the
+root's snapshot, the snapshot of every scope the plan made and of every
+block it eliminated, and the candidates of each send it inlined a scope
+at. The twin is never planned again: built from the copy's plan, it is
+the copy's plan and graph by construction, its polls stand where the
+copy's do and it relies on exactly what the copy relies on
+(`a_twin_compiled_from_the_kept_plan_is_its_copy_s_plan_and_polls`) --
+but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
+
+- every return from its own scope divorces the frame as the
+  interpreter's pop does: its `Return`s are frame nodes
+  (`build::build_inlined_copy`), the baseline's `Return` template after
+  the write-back, whose `divorce_if_reified` divorces it; the `^` of a
+  block the compile eliminated whose home is its own scope, an end of
+  the graph, divorces it before it returns (`emit`'s `return_divorced`),
+  the value kept meanwhile in the frame word it was read from; and its
+  `ReturnSlotIfFilled` is a frame node whose template, as the baseline
+  twin's, leaves a filled slot's return from a reified frame to the
+  interpreter. So no return of machine code leaves its frame reified, the
+  twin's entry frame included, whose pop by the run loop would divorce
+  it too -- a debug build refuses one that does, at the return to the
+  run loop of the frame it entered machine code at
+  (`vm::machine_code_switch`'s `Resumption::Returned`) and at the return
+  of a body an interpreter's send called through the call stub or the
+  closure call stub (`jit::call_through`), every prologue writing the
+  reified word nil there;
+- its `MakeClosure`s make the closure over the frame inline
+  (`closures::make_closure`, deciding the retained registers by the
+  snapshot's `retains`), as the baseline twin's do, where the lean copy
+  transfers into the baseline twin; one in an inlined scope, or where a
+  block the compile eliminated is live, still exits;
+- every instruction of its own at which the interpreter stores its
+  program counter on every path (`Instruction::stores_program_counter`:
+  each send and initializer invocation, `MakeClosure` and
+  `NonLocalReturn`) stores it, whatever step lowers it: a frame node's
+  template as the baseline twin's does (the `NonLocalReturn`'s cut
+  handing its program counter to the divorce), a trap -- a send never
+  executed -- by none, since its exit leaves the send to the
+  interpreter, which stores it, and every other step by a
+  `Node::StoreProgramCounter` before anything it lowers -- a send
+  tested by a type-case, an arm always inlined where it is taken without
+  a test, a callee entered without a test (a `super` send, a private
+  lexical send at depth 0, a public send to `self`, the `value` of a
+  block the compile eliminated) and a `MakeClosure` whose block the
+  compile eliminated.
+  One place decides it for every step alike
+  (`Flat::stores_program_counter`), at the step each instruction's
+  lowering begins at (`Flat::begun_at`), which a debug build holds every
+  instruction laid out to; so the frame object, the divorce at a return
+  or at a cut whose home the frame is, and the exit's walk read the one
+  the interpreter would have stored;
+- inlined scopes are lowered as the lean copy lowers them: their frames
+  are laid only by an exit, unreified.
+
+The twin is installed beside the copy with `reifies` set, linked both
+ways (`InstalledBody::optimized_twin`, `twin_of_copy`), named by no cell,
+dispatching row or machine entry row, and freed whenever its copy is
+(`zone::mark_free`): retired, invalidated, freed with its lean body, for
+a patch, a dead body or a moved feedback base; a compaction moves it on
+its own and renumbers both links. Its exits and traps count against the
+copy's key, as the copy's own do, and a frame that left it at a poll
+goes back into it (`StoppedAtPoll::twin`), its physical frame reified
+(`Heap::inlined_scopes_stand`'s `physical_reified`). The search
+(`switch_into_optimized`) takes the twin for a reified frame and stops
+there, since every longer chain holds that frame among the inlined
+scopes, which optimized code keeps no reified word for; the refusal
+`frame-reified` remains for such a chain -- a reified frame a caller's
+copy would fold in, which still takes its own copy's twin -- and for a
+copy whose twin was refused or found no room, the zone then compacted as
+for any compile -- at the next safepoint, which the switch requests, the
+twin's need kept on its copy (`InstalledBody::twin_needed`), so that
+while the zone stays exhausted a twin known not to fit is held rather
+than compiled again; once refused, a twin is never compiled again for that
+copy, and its frames' run-outs no longer exit (above). A frame the
+debugger may write goes on interpreted, as every such frame does (`r[vm.machine.written-frame-goes-on-interpreted]`);
+a frame a debugger's stop only read, which the stop reified, switches
+into the twin. The lean copy's code, its return path among it, is
+unchanged.
+
+What every live copy keeps for a twin it rarely compiles is the plan's
+result, not its input (the user's choice, 2026-12-06): the tree a plan
+reads holds a snapshot of every callee and block the inlining limits
+reached, inlined or not, and every site's candidates, while a twin is
+compiled almost never -- over the Are We Fast Yet programs, CD none,
+DeltaBlue one, Havlak two, NBody two. Measured in a release build after
+`--timed --warm-up 1000 --measure 2000`, as the bytes a clone of every
+live copy's recipe allocates (a lower bound, a clone holding no spare
+capacity), the recipes held before and after:
+
+| Benchmark | Copies | Snapshots before | after | Bytes before | after |
+|---|---|---|---|---|---|
+| CD | 43 | 681 | 91 | 2,079,226 | 629,470 |
+| DeltaBlue | 48 | 496 | 195 | 1,424,612 | 786,562 |
+| Havlak | 48 | 493 | 181 | 1,229,676 | 612,496 |
+| Json | 33 | 203 | 71 | 725,557 | 443,134 |
+| Richards | 15 | 156 | 52 | 391,627 | 188,312 |
+| Queens | 4 | 40 | 15 | 122,590 | 90,657 |
+| Bounce | 8 | 23 | 14 | 90,505 | 66,714 |
+| Towers | 5 | 26 | 10 | 88,209 | 45,257 |
+| Sieve | 6 | 22 | 15 | 76,460 | 67,768 |
+| NBody | 5 | 11 | 5 | 74,813 | 31,000 |
+| List | 6 | 20 | 8 | 60,418 | 38,230 |
+| Permute | 2 | 12 | 5 | 44,124 | 27,971 |
+| Mandelbrot | 1 | 7 | 1 | 36,306 | 29,548 |
+| Storage | 1 | 6 | 4 | 25,188 | 17,075 |
+
+Of what remains, the plans are about a third (CD 215 KB, DeltaBlue
+222 KB, Havlak 178 KB), the kept snapshots the rest: a snapshot's every
+field -- instructions, tainted registers, sites, fallback layout,
+literal rows -- is read by the graph, its metadata or the emitter, so a
+kept snapshot is kept whole.
 
 ### Dependencies
 
@@ -13438,9 +14080,10 @@ caches recorded, into optimized machine code that inlines sends, keeps
 numbers unboxed in machine registers and deoptimizes when a speculation
 fails. Road step 9, designed with the user on 2026-11-04 and 2026-11-05 in
 fourteen decisions, built to the contract above. Its first three
-stages, the foundation, speculation and inlining, are built ("The
-optimizing tier's foundation", "Speculation" and "Inlining" above); the
-rest is not, and this section says only what is not. Strongtalk's citations are to `prior-art/strongtalk/vm/`, HotSpot's to
+stages, the foundation, speculation and inlining, and its sixth,
+on-stack replacement into optimized code, are built ("The optimizing
+tier's foundation", "Speculation", "Inlining" and "On-stack replacement
+into optimized code" above); the rest is not, and this section says only what is not. Strongtalk's citations are to `prior-art/strongtalk/vm/`, HotSpot's to
 `prior-art/jdk/src/hotspot/share/`, V8's to `prior-art/v8/src/` but for
 its design documents, under `prior-art/v8/docs/`.
 
@@ -13487,25 +14130,12 @@ every caller and so megamorphic, and only the body that creates the
 block, compiled with the loop and the block inlined, has the block as a
 constant. What is not:
 
-- **On-stack replacement into optimized code** at the back edge of the
-  frame running the loop: a budget that runs out at a back jump requests,
-  beside the compile the walk chose, a compile of that frame's body with
-  one entry, at that loop's head, specialized on the values the frame
-  holds -- its receiver's application, its blocks' code ids, the kind of
-  each number. The entry loads every register from the frame's words,
-  which are already the interpreter's -- the buffer HotSpot first copies
-  (`runtime/sharedRuntime.cpp:3835-3847`) -- and checks each
-  specialization once, as C2's `load_interpreter_state` does
-  (`opto/parse1.cpp:210-445`); the frame enters at a later back jump,
-  whose budget's cold path finds the code installed, and a
-  specialization that does not hold leaves the frame in its baseline
-  code and counts as a trap. A compile of its own per loop head, as
-  HotSpot's OSR nmethods and V8's are. Without it a long activation --
-  Mandelbrot's whole run is one -- never runs optimized; Strongtalk had
-  none (`interpreter/interpreter.cpp:2183-2190`). With it, the
-  recompilee walk could go up to a home called once, or to one with a
-  loop of its own, whose running activation would then enter the copy
-  at its loop's head ("Inlining", "The recompilee walk").
+- **The walk up to a home called once**: a frame enters its copy at a
+  loop's head ("On-stack replacement into optimized code"), so the
+  recompilee walk could go up to a block's home called once, whose
+  running activation would enter the copy inlining the block at the
+  home's loop, where today it stops below such a home
+  (`called_repeatedly`; "Inlining", "The recompilee walk").
 - **A copy grows old**: a spend measure in optimized code, so that a
   copy installed long ago is no longer young and the walk may request
   its frame again, and a recompile of a live copy -- its version raised,
@@ -13777,7 +14407,11 @@ the next:
    tagging, the differential number tests, and the raw area, built with
    the first unboxed value, since nothing is unboxed before this stage
    and the area costs the collector a lookup per frame.
-6. **On-stack replacement into optimized code.**
+6. **On-stack replacement into optimized code**, built ("On-stack
+   replacement into optimized code" above): the normal copy entered at
+   a poll's entry by a frame that never left it, after the check of the
+   facts the compile derived, the switch stress mode, and the refusal
+   traced and profiled.
 7. **Counting at polymorphic and megamorphic sites**, after the
    measurement of their share.
 8. **The compiler thread.**
@@ -14000,7 +14634,7 @@ the baseline JIT's foundation moved" that of the first two.
   `MacroAssembler::call_returning` binds the return label right after the
   `call`, at the address the processor pushes. Templates: `LoadLiteral` of a
   literal whose value is a word (`nil`, a Boolean, a `SmallInteger`, an
-  immediate float), `LoadSelf`, `Move`, `StoreLocal`, `Jump`,
+  immediate float) and of a literal made once (below), `LoadSelf`, `Move`, `StoreLocal`, `Jump`,
   `JumpIfNotBoolean`, `BranchIfFalse`, `BranchIfTrue`, the cached sends,
   `Return` and `ImplicitReturn`, a leaf-safe `SendMirror`, `MakeVector`,
   `MakeArray`, `AllocateInstance`, the initializer invocations and
@@ -14041,8 +14675,26 @@ the baseline JIT's foundation moved" that of the first two.
   header's remembered bit, bit 31, is set -- and only past them, out of line,
   `Leaf::Remember`, which is `Heap::remember`, the request of a scavenge past
   the set's limit included, and answers the holder again, so that a setter
-  finds its receiver after the call. The generic leaf, `Leaf::Step`
-  (`jit/leaves.rs`), runs a `LoadLiteral` that allocates, an `InitializeSlot`
+  finds its receiver after the call.
+  - **The literal's row** (`r[bytecode.instruction.load-literal]`,
+    `r[vm.heap.literal-rows-live-with-body]`). A `LoadLiteral` of a String,
+    a Symbol, a `LargeInteger` or a boxed `Float` loads the table's address
+    from the entry block's `BlockWord::LiteralRows`, then the word of its
+    row at the row's offset (`MacroAssembler::load_literal_row`), and, a
+    row filled, stores it into its destination -- four instructions. The
+    row is the body's first row, which the compile asks of the heap
+    (`Heap::literal_base`, carried in `CompileSettings::literal_base` to
+    the twin and to a listing assembled again), plus the literal's
+    (`EncodedBody::literal_row`); optimized code takes each scope's rows
+    from its snapshot (`Snapshot::literal_rows`). A row not filled is the
+    template's miss: the generic leaf out of line, which runs the
+    interpreter's `load_literal_into` -- making the literal, filling its
+    row and writing the destination -- and rejoins after the template. A
+    body the table has no room for keeps the plain generic leaf. The code
+    holds no handle and no address, only the row's offset
+    (`r[vm.machine.code-holds-no-handle]`).
+  - The generic leaf, `Leaf::Step`
+  (`jit/leaves.rs`), runs a `LoadLiteral` whose row is not filled, an `InitializeSlot`
   whose value §3.1.1's check of a value's slot must look at, an
   `AllocateInstance` the inline bump does not make, a `CheckAppliedClause` and
   a body-less declaration's own `LoadEnclosingObject`, through the
@@ -14069,9 +14721,12 @@ the baseline JIT's foundation moved" that of the first two.
     overflow word -- a crafted image's index past them exits. A
     compiled call's prologue writes the frame's entered level, the
     current class's application, and the receiver's guard when the
-    receiver's own class is that level -- the push's first compare --
-    and `NONE` otherwise, which the cold check then records (`jit::sends`'
-    `own_slot_words`), so that a lazy getter called on an instance of
+    receiver's chain holds that level -- its own class's application,
+    the push's first compare, or the ancestor its application's display
+    names at the level's depth (`MacroAssembler::jump_unless_display_holds`;
+    object-model.md, "The display") -- and `NONE` otherwise, a
+    successor's level included, which the cold check then records
+    (`jit::sends`' `own_slot_words`), so that a lazy getter called on an instance of
     its own class calls no leaf. The
     exit's walk and a leaf's view of a frame leave both words alone for
     such code, which would otherwise throw a recorded guard away at
@@ -14385,12 +15040,22 @@ sends and the inline caches in machine code.
   whose leaf (`Leaf::MirrorMethod`) runs the row's leaf on the receiver and a
   few arguments read off the send's slots; a method whose fast path is a row
   with a stub of its own (`MachineCall::Stub`) -- an Array's or a ByteArray's
-  `at:` and `at:put:` -- which reads or writes the element a `SmallInteger`
+  `at:` and `at:put:`, a `Float` row ("Floats in machine code"),
+  `value:sameAs:ifFail:` (`RowStub::ConstantIdentity`),
+  `object:identicalTo:ifFail:` (`RowStub::Identical`),
+  `symbol:equals:ifFail:` (`RowStub::SymbolEquals`), an Array's `size`
+  (`RowStub::CollectionSize`) and a String's `size` and `at:`
+  (`RowStub::StringSize`, `RowStub::StringAt`) -- which reads or
+  writes the element a `SmallInteger`
   index in range names, its bounds the header's count or the overflow word's,
   a ByteArray's data at the first 32-byte offset at or after its field 0, as
   `heap/object.rs` computes it, an Array's store through the inline barrier,
-  and goes on to the row's mirror method stub for every other case, so that
-  the row's failures stay its leaf's; a nested class's accessor on a public or
+  a String's code point, a byte or a 32-bit unit by its format,
+  or answers an Array's element count or a String's code points, whether a
+  `nil`, `true` or `false` receiver equals the
+  argument, whether two words are identical, or whether a Symbol equals
+  the argument, and goes on to the row's mirror method stub for every other case, so that
+  the row's failures stay its leaf's (`r[vm.machine.row-stub-as-leaf]`); a nested class's accessor on a public or
   protected chain, whose cell compares the receiver's own guard, so that the
   hidden slot the entry recorded is the receiver's: the getter's checks and
   load of that slot, answering the class it caches (`nested::nested_class`'s
@@ -14402,13 +15067,25 @@ sends and the inline caches in machine code.
   which the cell carries above the chain start in its `chain_start` word
   (`cells::Cell`, `CHAIN_START_BITS`; a lexical send tests the one bit of the
   start it needs), a megamorphic hit moving `send_cells` so that a global
-  row's word lies where a cell's does -- then the public stubs' access; the
-  leaf stub (`Leaf::Act`) for every other target machine code runs this way --
-  a private or `super` slot accessor whose guard differs from the recorded
-  one, or that came from the miss leaf, whose guard check runs as `act` runs
-  it, straight from the site's entry when the send hit its site's own cell
-  directly, a primitive that is a leaf-safe mirror send, a builtin class's
-  accessor; and the refusing stub, which exits so that the interpreter runs
+  row's word lies where a cell's does -- then the public stubs' access; a
+  nested class's accessor on a private or `super` chain, whose hidden slot
+  the entry decided from N's or S's application
+  (`targets::emit_guarded_nested_class`): the same compare against the
+  guard the entry recorded and carries above the chain start -- N's
+  application's on a private chain, the running class's instances' on a
+  `super` one, the guard `act`'s materialization lets take the slot, and
+  `DispatchId::NONE` where the receiver the entry was filled for had
+  neither -- then the public nested-class stub's checks and load, declining
+  a slot that holds no class yet; the leaf stub (`Leaf::Act`) for every
+  other target machine code runs this way -- a private or `super` slot
+  accessor or nested class accessor whose guard differs from the recorded
+  one, any nested class accessor whose hidden slot lies past the stubs' or
+  was not recorded -- the miss leaf's lookup records none --, or that
+  came from the miss leaf, whose guard check runs as `act` runs it,
+  straight from the site's entry when the send hit its site's own cell
+  directly, answering a nested class already made and declining one to
+  make (`nested::made_class`), a primitive that is a leaf-safe mirror send,
+  a builtin class's accessor; and the refusing stub, which exits so that the interpreter runs
   the send. Every decline refuses the call before anything is written
   (`r[vm.machine.decline-before-write]`). A stub stores into no frame
   (`r[vm.machine.stub-acts-as-interpreter]`). A send enters its callee with its
@@ -14419,6 +15096,227 @@ sends and the inline caches in machine code.
   own cell. Every other leaf a callee calls finds the send by its call's
   return address in a table of every installed call (`JitState::returns`),
   reading it without decoding the instruction.
+
+  The guarded nested-class stub ended CD's churn (decided on 2026-12-03,
+  [the plan](../superpowers/plans/2026-12-03-1000-profile-findings.md),
+  Task 1). Every class of CD is a `private class` its siblings name by
+  implicit-receiver sends -- `Vector2D x:y:` in `plus:` and `minus:`,
+  `Node`, `RedBlackTree` -- whose cells named the refusing stub before:
+  one iteration's profile (`--trace=profile,compile`) counted 174,835
+  `push-refused:refusing` at such sends (12,424 at `{CD/Vector2D>>minus:}
+  at=0` alone), and 3,702 compiles, 3,657 abandonments and 3,629
+  revivals, the abandonment spreading to their callers. With the stub,
+  no `push-refused:refusing` is left, the compile trace shows 99
+  compiles, 13 twins and no abandonment, and Havlak's reading, whose
+  abandonments come from first accesses to public nested classes, is
+  unchanged. Interim measurement (one pinned build a side, `bench`,
+  three rounds, the processes pinned to the performance cores): CD at
+  `--iterations 3` 2,549 to 2,598 ms on `master` against 889 to 893 ms;
+  the seven micro sources at `--iterations 15` within the rounds' spread
+  but `bench_while.ns`, 4% faster on the branch in every round, which no
+  send of a nested class reaches and the build spread covers. A program
+  of 400,000 nested-class sends, half private at depth 1 and half through
+  `super`, at `--iterations 15`: interpreted (`NS_NEXT_NO_JIT=1`) 25.3 to
+  25.6 ms on `master` against 25.3 to 25.4 ms, level, and with the JIT
+  26.1 ms against 2.0 to 2.1 ms. With `materialize`'s whole nested-class
+  arm out of line, which kept `vm::run` within its instruction budget
+  once the entry's mixin and guard lay behind one `Rc`, the interpreted
+  run measured 1-4% slower in every round; the arm is inline again and
+  only the record's release is a call (`recorded_mixin`), `vm::run` at
+  9,224 instructions of its 9,320.
+
+  `value:sameAs:ifFail:`'s stub took Richards' `nil == x` out of the
+  leaf (decided on 2026-12-03, the same plan, Task 3). `Value>>==` is
+  `^self = other`, and `Value>>=`'s fast path is that row, which had no
+  stub: every comparison of `nil` went through the mirror method stub
+  into the leaf. The stub decides as `builtins/value.rs`'s
+  `constant_identity` and `future::declines_for_a_future` decide
+  together (`MacroAssembler::constant_identity`): a receiver other than
+  `nil`, `true` and `false` goes on to the leaf; the same word answers
+  `true`, any other immediate `false`; an object whose class word is the
+  future's goes on to the leaf, which forces it and compares its value
+  (§6.3.2), and so does one whose header guard is the receiver's dispatch
+  id, an `UndefinedObject new` the leaf's walk finds equal; every other
+  object answers `false`. One untimed iteration's profile counted
+  365,785 `mirror-method:value:sameAs:ifFail:` of Richards' 382,468
+  counts and 4,827,486 of the Splay driver's; with the stub neither
+  counts one, Richards 16,683 counts in all. Interim measurement (one
+  pinned build of `master`, of the branch before the stub and of the
+  branch with it, `bench`, three rounds, the processes pinned to the
+  performance cores): Richards at `--iterations 15` 9.15 to 9.42 ms on
+  `master`, 9.12 to 9.28 ms before the stub and 6.59 to 6.69 ms with
+  it; the Splay driver at `--iterations 3` 2.39 to 2.41 s, 2.43 to
+  2.44 s and 2.39 to 2.40 s, level, its time the initializer's and
+  `string:concatenate:ifFail:`'s.
+
+  `object:identicalTo:ifFail:`'s and `symbol:equals:ifFail:`'s stubs
+  took `Object>>==` and a Symbol's `=` out of the leaf (the same plan,
+  Task 5). `RowStub::Identical` (`MacroAssembler::object_identity`)
+  answers `true` for the same word and `false` for two different words
+  neither of which names a future, as `object_class::identical` and
+  `future::declines_for_a_future` decide together -- two boxed floats of
+  the same bits, which the leaf finds identical, never reach the row,
+  since every number's `==` is `Value`'s -- and a future on either side
+  goes on to the leaf. `RowStub::SymbolEquals`
+  (`MacroAssembler::symbol_equality`) first tests the receiver as
+  `Heap::is_symbol` does -- a string's format and the class whose
+  builtin field is `Symbol`'s, read afresh -- and goes on to the leaf for
+  any other receiver, an instance of a program's subclass of `Symbol`
+  among them, which the leaf declines and `Symbol>>=` compares by its
+  state; then the same word is equal and every other word that names no
+  future unequal, a String of the same text included, since a Symbol is
+  canonical (§5.1.6). One untimed iteration's profile counted
+  DeltaBlue's 2,112,030 `mirror-method:symbol:equals:ifFail:` and
+  566,179 `mirror-method:object:identicalTo:ifFail:` of 6,480,700
+  counts, CD's 721,249 and 480,764 of 11,489,899, and Json's 3,126
+  identities of 79,292; with the stubs none counts one, DeltaBlue
+  3,802,491 counts in all, CD 10,287,886 and Json 76,166. Interim
+  measurement (one pinned build of `master`, of the branch before the
+  stubs and of the branch with them, `bench --iterations 3`, three
+  rounds, the processes pinned to the performance cores): DeltaBlue
+  169.1 to 172.4 ms on `master`, 164.0 to 165.7 ms before the stubs and
+  133.7 to 140.3 ms with them; CD 2,541 to 2,552 ms, 877.6 to 881.5 ms
+  and 855.4 to 858.2 ms. No micro source compares objects by `==` or
+  symbols, so none was timed.
+
+  `collectionSize:ifFail:`'s, `stringSize:ifFail:`'s and
+  `string:at:ifFail:`'s stubs took `Array>>size`, `String>>size` and
+  `String>>at:` out of the leaf (the same plan, Task 6). Each takes
+  only the receiver its leaf takes, by the header's format alone, as the
+  leaf asks nothing of the class: `RowStub::CollectionSize`
+  (`MacroAssembler::load_array_size`) an Array's format, answering the
+  header's count or the overflow word's less the class word;
+  `RowStub::StringSize` (`load_string_size`) a byte string's or a wide
+  string's, answering the data words times the units a word holds less
+  the unused units of the last, as `PackedString::new` counts them
+  (`MachineLayout::string_units`); `RowStub::StringAt`
+  (`load_code_point`) the same receivers and a `SmallInteger` index from
+  1 to the size, answering the byte or the 32-bit unit the index names
+  as the `SmallInteger` the leaf answers. Every other receiver -- an
+  instance of a program's subclass of `String` or `Array`, which the
+  leaf declines -- and every other index, `false` and `true` among them,
+  whose words shifted as a `SmallInteger`'s are 1 and 2, goes on to the
+  leaf, which raises or sees a future through. One untimed iteration's
+  profile counted Havlak's 7,532,374 `mirror-method:collectionSize:ifFail:`
+  of 25,378,375 counts, NBody's 1,500,017 of 1,751,503, and Json's
+  26,418 `mirror-method:stringSize:ifFail:` and 25,818
+  `mirror-method:string:at:ifFail:` of 76,166; with the stubs none
+  counts one, Havlak 16,268,397 counts in all, NBody 251,486 -- the
+  250,001 left are `Array>>do:`'s `collectionSize:` sent to the mirror
+  in its body, through the leaf shim -- and Json 20,042. Interim
+  measurement (one pinned build of `master`, of the branch before the
+  stubs and of the branch with them, `bench --iterations 3`, three
+  rounds, the processes pinned to the performance cores): Havlak 776.0
+  to 780.3 ms on `master`, 759.1 to 767.1 ms before the stubs and 701.5
+  to 705.7 ms with them; NBody 263.2 to 265.2 ms, 261.1 to 263.0 ms and
+  247.4 to 249.8 ms. No micro source sends `size` or a String's `at:`,
+  so none was timed. The optimizing tier expresses the three rows too
+  ("Inlining"), through the stubs' own idioms: one untimed iteration's
+  `--trace=inlining` counted Havlak's `not-expressed` declines 153 ->
+  98, NBody's 4 -> 2 and Json's 2 -> 0; interim measurement as above,
+  the stubs' build against the nodes': Havlak 702.5 to 707.8 ms and
+  700.3 to 711.3 ms, level; NBody 248.3 to 249.9 ms and 245.5 to 246.3
+  ms, within one build's spread.
+
+  A `SmallInteger`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and
+  `abs` have row stubs too (the same plan, Task 7; `\\` and `abs` joined
+  by the user's decision), `RowStub::Integer`, one per row, each the
+  row's `IntegerRowOperation` (`jit/integer_operations.rs`) computed by
+  `MacroAssembler::small_integer_operation`, the idiom of the
+  `IntegerBinary` fast path. Each takes two `SmallInteger`s -- `abs` its
+  receiver alone -- and answers what `builtins/numbers/integer.rs`
+  answers for them: the three logical operations on the tagged words,
+  `bitXor:`'s tag set again; `<<` for a count from 0 to 63, the word
+  less its tag shifted by the count and back again, equal to itself
+  exactly when the result stays in the range; `>>` for a count of 0 or
+  more, every count past 63 shifting as 63 does, as the leaf's
+  `shift_right` shifts every bit out; `\\` for a divisor that is not
+  zero, `idiv`'s or `sdiv`'s remainder taking the divisor on when its sign
+  differs, as `floor_modulo` does, which never leaves the range; `abs`
+  for every receiver but the smallest `SmallInteger`, whose negation
+  overflows. A `LargeInteger` operand, any other argument, a future, a
+  negative count, a count past 63 for `<<`, a shift out of the range, a
+  zero divisor and the smallest `SmallInteger`'s `abs` go on to the
+  leaf. Four operations came to `ns-assembler` for it: `or_register`,
+  `xor`, `shift_left_by_register` and
+  `shift_right_arithmetic_by_register`, the last two shifting by `cl` on
+  x64, the register the role `shift_count` names, and by any register
+  (`lslv`, `asrv`) on AArch64. One untimed iteration's profile counted
+  Mandelbrot's 563,247 `mirror-method:integer:shiftLeft:ifFail:` and
+  70,498 `mirror-method:integer:bitXor:ifFail:` of 634,430 counts;
+  Havlak's 1,829,412 `bitAnd:`, 1,411,990 `bitXor:` and 1,411,990
+  `shiftRight:`; Richards' 9,997 `bitAnd:` and 4,991 `bitXor:`;
+  RichardsTon80's 12,664 `bitAnd:`, 4,728 `bitOr:` and 496 `bitXor:`;
+  Bounce's 1,426 `integerAbsolute:`, 399 `bitAnd:` and 396 `modulo:`;
+  Storage's 4,095 `bitAnd:` and 4,095 `modulo:`; and the Splay
+  driver's 616,014 `bitAnd:`, 440,010 `bitXor:`, 352,008 `shiftLeft:`
+  and 176,004 `shiftRight:`. With the stubs none counts one: Mandelbrot
+  669 counts in all, Havlak 11,615,005 (16,268,397 after Task 6),
+  Richards 1,679, RichardsTon80 7,417, Bounce 852, Storage 11,496 and
+  the Splay driver 23,904,719, and no stub's decline is counted. The
+  optimizing tier expresses the seven rows too ("Inlining"), each an
+  `IntegerBinary` of the row's operation through the same idiom.
+  Interim measurement (one pinned build of `master`, of the branch
+  before the stubs, with the stubs and with the nodes, `bench
+  --iterations 3`, three rounds, the processes pinned to the
+  performance cores): Havlak 771.9 to 773.2 ms on `master`, 692.7 to
+  696.5 ms before the stubs, 612.6 to 618.7 ms with them and 602.3 to
+  608.6 ms with the nodes; Mandelbrot 443.2 to 445.4 ms, 444.0 to
+  445.4 ms, 434.6 to 436.4 ms and 436.3 to 438.6 ms, its time its
+  `Float` arithmetic's. No micro source sends a bit operation, `\\` or
+  `abs`, so none was timed.
+
+  The initializer cell took the initializer invocations out of the leaf
+  (the same plan, Task 8; [dispatch.md](dispatch.md), "The initializer
+  cell"; the initializer invocation below). One untimed iteration's
+  profile counted 12,095,589 initializer leaf calls of the Splay
+  driver's 23,904,719 counts, Havlak's 6,157,220, CD's 3,228,887 and
+  DeltaBlue's 432,148; with the cell the Splay driver counts 8, Havlak
+  167, CD 11 and DeltaBlue 23, the Splay driver 11.8 million counts in
+  all and Havlak 5.46 million. Interim measurement (one pinned build of
+  `master`, of the branch before the cell and of the branch with it,
+  `bench`, three rounds, the processes pinned to the performance
+  cores): the Splay driver at `--iterations 3` 2.405 to 2.449 s on
+  `master`, 2.377 to 2.381 s before the cell and 1.864 to 1.879 s with
+  it; Havlak 772.1 to 783.0 ms, 602.7 to 609.0 ms and 377.8 to 379.2
+  ms; `bench_send.ns` and `bench_loop.ns` at `--iterations 15` within
+  the rounds' spread on all three builds. No `bench_new*` source exists
+  in the repository, so none was timed. Reading a record's irregular
+  levels again inline, `InitializeAppliedLevel` inline and a pass stored
+  without a call (the same measurement, a fourth build that takes a pass
+  through the stub answering the receiver, and two programs written for
+  it, an instantiation loop over a `<:` level, a subclass of one and a
+  plain class, and one of a class whose initializer runs no code): the
+  `<:` loop at `--iterations 5` 895.7 to 905.4 ms on `master`, 1.085 to
+  1.095 s with the cell before, 248.9 to 251.1 ms with the inline read
+  and 259.3 to 262.1 ms with the pass through the stub; the pass loop
+  224.3 to 231.0 ms, 55.2 to 56.1 ms, 54.5 to 55.4 ms and 56.1 to
+  56.8 ms, so the pass is stored inline; the Splay driver 1.872 to
+  1.917 s against 1.853 to 1.907 s before, Havlak 375.8 to 380.9 ms
+  against 374.4 to 376.6 ms, the benchmarks' profiles unchanged, as none
+  instantiates through an irregular chain. Havlak's one-build difference
+  is the build's: three builds a side, each layout of point 3 of the
+  protocol, six rounds rotating, pinned, pool Havlak at a median of
+  379.2 ms with the inline read against 379.6 ms before it (per layout
+  379.8, 380.9 and 376.4 ms against 379.3, 379.9 and 379.6 ms), and the
+  Splay driver at 1.884 s against 1.885 s.
+
+  Each literal's object made once took `LoadLiteral` out of the generic
+  leaf (the same plan, Task 9; "The literal's row" above; [memory.md](memory.md),
+  "The literal table"). One untimed iteration's profile counted the
+  generic leaf at `LoadLiteral` 5,632,009 times in the Splay driver
+  (`Leaf initializer`'s two Strings, 2.8 million each), 2,172,022 in
+  DeltaBlue (`EqualityConstraint>>execute`'s `#forward`, 1.25 million)
+  and 2,029,081 in CD; with the rows the Splay driver counts 19 step
+  calls, DeltaBlue none and CD 32, each a row's first evaluation or a
+  factory's. Interim measurement (one pinned build of `master`, of the
+  branch before the rows and of the branch with them, `bench`, three
+  rounds rotating, the processes pinned to the performance cores): the
+  Splay driver at `--iterations 3` 2.391 to 2.436 s on `master`, 1.881
+  to 1.916 s before the rows and 1.682 to 1.695 s with them; DeltaBlue
+  at `--iterations 3` 165.4 to 168.8 ms, 104.7 to 105.6 ms and 61.7 to
+  62.5 ms; `bench_send.ns` and `bench_loop.ns` at `--iterations 15`
+  within the rounds' spread on all three builds.
 - **The miss leaf** (`Leaf::Miss`, `inline_cache::decide_at`): decides the
   send as the interpreter's cached send does, through the same functions
   (`public_key`, `lexical_site`, `lexical_receiver`, `lexical_key`,
@@ -14463,15 +15361,43 @@ sends and the inline caches in machine code.
   `InitializeAppliedLevel` place their arguments on their slots, and
   `InitializeInstance` copies the factory's own above its window, where
   `Mutator::push_above` pushes the initializer, once the stack has room for
-  them; then the initializer leaf (`Leaf::Initializer`) decides the invocation
-  through the interpreter's own decision, counts and compiles the callee as
-  the miss leaf does, and answers its machine entry with the receiver, the
-  level and the body's kind in the machine words
-  (`Heap::hand_machine_initializer`, `CalleeKind`), the stub answering its
-  receiver for a decision that runs no code, or 0, at which the invocation
-  exits so that the interpreter raises the error or pushes the body. A passed
+  them; then the invocation -- an `InitializeInstance` only in a factory's
+  body -- reads its initializer cell
+  ([dispatch.md](dispatch.md), "The initializer cell"): it finds the class
+  object the decision starts at -- the factory's receiver, or the class
+  `steps` superclasses above the frame's current class, for
+  `InitializeAppliedLevel` the level its `<:` clause added -- compares its
+  application word with the guard of the site's cell or, for a site that
+  holds several records, of their cells in order
+  (`MacroAssembler::select_initializer_cell`), reads again, from the
+  record's walk, every level up to the one it enters whose application
+  is not `Regular` (`MacroAssembler::compare_initializer_walk`, one loop
+  over a walk of any length, each word compared alone), walks the cell's
+  steps up from the start, and calls the cell's entry with that level,
+  the instance and the cell's kind word stored into `CalleeKind` as the
+  leaf stores them, or, for a decision that runs no code, stores the
+  instance into the invocation's destination, calling nothing. A cell
+  whose guard is vacant -- a record one of whose levels has no metaclass
+  word machine code can compare, or one the cells' initializer region had
+  no room left for -- no cell of the start's application, a megamorphic
+  site, or a cell whose entry is none calls the initializer leaf
+  (`Leaf::Initializer`), which takes the invocation
+  from its cell in Rust where the cell stands for it, or decides it
+  through the interpreter's
+  own decision and records it there, counts and compiles the callee as the
+  miss leaf does, writes the cell afresh once its body is compiled, and
+  answers its machine entry with the receiver, the level and the body's kind
+  in the machine words (`Heap::hand_machine_initializer`, `CalleeKind`), the
+  stub answering its receiver for a decision that runs no code, or 0, at
+  which the invocation exits so that the interpreter raises the error or
+  pushes the body. A passed
   level's initializer takes no arguments and lies on the slots all the same.
-  `CheckAppliedClause` runs through `Leaf::Step`, and `LoadEnclosingObject` is
+  `CheckAppliedClause` runs through `Leaf::Step`, but where the cell's
+  record or the leaf, deciding afresh, verified every check of the body's opening
+  run: the kind word then carries `Heap::CLAUSES_VERIFIED`, which
+  `record_frame_kind` strips and the prologue reads to go on past the run
+  ([dispatch.md](dispatch.md), "The initializer cell";
+  `r[vm.dispatch.clause-checks-skipped-only-when-verified]`). `LoadEnclosingObject` is
   a template over the lexical walk `load_enclosing_object` makes, or
   `Leaf::Step` for a body-less declaration's own code. **A frame machine code
   pushes has a kind and an operand** (`r[vm.machine.frame-records-kind]`;
@@ -14660,12 +15586,11 @@ goes on, with no pop and no second reading of the send.
   the exit is decoded.
 - **The entry block** (`ns_memory::EntryBlock`;
   `r[vm.machine.entry-block-current]`): the thirty-three words
-  machine code is entered with are `Cell`s behind an `Rc` that
-  `JitState` holds and keeps from one entry to the next, an allocation
-  of its own outside the mutator, as the machine words are ("The machine
-  words" below): Rust reads and writes them only through shared
-  references, and machine code through the `Rc`'s own pointer, which
-  `CodeZone::enter` hands it. An entry writes `RegisterBase`,
+  machine code is entered with are `Cell`s in place outside the
+  mutator, which `JitState` holds and keeps from one entry to the next,
+  as the machine words are ("The machine words" below, which gives the
+  argument): Rust reads and writes them only through shared references,
+  and machine code through the address `CodeZone::enter` hands it. An entry writes `RegisterBase`,
   `MachineEntry` and, while counting, the counters' zero
   (`prepared_block`). The lasting words -- the object space's and the
   activation stack's bases, the machine words' address, the exit stub,
@@ -14691,15 +15616,21 @@ before the entry, would make every such access a foreign one to the protected
 reference, undefined behaviour under the aliasing model once a leaf has
 written the word, though no processor notices and Miri cannot run machine code
 to find it. Such words are the heap's **machine words**
-(`heap/machine_words.rs`): an allocation of their own, `AtomicU64`s behind an
-`Arc` the heap holds, which Rust reads and writes only through shared
-references and never borrows mutably (`Arc::get_mut` is never called), and
-which machine code reaches through block word `MachineWords` (11), an address
-derived from the `Arc`'s own pointer. An `Arc` rather than a `Box`, since a
-`Box` is retagged as unique wherever it moves, and an `Arc` rather than an
-`Rc`, so that a clone crosses to another thread: an attached debugger's agent
-arms the safepoint request from its own ([debugger.md](debugger.md), "The poll
-words as atomics"). Every access of the mutator's to them is `Relaxed` -- on
+(`heap/machine_words.rs`): `AtomicU64`s in place (`ns_memory::SharedWords`,
+over `crates/ns-memory/src/in_place.rs`'s `InPlace`) -- in the cage's words
+page ([memory.md](memory.md), "The cage"), or apart in an `Arc` of their own
+where there is no cage -- which Rust reads and writes only through shared
+references and never borrows mutably, and which machine code reaches through
+block word `MachineWords` (11), an address derived from the memory's own
+pointer -- the cage mapping's, or `Arc::as_ptr`'s -- with no reference in
+between. That is the provenance argument for every word machine code reaches
+in place, the entry block's and eden's cursor's too: neither side's access
+retags the other's, since Rust holds only shared references to cells or
+atomics, which assert no uniqueness, and the address is not a child of any
+reference (not a `Box`, which is retagged as unique wherever it moves). Their
+clones may cross to another thread -- the owner is the cage's address space or
+an `Arc` -- since an attached debugger's agent arms the safepoint request from
+its own ([debugger.md](debugger.md), "The poll words as atomics"). Every access of the mutator's to them is `Relaxed` -- on
 x64 and AArch64 the plain load or store a `Cell`'s would be, so the
 interpreter's poll and machine code's are the same instructions as without
 another thread, and machine code's own plain stores stay correct -- with two
@@ -14770,8 +15701,8 @@ valid, and none of those slices is alive while machine code runs. An address
 taken from a slice instead would be a child of that `&mut` retag, invalidated
 by the next sibling's write. The argument is written where `CodeZone::enter`
 is documented, at `Reservation::base_address` and at the area's definition,
-since no tool checks it. The entry block is an allocation of the same kind
-(`ns_memory::EntryBlock`, `Cell`s behind an `Rc` that `JitState` holds),
+since no tool checks it. The entry block lies in place the same way
+(`ns_memory::EntryBlock`, `Cell`s that `JitState` holds a handle to),
 outside the mutator, its lasting words written only when what they name
 changes ("The entry at a send" above).
 
@@ -15141,11 +16072,12 @@ Strongtalk, V8 and HotSpot again for it.
   through the leaf shim; since stage 4, a block-activating fast path
   calls the block's machine code through a closure stub, a factory is a
   compiled call and a nested class's accessor on a public or protected
-  chain loads its hidden slot ("Stage 4" below, "Sends, returns and the
-  exit that materializes" above); every other target -- a nested class's
-  accessor on a private or `super` chain, a `doesNotUnderstand:`
-  handler, an unsafe row -- takes an exit, and the interpreter runs the
-  send. The stub is chosen
+  chain loads its hidden slot, and on a private or `super` chain compares
+  the guard its entry recorded first, as a private slot accessor does
+  ("Stage 4" below, "Sends, returns and the exit that materializes"
+  above), and one whose hidden slot lies past the stubs' takes the leaf
+  stub; every other target -- a `doesNotUnderstand:` handler, an unsafe
+  row -- takes an exit, and the interpreter runs the send. The stub is chosen
   from the target because the target is immutable
   (`r[vm.dispatch.method-never-changed-in-place]`).
 - **`SendMirror` runs a leaf-safe row through the leaf shim** and exits
@@ -15195,7 +16127,15 @@ or more, and a result to box with eden full. The goldens under
   and `Number`'s `/` -- is marked `MachineCall::Stub(RowStub::Float)`
   in `MIRROR` (`builtins/primitive.rs`), and its cell names a stub of
   its own, one per marked row in row order (`row_stub_index`; 30 float
-  rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:`), which
+  rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:`,
+  `value:sameAs:ifFail:`, `object:identicalTo:ifFail:`,
+  `symbol:equals:ifFail:`, `collectionSize:ifFail:`,
+  `stringSize:ifFail:`, `string:at:ifFail:` and a `SmallInteger`'s
+  seven rows of `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and
+  `abs`, `RowStub::Integer`, classified by
+  `jit/integer_operations.rs` and computed by
+  `MacroAssembler::small_integer_operation`, the `IntegerBinary` fast
+  path's idiom), which
   runs the operation and continues at the row's mirror method stub
   wherever it declines, so that the row's failures stay its leaf's
   (`targets::emit_row_stub`). This is Cog's compiled primitive
@@ -15766,9 +16706,9 @@ to `prior-art/opensmalltalk-vm/src/spur64.cog/` (`cogitX64SysV.c`, or
   through frames 4b's closures run in, and 4d frees what the three
   compile.
 - **Eden's bump cursor lies where machine code reaches it.** Its top and limit
-  leave the reservation's inline fields for an allocation of their own in
-  `ns-memory`, which the reservation and machine code both read and write, as
-  the machine words are; the entry block names its address. An allocation in
+  lie in place outside the reservation's inline fields, in the cage's words
+  page or apart (`ns_memory::SharedCursor`), which the reservation and machine
+  code both read and write, as the machine words are; the entry block names its address. An allocation in
   machine code bumps inline against the limit, as the interpreter's fast path
   does (`r[vm.machine.allocation-as-interpreter]`), and past the limit calls a
   leaf that does what the interpreter's cold path does, carrying on up to the
@@ -16081,6 +17021,14 @@ the second time only on demand (`jit::baseline::BodyCopy`):
   every transfer word after each compaction and slide, and that no cell
   and no machine entry row names a twin. A freed twin is counted in
   `JitStatistics::freed_twins`, apart from the bodies.
+- **Optimized code has a twin of its own for a reified frame.** A lean
+  copy's `MakeClosure` transfers into the baseline twin as the lean
+  body's does, but a frame reified before it reaches a copy -- one that
+  made a block in its loop, switched at that loop's head -- enters the
+  copy's optimized twin, compiled on that switch from the copy's own
+  recipe ("On-stack replacement into optimized code", "A reified frame
+  enters the copy's twin"); it is freed with its copy, never alone, and
+  no cell, dispatching row or machine entry row names it.
 
 Prior art: Cog compiles a method twice when only one path needs a frame
 (`compileTwoPathFrameBuild`, `cogitX64SysV.c:33416-33469`, whose comment

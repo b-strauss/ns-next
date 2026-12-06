@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 
 use ns_runtime::debugger::{Evaluation, LineBreakpoint, LogPart, ModuleName};
 use ns_runtime::trace_events::{
@@ -1335,3 +1335,1044 @@ const TWO_APPLICATIONS: &str = indoc! {"
       )
     )
 "};
+
+/// A private nested class's accessor sent from a loop, at depth 0 by the
+/// implicit receiver: §5.9's private send, whose cell compares N's
+/// application, not the receiver's.
+const PRIVATE_NESTED_CLASS: &str = indoc! {"
+    class PrivateNested = Object new () (
+      private class Point x: initialX y: initialY = Object new (
+        |
+          public x = initialX.
+          public y = initialY.
+        |
+      ) ()
+
+      public twice = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + (Point x: 1 y: 2) y].
+        ^sum.
+      )
+
+      public run = (
+        ^self twice + self twice.
+      )
+    )
+"};
+
+/// A nested class reached through `super` from a subclass's method,
+/// sent from a loop.
+const SUPER_NESTED_CLASS: &str = indoc! {"
+    class SuperNested = Object new () (
+      class Base = Object new () (
+        class Inner = Object new () (
+          public value = (
+            ^2.
+          )
+        )
+      )
+
+      class Derived = Base new () (
+        public twice = (
+          | sum ::= 0. |
+          1 to: 2000 do: [:index | sum:: sum + super Inner new value].
+          ^sum.
+        )
+      )
+
+      public run = (
+        | derived = Derived new. |
+        ^derived twice + derived twice.
+      )
+    )
+"};
+
+/// The bodies the compile trace of `profile` says were abandoned, by name.
+fn abandoned(profile: &Profiled) -> Vec<String> {
+    profile
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, TraceEventKind::Abandoned { .. }))
+        .map(|event| {
+            event
+                .body
+                .as_ref()
+                .map_or_else(String::new, |body| body.name.clone())
+        })
+        .collect()
+}
+
+/// What `source` refused through the refusing stub and abandoned, with
+/// the profile and the compile trace on.
+fn refused_and_abandoned(source: &str) -> (Vec<String>, Vec<String>) {
+    refused_and_abandoned_in(&profiled_with_compiles(source))
+}
+
+/// `source` profiled with the compile trace beside the profile.
+fn profiled_with_compiles(source: &str) -> Profiled {
+    profiled(
+        source,
+        &[TraceCategory::Profile, TraceCategory::Compile],
+        Printing::default(),
+        false,
+        |_| {},
+    )
+}
+
+/// What `profile` refused through the refusing stub and abandoned.
+fn refused_and_abandoned_in(profile: &Profiled) -> (Vec<String>, Vec<String>) {
+    let refused = counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::PushRefused(DeclinedStub::Refusing))
+        .map(|counted| format!("{counted:?}"))
+        .collect();
+    (refused, abandoned(profile))
+}
+
+/// A private nested class's accessor runs in machine code: its cell
+/// names the guarded nested-class stub, which answers the class the
+/// receiver's hidden slot holds, so that no call of it is refused and the
+/// loop that sends it is never abandoned.
+// spec: vm.machine.stub-acts-as-interpreter
+#[test]
+fn a_private_nested_class_s_accessor_runs_in_machine_code() {
+    let (refused, abandoned) = refused_and_abandoned(PRIVATE_NESTED_CLASS);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+    assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+}
+
+/// A nested class reached through `super` runs in machine code as a
+/// private one does: the stub compares the guard of the running class's
+/// instances the entry recorded.
+// spec: vm.machine.stub-acts-as-interpreter
+#[test]
+fn a_super_chain_nested_class_runs_in_machine_code() {
+    let (refused, abandoned) = refused_and_abandoned(SUPER_NESTED_CLASS);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+    assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+}
+
+/// `source`'s `run` answered with the JIT on or off, every stress mode
+/// off as `deterministic` leaves them, as a `SmallInteger`.
+fn run_answer(source: &str, jit: bool) -> i64 {
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = ns_runtime::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .expect("resolve");
+    let mut interpreter = Interpreter::bootstrap();
+    deterministic(&mut interpreter);
+    interpreter.set_jit_enabled(jit);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let answer = expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        ns_runtime::ValueKind::SmallInteger(value) => value,
+        _ => panic!("expected a SmallInteger from `run`"),
+    })
+}
+
+/// The leaf stub's `act` calls of `profile`, summed.
+fn act_calls(profile: &Profiled) -> u64 {
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::Act)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// `Derived>>values:`'s `super Inner` warmed on a `Derived`, then run on a
+/// `MoreDerived`, whose guard is not the running class's instances' the
+/// entry recorded.
+const SUPER_NESTED_CLASS_ON_A_SUBCLASS: &str = indoc! {"
+    class SuperNestedOnASubclass = Object new () (
+      class Base = Object new () (
+        class Inner = Object new () (
+          public value = (
+            ^2.
+          )
+        )
+      )
+
+      class Derived = Base new () (
+        public values: count = (
+          | sum ::= 0. |
+          1 to: count do: [:index | sum:: sum + super Inner new value].
+          ^sum.
+        )
+      )
+
+      class MoreDerived = Derived new () ()
+
+      public run = (
+        |
+          derived = Derived new.
+          moreDerived = MoreDerived new.
+        |
+        ^(derived values: 2000) + (moreDerived values: 2000) + (moreDerived values: 2000).
+      )
+    )
+"};
+
+/// A receiver the recorded guard does not admit -- a subclass's instance
+/// at a `super` site whose entry recorded the running class's instances
+/// -- is sent by the guarded stub through the leaf stub, whose `act`
+/// answers the class the interpreter's lookup finds, never the cached
+/// field: the run answers what it answers interpreted, nothing is
+/// refused through the refusing stub, and `act` is called.
+// spec: vm.machine.stub-acts-as-interpreter
+// spec: vm.dispatch.slot-guard-checked
+#[test]
+fn a_receiver_the_recorded_guard_does_not_admit_goes_through_act() {
+    let profile = profiled_with_compiles(SUPER_NESTED_CLASS_ON_A_SUBCLASS);
+    let (refused, abandoned) = refused_and_abandoned_in(&profile);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+    assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+    assert!(
+        act_calls(&profile) > 1000,
+        "the subclass's sends go through act: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(SUPER_NESTED_CLASS_ON_A_SUBCLASS, false);
+    assert_eq!(interpreted, 12000);
+    assert_eq!(
+        run_answer(SUPER_NESTED_CLASS_ON_A_SUBCLASS, true),
+        interpreted
+    );
+}
+
+/// `Holder` with seventy slots before its public nested class, whose
+/// hidden slot lies past the `NESTED_CLASS_STUBS` stubs.
+fn many_slots_source() -> String {
+    let slots: String = (0..70)
+        .map(|index| format!("    public slot{index} ::= {index}.\n"))
+        .collect();
+    formatdoc! {"
+        class ManySlots = Object new () (
+          public class Holder = Object new (
+            |
+        {slots}    |
+          ) (
+            public class Inner = Object new () (
+              public value = (
+                ^3.
+              )
+            )
+          )
+
+          public run = (
+            |
+              holder = Holder new.
+              sum ::= 0.
+            |
+            1 to: 2000 do: [:index | sum:: sum + holder Inner new value].
+            ^sum.
+          )
+        )
+    "}
+}
+
+/// A public nested class's accessor whose hidden slot lies past the
+/// stubs' runs through the leaf stub, as a private one's does, rather
+/// than refusing every call.
+// spec: vm.machine.stub-acts-as-interpreter
+#[test]
+fn a_public_nested_class_past_the_stubs_runs_through_act() {
+    let source = many_slots_source();
+    let profile = profiled_with_compiles(&source);
+    let (refused, abandoned) = refused_and_abandoned_in(&profile);
+    assert!(refused.is_empty(), "refused: {refused:?}");
+    assert!(abandoned.is_empty(), "abandoned: {abandoned:?}");
+    assert!(
+        act_calls(&profile) >= 1000,
+        "the accessor's sends go through act: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(&source, false);
+    assert_eq!(interpreted, 6000);
+    assert_eq!(run_answer(&source, true), interpreted);
+}
+
+/// `nil == value` and `nil = value` over `nil`, a `SmallInteger` and an
+/// object, two thousand turns: `Value>>==` sends `=`, and `Value>>=`'s
+/// fast path is the row `value:sameAs:ifFail:`.
+const NIL_COMPARED: &str = indoc! {"
+    class NilCompared = Object new () (
+      class Thing = Object new () ()
+
+      same: value = (
+        | count ::= 0. |
+        (nil == value) ifTrue: [count:: count + 1].
+        (nil = value) ifTrue: [count:: count + 2].
+        ^count.
+      )
+
+      public run = (
+        |
+          thing = Thing new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | sum:: sum + (same: nil) + (same: 3) + (same: thing)].
+        ^sum.
+      )
+    )
+"};
+
+/// Splay's `Leaf`, instantiated two thousand times: its factory's
+/// initialization enters `Leaf`'s initializer, whose superclass
+/// initialization passes `Object` and `Top` to the chain's top.
+const LEAVES_MADE: &str = indoc! {"
+    class LeavesMade = Object new () (
+      class Leaf withTag: t = (| public tag = t. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + (Leaf withTag: index) tag].
+        ^sum
+      )
+    )
+"};
+
+/// The initializer leaf's calls `profile` counted.
+fn initializer_calls(profile: &Profiled) -> u64 {
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::Initializer)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// An instantiation in a loop runs in machine code: the factory's
+/// initialization and the initializer's superclass initialization each
+/// hit their cell, so that the initializer leaf is called only before
+/// the cells are filled and the bodies compiled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_in_a_loop_calls_no_initializer_leaf() {
+    let profile = profile_of(LEAVES_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(LEAVES_MADE, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2);
+    assert_eq!(run_answer(LEAVES_MADE, true), interpreted);
+}
+
+/// A class whose `<:` clause adds a level, instantiated two thousand
+/// times: the added level shares its application with the class its
+/// clause names, which is irregular, so that every cell of the chain
+/// records the level and machine code reads it again at every hit.
+const APPLIED_LEVELS_MADE: &str = indoc! {"
+    class AppliedLevelsMade = Object new () (
+      class Marker withTag: aTag = Object new (| public tag = aTag. |) ()
+
+      class Tagged label: aLabel = Object new <: Marker withTag: aLabel () ()
+
+      public run = (
+        | sum ::= 0. |
+        Marker withTag: 0.
+        1 to: 2000 do: [:index | sum:: sum + (Tagged label: index) tag].
+        ^sum
+      )
+    )
+"};
+
+/// A subclass of a class whose `<:` clause adds a level, instantiated two
+/// thousand times: its superclass initialization's cell records the
+/// added level below its start.
+const SUBCLASSES_OF_APPLIED_LEVELS_MADE: &str = indoc! {"
+    class SubclassesOfAppliedLevelsMade = Object new () (
+      class Marker withTag: aTag = Object new (| public tag = aTag. |) ()
+
+      class Tagged label: aLabel = Object new <: Marker withTag: aLabel () ()
+
+      class Subtagged number: aNumber = Tagged label: aNumber (| public number = aNumber. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        Marker withTag: 0.
+        1 to: 2000 do: [:index | sum:: sum + (Subtagged number: index) tag].
+        ^sum
+      )
+    )
+"};
+
+/// A program's subclass of `Array`, instantiated two thousand times:
+/// `Array`'s chain holds the level its `Collection <: IndexedCollection`
+/// adds, whose application `IndexedCollection`'s class object shares.
+const ARRAY_SUBCLASSES_MADE: &str = indoc! {"
+    class ArraySubclassesMade = Object new () (
+      class Row tagged: aTag = Array new (| public tag = aTag. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + (Row tagged: index) tag].
+        ^sum
+      )
+    )
+"};
+
+/// An instantiation of a class whose `<:` clause adds a level, in a loop,
+/// runs in machine code: the cells of its factory, its superclass
+/// initialization and its applied level record the level, which machine
+/// code reads again inline, so that the initializer leaf is called only
+/// before the cells are filled and the bodies compiled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_over_an_applied_level_in_a_loop_calls_no_initializer_leaf() {
+    let profile = profile_of(APPLIED_LEVELS_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(APPLIED_LEVELS_MADE, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2);
+    assert_eq!(run_answer(APPLIED_LEVELS_MADE, true), interpreted);
+}
+
+/// The same for a subclass of such a class, whose superclass
+/// initialization's start is the class over the applied level.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_of_a_subclass_over_an_applied_level_calls_no_initializer_leaf() {
+    let profile = profile_of(SUBCLASSES_OF_APPLIED_LEVELS_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(SUBCLASSES_OF_APPLIED_LEVELS_MADE, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2);
+    assert_eq!(
+        run_answer(SUBCLASSES_OF_APPLIED_LEVELS_MADE, true),
+        interpreted
+    );
+}
+
+/// The same for a program's subclass of `Array`.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_of_an_array_subclass_in_a_loop_calls_no_initializer_leaf() {
+    let profile = profile_of(ARRAY_SUBCLASSES_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(ARRAY_SUBCLASSES_MADE, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2);
+    assert_eq!(run_answer(ARRAY_SUBCLASSES_MADE, true), interpreted);
+}
+
+/// Nine `<:` clauses over three declarations, each level adding a slot:
+/// `Z new` enters `Z`'s own initializer, and each applied level's own
+/// part is entered at the level its clause added, so that every record
+/// holds the levels up to the one it enters and that level's own clause
+/// levels, whose checks it verifies -- three, or the applied level alone
+/// -- however many lie above.
+const NINE_CLAUSES_MADE: &str = indoc! {"
+    class NineClausesMade = Object new () (
+      class A = Object new (| public a ::= 1. |) ()
+      class M1 = Object new (| public m1 ::= 2. |) ()
+      class M2 = Object new (| public m2 ::= 2. |) ()
+      class M3 = Object new (| public m3 ::= 2. |) ()
+      class M4 = Object new (| public m4 ::= 2. |) ()
+      class M5 = Object new (| public m5 ::= 2. |) ()
+      class M6 = Object new (| public m6 ::= 2. |) ()
+      class M7 = Object new (| public m7 ::= 2. |) ()
+      class M8 = Object new (| public m8 ::= 2. |) ()
+      class M9 = Object new (| public m9 ::= 2. |) ()
+      class X = A new <: M1 new <: M2 new <: M3 new (| public x ::= 3. |) ()
+      class Y = X new <: M4 new <: M5 new <: M6 new (| public y ::= 3. |) ()
+      class Z = Y new <: M7 new <: M8 new <: M9 new (| public z ::= 3. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + Z new z].
+        ^sum
+      )
+    )
+"};
+
+/// An instantiation of a class over nine `<:` clauses, in a loop, runs in
+/// machine code: every initializer invocation of the chain hits its cell
+/// inline, the start's application compared and the irregular levels up
+/// to the entered one read again, so that the initializer leaf is called
+/// only before the cells are filled and the bodies compiled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_over_nine_clauses_in_a_loop_calls_no_initializer_leaf() {
+    let profile = profile_of(NINE_CLAUSES_MADE, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 100,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(NINE_CLAUSES_MADE, false);
+    assert_eq!(interpreted, 6000);
+    assert_eq!(run_answer(NINE_CLAUSES_MADE, true), interpreted);
+}
+
+/// T8's shape: eight `<:` clauses over three declarations, each level
+/// adding a slot.
+const EIGHT_CLAUSES_MADE: &str = indoc! {"
+    class EightClausesMade = Object new () (
+      class A = Object new (| public a ::= 1. |) ()
+      class M1 = Object new (| public m1 ::= 2. |) ()
+      class M2 = Object new (| public m2 ::= 2. |) ()
+      class M3 = Object new (| public m3 ::= 2. |) ()
+      class M4 = Object new (| public m4 ::= 2. |) ()
+      class M5 = Object new (| public m5 ::= 2. |) ()
+      class M6 = Object new (| public m6 ::= 2. |) ()
+      class M7 = Object new (| public m7 ::= 2. |) ()
+      class M8 = Object new (| public m8 ::= 2. |) ()
+      class X = A new <: M1 new <: M2 new <: M3 new (| public x ::= 3. |) ()
+      class Y = X new <: M4 new <: M5 new <: M6 new (| public y ::= 3. |) ()
+      class Z = Y new <: M7 new <: M8 new (| public z ::= 3. |) ()
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + Z new z].
+        ^sum
+      )
+    )
+"};
+
+/// An instantiation over eight or nine `<:` clauses, in a loop, runs no
+/// `CheckAppliedClause` in machine code: the record of each invocation
+/// that enters a full initializer verified its checks, and the body's
+/// prologue goes on past them, so that the step leaf, which runs each
+/// check machine code runs, is called only
+/// before the cells are filled and the bodies compiled, where it was
+/// called once per clause per `new`.
+// spec: vm.dispatch.clause-checks-skipped-only-when-verified
+#[test]
+fn an_instantiation_over_eight_or_nine_clauses_runs_no_clause_check_in_machine_code() {
+    for (source, expected) in [(EIGHT_CLAUSES_MADE, 6000), (NINE_CLAUSES_MADE, 6000)] {
+        let profile = profile_of(source, |_| {});
+        let calls = step_calls(&profile);
+        assert!(
+            calls < 100,
+            "the step leaf was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+        assert_eq!(run_answer(source, false), expected);
+        assert_eq!(run_answer(source, true), expected);
+    }
+}
+
+/// A chain of `depth` subclasses, each adding a slot, the deepest made
+/// `iterations` times.
+fn subclass_chain(depth: usize, iterations: usize) -> String {
+    let classes = (0..depth)
+        .map(|level| match level.checked_sub(1) {
+            None => "  class C0 = Object new (| public s0 ::= 0. |) ()".to_owned(),
+            Some(previous) => {
+                format!("  class C{level} = C{previous} new (| public s{level} ::= {level}. |) ()")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    let last = depth - 1;
+    formatdoc! {"
+        class Chain = Object new () (
+        {classes}
+          public run = (
+            | sum ::= 0. |
+            1 to: {iterations} do: [:index | sum:: sum + C{last} new s{last}].
+            ^sum
+          )
+        )
+    "}
+}
+
+/// The own-slots leaf's calls `profile` counted.
+fn own_slots_calls(profile: &Profiled) -> u64 {
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::OwnSlots)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// An instantiation of a class twenty or forty subclasses deep, over
+/// eight `<:` clauses, or a thousand subclasses deep, calls no own-slots
+/// leaf per `new` in machine code: each inherited level's initializer is
+/// entered on a receiver whose own class is another, and its prologue
+/// records the receiver's guard from the receiver's application's
+/// display -- its primary display for the levels at the first
+/// thirty-two depths, a walk of jump pointers for the deeper ones -- where it once
+/// left the first own-slot access to the leaf, a call per inherited level
+/// per `new`.
+// spec: vm.dispatch.class-chain-is-application-chain
+// spec: vm.machine.own-slot-access-guarded
+#[test]
+fn an_instantiation_of_a_deep_chain_calls_no_own_slots_leaf() {
+    let twenty = subclass_chain(20, 2000);
+    let forty = subclass_chain(40, 2000);
+    let thousand = subclass_chain(1001, 40);
+    for (source, expected, bound) in [
+        (twenty.as_str(), 38_000, 100),
+        (forty.as_str(), 78_000, 200),
+        (EIGHT_CLAUSES_MADE, 6000, 100),
+        (thousand.as_str(), 40_000, 5000),
+    ] {
+        let profile = profile_of(source, |_| {});
+        let calls = own_slots_calls(&profile);
+        assert!(
+            calls < bound,
+            "the own-slots leaf was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+        assert_eq!(run_answer(source, false), expected);
+        assert_eq!(run_answer(source, true), expected);
+    }
+}
+
+/// A class over forty `<:` clauses, no level of which runs code: `X new`
+/// passes the whole chain to its top, every clause's level read again.
+fn forty_clauses_passed() -> String {
+    let mixins: String = (1..=40)
+        .map(|number| format!("  class M{number} = Object new () ()\n"))
+        .collect();
+    let clauses: String = (1..=40)
+        .map(|number| format!(" <: M{number} new"))
+        .collect();
+    formatdoc! {"
+        class FortyClausesPassed = Object new () (
+        {mixins}  class X = Object new{clauses} () ()
+
+          public run = (
+            | count ::= 0. |
+            1 to: 2000 do: [:index | X new == nil ifFalse: [count:: count + 1]].
+            ^count
+          )
+        )
+    "}
+}
+
+/// A pass over forty irregular levels runs in machine code: the cell's
+/// walk holds all forty, which machine code reads again inline, so that
+/// the initializer leaf is called only before the cell is filled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn a_pass_over_forty_clauses_in_a_loop_calls_no_initializer_leaf() {
+    let source = forty_clauses_passed();
+    let profile = profile_of(&source, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(&source, false);
+    assert_eq!(interpreted, 2000);
+    assert_eq!(run_answer(&source, true), interpreted);
+}
+
+/// A nested class whose superclass is its enclosing object's slot, over
+/// the first `width` of five bases, the enclosing objects taken in turn:
+/// each of its initializer invocations starts at as many applications.
+fn nested_over_bases(width: usize) -> String {
+    formatdoc! {"
+        class NestedOverBases = Object new () (
+          class B1 = Object new (| public b ::= 1. |) ()
+          class B2 = Object new (| public b ::= 2. |) ()
+          class B3 = Object new (| public b ::= 3. |) ()
+          class B4 = Object new (| public b ::= 4. |) ()
+          class B5 = Object new (| public b ::= 5. |) ()
+          class Outer withBase: aBase = Object new (| public base = aBase. |) (
+            class N = base new (| public n ::= 1. |) ()
+
+            public make = (
+              ^N new b
+            )
+          )
+
+          public run = (
+            |
+              bases = {{B1. B2. B3. B4. B5}}.
+              outers = Array new: {width}.
+              sum ::= 0.
+            |
+            1 to: {width} do: [:index | outers at: index put: (Outer withBase: (bases at: index))].
+            1 to: 2000 do: [:index | sum:: sum + (outers at: (index rem: {width}) + 1) make].
+            ^sum
+          )
+        )
+    "}
+}
+
+/// The sum `nested_over_bases(width)`'s `run` answers: the `b` of the
+/// base each turn takes, its number.
+fn bases_sum(width: i64) -> i64 {
+    (1..=2000).map(|index| index % width + 1).sum()
+}
+
+/// A nested class over two and over three bases taken in turn runs in
+/// machine code: each initializer cell holds a record for each base's
+/// application, compared in order, so that the initializer leaf is
+/// called only before the cells are filled and the bodies compiled.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_over_alternating_bases_calls_no_initializer_leaf() {
+    for width in [2u8, 3] {
+        let source = nested_over_bases(usize::from(width));
+        let profile = profile_of(&source, |_| {});
+        let calls = initializer_calls(&profile);
+        assert!(
+            calls < 50,
+            "over {width} bases the leaf was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+        let interpreted = run_answer(&source, false);
+        assert_eq!(interpreted, bases_sum(i64::from(width)));
+        assert_eq!(run_answer(&source, true), interpreted);
+    }
+}
+
+/// Over five bases, more than a cell holds records for, the cells turn
+/// megamorphic, as a send's site does past its polymorphic block: every
+/// invocation is decided by the initializer leaf, none overwrites a
+/// record, and the answer is the interpreter's.
+// spec: vm.dispatch.cache-records-lookup
+#[test]
+fn an_instantiation_over_more_bases_than_a_cell_holds_is_decided_every_time() {
+    let source = nested_over_bases(5);
+    let profile = profile_of(&source, |_| {});
+    let calls = initializer_calls(&profile);
+    assert!(
+        calls >= 2 * 2000 - 100,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(&source, false);
+    assert_eq!(interpreted, bases_sum(5));
+    assert_eq!(run_answer(&source, true), interpreted);
+}
+
+/// The calls of the row `selector`'s mirror method leaf `profile` counted.
+fn mirror_method_calls(profile: &Profiled, selector: &str) -> u64 {
+    let name = format!("mirror-method:{selector}");
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind.name() == name)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// `nil` compared in a loop runs in machine code: the row's stub answers
+/// for a `nil` receiver and an argument that is no future and no instance
+/// of `UndefinedObject` but `nil` itself, so that the mirror method leaf
+/// is called only before the loop's bodies are compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn nil_compared_in_a_loop_calls_no_leaf() {
+    let profile = profile_of(NIL_COMPARED, |_| {});
+    let calls = mirror_method_calls(&profile, "value:sameAs:ifFail:");
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(NIL_COMPARED, false);
+    assert_eq!(interpreted, 6000);
+    assert_eq!(run_answer(NIL_COMPARED, true), interpreted);
+}
+
+/// Objects compared by `==` and symbols by `=`, two thousand turns:
+/// `Object>>==`'s fast path is the row `object:identicalTo:ifFail:`, and
+/// `Symbol>>=`'s the row `symbol:equals:ifFail:`.
+const IDENTITY_AND_SYMBOLS_COMPARED: &str = indoc! {"
+    class IdentityAndSymbolsCompared = Object new () (
+      class Thing = Object new () ()
+
+      identical: left to: right = (
+        ^left == right.
+      )
+
+      symbol: left equals: right = (
+        ^left = right.
+      )
+
+      compare: thing with: other = (
+        | count ::= 0. |
+        (identical: thing to: thing) ifTrue: [count:: count + 1].
+        (identical: thing to: other) ifTrue: [count:: count + 2].
+        (identical: thing to: 3) ifTrue: [count:: count + 4].
+        (symbol: #forward equals: #forward) ifTrue: [count:: count + 8].
+        (symbol: #forward equals: #backward) ifTrue: [count:: count + 16].
+        (symbol: #forward equals: 'forward') ifTrue: [count:: count + 32].
+        (symbol: #forward equals: nil) ifTrue: [count:: count + 64].
+        ^count.
+      )
+
+      public run = (
+        |
+          thing = Thing new.
+          other = Thing new.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | sum:: sum + (compare: thing with: other)].
+        ^sum.
+      )
+    )
+"};
+
+/// Objects compared by `==` and symbols by `=` in a loop run in machine
+/// code: the rows' stubs answer for every argument that is no future, so
+/// that neither mirror method leaf is called after the loop's bodies are
+/// compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn identity_and_symbol_equality_call_no_leaf() {
+    let profile = profile_of(IDENTITY_AND_SYMBOLS_COMPARED, |_| {});
+    for selector in ["object:identicalTo:ifFail:", "symbol:equals:ifFail:"] {
+        let calls = mirror_method_calls(&profile, selector);
+        assert!(
+            calls < 50,
+            "the leaf of {selector} was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+    }
+    let interpreted = run_answer(IDENTITY_AND_SYMBOLS_COMPARED, false);
+    assert_eq!(interpreted, 18000);
+    assert_eq!(run_answer(IDENTITY_AND_SYMBOLS_COMPARED, true), interpreted);
+}
+
+/// An Array's, a String's and a Symbol's sizes and a String's elements,
+/// a byte string's and one of code points above 255, two thousand turns:
+/// `Array>>size`'s fast path is the row `collectionSize:ifFail:`,
+/// `String>>size`'s `stringSize:ifFail:` and `String>>at:`'s
+/// `string:at:ifFail:`.
+const SIZES_AND_STRING_ELEMENTS: &str = indoc! {"
+    class SizesAndStringElements = Object new () (
+      sizeOf: collection = (
+        ^collection size.
+      )
+
+      element: index of: text = (
+        ^text at: index.
+      )
+
+      measure: array text: text wide: wide = (
+        ^(sizeOf: array)
+            + (sizeOf: text)
+            + (sizeOf: wide)
+            + (sizeOf: #forward)
+            + (element: 1 of: text)
+            + (element: 7 of: text)
+            + (element: 1 of: wide)
+            + (element: 3 of: wide)
+            + (element: 2 of: #forward).
+      )
+
+      public run = (
+        |
+          array = Array new: 5.
+          text = 'forward'.
+          wide = 'ΩmΣ'.
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index | sum:: sum + (measure: array text: text wide: wide)].
+        ^sum.
+      )
+    )
+"};
+
+/// An Array's, a String's and a Symbol's sizes and a String's elements
+/// read in a loop run in machine code: the rows' stubs answer for every
+/// receiver of the row's format and every index in range, so that no
+/// mirror method leaf is called after the loop's bodies are compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn sizes_and_string_elements_call_no_leaf() {
+    let profile = profile_of(SIZES_AND_STRING_ELEMENTS, |_| {});
+    for selector in [
+        "collectionSize:ifFail:",
+        "stringSize:ifFail:",
+        "string:at:ifFail:",
+    ] {
+        let calls = mirror_method_calls(&profile, selector);
+        assert!(
+            calls < 50,
+            "the leaf of {selector} was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+    }
+    let interpreted = run_answer(SIZES_AND_STRING_ELEMENTS, false);
+    // 5 + 7 + 3 + 7 + $f + $d + Ω + Σ + $o, two thousand times.
+    assert_eq!(
+        interpreted,
+        2000 * (5 + 7 + 3 + 7 + 102 + 100 + 937 + 931 + 111)
+    );
+    assert_eq!(run_answer(SIZES_AND_STRING_ELEMENTS, true), interpreted);
+}
+
+/// The `SmallInteger` bit operations, `\\` and `abs`, two thousand turns:
+/// `Integer`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and
+/// `abs` each have a mirror row for their fast path, and each call here
+/// takes the case the row's stub answers -- two `SmallInteger`s, a shift
+/// that stays in the range, a divisor that is not zero.
+const INTEGER_ROWS: &str = indoc! {"
+    class IntegerRows = Object new () (
+      and: left with: right = (
+        ^left bitAnd: right.
+      )
+
+      or: left with: right = (
+        ^left bitOr: right.
+      )
+
+      xor: left with: right = (
+        ^left bitXor: right.
+      )
+
+      shift: value left: count = (
+        ^value << count.
+      )
+
+      shift: value right: count = (
+        ^value >> count.
+      )
+
+      modulo: left by: right = (
+        ^left \\\\ right.
+      )
+
+      absolute: value = (
+        ^value abs.
+      )
+
+      combine: index = (
+        ^(and: index with: 12)
+            + (or: index with: 3)
+            + (xor: index with: 5)
+            + (shift: index left: 2)
+            + (shift: index right: 1)
+            + (modulo: index - 1000 by: 7)
+            + (absolute: 1000 - index).
+      )
+
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index | sum:: sum + (combine: index)].
+        ^sum.
+      )
+    )
+"};
+
+/// The `SmallInteger` bit operations, `\\` and `abs` in a loop run in
+/// machine code: the rows' stubs answer for two `SmallInteger`s, so that
+/// no mirror method leaf is called after the loop's bodies are compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn bit_operations_call_no_leaf() {
+    let profile = profile_of(INTEGER_ROWS, |_| {});
+    for selector in [
+        "integer:bitAnd:ifFail:",
+        "integer:bitOr:ifFail:",
+        "integer:bitXor:ifFail:",
+        "integer:shiftLeft:ifFail:",
+        "integer:shiftRight:ifFail:",
+        "integer:modulo:ifFail:",
+        "integerAbsolute:ifFail:",
+    ] {
+        let calls = mirror_method_calls(&profile, selector);
+        assert!(
+            calls < 50,
+            "the leaf of {selector} was called {calls} times: {:?}",
+            counted(&profile.events)
+        );
+    }
+    let expected: i64 = (1..=2000_i64)
+        .map(|index| {
+            (index & 12)
+                + (index | 3)
+                + (index ^ 5)
+                + (index << 2)
+                + (index >> 1)
+                + (index - 1000).rem_euclid(7)
+                + (1000 - index).abs()
+        })
+        .sum();
+    let interpreted = run_answer(INTEGER_ROWS, false);
+    assert_eq!(interpreted, expected);
+    assert_eq!(run_answer(INTEGER_ROWS, true), interpreted);
+}
+
+/// A String, a Symbol, a `LargeInteger` and a boxed `Float` literal
+/// loaded two thousand times at one site each.
+const LITERALS_LOADED: &str = indoc! {"
+    class LiteralsLoaded = Object new () (
+      public run = (
+        | sum ::= 0. |
+        1 to: 2000 do: [:index |
+          sum:: sum + 'abc' size + #forward size
+            + (100000000000000000000 - 99999999999999999999).
+          1.0e300 > 0.0 ifTrue: [sum:: sum + 1].
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// The step leaf's calls `profile` counted.
+fn step_calls(profile: &Profiled) -> u64 {
+    counted(&profile.events)
+        .iter()
+        .filter(|counted| counted.kind == ProfileKind::Step)
+        .map(|counted| counted.count)
+        .sum()
+}
+
+/// A literal loaded in a loop runs in machine code: each `LoadLiteral`'s
+/// template reads the literal's one object from its row, so that the step
+/// leaf, the template's miss, is called only before the rows are filled.
+// spec: bytecode.instruction.load-literal
+#[test]
+fn a_string_literal_in_a_loop_calls_no_step_leaf() {
+    let profile = profile_of(LITERALS_LOADED, |_| {});
+    let calls = step_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(LITERALS_LOADED, false);
+    assert_eq!(interpreted, 2000 * (3 + 7 + 1 + 1));
+    assert_eq!(run_answer(LITERALS_LOADED, true), interpreted);
+}
+
+/// An instantiation over a chain forty subclasses deep calls no own-slots
+/// leaf in optimized code either: every initializer of the chain is
+/// optimized, a copy per receiver application entered through the
+/// prologue every compiled initializer shares, which records the guard
+/// from the receiver's display, and the plan inlines no initializer
+/// invocation, so no inlined scope resets a guard the leaf would then
+/// record.
+// spec: vm.dispatch.class-chain-is-application-chain
+// spec: vm.machine.own-slot-access-guarded
+#[test]
+fn an_optimized_instantiation_of_a_deep_chain_calls_no_own_slots_leaf() {
+    let forty = subclass_chain(40, 2000);
+    let profile = profile_of(&forty, |interpreter| interpreter.set_optimize_stress(true));
+    let calls = own_slots_calls(&profile);
+    assert!(
+        calls < 200,
+        "the own-slots leaf was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+}

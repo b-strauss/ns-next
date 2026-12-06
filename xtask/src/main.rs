@@ -52,7 +52,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   caches               every golden with a two-entry global cache (profile caches)
   memory               ns-memory's clippy for Linux, macOS and Windows on ARM
   benchmarks           the benchmark programs verified at full size (profile benchmarks-verify)
-  stress               the suite under the sixteen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode
+  stress               the suite under the seventeen stress modes and without the JIT, the unreached tests left out, then run-corpus plain and under each mode
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
@@ -63,7 +63,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
 
 /// The stress switches the runtime reads in a debug build
 /// (`docs/design/README.md`, "Gates").
-const STRESS_MODES: [&str; 16] = [
+const STRESS_MODES: [&str; 17] = [
     "MOVES",
     "CACHES",
     "COLLECT",
@@ -80,6 +80,7 @@ const STRESS_MODES: [&str; 16] = [
     "BREAKPOINTS",
     "STEP",
     "INSTALL",
+    "SWITCH",
 ];
 
 /// The suite run beside the stress modes with the JIT off: every other
@@ -151,7 +152,9 @@ fn stress_suite_arguments(
 /// How long each stress suite's tests ran, summed, in seconds, in the
 /// stress group's run of 2026-11-30 on the development machine's 24 cores
 /// (each suite at the threads these weights gave before; `.temp/stress-<MODE>.log`):
-/// the weights by which `stress_threads` shares the threads out. Only
+/// the weights by which `stress_threads` shares the threads out, but
+/// `SWITCH`'s, scaled from `OPTIMIZE`'s by the two suites' wall times
+/// run alone on every thread on 2026-12-05 (31.2 s against 29.9 s). Only
 /// their ratios matter; a mode missing here weighs as the heaviest.
 const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
     ("MOVES", 1577),
@@ -170,16 +173,17 @@ const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
     ("BREAKPOINTS", 555),
     ("STEP", 1144),
     ("INSTALL", 403),
+    ("SWITCH", 418),
     ("NO_JIT", 380),
 ];
 
 /// The test threads each of the stress group's suites `modes` takes, in
 /// their order, out of a budget of the machine's `threads` rounded up to
 /// a multiple of the suites. The suites run at once: at the profile's 18
-/// threads apiece sixteen suites put 288 test processes on 24 cores, and
-/// a test that waits on a process it started -- a debug agent's
-/// connection, a language server's answer -- stalled past its wall-clock
-/// bound. An even share left the short suites' cores idle while the long
+/// threads apiece the eighteen suites would put 324 test processes on 24
+/// cores, and at 288 a test that waits on a process it started -- a debug
+/// agent's connection, a language server's answer -- stalled past its
+/// wall-clock bound. An even share left the short suites' cores idle while the long
 /// ones ran on, so each suite starts with one thread and every further
 /// thread goes to the suite whose measured length per thread is the
 /// longest (`STRESS_SUITE_SECONDS`).
@@ -1908,8 +1912,8 @@ mod tests {
     }
 
     #[test]
-    fn the_stress_group_runs_sixteen_modes() {
-        assert_eq!(STRESS_MODES.len(), 16);
+    fn the_stress_group_runs_seventeen_modes() {
+        assert_eq!(STRESS_MODES.len(), 17);
         for mode in [
             "JIT",
             "EXIT",
@@ -1921,6 +1925,7 @@ mod tests {
             "BREAKPOINTS",
             "STEP",
             "INSTALL",
+            "SWITCH",
         ] {
             assert!(STRESS_MODES.contains(&mode), "no stress mode {mode}");
         }
@@ -2008,7 +2013,7 @@ mod tests {
             );
         }
         let shares = stress_threads(&modes, 24);
-        assert_eq!(shares.iter().sum::<usize>(), 34);
+        assert_eq!(shares.iter().sum::<usize>(), 36);
         assert!(shares.iter().all(|threads| *threads >= 1));
         let collect = modes
             .iter()

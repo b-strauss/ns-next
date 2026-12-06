@@ -40,8 +40,12 @@ pub(crate) struct BodyMetadata {
     /// argument, inlined or not, in emission order: what a step out of
     /// such a block leaves (`docs/design/debugger.md`, decision 17).
     pub(crate) block_sends: Box<[BlockSendEntry]>,
-    /// The body's own variables first (parameters, then temporaries, in
-    /// resolver order), then each enclosing scope's, outward.
+    /// The temporaries of the inlined blocks the body lowers, each block's
+    /// in scope over its own instructions only, the innermost block's
+    /// first; then the body's own variables (parameters, then temporaries,
+    /// in resolver order); then each enclosing scope's, outward, an
+    /// enclosing frame's inlined blocks around the body before its own.
+    /// What a frame shows is `variables_at` its program counter.
     pub(crate) variables: Box<[VariableEntry]>,
     /// Where a factory's frame stands: its class header's factory message
     /// pattern, or the class's name for a header that writes none, in the
@@ -170,9 +174,22 @@ pub(crate) fn declared_variables(
         .collect()
 }
 
-/// A named variable in scope over the whole body: an inlined block
-/// declares none, so every variable a body names is in scope from its
-/// start, `nil` until written (decision 13).
+impl BodyMetadata {
+    /// The variables a frame of the body shows while it stands at
+    /// `program_counter`: every one in scope there, in the table's order,
+    /// so that the first of a name is the innermost.
+    pub(crate) fn variables_at(&self, program_counter: u32) -> Vec<&VariableEntry> {
+        self.variables
+            .iter()
+            .filter(|entry| entry.in_scope_at(program_counter))
+            .collect()
+    }
+}
+
+/// A named variable: one the body or an enclosing scope declares, in
+/// scope over the whole body from its start, `nil` until written (decision
+/// 13), or the temporary of a block the body lowers inline, in scope over
+/// that block's instructions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct VariableEntry {
     pub(crate) name: Symbol,
@@ -205,6 +222,34 @@ pub(crate) struct VariableEntry {
     /// and refused whenever that list is non-empty if the declaring frame
     /// no longer runs.
     pub(crate) copied_by: Box<[u32]>,
+    /// The instructions over which an inlined block's temporary is in
+    /// scope: from the first after the block's start, which sets it afresh,
+    /// to the block's end, the end included, which a frame waiting on a
+    /// send that ends the block stands at. `None` for every other variable,
+    /// in scope over the whole body.
+    pub(crate) scope: Option<Range<u32>>,
+    /// Whether the variable is shown only while the frame `depth` hops
+    /// out runs and stands where its own entry for the same place is in
+    /// scope (`stack::shown_variables`): a temporary of an inlined block
+    /// that frame lowers and this body was not handed, read in that
+    /// frame's own register or vector, which hold whichever evaluation of
+    /// the block runs now. The frame evaluates the block at most once per
+    /// activation -- in none of its inlined loops, and as no loop's
+    /// condition or body -- so while it stands in the block that
+    /// evaluation is the one this body was made in. An entry of the same
+    /// name whose place is `VariablePlace::Nowhere` follows such entries,
+    /// and claims the name where they are not shown. False for every
+    /// other variable.
+    pub(crate) while_its_block_runs: bool,
+}
+
+impl VariableEntry {
+    /// Whether a frame standing at `program_counter` shows the variable.
+    pub(crate) fn in_scope_at(&self, program_counter: u32) -> bool {
+        self.scope
+            .as_ref()
+            .is_none_or(|range| range.start <= program_counter && program_counter <= range.end)
+    }
 }
 
 /// Where a frame of the body reads a variable.
@@ -216,6 +261,15 @@ pub(crate) enum VariablePlace {
     Outer { hops: u16, register: u16 },
     /// In a slot of an indirection vector.
     Vector { vector: VectorHolder, slot: u16 },
+    /// Nowhere the frame may read it: a temporary of an inlined block an
+    /// enclosing frame lowers, which this body was not handed and which
+    /// the frame's register holds for another evaluation than the one this
+    /// body was made in -- or may, past the entries for it this body shows
+    /// only while that frame stands in the block
+    /// (`VariableEntry::while_its_block_runs`). It claims the name, shown
+    /// as not available and refused to an evaluation, so that no variable
+    /// further out of the same name stands in for it.
+    Nowhere,
 }
 
 /// The register an indirection vector is read from.
@@ -225,6 +279,25 @@ pub(crate) enum VectorHolder {
     Outer { hops: u16, register: u16 },
 }
 
+/// Where the lowering lowered one item of an inline block -- a
+/// temporary's initializer, a simultaneous temporary's resolution, a
+/// statement -- in one of its copies: measured by the lowerer around the
+/// item's lowering (`Lowerer::lower_inline_items`), as it measures a
+/// body's own statements for `statement_program_counter`, not by the
+/// collector's statement starts it is the ground truth for. Kept only by
+/// a collector of the metadata oracle (`check_debug_metadata`), never in
+/// a body's tables or its code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ItemRange {
+    /// The inline block's span.
+    pub(crate) block: Span,
+    /// The item's span, its statement's in the debugger's metadata.
+    pub(crate) span: Span,
+    /// The instructions the item was lowered to in this copy, from its
+    /// first to the one after its last.
+    pub(crate) instructions: Range<u32>,
+}
+
 /// What one compilation collected, each body's tables keyed by the body
 /// (`EncodedBody::identity`), so that a family's blocks, which the
 /// compilation hands back only inside their creators' `MakeClosure`s, are
@@ -232,11 +305,48 @@ pub(crate) enum VectorHolder {
 #[derive(Default)]
 pub(crate) struct MetadataCollector {
     bodies: RefCell<HashMap<usize, BodyMetadata>>,
+    /// Each body's inline items' ranges, keyed as `bodies`, where the
+    /// collector keeps them (`keeping_item_ranges`): the oracle's alone.
+    item_ranges: Option<RefCell<HashMap<usize, Box<[ItemRange]>>>>,
 }
 
 impl MetadataCollector {
     pub(crate) fn new() -> MetadataCollector {
         MetadataCollector::default()
+    }
+
+    /// A collector that keeps each body's inline items' ranges beside its
+    /// tables, for the metadata oracle.
+    pub(crate) fn keeping_item_ranges() -> MetadataCollector {
+        MetadataCollector {
+            item_ranges: Some(RefCell::default()),
+            ..MetadataCollector::default()
+        }
+    }
+
+    /// Whether the collector keeps the inline items' ranges: the
+    /// lowerer measures them only for one that does.
+    pub(crate) fn keeps_item_ranges(&self) -> bool {
+        self.item_ranges.is_some()
+    }
+
+    /// Records `ranges` as the inline items' ranges of `code`, which was
+    /// just compiled, where the collector keeps them.
+    pub(crate) fn record_item_ranges(&self, code: &CompiledCode, ranges: Vec<ItemRange>) {
+        if let Some(item_ranges) = &self.item_ranges {
+            item_ranges
+                .borrow_mut()
+                .insert(code.body().identity(), ranges.into());
+        }
+    }
+
+    /// The inline items' ranges of `code`, taken out of the collector;
+    /// `None` where it keeps none or did not compile `code`.
+    pub(crate) fn take_item_ranges(&self, code: &CompiledCode) -> Option<Box<[ItemRange]>> {
+        self.item_ranges
+            .as_ref()?
+            .borrow_mut()
+            .remove(&code.body().identity())
     }
 
     /// Records `metadata` as the tables of `code`, which was just
@@ -260,6 +370,9 @@ impl MetadataCollector {
         let mut pending = vec![Rc::clone(block)];
         while let Some(body) = pending.pop() {
             bodies.remove(&body.body().identity());
+            if let Some(item_ranges) = &self.item_ranges {
+                item_ranges.borrow_mut().remove(&body.body().identity());
+            }
             pending.extend(
                 body.body()
                     .created_blocks()
@@ -274,6 +387,12 @@ impl MetadataCollector {
         let mut bodies = self.bodies.borrow_mut();
         if let Some(metadata) = bodies.remove(&from.body().identity()) {
             bodies.insert(onto.body().identity(), metadata);
+        }
+        if let Some(item_ranges) = &self.item_ranges {
+            let mut item_ranges = item_ranges.borrow_mut();
+            if let Some(ranges) = item_ranges.remove(&from.body().identity()) {
+                item_ranges.insert(onto.body().identity(), ranges);
+            }
         }
     }
 

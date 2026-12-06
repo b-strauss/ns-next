@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use ns_syntax::{Span, ast};
 
-use super::{BodyMetadata, MetadataCollector, VariableEntry, VariablePlace, address};
+use super::{BodyMetadata, ItemRange, MetadataCollector, VariableEntry, VariablePlace, address};
 use crate::Symbol;
 use crate::bytecode::{CompiledCode, compiles_alike};
 use crate::compiler::Lowering;
@@ -64,6 +64,10 @@ pub(crate) type PairedBodies = Vec<(Rc<CompiledCode>, Option<Rc<BodyMetadata>>)>
 /// was compiled from, which every span of the metadata counts in.
 pub(crate) struct LevelAgain {
     pub(crate) pairs: PairedBodies,
+    /// The inline items' ranges of each running body paired alike, by its
+    /// address, where the level was compiled again by a collector that
+    /// keeps them (`compile_level_checked`): the oracle's ground truth.
+    pub(crate) item_ranges: HashMap<usize, Rc<[ItemRange]>>,
     pub(crate) factory: FactoryAgain,
     pub(crate) text: Rc<str>,
 }
@@ -93,6 +97,7 @@ impl FactoryAgain {
 /// `None` when the module has no text, or the text does not parse, resolve
 /// or hold the declaration -- an image's text is untrusted, so none of them
 /// panics.
+#[cfg(test)]
 pub(crate) fn compile_level_again(
     mutator: &mut Mutator<'_>,
     running: &Rc<Mixin>,
@@ -121,6 +126,36 @@ pub(crate) fn compile_level_in(
     running: &Rc<Mixin>,
     lowering: Lowering,
     text: Option<String>,
+) -> Option<(LevelAgain, Mixin)> {
+    compile_level_collecting(mutator, running, lowering, text, MetadataCollector::new())
+}
+
+/// `compile_level`, keeping beside the pairs the inline items' ranges of
+/// each body paired alike, measured by the lowering
+/// (`super::ItemRange`): what the metadata oracle holds each inline
+/// statement's record to.
+pub(crate) fn compile_level_checked(
+    mutator: &mut Mutator<'_>,
+    running: &Rc<Mixin>,
+    lowering: Lowering,
+) -> Option<LevelAgain> {
+    compile_level_collecting(
+        mutator,
+        running,
+        lowering,
+        None,
+        MetadataCollector::keeping_item_ranges(),
+    )
+    .map(|(level, _)| level)
+}
+
+/// `compile_level_in` through `collector`.
+fn compile_level_collecting(
+    mutator: &mut Mutator<'_>,
+    running: &Rc<Mixin>,
+    lowering: Lowering,
+    text: Option<String>,
+    collector: MetadataCollector,
 ) -> Option<(LevelAgain, Mixin)> {
     let instance_id = declaration_id(mutator, running)?;
     let (module_root, path) = mutator.path_from_module_root(instance_id);
@@ -155,7 +190,6 @@ pub(crate) fn compile_level_in(
     };
     let root = &resolved.module.root_class;
     let declaration = find_declaration(root, &path)?;
-    let collector = MetadataCollector::new();
     let fresh = mutator.mixin_level(
         declaration,
         root,
@@ -170,6 +204,8 @@ pub(crate) fn compile_level_in(
     let mut pairing = Pairing {
         collector: &collector,
         taken: HashMap::new(),
+        taken_ranges: HashMap::new(),
+        item_ranges: HashMap::new(),
         seen: HashSet::new(),
         factory: &factory,
         pairs: Vec::new(),
@@ -189,9 +225,11 @@ pub(crate) fn compile_level_in(
         }
     }
     let pairs = pairing.pairs;
+    let item_ranges = pairing.item_ranges;
     Some((
         LevelAgain {
             pairs,
+            item_ranges,
             factory,
             text: module_text,
         },
@@ -244,6 +282,8 @@ pub(crate) fn compile_unloaded_level(
     let mut pairing = Pairing {
         collector: &collector,
         taken: HashMap::new(),
+        taken_ranges: HashMap::new(),
+        item_ranges: HashMap::new(),
         seen: HashSet::new(),
         factory: &factory,
         pairs: Vec::new(),
@@ -410,6 +450,8 @@ fn factory_again(declaration: &ast::ClassDeclaration) -> FactoryAgain {
                 depth: 0,
                 place: VariablePlace::Register(u16::try_from(position).ok()?),
                 copied_by: Box::new([]),
+                scope: None,
+                while_its_block_runs: false,
             })
         })
         .collect();
@@ -451,6 +493,12 @@ struct Pairing<'level> {
     /// mixin may hold one body in two fields (a full initializer that is
     /// its own part), and the collector answers its tables only once.
     taken: HashMap<usize, Option<Rc<BodyMetadata>>>,
+    /// Each body compiled again whose inline items' ranges were taken, by
+    /// address, as `taken`.
+    taken_ranges: HashMap<usize, Option<Rc<[ItemRange]>>>,
+    /// The inline items' ranges of each running body paired alike, by
+    /// its address (`LevelAgain::item_ranges`).
+    item_ranges: HashMap<usize, Rc<[ItemRange]>>,
     /// Each running body already paired, by address.
     seen: HashSet<usize>,
     factory: &'level FactoryAgain,
@@ -518,6 +566,9 @@ impl Pairing<'_> {
                 continue;
             }
             let metadata = again.as_ref().and_then(|again| self.take(again));
+            if let Some(ranges) = again.as_ref().and_then(|again| self.take_ranges(again)) {
+                self.item_ranges.insert(address(&running), ranges);
+            }
             let metadata = match (metadata, header) {
                 (Some(metadata), Some(header)) if address(&running) == root => {
                     Some(Rc::new(BodyMetadata {
@@ -541,6 +592,14 @@ impl Pairing<'_> {
             }
             self.pairs.push((running, metadata));
         }
+    }
+
+    /// The inline items' ranges collected for `again`, once per body.
+    fn take_ranges(&mut self, again: &Rc<CompiledCode>) -> Option<Rc<[ItemRange]>> {
+        self.taken_ranges
+            .entry(address(again))
+            .or_insert_with(|| self.collector.take_item_ranges(again).map(Rc::from))
+            .clone()
     }
 
     /// The tables collected for `again`, once per body.

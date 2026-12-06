@@ -34,11 +34,13 @@ use std::rc::Rc;
 mod application_ids;
 mod compaction;
 mod frames;
+pub(crate) mod layout;
 #[cfg(test)]
 pub(crate) use frames::with_stack_reservation;
 mod header;
 mod ids;
 pub(crate) mod limits;
+mod literal_rows;
 #[cfg(ns_jit)]
 mod machine_entries;
 pub(crate) mod machine_words;
@@ -63,7 +65,8 @@ use compaction::{Shift, ShiftedRegion};
 use frames::{FrameFlags, FrameStack, frame_header, kind_tag};
 pub(crate) use header::IDENTITY_HASH_LIMIT;
 use header::{Format, Header, MAX_AGE, WORD_COUNT_OVERFLOW};
-pub(crate) use ids::{DispatchIdAllocator, FreeIndices};
+pub(crate) use ids::{DispatchIdAllocator, FreeIndices, FreeRanges};
+pub(crate) use literal_rows::LiteralBaseCache;
 use machine_words::{MachineWord, MachineWords};
 pub use object::Element;
 pub(crate) use object::{ByteArrayData, ByteArrayDataMut};
@@ -878,6 +881,15 @@ pub(crate) struct MachineLayout {
     /// A class object's application field's displacement from its offset
     /// (`Heap::class_application_word`).
     pub(crate) application_displacement: i32,
+    /// A class object's applied-clause field's displacement from its
+    /// offset (`Heap::class_applied_clause_word`).
+    pub(crate) applied_clause_displacement: i32,
+    /// A class object's named-class field's displacement from its offset
+    /// (`Heap::class_named`).
+    pub(crate) named_class_displacement: i32,
+    /// A class object's this-class field's displacement from its offset
+    /// (`Heap::class_this_class`), which names a metaclass's class.
+    pub(crate) this_class_displacement: i32,
     /// A word's tag bits, 0 for an object.
     pub(crate) tag_mask: i32,
     /// A `SmallInteger`'s tag bit.
@@ -961,6 +973,21 @@ pub(crate) struct MachineLayout {
     pub(crate) application_value_slots_flag: i32,
     /// A row's instance header word's displacement from the row.
     pub(crate) application_instance_header_displacement: i32,
+    /// A row's display length's displacement from the row.
+    pub(crate) application_length_displacement: i32,
+    /// A row's own application word's displacement from the row.
+    pub(crate) application_own_word_displacement: i32,
+    /// A row's superclass application word's displacement from the row.
+    pub(crate) application_parent_displacement: i32,
+    /// A row's jump pointer's displacement from the row.
+    pub(crate) application_jump_displacement: i32,
+    /// A row's jump length's displacement from the row.
+    pub(crate) application_jump_length_displacement: i32,
+    /// The displacement from a row of its primary display's entry at
+    /// depth 0, the entry at depth `d` lying `d` words past it.
+    pub(crate) application_display_displacement: i32,
+    /// How many ancestors a primary display holds at most.
+    pub(crate) application_primary_length: i32,
     /// The header word's format bits of a class object, under
     /// `instance_format_bits`.
     pub(crate) class_format: i32,
@@ -978,6 +1005,18 @@ pub(crate) struct MachineLayout {
     /// offset (`Heap::class_has_value_refusal`): nil for a class whose
     /// instantiation nothing refuses there.
     pub(crate) value_class_refusal_displacement: i32,
+    /// A String's and a Symbol's formats, each as a mask of the header
+    /// word and the bits it leaves for that format (`header::STRING_FORMATS`),
+    /// the formats `Heap::is_string` takes.
+    pub(crate) string_formats: [(i32, i32); 2],
+    /// For each of `string_formats`, in its order, how far 1 is shifted
+    /// to be the code points one data word holds, and the mask of the
+    /// unused units' count, once shifted down by `unused_bytes_shift`
+    /// (`PackedString::new`'s size, `Header::unused`).
+    pub(crate) string_units: [(u8, i32); 2],
+    /// The builtin field's word of the class `Symbol` (`Heap::class_builtin`),
+    /// which `Heap::is_symbol` asks of an object's class.
+    pub(crate) symbol_builtin_word: i32,
     /// A frame object's fixed fields' displacements from its offset
     /// (`object.rs`'s `frame_field`), which `MakeClosure` fills in machine
     /// code as `Heap::reify` fills them (`jit::closures`).
@@ -1662,7 +1701,7 @@ fn copy_registers_out(
     start: usize,
     offset: usize,
     end: usize,
-    dead: &[Range<u16>],
+    dead: impl IntoIterator<Item = Range<u16>>,
     fields: &mut [u64],
 ) -> bool {
     let argument_count = offset - start;
@@ -1704,9 +1743,9 @@ impl ActivationStack {
     /// An empty stack in a reservation of its own, or running out of
     /// memory when the operating system grants no address space, as the
     /// object space does.
-    fn new(machine_words: &MachineWords) -> ActivationStack {
+    fn new(layout: &layout::Layout, machine_words: &MachineWords) -> ActivationStack {
         ActivationStack {
-            frames: FrameStack::new(frames::stack_reservation(), machine_words.clone())
+            frames: FrameStack::new(layout, frames::stack_reservation(), machine_words.clone())
                 .unwrap_or_else(|_| out_of_memory(frames::stack_reservation())),
             innermost: NO_FRAME,
             live: 0,
@@ -2323,9 +2362,9 @@ pub struct Heap<'gc> {
     /// take `&self`, which lets a host stash an argument inside the call that
     /// sends it.
     host_roots: std::cell::RefCell<HostRoots>,
-    /// The words machine code reads or writes between leaf calls, in an
-    /// allocation of their own, never inline here (`machine_words.rs` has
-    /// why). Among them `MachineWord::SafepointRequested`: whether the run
+    /// The words machine code reads or writes between leaf calls, in
+    /// place in the cage's words page or apart, never inline here
+    /// (`machine_words.rs` has why). Among them `MachineWord::SafepointRequested`: whether the run
     /// loop's next safepoint must take its slow path
     /// (`Interpreter::safepoint`). The poll is one compare of that word
     /// (`docs/design/memory.md`, "Where a collection can happen"). An
@@ -2366,6 +2405,20 @@ pub struct Heap<'gc> {
     /// `collect` counts in `table_collections` when the space's limit did
     /// not request it too.
     table_collection_requested: bool,
+    /// Whether class objects are judged against their applications
+    /// (`judge_class_object`): from the end of the boot, once every class
+    /// object has its metaclass, on (`Mutator::judge_every_class_object`);
+    /// off while an image is decoded, whose classes are judged at its end.
+    judging_regularity: bool,
+    /// Whether an application turned from `Regular` to `Irregular` since
+    /// the initializer cells were last vacated for it
+    /// (`Mutator::vacate_for_irregular_applications`).
+    irregular_pending: bool,
+    /// While an install commits, the applications whose class objects a
+    /// setter changed in place, judged again at the commit's end
+    /// (`rejudge_changed_applications`) instead of made `Irregular` for
+    /// good: an install changes every class object of a class together.
+    changed_in_commit: Option<Vec<ApplicationIndex>>,
     /// How many collections a table's limit requested and the space's
     /// did not.
     table_collections: u64,
@@ -2407,6 +2460,11 @@ pub struct Heap<'gc> {
     /// clears. Only where machine code runs.
     #[cfg(ns_jit)]
     optimization_budgets: optimization_budgets::OptimizationBudgets,
+    /// Each body's literals' objects, a row per literal
+    /// (`literal_rows.rs`): roots, traced by every marking, rewritten by
+    /// every move and compaction, and the rows naming a young object
+    /// traced by every scavenge.
+    literal_rows: literal_rows::LiteralRows,
     /// What a body's `CodeIdCache` must carry for its id to name a row of
     /// `tables` (`next_code_table_epoch`).
     code_table_epoch: u64,
@@ -2795,6 +2853,28 @@ fn suspended_word(row: usize) -> Word {
 }
 
 /// `count_word`'s value, for a field written through `set_pointer_word`.
+/// `nil`'s word, an immediate, which means the same in every heap: what
+/// an initializer cell's walk holds for a level whose `<:` clause named no
+/// class (`initializers::WalkedLevel`).
+pub(crate) fn nil_word() -> u64 {
+    Word::NIL.bits()
+}
+
+/// The word a class object's application field holds for the application
+/// at `index`, which a display's entries are (`MixinApplication::display`).
+fn application_word(index: ApplicationIndex) -> u64 {
+    count_word(index.index()).bits()
+}
+
+impl Heap<'_> {
+    /// The word a class object of `application` holds in its application
+    /// field, which machine code compares as a constant of a customized
+    /// copy (`jit::optimizing::snapshot::Customization`).
+    pub(crate) fn application_word_of(application: &crate::mixin::MixinApplication) -> u64 {
+        application_word(application.index())
+    }
+}
+
 fn count_value<'gc>(count: usize) -> Value<'gc> {
     let count = i64::try_from(count).unwrap_or(SMALL_INTEGER_MAX);
     Value::small_integer(count.min(SMALL_INTEGER_MAX))
@@ -2818,13 +2898,19 @@ impl<'gc> Heap<'gc> {
     ///
     /// Private to the heap module: `World` builds the one heap an interpreter
     /// has, and only this module's own tests build a bare one.
+    #[cfg(test)]
     fn new() -> Heap<'gc> {
-        let machine_words = MachineWords::new();
+        Heap::new_in(&layout::Layout::new())
+    }
+
+    /// `new`, every region reserved in `layout`.
+    fn new_in(layout: &layout::Layout) -> Heap<'gc> {
+        let machine_words = MachineWords::new_in(layout);
         machine_words.set(
             MachineWord::DepthLimit,
             crate::interpreter::MAX_ACTIVATION_DEPTH as u64,
         );
-        let application_ids = application_ids::ApplicationIds::new();
+        let application_ids = application_ids::ApplicationIds::new(layout);
         machine_words.set(
             MachineWord::ApplicationIds,
             application_ids.address() as u64,
@@ -2833,10 +2919,10 @@ impl<'gc> Heap<'gc> {
             next_identity_hash: 1,
             next_evaluation_identity_hash: IDENTITY_HASH_LIMIT - 1,
             next_class_stamp: 1,
-            stack: ActivationStack::new(&machine_words),
+            stack: ActivationStack::new(layout, &machine_words),
             suspensions: Suspensions::default(),
             continuations: Continuations::default(),
-            space: Space::new(space::DEFAULT_RESERVATION)
+            space: Space::new(layout, space::DEFAULT_RESERVATION)
                 .unwrap_or_else(|_| out_of_memory(space::DEFAULT_RESERVATION)),
             object_count: 0,
             young_objects: 0,
@@ -2867,6 +2953,9 @@ impl<'gc> Heap<'gc> {
             collection_floor: COLLECTION_FLOOR,
             table_limits: limits::TableLimits::default(),
             table_collection_requested: false,
+            judging_regularity: false,
+            irregular_pending: false,
+            changed_in_commit: None,
             table_collections: 0,
             shrink_pairs: limits::ShrinkPairs::default(),
             decommits: 0,
@@ -2879,9 +2968,10 @@ impl<'gc> Heap<'gc> {
             tables: Tables::default(),
             application_ids,
             #[cfg(ns_jit)]
-            machine_entries: machine_entries::MachineEntries::new(),
+            machine_entries: machine_entries::MachineEntries::new(layout),
             #[cfg(ns_jit)]
-            optimization_budgets: optimization_budgets::OptimizationBudgets::new(),
+            optimization_budgets: optimization_budgets::OptimizationBudgets::new(layout),
+            literal_rows: literal_rows::LiteralRows::new(layout),
             code_table_epoch: next_code_table_epoch(),
             #[cfg(debug_assertions)]
             heap_id: next_heap_id(),
@@ -3560,6 +3650,10 @@ impl<'gc> Heap<'gc> {
         metaclass: ClassReference<'gc>,
         class: NewClass<'gc>,
     ) -> ClassReference<'gc> {
+        debug_assert!(
+            self.chain_step_conforms(&class.application, class.superclass),
+            "internal: a class object's superclass belongs to its application's superclass (`r[vm.dispatch.class-chain-is-application-chain]`)"
+        );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
         let (object, fields) =
@@ -3581,6 +3675,10 @@ impl<'gc> Heap<'gc> {
         class: NewClass<'gc>,
         named: ClassReference<'gc>,
     ) -> ClassReference<'gc> {
+        debug_assert!(
+            self.chain_step_conforms(&class.application, class.superclass),
+            "internal: a class object's superclass belongs to its application's superclass (`r[vm.dispatch.class-chain-is-application-chain]`)"
+        );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
         let named = self.store(Value::object(named));
@@ -3659,6 +3757,10 @@ impl<'gc> Heap<'gc> {
     pub fn allocate_self_referential_class(&mut self, class: NewClass<'gc>) -> ClassReference<'gc> {
         // It is an instance of itself, so its id is its own instances id.
         let dispatch_id = class.application.dispatch_ids.instances;
+        debug_assert!(
+            self.chain_step_conforms(&class.application, class.superclass),
+            "internal: a class object's superclass belongs to its application's superclass (`r[vm.dispatch.class-chain-is-application-chain]`)"
+        );
         let stamp = self.allocate_class_stamp();
         let fixed = self.class_fixed_words(class, stamp);
         let (object, fields) =
@@ -6179,6 +6281,32 @@ impl<'gc> Heap<'gc> {
         let index =
             ApplicationIndex::from_index(row).expect("more than u32::MAX applications in one heap");
         application.index = index;
+        // From the superclass's display: the superclass is registered,
+        // since every caller applies over an application it took from the
+        // table, and stays so while this one lives -- the collection keeps
+        // a live application's superclass links, and so every ancestor its
+        // display or its jump pointer names -- so that no display names an
+        // index freed and minted again (`docs/design/object-model.md`, "The
+        // display").
+        application.display = match &application.superclass {
+            Some(superclass) => {
+                debug_assert!(
+                    self.tables
+                        .applications
+                        .get(superclass.index().index())
+                        .and_then(Option::as_ref)
+                        .is_some_and(|entry| Rc::ptr_eq(entry, superclass)),
+                    "internal: an application is registered over a registered superclass"
+                );
+                self.display_over(superclass, index)
+            }
+            None => crate::mixin::Display {
+                length: 1,
+                primary: Rc::from([application_word(index)]),
+                jump: None,
+                jump_length: 0,
+            },
+        };
         application.instance_header = InstanceHeader::for_slots(
             application.dispatch_ids.instances,
             application.slot_count,
@@ -6241,6 +6369,49 @@ impl<'gc> Heap<'gc> {
             .flatten()
     }
 
+    /// The display of the application at `index` over `superclass`
+    /// (`mixin::Display`): one deeper, its own word appended to the
+    /// primary display while it lies there, the superclass's shared past
+    /// it, and Myers' jump pointer -- the
+    /// superclass's jump's jump where the superclass's jump spans as many
+    /// depths as that jump's own, the superclass otherwise.
+    fn display_over(
+        &self,
+        superclass: &MixinApplication,
+        index: ApplicationIndex,
+    ) -> crate::mixin::Display {
+        let parent = &superclass.display;
+        let length = parent.length + 1;
+        let primary = if parent.primary.len() < crate::mixin::PRIMARY_DISPLAY {
+            parent
+                .primary
+                .iter()
+                .copied()
+                .chain(std::iter::once(application_word(index)))
+                .collect()
+        } else {
+            Rc::clone(&parent.primary)
+        };
+        let skipped = parent
+            .jump
+            .and_then(|jump| self.application_ref(jump))
+            .filter(|jump| {
+                jump.display.jump.is_some()
+                    && parent.length - parent.jump_length
+                        == jump.display.length - jump.display.jump_length
+            });
+        let (jump, jump_length) = match skipped {
+            Some(jump) => (jump.display.jump, jump.display.jump_length),
+            None => (Some(superclass.index()), parent.length),
+        };
+        crate::mixin::Display {
+            length,
+            primary,
+            jump,
+            jump_length,
+        }
+    }
+
     /// What the application id table records of `application`, or of a row
     /// that holds none (`heap/application_ids.rs`).
     fn application_row(application: Option<&MixinApplication>) -> application_ids::Row {
@@ -6250,6 +6421,10 @@ impl<'gc> Heap<'gc> {
                 instance_header: 0,
                 slot_base: 0,
                 value_slots: false,
+                display: crate::mixin::Display::default(),
+                own_word: 0,
+                parent_word: 0,
+                jump_word: 0,
             },
             |application| application_ids::Row {
                 dispatch_id: application.dispatch_ids.instances,
@@ -6262,6 +6437,13 @@ impl<'gc> Heap<'gc> {
                 },
                 slot_base: application.own_slot_base,
                 value_slots: application.inherits_value,
+                display: application.display.clone(),
+                own_word: application_word(application.index()),
+                parent_word: application
+                    .superclass
+                    .as_ref()
+                    .map_or(0, |superclass| application_word(superclass.index())),
+                jump_word: application.display.jump.map_or(0, application_word),
             },
         )
     }
@@ -6683,6 +6865,240 @@ impl<'gc> Heap<'gc> {
             .class_field(class, class_field::APPLICATION)?
             .as_small_integer()?;
         ApplicationIndex::from_index(usize::try_from(index).ok()?)
+    }
+
+    /// The raw word of `class`'s applied clause (`class_field::APPLIED_CLAUSE`),
+    /// what an initializer cell's record of an irregular chain compares;
+    /// `VACANT_GUARD` for a handle that is no class object.
+    pub(crate) fn class_applied_clause_word(&self, class: ClassReference<'gc>) -> u64 {
+        self.pointer_words(class, Format::Class)
+            .and_then(|words| words.get(class_field::APPLIED_CLAUSE).copied())
+            .unwrap_or(crate::interpreter::inline_cache::cells::VACANT_GUARD)
+    }
+
+    /// `class_application_word`, or `VACANT_GUARD` for a handle that is no
+    /// class object.
+    pub(crate) fn class_application_word_or_vacant(&self, class: ClassReference<'gc>) -> u64 {
+        self.class_application_word(class)
+            .unwrap_or(crate::interpreter::inline_cache::cells::VACANT_GUARD)
+    }
+
+    /// Whether a class object of `application` whose superclass is
+    /// `superclass` keeps the class objects' chain the applications'
+    /// chain at its step: `superclass`'s application is `application`'s
+    /// superclass, or both are none
+    /// (`r[vm.dispatch.class-chain-is-application-chain]`).
+    fn chain_step_conforms(
+        &self,
+        application: &crate::mixin::MixinApplication,
+        superclass: Option<ClassReference<'gc>>,
+    ) -> bool {
+        let held = superclass.map(|superclass| self.class_application_index(superclass));
+        match (&application.superclass, held) {
+            (None, None) => true,
+            (Some(expected), Some(held)) => held == Some(expected.index()),
+            _ => false,
+        }
+    }
+
+    /// A debug build's check, where a class object was made or changed,
+    /// that its step of the chain conforms (`chain_step_conforms`): the
+    /// receiver's display answers for the class objects' chain only so
+    /// (`receiver_has_level`). A class object without an application has
+    /// no step yet.
+    #[track_caller]
+    pub(crate) fn debug_check_class_chain(&self, class: ClassReference<'gc>) {
+        if cfg!(debug_assertions)
+            && let Some(application) = self.class_application_entry(class)
+        {
+            assert!(
+                self.chain_step_conforms(application, self.class_superclass(class)),
+                "internal: the superclass of a class object of {} belongs to another application than its application's superclass (`r[vm.dispatch.class-chain-is-application-chain]`)",
+                application.mixin.name
+            );
+        }
+    }
+
+    /// Whether `class` conforms to its application as a `Regular`
+    /// application's class objects must (`mixin::ApplicationRegularity`):
+    /// no applied clause, no named class, and a superclass whose
+    /// application is its application's superclass, or none where that
+    /// is none. `false` for a handle that is no class object or one with
+    /// no application.
+    pub(crate) fn class_conforms_to_application(&self, class: ClassReference<'gc>) -> bool {
+        let Some(application) = self.class_application_entry(class) else {
+            return false;
+        };
+        if self
+            .class_field(class, class_field::APPLIED_CLAUSE)
+            .is_some_and(|value| !value.is_nil())
+            || self
+                .class_field(class, class_field::NAMED_CLASS)
+                .is_some_and(|value| !value.is_nil())
+        {
+            return false;
+        }
+        let superclass = self.class_superclass(class);
+        match (&application.superclass, superclass) {
+            (None, None) => true,
+            (Some(expected), Some(superclass)) => self
+                .class_application_entry(superclass)
+                .is_some_and(|found| found.index() == expected.index()),
+            _ => false,
+        }
+    }
+
+    /// Judges `class` against its application (`ApplicationRegularity`)
+    /// once judging is on: conforming with the primary factory of the
+    /// application's other judged class objects keeps it `Regular`,
+    /// anything else makes it `Irregular`, which a `Regular` one turning
+    /// so leaves pending for the initializer cells' vacating.
+    pub(crate) fn judge_class_object(&mut self, class: ClassReference<'gc>) {
+        if !self.judging_regularity {
+            return;
+        }
+        let conforms = self.class_conforms_to_application(class);
+        let factory = self.class_factory(class);
+        let turned = self
+            .class_application_entry(class)
+            .is_some_and(|application| application.regularity.judge(conforms, factory));
+        self.irregular_pending |= turned;
+    }
+
+    /// A setter changed `class` in place -- its superclass, its applied
+    /// clause, its named class or its application: its application, and
+    /// for a new one the old one too, is `Irregular` for good once judging
+    /// is on, since its other class objects were not changed with it; in
+    /// an install's commit it is noted instead, to be judged afresh at the
+    /// commit's end (`rejudge_changed_applications`).
+    fn class_changed_in_place(&mut self, class: ClassReference<'gc>) {
+        if !self.judging_regularity {
+            return;
+        }
+        let index = self
+            .class_application_entry(class)
+            .map(|application| application.index());
+        if let Some(changed) = &mut self.changed_in_commit {
+            changed.extend(index);
+            return;
+        }
+        let turned = self
+            .class_application_entry(class)
+            .is_some_and(|application| application.regularity.make_irregular());
+        self.irregular_pending |= turned;
+    }
+
+    /// Begins an install's commit: until `rejudge_changed_applications`,
+    /// a class object changed in place leaves its application as it is
+    /// and is noted instead.
+    pub(crate) fn begin_commit_changes(&mut self) {
+        self.changed_in_commit = Some(Vec::new());
+    }
+
+    /// Ends an install's commit: every application whose class objects
+    /// the commit changed in place -- and every one whose class objects'
+    /// metaclass's application it changed, which decides their factory --
+    /// is judged afresh over its class objects as they are now, so that a
+    /// commit that changed a class's class objects alike leaves its
+    /// application `Regular`; one left with no class object stays
+    /// unjudged, as no chain reaches it. No initializer cell needs
+    /// vacating for it: the install's scrub (`InlineCaches::forget_stale`)
+    /// vacated every one earlier in the same commit, and nothing fills one
+    /// before this ends it.
+    pub(crate) fn rejudge_changed_applications(&mut self) {
+        let Some(changed) = self.changed_in_commit.take() else {
+            return;
+        };
+        if changed.is_empty() || !self.judging_regularity {
+            return;
+        }
+        let mut judged: std::collections::HashSet<ApplicationIndex> = changed.into_iter().collect();
+        let classes = self.class_objects();
+        for class in &classes {
+            let metaclass_changed = self
+                .class_metaclass(*class)
+                .and_then(|metaclass| self.class_application_entry(metaclass))
+                .is_some_and(|application| judged.contains(&application.index()));
+            if metaclass_changed && let Some(application) = self.class_application_entry(*class) {
+                judged.insert(application.index());
+            }
+        }
+        for index in &judged {
+            if let Some(application) = self.application(*index) {
+                application.regularity.reset();
+            }
+        }
+        for class in classes {
+            if self
+                .class_application_entry(class)
+                .is_some_and(|application| judged.contains(&application.index()))
+            {
+                self.judge_class_object(class);
+            }
+        }
+    }
+
+    /// Turns judging on or off (`judging_regularity`), answering what it
+    /// was.
+    pub(crate) fn set_judging_regularity(&mut self, judging: bool) -> bool {
+        std::mem::replace(&mut self.judging_regularity, judging)
+    }
+
+    /// Whether an application turned `Irregular` since the last call,
+    /// which clears it.
+    pub(crate) fn take_irregular_pending(&mut self) -> bool {
+        std::mem::take(&mut self.irregular_pending)
+    }
+
+    /// Whether an application turned `Irregular` and its initializer cells
+    /// were not vacated since: read by the interpreter's initializer hit,
+    /// which vacates the cells instead of reading one
+    /// (`Mutator::initializer_hit`). Machine code compares its records
+    /// without reading it, so every path that leaves it set vacates before
+    /// code runs again -- the crate's own changes of a class object at
+    /// once, a host's at the end of its entry (`Interpreter::enter`).
+    pub(crate) fn irregular_pending(&self) -> bool {
+        self.irregular_pending
+    }
+
+    /// Every class object of the space (`each_object`).
+    pub(crate) fn class_objects(&self) -> Vec<ClassReference<'gc>> {
+        let mut classes = Vec::new();
+        self.each_object(|object| {
+            if self.is_class(object) {
+                classes.push(object);
+            }
+        });
+        classes
+    }
+
+    /// Whether every class object of a `Regular` application conforms to
+    /// it and has the primary factory its judged ones had, answering the
+    /// first that does not, described: the debug check that judging saw
+    /// every class object made or changed since the boot
+    /// (`Interpreter::verify_cells`).
+    pub(crate) fn verify_regular_applications(&self) -> Result<(), String> {
+        for class in self.class_objects() {
+            let Some(application) = self.class_application_entry(class) else {
+                continue;
+            };
+            if !application.regularity.is_regular() {
+                continue;
+            }
+            if !self.class_conforms_to_application(class) {
+                return Err(format!(
+                    "a class object of {} is not alike its regular application's others",
+                    self.class_display_name(class)
+                ));
+            }
+            if application.regularity.judged_factory() != Some(self.class_factory(class)) {
+                return Err(format!(
+                    "a class object of {} has another factory than its regular application's others",
+                    self.class_display_name(class)
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The word `class`'s application field holds, as machine code reads
@@ -7420,6 +7836,58 @@ impl<'gc> Heap<'gc> {
         Some(id)
     }
 
+    /// The first row of `code`'s literals in the literal table
+    /// (`literal_rows.rs`), its range given at the first asking; `None` for
+    /// a body with no literal to load, and when the table has no room, so
+    /// that its literals are made at every evaluation. A range that brings
+    /// the rows in use to their growth limit requests a full collection.
+    pub(crate) fn literal_base(&mut self, code: &Rc<CompiledCode>) -> Option<u32> {
+        let (base, reached) = self.literal_rows.base(code);
+        if reached {
+            self.request_table_collection();
+        }
+        base
+    }
+
+    /// Refuses every body without a range of the literal table one from now
+    /// on, as a full table does (`Interpreter::set_literal_rows_refused`).
+    pub(crate) fn set_literal_rows_refused(&mut self, refused: bool) {
+        self.literal_rows.set_refused(refused);
+    }
+
+    /// The object row `row` of the literal table holds, `None` for a row
+    /// not filled.
+    #[inline]
+    pub(crate) fn literal_row(&self, row: u32) -> Option<Value<'gc>> {
+        match self.literal_rows.row(row) {
+            0 => None,
+            bits => Some(self.load(Word::from_bits(bits))),
+        }
+    }
+
+    /// Fills row `row` of the literal table, which is empty, with `value`,
+    /// the literal's one object from now on.
+    pub(crate) fn fill_literal_row(&mut self, row: u32, value: Value<'gc>) {
+        let word = self.store(value);
+        let young = word
+            .object_offset()
+            .is_some_and(|offset| offset.get() < space::NURSERY_END as u64);
+        self.literal_rows.fill(row, word.bits(), young);
+    }
+
+    /// The address of the literal table's row 0, fixed for the heap's
+    /// life, which the entry block names (`jit::stubs::BlockWord::LiteralRows`).
+    pub(crate) fn literal_rows_address(&self) -> u64 {
+        self.literal_rows.address()
+    }
+
+    /// Frees the literal rows of every body that died (`literal_rows.rs`):
+    /// run by a full collection after its marking and before its
+    /// compaction, which then forwards only the rows of the bodies alive.
+    pub(crate) fn free_dead_literal_rows(&mut self) {
+        self.literal_rows.free_dead_bodies();
+    }
+
     /// The optimization budget of `code` (`optimization_budgets.rs`): its
     /// code id, registered if it has none, and the address its baseline
     /// code spends from -- its row, committed, or the sink for an id past
@@ -7726,11 +8194,17 @@ impl<'gc> Heap<'gc> {
     /// (the root rule, `resolver::root_clause_defect`), so linking a
     /// subclass to an already-loaded sibling *user-defined* class has to
     /// happen by hand on the class-object chain `super`/`instantiate` walk.
+    /// It checks nothing of the chain itself
+    /// (`r[vm.dispatch.class-chain-is-application-chain]`): each caller sets
+    /// the superclass before the application it applies over it, and the
+    /// kernel phase, the install and `class_set_application` check the pair
+    /// once it is whole.
     pub fn class_set_superclass(
         &mut self,
         class: ClassReference<'gc>,
         superclass: ClassReference<'gc>,
     ) -> bool {
+        self.class_changed_in_place(class);
         self.set_class_field(class, class_field::SUPERCLASS, Value::object(superclass))
     }
 
@@ -7739,6 +8213,7 @@ impl<'gc> Heap<'gc> {
     /// is the one caller: it states that the kernel's `Object` has no
     /// superclass rather than rely on the placeholder already having none.
     pub fn class_clear_superclass(&mut self, class: ClassReference<'gc>) -> bool {
+        self.class_changed_in_place(class);
         self.set_class_field(class, class_field::SUPERCLASS, Value::nil())
     }
 
@@ -7802,6 +8277,7 @@ impl<'gc> Heap<'gc> {
         class: ClassReference<'gc>,
         named: ClassReference<'gc>,
     ) -> bool {
+        self.class_changed_in_place(class);
         self.set_class_field(class, class_field::NAMED_CLASS, Value::object(named))
     }
 
@@ -7811,6 +8287,7 @@ impl<'gc> Heap<'gc> {
     /// declaration with a body it became, in place. Answers whether the
     /// writes happened.
     pub(crate) fn class_clear_applied_level(&mut self, class: ClassReference<'gc>) -> bool {
+        self.class_changed_in_place(class);
         [
             class_field::APPLIED_CLAUSE,
             class_field::NAMED_CLASS,
@@ -7837,6 +8314,7 @@ impl<'gc> Heap<'gc> {
         if !self.is_class(class) {
             return false;
         }
+        self.class_changed_in_place(class);
         let crate::mixin::AppliedClause {
             declaration,
             index,
@@ -7870,6 +8348,10 @@ impl<'gc> Heap<'gc> {
         if !self.class_install_application(class, application) {
             return false;
         }
+        // A caller that sets both sets the superclass first, so the step is
+        // whole here, a class without a superclass under an application
+        // with one refused as well.
+        self.debug_check_class_chain(class);
         let dispatch_id = self.header_dispatch_id(class);
         let ranges = self.space.occupied();
         let words = self.space.words_mut();
@@ -7909,6 +8391,7 @@ impl<'gc> Heap<'gc> {
                 .is_some_and(|entry| Rc::ptr_eq(entry, &application)),
             "internal: a class object's application is registered (`Heap::register_application`)"
         );
+        self.class_changed_in_place(class);
         if !self.set_class_field(
             class,
             class_field::APPLICATION,
@@ -7916,6 +8399,7 @@ impl<'gc> Heap<'gc> {
         ) {
             return false;
         }
+        self.class_changed_in_place(class);
         // Its own id is its header class's, which a new application of its
         // own changes only when it is its own class -- the self-referential
         // builtin `Object` of the kernel phase. A decoded class record's
@@ -9055,7 +9539,9 @@ impl<'gc> Heap<'gc> {
     /// its registers keeps those below its body's `local_count` only --
     /// the arguments, the copied values and the named temporaries, all a
     /// block reaching them by reference can name -- and nil for every
-    /// scratch register, which may hold a word a callee left. Inline into
+    /// scratch register, which may hold a word a callee left, and for
+    /// every register of an inlined block's temporaries, which no block
+    /// reaches by reference. Inline into
     /// both of its callers, the pop above all: outlined once machine
     /// code's return became its second caller, it cost every pop of a
     /// reified frame a call and its spills.
@@ -9083,6 +9569,19 @@ impl<'gc> Heap<'gc> {
                 unreachable!("internal: a running frame names a live code row")
             };
             let scratch = entry.code.local_count..u16::MAX;
+            // An inlined block's temporaries too, wherever the frame
+            // returned: every block made inside one holds a copy or the
+            // evaluation's vector, so no closure reads them by reference
+            // once the frame returned, and a frame object that kept them
+            // would keep an ended evaluation's objects
+            // (`r[vm.compiler.inlined-temporaries-fresh]`). Their stretches
+            // are not asked, since the program counter a return leaves in
+            // the header may be the last send's.
+            let inlined = entry
+                .code
+                .inlined_lifetimes
+                .iter()
+                .map(|lifetime| lifetime.registers.clone());
             let stack_words = stack.frames.words();
             let space_words = space.words_mut();
             let range = block_range(space_words, header_index(frame));
@@ -9091,7 +9590,7 @@ impl<'gc> Heap<'gc> {
                 start,
                 offset,
                 end,
-                std::slice::from_ref(&scratch),
+                std::iter::once(scratch).chain(inlined),
                 &mut space_words[range][FIELDS + frame_field::COUNT..],
             )
         };
@@ -9354,7 +9853,7 @@ impl<'gc> Heap<'gc> {
                 start,
                 header,
                 end,
-                &tainted,
+                tainted.iter().cloned(),
                 &mut words[frame_field::COUNT..],
             );
             drop(tainted);
@@ -9682,6 +10181,26 @@ impl<'gc> Heap<'gc> {
         .map(std::num::NonZeroU64::get)
     }
 
+    /// The bits of physical register `index` of the frame whose registers
+    /// start at `base`, read past the frame's window too: what a frame
+    /// switching into optimized code at a loop's head is checked against,
+    /// the words of the activations its code inlines among them
+    /// (`jit::switch_into_optimized`).
+    #[cfg(ns_jit)]
+    pub(crate) fn frame_word_bits(&self, base: RegisterBase, index: u16) -> u64 {
+        self.stack
+            .frames
+            .committed_word(base.index as usize + index as usize)
+    }
+
+    /// Whether `activation` delivers its value to its caller's send, as
+    /// an interpreted send's callee does, rather than to a continuation.
+    #[cfg(ns_jit)]
+    pub(crate) fn activation_delivers(&self, activation: ActivationReference) -> bool {
+        self.check_activation(activation);
+        self.stack.continuation(activation.offset).is_none()
+    }
+
     /// Register `index` of the window `base` names: one index into the
     /// register file. A debug build checks the base is still its
     /// activation's and the register inside its window.
@@ -9851,13 +10370,19 @@ impl<'gc> Heap<'gc> {
     }
 
     /// Whether `receiver`'s application chain -- its class's application
-    /// and every superclass's, read through the class words -- contains the
-    /// application whose full-width index is `level`: whether it still has
-    /// the slots of the level some code was compiled against. An immediate
-    /// has no such chain and answers `false`, as does `UNREGISTERED`. The
-    /// one walk of the cold checks of every slot access whose index was
-    /// decided without looking at the receiver (`docs/design/object-model.md`,
-    /// "what a slot access checks").
+    /// and every superclass's -- contains the application whose
+    /// full-width index is `level`: whether it still has the slots of the
+    /// level some code was compiled against. An immediate has no such
+    /// chain and answers `false`, as does `UNREGISTERED`. The one test of
+    /// the cold checks of every slot access whose index was decided
+    /// without looking at the receiver (`docs/design/object-model.md`,
+    /// "what a slot access checks"), and of the push's guard.
+    ///
+    /// One compare of the receiver's application's display
+    /// (`MixinApplication::display`) at `level`'s depth, whatever the
+    /// chain's length: the class objects' chain and the applications'
+    /// chain are one (`r[vm.dispatch.class-chain-is-application-chain]`),
+    /// so the display answers what a walk of the class objects would.
     ///
     /// The level's successor passes as well: an activation entered before
     /// an edit holds the old level, and an edit that reached the install
@@ -9870,16 +10395,48 @@ impl<'gc> Heap<'gc> {
         if level == ApplicationIndex::UNREGISTERED {
             return false;
         }
-        let successor = self.successor(level);
-        let mut current = Some(self.object_class(object));
-        while let Some(class) = current {
-            let held = self.class_application_index(class);
-            if held == Some(level) || (successor.is_some() && held == successor) {
-                return true;
-            }
-            current = self.class_superclass(class);
+        let Some(held) = self.class_application_index(self.object_class(object)) else {
+            return false;
+        };
+        if held == level {
+            return true;
         }
-        false
+        let Some(application) = self.application_ref(held) else {
+            return false;
+        };
+        let has = |level: ApplicationIndex| {
+            self.application_ref(level).is_some_and(|ancestor| {
+                self.ancestor_at(application, ancestor.display.length)
+                    == Some(application_word(level))
+            })
+        };
+        has(level) || self.successor(level).is_some_and(has)
+    }
+
+    /// The application word of the ancestor of `application`, itself
+    /// included, whose display's length is `length`, `None` where it is
+    /// deeper than `application`:
+    /// the primary display's entry below `PRIMARY_DISPLAY`, past it a walk
+    /// that takes the jump pointer wherever it lands no shallower than the
+    /// target and the superclass otherwise, O(log depth) hops
+    /// (`mixin::Display`).
+    fn ancestor_at(&self, application: &MixinApplication, length: u32) -> Option<u64> {
+        if length == 0 || length > application.display.length {
+            return None;
+        }
+        if let Some(entry) = application.display.primary.get(length as usize - 1) {
+            return Some(*entry);
+        }
+        let mut current = application;
+        while current.display.length > length {
+            current = match current.display.jump {
+                Some(jump) if current.display.jump_length >= length => {
+                    self.application_ref(jump)?
+                }
+                _ => current.superclass.as_deref()?,
+            };
+        }
+        (current.display.length == length).then(|| application_word(current.index()))
     }
 
     /// The absolute field index a compiled `InitializeSlot`'s mixin-relative
@@ -10802,6 +11359,9 @@ impl<'gc> Heap<'gc> {
             enclosing_displacement: displacement(FIELDS + class_field::ENCLOSING),
             declaring_class_displacement: displacement(FIELDS + class_field::DECLARING_CLASS),
             application_displacement: displacement(FIELDS + class_field::APPLICATION),
+            applied_clause_displacement: displacement(FIELDS + class_field::APPLIED_CLAUSE),
+            named_class_displacement: displacement(FIELDS + class_field::NAMED_CLASS),
+            this_class_displacement: displacement(FIELDS + class_field::THIS_CLASS),
             tag_mask: small(value::machine::TAG_MASK),
             small_integer_tag: small(value::machine::SMALL_INTEGER_TAG),
             small_float_tag: small(value::machine::SMALL_FLOAT_TAG),
@@ -10839,6 +11399,16 @@ impl<'gc> Heap<'gc> {
             application_value_slots_flag: small(application_ids::ROW_FLAG_VALUE_SLOTS),
             application_instance_header_displacement: application_ids::RowWord::InstanceHeader
                 .displacement(),
+            application_length_displacement: application_ids::RowWord::Length.displacement(),
+            application_own_word_displacement: application_ids::RowWord::OwnWord.displacement(),
+            application_parent_displacement: application_ids::RowWord::Parent.displacement(),
+            application_jump_displacement: application_ids::RowWord::Jump.displacement(),
+            application_jump_length_displacement: application_ids::RowWord::JumpLength
+                .displacement(),
+            application_display_displacement: i32::try_from(application_ids::DISPLAY_WORD * 8)
+                .expect("internal: the display lies within the row"),
+            application_primary_length: i32::try_from(crate::mixin::PRIMARY_DISPLAY)
+                .expect("internal: the primary display's length is small"),
             class_format: small(header::CLASS_BITS),
             closure_format: small(header::CLOSURE_BITS),
             frame_format: small(header::FRAME_BITS),
@@ -10846,6 +11416,21 @@ impl<'gc> Heap<'gc> {
             value_class_refusal_displacement: displacement(
                 FIELDS + class_field::VALUE_CLASS_REFUSAL,
             ),
+            string_formats: header::STRING_FORMATS.map(|(mask, bits)| (small(mask), small(bits))),
+            string_units: header::STRING_FORMAT_KINDS.map(|format| {
+                let Some(units) = object::units_per_word(format) else {
+                    unreachable!("internal: a string's format holds units");
+                };
+                debug_assert!(
+                    units.is_power_of_two(),
+                    "internal: a shift counts a word's units"
+                );
+                (
+                    small_count(units.trailing_zeros()),
+                    small(u64::from(format.unused_limit())),
+                )
+            }),
+            symbol_builtin_word: small(count_word(BuiltinClass::Symbol as usize).bits()),
             frame_sender_displacement: displacement(FIELDS + frame_field::SENDER),
             frame_home_displacement: displacement(FIELDS + frame_field::HOME),
             frame_receiver_displacement: displacement(FIELDS + frame_field::RECEIVER),
@@ -11523,11 +12108,18 @@ impl<'gc> Heap<'gc> {
     /// Whether the stack still holds what a light exit of optimized code at
     /// a poll left (`jit::StoppedAtPoll`): `inlined` activations above
     /// `physical`, the innermost first, each the callee of the next, the
-    /// last `physical`'s, and none of them nor `physical` reified, since
-    /// optimized code keeps no reified word. Reads offsets only, so that a
+    /// last `physical`'s, and none of them reified, since optimized code
+    /// keeps no reified word for an inlined scope -- nor `physical`, but
+    /// where `physical_reified` says its code is an optimized twin, whose
+    /// own scope runs on a reified frame. Reads offsets only, so that a
     /// rebuilt stack answers `false` rather than a stale handle's check.
     #[cfg(ns_jit)]
-    pub(crate) fn inlined_scopes_stand(&self, physical: ActivationReference, inlined: u16) -> bool {
+    pub(crate) fn inlined_scopes_stand(
+        &self,
+        physical: ActivationReference,
+        inlined: u16,
+        physical_reified: bool,
+    ) -> bool {
         let reified = |offset: u32| {
             self.stack
                 .header_word(offset, frame_header::REIFIED)
@@ -11544,7 +12136,7 @@ impl<'gc> Heap<'gc> {
                 None => return false,
             }
         }
-        offset == physical.offset && !reified(offset)
+        offset == physical.offset && (physical_reified || !reified(offset))
     }
 
     /// Takes the `inlined` activations above `physical` -- the inlined
@@ -11560,7 +12152,7 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn fold_inlined_scopes(&mut self, physical: ActivationReference, inlined: u16) {
         debug_assert!(
-            self.inlined_scopes_stand(physical, inlined),
+            self.inlined_scopes_stand(physical, inlined, true),
             "internal: the scopes a poll's exit wrote stand above its frame"
         );
         let mut offset = self.stack.innermost;
@@ -11693,22 +12285,50 @@ impl<'gc> Heap<'gc> {
     /// `MachineWord::CalleeKind`, as the amount its flags word, written
     /// with a method's tag of 0, grows by: the callee's prologue adds it
     /// (`jit::sends::prologue`), so that the frame records which of its
-    /// mixin's bodies it runs, which its code does not say.
+    /// mixin's bodies it runs, which its code does not say -- with
+    /// `CLAUSES_VERIFIED` where `clauses_verified`
+    /// (`initializer_kind_word`).
     #[cfg(ns_jit)]
     pub(crate) fn hand_machine_initializer(
         &self,
         receiver: Value<'gc>,
         level: ClassReference<'gc>,
         body: InitializerBody,
+        clauses_verified: bool,
     ) {
         self.hand_machine_callee(receiver, level);
+        self.machine_words.set(
+            MachineWord::CalleeKind,
+            Heap::initializer_kind_word(body, clauses_verified),
+        );
+    }
+
+    /// The bit of `MachineWord::CalleeKind` that tells the callee's
+    /// prologue that every check of the run of `CheckAppliedClause` its
+    /// body opens with passed (`Mutator::clauses_verified`), so that it
+    /// goes on past the run: bit 0, which no kind tag's amount sets, since
+    /// a number word's payload lies above its tag bits. The prologue
+    /// strips it before it adds the kind to the flags word.
+    pub(crate) const CLAUSES_VERIFIED: u64 = 1;
+
+    /// The word `MachineWord::CalleeKind` holds for an initializer of
+    /// `body`'s kind, with `CLAUSES_VERIFIED` where `clauses_verified`:
+    /// what the leaf hands over, and what an initializer cell keeps for
+    /// machine code's hit to hand over itself.
+    pub(crate) fn initializer_kind_word(body: InitializerBody, clauses_verified: bool) -> u64 {
         let tag = match body {
             InitializerBody::Full => kind_tag::INITIALIZER_FULL,
             InitializerBody::OwnPart => kind_tag::INITIALIZER_OWN_PART,
             InitializerBody::Standalone => kind_tag::INITIALIZER_STANDALONE,
         };
-        let added = frames::number_word(u64::from(tag)).bits() - frames::number_word(0).bits();
-        self.machine_words.set(MachineWord::CalleeKind, added);
+        let amount = frames::number_word(u64::from(tag)).bits() - frames::number_word(0).bits();
+        debug_assert!(amount & Heap::CLAUSES_VERIFIED == 0);
+        amount
+            | if clauses_verified {
+                Heap::CLAUSES_VERIFIED
+            } else {
+                0
+            }
     }
 
     /// The receiver machine code handed a leaf in the machine words
@@ -11751,24 +12371,48 @@ impl<'gc> Heap<'gc> {
         frame_address: u64,
         argument_count: u16,
     ) -> Option<(Value<'gc>, Option<ClassReference<'gc>>)> {
-        let base = self.stack.frames.base_address() as u64;
-        let word_at = |register: u16| {
-            let index = frame_address
-                .checked_sub(base)
-                .filter(|bytes| bytes % 8 == 0)
-                .and_then(|bytes| usize::try_from(bytes / 8).ok())?
-                .checked_add(usize::from(register))?;
-            (index < self.stack.frames.committed_words())
-                .then(|| Word::from_bits(self.stack.frames.committed_word(index)))
-        };
-        let receiver = word_at(Self::receiver_register(argument_count))?;
-        let current_class = word_at(Self::current_class_register(argument_count))?;
+        let receiver =
+            self.machine_frame_word(frame_address, Self::receiver_register(argument_count))?;
+        let current_class =
+            self.machine_frame_word(frame_address, Self::current_class_register(argument_count))?;
         Some((
             self.load(receiver),
             current_class
                 .object_offset()
                 .map(|class| self.object_handle(class)),
         ))
+    }
+
+    /// Whether the frame machine code runs whose register 0 lies at
+    /// `frame_address`, a body taking `argument_count` arguments, is
+    /// reified: its header's `frame_header::REIFIED` word names a frame
+    /// object. Only for a frame running code that reifies its frame -- a
+    /// twin's -- which writes the word at its push or transfer: lean
+    /// code's frame is never reified, and a release build's lean push
+    /// leaves the word unwritten. The budget leaf reads it for a frame no
+    /// optimized copy may take (`jit::budget_spent`). `false` for an
+    /// address outside the stack's committed words.
+    #[cfg(ns_jit)]
+    pub(crate) fn machine_frame_reified(&self, frame_address: u64, argument_count: u16) -> bool {
+        let Ok(reified) = u16::try_from(frame_header::REIFIED) else {
+            unreachable!("internal: the header's words are numbered from 0 to 12");
+        };
+        self.machine_frame_word(frame_address, argument_count + reified)
+            .is_some_and(|word| word.object_offset().is_some())
+    }
+
+    /// The word of `register` of the frame whose register 0 lies at
+    /// `frame_address`, `None` outside the stack's committed words.
+    #[cfg(ns_jit)]
+    fn machine_frame_word(&self, frame_address: u64, register: u16) -> Option<Word> {
+        let base = self.stack.frames.base_address() as u64;
+        let index = frame_address
+            .checked_sub(base)
+            .filter(|bytes| bytes % 8 == 0)
+            .and_then(|bytes| usize::try_from(bytes / 8).ok())?
+            .checked_add(usize::from(register))?;
+        (index < self.stack.frames.committed_words())
+            .then(|| Word::from_bits(self.stack.frames.committed_word(index)))
     }
 
     /// The value machine code answered as the word `bits`
@@ -12216,6 +12860,7 @@ impl<'gc> Heap<'gc> {
             symbol_of,
             program_symbols,
             tables,
+            literal_rows,
             ..
         } = self;
         let mut scavenger = Scavenger::new(
@@ -12247,6 +12892,23 @@ impl<'gc> Heap<'gc> {
             slot.set(value);
         }
         step_roots(&mut scavenger);
+        // The literal rows naming a young object, recorded when they were
+        // filled: no other row names one, so no other is read. A row stays
+        // recorded while its object stays young.
+        let young_rows = literal_rows.take_young();
+        let mut still_young = Vec::new();
+        for row in young_rows {
+            if let Some(bits) = literal_rows.word_mut(row) {
+                trace_words(std::slice::from_mut(bits), &mut scavenger);
+                if Word::from_bits(*bits)
+                    .object_offset()
+                    .is_some_and(|offset| offset.get() < space::NURSERY_END as u64)
+                {
+                    still_young.push(row);
+                }
+            }
+        }
+        literal_rows.keep_young(still_young);
         // The old remembered set: each entry leaves it, and joins the new one
         // again only if it still names a young object. Only its strong words
         // are judged here; `finish` judges the weak ones once they are
@@ -12359,6 +13021,7 @@ impl<'gc> Heap<'gc> {
         self.table_limits
             .program_symbols
             .reset(self.program_symbols.len());
+        self.literal_rows.reset_limit();
     }
 
     /// The sizes of the heap's own tables and of the reservations beside
@@ -12379,6 +13042,9 @@ impl<'gc> Heap<'gc> {
             stack_used_bytes: self.stack.frames.top() * 8,
             machine_entry_rows_committed,
             application_id_rows_committed: self.application_ids.committed_rows(),
+            literal_rows: self.literal_rows.rows_in_use(),
+            literal_rows_filled: self.literal_rows.filled(),
+            literal_rows_committed_bytes: self.literal_rows.committed_bytes(),
             ..limits::TableSizes::default()
         }
     }
@@ -12424,6 +13090,12 @@ impl<'gc> Heap<'gc> {
             .application_ids
             .shrink(pairs.application_ids, pairs.damped);
         self.count_decommit(bytes);
+        // Rows of a word each, as the machine entry table's, so it shrinks
+        // by the same pair; after `free_dead_literal_rows` truncated it.
+        let bytes = self
+            .literal_rows
+            .shrink(pairs.machine_entries, pairs.damped);
+        self.count_decommit(bytes);
     }
 
     /// Counts one decommit of `bytes`, nothing for none.
@@ -12455,6 +13127,7 @@ impl<'gc> Heap<'gc> {
         self.table_limits
             .program_symbols
             .set_floor(floors.program_symbols);
+        self.literal_rows.set_floor(floors.literal_rows);
     }
 
     /// After a collection: the space's next limit, in bytes
@@ -12498,6 +13171,7 @@ impl<'gc> Heap<'gc> {
             + self.symbol_of.len()
             + self.program_symbols.len()
             + self.host_roots.borrow().slots.len()
+            + self.literal_rows.rows_in_use()
     }
 
     /// What a program or a stress schedule could observe of this heap, by
@@ -12983,6 +13657,15 @@ impl<'gc> Heap<'gc> {
             forwarder.value(&mut value);
             slot.set(value);
         }
+        // Every row, filled or not: a row not filled is the zero word, which
+        // names nothing. A compaction leaves no object young and a move keeps
+        // a young one young, so the rows a scavenge reads are found afresh.
+        trace_words(self.literal_rows.words_mut(), forwarder);
+        self.literal_rows.find_young(|bits| {
+            Word::from_bits(bits)
+                .object_offset()
+                .is_some_and(|offset| offset.get() < space::NURSERY_END as u64)
+        });
     }
 
     /// Forwards every pointer word of every object through `forwarder`,
@@ -13209,6 +13892,9 @@ impl<'gc> Heap<'gc> {
             marker.value(&mut value);
             slot.set(value);
         }
+        // Strong: a literal's object lives as long as its body's row, which
+        // the collection frees once the body died (`free_dead_literal_rows`).
+        trace_words(self.literal_rows.words_mut(), &mut marker);
         marker
     }
 
@@ -14107,6 +14793,7 @@ mod tests {
         let level_facts = crate::mixin::LevelFacts::of_mixin(&mixin);
         let application = heap.register_application(crate::mixin::MixinApplication {
             index: crate::heap::ApplicationIndex::UNREGISTERED,
+            display: Default::default(),
             mixin,
             superclass: None,
             inherits_value: false,
@@ -14120,6 +14807,7 @@ mod tests {
             dispatch_ids: crate::mixin::DispatchIds::NONE,
             instance_header: None,
             level_facts,
+            regularity: Default::default(),
         });
         heap.allocate_self_referential_class(NewClass {
             application,
@@ -22291,7 +22979,12 @@ mod tests {
             );
             code.local_count = argument_count + HEADER_REGISTERS + named;
             assert_eq!(
-                leftovers::check(&code.instructions(), code.local_count, code.register_count),
+                leftovers::check(
+                    &code.instructions(),
+                    code.local_count,
+                    code.register_count,
+                    &[]
+                ),
                 Ok(())
             );
             Rc::new(code)
@@ -22439,8 +23132,9 @@ mod tests {
             heap.pop_activation(sender);
         }
 
-        /// A named temporary is never tainted, whatever the body has
-        /// written: the push fills it, and only the body writes it.
+        /// A named temporary no inlined block declares is never tainted,
+        /// whatever the body has written: the push fills it, and only the
+        /// body writes it.
         #[test]
         fn a_collection_keeps_the_named_locals() {
             let mut heap = Heap::new();

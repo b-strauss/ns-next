@@ -1,0 +1,15 @@
+rules = ["semantics.literal.symbol", "semantics.value.identity", "runtime.value.equality", "vm.dispatch.future-seen-through", "vm.machine.row-stub-as-leaf"]
+stdout = '''
+1000
+1000
+3000
+1000
+1000
+2000
+true
+true
+true
+false
+false
+false
+'''

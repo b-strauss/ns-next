@@ -145,9 +145,11 @@ reads an immediate's dispatch id from a table indexed by its tag
 
 **Literals.** An integer literal beyond 61 bits keeps its digits in the
 Rust-side literal data of its code (`Literal::LargeInteger`, which holds no
-handle), and `LoadLiteral` allocates the `LargeInteger` each time it runs --
-a value needs no identity, so a fresh one per execution is correct
-([compiler.md](compiler.md), "Compilation cannot fail"). A float literal
+handle), and `LoadLiteral` allocates the `LargeInteger` at the literal's
+first evaluation and keeps it in the literal's row of the literal table --
+a value needs no identity, so one object per literal is as correct as a
+fresh one per execution ([compiler.md](compiler.md), "Compilation cannot
+fail"; [memory.md](memory.md), "The literal table"). A float literal
 outside the `SmallFloat64` range does the same with a boxed `Float`, through
 `Mutator::new_float`.
 
@@ -792,9 +794,11 @@ effects precede §6.1's error
 application would skip the arguments' side effects. Every instruction that
 reads a level validates what a crafted image can make disagree -- a level
 that is not there, a body that is missing, an arity -- and raises an
-ordinary error, never a panic. Nothing caches the target: it is a few field
-reads, and a cache would key on facts of several class objects rather than
-of one guard; it is left to the JIT.
+ordinary error, never a panic. The decision is recorded in the
+invocation's initializer cell, keyed by the application of the class object
+it starts at, together with what it read of the chain's class objects where
+an application's class objects may differ in it, and a decision that raised
+is never recorded ([dispatch.md](dispatch.md), "The initializer cell").
 
 **The arity is checked at every level**, against the factory of the
 declaration whose body the level runs (`check_factory_arity`: the
@@ -2930,7 +2934,8 @@ entry records the full-width index of the application it was entered at,
 with none -- and, as `recorded_guard`, the receiver's guard only when the
 receiver's chain contains that level (`Heap::receiver_has_level`, which
 answers at its first compare when the receiver's own class is the level
-and walks only for an inherited one), `NONE` otherwise, as a cache fill's
+and reads the receiver's application's display for an inherited one,
+"The display" below), `NONE` otherwise, as a cache fill's
 `slot_guard` does. Recording the guard unverified would let a receiver
 the forward replaced before the push -- by a lazy getter's private or
 super send, or by a `<:` clause's message between two levels of an
@@ -2940,8 +2945,8 @@ first calls `interpreter::locals::check_own_slots`: the hot path is one
 header load and one compare of the receiver's guard with the recorded one.
 On a mismatch, or with `NONE` recorded, the cold path asks whether the
 receiver's application chain still contains the entered level
-(`Heap::receiver_has_level`, one walk of the receiver's class and its
-superclass links comparing full-width indexes): if it does -- the receiver
+(`Heap::receiver_has_level`, one compare of the receiver's
+application's display at the level's depth): if it does -- the receiver
 was forwarded to an instance of a subclass -- the check records the
 receiver's current guard, so the accesses after it take the hot path again,
 and the access proceeds; if not, it raises an ordinary Newspeak error,
@@ -2998,10 +3003,10 @@ record `NONE` and check nothing. `act`'s slot arm, for a private or super
 chain, calls `Mutator::slot_level_holds` (`interpreter/slots.rs`, out of
 line): the entry's guard compared with the receiver's, then the caches'
 *verified pair*, then `Heap::receiver_has_level`. The verified pair is one
-(guard, level) pair per heap (`InlineCaches::verified_slot_level`): a walk
+(guard, level) pair per heap (`InlineCaches::verified_slot_level`): a check
 that passed on a cached path records it, it is never recorded or answered
 for `NONE`, and invalidating the caches clears it. It records a
-verification the walk made and decides nothing, on the same assumption as
+verification the display's compare made and decides nothing, on the same assumption as
 an activation's recorded guard. A failed check raises:
 
 > `<receiver> no longer has the slots of <class>, which the slot accessor <selector> addresses`
@@ -3115,6 +3120,120 @@ underway at the same index, whose clause is still on the stack and which
 resets it itself -- so a cyclic definition in that creation's clause is
 still diagnosed. The tests are `builtins/reflection.rs`'s, under both
 lowerings.
+
+### The display
+
+Decided with the user on 2026-12-04. Whether a receiver has the level a
+frame was entered at was a walk of the receiver's class and its
+superclass links, which an interpreted push of an initializer made once
+per level of the chain -- quadratic in the chain's length, 38% of an
+interpreted `new` over twenty levels -- and which machine code, which
+checked only the receiver's own class, left to the own-slots leaf, a call
+per inherited level per `new`. Every application now carries a
+*display* (`mixin::Display`), as HotSpot's classes carry their primary
+supertypes (`prior-art/jdk`, `src/hotspot/share/oops/klass.hpp`,
+`_primary_supers` indexed by `depth()`): its depth, the application words
+of its ancestors at the first thirty-two depths -- as many as its own
+chain has, so that a shallow application pays only for its depth, and
+those past thirty-two shared with the superclass -- and, for the
+ancestors deeper than that, a jump pointer. An application has `level`
+among its ancestors exactly when `level`'s depth is no greater than its
+own and its ancestor at that depth is `level`: one compare of the
+primary display's entry below thirty-two, and past it a walk that takes
+the jump pointer wherever it lands no shallower than the level and the
+superclass otherwise. The jump pointers are Myers' skew-binary ones
+(Myers, "An applicative random-access stack", 1983): an application's
+jump is its superclass's jump's jump where the superclass's jump spans
+as many depths as that one's own, and its superclass otherwise, so that
+any ancestor is O(log depth) hops away.
+
+A display of the whole chain, which this first was, made the check
+constant at every depth, but at a word per ancestor per application it
+is quadratic in a chain's depth, and an image chooses how deep its
+chains go: the image tests of a class heading a long chain ran out of
+memory, a breach of `r[image.bound.linear]`. HotSpot bounds its primary
+display at eight for a fixed class size and searches a list of
+secondary supertypes beyond it; a single-inheritance chain needs no
+list, only a way down it, which the jump pointers give in a constant
+number of words. The bound is thirty-two rather than HotSpot's eight
+(the user's amendment of 2026-12-04): the check reads one entry whatever
+the bound, memory stays linear for any constant bound, and Newspeak
+chains are deep where Java's are flat -- `Top` and `Object` take two
+levels and every `<:` clause one more -- so that a chain of sixteen is
+reached quickly.
+
+`Heap::register_application`, which every builder of an application
+goes through -- `Mutator::apply_mixin`, which the boot's builtins, the
+decoder's `rebuild_applications` and the install's re-application call
+-- computes it once from its superclass's display, which is registered
+already. Nothing changes it after; it is never written to an image, and
+a load derives it as it derives the applications. Machine code reads it
+from the application's row (`heap/application_ids.rs`), which holds the
+length, the application's own word, its superclass's, its jump pointer
+and that one's length, and the primary display itself, inline, every
+entry past the application's own depth 0, as HotSpot's klass holds
+`_primary_supers` (decided with the user on 2026-12-05). A compiled
+prologue records the guard of a receiver that has the entered level
+(`MacroAssembler::jump_unless_display_holds`) by HotSpot's fast path
+(`prior-art/jdk`, `cpu/x86/macroAssembler_x86.cpp`,
+`check_klass_subtype_fast_path`, at the superclass's
+`_super_check_offset`): one load of the receiver's row at the level's
+depth and a compare with the level's word, a shallower receiver's 0 and
+a vacant row's never equal to it; the level's depth is read from its own
+row in baseline code and is a constant of a customized optimized copy,
+which knows the level it is entered at
+(`optimizing::snapshot::Customization`), as HotSpot's compiled code
+knows the superclass it tests. The walk past thirty-two is a short loop
+over rows, so that the own-slots leaf is left to a receiver that lacks
+the level or holds its successor. A pointer in the row to a primary
+display in the application's own allocation would let a shallow
+application pay only for its depth, at the cost of a dependent load of
+an address no layout fixes in every check; inline, the check reads one
+word at the row's address plus a constant, and the thirty-two entries
+cost 512 bytes committed per application where the pointer's row would
+cost 128, a reservation
+of 2 GiB for the table's 4,194,304 rows, committed as applications are
+registered and given back past the bound after a full collection
+(`heap/limits.rs`). Optimized code reaches the
+same check: an initializer's optimized copy is entered through the
+prologue every compiled initializer shares, and the inlining plan
+inlines no initializer invocation, so that no inlined scope of an
+initializer resets its guard (`Node::ResetOwnSlotGuard` stands only in
+a scope of a method body addressing its own slots, which no lowering
+of source inlines; `jit/materialize.rs`).
+
+The display answers what the walk of the class objects did because the
+two chains are one: a class object's superclass is a class object of its
+application's superclass application
+(`r[vm.dispatch.class-chain-is-application-chain]`). Every path that makes
+or changes a class object keeps it so -- an application is applied over
+the application of the very class object made its superclass, by
+`nested.rs`, `instantiate.rs`, `metaclass.rs`, the kernel phase, the
+install's `reapply` and re-parenting and the decoder -- and a debug build
+checks it once the change is whole (`Heap::debug_check_class_chain`):
+every class object an allocator makes, every class object the kernel
+phase fills, the install re-applies or re-parents and the decoder
+fills, and every application `Heap::class_set_application` sets, in
+both directions -- a superclass of another application, and a class
+without a superclass under an application with one. A class object is
+never forwarded (`may_be_forwarded` refuses a class), and no mirror
+writes a superclass. `Heap::class_set_superclass` and
+`class_clear_superclass` check nothing themselves, since the kernel
+phase and the install set a superclass before the application they
+apply over it and check the pair after; a host's Rust API that calls
+them alone, on a class object whose application is already set, is the
+one way to build a class object over another application's chain
+unchecked, and two image tests do so on purpose, to hold the encoder's
+refusal of a root and the root rule's check to a class object over
+`Array` or `Value` no program can make.
+
+A display names no reclaimed index: a full collection keeps a live
+application's superclass applications live with it (`reclaim_ids`, step
+1), so every primary entry, the superclass and the jump pointer of a
+live application's display -- all of them its ancestors -- name live
+applications, and the row of a freed one is zeroed, whose length 0
+machine code reads as none. The level a frame was entered at is
+live as the frame is.
 
 ## `become:` is an eager bulk forward
 

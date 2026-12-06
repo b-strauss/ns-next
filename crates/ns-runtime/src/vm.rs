@@ -16,16 +16,19 @@ use std::rc::Rc;
 
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
-use crate::bytecode::{CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal};
+use crate::bytecode::{
+    CallSite, CompactInstruction, CompiledCode, Instruction, IntegerOperation, Literal,
+};
 use crate::heap::{ActivationReference, ArgumentSlots, RegisterBase, register_number};
 use crate::interpreter::breakpoint::{self, BreakpointDecision};
 use crate::interpreter::checked;
 use crate::interpreter::counting;
 use crate::interpreter::future::{Resolution, not_a_closure, value_for_a_value_slot};
 use crate::interpreter::inline_cache::{send_lexical, send_public, send_super};
-use crate::interpreter::instantiate::check_value_slot;
+use crate::interpreter::instantiate::{FeedbackSlot, check_value_slot};
 use crate::interpreter::literals::{
-    BLOCK_BODY, body_named, body_too_large_error_named, unbuilt_error, unresolved_identifier_error,
+    BLOCK_BODY, body_named, body_too_large_error_named, literal_object, made_once, make_literal,
+    unbuilt_error, unresolved_identifier_error,
 };
 use crate::interpreter::locals::{
     check_own_slots, filled_own_slot, load_own_slot, load_vector, read_local, read_outer_local,
@@ -277,7 +280,7 @@ impl RunMode for Counting {
 /// tested once, before the loop, and the whole run handed to the
 /// counting loop: this loop pays nothing for either.
 pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> HostResult {
-    let (floor, frame, counting) = interpreter.enter(|mutator| {
+    let (floor, frame, counting) = interpreter.enter_in_run(|mutator| {
         let frame = FrameRegisters::of_activation(mutator, base, 0);
         (
             mutator.heap.activation_position(base),
@@ -285,10 +288,19 @@ pub(crate) fn run(interpreter: &mut Interpreter, base: ActivationReference) -> H
             mutator.jit.profile.is_some(),
         )
     });
-    if counting {
-        return run_counting(interpreter, frame, floor);
-    }
-    run_from::<Plain>(interpreter, frame, floor)
+    // The switch into optimized code after an exit looks no further down
+    // than the run's base (`jit::switch_candidate`), as the switch itself
+    // (`jit::at_back_edge`), which is handed it.
+    #[cfg(ns_jit)]
+    let outer_floor = interpreter.enter_in_run(|mutator| mutator.jit.replace_run_floor(floor));
+    let result = if counting {
+        run_counting(interpreter, frame, floor)
+    } else {
+        run_from::<Plain>(interpreter, frame, floor)
+    };
+    #[cfg(ns_jit)]
+    interpreter.enter_in_run(|mutator| mutator.jit.replace_run_floor(outer_floor));
+    result
 }
 
 /// `run` while the trace's `profile` category is on: the same loop over
@@ -335,7 +347,7 @@ fn run_from<Mode: RunMode>(
         // (`docs/design/execution.md`, "What the inline caches moved"). The
         // step sits near the threshold: anything added to a send's hit path
         // lands here.
-        let leave = interpreter.enter(
+        let leave = interpreter.enter_in_run(
             #[inline(always)]
             |mutator| run_stretch::<Mode>(mutator, &mut frame, floor, &mut arrival),
         );
@@ -370,7 +382,7 @@ fn run_checked(
 ) -> AfterSafepoint {
     let mut arrival = None;
     loop {
-        let leave = interpreter.enter(
+        let leave = interpreter.enter_in_run(
             #[inline(always)]
             |mutator| run_stretch::<Checked>(mutator, frame, floor, &mut arrival),
         );
@@ -473,7 +485,8 @@ fn safepoint_once(
         SafepointOutcome::Unchanged => {
             let checked = checked_evaluation_runs(interpreter);
             AfterSafepoint::Run(
-                interpreter.enter(|mutator| after_safepoint(mutator, frame, at_loop_head, checked)),
+                interpreter
+                    .enter_in_run(|mutator| after_safepoint(mutator, frame, at_loop_head, checked)),
             )
         }
         // The debugger's termination or abort, or a checked evaluation
@@ -485,7 +498,7 @@ fn safepoint_once(
             if outcome == (SafepointOutcome::Refused { rebuilt: true }) {
                 read_top_frame(interpreter, frame);
             }
-            match interpreter.enter(|mutator| {
+            match interpreter.enter_in_run(|mutator| {
                 let signal = if refused {
                     crate::interpreter::checked::refused_to_collect(mutator)
                 } else {
@@ -495,7 +508,7 @@ fn safepoint_once(
             }) {
                 Some(result) => AfterSafepoint::Exit(result),
                 None if interpreter
-                    .enter(|mutator| crate::debugger::evaluation::has_ended(mutator)) =>
+                    .enter_in_run(|mutator| crate::debugger::evaluation::has_ended(mutator)) =>
                 {
                     return None;
                 }
@@ -504,7 +517,7 @@ fn safepoint_once(
         }
         SafepointOutcome::Unwind => {
             let started = interpreter.take_started_unwind();
-            match interpreter.enter(|mutator| {
+            match interpreter.enter_in_run(|mutator| {
                 let signal = started.signal(mutator);
                 unwind_at_safepoint(mutator, frame, floor, signal)
             }) {
@@ -519,7 +532,7 @@ fn safepoint_once(
 /// Reads the top activation into `frame`, the safepoint having rebuilt
 /// the stack: the stretch wrote its frame's state back before it left.
 fn read_top_frame(interpreter: &mut Interpreter, frame: &mut FrameRegisters) {
-    *frame = interpreter.enter(|mutator| {
+    *frame = interpreter.enter_in_run(|mutator| {
         let top = mutator
             .heap
             .top_activation()
@@ -530,7 +543,7 @@ fn read_top_frame(interpreter: &mut Interpreter, frame: &mut FrameRegisters) {
 
 /// Whether a checked evaluation runs, which `run_checked` runs.
 fn checked_evaluation_runs(interpreter: &mut Interpreter) -> bool {
-    interpreter.enter(|mutator| mutator.breakpoints.checked_marks().is_some())
+    interpreter.enter_in_run(|mutator| mutator.breakpoints.checked_marks().is_some())
 }
 
 /// The frame `run` goes on with once the safepoint is served, `frame` still
@@ -995,7 +1008,9 @@ fn run_stretch<'gc, Mode: RunMode>(
                                         activation,
                                         register_base,
                                         u16::from(destination),
-                                        code.body().literal(usize::from(literal)),
+                                        &code,
+                                        usize::from(literal),
+                                        Mode::CHECKED,
                                     ) {
                                         Ok(()) => next!(),
                                         Err(signal) => {
@@ -1573,7 +1588,12 @@ fn run_stretch<'gc, Mode: RunMode>(
                                     CompactInstruction::InitializeInstance {
                                         destination,
                                         instance,
+                                        site,
                                     } => {
+                                        let call_site = code
+                                            .body()
+                                            .initializer_site(usize::from(site))
+                                            .call_site();
                                         break 'decided initialize_instance::<Mode>(
                                             mutator,
                                             Sender {
@@ -1585,6 +1605,7 @@ fn run_stretch<'gc, Mode: RunMode>(
                                             program_counter,
                                             code.argument_count,
                                             u16::from(instance),
+                                            call_site,
                                             floor,
                                             &mut handoff,
                                         )
@@ -1631,6 +1652,7 @@ fn run_stretch<'gc, Mode: RunMode>(
                                             site.selector(),
                                             site.argument_base(),
                                             site.arguments(),
+                                            site.call_site(),
                                             floor,
                                             &mut handoff,
                                         );
@@ -1638,9 +1660,10 @@ fn run_stretch<'gc, Mode: RunMode>(
                                     CompactInstruction::InitializeAppliedLevel {
                                         destination,
                                         argument_base,
-                                        steps,
                                         arguments,
+                                        site,
                                     } => {
+                                        let site = code.body().initializer_site(usize::from(site));
                                         break 'decided initialize_applied_level::<Mode>(
                                             mutator,
                                             Sender {
@@ -1650,9 +1673,10 @@ fn run_stretch<'gc, Mode: RunMode>(
                                                 inlinable: false,
                                             },
                                             program_counter,
-                                            steps,
+                                            site.steps(),
                                             u16::from(argument_base),
                                             code.body().register_list(usize::from(arguments)),
+                                            site.call_site(),
                                             floor,
                                             &mut handoff,
                                         )
@@ -2106,7 +2130,15 @@ fn run_wide<'gc, Mode: RunMode>(
         Instruction::LoadLiteral {
             destination,
             literal,
-        } => match load_literal_into(mutator, activation, register_base, *destination, literal) {
+        } => match load_wide_literal_into(
+            mutator,
+            activation,
+            register_base,
+            *destination,
+            literal,
+            program_counter,
+            Mode::CHECKED,
+        ) {
             Ok(()) => return WideOutcome::Next,
             Err(signal) => raise(mutator, program_counter, signal, floor, handoff),
         },
@@ -2408,6 +2440,7 @@ fn run_wide<'gc, Mode: RunMode>(
         Instruction::InitializeInstance {
             instance,
             destination,
+            call_site,
         } => {
             let argument_count = mutator.heap.activation_code(activation).argument_count;
             initialize_instance::<Mode>(
@@ -2421,6 +2454,7 @@ fn run_wide<'gc, Mode: RunMode>(
                 program_counter,
                 argument_count,
                 *instance,
+                *call_site,
                 floor,
                 handoff,
             )
@@ -2441,6 +2475,7 @@ fn run_wide<'gc, Mode: RunMode>(
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => initialize_superclass::<Mode>(
             mutator,
             Sender {
@@ -2454,6 +2489,7 @@ fn run_wide<'gc, Mode: RunMode>(
             *selector,
             *argument_base,
             argument_sources,
+            *call_site,
             floor,
             handoff,
         ),
@@ -2462,6 +2498,7 @@ fn run_wide<'gc, Mode: RunMode>(
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => initialize_applied_level::<Mode>(
             mutator,
             Sender {
@@ -2474,6 +2511,7 @@ fn run_wide<'gc, Mode: RunMode>(
             *steps,
             *argument_base,
             argument_sources,
+            *call_site,
             floor,
             handoff,
         ),
@@ -2485,17 +2523,62 @@ fn run_wide<'gc, Mode: RunMode>(
 // narrow arm widens its bytes and calls it, and `run_wide` calls it with the
 // `Instruction`'s own.
 
+/// `LoadLiteral` of the literal in row `row` of `code`
+/// (`EncodedBody::literal_row`): a literal made once read from its row of
+/// the literal table, made and kept there at its first evaluation
+/// (`interpreter::literals::literal_object`), but in a checked
+/// evaluation, which makes it afresh and fills no row; every other literal
+/// made by `make_value`.
 #[inline(always)]
 pub(crate) fn load_literal_into<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
     register_base: RegisterBase,
     destination: u16,
-    literal: &Literal,
+    code: &Rc<CompiledCode>,
+    row: usize,
+    checked: bool,
 ) -> Result<(), Signal<'gc>> {
-    let value = make_value(mutator, activation, literal)?;
+    let literal = code.body().literal_of_row(row);
+    let value = if !checked && made_once(literal) {
+        literal_object(mutator, code, row)
+    } else {
+        make_value(mutator, activation, literal)?
+    };
     mutator.heap.set_register(register_base, destination, value);
     Ok(())
+}
+
+/// A wide `LoadLiteral`, `literal`, at `program_counter` of the running
+/// body: its row is past the narrow literals' (`EncodedBody::literal_row`),
+/// and a literal no row holds -- one an opcode of its own loads, for a
+/// destination past a narrow register -- is made by `make_value`.
+pub(crate) fn load_wide_literal_into<'gc>(
+    mutator: &mut Mutator<'gc>,
+    activation: ActivationReference,
+    register_base: RegisterBase,
+    destination: u16,
+    literal: &Literal,
+    program_counter: usize,
+    checked: bool,
+) -> Result<(), Signal<'gc>> {
+    let code = mutator.heap.activation_code(activation);
+    match code.body().literal_row(program_counter) {
+        Some(row) => load_literal_into(
+            mutator,
+            activation,
+            register_base,
+            destination,
+            &code,
+            row,
+            checked,
+        ),
+        None => {
+            let value = make_value(mutator, activation, literal)?;
+            mutator.heap.set_register(register_base, destination, value);
+            Ok(())
+        }
+    }
 }
 
 #[inline(always)]
@@ -3282,11 +3365,25 @@ fn machine_code_switch<'gc>(
                 crate::jit::resumed(mutator, activation, &code, register_base, arrived_at)
             }
             Arrival::BackEdge => {
-                crate::jit::at_back_edge(mutator, activation, &code, register_base, arrived_at)
-                    .unwrap_or(Resumption::Interpreted {
+                match crate::jit::at_back_edge(
+                    mutator,
+                    activation,
+                    &code,
+                    register_base,
+                    arrived_at,
+                    floor,
+                ) {
+                    // The frame entered: its own, or a caller's whose
+                    // optimized copy took the activations above it in.
+                    Some((entered, resumption)) => {
+                        activation = entered;
+                        resumption
+                    }
+                    None => Resumption::Interpreted {
                         activation,
                         program_counter: arrived_at,
-                    })
+                    },
+                }
             }
             Arrival::AtPoll => crate::jit::entered_at_poll(mutator, activation, register_base),
         };
@@ -3312,6 +3409,17 @@ fn machine_code_switch<'gc>(
                 ));
             }
             Resumption::Returned { value } => {
+                // Every return machine code makes divorces a reified frame
+                // itself, so that a frame it returns from anywhere -- a
+                // called one, which no run loop pops, among them -- is
+                // divorced as the interpreter's pop divorces it. Held here
+                // for the frame the run loop entered machine code at, and
+                // in `jit::call_through` for one an interpreter's send
+                // called.
+                debug_assert!(
+                    mutator.heap.activation_reified(activation).is_none(),
+                    "internal: machine code returned from a frame it left reified"
+                );
                 let value = mutator.heap.machine_value(value);
                 match finish(mutator, activation, value, floor, handoff) {
                     Transfer::Switched => {
@@ -3416,12 +3524,17 @@ fn complete_instance(mutator: &mut Mutator<'_>, register_base: RegisterBase, ins
 /// `instance`, with the running body's own arguments, registers
 /// `0..argument_count`.
 #[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run loop's effect functions take the instruction's operands as they are, so a hit builds no argument struct"
+)]
 fn initialize_instance<Mode: RunMode>(
     mutator: &mut Mutator<'_>,
     sender: Sender,
     program_counter: usize,
     argument_count: u16,
     instance: u16,
+    call_site: CallSite,
     floor: usize,
     handoff: &mut Handoff,
 ) -> Transfer {
@@ -3436,7 +3549,10 @@ fn initialize_instance<Mode: RunMode>(
         None,
         floor,
         handoff,
-        |mutator, arguments| mutator.initialize_instance(sender.activation, instance, arguments),
+        |mutator, arguments| {
+            let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
+            mutator.initialize_instance(sender.activation, instance, arguments, slot)
+        },
     )
 }
 
@@ -3454,6 +3570,7 @@ fn initialize_superclass<Mode: RunMode>(
     selector: Symbol,
     argument_base: u16,
     argument_sources: &[u16],
+    call_site: CallSite,
     floor: usize,
     handoff: &mut Handoff,
 ) -> Transfer {
@@ -3476,7 +3593,14 @@ fn initialize_superclass<Mode: RunMode>(
         floor,
         handoff,
         |mutator, arguments| {
-            mutator.decide_superclass_initializer(sender.activation, steps, selector, arguments)
+            let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
+            mutator.decide_superclass_initializer_cached(
+                sender.activation,
+                steps,
+                selector,
+                arguments,
+                slot,
+            )
         },
     )
 }
@@ -3494,6 +3618,7 @@ fn initialize_applied_level<Mode: RunMode>(
     steps: u16,
     argument_base: u16,
     argument_sources: &[u16],
+    call_site: CallSite,
     floor: usize,
     handoff: &mut Handoff,
 ) -> Transfer {
@@ -3516,7 +3641,13 @@ fn initialize_applied_level<Mode: RunMode>(
         floor,
         handoff,
         |mutator, arguments| {
-            mutator.decide_applied_level_initializer(sender.activation, steps, arguments)
+            let slot = FeedbackSlot::of_activation(&mutator.heap, sender.activation, call_site);
+            mutator.decide_applied_level_initializer_cached(
+                sender.activation,
+                steps,
+                arguments,
+                slot,
+            )
         },
     )
 }
@@ -3992,8 +4123,10 @@ fn destination_behind(
 /// Materializes a literal -- including the three deferred error cases,
 /// `UnresolvedIdentifier`, `BodyTooLarge` and `Unbuilt`, which raise through
 /// `literals.rs`'s own constructors rather than rebuilding the error here:
-/// error text lives in `interpreter/`, never in the VM. A `LargeInteger` is
-/// a fresh object each time it runs, since a value needs no identity.
+/// error text lives in `interpreter/`, never in the VM. A literal made once
+/// is a fresh object here: the run loop's `LoadLiteral` reads it from its
+/// row instead (`load_literal_into`), and only a checked evaluation, or a
+/// body the literal table has no room for, makes it afresh.
 fn make_value<'gc>(
     mutator: &mut Mutator<'gc>,
     activation: ActivationReference,
@@ -4003,10 +4136,9 @@ fn make_value<'gc>(
         Literal::Nil => Value::nil(),
         Literal::Boolean(boolean) => Value::boolean(*boolean),
         Literal::SmallInteger(integer) => Value::small_integer(*integer),
-        Literal::Float(float) => mutator.new_float(*float),
-        Literal::String(string) => Value::object(mutator.new_string(string.clone())),
-        Literal::Symbol(symbol) => mutator.new_symbol(*symbol),
-        Literal::LargeInteger(integer) => mutator.new_integer(integer.clone()),
+        Literal::Float(_) | Literal::String(_) | Literal::Symbol(_) | Literal::LargeInteger(_) => {
+            make_literal(mutator, literal)
+        }
         Literal::UnresolvedIdentifier(name) => {
             let receiver = mutator.heap.activation_receiver(activation);
             return Err(unresolved_identifier_error(name, receiver));

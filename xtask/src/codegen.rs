@@ -85,17 +85,24 @@ struct Budget {
 /// (`push_refused`, `push_past_the_limit`) are not on the path and are not
 /// held.
 const BUDGETS: &[Budget] = &[
-    // Measured 9,234 instructions and 47 wide loads, 9,192 before the
-    // profile's counting instantiation. The 42 more are layout, not
+    // Measured 9,342 instructions and 49 wide loads, 88 and 5 under the
+    // budget: 9,192 and 47 before the profile's counting instantiation,
+    // which added 42 instructions; the send path's changes after it, 66
+    // more, to 9,300 before the run's floor, which added the last 42 and
+    // two wide loads. The counting instantiation's 42 are layout, not
     // counting: no count is made on this copy's path -- every test of
-    // `RunMode::COUNTING` folds away and its calls are the same as
-    // before -- and about 15 of them are `run`'s one test of the flag, its
-    // cold call of `run_counting` and the frame it copies for it. The
-    // act's notes stand out of line (`interpreter::counting::act_counted`):
-    // inline, folded away all the same, they cost 366.
+    // `RunMode::COUNTING` folds away and its calls are the same as before
+    // -- and about 15 of them are `run`'s one test of the flag, its cold
+    // call of `run_counting` and the frame it copies for it. The act's
+    // notes stand out of line (`interpreter::counting::act_counted`):
+    // inline, folded away all the same, they cost 366. The floor's 42 are
+    // the run's floor set and set back around the run
+    // (`JitState::replace_run_floor`), once a host run and outside its
+    // loop, which the switch's search after an exit reads
+    // (`jit::switch_candidate`).
     Budget {
         function: "ns_runtime::vm::run",
-        instructions: 9_320,
+        instructions: 9_430,
         wide_loads: 54,
         never_calls: &[],
         functions: 1,
@@ -225,7 +232,7 @@ const BUDGETS: &[Budget] = &[
         functions: 1,
     },
     // The plain leaves machine code calls while the profile is off, the
-    // twenty wrappers of `jit::leaves::table` held together. Each is the
+    // twenty-one wrappers of `jit::leaves::table` held together. Each is the
     // one caller of what it runs, which the compiler therefore keeps
     // inline; a second caller -- a counting copy sharing its inner
     // functions -- outlined them and cost DeltaBlue 1% to 2%
@@ -248,7 +255,7 @@ const BUDGETS: &[Budget] = &[
             "execute_method_for_machine_code",
             "trace_events",
         ],
-        functions: 20,
+        functions: 21,
     },
 ];
 

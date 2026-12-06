@@ -1488,6 +1488,63 @@ pub enum InstantiationRefusal {
     ClassObject,
 }
 
+/// How many ancestors an application's display holds by depth at most:
+/// those at depths 0 to 31 (`docs/design/object-model.md`, "The
+/// display"). HotSpot's primary display holds eight, for Java's flat
+/// hierarchies; a Newspeak chain spends two levels on `Top` and `Object`
+/// and one more on every `<:` clause, and the check reads one entry
+/// whatever the bound, while memory stays linear for any constant one.
+pub(crate) const PRIMARY_DISPLAY: usize = 32;
+
+/// An application's place in its chain (`MixinApplication::display`): its
+/// depth, the application words -- the `SmallInteger` a class object's
+/// application field holds -- of its ancestors at the first
+/// `PRIMARY_DISPLAY` depths, itself included where it lies among them, as
+/// many as its own chain has, and
+/// a jump pointer to an ancestor deeper ones are found through. An
+/// application has `level` among its ancestors exactly when `level`'s
+/// length is no greater than its own and the ancestor at `level`'s depth
+/// is `level`: read from `primary` below `PRIMARY_DISPLAY`, found by
+/// following jump pointers and superclass links past it. The jump
+/// pointers are Myers' skew-binary ones (Myers, "An applicative
+/// random-access stack", 1983), so that the ancestor at any depth is
+/// O(log depth) hops away, and the display is a constant number of words
+/// per application: an image chooses how deep its chains go, and what a
+/// load derives from one must stay linear in it
+/// (`r[image.bound.linear]`).
+#[derive(Debug, Clone)]
+pub(crate) struct Display {
+    /// The depth plus one: 1 for an application without a superclass, 0
+    /// for one never registered.
+    pub(crate) length: u32,
+    /// The ancestors' application words at depths 0 to the least of its
+    /// own depth and `PRIMARY_DISPLAY - 1`: `min(length, PRIMARY_DISPLAY)`
+    /// entries, so that a shallow application pays for its own depth
+    /// only, and those past `PRIMARY_DISPLAY` share their superclass's.
+    /// Its application id table row copies them inline
+    /// (`heap/application_ids.rs`), where machine code reads them.
+    pub(crate) primary: Rc<[u64]>,
+    /// The ancestor the jump pointer names, `None` for a root: the
+    /// superclass's jump's jump where the superclass's jump spans as many
+    /// depths as its own jump does, and the superclass otherwise.
+    pub(crate) jump: Option<crate::heap::ApplicationIndex>,
+    /// The length of the application `jump` names, 0 for none.
+    pub(crate) jump_length: u32,
+}
+
+impl Default for Display {
+    /// The display of an application never registered: no depth and no
+    /// ancestors.
+    fn default() -> Display {
+        Display {
+            length: 0,
+            primary: Rc::from([]),
+            jump: None,
+            jump_length: 0,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct MixinApplication {
     /// Its index in its heap's table, the full-width identity every class
@@ -1497,6 +1554,12 @@ pub struct MixinApplication {
     pub(crate) index: crate::heap::ApplicationIndex,
     pub mixin: Rc<Mixin>,
     pub superclass: Option<Rc<MixinApplication>>,
+    /// Where the application stands in its chain, from which whether it
+    /// has a level among its ancestors is decided without walking the
+    /// chain (`Display`; `docs/design/object-model.md`, "The display").
+    /// Set by `Heap::register_application`, never changed after, and never
+    /// written to an image.
+    pub(crate) display: Display,
     /// §3.1.1: whether this application's superclass chain reaches `Value`,
     /// which is what makes its instances value objects -- deeply immutable,
     /// equal by their state and free to be copied across an actor boundary.
@@ -1606,6 +1669,101 @@ pub struct MixinApplication {
     /// computed where the application is built; a debug build's
     /// `Heap::register_application` checks it against `mixin`.
     pub level_facts: LevelFacts,
+    /// Whether every class object of this application stands for it alone
+    /// in an initializer decision, which an initializer cell keyed by the
+    /// application alone relies on (`docs/design/dispatch.md`, "The
+    /// initializer cell").
+    pub regularity: ApplicationRegularity,
+}
+
+/// Whether an application's class objects are alike in everything an
+/// initializer decision reads of one beside its application: no applied
+/// clause, no named class, a superclass of the application's own
+/// superclass application -- or none where it has none -- and one primary
+/// factory for all of them (`Heap::class_conforms_to_application`).
+/// `Unjudged` until the first of its class objects is judged after the
+/// boot made the metaclasses (`Mutator::judge_class_object`), `Regular`
+/// while every one judged since conformed, and `Irregular` for good once
+/// one did not or a setter changed one of its class objects in place --
+/// but for an install's commit, which changes every class object of a
+/// class together and judges the applications it changed afresh at its
+/// end (`Heap::rejudge_changed_applications`).
+/// Only a decision that read class objects of `Regular` applications
+/// alone is recorded as one compare of its starting class's application
+/// (`InlineCaches::record_initializer`); the first application to turn
+/// `Irregular` vacates every initializer cell.
+#[derive(Debug, Default)]
+pub struct ApplicationRegularity {
+    state: std::cell::Cell<Regularity>,
+    /// The primary factory of the first class object judged, which every
+    /// later one must have.
+    factory: std::cell::Cell<Option<Option<Factory>>>,
+}
+
+/// `ApplicationRegularity`'s three states.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Regularity {
+    #[default]
+    Unjudged,
+    Regular,
+    Irregular,
+}
+
+impl ApplicationRegularity {
+    /// The application's state.
+    pub fn state(&self) -> Regularity {
+        self.state.get()
+    }
+
+    /// Whether the application is `Regular`.
+    pub fn is_regular(&self) -> bool {
+        self.state.get() == Regularity::Regular
+    }
+
+    /// Records a class object judged: `conforms` and its primary factory.
+    /// Answers whether the application turned from `Regular` to
+    /// `Irregular`, which vacates the initializer cells.
+    pub(crate) fn judge(&self, conforms: bool, factory: Option<Factory>) -> bool {
+        let state = self.state.get();
+        if state == Regularity::Irregular {
+            return false;
+        }
+        let alike = match self.factory.get() {
+            Some(seen) => seen == factory,
+            None => {
+                self.factory.set(Some(factory));
+                true
+            }
+        };
+        if conforms && alike {
+            self.state.set(Regularity::Regular);
+            false
+        } else {
+            self.state.set(Regularity::Irregular);
+            state == Regularity::Regular
+        }
+    }
+
+    /// Makes the application `Unjudged` again, its judged factory
+    /// forgotten: an install changed its class objects, which are judged
+    /// afresh (`Heap::rejudge_changed_applications`).
+    pub(crate) fn reset(&self) {
+        self.state.set(Regularity::Unjudged);
+        self.factory.set(None);
+    }
+
+    /// Makes the application `Irregular` for good: a setter changed one of
+    /// its class objects in place. Answers whether it was `Regular`.
+    pub(crate) fn make_irregular(&self) -> bool {
+        self.state.replace(Regularity::Irregular) == Regularity::Regular
+    }
+
+    /// The primary factory every judged class object of a `Regular`
+    /// application has, for the debug check of the state
+    /// (`Heap::verify_regular_applications`).
+    pub(crate) fn judged_factory(&self) -> Option<Option<Factory>> {
+        self.factory.get()
+    }
 }
 
 /// What instantiation asks of one level, read off the level's own mixin
@@ -2244,6 +2402,7 @@ mod application_chain_tests {
                 for _ in 0..DEPTH {
                     chain = Some(Rc::new(MixinApplication {
                         index: ApplicationIndex::UNREGISTERED,
+                        display: Default::default(),
                         mixin: Rc::clone(&mixin),
                         superclass: chain.take(),
                         inherits_value: false,
@@ -2257,6 +2416,7 @@ mod application_chain_tests {
                         dispatch_ids: DispatchIds::NONE,
                         instance_header: None,
                         level_facts,
+                        regularity: Default::default(),
                     }));
                 }
                 drop(chain);

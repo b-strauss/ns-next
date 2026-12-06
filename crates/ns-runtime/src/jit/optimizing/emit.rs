@@ -45,7 +45,8 @@ use ns_assembler::{Condition, Label, Memory, Register, Width};
 
 use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, Spot};
 use super::graph::{
-    BlockId, ClassStart, End, Graph, IndexedKind, Node, ScopeId, ValueId, ValueKind,
+    BlockId, ClassStart, End, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind, ValueId,
+    ValueKind,
 };
 use super::liveness::poll_target;
 use super::metadata::{Metadata, PollSource};
@@ -136,12 +137,17 @@ pub(crate) struct OptimizedBody {
 /// safepoint kept current (`metadata::poll_restores`), the frame register
 /// at the physical frame's register 0, as the poll stood, and goes on
 /// past the poll's test, so that a request standing still costs a turn
-/// of the loop, never a turn without one.
+/// of the loop, never a turn without one. A frame that did not leave the
+/// code there -- one in baseline code or the interpreter at the backward
+/// jump to the poll's loop head -- enters at the same entry once it holds
+/// `facts`, unless they refuse every such frame (`jit::switch_into_optimized`,
+/// `metadata::entry_facts`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PollEntry {
     pub(crate) exit: u32,
     pub(crate) entry: u32,
     pub(crate) point: u32,
+    pub(crate) facts: std::rc::Rc<super::metadata::EntryFacts>,
     /// Whether the entry writes a value back into a frame word the
     /// collector's pre-pass may have nilled, which the tests read.
     #[cfg(test)]
@@ -158,6 +164,9 @@ pub(crate) struct EmittedPoll {
     pub(crate) exit: Label,
     pub(crate) entry: Label,
     pub(crate) point: u32,
+    /// Its position, at which the allocation recorded what is live there
+    /// (`Allocation::poll_values`).
+    pub(crate) position: u32,
     #[cfg(test)]
     pub(crate) rewrites_lost_words: bool,
     #[cfg(test)]
@@ -243,8 +252,23 @@ pub(in crate::jit) fn emit(
     if let Some(positions) = positions.as_mut() {
         positions.record(body, Some((ScopeId::ROOT, first_program_counter)));
     }
-    sends::prologue(body, &root.snapshot.facts);
+    // A verified entry goes on past the body's run of `CheckAppliedClause`
+    // where nothing the allocation moves lies between the entry block's
+    // top and the run's end, so that the frame and the registers are
+    // there what the run leaves them; elsewhere it runs the checks.
+    let past_checks =
+        clause_checks_end(graph, allocation, first, root.snapshot.facts.clause_checks)
+            .map(|last| (last, body.macro_assembler.assembler().label()));
+    sends::prologue(
+        body,
+        &root.snapshot.facts,
+        past_checks.map(|(_, label)| label),
+        root.snapshot
+            .customization
+            .map(|customization| customization.entered_level),
+    );
     let mut emitter = Emitter {
+        past_checks: past_checks.map(|(last, label)| (first, last, label)),
         positions,
         graph,
         allocation,
@@ -298,6 +322,53 @@ pub(in crate::jit) fn emit(
     })
 }
 
+/// The index of the last of the `count` nodes of the root's run of
+/// `CheckAppliedClause` that the entry block `entry` opens with, where the
+/// allocation makes no move and writes no value back into the frame from
+/// the block's top to the run's end: a jump from the prologue there finds
+/// the frame and the registers as the run leaves them, where a skipped
+/// write-back would leave a frame word stale that every later frame node
+/// takes as written. `None` for a body without the run, or one laid out
+/// otherwise.
+fn clause_checks_end(
+    graph: &Graph,
+    allocation: &Allocation,
+    entry: BlockId,
+    count: u32,
+) -> Option<usize> {
+    let count = usize::try_from(count).ok().filter(|count| *count > 0)?;
+    let block = graph.block(entry);
+    let positions = &allocation.positions;
+    let opens_with_the_run = block.scope == ScopeId::ROOT
+        && block.program_counter == 0
+        && block.nodes.len() > count
+        && block.nodes[..count]
+            .iter()
+            .enumerate()
+            .all(|(index, node)| {
+                matches!(
+                    node,
+                    Node::Frame {
+                        scope: ScopeId::ROOT,
+                        program_counter,
+                        instruction: SnapshotInstruction::CheckAppliedClause { .. },
+                        ..
+                    } if usize::try_from(*program_counter).ok() == Some(index)
+                )
+            });
+    let unmoved = positions.entry(entry)..=positions.node_use(entry, count - 1) + 1;
+    let written_back = allocation
+        .dirty_at
+        .iter()
+        .any(|point| unmoved.contains(&point.position) && !point.stores.is_empty());
+    (opens_with_the_run
+        && !written_back
+        && unmoved
+            .into_iter()
+            .all(|position| allocation.moves_at(position).is_empty()))
+    .then_some(count - 1)
+}
+
 /// The instruction a node of a block of `scope` lowers, if it lowers one
 /// of its own -- a fast path, an inlined callee's check, a frame node --
 /// rather than a part of the instruction before it.
@@ -320,6 +391,9 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::IndexedLoad {
             program_counter, ..
         }
+        | Node::IndexedSize {
+            program_counter, ..
+        }
         | Node::IndexedStore {
             program_counter, ..
         }
@@ -333,6 +407,7 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::OwnSlotLoad { .. }
         | Node::CurrentClass { .. }
         | Node::ResetOwnSlotGuard
+        | Node::StoreProgramCounter { .. }
         | Node::Overlay { .. }
         | Node::FieldLoad { .. }
         | Node::FieldStore { .. }
@@ -450,6 +525,10 @@ struct Trap {
 struct Emitter<'graph> {
     /// The code's positions, when a listing is printed (`Positions`).
     positions: Option<Positions>,
+    /// Where a verified entry goes on past the root's run of
+    /// `CheckAppliedClause`: after the node at the index of the block
+    /// (`clause_checks_end`), whose label the prologue jumps to.
+    past_checks: Option<(BlockId, usize, Label)>,
     graph: &'graph Graph,
     allocation: &'graph Allocation,
     metadata: &'graph Metadata,
@@ -543,6 +622,28 @@ impl Emitter<'_> {
         address
     }
 
+    /// The `SmallInteger` code point the one-based `index` names of the
+    /// String `object` names, in a temporary: jumps to `failed` where the
+    /// row's leaf would not answer it, as `IndexedLoad` checks (`index` is
+    /// copied first, and kept).
+    fn code_point(
+        body: &mut BodyAssembler,
+        object: Register,
+        index: Register,
+        failed: Label,
+    ) -> Register {
+        let macro_assembler = &mut body.macro_assembler;
+        let temporaries = macro_assembler.roles().integer_temporaries();
+        let (index_copy, address, code_point) = (
+            macro_assembler.temporary(temporaries.right),
+            macro_assembler.temporary(temporaries.remainder),
+            macro_assembler.temporary(temporaries.left),
+        );
+        macro_assembler.move_register(index_copy, index);
+        macro_assembler.load_code_point(object, index_copy, (address, code_point), failed);
+        code_point
+    }
+
     /// The scope `scope` names.
     fn scope(&self, scope: ScopeId) -> &EmittedScope<'_> {
         &self.scopes[scope.0 as usize]
@@ -594,6 +695,12 @@ impl Emitter<'_> {
             self.moves(body, use_position);
             self.node(body, block_id, index, node, use_position);
             self.moves(body, use_position + 1);
+            if let Some((_, _, label)) = self
+                .past_checks
+                .filter(|(block, last, _)| *block == block_id && *last == index)
+            {
+                body.macro_assembler.assembler().bind(label);
+            }
         }
         let end_use = positions.end_use(block_id);
         if let Some(position) = end_position(&block.end, block.scope) {
@@ -701,14 +808,16 @@ impl Emitter<'_> {
                 mixed,
                 ..
             } => {
-                // A known `SmallInteger` operand is not tested again.
+                // A known `SmallInteger` operand is not tested again, nor
+                // the argument a unary row's operation, `abs`, has not.
                 let known = KnownSmallIntegers {
                     left: self.graph.kind(*left) == ValueKind::SmallInteger,
-                    right: self.graph.kind(*right) == ValueKind::SmallInteger,
+                    right: right
+                        .is_none_or(|right| self.graph.kind(right) == ValueKind::SmallInteger),
                 };
                 let (left, right) = (
                     self.register_of(*left, use_position),
-                    self.register_of(*right, use_position),
+                    right.map(|right| self.register_of(right, use_position)),
                 );
                 // The fast path's failure goes to its fallback, entered
                 // with the frame register at the physical register 0, or
@@ -738,7 +847,9 @@ impl Emitter<'_> {
                 // The operands stay where they are, which the fallback's
                 // block is entered with.
                 macro_assembler.move_register(temporaries.left, left);
-                macro_assembler.move_register(temporaries.right, right);
+                if let Some(right) = right {
+                    macro_assembler.move_register(temporaries.right, right);
+                }
                 // A mixed operation is tried out of line, so that two
                 // `SmallInteger`s run what they run without one.
                 let failed = match mixed {
@@ -766,7 +877,7 @@ impl Emitter<'_> {
                         position: use_position,
                         operation: *operation,
                         receiver: left,
-                        argument: right,
+                        argument: right.expect("internal: a mixed operation is a binary one's"),
                         target,
                         declined: fallback,
                         done,
@@ -808,6 +919,9 @@ impl Emitter<'_> {
             // is never stored.
             Node::Overlay { .. } => {}
             Node::ResetOwnSlotGuard => self.reset_own_slot_guard(body, block_id),
+            Node::StoreProgramCounter { program_counter } => {
+                Self::store_program_counter(body, *program_counter);
+            }
             Node::CurrentClass {
                 value,
                 from,
@@ -851,6 +965,7 @@ impl Emitter<'_> {
                 value,
                 left,
                 right,
+                constant_receiver,
                 program_counter,
             } => {
                 let (left, right) = (
@@ -866,6 +981,31 @@ impl Emitter<'_> {
                     macro_assembler.temporary(temporaries.left),
                     macro_assembler.temporary(temporaries.right),
                 );
+                if *constant_receiver {
+                    // The row stub's decision, every check run whether or not
+                    // the answer is read, as `==`'s are. The answer is
+                    // computed into a temporary: the value's register may be
+                    // an operand's, which the checks read after the answer
+                    // is first written.
+                    let answer = macro_assembler.temporary(temporaries.remainder);
+                    if left == right {
+                        // One value on both sides is the same word: `true`
+                        // for a constant, the leaf's to walk otherwise.
+                        macro_assembler.jump_unless_constant(left, undecided);
+                        macro_assembler
+                            .load_immediate_word(answer, Immediate::boolean(true).bits());
+                    } else {
+                        macro_assembler.constant_identity(
+                            (left, right, answer),
+                            scratch,
+                            undecided,
+                        );
+                    }
+                    if let Some(target) = defined_in(*value) {
+                        macro_assembler.move_register(target, answer);
+                    }
+                    return;
+                }
                 let (identical, done) = (
                     macro_assembler.assembler().label(),
                     macro_assembler.assembler().label(),
@@ -920,22 +1060,53 @@ impl Emitter<'_> {
                 let scope = self.graph.block(block_id).scope;
                 let failed =
                     self.trap_out_of_line(body, use_position, *program_counter, scope, None);
-                let element = Self::indexed_address(body, *kind, object, index, failed);
-                let macro_assembler = &mut body.macro_assembler;
-                let loaded =
-                    macro_assembler.temporary(macro_assembler.roles().integer_temporaries().left);
                 let layout = Heap::machine_layout();
-                let assembler = macro_assembler.assembler();
-                match kind {
-                    IndexedKind::Array => assembler.load(Width::Word64, loaded, word_at(element)),
-                    IndexedKind::ByteArray => {
+                let loaded = match kind {
+                    LoadKind::Element(kind @ IndexedKind::Array) => {
+                        let element = Self::indexed_address(body, *kind, object, index, failed);
+                        let macro_assembler = &mut body.macro_assembler;
+                        let loaded = macro_assembler
+                            .temporary(macro_assembler.roles().integer_temporaries().left);
+                        let assembler = macro_assembler.assembler();
+                        assembler.load(Width::Word64, loaded, word_at(element));
+                        loaded
+                    }
+                    LoadKind::Element(kind @ IndexedKind::ByteArray) => {
+                        let element = Self::indexed_address(body, *kind, object, index, failed);
+                        let macro_assembler = &mut body.macro_assembler;
+                        let loaded = macro_assembler
+                            .temporary(macro_assembler.roles().integer_temporaries().left);
+                        let assembler = macro_assembler.assembler();
                         assembler.load(Width::Byte, loaded, word_at(element));
                         assembler.shift_left(loaded, layout.tag_bits);
                         assembler.or_immediate(loaded, layout.small_integer_tag);
+                        loaded
                     }
+                    LoadKind::CodePoint => Self::code_point(body, object, index, failed),
+                };
+                if let Some(target) = defined_in(*value) {
+                    body.macro_assembler.move_register(target, loaded);
+                }
+            }
+            Node::IndexedSize {
+                kind,
+                value,
+                object,
+                program_counter,
+            } => {
+                let object = self.register_of(*object, use_position);
+                let scope = self.graph.block(block_id).scope;
+                let failed =
+                    self.trap_out_of_line(body, use_position, *program_counter, scope, None);
+                let macro_assembler = &mut body.macro_assembler;
+                let size =
+                    macro_assembler.temporary(macro_assembler.roles().integer_temporaries().left);
+                match kind {
+                    SizedKind::Array => macro_assembler.load_array_size(object, size, failed),
+                    SizedKind::String => macro_assembler.load_string_size(object, size, failed),
                 }
                 if let Some(target) = defined_in(*value) {
-                    macro_assembler.move_register(target, loaded);
+                    macro_assembler.move_register(target, size);
                 }
             }
             Node::IndexedStore {
@@ -1124,6 +1295,49 @@ impl Emitter<'_> {
             .store_physical_immediate(scope.offset + guard, none_word);
     }
 
+    /// `Node::StoreProgramCounter`: the program counter of the body's own
+    /// instruction at `program_counter` -- a send or a `MakeClosure` the
+    /// copy lowered without its template -- stored where the instruction's
+    /// template would store it (`sends::store_program_counter`), into the
+    /// root's header
+    /// wherever the frame register stands: an inlined scope's frame node
+    /// may have left it at that scope's register 0 before the entry of a
+    /// callee the root sends without a test.
+    fn store_program_counter(body: &mut BodyAssembler, program_counter: u32) {
+        debug_assert!(
+            body.reifies,
+            "internal: only an optimized twin's own scope stores its program counter"
+        );
+        let register = Heap::machine_divorce(body.argument_count).program_counter_register;
+        let word = Heap::machine_program_counter_word(program_counter);
+        body.macro_assembler
+            .store_physical_immediate(register, word);
+    }
+
+    /// `value` into the value register for an optimized twin's
+    /// `End::Return`, its frame divorced first as the interpreter's pop
+    /// divorces it (`sends::divorce_at_return`). The twin's own `Return`s
+    /// are frame nodes, whose template divorces (`build::build_inlined_copy`),
+    /// so an `End::Return` there is the `^` of a block the compile
+    /// eliminated whose home is the body's own scope: it returns from the
+    /// reified frame as surely as the frame's own return. The divorce may
+    /// call a leaf, which keeps no allocatable register, so the value
+    /// waits in the frame word it was read from, `register`, the block's
+    /// own, which the interpreter's frame of the block, pushed where the
+    /// compile laid its scope, holds it in when the home's frame is
+    /// divorced -- the baseline's `Return` reads its value from its frame
+    /// word after the divorce too (`sends::return_from`). The frame register stands at the physical
+    /// register 0, as at every end that goes on nowhere.
+    fn return_divorced(body: &mut BodyAssembler, value: Register, register: u16) {
+        body.macro_assembler
+            .store_physical_register(register, value);
+        body.macro_assembler.hold_values(&[]);
+        sends::divorce_at_return(body);
+        let leaf_result = body.macro_assembler.roles().leaf_result;
+        body.macro_assembler
+            .load_physical_register(leaf_result, register);
+    }
+
     /// A frame node: the write-back the allocation owes the frame there,
     /// then the instruction by the template the baseline's arm for it
     /// emits, with nothing held, the frame register at the register 0 of
@@ -1165,6 +1379,12 @@ impl Emitter<'_> {
         body.macro_assembler.set_site(self.site_of(point_index));
         let own = body.enter_scope(&facts);
         body.program_counter = program_counter;
+        body.literal_row = emitted
+            .snapshot
+            .literal_rows
+            .get(program_counter as usize)
+            .copied()
+            .flatten();
         body.macro_assembler.set_program_counter(program_counter);
         // Under the deopt stress mode the point may hand its instruction
         // to the interpreter here, after the write-back and before the
@@ -1211,16 +1431,24 @@ impl Emitter<'_> {
             body.set_start(target, label);
         }
         // The one instruction whose snapshot form lacks what its arm reads,
-        // the block's code: optimized code never reifies its frame, so its
-        // arm transfers into the twin, as a lean body's does -- the body's
-        // own frame's twin, which no inlined scope has: in one the
-        // interpreter makes the closure, once the exit has materialized
-        // the scopes. A transfer writes nothing of the frame but its
+        // the block's code: the lean copy never reifies its frame, so its
+        // arm transfers into the baseline twin, as a lean body's does --
+        // the body's own frame's twin, which no inlined scope has: in one
+        // the interpreter makes the closure, once the exit has
+        // materialized the scopes. The optimized twin's own frame is
+        // reified, so its arm makes the closure over it, as the baseline
+        // twin's does. A transfer writes nothing of the frame but its
         // header, so where a block the compile eliminated is live, whose
         // registers hold `nil` for it, the exit makes it instead.
         let eliminated = self.metadata.points[point_index].holds_eliminated_blocks();
         let lowering = match instruction {
             SnapshotInstruction::MakeClosure { .. } if inlined || eliminated => Lowering::Exit,
+            SnapshotInstruction::MakeClosure {
+                destination,
+                copied,
+                retains,
+                ..
+            } if body.reifies => closures::make_closure(body, *destination, *retains, copied),
             SnapshotInstruction::MakeClosure { .. } => closures::transfer_to_twin(body),
             other => lower(
                 &other
@@ -1342,11 +1570,16 @@ impl Emitter<'_> {
                 body.macro_assembler.trap(*program_counter, *site);
                 body.macro_assembler.set_site(None);
             }
-            End::Return { value } => {
+            End::Return { value, register } => {
                 let value = self.register_of(*value, end_use);
-                let macro_assembler = &mut body.macro_assembler;
-                let leaf_result = macro_assembler.temporary(macro_assembler.roles().leaf_result);
-                macro_assembler.move_register(leaf_result, value);
+                if body.reifies {
+                    Self::return_divorced(body, value, *register);
+                } else {
+                    let macro_assembler = &mut body.macro_assembler;
+                    let leaf_result =
+                        macro_assembler.temporary(macro_assembler.roles().leaf_result);
+                    macro_assembler.move_register(leaf_result, value);
+                }
                 sends::return_loaded(body);
             }
             // The return is laid out before the way on, so that the moves
@@ -1627,6 +1860,7 @@ impl Emitter<'_> {
                 entry,
                 point: u32::try_from(poll.point)
                     .expect("internal: a body's points are numbered in 32 bits"),
+                position: poll.position,
                 #[cfg(test)]
                 rewrites_lost_words,
                 #[cfg(test)]
@@ -1937,6 +2171,7 @@ mod tests {
                 &baseline,
                 MacroAssembler::new(Abi::host()),
                 FeedbackBase::NOT_ASSIGNED,
+                None,
                 BodyRole::Method,
                 false,
                 crate::jit::baseline::BodyCopy::Lean,
@@ -1990,6 +2225,10 @@ mod tests {
                 entered: id,
             },
             own_slot_base: 3,
+            entered_level: crate::jit::optimizing::snapshot::KnownLevel {
+                word: 0x39,
+                length: 3,
+            },
         });
         snapshot
     }
@@ -2148,17 +2387,18 @@ mod tests {
     /// scopes' offsets -- under AArch64's convention, which no test here
     /// runs, and every address recorded with an interrupt point lies in
     /// the code and names a point inside an inlined scope or one where a
-    /// block the copy eliminated is live; and the corpus eliminates more
-    /// than five blocks. It eliminated 18, in 300 trees that inline, before
-    /// a callee that would create a block on a way that ran was sent, its
-    /// own blocks with it (`plan::Planner::creates_a_block`): 6 now, in
-    /// 266, every corpus site having run.
+    /// block the copy eliminated is live; and so does a tree whose plan
+    /// eliminates both of its blocks, each passed to an inlined callee
+    /// that only sends it `value:` (`TWO_ELIMINATED_BLOCKS`), which
+    /// compiles with both eliminated. The corpus's synthetic feedback is
+    /// drawn by the index of each body among those of the JIT's goldens
+    /// (`inlining_corpus`), so how many blocks it eliminates is no
+    /// property of the compiler: the dedicated tree is.
     #[test]
     fn an_inlined_body_assembles_for_aapcs64() {
-        let (mut inlined, mut eliminated) = (0, 0);
-        for tree in crate::jit::optimizing::inlining_corpus() {
+        let assembles = |tree: &crate::jit::optimizing::tree::SnapshotTree| {
             let optimized = crate::jit::optimizing::compile_tree(
-                &tree,
+                tree,
                 MacroAssembler::new(Abi::Aapcs64),
                 role_of(&tree.root),
                 false,
@@ -2171,14 +2411,39 @@ mod tests {
                 let described = &optimized.metadata.points[*point as usize];
                 assert!(described.scopes.len() > 1 || described.holds_eliminated_blocks());
             }
-            if optimized.deepest_chain > 0 {
+            optimized
+        };
+        let mut inlined = 0;
+        for tree in crate::jit::optimizing::inlining_corpus() {
+            if assembles(&tree).deepest_chain > 0 {
                 inlined += 1;
             }
-            eliminated += optimized.eliminated.len();
         }
         assert!(inlined > 10, "{inlined} trees inline");
-        assert!(eliminated > 5, "{eliminated} blocks eliminated");
+        let tree = crate::jit::optimizing::tree_of_run(TWO_ELIMINATED_BLOCKS, "run");
+        let optimized = assembles(&tree);
+        assert_eq!(optimized.eliminated.len(), 2);
+        assert!(
+            optimized
+                .metadata
+                .points
+                .iter()
+                .any(|point| point.holds_eliminated_blocks())
+        );
     }
+
+    /// Two blocks, each passed to `apply:`, which only sends it `value:`:
+    /// the plan inlines `apply:` at both sends and eliminates both blocks.
+    const TWO_ELIMINATED_BLOCKS: &str = indoc::indoc! {"
+        class TwoBlocks = () (
+          public apply: aBlock = (
+            ^aBlock value: 3
+          )
+          public run = (
+            ^(self apply: [:each | each + 1]) + (self apply: [:each | each * 2])
+          )
+        )
+    "};
 
     /// A listing's positions cover the code: annotated, every tree of the
     /// inlining corpus lists a position at its first byte, then one at

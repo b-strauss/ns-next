@@ -15,7 +15,7 @@ use ns_syntax::ast;
 use ns_syntax::{Severity, Span};
 
 use super::Lowering;
-use super::capture::{self, BodyKey, RootBody};
+use super::capture::{BodyKey, RootBody};
 use super::lower::{Enclosing, Lowerer, ScopeKind};
 use crate::Symbol;
 use crate::bytecode::{CodeKind, CompiledCode};
@@ -78,37 +78,36 @@ fn compile_optimized(
     places: Rc<[VariablePlace]>,
     argument_count: usize,
 ) -> CompiledCode {
-    let captures = Rc::new(capture::analyze(
-        RootBody {
-            argument_count,
-            temporaries: &expression.temporaries,
-            slot_initializers: Vec::new(),
-            statements: &expression.statements,
-        },
-        bindings,
-    ));
-    let mut lowerer = Lowerer::new(
-        CodeKind::Block,
-        BodyKey::Root,
+    let root = RootBody {
         argument_count,
-        &expression.temporaries,
-        bindings,
-        captures,
-        false,
-        Enclosing {
-            scopes: vec![ScopeKind::Frame {
-                key: BodyKey::Root,
-                by_reference: true,
-            }],
-            frame_variables: Some(places),
-            ..Enclosing::default()
-        },
-        0,
-        None,
-    );
-    lowerer.lower_local_initializers(&expression.temporaries);
-    lowerer.lower_body(&expression.statements);
-    lowerer.finish(expression.span)
+        temporaries: &expression.temporaries,
+        slot_initializers: Vec::new(),
+        statements: &expression.statements,
+    };
+    super::lower_family(root, bindings, None, |captures| {
+        let mut lowerer = Lowerer::new(
+            CodeKind::Block,
+            BodyKey::Root,
+            argument_count,
+            &expression.temporaries,
+            bindings,
+            captures,
+            false,
+            Enclosing {
+                scopes: vec![ScopeKind::Frame {
+                    key: BodyKey::Root,
+                    by_reference: true,
+                }],
+                frame_variables: Some(Rc::clone(&places)),
+                ..Enclosing::default()
+            },
+            0,
+            None,
+        );
+        lowerer.lower_local_initializers(&expression.temporaries);
+        lowerer.lower_body(&expression.statements);
+        lowerer.finish(expression.span)
+    })
 }
 
 #[cfg(test)]
@@ -253,7 +252,7 @@ mod tests {
             .expect("the variable");
         match entry.place {
             VariablePlace::Register(register) => register,
-            VariablePlace::Outer { .. } | VariablePlace::Vector { .. } => {
+            VariablePlace::Outer { .. } | VariablePlace::Vector { .. } | VariablePlace::Nowhere => {
                 panic!("{name} is not in a register of the frame")
             }
         }

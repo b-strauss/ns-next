@@ -19,8 +19,8 @@ use super::simultaneous;
 use crate::Symbol;
 use crate::bytecode::leftovers::{self, LeftoverRefusal};
 use crate::bytecode::{
-    BodyLimit, CallSite, CodeBuilder, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction,
-    Literal as BytecodeLiteral, Unbuilt, register_written, registers_read,
+    BodyLimit, CallSite, CodeBuilder, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime,
+    Instruction, Literal as BytecodeLiteral, Unbuilt, register_written, registers_read,
 };
 use crate::debugger::metadata::{
     BlockPlace, BlockSendEntry, BodyMetadata, DeclaredVariable, MetadataCollector, SendEntry,
@@ -467,6 +467,9 @@ impl<'a> Body<'a> {
                 };
                 FrameAccess::Vector { depth, index, slot }
             }
+            VariablePlace::Nowhere => {
+                unreachable!("internal: an evaluation never reads a variable not available")
+            }
         }
     }
 
@@ -539,6 +542,7 @@ impl<'a> Body<'a> {
             argument_base,
             argument_sources,
             destination,
+            call_site: CallSite::UNCACHED,
         });
         self.record_statement(
             start,
@@ -554,6 +558,7 @@ impl<'a> Body<'a> {
                 argument_base,
                 argument_sources,
                 destination,
+                call_site: CallSite::UNCACHED,
             });
             self.record_statement(start, clause.span);
         }
@@ -1377,6 +1382,8 @@ impl<'a> Body<'a> {
                 depth: 0,
                 place: VariablePlace::Register(self.local_register(0, super::local_index(index))),
                 copied_by: Box::new([]),
+                scope: None,
+                while_its_block_runs: false,
             });
         let enclosing = self
             .enclosing_variable_names
@@ -1400,6 +1407,8 @@ impl<'a> Body<'a> {
                             register: self.local_register(depth, super::local_index(index)),
                         },
                         copied_by: Box::new([]),
+                        scope: None,
+                        while_its_block_runs: false,
                     })
             });
         own.chain(enclosing).collect()
@@ -1428,7 +1437,7 @@ impl<'a> Body<'a> {
         if cfg!(debug_assertions) {
             let instructions = self.code.instructions();
             check_shape(&instructions, self.first_scratch);
-            check_leftovers(&instructions, self.first_scratch, self.next_register);
+            check_leftovers(&instructions, self.first_scratch, self.next_register, &[]);
         }
         let code = CompiledCode::from_builder(
             self.kind,
@@ -1532,9 +1541,17 @@ fn check_shape(instructions: &[Instruction], first_scratch: u16) {
 /// go over them -- so no instruction after the send reads one before an
 /// instruction writes it again, along any path. Both lowerings check it on
 /// every body in a debug build, through the leftover analysis, which
-/// follows the control flow, back edges and the entry state included.
-pub(super) fn check_leftovers(instructions: &[Instruction], local_count: u16, register_count: u16) {
-    match leftovers::check(instructions, local_count, register_count) {
+/// follows the control flow, back edges and the entry state included --
+/// and with it the optimized lowering's inlined lifetimes, `lifetimes`:
+/// no instruction reads an inlined block's register where the collector's
+/// pre-pass may have nilled it (`r[vm.compiler.inlined-temporaries-fresh]`).
+pub(super) fn check_leftovers(
+    instructions: &[Instruction],
+    local_count: u16,
+    register_count: u16,
+    lifetimes: &[InlinedLifetime],
+) {
+    match leftovers::check(instructions, local_count, register_count, lifetimes) {
         Ok(()) => {}
         Err(LeftoverRefusal::Read {
             instruction,
@@ -1542,6 +1559,13 @@ pub(super) fn check_leftovers(instructions: &[Instruction], local_count: u16, re
         }) => debug_assert!(
             false,
             "internal: the body reads r{register} at instruction {instruction}, which a callee may have left over"
+        ),
+        Err(LeftoverRefusal::EndedRead {
+            instruction,
+            register,
+        }) => debug_assert!(
+            false,
+            "internal: the body reads r{register} at instruction {instruction}, an inlined block's register outside every stretch of its, or entered without a write: {lifetimes:?}"
         ),
         Err(LeftoverRefusal::PastTheBound { instruction }) => debug_assert!(
             false,
@@ -2142,6 +2166,7 @@ mod tests {
             ],
             1,
             4,
+            &[],
         );
     }
 

@@ -98,6 +98,8 @@ fn variable(name: &str, depth: u16, place: VariablePlace) -> VariableEntry {
         depth,
         place,
         copied_by: Box::new([]),
+        scope: None,
+        while_its_block_runs: false,
     }
 }
 

@@ -501,10 +501,12 @@ pub const FRAME_BODY_DECLARED: u8 = 2;
 /// four live kinds while a code record carried no `local_count`, retired
 /// when it came to carry one, since the kind opens the record: a stale
 /// record meets a retired tag rather than having its source span read as
-/// its local count. The live code kind tags, 5-8, are written by
-/// `encode::code_kind_tag` and read by `decode`, not named here. Next free
-/// number: 9.
-pub const RETIRED_CODE_KIND_TAGS: [u8; 5] = [0, 1, 2, 3, 4];
+/// its local count. Tags 5-8 named them while a code record carried no
+/// inlined lifetimes, retired when it came to carry them, so that a stale
+/// record's uncached flag is never read as their count. The live code kind
+/// tags, 9-12, are written by `encode::code_kind_tag` and read by
+/// `decode`, not named here. Next free number: 13.
+pub const RETIRED_CODE_KIND_TAGS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 /// Which tag-named object an entry of the graph section's closing hash table
 /// names: an object of the shipped-name section, which is no record, so

@@ -791,8 +791,10 @@ fn a_tiny_global_cache_answers_like_a_full_one() {
 /// Only the families that ran take room in the table: `used`'s own two sends
 /// (`+` in its block, `do:`) and the family of the `Array>>do:` it ran --
 /// its loop's sends and its failure block's `super do:`, ten entries,
-/// twelve in all -- and nothing for `unused` or for an initializer with no
-/// sends.
+/// twelve in all -- and nothing for `unused`. `Subject`'s initializer has
+/// no sends, but its `InitializeSuperclass` of `Object` records the
+/// decision in its initializer cell, one entry
+/// (`docs/design/dispatch.md`, "The initializer cell").
 #[test]
 fn only_the_families_that_ran_take_room_in_the_cache_table() {
     let source = indoc! {"
@@ -811,10 +813,10 @@ fn only_the_families_that_ran_take_room_in_the_cache_table() {
     // the table is measured from what it left.
     let booted = interpreter.cache_statistics().site_entries;
     let instance = instantiate(&mut interpreter, &class);
-    assert_eq!(interpreter.cache_statistics().site_entries, booted);
+    assert_eq!(interpreter.cache_statistics().site_entries, booted + 1);
     let answer = send(&mut interpreter, &instance, "used", &[]);
     assert_eq!(small_integer(&mut interpreter, &answer), 3);
-    assert_eq!(interpreter.cache_statistics().site_entries, booted + 12);
+    assert_eq!(interpreter.cache_statistics().site_entries, booted + 13);
 }
 
 /// A cached kernel method whose leaf declines on a receiver of its own class
@@ -961,20 +963,25 @@ ns_runtime::for_each_lowering! {
 /// every one that is no builtin runs too -- `StringBuilder`'s,
 /// `DataView`'s and `WeakMap`'s `Object` and its two byte orders'
 /// `DataView` in the kernel, and `KernelNamespace`'s `Value` in
-/// `PlatformFactory` -- and they take the remaining six sites and fill
-/// the remaining two global entries, the kernel's lexical `Object` and
+/// `PlatformFactory` -- and they take six more sites and fill the
+/// remaining two global entries, the kernel's lexical `Object` and
 /// `DataView`, a lexical send being keyed by the module it is sent in, so
-/// `KernelNamespace`'s `Value` finds `Platform`'s entry filled. Pinned so
+/// `KernelNamespace`'s `Value` finds `Platform`'s entry filled. The boot
+/// makes three instances -- the kernel's, `PlatformFactory`'s and the
+/// platform -- and each records two initializer decisions in its
+/// initializer cells, its factory body's `InitializeInstance` and its own
+/// initializer's `InitializeSuperclass` of `Value`, the last six sites
+/// (`docs/design/dispatch.md`, "The initializer cell"). Pinned so
 /// that the boot growing -- more shipped code run at every start -- is
 /// noticed rather than absorbed by the tests that count from it. The
 /// cache stress mode vacates the caches at the boot's safepoints, which
 /// may empty the global entries, so those are counted only without it;
 /// the sites stay either way.
 #[test]
-fn a_fresh_bootstrap_leaves_twenty_eight_sites_and_twenty_three_global_entries() {
+fn a_fresh_bootstrap_leaves_thirty_four_sites_and_twenty_three_global_entries() {
     let mut interpreter = Interpreter::bootstrap();
     let statistics = interpreter.cache_statistics();
-    assert_eq!(statistics.site_entries, 28);
+    assert_eq!(statistics.site_entries, 34);
     let stress_caches = std::env::var("NS_NEXT_STRESS_CACHES").is_ok_and(|value| value == "1");
     if !stress_caches {
         assert_eq!(statistics.filled_global_entries, 23);

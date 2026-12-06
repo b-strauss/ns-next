@@ -1,0 +1,8 @@
+rules = ["semantics.literal.block", "semantics.method.return", "vm.compiler.inlined-temporaries-fresh"]
+stdout = '''
+nil nil nil 
+nil nil nil nil 
+nil nil nil 
+2
+nil nil nil 
+'''

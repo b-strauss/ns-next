@@ -285,7 +285,9 @@ pub enum ArmKind {
     /// in kebab case: `getter`, `setter`, `lazy-getter`, `quick` (a
     /// constant, `self` or an argument answered), `builtin-class`,
     /// `value-of-parameter`, `cull-parameter`, and for a leaf `integer`,
-    /// `identity`, `class`, `indexed`, `float` or `primitive`.
+    /// `identity`, `constant-identity` (`Value>>=` of `nil`, `true` or
+    /// `false`), `class`, `indexed` (`at:` and `at:put:`), `size`,
+    /// `float` or `primitive`.
     Always(&'static str),
 }
 

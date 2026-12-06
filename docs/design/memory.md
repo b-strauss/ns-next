@@ -55,7 +55,14 @@
 > allocation takes the cold path, `Heap::allocate_block`. Machine code
 > bumps the same cursor inline and makes the write barrier's decision
 > inline, calling a leaf only for what the cold path and `remember` do
-> ("The fast path", "The write barrier").
+> ("The fast path", "The write barrier"). Every region machine code reads
+> or writes by address lies at a fixed offset of one aligned reservation
+> at a random base, the cage, a region the system does not take back
+> whole staying claimed until the cage is released ("The cage"). The
+> collector's pre-pass nils what a frame does not read before it writes
+> it -- a callee's leftovers and an inlined block's registers outside the
+> body's inlined lifetimes -- before it traces the frame ("What the
+> collector traces").
 > **Code:** `crates/ns-runtime/src/heap.rs` (the activation stack, the
 > handle types and their brand, every accessor and allocation, the write
 > barrier and the remembered set, the host root table, the move, the
@@ -85,6 +92,11 @@
 > `heap/optimized_copies.rs` (each method body's dispatching rows by its
 > code id, whose blocks past the code table a full collection gives
 > back; [execution.md](execution.md), "Speculation"),
+> `heap/literal_rows.rs` (the literal table: each body's literals'
+> objects, a row per literal, roots of every collector, freed with the
+> body; "The literal table"),
+> `heap/layout.rs` (where each region machine code reaches lies in the
+> cage, and every region reserved apart where no cage is; "The cage"),
 > `heap/world.rs` (the step
 > state at rest, the entry that lends it out, `StepRoots`, `World::collect`
 > and `World::scavenge`),
@@ -110,7 +122,10 @@
 > `Drop`), and the memory layer's `crates/ns-memory/src/lib.rs`
 > (`Reservation`, and the bump cursor it holds, `Reservation::bump`),
 > `page_map.rs`, `code_zone.rs` (the JIT's code zone and the entry into
-> machine code) and `platform/{mod,windows,posix}.rs`.
+> machine code), `cage.rs` (the cage and its claims), `in_place.rs` (the
+> words page and the words Rust and machine code both reach in place),
+> `random.rs` (the operating system's random source the cage's base is
+> drawn from) and `platform/{mod,windows,posix}.rs`.
 
 ## What exists
 
@@ -515,7 +530,8 @@ compare with zero of the request word the heap owns
 (`Heap::safepoint_requested`), a word of its machine words, which machine
 code's poll reads as well and which therefore lives apart from the heap's
 own bytes ([execution.md](execution.md), "The machine words"). The
-machine words are `AtomicU64`s behind an `Arc`, so that an attached
+machine words are `AtomicU64`s in place, in the cage's words page or in
+an `Arc` apart ("The cage"), so that an attached
 debugger's agent can arm the request from its own thread; the poll's load
 is `Relaxed`, the plain load it was before, so the poll costs what it
 did. The request word is a set of bits (`r[vm.machine.safepoint-request-bits]`),
@@ -540,8 +556,8 @@ counter of a debug build, the receiver and class handed between machine
 code and a leaf, and the application id table's address and bound ("The
 application id table" below). Beside it, and for the same reason, the
 entry block machine code is entered with (`ns_memory::EntryBlock`) is
-`Cell`s behind an `Rc` of its own, held by the JIT's state outside the
-mutator: its lasting words -- the object space's, the activation stack's
+`Cell`s in place, in the words page or apart, held by the JIT's state
+outside the mutator: its lasting words -- the object space's, the activation stack's
 and the machine words' addresses, eden's bump cursor's address, the
 stubs, the cells, the global cache's mask -- are written when
 `JitState::mark_block_stale` says what they name changed (a zone made
@@ -849,7 +865,13 @@ check").
   control on -- a send, which the frame resumes after, an instruction
   that met an unresolved future, which it runs again, or an instruction
   that raised an error, below whose `signal` the frame stays while the
-  handler runs (`tainted_at`'s doc comment names each write). A frame
+  handler runs (`tainted_at`'s doc comment names each write). To that
+  set the registers of every inlined block whose temporaries live in no
+  stretch of the body's inlined lifetimes at that program counter are
+  added (`leftovers::with_ended_temporaries`;
+  `r[bytecode.register.inlined-lifetimes]`): an evaluation that ended
+  keeps nothing alive, as a real block's returned activation keeps
+  nothing ([compiler.md](compiler.md), "Control-flow inlining"). A frame
   whose callee lies on its slots stopped at that send, which taints every
   register from its slot end, so it loses as well every register from
   there to its own window's end. A
@@ -936,6 +958,12 @@ check").
   `ByteArray`'s reserve and bytes are never handed to the tracer, since they
   would read as handles (`r[vm.heap.non-pointer-words-untraced]`).
 - The host root table.
+- The literal table's rows ("The literal table"): marked, forwarded by
+  every move and compaction, and, for a scavenge, the rows naming a young
+  object, which the table records as each row is filled and keeps while
+  its object stays young, so that a scavenge reads no other row and no
+  barrier is needed -- a row is written once, by its literal's first
+  evaluation.
 - The kernel-private `Activation` class, every frame object's class, which
   the heap holds (`Heap::activation_class`).
 - The heap's table of reified mixins (`Heap`'s `mixin_objects`), the one
@@ -1502,8 +1530,8 @@ symbol section's and 6x of the text table's, plus that constant.
 
 **The leftover analysis adds a fixed term, not a factor.** `verify_code_table`
 runs it on every decoded body ([image-format.md](image-format.md),
-"Verification"), and it is bounded before it allocates: at most 258 bitsets
-of at most 8 KiB, 2.02 MiB, in a release build, and 386, 3.02 MiB, in a
+"Verification"), and it is bounded before it allocates: at most 259 bitsets
+of at most 8 KiB, 2.02 MiB, in a release build, and 387, 3.02 MiB, in a
 debug one, which also keeps each open loop's head state
 ([compiler.md](compiler.md), "What a callee leaves", "The bound"). It holds
 them for one body at a time, freed before the next, and all of it before
@@ -1527,7 +1555,11 @@ one compiled body at a time while the code table is verified ("The trigger
 and the growth policy" below); the leftover analysis's list of that body's
 loops, one 12-byte `Region` per backward jump, and in a debug build a
 16-byte slot per loop for its head's state, of one body at a time and
-smaller than its decoded `Vec<Instruction>`; the text table's `Vec`, reserved for the
+smaller than its decoded `Vec<Instruction>`; the analysis's view of that
+body's inlined lifetimes, one 8-byte reference per lifetime ordered by
+its start (`Stretches::by_start`), and the stretches it stands in, at
+most one `BTreeMap` entry per block (`Stretches::inside`), of one body at
+a time and proportional to the lifetimes decoded for it; the text table's `Vec`, reserved for the
 count the table claims, at most 8 bytes for every 16 that follow the count
 and dropped before the graph pass, the refusal coming as soon as the
 records run out; and what the first pass keeps
@@ -1902,6 +1934,7 @@ objects grow collects for the space:
 | application rows | `Tables.applications` less `free_applications` | `APPLICATION_ROW_FLOOR = 4_096` |
 | sites | `InlineCaches.sites` less the free ranges' sites | `SITE_FLOOR = 262_144`, 8 MiB of cells |
 | program-made symbols | `ProgramSymbols`' live entries | `PROGRAM_SYMBOL_FLOOR = 65_536` |
+| literal rows | the literal table's length less its free ranges' rows | `LITERAL_ROW_FLOOR = 262_144`, 2 MiB of rows |
 
 A table's size is its rows in use -- its length less its free rows, the
 sites less those the free ranges hold -- never its length alone: under a
@@ -1913,8 +1946,9 @@ the high mark of its rows in use. Every mint, a freed row's included,
 compares the rows in use with the table's limit: a code id in
 `Heap::register_code_uncached`, behind `Heap::code_id`'s cache, a mixin
 row in `push_mixin_row`, an application row in `register_application`,
-a program-made symbol in `Heap::record_program_symbol`, and a new range
-in `InlineCaches::fresh_range`. A reached limit calls
+a program-made symbol in `Heap::record_program_symbol`, a new range
+in `InlineCaches::fresh_range`, and a body's range of the literal table
+in `Heap::literal_base`. A reached limit calls
 `Heap::request_table_collection`, which, like `request_collection`, only
 sets flags, so a mint inside a leaf or while an object is half-wired may
 call it. The heap's limits are its `TableLimits`; the sites' lies with
@@ -2057,12 +2091,13 @@ and the stress runs check that each bound is lowered before its pages go:
 
 | Reservation | Threshold / headroom | High mark | What the decommit lowers first |
 |---|---|---|---|
-| the cells (1 GiB reserved) | 32 MiB / 16 MiB, Spur's | the end of `sites` after the sites' slide ([dispatch.md](dispatch.md), "Code families"), and the polymorphic pool's length; the global rows never shrink | each region's committed end, which only Rust reads: machine code reads a site's cell only for a live range and a block's only for one a site names |
+| the cells (1 GiB and 64 MiB reserved) | 32 MiB / 16 MiB, Spur's | the end of `sites` after the sites' slide ([dispatch.md](dispatch.md), "Code families"), and the polymorphic pool's length; the global rows and the initializer region never shrink | each region's committed end, which only Rust reads: machine code reads a site's cell only for a live range and a block's only for one a site names |
 | the activation stack | 4 MiB / 2 MiB | the stack's top; a 100,000-deep recursion commits about 16 MiB | the committed end and the ordinary end, with its machine word `OrdinaryStackEnd` (`FrameStack::shrink`) |
 | the machine entry table | 1 MiB / 512 KiB | the code table's length after its truncation | the committed rows and their machine word `MachineEntryRows`, which the closure stubs compare an id with |
 | the optimization budget rows | the machine entry table's pair | the code table's length after its truncation | nothing: every budget word was pointed at a row of an id the table holds before ([execution.md](execution.md), "The optimizing tier's foundation", "The budget") |
 | the dispatching rows (48 MiB reserved) | the machine entry table's pair (`OPTIMIZED_COPIES_SHRINK`) | the blocks of the code table's ids after its truncation | nothing: every body's dispatching word was pointed at a block of an id the table holds before, which a debug build checks ([execution.md](execution.md), "Speculation", "The dispatching entry") |
-| the application id table | 1 MiB / 512 KiB | the rows recorded after the application rows' truncation | nothing: machine code's bound, `ApplicationIdRows`, is the rows recorded, which the truncation lowered |
+| the application id table (2 GiB reserved) | 4 MiB / 2 MiB, 8,192 and 4,096 rows of 512 bytes | the rows recorded after the application rows' truncation | nothing: machine code's bound, `ApplicationIdRows`, is the rows recorded, which the truncation lowered |
+| the literal table (128 MiB reserved) | the machine entry table's pair | the table's end after the free of dead bodies' ranges gave its free tail back | nothing: every row past the end is empty and no living body's code names one |
 | the code zone (16 MiB by default) | 2 MiB / 1 MiB | the zone's next offset, after its compaction slid the survivors down ([execution.md](execution.md), "The code zone") | the writer's committed end (`CodeWriter::decommit_above`) |
 
 Every bound machine code compares against is lowered before a page goes
@@ -2442,7 +2477,7 @@ are different: **premature reclamation** — a missed root, a reachable object
 gone, silent wrong output at exit status 0 — and **false retention**, which no
 test sees at all and only a measurement shows.
 
-There are sixteen stress modes, each a gate of its own, a job in the CI,
+There are seventeen stress modes, each a gate of its own, a job in the CI,
 each set by an environment variable to anything but empty or `0`, all of
 them debug builds only: `NS_NEXT_STRESS_MOVES` ("The move stress mode"),
 `NS_NEXT_STRESS_CACHES` ([dispatch.md](dispatch.md), "Invalidation"),
@@ -2482,7 +2517,12 @@ optimize stress mode too and makes optimized code leave for a
 safepoint at every tenth interrupt point it passes, which frees every
 body's copies -- a body freed often sitting out ever more rounds --
 before it installs what was requested since
-([execution.md](execution.md), "Speculation", "Verification"), and
+([execution.md](execution.md), "Speculation", "Verification"),
+`NS_NEXT_STRESS_SWITCH`, which implies it too and keeps the budget of
+every body with an optimized copy armed at 0, so that every backward
+jump of its baseline code leaves for the interpreter and tries the
+switch into the copy at the loop's head ([execution.md](execution.md),
+"On-stack replacement into optimized code"), and
 `NS_NEXT_STRESS_INSTALL`, which holds no safepoint and, after every
 install's commit, checks every cache entry the install kept against a
 fresh lookup for its key and every cell against its entry, panicking on
@@ -2722,7 +2762,8 @@ object space" below), eden's top is that reservation's bump cursor
 ([execution.md](execution.md), "Representation"); the heap's application
 id table is a third and the inline caches' cells a fourth, both read by
 machine code ("The cells' reservation", "The application id table"
-below). `Reservation` is not
+below); every one of them, the JIT's tables and the code zone lie at
+fixed offsets of one cage ("The cage" below). `Reservation` is not
 `Send` or `Sync`, since it holds a `NonNull`, and nothing needs it to be:
 both belong to one `Heap`,
 and an interpreter, which holds `Rc`s throughout, is not `Send` either.
@@ -2793,9 +2834,10 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   "Representation").
 - **A bump cursor**: the reservation holds one cursor, a top and a limit
   in byte offsets, and eden's young allocations take their memory from
-  it ("Inline allocation"). Its two words lie in an allocation of their
-  own, `Cell`s behind an `Rc` (`SharedCursor`), the top word then the
-  limit word, whose address `bump_cursor_address` exposes: machine code
+  it ("Inline allocation"). Its two words lie in place, `Cell`s in the
+  cage's words page or apart (`SharedCursor`, moved there by
+  `WordsPage::place_cursor` before its address is first read), the top
+  word then the limit word, whose address `bump_cursor_address` exposes: machine code
   bumps the cursor in place between two calls into Rust, while its
   caller holds the reservation's owner by `&mut`, so the words cannot lie
   in the reservation's own bytes, for the reason the heap's machine words
@@ -2853,7 +2895,7 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   of code, which commits pages as code is installed and flushes the
   instruction cache over what it wrote and gives pages back above an
   end (`decommit_above`, "Giving committed memory back"), the entry, the block the entry
-  hands machine code (`EntryBlock`, `Cell`s behind an `Rc`, kept from
+  hands machine code (`EntryBlock`, `Cell`s in place, kept from
   one entry to the next), and the shim through which machine code calls
   Rust ([execution.md](execution.md), "The baseline JIT's foundation",
   "The entry at a send", "Executable memory"). The x64 Windows path
@@ -2865,17 +2907,292 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   check of its room ([execution.md](execution.md), "The native stack
   carries the return addresses").
 
+### The cage
+
+Every region machine code reads or writes by address -- the object
+space, the activation stack, the application id table, the cells, the
+literal rows, the machine entry table, the optimization budgets, the
+optimized copies' table, both views of the code zone and the words page
+that holds the machine words, the entry block and eden's bump cursor --
+lies at a fixed offset of one reservation of an interpreter's, the cage
+(`ns_memory::Cage`, `crates/ns-memory/src/cage.rs`; the offsets in
+`heap/layout.rs`; `r[vm.heap.fixed-layout]`). The cage is 128 GiB of
+address space, the least power of two that holds the regions' 85 GiB,
+and its base a multiple of that, drawn at random among such bases --
+1,022 of them in a 47-bit user space, the lowest and the highest left
+out -- while no region's place relative to another's is random any
+more (below, "What the cage costs"). Each region is claimed whole by one
+`Reservation` or one zone at a time, and given back with its pages
+decommitted, so a region claimed again reads zeros as a fresh
+reservation does; a region the system does not take back whole -- its
+pages not replaced, or on Windows not a placeholder again, a zone's
+chunks not merged -- stays claimed until the cage goes, a claim then
+refused rather than handed old words, and the cage's release frees
+whatever lies in it, a placeholder split apart included
+(`platform::return_region`, `platform::unmap_code`,
+`platform::release_cage`). The cage lasts as long as its last claim. A
+reservation of another size than its region's -- a test's smaller
+stack, an object space halved after a refusal -- a second zone made
+while the first lives, and every region where no cage could be reserved
+(an address-space limit, Windows before 10 version 1803) are reserved
+apart, and so are the words a second user of the words page asks for.
+The words page is claimed for the cage's life and its first page
+committed at once: the machine words may be held by the debugger's
+agent on another thread past the interpreter (`ns_memory::SharedWords`),
+so the cage's address space is released only when its last such holder
+goes (`ns_memory::WordsPage`). The cage commits nothing else, so it
+costs address space and page-table entries for nothing but what the
+regions commit. Every target the runtime builds for is 64-bit; the
+offsets, which a 32-bit address space could not hold, are computed for
+those alone.
+
+**Why the layout is fixed: the processor's store-to-load prediction.**
+On the Core Ultra 9 285K the benchmarks are measured on, D40 of the
+leaves' benchmarks -- an initializer chain forty levels deep, each level
+running the level check (object-model.md, "The display") -- ran in 255 ms
+in some processes and 560 or 714 ms in others, the same machine code
+executing at an IPC of 2.0 instead of 5.4. Which one a process got was
+decided by where the system placed the activation stack and the
+application id table: forcing their bases (a debug patch of
+`platform::reserve`) made it reproducible, and it depended on the
+exclusive or of the two bases alone, not on their difference -- equal
+differences with different exclusive ors ran fast and slow, equal
+exclusive ors at different bases ran alike. The slow exclusive ors were
+those whose value of `((x >> 12) ^ (x >> 28)) & 0xffff` fell among the
+page numbers the two regions' hot loads and stores span: bits 12 to 27
+and 28 to 43 of an address folded into sixteen bits, bits 40 and 43
+taking part and bits 44 and 46 not, every prediction of the model
+confirmed by a layout forced to test it (bit 16 or bit 24 added to a
+slow exclusive or made it fast, `0x2a0030000` and `0x3a0020000`, which
+fold to the slow `0x1a`, were slow, `0x2b0030000`, folding to the fast
+`0x1b`, fast). That is a memory-dependence predictor indexed by a fold
+of the address bits: a load from the table whose page folds to the same
+value as a store's to the stack is predicted to depend on it and waits.
+Removing the level check's dependent pair of table loads -- the level's
+length, then the receiver row's entry at it -- removed most of the
+penalty, and the residual 20 to 40 ms came from the other table loads
+of an initializer, the slot base and the flags; the frame's own reload
+of the level word was not involved. Before the display moved inline
+into the rows (object-model.md, "The display"), 23% of unforced D40
+processes ran at about 745 ms; with it, 4 of 30 at about 355 ms; with
+the cage, 0 of 30.
+
+The offsets therefore put every region at a multiple of 256 MiB plus a
+sixteenth of that times a value of its own, distinct for every region:
+bits 24 to 27 of any two regions' addresses differ, those are the bits
+that fold into the top four of the hash, and so no two pages that each
+lie within the first 16 MiB of their region -- the nursery, the stack's
+hot frames, every table's first rows -- fold to the same value. The
+cage's base, a multiple of its size, folds the same into every address
+and drops out. The activation stack, whose stores are the hottest,
+folds onto no other region's first 16 MiB for its first 112 MiB -- every
+other value lies at least seven sixteenths past its own, counting round
+from 15 to 0 -- but the code zone's writable view's, which only Rust
+writes through:
+
+| Region | Offset | Bits 24 to 27 | Capacity |
+|---|---|---|---|
+| object space | 0 | 0 | 64 GiB |
+| activation stack | 64 GiB + 128 MiB | 8 | 16 GiB |
+| application id table | 80 GiB + 320 MiB | 4 | 2 GiB |
+| cells | 82 GiB + 544 MiB | 2 | 1 GiB + 64 MiB |
+| literal rows | 83 GiB + 784 MiB | 1 | 128 MiB |
+| machine entry table | 84 GiB + 96 MiB | 6 | 32 MiB |
+| optimization budgets | 84 GiB + 304 MiB | 3 | 9 MiB |
+| optimized copies' table | 84 GiB + 592 MiB | 5 | 49 MiB |
+| code zone, executable view | 84 GiB + 880 MiB | 7 | 128 MiB |
+| code zone, writable view | 85 GiB + 192 MiB | 12 | 128 MiB |
+| words page | 85 GiB + 752 MiB | 15 | 1 MiB, its first page used |
+
+A test pins the offsets (`heap/layout.rs`), and a compile-time check the
+rule.
+
+**The words page.** T9 of the leaves' benchmarks -- two million
+instantiations of a class of nine mixin levels -- ran at 260 to 280 ms
+instead of 189 in about one process of sixteen while the machine words,
+the entry block and eden's bump cursor lay in the Rust heap, where the
+allocator put them, at a place relative to the cage that changed from
+process to process: 4 of 150 processes interleaved, every slow one with
+the cursor at byte `0x490` of its page (28 of the 292 fast ones had it
+there too), and at a forced cage base the slow processes came and went.
+No page of the three folded onto a region's hot pages by the sixteen-bit
+hash above, so the predictor's index takes more than those bits --
+the low twelve among them, by the cursor's byte -- and which of the
+three words met which region was not identified; moving the cursor
+alone into the cage left 11 of 120 slow. With all three in the words
+page, a fixed place relative to every region, T9 ran slow in none of
+150 processes, D40 and D20 unchanged (medians 261 and 103 ms, 80
+processes each). The native stack is the one place machine code
+writes that the cage does not fix; no measurement has pointed at it.
+The hash's width beyond bit 46 was not measured; another processor's
+predictor may fold other bits, which a layout fixed once is still the
+right shape for: its offsets are one table to change.
+
+**What the cage costs: address space layout randomization.** Apart,
+each region's place was the system's choice and independent of every
+other's; in the cage, one base decides them all, and the executable
+view of the code zone lies at a fixed distance from the object space,
+so a single address of one region learned gives every other's. The
+base is therefore drawn from the operating system's random source
+(`ns-memory`'s `random.rs`), the one the debugger's token comes from,
+among the multiples of the cage's size below the end of the address
+space the system gives the process, rounded up to a power of two and
+at most 2^47 -- the lowest and the highest left out, since the lowest
+holds the null page and, on Windows, macOS and in a program not built
+position-independent, the executable and the first heap, and the
+highest holds the system's end: on Windows and macOS the end lies below
+the power of two -- by 64 KiB on Windows, 2 MiB on x64 macOS and 32 MiB
+on AArch64 macOS -- so that a larger cage there crosses it and is
+refused, and on Linux the highest ends where the main thread's stack
+does, the mapping base and the libraries just below it. What else lies
+there differs by system: Windows' system libraries, and on x64 macOS the
+shared region and the commpage, which XNU puts above 127 TiB; on AArch64
+macOS nothing else, since XNU puts the shared region at [6 GiB, 10 GiB),
+the commpage at [63 GiB, 64 GiB)
+([`vm_map_range_configure`'s comment](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map.c#L22328-L22355))
+and the main thread's stack below 6 GiB
+([`USRSTACK64`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/arm/vmparam.h#L17)),
+all in the lowest position, and the GPU carve-out, [64 GiB, 448 GiB),
+spans the positions 1 to 3 of a cage of 128 GiB, a draw into a reserved
+part of it refused and drawn again: 1,022 positions for a cage of
+128 GiB under 2^47 -- and reserved there (`Cage::reserve`;
+`VirtualAlloc2` at the requested
+address on Windows, an `mmap` hint checked afterwards and never
+`MAP_FIXED` elsewhere); a position that is occupied or refused is drawn
+again, up to eight times, and then the system picks the base, as it
+picks every reservation apart. The end (`platform::user_address_space_end`,
+read once a process) is the one the system reports on Windows,
+`0x7FFF_FFFF_0000`, so 2^47; on Linux the end of the main thread's
+stack, which the kernel places just below the end it gives the process,
+so that an AArch64 kernel of 39 bits draws between the two of its four
+positions that are neither the lowest nor the highest, where a fixed
+2^47 would draw almost only refused ones; on macOS `MACH_VM_MAX_ADDRESS`,
+so 2^47 too; and a system that tells none -- Apple's others, whose
+default end lies below 64 GiB, or Linux without `/proc` -- or the random
+source not yet seeded early in a Linux boot -- it is asked not to wait
+-- leaves the base to the system's pick.
+
+That XNU places a mapping at a free hint is read from its source, at
+the tag `xnu-12377.121.6`:
+- `mmap` without `MAP_FIXED` takes the address as a hint and a strict
+  start, rounded up to a page
+  ([`bsd/kern/kern_mman.c`, `mmap_sanitize`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_mman.c#L249-L268)),
+  and maps with `VM_FLAGS_ANYWHERE`;
+- `vm_map_locate_space_anywhere` searches from the hint up to the end of
+  the range `vm_map_get_range` answers
+  ([`osfmk/vm/vm_map.c`, `vm_map_locate_space_anywhere`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map.c#L2711-L2736)),
+  through the first hole at or above it
+  ([`osfmk/vm/vm_map_store.c`, `vm_map_store_find_space`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map_store.c#L1683-L1710)),
+  so a free range at the hint is taken there;
+- that range is the whole map, from a page to its end, unless the map
+  uses user ranges, where an untagged anonymous mapping goes to a
+  random terabyte of data range high in the address space
+  ([`vm_map_get_range`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map.c#L2548-L2634)),
+  or guard objects, which ignore the hint
+  ([`vm_map.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/vm/vm_map.c#L2696-L2708));
+  exec configures user ranges only for a hardened heap, platform
+  restrictions or a platform binary
+  ([`bsd/kern/kern_exec.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_exec.c#L4220-L4235)),
+  and guard objects only for a hardened process of the second version
+  or Apple's own drivers
+  ([`imgact_setup_guard_objects`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/kern/kern_exec.c#L1741-L1762)),
+  none of which `ns-next` is; in such a process a drawn hint below the
+  data range is moved, the check refuses it, and the system picks; the
+  kernels of the CI's macOS runners configure user ranges more narrowly
+  still: macOS 14 (`xnu-10002.81.5`) for a platform binary only
+  ([`kern_exec.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-10002.81.5/bsd/kern/kern_exec.c#L3366-L3374)),
+  and macOS 15 (`xnu-11215.81.4`) for a platform binary or a task
+  whose hardened runtime flag is set
+  ([`kern_exec.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/kern/kern_exec.c#L3487-L3500),
+  [`task_is_hardened_binary`](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/osfmk/kern/task.c#L731-L736)),
+  which exec sets only for the web browser entitlements
+  ([`kern_exec.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/kern/kern_exec.c#L1390-L1393),
+  [where it sets the flag](https://github.com/apple-oss-distributions/xnu/blob/xnu-11215.81.4/bsd/kern/kern_exec.c#L1731-L1739))
+  and a child inherits from its parent, never for codesign's hardened
+  runtime option -- and a binary `cargo` links is signed ad hoc,
+  without entitlements, and is no platform binary;
+- a 64-bit map ends at `MACH_VM_MAX_ADDRESS`: `0x7FFF_FE00_0000` for
+  AArch64 macOS
+  ([`osfmk/mach/arm/vm_param.h`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/mach/arm/vm_param.h#L134-L139),
+  the default max offset under `XNU_TARGET_OS_OSX` in
+  [`osfmk/arm64/sptm/pmap/pmap.c`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/arm64/sptm/pmap/pmap.c#L592-L596)),
+  `0x7FFF_FFE0_0000` for x64
+  ([`osfmk/mach/i386/vm_param.h`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/mach/i386/vm_param.h#L183-L192)),
+  above the highest drawn cage's end, `0x7FE0_0000_0000`.
+
+The system's own pick is narrow: Windows
+placed the cage at one of 16 bases in 300 processes, most of them at
+six; drawn, the cage lay at 271 distinct bases in 300 processes, what
+1,022 equally likely positions give, and since the base folds the same
+into every address of the cage, no drawn base brought a slow process
+back: T9, D40 and D20 ran at 187 to 197, 259 to 267 and 102 to 106 ms in
+80 processes each, interleaved with the system's pick. The weakening needs a second
+defect to matter: a program reads no address (an identity hash is a
+counter, not a place), and an image, which is untrusted input, names no
+address either -- the decoder sizes, checks and places every record
+itself (`r[image.untrusted]`) -- so knowing the layout gains a program
+or an image nothing without a memory-safety defect of the runtime's
+that reads or writes outside an object. V8's pointer-compression cage
+takes the same trade, its regions at fixed offsets of one aligned
+reservation.
+
+**On each system.** A drawn base is reserved at its address: on Windows
+one placeholder by `VirtualAlloc2` at the requested address, on POSIX
+an inaccessible mapping at the hint. Where no drawn base could be
+reserved, Windows reserves the cage as one placeholder aligned by
+`VirtualAlloc2`'s address requirements, as HotSpot reserves an aligned
+heap (`prior-art/jdk/src/hotspot/os/windows/os_windows.cpp:3451-3483`),
+and POSIX reserves twice the size inaccessible and unmaps what lies
+outside the aligned range, as HotSpot does
+(`prior-art/jdk/src/hotspot/os/posix/os_posix.cpp:515-522`).
+
+**A small address space.** The cage needs 128 GiB at an aligned base,
+and the system's pick on POSIX twice that for a moment, so two
+configurations get no cage where one would fit: an AArch64 Linux kernel
+of 39 bits, whose 512 GiB hold four aligned positions, two of them
+drawn, so that a process whose mappings occupy both and leave no free
+256 GiB for the pick has none; and an address-space limit
+(`RLIMIT_AS`) between 128 and 256 GiB, which refuses the pick's
+256 GiB though the cage itself would fit. Neither is an error: every
+region is then reserved apart, as where no cage could be reserved
+(`heap/layout.rs`), and only what the cage gives -- the fixed distances
+and the drawn base -- is lost; a limit below 128 GiB is the same, and a
+limit below what the regions commit refuses a run as it would without
+a cage. `heap/layout.rs`'s test of the aligned layout requires a cage,
+and so the address space a CI runner gives.
+
+Every cage, drawn or not, is then divided the same way. Windows splits
+it into a placeholder per region and per gap, as the code zone already
+splits its views; a region is claimed by replacing its
+placeholder with an ordinary reservation (`MEM_REPLACE_PLACEHOLDER`) and
+given back by decommitting it and freeing it back to a placeholder
+(`MEM_PRESERVE_PLACEHOLDER`); a zone's views split their region's
+placeholder into chunks and coalesce them again when the zone goes
+(`MEM_COALESCE_PLACEHOLDERS`). On POSIX a region needs no claiming, is given back by mapping fresh inaccessible pages over
+it, and a zone maps its memory object over its regions with `MAP_FIXED`.
+Apple's AArch64 maps a zone's one `MAP_JIT` view where the kernel puts
+it, apart from the cage. The prior art for one reservation divided at
+fixed offsets is V8's pointer-compression cage, HotSpot's compressed
+class space reserved beside the heap, and Cog's one memory holding its
+spaces; none of them chose its offsets for the store-to-load predictor.
+
 ### The cells' reservation
 
 The inline caches' cells -- every site's, every polymorphic block slot's,
 and the global cache's mirror ([dispatch.md](dispatch.md), "The cells
-beside the entries") -- lie in one `Reservation` of exactly 1 GiB, owned by
+beside the entries") -- and the initializer region lie in one
+`Reservation` of exactly 1 GiB and 64 MiB, owned by
 the `InlineCaches` (`inline_cache/cells.rs`), outside the mutator, since
 machine code reads them between two leaf calls ([execution.md](execution.md),
 "The machine words"): the global mirror's 64 MiB at its base, room for
 2^20 rows of 64 bytes; the site cells' 192 MiB, 6,291,456 cells of 32
 bytes (`MAXIMUM_SITES`); the block cells' 768 MiB, one block of four per
-site. A cell's address is fixed for the reservation's life
+site; the initializer region's 64 MiB, rooms of a power of two words,
+eight at least, each the walk of a record of irregular levels or the
+cells of an initializer site that holds several records
+([dispatch.md](dispatch.md), "The initializer cell"), taken from a free
+list of its size, else from the region's untaken rest, and given back
+with its record or site (`Cells::take_room`). A cell's address is fixed for the reservation's life
 (`r[vm.machine.cell-addresses-fixed]`) -- the region's
 base plus its index times its size -- while the `Vec`s of entries beside
 it move as they grow. Each region is committed as it grows, doubling what
@@ -2884,7 +3201,8 @@ refuses more, and `heap::out_of_memory` past that; a page newly committed
 reads 0, so every cell a table grows by is written vacant explicitly. After
 a full collection the site and block regions give their pages back above
 the table's end, the pool's length and a headroom (`Cells::shrink`;
-"Giving committed memory back"); the global mirror never shrinks. The
+"Giving committed memory back"); the global mirror and the initializer
+region never shrink. The
 addresses come from `Reservation::base_address`, and every slice Rust
 borrows of it is derived afresh, as the object space's are. A cell names
 no handle, so nothing traces it.
@@ -2893,7 +3211,8 @@ no handle, so nothing traces it.
 
 Machine code reads what it needs of an application by its index
 (`r[vm.machine.application-id-table]`; `heap/application_ids.rs`): one
-`Reservation` of 2^22 rows of four words,
+`Reservation` of 2^22 rows of sixty-four words, 2 GiB of address space
+committed as applications are registered, 512 bytes each,
 its address and the number of rows recorded in the machine words
 (`ApplicationIds`, `ApplicationIdRows`). Row `index` holds, of application
 `index`:
@@ -2905,7 +3224,12 @@ its address and the number of rows recorded in the machine words
    needs an overflow word (`application_ids::Row::instance_header`);
 3. its own slot base (`MixinApplication::own_slot_base`);
 4. its flags, bit 0 set when its instances' slots take §3.1.1's
-   check of what a value's slot may hold (`inherits_value`).
+   check of what a value's slot may hold (`inherits_value`);
+5. its display (`mixin::Display`): its length, its own word, its
+   superclass's, its jump pointer and that one's length, and from word
+   16 on the primary display's thirty-two entries inline, 0 past its own
+   depth, which a compiled prologue's level check reads
+   (object-model.md, "The display").
 
 The megamorphic stub reads the id at a `super` or private lexical site,
 whose guard is S's or N's application word while the global cache is
@@ -2930,6 +3254,67 @@ word that is no `SmallInteger`, or an index at or past the bound, names
 no application: the stub goes to the miss leaf, an own-slot instruction
 exits and `InitializeSlot` takes the generic leaf, each of which
 decides.
+
+### The literal table
+
+A String, a Symbol, a `LargeInteger` or a boxed `Float` a `LoadLiteral`
+loads is one object per literal, made at the literal's first evaluation
+and kept in the literal's row of the heap's literal table
+(`heap/literal_rows.rs`; `r[bytecode.instruction.load-literal]`,
+`r[vm.heap.literal-rows-live-with-body]`), decided with the user on
+2026-12-03: a row per literal of a compiled body, never a table keyed by
+a literal's text -- an index load at every evaluation, no hash at a
+miss -- and the four kinds of literal object in the same rows. A value
+object has no identity of its own (`r[semantics.value.identity]`), so
+whether a program is handed one object or a new one at every evaluation
+is not observable through `==` or a change: no operation of the four
+classes changes an instance in place and the bulk forward refuses every
+builtin instance (`builtins/reflection.rs`'s
+`no_row_writing_its_subject_changes_a_literal`). One consequence is
+observable, and is the specification's (`r[runtime.memory.weak]`): the
+row keeps the literal's object alive while its body lives, so a
+`WeakArray` element or an `Ephemeron` key that is a literal's object
+survives every collection until the body dies, as it would while any
+other strong reference holds it (pinned by
+`goldens/library/weak/a_weak_array_keeps_a_literal_while_its_body_lives.ns`).
+
+The table is one `Reservation` of 2^24 rows of a word each, 128 MiB of
+address space, committed as it grows. A body is given a range of rows
+-- one per entry of its literal table, which a narrow `LoadLiteral`
+names, then one per wide `LoadLiteral` of a String, Symbol,
+`LargeInteger` or boxed `Float`, numbered in the order of the wide table,
+so that a body with no such literal has no range in any encoding
+(`EncodedBody::literal_row_count`) -- the first time one of its literals is made or its machine code
+compiled (`Heap::literal_base`), and the range is keyed by the body's
+address and holds the body weakly, never by its code id, which a full
+collection frees while the body lives on in its mixin. Each body keeps
+its first row in a one-entry cache keyed by the table's identity, unique
+in the process (`LiteralBaseCache`, as `CodeIdCache` keeps a code id),
+so that the run loop's `LoadLiteral` reads the row without the map. A
+row holds a value's bits, 0 for a row not filled, which no value is.
+
+A full collection frees the range of every body that died, between its
+marking -- which kept the rows' objects for this collection, so that the
+next reclaims those nothing else holds -- and its compaction, which then
+forwards only the living bodies' rows; the freed rows are emptied, a
+free range is the next body's first fit, and the table's free tail goes
+back to its end. No machine code reads a freed row: a body's code dies
+with the body, and an optimized copy keeps every body it inlined alive
+through the code table (`CopyDependencies`). The rows in use count
+against a growth limit like every table beside the space ("The trigger
+and the growth policy"), and the pages above the table's end and a
+headroom go back after a full collection ("Giving committed memory
+back"). Past the capacity no range is given and the body's literals are
+made at every evaluation, as a checked evaluation makes them: the
+evaluation fills no row, since the table is the program's
+(`r[vm.activation.evaluation-checked]`). An image holds no row; a loaded
+program makes each literal's object at its first evaluation
+(`r[image.load.caches]`).
+
+Machine code reads a row through the entry block's
+`BlockWord::LiteralRows`, the table's fixed address, and the row's
+offset, compiled into the template from the body's base -- never an
+embedded handle ([execution.md](execution.md), "The literal's row").
 
 ### The allocator of the Rust side
 
@@ -3166,7 +3551,7 @@ after the last tenure, and never polls a safepoint, so the peak argument
 stands; the handle paragraphs describe a 64-bit byte offset and name no
 frame arena; "A cache records what the lookup decided" reads the builtin
 tag as a field of the class object, which `act` still reads afresh on every
-send; the end-of-batch gates name sixteen stress modes, `SCAVENGE` among them;
+send; the end-of-batch gates name seventeen stress modes, `SCAVENGE` among them;
 and "Every store into an existing object goes through `heap.rs`'s store
 accessors and their write barrier" is an invariant of its own; and "The
 VM mirror is a capability" says that the MirrorBuilder refuses every edit
@@ -3668,8 +4053,9 @@ Cogit's `genPrimitiveNew` and `genCreateFullClosure:…` do in machine code
   not precompute the header.
 - **Machine code bumps the same cursor, against the same limit**
   (`r[vm.machine.allocation-as-interpreter]`). The
-  cursor's two words, the top then the limit, lie in an allocation of
-  their own (`ns_memory::SharedCursor`, "The memory layer"), whose
+  cursor's two words, the top then the limit, lie in place, in the
+  cage's words page or apart (`ns_memory::SharedCursor`, "The memory
+  layer"), whose
   address the entry block names (`BlockWord::EdenCursor`), so machine
   code reads and writes them between two calls into Rust as the
   interpreter's fast path does (`MacroAssembler::bump_allocate`).

@@ -1,0 +1,160 @@
+/// A block literal's temporaries are fresh at each invocation (§5.1.8),
+/// so a block made in one evaluation of a loop body closes over that
+/// evaluation's temporary, never the next one's. The compiler inlines the
+/// loop body all the same: a temporary a block made in it captures is a
+/// variable of that evaluation alone.
+///
+/// writtenBeforeTheCapture: each block answers its own turn, 0 1 2.
+/// writtenAfterTheCapture: the turn's write after the capture is seen by
+/// that turn's block only, 10 11 12. counters: each block counts its own
+/// temporary, so every one answers 1 then 2. initialized: the
+/// initializer's value of each turn, 0 100 200. nested: a block inside a
+/// block reads the loop body's temporary through it. innerLoop: an inner
+/// loop writes the outer body's temporary after the capture, so each
+/// outer turn's blocks answer that turn's last write. condition: a block
+/// made in the condition block captures the condition's temporary.
+class InlinedTemporariesCapturedAtEachEvaluation = Object new (
+  |
+    transcript ::= nil.
+    private List ::= nil.
+  |
+) (
+  writtenBeforeTheCapture = (
+    |
+      turn ::= 0.
+      blocks = List new.
+    |
+    [turn < 3] whileTrue: [
+      |
+        seen
+      |
+      seen:: turn.
+      blocks add: [seen].
+      turn:: turn + 1.
+    ].
+    ^blocks.
+  )
+
+  writtenAfterTheCapture = (
+    |
+      turn ::= 0.
+      blocks = List new.
+    |
+    [turn < 3] whileTrue: [
+      |
+        seen
+      |
+      blocks add: [seen].
+      seen:: turn + 10.
+      turn:: turn + 1.
+    ].
+    ^blocks.
+  )
+
+  counters = (
+    |
+      turn ::= 0.
+      blocks = List new.
+    |
+    [turn < 3] whileTrue: [
+      |
+        count ::= 0.
+      |
+      blocks add: [count:: count + 1].
+      turn:: turn + 1.
+    ].
+    ^blocks.
+  )
+
+  initialized = (
+    |
+      turn ::= 0.
+      blocks = List new.
+    |
+    [turn < 3] whileTrue: [
+      |
+        seen = turn * 100.
+      |
+      blocks add: [seen].
+      turn:: turn + 1.
+    ].
+    ^blocks.
+  )
+
+  nested = (
+    |
+      turn ::= 0.
+      blocks = List new.
+    |
+    [turn < 3] whileTrue: [
+      |
+        seen ::= turn.
+      |
+      blocks add: [[seen + 1000] value].
+      turn:: turn + 1.
+    ].
+    ^blocks.
+  )
+
+  innerLoop = (
+    |
+      turn ::= 0.
+      blocks = List new.
+    |
+    [turn < 2] whileTrue: [
+      |
+        seen ::= nil.
+        inner ::= 0.
+      |
+      blocks add: [seen].
+      [inner < 3] whileTrue: [
+        seen:: turn * 10 + inner.
+        inner:: inner + 1.
+      ].
+      turn:: turn + 1.
+    ].
+    ^blocks.
+  )
+
+  condition = (
+    |
+      turn ::= 0.
+      blocks = List new.
+    |
+    [
+      |
+        seen = turn.
+      |
+      blocks add: [seen].
+      turn:: turn + 1.
+      turn < 3.
+    ] whileTrue.
+    ^blocks.
+  )
+
+  show: blocks = (
+    blocks do: [:each |
+      transcript
+          show: each value printString;
+          show: ' '.
+    ].
+    transcript newLine.
+  )
+
+  public main: platform args: arguments = (
+    |
+      kept
+    |
+    transcript:: platform transcript.
+    List:: platform collections List.
+    self show: self writtenBeforeTheCapture.
+    self show: self writtenAfterTheCapture.
+    kept:: self counters.
+    self show: kept.
+    self show: kept.
+    self show: self initialized.
+    self show: self nested.
+    self show: self innerLoop.
+    self show: self condition.
+  )
+)

@@ -1,0 +1,7 @@
+rules = ["semantics.class.per-enclosing-object", "runtime.implicit-receiver"]
+stdout = '''
+2001000 true 6000 true
+2001000 true 6000 true
+2001000 true 6000 true
+true false
+'''

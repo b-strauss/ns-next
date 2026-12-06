@@ -1,0 +1,5 @@
+rules = ["semantics.literal.block", "semantics.block.closure", "vm.compiler.fallback-closure-by-reference", "vm.compiler.inlined-temporaries-fresh", "vm.compiler.inlined-temporaries-split"]
+stdout = '''
+2100 2101 
+3100 3101 
+'''

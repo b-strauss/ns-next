@@ -2,7 +2,7 @@
 //! the free rows of a table and the guard ids.
 
 use crate::mixin::DispatchId;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The free rows of one table: minted smallest first, so that a table
 /// keeps its rows dense and can give its trailing ones back.
@@ -114,6 +114,69 @@ impl DispatchIdAllocator {
     #[cfg(test)]
     pub(crate) fn set_next_for_test(&mut self, next: u32) {
         self.next = next;
+    }
+}
+
+/// The free ranges of a table of ranges -- the inline caches' sites, the
+/// literal table's rows -- by start, never two adjacent.
+#[derive(Default)]
+pub(crate) struct FreeRanges {
+    /// Start -> size.
+    ranges: BTreeMap<u32, u32>,
+    /// The entries the ranges hold together, kept by every change to them:
+    /// what a growth limit subtracts from the table's length.
+    pub(crate) free_sites: usize,
+}
+
+impl FreeRanges {
+    /// The first range of at least `size` sites, taken; its remainder stays
+    /// free.
+    pub(crate) fn take_first_fit(&mut self, size: u32) -> Option<u32> {
+        let (start, range_size) = self
+            .ranges
+            .iter()
+            .find(|(_, range_size)| **range_size >= size)
+            .map(|(start, range_size)| (*start, *range_size))?;
+        self.ranges.remove(&start);
+        if range_size > size {
+            self.ranges.insert(start + size, range_size - size);
+        }
+        self.free_sites -= size as usize;
+        Some(start)
+    }
+
+    /// Makes `start..start + size` free, merged with its neighbours, so that
+    /// two adjacent freed families serve one larger one.
+    pub(crate) fn free(&mut self, start: u32, size: u32) {
+        // An empty range would sit at another one's start or end and break
+        // the rule that no two are adjacent.
+        debug_assert!(size > 0, "internal: an empty range is never freed");
+        self.free_sites += size as usize;
+        let mut start = start;
+        let mut size = size;
+        if let Some((&before_start, &before_size)) = self.ranges.range(..start).next_back()
+            && before_start + before_size == start
+        {
+            self.ranges.remove(&before_start);
+            start = before_start;
+            size += before_size;
+        }
+        if let Some(after_size) = self.ranges.remove(&(start + size)) {
+            size += after_size;
+        }
+        self.ranges.insert(start, size);
+    }
+
+    /// Removes and answers the free range that ends at `end`, if one does:
+    /// what a table truncates its tail by.
+    pub(crate) fn take_ending_at(&mut self, end: u32) -> Option<(u32, u32)> {
+        let (&start, &size) = self.ranges.range(..end).next_back()?;
+        if start + size != end {
+            return None;
+        }
+        self.ranges.remove(&start);
+        self.free_sites -= size as usize;
+        Some((start, size))
     }
 }
 

@@ -22,7 +22,7 @@ use std::sync::PoisonError;
 use ns_syntax::{Span, ast};
 
 use super::metadata::again::{declaration_chain, module_is_shipped};
-use super::metadata::{BodyMetadata, VariablePlace};
+use super::metadata::{VariableEntry, VariablePlace};
 use super::stack::{self, OuterFrame, StackFrame};
 use super::values::{Mark, used_labels};
 use super::{
@@ -176,27 +176,37 @@ pub(crate) fn compile(
     compile_with(mutator, stack_frame, text, &marks, |_| parsed(text))
 }
 
-/// The pause stress mode's evaluations, compiled once for each body and
-/// variable name (`compile_for_stress`): every evaluation's block is a body
-/// of its own, which takes a code id as it is pushed, so that compiling the
-/// same name again at every stop would mint a row per evaluation and grow
-/// the code id table to its limit, whose collections no program without
-/// the mode makes. Each is held with its body, weakly, so that a body
-/// freed and another allocated at its address never finds the first's.
+/// The pause stress mode's evaluations, compiled once for each body,
+/// variable name and variable table (`compile_for_stress`): every
+/// evaluation's block is a body of its own, which takes a code id as it is
+/// pushed, so that compiling the same name again at every stop would mint
+/// a row per evaluation and grow the code id table to its limit, whose
+/// collections no program without the mode makes. Each body's are held
+/// with it, weakly, so that a body freed and another allocated at its
+/// address never finds the first's.
 #[cfg(debug_assertions)]
 #[derive(Default)]
 pub(crate) struct StressCompilations {
-    compiled: HashMap<(usize, String), (std::rc::Weak<CompiledCode>, Compiled)>,
+    compiled: HashMap<(usize, String), (std::rc::Weak<CompiledCode>, Vec<StressCompilation>)>,
 }
 
+/// A compilation the pause stress mode keeps: the variable table it was
+/// resolved against, and what it compiled to.
+#[cfg(debug_assertions)]
+type StressCompilation = (Vec<FrameVariable>, Compiled);
+
 /// `compile` for the pause stress mode's reader, whose expression is a
-/// variable's name: the compilation for the frame's body and the name
-/// made at an earlier stop, if one was, or compiled now and kept in
-/// `compilations`. A stop with marks compiles afresh, since a label may
-/// name a parameter of the block. A reading of a variable resolves to the
-/// same binding wherever the body stands, so the frame's program counter,
-/// which decides only what an assignment may write, is no part of the
-/// key.
+/// variable's name: the compilation made at an earlier stop for the
+/// frame's body, the name and the variable table the frame shows at this
+/// stop, if one was, or compiled now and kept in `compilations`. The
+/// table is the whole of what the resolution and the lowering read of the
+/// frame, and it differs between stops of one body: an inlined block's
+/// temporary is in scope over its block's instructions only, one name
+/// stands for another block's temporary where that one shadows it, a split
+/// block's temporary lives in its register in the first copy and in its
+/// vector in the second (`vm.compiler.inlined-temporaries-split`), and a
+/// variable is available or not as the frame stands. A stop with marks
+/// compiles afresh, since a label may name a parameter of the block.
 #[cfg(debug_assertions)]
 pub(crate) fn compile_for_stress(
     mutator: &mut Mutator<'_>,
@@ -211,21 +221,37 @@ pub(crate) fn compile_for_stress(
     let frames = stop.frames(mutator);
     let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
     let body = stack::code(&mutator.heap, stack_frame);
-    let key = (Rc::as_ptr(&body) as usize, text.to_owned());
-    if let Some((held, compiled)) = compilations.compiled.get(&key)
-        && held.upgrade().is_some()
-    {
-        return Ok(compiled.clone());
-    }
-    let compiled = compile(mutator, stop, frame, text)?;
     // The entries of bodies freed since go, so that the table holds no
-    // more than the bodies alive and their names.
+    // more than the bodies alive and their names, and a body allocated at
+    // a freed one's address finds none of the first's.
     compilations
         .compiled
         .retain(|_, (held, _)| held.strong_count() > 0);
-    compilations
+    let key = (Rc::as_ptr(&body) as usize, text.to_owned());
+    let kept = compilations
         .compiled
-        .insert(key, (Rc::downgrade(&body), compiled.clone()));
+        .get(&key)
+        .map(|(_, kept)| kept.as_slice())
+        .unwrap_or_default();
+    let (compiled, variables) = compile_against(
+        mutator,
+        stack_frame,
+        text,
+        &[],
+        |_| parsed(text),
+        |variables| {
+            kept.iter()
+                .find(|(table, _)| table.as_slice() == variables)
+                .map(|(_, compiled)| compiled.clone())
+        },
+    )?;
+    let (_, kept) = compilations
+        .compiled
+        .entry(key)
+        .or_insert_with(|| (Rc::downgrade(&body), Vec::new()));
+    if !kept.iter().any(|(table, _)| *table == variables) {
+        kept.push((variables, compiled.clone()));
+    }
     Ok(compiled)
 }
 
@@ -263,11 +289,8 @@ pub(crate) fn compile_assignment(
     let marks = stop.values.marks().to_vec();
     let frames = stop.frames(mutator);
     let stack_frame = frames.get(frame).ok_or(NO_SUCH_FRAME)?;
-    compile_with(mutator, stack_frame, expression, &marks, |metadata| {
-        let shown = metadata
-            .variables
-            .iter()
-            .find(|entry| entry.name.as_str() == name);
+    compile_with(mutator, stack_frame, expression, &marks, |variables| {
+        let shown = variables.iter().find(|entry| entry.name.as_str() == name);
         match shown {
             Some(entry) if entry.assignable => assignment(name, expression),
             _ => Err(format!("{name} {NOT_ASSIGNABLE}")),
@@ -331,16 +354,32 @@ fn assignment(name: &str, expression: &str) -> Result<ast::CodeBody, String> {
     Ok(body)
 }
 
-/// `compile` of the code body `body` answers for the metadata of
-/// `stack_frame`, or its refusal: `text`, the expression's text, names
-/// the labels of `marks` the block takes as its parameters.
+/// `compile` of the code body `body` answers for the variables of
+/// `stack_frame` in scope at its program counter
+/// (`BodyMetadata::variables_at`), or its refusal: `text`, the
+/// expression's text, names the labels of `marks` the block takes as its
+/// parameters.
 fn compile_with(
     mutator: &mut Mutator<'_>,
     stack_frame: &StackFrame,
     text: &str,
     marks: &[Mark],
-    body: impl FnOnce(&BodyMetadata) -> Result<ast::CodeBody, String>,
+    body: impl FnOnce(&[&VariableEntry]) -> Result<ast::CodeBody, String>,
 ) -> Result<Compiled, String> {
+    compile_against(mutator, stack_frame, text, marks, body, |_| None).map(|(compiled, _)| compiled)
+}
+
+/// `compile_with`, answering beside the compilation the variable table it
+/// was resolved against, or the compilation `earlier` answers for that
+/// table, which is taken instead of compiling.
+fn compile_against(
+    mutator: &mut Mutator<'_>,
+    stack_frame: &StackFrame,
+    text: &str,
+    marks: &[Mark],
+    body: impl FnOnce(&[&VariableEntry]) -> Result<ast::CodeBody, String>,
+    earlier: impl FnOnce(&[FrameVariable]) -> Option<Compiled>,
+) -> Result<(Compiled, Vec<FrameVariable>), String> {
     // Decided before the metadata is asked for, which compiles the body
     // again: a shipped frame is refused whatever its body.
     let origin = stack::origin(&mutator.heap, stack_frame).ok_or(NO_SOURCE)?;
@@ -349,7 +388,8 @@ fn compile_with(
     }
     let (code, _, metadata) = stack::body(mutator, stack_frame);
     let metadata = metadata.ok_or(NO_SOURCE)?;
-    let mut expression = body(&metadata)?;
+    let in_scope = stack::shown_variables(mutator, stack_frame, &metadata);
+    let mut expression = body(&in_scope)?;
     let chain: Vec<(Symbol, HashSet<Symbol>)> =
         declaration_chain(mutator, &origin.mixin).ok_or(NO_SOURCE)?;
     let classes: Vec<EnclosingClass<'_>> = chain
@@ -359,14 +399,13 @@ fn compile_with(
             members,
         })
         .collect();
-    let assignabilities = assignabilities(mutator, stack_frame, &code, &metadata);
+    let assignabilities = assignabilities(mutator, stack_frame, &code, &in_scope);
     let available = stack::available(
         &mutator.heap,
         stack_frame,
-        metadata.variables.iter().map(|entry| entry.place),
+        in_scope.iter().map(|entry| entry.place),
     );
-    let variables: Vec<FrameVariable> = metadata
-        .variables
+    let variables: Vec<FrameVariable> = in_scope
         .iter()
         .zip(assignabilities)
         .zip(available)
@@ -377,6 +416,9 @@ fn compile_with(
             available,
         })
         .collect();
+    if let Some(compiled) = earlier(&variables) {
+        return Ok((compiled, variables));
+    }
     let declared: Vec<&str> = expression
         .temporaries
         .iter()
@@ -410,12 +452,12 @@ fn compile_with(
         &labels,
         mutator.lowering,
     );
-    Ok(Compiled { code, marked })
+    Ok((Compiled { code, marked }, variables))
 }
 
-/// Whether an assignment evaluated in `frame`, which runs `code` with
-/// `metadata`, may write each of the variables of its table, in the
-/// table's order (`docs/design/debugger.md`, "Assigning a captured
+/// Whether an assignment evaluated in `frame`, which runs `code`, may
+/// write each of `variables`, the variables of its body's table in scope
+/// at its program counter, in their order (`docs/design/debugger.md`, "Assigning a captured
 /// variable"): a parameter and an immutable local never; a mutable local
 /// unless a block may already hold a copy of it, which the assignment
 /// would leave stale. Where that lies is decided by the variable's place:
@@ -440,13 +482,12 @@ fn assignabilities(
     mutator: &mut Mutator<'_>,
     frame: &StackFrame,
     code: &CompiledCode,
-    metadata: &BodyMetadata,
+    variables: &[&VariableEntry],
 ) -> Vec<Assignability> {
     let program_counter = stack::program_counter(&mutator.heap, frame);
     // One frame per depth, asked once for every variable it declares.
     let mut outer_frames: HashMap<u16, Option<OuterFrame>> = HashMap::new();
-    metadata
-        .variables
+    variables
         .iter()
         .map(|entry| {
             if !entry.assignable {
@@ -456,7 +497,8 @@ fn assignabilities(
                 return Assignability::NotMade;
             }
             let captured = match entry.place {
-                VariablePlace::Vector { .. } => false,
+                // Refused as not available, whatever is answered here.
+                VariablePlace::Vector { .. } | VariablePlace::Nowhere => false,
                 VariablePlace::Register(_) if entry.depth == 0 => {
                     !entry.copied_by.is_empty()
                         && may_have_run(code, &entry.copied_by, program_counter)

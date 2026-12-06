@@ -1,0 +1,7 @@
+rules = ["semantics.literal.block", "semantics.block.closure", "vm.compiler.fallback-closure-by-reference", "vm.compiler.inlined-temporaries-fresh"]
+stdout = '''
+100 101 102 
+200 201 202 
+1 
+0 1 2 0 1 2 
+'''

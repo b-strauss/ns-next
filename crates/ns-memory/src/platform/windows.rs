@@ -19,11 +19,12 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MEM_COMMIT, MEM_DECOMMIT, MEM_EXTENDED_PARAMETER, MEM_PRESERVE_PLACEHOLDER,
-    MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER,
-    MEMORY_MAPPED_VIEW_ADDRESS, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS,
-    PAGE_PROTECTION_FLAGS, PAGE_READWRITE, SEC_RESERVE, UNMAP_VIEW_OF_FILE_FLAGS,
-    VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualFree, VirtualProtect,
+    CreateFileMappingW, MEM_ADDRESS_REQUIREMENTS, MEM_COMMIT, MEM_DECOMMIT, MEM_EXTENDED_PARAMETER,
+    MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
+    MEM_RESERVE_PLACEHOLDER, MEMORY_MAPPED_VIEW_ADDRESS, MemExtendedParameterAddressRequirements,
+    PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS,
+    PAGE_READWRITE, SEC_RESERVE, UNMAP_VIEW_OF_FILE_FLAGS, VIRTUAL_ALLOCATION_TYPE, VirtualAlloc,
+    VirtualFree, VirtualProtect,
 };
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 use windows_sys::Win32::System::Threading::{
@@ -320,6 +321,27 @@ pub(crate) fn executable_view_is_writable(mapping: &CodeMapping, committed: usiz
     false
 }
 
+/// Whether the address space at `address` is free: neither reserved nor
+/// committed, as the system reports it now (`VirtualQuery`).
+#[cfg(test)]
+pub(crate) fn is_free(address: *const u8) -> bool {
+    use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    // SAFETY: `MEMORY_BASIC_INFORMATION` is plain data, for which all-zero
+    // is a valid value.
+    let mut information: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: a query reads nothing the program owns and writes only the
+    // structure it is given.
+    let written = unsafe {
+        VirtualQuery(
+            address.cast::<c_void>(),
+            &mut information,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    assert!(written != 0, "VirtualQuery failed: {}", last_error());
+    information.State == MEM_FREE
+}
+
 /// The two views of one code zone: two address ranges of the zone's size,
 /// each reserved as placeholders, one per chunk (`CODE_CHUNK_BYTES`), and
 /// the sections of the chunks committed so far, each mapped into both at
@@ -331,6 +353,10 @@ pub(crate) struct CodeMapping {
     pub(crate) executable: NonNull<u8>,
     pub(crate) writable: NonNull<u8>,
     calls: PlaceholderCalls,
+    /// The sizes of the cage's regions the two views lie in, executable
+    /// first, when they lie in a cage: unmapping coalesces each region's
+    /// placeholders back into one rather than releasing them.
+    caged: Option<[usize; 2]>,
     /// The section of each chunk, by chunk, null for one not mapped: the
     /// chunk's two views keep it alive, and the handle is closed when they
     /// are unmapped, which frees its pages and their commit charge.
@@ -447,8 +473,360 @@ pub(crate) unsafe fn map_code(bytes: usize) -> Result<CodeMapping, i32> {
         executable,
         writable,
         calls,
+        caged: None,
         sections: RefCell::new(vec![std::ptr::null_mut(); bytes / CODE_CHUNK_BYTES]),
     })
+}
+
+/// Whether a code zone's two views may lie in a cage: on Windows, always.
+pub(crate) const CODE_ZONE_IN_CAGE: bool = true;
+
+/// `map_code`, the two views placed at the starts of two of a cage's
+/// regions, each one placeholder of its capacity: the front `bytes` of
+/// each split into one placeholder per chunk, the rest left one.
+///
+/// # Safety
+/// Both regions lie inside one cage this crate reserved, are claimed by
+/// the caller alone and are each one placeholder of its capacity;
+/// `bytes` is a positive multiple of `CODE_CHUNK_BYTES` within both.
+pub(crate) unsafe fn map_code_in_cage(
+    executable: *mut u8,
+    executable_capacity: usize,
+    writable: *mut u8,
+    writable_capacity: usize,
+    bytes: usize,
+) -> Result<CodeMapping, i32> {
+    let calls = placeholder_calls().ok_or(ERROR_PROC_NOT_FOUND as i32)?;
+    let executable = NonNull::new(executable).ok_or(0)?;
+    let writable = NonNull::new(writable).ok_or(0)?;
+    // SAFETY: as the caller guarantees.
+    unsafe { split_into_chunks(executable, executable_capacity, bytes) }?;
+    // SAFETY: as the caller guarantees.
+    if let Err(code) = unsafe { split_into_chunks(writable, writable_capacity, bytes) } {
+        // SAFETY: the executable region's placeholders were split just
+        // above and nothing maps them. A coalesce refused too leaves the
+        // chunks apart, which the next claim's split refuses and the
+        // cage's release frees (`release_cage`).
+        let _ = unsafe { coalesce_placeholders(executable, executable_capacity) };
+        return Err(code);
+    }
+    Ok(CodeMapping {
+        executable,
+        writable,
+        calls,
+        caged: Some([executable_capacity, writable_capacity]),
+        sections: RefCell::new(vec![std::ptr::null_mut(); bytes / CODE_CHUNK_BYTES]),
+    })
+}
+
+/// Splits the front `bytes` of the placeholder of `capacity` at `base`
+/// into one placeholder per chunk, front first, as `reserve_placeholders`
+/// does; when `bytes` is less than `capacity`, the rest stays one.
+/// Coalesces what it split back into one on a refusal.
+///
+/// # Safety
+/// `base` starts a placeholder of ours `capacity` long that nothing maps,
+/// and `bytes` is a positive multiple of `CODE_CHUNK_BYTES` within it.
+unsafe fn split_into_chunks(base: NonNull<u8>, capacity: usize, bytes: usize) -> Result<(), i32> {
+    let splits = bytes / CODE_CHUNK_BYTES - usize::from(bytes == capacity);
+    for chunk in 0..splits {
+        // SAFETY: the chunk lies at the front of what is left of the
+        // placeholder, which nothing maps; splitting changes only placeholders.
+        let split = unsafe {
+            VirtualFree(
+                base.as_ptr()
+                    .wrapping_add(chunk * CODE_CHUNK_BYTES)
+                    .cast::<c_void>(),
+                CODE_CHUNK_BYTES,
+                MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+            )
+        };
+        if split == 0 {
+            let code = last_error();
+            if chunk > 0 {
+                // SAFETY: the chunks split before this one and the rest
+                // are adjacent placeholders of ours that nothing maps. A
+                // coalesce refused too leaves them apart, as in
+                // `map_code_in_cage`.
+                let _ = unsafe { coalesce_placeholders(base, capacity) };
+            }
+            return Err(code);
+        }
+    }
+    Ok(())
+}
+
+/// `MEM_COALESCE_PLACEHOLDERS`, which `windows-sys` does not declare: with
+/// `MEM_RELEASE`, `VirtualFree` merges the adjacent placeholders that make
+/// up exactly the range it is given into one
+/// (<https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualfree>).
+const MEM_COALESCE_PLACEHOLDERS: u32 = 0x1;
+
+/// Merges the placeholders that make up the `capacity` bytes at `base`
+/// back into one. A range of one chunk is one placeholder already and is
+/// left as it is. An error leaves the placeholders apart, which only the
+/// cage's release frees (`release_cage`).
+///
+/// # Safety
+/// The range is exactly a run of two or more adjacent placeholders of
+/// ours that nothing maps, or one chunk.
+unsafe fn coalesce_placeholders(base: NonNull<u8>, capacity: usize) -> Result<(), i32> {
+    if capacity <= CODE_CHUNK_BYTES {
+        return Ok(());
+    }
+    // SAFETY: as the caller guarantees.
+    let answer = unsafe {
+        VirtualFree(
+            base.as_ptr().cast::<c_void>(),
+            capacity,
+            MEM_RELEASE | MEM_COALESCE_PLACEHOLDERS,
+        )
+    };
+    if answer == 0 {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Reserves a cage of `size` bytes aligned to `size` as one placeholder,
+/// the alignment asked of `VirtualAlloc2` as HotSpot asks it
+/// (`prior-art/jdk/src/hotspot/os/windows/os_windows.cpp:3451-3483`).
+///
+/// # Safety
+/// None beyond the call itself; `size` is a power of two, a multiple of
+/// the allocation granularity.
+pub(crate) unsafe fn reserve_cage(size: usize) -> Result<NonNull<u8>, i32> {
+    let calls = placeholder_calls().ok_or(ERROR_PROC_NOT_FOUND as i32)?;
+    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+        LowestStartingAddress: std::ptr::null_mut(),
+        HighestEndingAddress: std::ptr::null_mut(),
+        Alignment: size,
+    };
+    let mut parameter = MEM_EXTENDED_PARAMETER::default();
+    // The parameter's type lies in the low bits of its bit field.
+    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    parameter.Anonymous2.Pointer = (&raw mut requirements).cast::<c_void>();
+    // SAFETY: reserving a placeholder with a null address asks the system to
+    // pick one; the one parameter points at requirements that live across
+    // the call; it touches no memory the program owns.
+    let base = unsafe {
+        (calls.virtual_alloc2)(
+            GetCurrentProcess(),
+            std::ptr::null(),
+            size,
+            MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+            PAGE_NOACCESS,
+            &mut parameter,
+            1,
+        )
+    };
+    NonNull::new(base.cast::<u8>()).ok_or_else(last_error)
+}
+
+/// The end of the address space a process may reserve in: one past the
+/// highest application address the system reports. Read once: a constant
+/// of the process, which every cage asks for.
+pub(crate) fn user_address_space_end() -> Option<usize> {
+    static END: OnceLock<Option<usize>> = OnceLock::new();
+    *END.get_or_init(|| {
+        system_info()
+            .lpMaximumApplicationAddress
+            .addr()
+            .checked_add(1)
+    })
+}
+
+/// Reserves a cage of `size` bytes as one placeholder exactly at
+/// `address`, refused where anything lies in the range.
+///
+/// # Safety
+/// None beyond the call itself; `address` and `size` are multiples of the
+/// allocation granularity.
+pub(crate) unsafe fn reserve_cage_at(address: usize, size: usize) -> Result<NonNull<u8>, i32> {
+    let calls = placeholder_calls().ok_or(ERROR_PROC_NOT_FOUND as i32)?;
+    let requested = std::ptr::without_provenance::<c_void>(address);
+    // SAFETY: reserving a placeholder at a requested address either takes
+    // free address space there or is refused; it touches no memory the
+    // program owns.
+    let base = unsafe {
+        (calls.virtual_alloc2)(
+            GetCurrentProcess(),
+            requested,
+            size,
+            MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+            PAGE_NOACCESS,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let base = NonNull::new(base.cast::<u8>()).ok_or_else(last_error)?;
+    if base.as_ptr().addr() == address {
+        Ok(base)
+    } else {
+        // SAFETY: the placeholder was reserved just above and nothing refers
+        // into it.
+        unsafe { VirtualFree(base.as_ptr().cast::<c_void>(), 0, MEM_RELEASE) };
+        Err(0)
+    }
+}
+
+/// Splits the cage's placeholder into one per piece, front first, so that
+/// each region can be claimed and each gap released on its own. On a
+/// refusal it releases the whole cage itself: each piece split off, then
+/// the one placeholder left, and no address past it, which another thread
+/// may have been given meanwhile.
+///
+/// # Safety
+/// `base` is a cage `reserve_cage` or `reserve_cage_at` made, `size`
+/// long, still one placeholder, and `pieces` cover it in ascending order.
+pub(crate) unsafe fn divide_cage(
+    base: NonNull<u8>,
+    size: usize,
+    pieces: &[std::ops::Range<usize>],
+) -> Result<(), i32> {
+    for (index, piece) in pieces[..pieces.len().saturating_sub(1)].iter().enumerate() {
+        // SAFETY: the piece lies at the front of what is left of the
+        // cage's placeholder, which nothing maps.
+        let split = unsafe {
+            VirtualFree(
+                base.as_ptr().wrapping_add(piece.start).cast::<c_void>(),
+                piece.len(),
+                MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+            )
+        };
+        if split == 0 {
+            let code = last_error();
+            // SAFETY: the pieces before `index` are placeholders of their
+            // own, and the rest one placeholder starting at this piece;
+            // nothing claims or maps any of them.
+            unsafe { release_cage(base, size, &pieces[..=index]) };
+            return Err(code);
+        }
+    }
+    Ok(())
+}
+
+/// Releases every placeholder and region of the cage's `size` bytes: each
+/// piece once divided, the words page among them (`Cage::words_page`), and
+/// whatever a failed give-back left apart inside a piece -- a code zone's
+/// chunk placeholders its coalesce did not merge, a region still reserved
+/// -- so that none stays reserved for the process's life. Every
+/// allocation is found before any is released: once one is, another
+/// thread may reserve its range, which the walk must not meet.
+///
+/// # Safety
+/// `base` is a cage `reserve_cage` or `reserve_cage_at` made, `size`
+/// long, each of whose bytes lies in a placeholder or a region of it, and
+/// nothing refers into any of them.
+pub(crate) unsafe fn release_cage(
+    base: NonNull<u8>,
+    size: usize,
+    _pieces: &[std::ops::Range<usize>],
+) {
+    use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let start = base.as_ptr().addr();
+    let mut allocations = Vec::new();
+    let mut address = start;
+    while address < start + size {
+        // SAFETY: `MEMORY_BASIC_INFORMATION` is plain data, for which
+        // all-zero is a valid value.
+        let mut information: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: a query reads nothing the program owns and writes only
+        // the structure it is given.
+        let written = unsafe {
+            VirtualQuery(
+                base.as_ptr().wrapping_add(address - start).cast::<c_void>(),
+                &mut information,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if written == 0 || information.RegionSize == 0 {
+            break;
+        }
+        let allocation = information.AllocationBase.addr();
+        if information.State != MEM_FREE
+            && allocation >= start
+            && allocations.last() != Some(&allocation)
+        {
+            allocations.push(allocation);
+        }
+        address = information.BaseAddress.addr() + information.RegionSize;
+    }
+    for allocation in allocations {
+        // SAFETY: as the caller guarantees: each is a placeholder or a
+        // region of the cage, which nothing refers into.
+        unsafe {
+            VirtualFree(
+                base.as_ptr()
+                    .wrapping_add(allocation - start)
+                    .cast::<c_void>(),
+                0,
+                MEM_RELEASE,
+            )
+        };
+    }
+}
+
+/// Replaces a region's placeholder with an ordinary reservation, which
+/// commits, decommits and protects as one `reserve` made does.
+///
+/// # Safety
+/// The range is exactly one placeholder of a cage of ours, which nothing
+/// maps or claims.
+pub(crate) unsafe fn claim_region(address: *mut u8, bytes: usize) -> Result<(), i32> {
+    let calls = placeholder_calls().ok_or(ERROR_PROC_NOT_FOUND as i32)?;
+    // SAFETY: as the caller guarantees; the reservation replaces exactly
+    // the placeholder.
+    let answer = unsafe {
+        (calls.virtual_alloc2)(
+            GetCurrentProcess(),
+            address.cast::<c_void>(),
+            bytes,
+            MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
+            PAGE_NOACCESS,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if answer.is_null() {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Gives a region back to the cage: its pages decommitted, which frees
+/// them and their commit charge, and the reservation turned back into the
+/// placeholder it replaced. An error leaves the region a reservation,
+/// which a claim cannot take, and the caller keeps it claimed; the cage's
+/// release frees it (`release_cage`).
+///
+/// # Safety
+/// The range is a region `claim_region` claimed, and nothing refers into it.
+pub(crate) unsafe fn return_region(address: *mut u8, bytes: usize) -> Result<(), i32> {
+    #[cfg(test)]
+    if super::give_back_refused() {
+        return Err(0);
+    }
+    // SAFETY: as the caller guarantees; decommitting pages never committed
+    // changes nothing. Its failure needs no answer of its own: the release
+    // below frees every page of the range, committed or not.
+    let _ = unsafe { VirtualFree(address.cast::<c_void>(), bytes, MEM_DECOMMIT) };
+    // SAFETY: as above; the reservation is one `claim_region` made from a
+    // placeholder, which this makes it again.
+    let returned = unsafe {
+        VirtualFree(
+            address.cast::<c_void>(),
+            bytes,
+            MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+        )
+    };
+    if returned == 0 {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// Maps chunk `chunk`: a fresh section, `SEC_RESERVE` as ZGC creates its
@@ -645,15 +1023,41 @@ pub(crate) unsafe fn decommit_code(
     Ok(true)
 }
 
+/// Unmaps a zone's views: whether a caged zone's regions are each one
+/// placeholder again, which only then may be claimed again.
+///
 /// # Safety
 /// `mapping` is a live mapping this crate made, `bytes` long, and nothing
 /// refers into it.
-pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) {
+pub(crate) unsafe fn unmap_code(mapping: &CodeMapping, bytes: usize) -> bool {
     // SAFETY: the whole zone is ours and unused, as the caller guarantees.
     let _ = unsafe { decommit_code(mapping, 0, bytes) };
-    for base in [mapping.executable, mapping.writable] {
-        // SAFETY: every chunk is a placeholder again, mapped by nothing.
-        unsafe { release_placeholders(base, bytes) };
+    match mapping.caged {
+        None => {
+            for base in [mapping.executable, mapping.writable] {
+                // SAFETY: every chunk is a placeholder again, mapped by nothing.
+                unsafe { release_placeholders(base, bytes) };
+            }
+            true
+        }
+        Some([executable_capacity, writable_capacity]) => {
+            // A refused coalesce leaves the chunks apart, as the system's
+            // refusal would.
+            #[cfg(test)]
+            if super::give_back_refused() {
+                return false;
+            }
+            let mut returned = true;
+            for (base, capacity) in [
+                (mapping.executable, executable_capacity),
+                (mapping.writable, writable_capacity),
+            ] {
+                // SAFETY: every chunk is a placeholder again, mapped by
+                // nothing, and with the rest of the region they make it up.
+                returned &= unsafe { coalesce_placeholders(base, capacity) }.is_ok();
+            }
+            returned
+        }
     }
 }
 

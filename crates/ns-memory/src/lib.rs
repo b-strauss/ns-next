@@ -12,8 +12,8 @@
 //! range lent with no check at all, so that the one bounds check of a
 //! stack access is the index's. The heap's young allocations bump a cursor
 //! the reservation holds (`Reservation::bump`), one comparison against a
-//! limit inside that prefix; the cursor's two words lie in an allocation of
-//! their own (`SharedCursor`), which machine code bumps in place.
+//! limit inside that prefix; the cursor's two words lie in a cage's words
+//! page or apart (`SharedCursor`), and machine code bumps them in place.
 //!
 //! The JIT's machine code lives in a `CodeZone`, mapped twice, one view
 //! executable and one writable, and written only through its `CodeWriter`
@@ -25,7 +25,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
+mod cage;
 mod code_zone;
+mod in_place;
 pub mod native_stack;
 mod page_map;
 mod platform;
@@ -35,9 +37,10 @@ pub mod reach;
 use std::cell::Cell;
 use std::ops::Range;
 use std::ptr::NonNull;
-use std::rc::Rc;
 
+pub use cage::{CAGE_GRANULARITY, Cage};
 pub use code_zone::{CodeOffset, CodeWriter, CodeZone, ENTRY_BLOCK_WORDS, EntryBlock, Leaf};
+pub use in_place::{SharedWords, WordsPage};
 use page_map::PageMap;
 pub use random::{RandomError, fill_random};
 
@@ -82,6 +85,9 @@ pub enum MemoryError {
     /// The operating system lacks what a code zone needs, named by
     /// `requirement`; no zone was made.
     Unsupported { requirement: &'static str },
+    /// A cage's region another claim holds (`Cage::reservation`,
+    /// `Cage::code_zone`).
+    Claimed,
 }
 
 impl std::fmt::Display for MemoryError {
@@ -92,6 +98,7 @@ impl std::fmt::Display for MemoryError {
                 "the range is not aligned or not inside the reservation"
             ),
             MemoryError::NotCommitted => write!(formatter, "the range is not entirely committed"),
+            MemoryError::Claimed => write!(formatter, "the cage's region is claimed already"),
             MemoryError::Unsupported { requirement } => {
                 write!(formatter, "the code zone needs {requirement}")
             }
@@ -123,21 +130,16 @@ impl std::error::Error for MemoryError {}
 ///
 /// Machine code bumps the cursor too, reading and writing both words in
 /// place through `address` between two calls into Rust, so the words lie
-/// in an allocation of their own rather than inline in the reservation,
-/// which the code's caller holds a `&mut` to for the whole time the code
-/// runs: an access through an address taken from the reservation's own
-/// bytes would be foreign to that reference, undefined behaviour once Rust
-/// wrote the word in between. The words are `Cell`s behind an `Rc` never
-/// lent mutably, so Rust reads and writes them only through shared
-/// references to interior-mutable cells, which assert no uniqueness, and
-/// machine code through the address derived from the `Rc`'s own pointer,
-/// with no reference in between: no access from either side invalidates
-/// the other's. An `Rc` rather than a `Box`, whose pointer is retagged as
-/// unique wherever it moves. Machine code keeps the cursor's invariant as
-/// the reservation does: it moves the top only by a bump that ends within
-/// the limit, and writes nothing else.
+/// in place of their own (`in_place`) -- an allocation, or a cage's words
+/// page (`WordsPage::place_cursor`) -- rather than inline in the
+/// reservation, which the code's caller holds a `&mut` to for the whole
+/// time the code runs: an access through an address taken from the
+/// reservation's own bytes would be foreign to that reference, undefined
+/// behaviour once Rust wrote the word in between. Machine code keeps the
+/// cursor's invariant as the reservation does: it moves the top only by a
+/// bump that ends within the limit, and writes nothing else.
 pub struct SharedCursor {
-    words: Rc<[Cell<usize>; 2]>,
+    words: in_place::InPlace<[Cell<usize>; 2]>,
 }
 
 impl SharedCursor {
@@ -148,34 +150,35 @@ impl SharedCursor {
 
     fn new() -> SharedCursor {
         SharedCursor {
-            words: Rc::new([Cell::new(0), Cell::new(0)]),
+            words: in_place::InPlace::shared([Cell::new(0), Cell::new(0)]),
         }
     }
 
     #[inline(always)]
     fn top(&self) -> usize {
-        self.words[Self::TOP].get()
+        self.words.get()[Self::TOP].get()
     }
 
     #[inline(always)]
     fn limit(&self) -> usize {
-        self.words[Self::LIMIT].get()
+        self.words.get()[Self::LIMIT].get()
     }
 
     #[inline(always)]
     fn set_top(&self, top: usize) {
-        self.words[Self::TOP].set(top);
+        self.words.get()[Self::TOP].set(top);
     }
 
     fn set_limit(&self, limit: usize) {
-        self.words[Self::LIMIT].set(limit);
+        self.words.get()[Self::LIMIT].set(limit);
     }
 
     /// The top word's address, its provenance exposed; the limit word lies
-    /// 8 bytes past it. The allocation never moves while the cursor lives,
-    /// so the address lasts as long as the reservation.
+    /// 8 bytes past it. The words never move while the cursor lives, so
+    /// the address lasts as long as the cursor: until the reservation goes
+    /// or `WordsPage::place_cursor` replaces the cursor.
     fn address(&self) -> usize {
-        Rc::as_ptr(&self.words).expose_provenance()
+        self.words.address()
     }
 }
 
@@ -186,6 +189,9 @@ impl SharedCursor {
 /// as a field, refreshed whenever the page map changes.
 pub struct Reservation {
     base: NonNull<u8>,
+    /// The cage's claim of the region this reservation is, given back when
+    /// it is dropped; `None` for a reservation of its own.
+    claim: Option<cage::Claim>,
     size: usize,
     pages: PageMap,
     accessible_prefix: usize,
@@ -227,12 +233,37 @@ impl Reservation {
         })?;
         Ok(Reservation {
             base,
+            claim: None,
             size,
             pages: PageMap::new(),
             accessible_prefix: 0,
             accessible_words: 0,
             cursor: SharedCursor::new(),
         })
+    }
+
+    /// The reservation a cage's region is: `base`, `size` bytes, held by
+    /// `claim` (`Cage::reservation`).
+    pub(crate) fn in_cage(base: NonNull<u8>, size: usize, claim: cage::Claim) -> Reservation {
+        Reservation {
+            base,
+            claim: Some(claim),
+            size,
+            pages: PageMap::new(),
+            accessible_prefix: 0,
+            accessible_words: 0,
+            cursor: SharedCursor::new(),
+        }
+    }
+
+    /// Moves the bump cursor's two words to `words`, a place of a cage's
+    /// words page (`WordsPage::place_cursor`), carrying its top and limit
+    /// over.
+    pub(crate) fn place_cursor(&mut self, words: in_place::InPlace<[Cell<usize>; 2]>) {
+        let cursor = SharedCursor { words };
+        cursor.set_top(self.cursor.top());
+        cursor.set_limit(self.cursor.limit());
+        self.cursor = cursor;
     }
 
     /// The reserved size in bytes.
@@ -402,7 +433,8 @@ impl Reservation {
     /// the limit word 8 bytes past it (`SharedCursor`): machine code bumps
     /// the cursor in place there, as `bump` does, and the next `bump` goes
     /// on from wherever it left the top. It lasts as long as the
-    /// reservation.
+    /// reservation, or until `WordsPage::place_cursor` moves the cursor,
+    /// which is done before the address is first read.
     pub fn bump_cursor_address(&self) -> usize {
         self.cursor.address()
     }
@@ -593,9 +625,24 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        // SAFETY: `base` is this reservation's own base, and `&mut self` in
-        // `drop` means nothing refers into it any more.
-        unsafe { platform::release(self.base.as_ptr(), self.size) };
+        match self.claim.take() {
+            Some(claim) => {
+                // SAFETY: the reservation is the claimed region, `size`
+                // bytes from `base`, and `&mut self` in `drop` means nothing
+                // refers into it any more.
+                match unsafe { platform::return_region(self.base.as_ptr(), self.size) } {
+                    Ok(()) => drop(claim),
+                    // A region not given back whole holds the old words or
+                    // is no placeholder: claimed again, it would break a
+                    // claim's promise of fresh pages, so it stays claimed
+                    // until the cage is released.
+                    Err(_) => claim.keep(),
+                }
+            }
+            // SAFETY: `base` is this reservation's own base, and `&mut self`
+            // in `drop` means nothing refers into it any more.
+            None => unsafe { platform::release(self.base.as_ptr(), self.size) },
+        }
     }
 }
 

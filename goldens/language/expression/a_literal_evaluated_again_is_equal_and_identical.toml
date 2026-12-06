@@ -1,0 +1,9 @@
+rules = ["semantics.literal.string", "semantics.literal.symbol", "semantics.value.identity", "bytecode.instruction.load-literal"]
+stdout = '''
+true
+true
+true
+true
+true
+abc
+'''

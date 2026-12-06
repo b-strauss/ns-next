@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The stress modes a plain server strips from its programs' environment.
-const STRESS_MODES: [&str; 16] = [
+const STRESS_MODES: [&str; 17] = [
     "MOVES",
     "COLLECT",
     "SCAVENGE",
@@ -39,6 +39,7 @@ const STRESS_MODES: [&str; 16] = [
     "BREAKPOINTS",
     "STEP",
     "INSTALL",
+    "SWITCH",
 ];
 
 /// The tools and their parameters, the required ones first.

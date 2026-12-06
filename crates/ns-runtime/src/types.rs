@@ -688,6 +688,7 @@ mod tests {
         let level_facts = crate::mixin::LevelFacts::of_mixin(&mixin);
         heap.register_application(crate::mixin::MixinApplication {
             index: crate::heap::ApplicationIndex::UNREGISTERED,
+            display: Default::default(),
             mixin,
             superclass: None,
             inherits_value: false,
@@ -701,6 +702,7 @@ mod tests {
             dispatch_ids: crate::mixin::DispatchIds::NONE,
             instance_header: None,
             level_facts,
+            regularity: Default::default(),
         })
     }
 

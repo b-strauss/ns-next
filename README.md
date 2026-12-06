@@ -147,7 +147,8 @@ first that fails stops it. `CLAUDE.md`, "The gates", says when each runs.
 The commit gate also runs on GitHub Actions, on Linux x64, Windows x64 and
 macOS on Apple silicon, at every push to `master` and every pull request
 (`.github/workflows/tests.yml`), and the stress modes run nightly on Linux
-x64 and macOS, one job a mode (`.github/workflows/stress.yml`).
+x64, macOS on Apple silicon and Windows x64, under both lowerings, one
+job a mode and one without the JIT (`.github/workflows/stress.yml`).
 
 ```bash
 # every commit: cargo fmt --all, clippy warning-free, the suite with every
@@ -169,9 +170,9 @@ cargo xtask gates benchmarks
 cargo xtask gates release-checks
 # the hot path's machine code against its budgets; needs cargo-show-asm
 cargo xtask gates codegen
-# the suite under the sixteen stress modes (MOVES, CACHES, COLLECT, SCAVENGE,
+# the suite under the seventeen stress modes (MOVES, CACHES, COLLECT, SCAVENGE,
 # WIDE, SUSPEND, JIT, EXIT, ZONE, OPTIMIZE, DEOPT, INVALIDATE, PAUSE,
-# BREAKPOINTS, STEP and INSTALL) and
+# BREAKPOINTS, STEP, INSTALL and SWITCH) and
 # once without the JIT, each into .temp/stress-<MODE>.log (NO_JIT for the
 # last), then run-corpus plain and under each mode
 cargo xtask gates stress

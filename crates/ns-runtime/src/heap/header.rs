@@ -60,6 +60,28 @@ pub(super) const FRAME_BITS: u64 = (Format::Frame as u64) << FORMAT_SHIFT;
 /// (`Format::AlignedBytes`, 24 to 31) sets and no other format's code
 /// sets all of, for machine code's test of a ByteArray.
 pub(super) const ALIGNED_BYTES_BITS: u64 = (Format::AlignedBytes as u64) << FORMAT_SHIFT;
+/// A String's and a Symbol's formats (`Format::ThirtyTwoBit`, 8 to 9, and
+/// `Format::Bytes`, 16 to 23), each as the header bits that hold its code
+/// but the unused units' and those bits' value: a header is a string's
+/// exactly when, masked with one pair's first, it is that pair's second,
+/// as `PackedString::new` takes it -- for machine code's test of a
+/// Symbol.
+pub(super) const STRING_FORMATS: [(u64, u64); 2] = [
+    string_format(STRING_FORMAT_KINDS[0]),
+    string_format(STRING_FORMAT_KINDS[1]),
+];
+
+/// The formats `STRING_FORMATS` tests for, in its order: a wide string's,
+/// then a byte string's.
+pub(super) const STRING_FORMAT_KINDS: [Format; 2] = [Format::ThirtyTwoBit, Format::Bytes];
+
+const fn string_format(format: Format) -> (u64, u64) {
+    (
+        FORMAT_BITS & !((format.unused_limit() as u64) << FORMAT_SHIFT),
+        (format as u64) << FORMAT_SHIFT,
+    )
+}
+
 /// How far the format's low bits, a ByteArray's unused bytes in its last
 /// data word (`Header::unused`), are shifted up.
 pub(super) const UNUSED_SHIFT: u32 = FORMAT_SHIFT;
@@ -141,8 +163,9 @@ impl Format {
         }
     }
 
-    /// The most units the last word of this format can leave unused.
-    fn unused_limit(self) -> u8 {
+    /// The most units the last word of this format can leave unused, and
+    /// the mask of the format code's bits that count them.
+    pub(super) const fn unused_limit(self) -> u8 {
         match self {
             Format::ThirtyTwoBit => 1,
             Format::Bytes | Format::AlignedBytes => 7,
@@ -327,6 +350,21 @@ impl std::fmt::Debug for Header {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Machine code's test of a Symbol's format takes exactly the codes a
+    /// string's reader takes (`PackedString::new`), every unused count of
+    /// both formats among them, whatever the header's other fields hold.
+    #[test]
+    fn the_string_formats_are_the_string_readers_codes() {
+        for code in 0..=FORMAT_MASK {
+            let header = Header((code << FORMAT_SHIFT) | !FORMAT_BITS);
+            let taken = STRING_FORMATS
+                .iter()
+                .any(|(mask, bits)| header.0 & mask == *bits);
+            let string = matches!(header.format(), Format::ThirtyTwoBit | Format::Bytes);
+            assert_eq!(taken, string, "format code {code}");
+        }
+    }
 
     #[test]
     fn each_field_reads_back_what_was_written_and_disturbs_no_other() {

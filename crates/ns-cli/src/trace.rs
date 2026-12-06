@@ -121,6 +121,16 @@ pub(crate) fn line(event: &TraceEvent) -> String {
             fields.value("at", loop_head);
             fields.value("reason", reason.name());
         }
+        TraceEventKind::OsrOptimizedEntered { loop_head, folded } => {
+            fields.event(event);
+            fields.value("at", loop_head);
+            fields.value("folded", folded);
+        }
+        TraceEventKind::OsrOptimizedRefused { loop_head, reason } => {
+            fields.event(event);
+            fields.value("at", loop_head);
+            fields.value("reason", reason.name());
+        }
         TraceEventKind::OptimizationRequested {
             spent_by,
             walk_end,
@@ -172,6 +182,24 @@ pub(crate) fn line(event: &TraceEvent) -> String {
             fields.value("inlined-sites", inlined_sites);
             fields.value("type-case-arms", type_case_arms);
             fields.value("eliminated-blocks", eliminated_blocks);
+        }
+        TraceEventKind::OptimizedTwin {
+            key,
+            entered,
+            bytes,
+        } => {
+            fields.event(event);
+            fields.key(key, entered);
+            fields.value("bytes", bytes);
+        }
+        TraceEventKind::OptimizedTwinHeld {
+            key,
+            entered,
+            reason,
+        } => {
+            fields.event(event);
+            fields.key(key, entered);
+            fields.value("reason", reason.name());
         }
         TraceEventKind::OptimizationRefused {
             key,
@@ -381,8 +409,9 @@ pub(crate) mod tests {
     use super::*;
     use ns_runtime::trace_events::{
         BodyName, CodeTier, CompactionFreeing, CompileRefusal, CompileTrigger, DeclinedStub,
-        Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, MissOutcome, OsrRefusal,
-        ProfileExit, ProfileKind, RecompileWalkEnd, RetireReason, Revival, SiteState, VacateCause,
+        Deferral, FreeCause, HoldReason, InlineDecline, InvalidationCause, MissOutcome,
+        OptimizedSwitchRefusal, OsrRefusal, ProfileExit, ProfileKind, RecompileWalkEnd,
+        RetireReason, Revival, SiteState, VacateCause,
     };
 
     /// `name`, numbered as a trace's first body is.
@@ -546,6 +575,28 @@ pub(crate) mod tests {
             ),
             (
                 about(
+                    Osr,
+                    "Demo>>loop",
+                    TraceEventKind::OsrOptimizedEntered {
+                        loop_head: 12,
+                        folded: 1,
+                    },
+                ),
+                "[osr] {Demo>>loop} osr-optimized-entered at=12 folded=1",
+            ),
+            (
+                about(
+                    Osr,
+                    "Demo>>loop",
+                    TraceEventKind::OsrOptimizedRefused {
+                        loop_head: 12,
+                        reason: OptimizedSwitchRefusal::ValueKind,
+                    },
+                ),
+                "[osr] {Demo>>loop} osr-optimized-refused at=12 reason=value-kind",
+            ),
+            (
+                about(
                     Optimize,
                     "Demo/Account>>deposit:",
                     TraceEventKind::OptimizationRequested {
@@ -613,6 +664,30 @@ pub(crate) mod tests {
                 "[optimize] {Demo/Account>>deposit:} optimized key={Demo/Account} \
                  entered={Demo/Base} bytes=640 inlined-scopes=3 inlined-sites=4 \
                  type-case-arms=2 eliminated-blocks=1",
+            ),
+            (
+                about(
+                    Optimize,
+                    "Demo/Account>>deposit:",
+                    TraceEventKind::OptimizedTwin {
+                        key: named("Demo/Account"),
+                        entered: named("Demo/Base"),
+                        bytes: 720,
+                    },
+                ),
+                "[optimize] {Demo/Account>>deposit:} optimized-twin key={Demo/Account} entered={Demo/Base} bytes=720",
+            ),
+            (
+                about(
+                    Optimize,
+                    "Demo/Account>>deposit:",
+                    TraceEventKind::OptimizedTwinHeld {
+                        key: named("Demo/Account"),
+                        entered: named("Demo/Base"),
+                        reason: HoldReason::ZoneFull,
+                    },
+                ),
+                "[optimize] {Demo/Account>>deposit:} optimized-twin-held key={Demo/Account} entered={Demo/Base} reason=zone-full",
             ),
             (
                 about(
@@ -865,7 +940,7 @@ pub(crate) mod tests {
 
     /// How many kinds of event there are: one past the last index the
     /// match in `every_kind_is_listed` gives, raised with every arm added.
-    const EVENT_KINDS: usize = 30;
+    const EVENT_KINDS: usize = 34;
 
     /// Every kind of event appears in `every_event`: the match fails to
     /// compile for a kind added without its arm, and the test fails for
@@ -905,6 +980,10 @@ pub(crate) mod tests {
                 TraceEventKind::InlineDeclinedNoBody { .. } => 27,
                 TraceEventKind::Counted { .. } => 28,
                 TraceEventKind::ProfileTotal { .. } => 29,
+                TraceEventKind::OsrOptimizedEntered { .. } => 30,
+                TraceEventKind::OsrOptimizedRefused { .. } => 31,
+                TraceEventKind::OptimizedTwin { .. } => 32,
+                TraceEventKind::OptimizedTwinHeld { .. } => 33,
             };
             seen.insert(index);
         }

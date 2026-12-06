@@ -1058,3 +1058,87 @@ ns_runtime::for_each_lowering! {
 }
 
 mod support;
+
+/// A private nested class reached at depth 1 from a loop, so that its
+/// cell is warm in machine code, before and after an install adds a slot
+/// to the enclosing class: the migration forwards the enclosing object,
+/// through the bulk forward behind `become:`, to an instance of the new
+/// application, whose hidden slots may lie elsewhere. `Later` is first
+/// made at the loop's thousandth turn, in machine code by then.
+const FORWARDED_ENCLOSING_SOURCE: &str = indoc! {"
+    class Forwarded usingPlatform: platform = Object new (
+      |
+        ClassMirror = platform mirrors ClassMirror.
+      |
+    ) (
+      class Holder = Object new () (
+        private class Point = Object new () ()
+
+        private class Later = Object new () ()
+
+        public class Maker = Object new () (
+          public warm = (
+            | last |
+            1 to: 2000 do: [:index | last:: Point].
+            ^last.
+          )
+
+          public later = (
+            | first |
+            1 to: 2000 do: [:index | index = 1000 ifTrue: [first:: Later]].
+            ^first == Later.
+          )
+        )
+      )
+
+      public run = (
+        |
+          holder = Holder new.
+          maker = holder Maker new.
+          before = maker warm.
+          builder = (ClassMirror reflecting: Holder) mixin declaration asBuilder.
+          after
+        |
+        builder header source: 'class Holder = Object new (| public added ::= 91. public more ::= 92. |)'.
+        builder install.
+        after:: maker warm.
+        ^(before == after ifTrue: [1] ifFalse: [0])
+            + (after == maker warm ifTrue: [10] ifFalse: [0])
+            + (maker later ifTrue: [100] ifFalse: [0])
+            + (holder added isNil ifTrue: [1000] ifFalse: [0]).
+      )
+    )
+"};
+
+/// `FORWARDED_ENCLOSING_SOURCE`'s `run`, with the JIT on or off.
+fn forwarded_enclosing_run(jit: bool) -> i64 {
+    let (mut interpreter, class) = load(FORWARDED_ENCLOSING_SOURCE);
+    interpreter.set_jit_enabled(jit);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.instantiate(&class, &[platform]),
+        "instantiate Forwarded",
+    );
+    let answer = expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        ValueKind::SmallInteger(value) => value,
+        _ => panic!("expected a SmallInteger from `run`"),
+    })
+}
+
+/// The class a private nested-class send answers after its enclosing
+/// object was forwarded to an instance of another application is the
+/// one `nested::nested_class` answers interpreted: the guarded stub takes
+/// the hidden slot only for a receiver whose guard is the one its entry
+/// recorded. And a class first reached in machine code is made by the
+/// interpreter, once: two accesses answer one class object.
+// spec: vm.dispatch.slot-guard-checked
+#[test]
+fn a_private_nested_class_after_a_forward_is_the_interpreter_s() {
+    let interpreted = forwarded_enclosing_run(false);
+    assert_eq!(interpreted, 1111, "the interpreter's answer");
+    assert_eq!(forwarded_enclosing_run(true), interpreted);
+}

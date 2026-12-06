@@ -1,0 +1,4 @@
+rules = ["vm.compiler.inlined-temporaries-split", "bytecode.register.inlined-lifetimes", "vm.machine.optimized-frame-is-interpreters"]
+stdout = '''
+820
+'''

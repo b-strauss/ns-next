@@ -456,6 +456,14 @@ pub(crate) fn event_record(event: &TraceEvent) -> Value {
             fields.value("at", *loop_head);
             fields.value("reason", reason.name());
         }
+        TraceEventKind::OsrOptimizedEntered { loop_head, folded } => {
+            fields.value("at", *loop_head);
+            fields.value("folded", *folded);
+        }
+        TraceEventKind::OsrOptimizedRefused { loop_head, reason } => {
+            fields.value("at", *loop_head);
+            fields.value("reason", reason.name());
+        }
         TraceEventKind::OptimizationRequested {
             spent_by,
             walk_end,
@@ -503,6 +511,22 @@ pub(crate) fn event_record(event: &TraceEvent) -> Value {
             fields.value("inlined-sites", *inlined_sites);
             fields.value("type-case-arms", *type_case_arms);
             fields.value("eliminated-blocks", *eliminated_blocks);
+        }
+        TraceEventKind::OptimizedTwin {
+            key,
+            entered,
+            bytes,
+        } => {
+            fields.key(key, entered);
+            fields.value("bytes", *bytes);
+        }
+        TraceEventKind::OptimizedTwinHeld {
+            key,
+            entered,
+            reason,
+        } => {
+            fields.key(key, entered);
+            fields.value("reason", reason.name());
         }
         TraceEventKind::OptimizationRefused {
             key,

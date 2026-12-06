@@ -56,16 +56,18 @@ use std::ops::Range;
 
 use crate::builtins::primitive::{
     BytePrimitive, CollectionPrimitive, IntegerPrimitive, ObjectPrimitive, Primitive,
+    StringPrimitive, ValuePrimitive,
 };
 use crate::bytecode::IntegerOperation;
 use crate::heap::{ApplicationIndex, Immediate};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
+use crate::jit::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use crate::mixin::{DispatchId, QuickConstant};
 
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, Node, Phi, ScopeId, ValueId, ValueKind, tainted_at,
+    IndexedKind, LoadKind, Node, Phi, ScopeId, SizedKind, ValueId, ValueKind, tainted_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -120,10 +122,37 @@ pub(crate) fn build(snapshot: &Snapshot, speculation: Speculation) -> Graph {
 /// A site whose arms the graph does not express yet -- an arm always
 /// inlined, a lexical send's past depth 0, whose receiver the enclosing
 /// object's walk finds -- is its send.
+#[cfg(test)]
 pub(crate) fn build_inlined(
     tree: &SnapshotTree,
     plan: &InliningPlan,
     speculation: Speculation,
+) -> Graph {
+    build_inlined_copy(tree, plan, speculation, false)
+}
+
+/// `build_inlined`, or, where `reifying` says, the graph of the copy's
+/// optimized twin, whose frame is reified (`docs/design/execution.md`, "A
+/// reified frame enters the copy's twin"): the body's own returns --
+/// `Return` and `ImplicitReturn` -- are frame nodes, whose template writes
+/// the frame back first and divorces it, as the interpreter's pop does; a
+/// `^` of a block the copy eliminated whose home is the body's own scope
+/// divorces it as the end that returns (`emit`'s `return_divorced`); a
+/// `ReturnSlotIfFilled` is a frame node too, whose template leaves a
+/// filled slot's return from a reified frame to the interpreter
+/// (`BodyAssembler::return_slot_if_filled`); and every instruction of the
+/// body's own at which the interpreter stores its program counter
+/// (`Instruction::stores_program_counter`) stores it first, whatever step
+/// lowers it -- a template itself, any other step through
+/// `Node::StoreProgramCounter`, as `Flat::stores_program_counter` decides
+/// in one place: a send tested by a type-case, always inlined or entered
+/// without a test, and a `MakeClosure` whose block the copy eliminated --
+/// so that the frame object holds the one the interpreter's would.
+pub(crate) fn build_inlined_copy(
+    tree: &SnapshotTree,
+    plan: &InliningPlan,
+    speculation: Speculation,
+    reifying: bool,
 ) -> Graph {
     debug_assert!(
         speculation == Speculation::Traps
@@ -133,7 +162,9 @@ pub(crate) fn build_inlined(
                 .all(|site| site.fall_through != FallThrough::Trap),
         "internal: a copy that speculates nothing is planned with no trap"
     );
-    build_flat(&Flat::of_plan(tree, plan, speculation), speculation)
+    let mut flat = Flat::of_plan(tree, plan, speculation);
+    flat.reifying = reifying;
+    build_flat(&flat, speculation)
 }
 
 /// The graph of `flat`, built as `build` says.
@@ -233,7 +264,7 @@ fn eliminated_block_read(graph: &Graph) -> Option<String> {
         }
         let read = match &block.end {
             End::Branch { condition, .. } => Some(*condition),
-            End::Return { value } | End::ReturnUnlessNil { value, .. } => Some(*value),
+            End::Return { value, .. } | End::ReturnUnlessNil { value, .. } => Some(*value),
             End::TypeCase { receiver, .. } => Some(*receiver),
             End::Jump(_) | End::Frame | End::FrameJump { .. } | End::Trap { .. } => None,
         };
@@ -411,17 +442,29 @@ enum Outcome {
 /// integer fast path's failure a trap rather than a way to its fallback,
 /// and a conditional's non-Boolean value a trap rather than its third way;
 /// a conditional whose condition is a known Boolean has no third way at
-/// all (`Choice::known_boolean`).
+/// all (`Choice::known_boolean`). A return of a scope whose frame is
+/// reified (`reifies_frame`, an optimized twin's own) -- a `Return`, an
+/// `ImplicitReturn` or a `ReturnSlotIfFilled` -- is a frame node, whose
+/// template divorces the frame or leaves the return to the interpreter
+/// (`build_inlined_copy`).
 fn kind_of(
     instruction: &SnapshotInstruction,
     index: usize,
     choice: Choice,
     own_slot_base: Option<u32>,
+    reifies_frame: bool,
 ) -> Kind {
     if let Guard::Send { site } = choice.guard {
         return Kind::Trap { site };
     }
     match instruction {
+        SnapshotInstruction::Return { .. }
+        | SnapshotInstruction::ImplicitReturn { .. }
+        | SnapshotInstruction::ReturnSlotIfFilled { .. }
+            if reifies_frame =>
+        {
+            Kind::Frame
+        }
         SnapshotInstruction::IntegerBinary { .. } if choice.send_only => Kind::Jump,
         SnapshotInstruction::LoadOwnSlot {
             destination,
@@ -762,14 +805,21 @@ enum Expressed {
     Parameter(usize),
     /// `==`.
     Identity,
+    /// `Value>>=` of a receiver the type-case found to be of `nil`'s,
+    /// `true`'s or `false`'s class (`plan::expressed`).
+    ConstantIdentity,
     /// `class`.
     ClassOf,
     /// `at:`.
-    IndexedLoad(IndexedKind),
+    IndexedLoad(LoadKind),
+    /// `size`.
+    IndexedSize(SizedKind),
     /// `at:put:`.
     IndexedStore(IndexedKind),
     /// `SmallInteger` arithmetic or comparison.
     Integer(IntegerOperation),
+    /// A `SmallInteger` row's bit operation, `\\` or `abs`.
+    IntegerRow(IntegerRowOperation),
     /// A `Float` row's operation, or a `SmallInteger` receiver's mixed
     /// one that has no `SmallInteger` fast path: `Number`'s `/` and
     /// `Integer`'s `asFloat`.
@@ -819,6 +869,17 @@ struct Flat<'snapshot> {
     arm_applications: Vec<ApplicationIndex>,
     /// The sites laid out as their arms (`Graph::inlined_sites`).
     inlined_sites: u32,
+    /// Whether the graph is an optimized twin's (`build_inlined_copy`).
+    reifying: bool,
+}
+
+impl Flat<'_> {
+    /// Whether the steps of `scope` run on a reified frame: the body's own
+    /// scope in an optimized twin, whose returns divorce the frame and
+    /// whose inlined sends store their program counter.
+    fn reifies_frame_of(&self, scope: ScopeId) -> bool {
+        self.reifying && scope == ScopeId::ROOT
+    }
 }
 
 impl<'snapshot> Flat<'snapshot> {
@@ -864,6 +925,7 @@ impl<'snapshot> Flat<'snapshot> {
             register_count,
             arm_applications: Vec::new(),
             inlined_sites: 0,
+            reifying: false,
         }
     }
 
@@ -1010,7 +1072,7 @@ impl<'snapshot> Flat<'snapshot> {
             .map(|scope| usize::from(scope.top()))
             .max()
             .unwrap_or(0);
-        Flat {
+        let flat = Flat {
             steps,
             scopes: plan
                 .scopes
@@ -1027,7 +1089,28 @@ impl<'snapshot> Flat<'snapshot> {
             register_count,
             arm_applications,
             inlined_sites,
+            reifying: false,
+        };
+        // Every instruction laid out begins at the step laid out first for
+        // it, so that the one decision of the program counter's store
+        // (`stores_program_counter`) meets each of them, whatever step
+        // lowers it.
+        #[cfg(debug_assertions)]
+        for (scope, steps) in flat.steps_of.iter().enumerate() {
+            let scope = ScopeId(u32::try_from(scope).expect("internal: a plan's scopes fit a u32"));
+            for (program_counter, &step) in steps.iter().enumerate() {
+                let program_counter = u32::try_from(program_counter)
+                    .expect("internal: an instruction index fits a u32");
+                if step != usize::MAX {
+                    debug_assert_eq!(
+                        flat.begun_at(step),
+                        Some((scope, program_counter)),
+                        "internal: an instruction begins at the step laid out first for it"
+                    );
+                }
+            }
         }
+        flat
     }
 
     /// The scope and instruction whose leftover analysis holds before the
@@ -1035,6 +1118,45 @@ impl<'snapshot> Flat<'snapshot> {
     /// is its sender's send, its frame not laid yet.
     fn taint_point(&self, index: usize) -> (ScopeId, u32) {
         taint_point_of(&self.graph_scopes, &self.steps[index])
+    }
+
+    /// The instruction of a scope's body whose lowering begins at the step
+    /// at `index`: the instruction itself for a step laid out first for
+    /// it -- its own step, its type-case, its callee always inlined or its
+    /// eliminated block -- and, for an inlined scope's entry, the send that
+    /// enters it without a test; `None` for a step laid out after another
+    /// for the same instruction -- a type-case's arm, its scope's entry, or
+    /// the send it falls through to -- and for an inlined scope's return.
+    fn begun_at(&self, index: usize) -> Option<(ScopeId, u32)> {
+        let step = &self.steps[index];
+        let (scope, program_counter) = match &step.step {
+            Step::Enter(_) => self.graph_scopes[step.scope.0 as usize].parent?,
+            Step::Instruction { .. }
+            | Step::TypeCase { .. }
+            | Step::Return { .. }
+            | Step::Always(_)
+            | Step::Eliminated { .. } => (step.scope, step.program_counter),
+        };
+        (self.index_of(scope, program_counter) == index).then_some((scope, program_counter))
+    }
+
+    /// Whether the step at `index`, lowered as `kind`, stores the program
+    /// counter of the instruction it begins (`Node::StoreProgramCounter`):
+    /// where that instruction is the reified frame's own and one at which
+    /// the interpreter stores it on every path
+    /// (`SnapshotInstruction::stores_program_counter`), and the step is not
+    /// lowered by the instruction's template, which stores it itself
+    /// (`sends::store_program_counter`), nor by a trap, whose exit hands the
+    /// instruction to the interpreter. The one place that decides it, for
+    /// every kind of step alike (`build_inlined_copy`).
+    fn stores_program_counter(&self, index: usize, kind: &Kind) -> Option<u32> {
+        if !self.reifying || matches!(kind, Kind::Frame | Kind::Trap { .. }) {
+            return None;
+        }
+        let (scope, program_counter) = self.begun_at(index)?;
+        let instruction = &self.scope(scope).snapshot.instructions[program_counter as usize];
+        (self.reifies_frame_of(scope) && instruction.stores_program_counter())
+            .then_some(program_counter)
     }
 
     /// The step of the instruction at `program_counter` of `scope`.
@@ -1079,6 +1201,7 @@ fn graph_scope_of(
         register_count: u16::try_from(snapshot.register_count())
             .expect("internal: a body names at most u16::MAX registers"),
         tainted_before: snapshot.tainted_before.clone(),
+        inlined_lifetimes: snapshot.inlined_lifetimes.clone(),
         block,
         eliminated_before,
         class: None,
@@ -1787,21 +1910,33 @@ fn expressed_primitive(
 ) -> Option<Expressed> {
     let float = FloatOperation::of_primitive(primitive)
         .filter(|operation| operation.argument_count() == argument_count);
+    let row = IntegerRowOperation::of_primitive(primitive)
+        .filter(|operation| operation.argument_count() == argument_count);
     let expressed = match (primitive, argument_count) {
         (Primitive::Object(ObjectPrimitive::Class), 0) => return Some(Expressed::ClassOf),
         (Primitive::Object(ObjectPrimitive::Identical), 1) => Expressed::Identity,
+        (Primitive::Value(ValuePrimitive::SameAs), 1) => Expressed::ConstantIdentity,
         (Primitive::Collection(CollectionPrimitive::ElementAt), 1) => {
-            Expressed::IndexedLoad(IndexedKind::Array)
+            Expressed::IndexedLoad(LoadKind::Element(IndexedKind::Array))
         }
         (Primitive::Collection(CollectionPrimitive::ElementAtPut), 2) => {
             Expressed::IndexedStore(IndexedKind::Array)
         }
         (Primitive::Bytes(BytePrimitive::ElementAt), 1) => {
-            Expressed::IndexedLoad(IndexedKind::ByteArray)
+            Expressed::IndexedLoad(LoadKind::Element(IndexedKind::ByteArray))
         }
         (Primitive::Bytes(BytePrimitive::ElementAtPut), 2) => {
             Expressed::IndexedStore(IndexedKind::ByteArray)
         }
+        (Primitive::Collection(CollectionPrimitive::Size), 0) => {
+            Expressed::IndexedSize(SizedKind::Array)
+        }
+        (Primitive::String(StringPrimitive::Size), 0) => Expressed::IndexedSize(SizedKind::String),
+        // A String is read, never stored into: its `at:put:` is no row.
+        (Primitive::String(StringPrimitive::ElementAt), 1) => {
+            Expressed::IndexedLoad(LoadKind::CodePoint)
+        }
+        _ if let Some(operation) = row => Expressed::IntegerRow(operation),
         (Primitive::Integer(integer), 1) => Expressed::Integer(match integer {
             IntegerPrimitive::Add => IntegerOperation::Add,
             IntegerPrimitive::Subtract => IntegerOperation::Subtract,
@@ -1818,6 +1953,14 @@ fn expressed_primitive(
         _ => Expressed::Float(float?),
     };
     checks.then_some(expressed)
+}
+
+/// Whether the graph expresses the leaf `primitive` sent with
+/// `argument_count` arguments in a copy that speculates
+/// (`expressed_primitive`), which the plan's own table is held to.
+#[cfg(test)]
+pub(super) fn expresses_primitive(primitive: Primitive, argument_count: usize) -> bool {
+    expressed_primitive(primitive, argument_count, true).is_some()
 }
 
 impl Expressed {
@@ -2113,9 +2256,11 @@ fn relocate(
         SnapshotInstruction::InitializeInstance {
             instance,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeInstance {
             instance: moved(instance),
             destination: moved(destination),
+            call_site,
         },
         SnapshotInstruction::CompleteInstance { instance } => {
             SnapshotInstruction::CompleteInstance {
@@ -2131,34 +2276,40 @@ fn relocate(
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeSuperclass {
             steps,
             selector,
             argument_base: moved(argument_base),
             argument_sources: all(&argument_sources),
             destination: moved(destination),
+            call_site,
         },
         SnapshotInstruction::InitializeAppliedLevel {
             steps,
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeAppliedLevel {
             steps,
             argument_base: moved(argument_base),
             argument_sources: all(&argument_sources),
             destination: moved(destination),
+            call_site,
         },
         SnapshotInstruction::MakeClosure {
             destination,
             block,
             parameter_count,
             copied,
+            retains,
         } => SnapshotInstruction::MakeClosure {
             destination: moved(destination),
             block,
             parameter_count,
             copied: all(&copied),
+            retains,
         },
     }
 }
@@ -2477,6 +2628,7 @@ impl<'flat> Builder<'flat> {
                 index,
                 self.choices[index],
                 self.flat.scope(step.scope).own_slot_base,
+                self.flat.reifies_frame_of(step.scope),
             ),
             Step::TypeCase { .. } => Kind::TypeCase,
             Step::Enter(_) => Kind::Enter,
@@ -3056,7 +3208,15 @@ impl<'flat> Builder<'flat> {
         let step = &flat.steps[index];
         let scope = step.scope;
         let program_counter = step.program_counter;
-        match self.kind(index) {
+        let kind = self.kind(index);
+        // Before anything the step lowers, as the interpreter stores it
+        // before the instruction hands control anywhere.
+        if let Some(stored) = flat.stores_program_counter(index, &kind) {
+            self.blocks[block].nodes.push(Node::StoreProgramCounter {
+                program_counter: stored,
+            });
+        }
+        match kind {
             Kind::Constant { destination, word } => {
                 let value = self.new_value(None);
                 let nodes = &mut self.blocks[block].nodes;
@@ -3108,12 +3268,12 @@ impl<'flat> Builder<'flat> {
                 };
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IntegerBinary {
-                    operation,
+                    operation: operation.into(),
                     program_counter,
                     destination_register: destination,
                     value,
                     left,
-                    right,
+                    right: Some(right),
                     fallback,
                     mixed: None,
                 });
@@ -3122,7 +3282,7 @@ impl<'flat> Builder<'flat> {
             }
             Kind::Return { register } => {
                 let value = self.read(block, state, register);
-                Some(End::Return { value })
+                Some(End::Return { value, register })
             }
             Kind::OwnSlotLoad {
                 destination,
@@ -3367,12 +3527,13 @@ impl<'flat> Builder<'flat> {
             }
             Expressed::Receiver => receiver,
             Expressed::Parameter(position) => argument(position),
-            Expressed::Identity => {
+            Expressed::Identity | Expressed::ConstantIdentity => {
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IdentityCompare {
                     value,
                     left: receiver,
                     right: argument(0),
+                    constant_receiver: always.expressed == Expressed::ConstantIdentity,
                     program_counter,
                 });
                 value
@@ -3396,6 +3557,16 @@ impl<'flat> Builder<'flat> {
                 });
                 value
             }
+            Expressed::IndexedSize(kind) => {
+                let value = self.new_value(None);
+                self.blocks[block].nodes.push(Node::IndexedSize {
+                    kind,
+                    value,
+                    object: receiver,
+                    program_counter,
+                });
+                value
+            }
             Expressed::IndexedStore(kind) => {
                 self.blocks[block].nodes.push(Node::IndexedStore {
                     kind,
@@ -3409,12 +3580,26 @@ impl<'flat> Builder<'flat> {
             Expressed::Integer(operation) => {
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IntegerBinary {
-                    operation,
+                    operation: operation.into(),
                     program_counter,
                     destination_register: always.destination,
                     value,
                     left: receiver,
-                    right: argument(0),
+                    right: Some(argument(0)),
+                    fallback: None,
+                    mixed: None,
+                });
+                value
+            }
+            Expressed::IntegerRow(operation) => {
+                let value = self.new_value(None);
+                self.blocks[block].nodes.push(Node::IntegerBinary {
+                    operation: SmallIntegerOperation::Row(operation),
+                    program_counter,
+                    destination_register: always.destination,
+                    value,
+                    left: receiver,
+                    right: (operation.argument_count() == 1).then(|| argument(0)),
                     fallback: None,
                     mixed: None,
                 });
@@ -3423,12 +3608,12 @@ impl<'flat> Builder<'flat> {
             Expressed::IntegerOrMixedFloat { integer, float } => {
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IntegerBinary {
-                    operation: integer,
+                    operation: integer.into(),
                     program_counter,
                     destination_register: always.destination,
                     value,
                     left: receiver,
-                    right: argument(0),
+                    right: Some(argument(0)),
                     fallback: None,
                     mixed: Some(float),
                 });
@@ -3557,7 +3742,8 @@ fn step_reads(flat: &Flat<'_>, step: &FlatStep, index: usize, choice: Choice) ->
                         physical,
                         index,
                         choice,
-                        flat.scope(step.scope).own_slot_base
+                        flat.scope(step.scope).own_slot_base,
+                        flat.reifies_frame_of(step.scope),
                     ),
                     Kind::Frame
                 )
@@ -3653,6 +3839,7 @@ fn edges_of(flat: &Flat<'_>, index: usize, choice: Choice) -> Edges {
                 index,
                 choice,
                 flat.scope(step.scope).own_slot_base,
+                flat.reifies_frame_of(step.scope),
             );
             Edges {
                 next: falls_through.then_some(index + 1),
@@ -3956,9 +4143,11 @@ mod tests {
                 })
                 .collect(),
             tainted_before: tainted_before_each(&code),
+            inlined_lifetimes: code.inlined_lifetimes.clone(),
             fallback_taken: vec![false; code.instructions().len()],
             sites: vec![None; code.instructions().len()],
             customization: None,
+            literal_rows: Vec::new(),
         }
     }
 
@@ -3984,7 +4173,7 @@ mod tests {
             Instruction::Return { register: 4 },
         ]);
         let graph = build(&snapshot);
-        let End::Return { value } = graph.blocks[0].end else {
+        let End::Return { value, .. } = graph.blocks[0].end else {
             panic!("the body returns");
         };
         assert!(matches!(
@@ -4288,7 +4477,7 @@ mod tests {
             .find(|block| matches!(block.end, End::Return { .. }))
             .expect("the merge returns");
         assert_eq!(merge.predecessors.len(), 2, "the ways meet at the return");
-        let End::Return { value } = merge.end else {
+        let End::Return { value, .. } = merge.end else {
             unreachable!("the merge returns");
         };
         assert!(
@@ -4492,7 +4681,7 @@ mod tests {
             send(3, 5, 6),
             Instruction::Return { register: 3 },
         ]));
-        let End::Return { value } = graph.blocks[0].end else {
+        let End::Return { value, .. } = graph.blocks[0].end else {
             panic!("the body returns");
         };
         assert!(matches!(
@@ -4713,6 +4902,10 @@ mod tests {
                 entered: DispatchId::from_bits(7),
             },
             own_slot_base: 3,
+            entered_level: crate::jit::optimizing::snapshot::KnownLevel {
+                word: 0x39,
+                length: 3,
+            },
         }
     }
 
@@ -5187,7 +5380,7 @@ pub(crate) mod inlining_tests {
             .blocks
             .iter()
             .filter_map(|block| match block.end {
-                End::Return { value } => Some(value),
+                End::Return { value, .. } => Some(value),
                 _ => None,
             })
             .collect();

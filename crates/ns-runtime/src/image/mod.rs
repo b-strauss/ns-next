@@ -594,6 +594,9 @@ pub fn load(bytes: &[u8]) -> Result<LoadedImage, String> {
     let (roots, module_classes) =
         interpreter.enter(|mutator| -> Result<(Vec<Root>, Vec<Root>), String> {
             mutator.heap.set_allocating_old(true);
+            // The graph's class objects are filled in place and given their
+            // applications and clauses in passes: judged once, at its end.
+            mutator.heap.set_judging_regularity(false);
             let decoded = decode_graph_phase(
                 mutator,
                 &mut reader,
@@ -607,6 +610,7 @@ pub fn load(bytes: &[u8]) -> Result<LoadedImage, String> {
             // Cleared on the refusal path too: the interpreter of a refused
             // image is dropped, but nothing should rest on that.
             mutator.heap.set_allocating_old(false);
+            mutator.judge_every_class_object();
             decoded
         })?;
     let modules = module_classes

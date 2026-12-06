@@ -541,6 +541,7 @@ fn the_factory_body_allocates_initializes_and_returns_the_instance() {
             Instruction::InitializeInstance {
                 instance: 15,
                 destination: 16,
+                call_site: CallSite { number: 0 },
             },
             Instruction::CompleteInstance { instance: 15 },
             Instruction::Return { register: 15 },
@@ -645,6 +646,296 @@ fn a_block_in_a_clause_argument_captures_the_factory_parameter() {
                     "the block reads `x` in the initializer's frame"
                 );
                 assert_eq!(block.outer_reach, 1, "the frame keeps its registers for it");
+            }
+        }
+    }
+}
+
+/// The method `selector` of the module's root class, by the access-blind
+/// lookup, whose body is the compiled code.
+fn method_code(
+    interpreter: &mut Interpreter,
+    class: &Root,
+    selector: &str,
+) -> Rc<ns_runtime::bytecode::CompiledCode> {
+    interpreter.enter(|mutator| {
+        match ns_runtime::dispatch::lookup_defined_for(
+            mutator.heap(),
+            object(mutator, class),
+            Symbol::intern(selector),
+        ) {
+            Lookup::Method(method, _) => method.code.clone(),
+            _ => panic!("expected the method {selector}"),
+        }
+    })
+}
+
+/// CD's `findNode:`: a `whileTrue:` whose body declares a temporary is
+/// inlined as a loop with its temporary in a register of the method, so
+/// nothing makes a closure and nothing sends `whileTrue:` -- the
+/// temporary set to nil again at the top of every turn.
+// spec: vm.compiler.inlined-temporaries-fresh
+#[test]
+fn a_while_loop_with_block_temporaries_is_inlined() {
+    let source = indoc! {"
+        class X = Object new (
+          | root |
+        ) (
+          findNode: key = (
+            | current |
+            current:: root.
+            [current notNil] whileTrue: [
+              | comparisonResult |
+              comparisonResult:: key compareTo: current key.
+              comparisonResult = 0 ifTrue: [^current].
+              comparisonResult < 0
+                ifTrue: [current:: current left]
+                ifFalse: [current:: current right].
+            ].
+            ^nil
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let code = method_code(&mut interpreter, &class, "findNode:");
+    let instructions = code.instructions();
+    // The only closures are the inner conditionals' fallback closures, made
+    // of their arms when the receiver is not a Boolean: neither the loop's
+    // condition nor its body is one.
+    let closures: Vec<&str> = instructions
+        .iter()
+        .filter_map(|instruction| match instruction {
+            Instruction::MakeClosure { code, .. } => Some(code.source.text(source)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        closures,
+        [
+            "[^current]",
+            "[current:: current left]",
+            "[current:: current right]"
+        ],
+        "no closure is made of the loop's blocks"
+    );
+    assert!(
+        !instructions.iter().any(|instruction| matches!(
+            instruction,
+            Instruction::SendPublic { selector, .. } if selector.as_str() == "whileTrue:"
+        )),
+        "whileTrue: is not sent: {instructions:?}"
+    );
+    // The loop's back edge jumps to the condition, and between the
+    // condition's guard and the first send of the body the temporary is
+    // set to nil: one `LoadLiteral` of nil into a named register.
+    let exit = instructions
+        .iter()
+        .position(|instruction| matches!(instruction, Instruction::BranchIfFalse { .. }))
+        .expect("the loop's exit branch");
+    let first_send = instructions[exit..]
+        .iter()
+        .position(|instruction| matches!(instruction, Instruction::SendPublic { .. }))
+        .expect("the body's first send")
+        + exit;
+    assert!(
+        instructions[exit..first_send]
+            .iter()
+            .any(|instruction| matches!(
+                instruction,
+                Instruction::LoadLiteral { destination, literal: Literal::Nil }
+                    if *destination < code.local_count
+            )),
+        "the temporary is set to nil at each turn: {instructions:?}"
+    );
+}
+
+/// The instructions of `instructions` control reaches from the entry when
+/// every guard of an inlined form finds a Boolean: a `JumpIfNotBoolean`'s
+/// target, the fallback path, is never followed.
+fn boolean_path(instructions: &[Instruction]) -> Vec<usize> {
+    let mut reached = vec![false; instructions.len()];
+    let mut pending = vec![0usize];
+    while let Some(index) = pending.pop() {
+        if index >= instructions.len() || reached[index] {
+            continue;
+        }
+        reached[index] = true;
+        let (target, falls) = match &instructions[index] {
+            Instruction::Jump { target } => (Some(*target), false),
+            Instruction::JumpIfNotBoolean { .. } => (None, true),
+            Instruction::BranchIfFalse { target, .. }
+            | Instruction::BranchIfTrue { target, .. }
+            | Instruction::IntegerBinary { target, .. } => (Some(*target), true),
+            Instruction::SendMirror { failure, .. } => (Some(*failure), true),
+            Instruction::Return { .. }
+            | Instruction::ImplicitReturn { .. }
+            | Instruction::NonLocalReturn { .. }
+            | Instruction::SignalNonBoolean { .. } => (None, false),
+            _ => (None, true),
+        };
+        if falls {
+            pending.push(index + 1);
+        }
+        if let Some(target) = target {
+            pending.push(target as usize);
+        }
+    }
+    (0..instructions.len())
+        .filter(|index| reached[*index])
+        .collect()
+}
+
+/// A running maximum of absolute values: the loop body's temporary is
+/// written in a conditional's arm, which a receiver that is no Boolean
+/// runs as a real closure. Its block splits: the paths on which every
+/// receiver is a Boolean keep the temporary in its register and make no
+/// vector, and only the fallback path makes the turn's vector and goes on
+/// in the block's second copy, which reads it there.
+// spec: vm.compiler.inlined-temporaries-split
+#[test]
+fn a_split_blocks_boolean_path_makes_and_reads_no_vector() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          largestOf: items = (
+            | index ::= 1. largest ::= 0. |
+            [index <= items size] whileTrue: [
+              | value |
+              value:: items at: index.
+              value < 0 ifTrue: [value:: value negated].
+              value > largest ifTrue: [largest:: value].
+              index:: index + 1.
+            ].
+            ^largest
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let code = method_code(&mut interpreter, &class, "largestOf:");
+    let instructions = code.instructions();
+    let is_vector = |instruction: &Instruction| {
+        matches!(
+            instruction,
+            Instruction::MakeVector { .. }
+                | Instruction::LoadVector { .. }
+                | Instruction::StoreVector { .. }
+        )
+    };
+    let on_the_path: Vec<&Instruction> = boolean_path(&instructions)
+        .into_iter()
+        .map(|index| &instructions[index])
+        .filter(|instruction| is_vector(instruction))
+        .collect();
+    assert!(
+        on_the_path.is_empty(),
+        "the Boolean path touches a vector: {on_the_path:?} in {instructions:?}"
+    );
+    assert!(
+        instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::MakeVector { .. })),
+        "the fallback path makes the turn's vector: {instructions:?}"
+    );
+    assert!(
+        instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::LoadVector { .. })),
+        "the second copy reads the temporary from the vector: {instructions:?}"
+    );
+}
+
+/// Two split blocks, one inside the other with an inlined loop between,
+/// and a conditional in the inner one that needs both blocks' vectors:
+/// its fallback path in the outer block's first copy jumps into the outer
+/// block's second copy, at the conditional's fallback path in the inner
+/// block's second copy -- in the fragment of the loop that copy lowers in
+/// front of it, never inside the loop past its head, which the copies of
+/// the inner block lowered in the loop itself must not take from it.
+/// Both shapes split both blocks, so that the Boolean path touches no
+/// vector, and no jump from outside a loop lands inside it past its head.
+// spec: vm.compiler.inlined-temporaries-split
+// spec: bytecode.register.leftovers
+#[test]
+fn a_jump_into_a_nested_split_block_enters_no_loop_past_its_head() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          loopBetween: receiver = (
+            | turn ::= 0. |
+            [turn < 3] whileTrue: [
+              | total step |
+              total:: turn.
+              step:: 0.
+              [step > 0] whileFalse: [
+                | inner |
+                inner:: total.
+                (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [inner:: inner + 1. total:: total + inner].
+                step:: 1.
+              ].
+              turn:: turn + 1.
+            ].
+          )
+          loopsCondition: receiver = (
+            | turn ::= 0. |
+            [turn >= 3] whileFalse: [
+              | total |
+              total:: turn.
+              [
+                | inner |
+                inner:: total.
+                (turn = 2 ifTrue: [receiver] ifFalse: [true]) ifTrue: [inner:: inner + 1. total:: total + inner].
+                inner < 1000.
+              ] whileFalse.
+              turn:: turn + 1.
+            ].
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    for selector in ["loopBetween:", "loopsCondition:"] {
+        let code = method_code(&mut interpreter, &class, selector);
+        let instructions = code.instructions();
+        let touches_a_vector = boolean_path(&instructions).into_iter().any(|index| {
+            matches!(
+                instructions[index],
+                Instruction::MakeVector { .. }
+                    | Instruction::LoadVector { .. }
+                    | Instruction::StoreVector { .. }
+            )
+        });
+        assert!(
+            !touches_a_vector,
+            "{selector}: both blocks split, the Boolean path touches no vector: {instructions:?}"
+        );
+        let target_of = |instruction: &Instruction| match instruction {
+            Instruction::Jump { target }
+            | Instruction::JumpIfNotBoolean { target, .. }
+            | Instruction::BranchIfFalse { target, .. }
+            | Instruction::BranchIfTrue { target, .. }
+            | Instruction::IntegerBinary { target, .. } => Some(*target as usize),
+            Instruction::SendMirror { failure, .. } => Some(*failure as usize),
+            _ => None,
+        };
+        let loops: Vec<(usize, usize)> = instructions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, instruction)| match instruction {
+                Instruction::Jump { target } if (*target as usize) <= index => {
+                    Some((*target as usize, index))
+                }
+                _ => None,
+            })
+            .collect();
+        for (source_index, instruction) in instructions.iter().enumerate() {
+            let Some(target) = target_of(instruction) else {
+                continue;
+            };
+            for (head, back_edge) in &loops {
+                let outside = source_index < *head || source_index > *back_edge;
+                assert!(
+                    !(outside && *head < target && target <= *back_edge),
+                    "{selector}: the jump at {source_index} enters the loop {head}..={back_edge} at {target}: {instructions:?}"
+                );
             }
         }
     }

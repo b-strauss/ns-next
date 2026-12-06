@@ -589,8 +589,8 @@ walks, so the reference lowering stays the uncached oracle. `act`'s slot
 arm, for `Chain::Private` and `Chain::Super`, calls
 `Mutator::slot_level_holds` before `decide_slot_accessor`: the entry's
 guard compared with the receiver's, then the caches' verified (guard,
-level) pair, then a walk of the receiver's chain
-(`Heap::receiver_has_level`), and a receiver whose chain lacks the level
+level) pair, then the receiver's application's display
+(`Heap::receiver_has_level`; object-model.md, "The display"), and a receiver whose chain lacks the level
 raises `<receiver> no longer has the slots of <class>, which the slot
 accessor <selector> addresses`. A slot accessor that is the handler of a
 super send nothing understands is checked before `act`
@@ -813,7 +813,7 @@ method is built onto its mixin, and stores the variant on the method. For
 - the body is one statement, a `^` of the send, and declares no temporaries;
 - the send is a recognized mirror send (`control_flow::recognize_mirror_send`):
   marked `Binding::MirrorSend`, a keyword selector naming a `MIRROR` row, its
-  last argument a literal block with no parameters and no temporaries;
+  last argument a literal block with no parameters;
 - the subject is an explicit `self`;
 - the arguments between the subject and the block are the method's own
   parameters, each at its own position, by binding and not by name alone — the
@@ -1146,7 +1146,14 @@ records with every handle taken out:
   protected site, N's for a private one, and S's for a `super` one, whose
   guard is S's application: a hidden slot's index is the same in every
   application over the one that declares it, since an application's
-  `nested_slot` extends its superclass application's;
+  `nested_slot` extends its superclass application's; and, for a private
+  or `super` site, the guard a receiver must have for that slot to be its
+  own -- N's application's, or the running class's instances' -- when the
+  receiver the entry was filled for has it, `DispatchId::NONE` otherwise
+  (`nested_guard`), which the cell carries above its chain start for the
+  guarded nested-class stub, as a private or `super` slot entry's; the
+  mixin and that guard lie behind one `Rc` (`NestedClassRecord`), so that
+  a target stays 16 bytes (`an_entry_stays_the_size_the_caches_were_measured_at`);
 - `Primitive` — the primitive, its level and its chain;
 - `Factory` — its chain and the factory's body, which the lookup found
   on the receiver's own metaclass, so a hit pushes it without reading the
@@ -1522,7 +1529,9 @@ filed under in the metaclass's method table, which the guard covers.
 A nested-class entry's hidden-slot index is no such read either: it is a
 function of the application the guard names, and a private hit uses it only
 for a receiver of the guard's application, a `super` hit only for one of the
-running class's, whose chain contains S -- which each compares first.
+running class's, whose chain contains S -- which each compares first, and
+machine code's guarded nested-class stub compares the receiver's guard
+with the one the entry recorded, one of those two.
 What the slot holds is read afresh on every send.
 
 A class object's own `class` field is not such a read: it is the metaclass
@@ -1570,6 +1579,229 @@ Every error comes from the same paths as before the caches, inside `resolve` or
 `act`, word for word; a hit produces exactly the step, value or signal the
 uncached path would (`r[vm.dispatch.cache-records-lookup]`).
 
+#### The initializer cell
+
+An initializer invocation -- `InitializeInstance`, `InitializeSuperclass`,
+`InitializeAppliedLevel` -- decides which initializer body runs, on which
+level, or that none does ([object-model.md](object-model.md),
+"Instantiation"). Each takes a call site among its family's sends
+(`r[bytecode.call-site]`; `Instruction::feedback_site`), so its decision has
+a slot of the site table, the *initializer cell*, an entry whose target is
+`Target::Initializer` and whose records (`inline_cache/initializers.rs`,
+`InitializerSite`, an `InitializerRecord` each) lie beside the site table
+at the site's index, stamped with the stamp the target carries -- a reference in the target
+would make every write of any entry drop it, which grew `vm::run` by about
+450 instructions past the codegen gate's budget -- each what a
+decision answered: the instance -- the
+chain runs no code -- or the body, how many superclasses above the start
+its level is, whether it takes the invocation's arguments or none, the
+family range it was entered with and whether machine code may call it. A
+factory's body, one per arity, numbers its `InitializeInstance` 0 under
+both lowerings; a host's instantiation runs the class's own factory body
+where it takes that many arguments, and otherwise the one body of the arity
+the mutator keeps (`Mutator::host_factory_bodies`), so that its cell is the
+same at every instantiation. The reference lowering numbers no other, and
+decides every time.
+
+**The key is the application of the class object the decision starts at**
+(decided with the user on 2026-12-03): the factory's receiver for
+`InitializeInstance`, the class `steps` above the frame's current class for
+the other two. `Mutator::apply_mixin` keys an application by its mixin and
+its superclass's application, so the chain of applications above the start
+is fixed by the start's, and every fact of a mixin the decision reads --
+its facts, its bodies, its factory's arity -- with it. What two class
+objects of one application can differ in is per class object: an applied
+clause (a level a `<:` clause added, or a body-less declaration's class
+object), a named class, a superclass of another application than the
+application's own superclass, or none, and the primary factory its
+metaclass gives it. Each application carries a regularity
+(`mixin::ApplicationRegularity`): `Regular` while every class object made
+for it conforms -- none of those differs from the application's -- and
+carries the primary factory the first one did, `Irregular` for good once one
+does not, or once a setter changed one of its class objects in place
+(`Heap::class_changed_in_place`) -- but in an install's commit, which
+re-applies every class object of a class alike: there the applications
+whose class objects it changed, and those whose class objects' metaclass
+it changed, are made `Unjudged` at the commit's end and judged afresh over
+their class objects (`Heap::rejudge_changed_applications`), so that an
+install leaves a class it did not make irregular `Regular`. Judging starts once the boot has given
+every class object its metaclass (`Mutator::judge_every_class_object`), at
+the end of `bootstrap` and of an image's decoding, which fills its class
+objects in place with judging off; from then on `Mutator::new_class_object`
+judges each class object it makes, and every place that makes or changes one
+-- a level a `<:` clause adds, a body-less declaration's class object, an
+install's commit -- vacates every initializer cell when an application
+turned `Irregular` (`Mutator::vacate_for_irregular_applications`), or, at
+a commit's end, when one that was `Regular` is judged otherwise or with
+another factory, which
+the interpreter's first use of a cell also does, since an application can
+turn while a cell is warm; a host that changes a class object through one
+of `Heap`'s public setters has the cells vacated at the end of its entry
+(`Interpreter::enter`), since machine code compares a record inline
+without reading whether an application turned.
+
+**A record holds what its decision read, and no more** (decided with the
+user on 2026-12-04). `InitializeInstance`'s and `InitializeSuperclass`'s
+decision (`Mutator::enter_or_pass`) reads each level from the start up to
+the first that runs code, whose own initializer it answers: of a level it
+passes, its facts, the levels its own `<:` clauses added
+(`applied_levels_run_nothing`), the classes they named
+(`check_applied_clauses`) and the primary factory of the class above
+them, every one below the level it enters; of the level it enters, its
+facts, its body (`level_initializer_of`) and, where its facts would let
+it pass, the levels its own `<:` clauses added, up to the first that
+runs code, which decides that it is entered
+(`Mutator::levels_read_above_entered`); nothing above those. One that
+passes to the chain's top reads the whole chain.
+`InitializeAppliedLevel`'s reads the start alone, the level its clause
+added, by its mixin. So a record holds the class objects from the start
+up to the level it enters and those of its clause levels its decision
+read -- the whole chain for a pass, the start alone for an applied
+level's (`initializers::DecisionReads`). A clause level is per class
+object in whether it is an applied level, which may turn a pass into an
+entry; the record reads it again rather than rely on entering and
+passing running the same checks. A class with a slot or an initializer
+expression is entered where its decision starts, its facts deciding it
+alone, its record one compare however many `<:` clauses lie above it.
+
+**The record verifies the entered body's clause checks** (decided with
+the user on 2026-12-04). A full initializer opens with a run of
+`CheckAppliedClause`, §6.1's check of each of its `<:` clauses against
+the primary factory of the class it named, nearest level first, which
+`r[runtime.instantiate]` puts in the instantiation and which machine
+code ran as a call of the generic step leaf each -- one per clause per
+`new`, about a third of an instantiation over eight or nine clauses. A
+decision that enters such a body also runs the checks as a test that
+never raises (`Mutator::clauses_verified`), and its record holds every
+class object they read -- the levels the clauses added above the entered
+one, each irregular by its applied clause -- which a hit reads again
+with the rest of the walk. Where every check passed, the record says so,
+and machine code's hit hands the callee `Heap::CLAUSES_VERIFIED` in the
+kind word its prologue already records; the initializer leaf hands it
+where it finds every check passing, deciding afresh at each invocation,
+a record's hit included. The prologue strips the bit from the frame's
+flags and, finding it, goes on past the run (`jit::sends::prologue`: at
+the run's end in baseline code, and in optimized code where the entry
+block opens with the run and the allocation neither moves a value nor
+writes one back into the frame up to its end, `emit::clause_checks_end`). Every other way into the body -- a
+push, a resumption, the interpreter and the reference lowering -- runs
+the checks; a decision that found one failing records the clauses
+unverified, so that the body raises the error itself while the
+instantiation runs; and a breakpoint or step patched into the run
+leaves no skip (`BodyFacts::clause_checks`;
+`r[vm.dispatch.clause-checks-skipped-only-when-verified]`). Every system
+of the prior art answers the check through the cached dispatch of the
+initializer invocation itself -- Squeak's and Primordial Soup's
+compilers make each `<:` clause a self send whose lookup is the check,
+SOMns dispatches it through a class-keyed cache -- and this is that
+shape here: no new holder, the walk already freed and remapped with its
+record. A class with `<:` clauses enters its full initializer with a
+walk of its clause levels where a one-compare record stood before, which
+the step leaf calls it saves outweigh by far. `Step` does not carry the
+bit, which would change its niche, as a field on `Step::Block` once did,
+measured 4-8% slower: the record and the leaf ask the one predicate.
+
+**A hit reads what the key does not cover.** A decision that read class
+objects of `Regular` applications alone is recorded as one compare: its hit
+compares the start's application word with the record's and takes the
+record. Any other also records what the decision reads of each class object
+it read whose application is not `Regular` -- its distance above the
+level before it, its applied-clause word -- its application is not
+recorded, being the start's or the superclass application the walked level
+below it records, through `Regular` levels whose superclass applications
+are fixed --, its metaclass's
+and its named class's metaclass's application words, which decide its
+primary factory and the factory of the class a `<:` clause named, and its
+superclass's application word (`WalkedLevel`), never a handle -- and its hit
+reads those levels again and takes the record only where all of them read
+alike. A `Regular` level in between is implied: its class objects are alike,
+so that the level above it is of its application's superclass application,
+and an irregular level's own superclass application is one of the words read
+again. That covers the case the key alone does not: `class E = Super y: 1`
+whose `Super` is `C` in one enclosing object and the body-less `D = Object
+<: C y: 7.` in another, `D`'s class object sharing `C`'s application but
+answering `new` to §6.1's check, which raises (`vm_initializer.rs`,
+`CHOSEN`). A decision that raised is never recorded, so the error is raised
+again at every invocation; nor is one that computed its arguments (a passed
+level's own) or one whose entered level is not above the start. The hit is the step the decision would
+answer, built afresh -- the level found again its steps above the start --
+so the interpreter, the initializer leaf and the cell's machine code all run
+the same step (`r[vm.dispatch.cache-records-lookup]`).
+
+**A site holds a record for each application its starts had** (decided
+with the user on 2026-12-04), as a send's site holds a polymorphic block:
+a record of the start's application is replaced in its place, one of
+another is added after the others up to `POLYMORPHIC_WIDTH`, four, the
+send caches' width, in the order first seen, and a fifth turns the site
+megamorphic -- its records dropped, nothing recorded again and every
+invocation decided, as a send past its block no longer fills its site --
+until its entry is vacated. A nested class whose superclass is an
+expression of its enclosing object, `class N = base new ()`, has an
+application for each base, and so each of its invocations' starts as many;
+a monomorphic cell overwritten at every other one took the leaf at half
+the instantiations. A send's megamorphic site probes the global cache; no
+such cache stands behind an initializer site, whose decision the leaf
+makes there.
+
+**Machine code takes every record inline, however many irregular levels it
+holds** (decided with the user on 2026-12-04). The cell of a record machine
+code may take holds the start's application word as its guard, the body's
+machine entry -- or the stub answering the receiver for a pass -- a level
+word and the kind word the callee's prologue records
+(`initializers::initializer_cell_noting`, `initializers::site_cells`);
+any other record's guard is vacant. The level word holds the entered
+level's steps above the start, a bit for a decision that runs no code, and
+the offset of the record's *walk*: a copy of the words of its irregular
+levels, five a level, ended by `cells::WALK_END`, in a *room* of the
+cells' initializer region (`cells::Room`, `Cells::take_room`). A site that
+holds several records has a room of their four cells, which its own cell
+names by the same offset, its guard vacant and its chain-start word
+`initializers::SEVERAL_RECORDS`. Every initializer invocation -- an
+`InitializeInstance` in a factory's body, an `InitializeSuperclass` and an
+`InitializeAppliedLevel` -- finds the start, compares its application word
+with the guard of the site's cell, else, for a site of several records,
+with each of theirs in order (`MacroAssembler::select_initializer_cell`),
+reads every walked level again, word by word, missing at the first that
+differs, in one loop to the walk's end
+(`MacroAssembler::compare_initializer_walk`), walks the steps and calls the
+entry without the leaf, or, for a decision that runs no code, stores the
+instance into its destination and calls nothing
+(`jit::sends::initialize`). Nothing bounds a walk's length: a room is any
+power of two words, eight at least -- size classes, chosen over chained
+fixed chunks, keep a walk contiguous so that the loop reads one word after
+another with no link to follow and a short walk takes one room of eight
+words, at the price of at most twice the words a walk needs; the steps
+field holds 2^30 levels, more than the object space's 64 GiB holds class
+objects of a chain. A walk the region has no room left for -- 64 MiB of
+them -- leaves its record to the leaf, as a site the table has no room for
+runs uncached; so does a record one of whose levels has a metaclass that is
+not one machine code compares by its application word: the initializer
+leaf reads it again in Rust and takes it from the cell without deciding.
+Reading only the irregular levels again was chosen over reading every
+level of the chain: a `Regular` level costs nothing at a hit, where reading
+it would cost five loads and compares. A cell's entry is 0 -- the leaf
+decides -- where the body has no machine code compiled against the base it
+was recorded with; the leaf writes the site's cells afresh once it finds
+one (`InlineCaches::refresh_initializer_cell`), and freed code's
+initializer cells name none rather than the miss stub
+(`r[vm.machine.cells-follow-entries]`).
+
+**Invalidation.** Every install vacates every initializer cell through the
+scrub every install makes (`InlineCaches::forget_stale`), its target naming
+every application (`inline_cache::target_names`); so do the vacating of
+every cache, an application turning `Irregular`, a collection that frees an
+id an entry names, and a slide, which vacates initializer entries rather
+than rebasing their records' callee ranges. Wherever an entry is vacated
+its records are dropped with it, their walks and its room of cells freed,
+and the records past a
+family the table forgets go with the table, so that no record keeps the
+code of a body nothing else reaches alive (`interpreter/reclaim.rs`,
+`a_body_an_initializer_cell_entered_dies_after_its_class_is_replaced`). The
+debug check of the cells (`Interpreter::verify_cells`, the install stress
+mode) also verifies that no record outlives its entry, that every cell
+and every walk reads as its record, and every `Regular` application's class objects
+against it (`Heap::verify_regular_applications`).
+
 #### Invalidation
 
 The entries are designed for invalidation
@@ -1603,7 +1835,8 @@ of the declarations it replaces, before it replaces anything (`StaleIds`,
 `Mutator::stale_after`), and vacates exactly the entries naming one, by the
 collection's criterion below (`InlineCaches::forget_stale`): a site's or a
 polymorphic slot's guard, a `Lexical` rule's N, a global entry's guard, a
-slot target's level and the guard it recorded, the verified pair, and a
+slot target's level and the guard it recorded, the verified pair, a
+nested-class target's recorded guard, and a
 nested-class accessor's target naming a replaced version -- the one entry
 whose guard, the enclosing object's application, the install leaves alone,
 and which would otherwise create the class of the old version; each with its
@@ -1656,7 +1889,8 @@ freed nothing scrubs nothing (decided with the user on 2026-10-20).
 #### What stays uncached
 
 A host's `Interpreter::send` and every send the reference lowering compiles run
-the full lookup and record nothing.
+the full lookup and record nothing; so does every initializer invocation the
+reference lowering compiles but a factory body's `InitializeInstance`.
 
 #### Bytecode and image
 
@@ -1689,6 +1923,11 @@ No instruction changed shape except in the width of its site:
   keeps two sends from sharing an entry.
 - The reference lowering emits every send with `CallSite::UNCACHED`, so
   everything it compiles runs the full lookup on every send.
+- The three initializer invocations take a call site among their family's
+  sends ("The initializer cell" above), carried in their eight-byte forms --
+  `InitializeSuperclass`'s superclass site, the `initializer_sites` table of
+  `InitializeInstance` and `InitializeAppliedLevel` -- and, like a send's,
+  never on the wire: their wire tags are unchanged.
 - No cache state and no `feedback_base` is ever serialized; a loaded artifact
   starts with empty caches.
 

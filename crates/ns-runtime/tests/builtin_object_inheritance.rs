@@ -226,6 +226,7 @@ fn a_builtins_own_implementation_still_wins_over_objects() {
 /// same bits are identical by the interpreter's leaf too, so no program's
 /// output would change unless the optimizer happened to inline that very
 /// send, and a golden would then pin a path rather than the rule.
+// spec: vm.machine.row-stub-as-leaf
 #[test]
 fn every_number_and_string_compares_identity_by_values_equality() {
     let mut interpreter = Interpreter::bootstrap();

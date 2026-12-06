@@ -132,11 +132,19 @@ fn a_symbol_nothing_holds_is_collected_and_minted_again() {
 /// no symbols at all, so the comparison is not merely two collections in a
 /// row finding a heap that has not changed -- which a *strong* table would
 /// pass just as well, since nothing would have changed between them either.
+/// The symbols are made from strings: a Symbol literal's object is held by
+/// its row of the literal table while its body lives
+/// (`r[bytecode.instruction.load-literal]`), and the strings' own rows are
+/// filled in both runs.
 #[test]
 fn the_symbol_table_does_not_keep_its_objects_alive() {
     let baseline_source = indoc! {"
         class Baseline = Object new () (
-          public make: count = ( ^nil )
+          public make: count = (
+            | strings |
+            strings:: {'one'. 'two'. 'three'}.
+            ^nil
+          )
         ) : ()
     "};
     let (mut baseline_interpreter, baseline_class) = load(baseline_source);
@@ -157,9 +165,9 @@ fn the_symbol_table_does_not_keep_its_objects_alive() {
             | remaining |
             remaining:: count.
             [remaining > 0] whileTrue: [
-              #one.
-              #two.
-              #three.
+              'one' asSymbol.
+              'two' asSymbol.
+              'three' asSymbol.
               remaining:: remaining - 1.
             ].
             ^nil
@@ -191,20 +199,24 @@ fn the_symbol_table_does_not_keep_its_objects_alive() {
 /// frame forwarded to the wrong slot: that mistake still answers something,
 /// just a different, perfectly valid frame's captured value, so the test
 /// also calls one of the kept closures back after the collection and checks
-/// the number it answers, not merely that it answers at all.
+/// the number it answers, not merely that it answers at all. The loop's
+/// body is a block held in a variable, which is never inlined, so that
+/// each turn is an activation of its own: a literal body would be lowered
+/// into `fill:`'s frame, and its temporary copied into each kept closure.
 #[test]
 fn kept_closures_keep_their_frames() {
     let source = indoc! {"
         class Keeper = Object new (| public blocks ::= nil. |) (
           public fill: count = (
-            | made remaining |
+            | made remaining body |
             made:: Array new: count.
             remaining:: count.
-            [remaining > 0] whileTrue: [
+            body:: [
               | captured = remaining. |
               made at: count - remaining + 1 put: [captured + 1].
               remaining:: remaining - 1.
             ].
+            [remaining > 0] whileTrue: body.
             blocks:: made.
             ^nil
           )

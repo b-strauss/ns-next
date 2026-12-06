@@ -32,17 +32,31 @@
 //! refuses a body either lowering emits (the proof is
 //! `docs/design/compiler.md`, "What a callee leaves").
 //!
+//! `check` also holds a body to its inlined lifetimes (`InlinedLifetime`):
+//! wherever the pass stands in no stretch of an inlined block's, the
+//! block's registers are tainted, as the collector's pre-pass nils them
+//! there, and a write there cleans none of them, since the pre-pass may
+//! nil them before the next instruction as well; inside a stretch a write
+//! cleans one. A loop head is tainted, besides, with the registers of every
+//! block that stands in a stretch there that ends inside the loop, which
+//! the back edge can bring around. So a body that reads such a register
+//! where the pre-pass may have nilled it is refused as one that reads a
+//! leftover is.
+//!
 //! The decoder's refusal (`image::decode`'s `verify_body`) and a debug
 //! build's check of every compiled body call `check`; the collector's
 //! pre-pass (`Heap::trace_stack`) asks `tainted_at` through each body's
-//! `TaintedSets`, which keeps what it answered.
+//! `TaintedSets`, which keeps what it answered with the temporaries of the
+//! inlined blocks whose evaluation the frame does not stand in added
+//! (`with_ended_temporaries`).
 
 use std::cell::{Cell, Ref, RefCell};
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::{
-    CompiledCode, INSTRUCTION_LIMIT, Instruction, falls_through, jump_target, register_written,
-    registers_read,
+    CompiledCode, INSTRUCTION_LIMIT, InlinedLifetime, Instruction, falls_through, jump_target,
+    register_written, registers_read,
 };
 
 /// The parser's nesting limit (`ns_syntax`'s `MAX_DEPTH`): how many guarded
@@ -94,6 +108,10 @@ pub(crate) enum LeftoverRefusal {
     /// `instruction` reads `register`, which may hold a callee's leftover
     /// or a word the push left there.
     Read { instruction: u32, register: u16 },
+    /// `instruction` reads `register`, an inlined block's temporary, where
+    /// the collector's pre-pass may have nilled it: past every stretch of
+    /// the block's, or in one the evaluation entered without writing it.
+    EndedRead { instruction: u32, register: u16 },
     /// At `instruction` the body passes what no compiled body reaches:
     /// more instructions than `INSTRUCTION_LIMIT`, more than
     /// `PENDING_LIMIT` targets pending, more than `LOOP_LIMIT` loops open,
@@ -102,14 +120,19 @@ pub(crate) enum LeftoverRefusal {
 }
 
 /// Checks `instructions`, the body of a code whose first scratch register
-/// is `local_count` and whose register file is `register_count` long, and
-/// keeps nothing: what the image decoder runs.
+/// is `local_count`, whose register file is `register_count` long and
+/// whose inlined lifetimes are `lifetimes`, and keeps nothing: what the
+/// image decoder runs. `lifetimes` is in canonical order, one block's
+/// stretches apart, every register below `local_count` and every stretch
+/// within the body (`r[bytecode.verify.inlined-lifetimes]`), which the
+/// decoder checks first.
 pub(crate) fn check(
     instructions: &[Instruction],
     local_count: u16,
     register_count: u16,
+    lifetimes: &[InlinedLifetime],
 ) -> Result<(), LeftoverRefusal> {
-    analyze(instructions, local_count, register_count, &[]).map(|_| ())
+    analyze(instructions, local_count, register_count, &[], lifetimes).map(|_| ())
 }
 
 /// The registers that may hold a callee's leftover, or a word the push
@@ -162,7 +185,13 @@ pub(crate) fn tainted_at(
     } else {
         vec![scratch]
     };
-    match analyze(instructions, local_count, register_count, program_counters) {
+    match analyze(
+        instructions,
+        local_count,
+        register_count,
+        program_counters,
+        &[],
+    ) {
         Ok(mut analysis) => {
             for (answer, program_counter) in analysis.answers.iter_mut().zip(program_counters) {
                 if *program_counter as usize >= instructions.len() {
@@ -175,6 +204,45 @@ pub(crate) fn tainted_at(
     }
 }
 
+/// `tainted`, the sorted disjoint ranges `tainted_at` answers before
+/// `program_counter`, with the registers of every inlined block whose
+/// temporaries live in no stretch of `lifetimes` there added: a frame
+/// standing there reads none of them before its block's next evaluation
+/// writes them afresh, so they are as dead as a callee's leftovers, and
+/// whatever an ended evaluation left in them is nilled with those
+/// (`InlinedLifetime`; `r[vm.compiler.inlined-temporaries-fresh]`). The
+/// answer is sorted and disjoint again, adjacent ranges joined.
+/// `lifetimes` is in canonical order, so that one block's stretches stand
+/// together.
+pub(crate) fn with_ended_temporaries(
+    mut tainted: Vec<Range<u16>>,
+    lifetimes: &[InlinedLifetime],
+    program_counter: u32,
+) -> Vec<Range<u16>> {
+    let mut added = false;
+    for block in lifetimes.chunk_by(|first, second| first.registers == second.registers) {
+        let live = block
+            .iter()
+            .any(|lifetime| lifetime.instructions.contains(&program_counter));
+        if !live && !block[0].registers.is_empty() {
+            tainted.push(block[0].registers.clone());
+            added = true;
+        }
+    }
+    if !added {
+        return tainted;
+    }
+    tainted.sort_unstable_by_key(|range| range.start);
+    let mut joined: Vec<Range<u16>> = Vec::with_capacity(tainted.len());
+    for range in tainted {
+        match joined.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => joined.push(range),
+        }
+    }
+    joined
+}
+
 /// The tainted sets the collector's pre-pass has asked of one body, each
 /// under the program counter it was asked at, filled from `tainted_at` the
 /// first time a frame stands there and kept for every collection after:
@@ -184,9 +252,10 @@ pub(crate) fn tainted_at(
 /// What it can reach, per body: one entry per program counter a frame was
 /// met at, so at most one per instruction, each 24 bytes and 4 per range
 /// of its set; a set's ranges are disjoint and apart, so it holds at most
-/// half the body's scratch registers as ranges, plus one -- in practice
-/// one or two. A body of `n` instructions and `s` scratch registers thus
-/// keeps at most `n` entries of `24 + 4 (s / 2 + 1)` bytes, however many
+/// half the body's registers as ranges, plus one -- in practice one or
+/// two, and a range of each inlined block's temporaries the frame does not
+/// stand in. A body of `n` instructions and `s` registers thus keeps at
+/// most `n` entries of `24 + 4 (s / 2 + 1)` bytes, however many
 /// collections ask. It lives as long as its body, which a full collection
 /// gives back once nothing names it (`heap/tables.rs`).
 #[derive(Default)]
@@ -253,7 +322,12 @@ impl TaintedSets {
         }
         let instructions = code.instructions();
         if !self.checked.get() {
-            if let Err(refusal) = check(&instructions, code.local_count, code.register_count) {
+            if let Err(refusal) = check(
+                &instructions,
+                code.local_count,
+                code.register_count,
+                &code.inlined_lifetimes,
+            ) {
                 panic!(
                     "internal: the leftover analysis refuses a running body ({refusal:?}), \
                      which every compiled, decoded and shipped body passes"
@@ -269,6 +343,8 @@ impl TaintedSets {
         );
         let mut sets = self.sets.borrow_mut();
         for (program_counter, registers) in program_counters.iter().zip(answers) {
+            let registers =
+                with_ended_temporaries(registers, &code.inlined_lifetimes, *program_counter);
             if let Err(position) =
                 sets.binary_search_by_key(program_counter, |set| set.program_counter)
             {
@@ -336,12 +412,14 @@ pub(crate) struct Analysis {
 }
 
 /// The pass. Answers the tainted registers before each program counter of
-/// `program_counters`, which is ascending.
+/// `program_counters`, which is ascending, holding the body to
+/// `lifetimes` as `check` says.
 pub(crate) fn analyze(
     instructions: &[Instruction],
     local_count: u16,
     register_count: u16,
     program_counters: &[u32],
+    lifetimes: &[InlinedLifetime],
 ) -> Result<Analysis, LeftoverRefusal> {
     if instructions.len() > INSTRUCTION_LIMIT as usize {
         return Err(LeftoverRefusal::PastTheBound {
@@ -354,11 +432,15 @@ pub(crate) fn analyze(
     let count = instructions.len();
     let mut pass = Pass::new(register_count);
     let mut current = pass.allocate();
+    current.fill(0);
     set_range(
         &mut current,
         usize::from(local_count),
         usize::from(register_count),
     );
+    let mut stretches = Stretches::new(&mut pass, lifetimes);
+    // Every block stands in no stretch before its first.
+    union_into(&mut current, &stretches.outside);
     let mut reachable = count > 0;
     // The loops the pass is inside, innermost last, at most `LOOP_LIMIT`.
     let mut open_loops: Vec<usize> = Vec::new();
@@ -377,7 +459,10 @@ pub(crate) fn analyze(
     for (index, instruction) in instructions.iter().enumerate() {
         let here = u32::try_from(index)
             .expect("internal: analyze refuses a body past INSTRUCTION_LIMIT before it walks one");
-        let mut operations = 0;
+        let mut operations = stretches.cross(here, reachable.then_some(&mut current));
+        // Whether a jump or a back edge reaches here, which may carry an
+        // inlined block's registers clean from inside a stretch of its.
+        let mut merged = false;
         while open_loops
             .last()
             .is_some_and(|&innermost| regions[innermost].end < here)
@@ -411,6 +496,7 @@ pub(crate) fn analyze(
                 pass.free.push(unreachable);
                 reachable = true;
             }
+            merged = true;
         }
         if let Some(region) = regions
             .get(next_region)
@@ -423,12 +509,25 @@ pub(crate) fn analyze(
                     usize::from(register_count),
                 );
             }
+            // A back edge can bring a block's registers tainted from
+            // outside its stretches, so the head takes them before the
+            // state its back edges are held to.
+            if reachable {
+                operations += stretches.taint_loop_head(region.end, &mut current);
+                operations += stretches.taint_outside(&mut current);
+            }
+            merged = false;
             if reachable && let Some(head_state) = head_states.get_mut(next_region) {
                 *head_state = Some(current.clone());
             }
             open_loops.push(next_region);
             pass.spent.peak_open_loops = pass.spent.peak_open_loops.max(open_loops.len());
             next_region += 1;
+        }
+        // A jump from inside a block's stretch carries its registers clean
+        // to a target outside every stretch of the block's.
+        if reachable && merged {
+            operations += stretches.taint_outside(&mut current);
         }
         while program_counters.get(next_answer) == Some(&here) {
             answers.push(if reachable {
@@ -443,9 +542,18 @@ pub(crate) fn analyze(
         }
         for register in registers_read(instruction) {
             if contains(&current, register) {
-                return Err(LeftoverRefusal::Read {
-                    instruction: here,
-                    register,
+                // Below the scratch only an inlined block's registers are
+                // ever tainted.
+                return Err(if register < local_count {
+                    LeftoverRefusal::EndedRead {
+                        instruction: here,
+                        register,
+                    }
+                } else {
+                    LeftoverRefusal::Read {
+                        instruction: here,
+                        register,
+                    }
                 });
             }
         }
@@ -461,7 +569,9 @@ pub(crate) fn analyze(
         }
         if !falls_through(instruction) {
             reachable = false;
-        } else if let Some(destination) = register_written(instruction) {
+        } else if let Some(destination) = register_written(instruction)
+            && !contains(&stretches.outside, destination)
+        {
             remove(&mut current, destination);
         }
         pass.spent.most_word_operations = pass.spent.most_word_operations.max(operations);
@@ -488,6 +598,117 @@ fn taint_end(instruction: &Instruction, local_count: u16, register_count: u16) -
             })
             .filter(|end| *end < usize::from(register_count))
             .map(crate::heap::register_number),
+    }
+}
+
+/// The inlined lifetimes as the pass meets them, in the order of their
+/// instructions.
+struct Stretches<'lifetimes> {
+    /// Every stretch, by its first instruction.
+    by_start: Vec<&'lifetimes InlinedLifetime>,
+    /// The first of `by_start` the pass has not entered.
+    next: usize,
+    /// The stretches the pass stands in, by their end and then their
+    /// registers' start: at most one a block, since one block's stretches
+    /// lie apart.
+    inside: BTreeMap<(u32, u16), Range<u16>>,
+    /// The registers of every block the pass stands in no stretch of.
+    outside: Box<[u64]>,
+}
+
+impl<'lifetimes> Stretches<'lifetimes> {
+    fn new(pass: &mut Pass, lifetimes: &'lifetimes [InlinedLifetime]) -> Stretches<'lifetimes> {
+        // A body without lifetimes takes no bitset for them: an empty one
+        // taints nothing and holds no register.
+        let mut outside = if lifetimes.is_empty() {
+            Box::default()
+        } else {
+            let mut bits = pass.allocate();
+            bits.fill(0);
+            bits
+        };
+        for lifetime in lifetimes {
+            set_range(
+                &mut outside,
+                usize::from(lifetime.registers.start),
+                usize::from(lifetime.registers.end),
+            );
+        }
+        let mut by_start: Vec<&InlinedLifetime> = lifetimes.iter().collect();
+        by_start.sort_unstable_by_key(|lifetime| lifetime.instructions.start);
+        Stretches {
+            by_start,
+            next: 0,
+            inside: BTreeMap::new(),
+            outside,
+        }
+    }
+
+    /// Steps to the instruction `here`: leaves every stretch ending there,
+    /// tainting its registers in `current` when the pass reaches `here`,
+    /// then enters every stretch starting there. Answers the word
+    /// operations.
+    fn cross(&mut self, here: u32, current: Option<&mut Box<[u64]>>) -> u64 {
+        let mut operations = 0;
+        let mut current = current;
+        while let Some((&(end, start), _)) = self.inside.first_key_value()
+            && end <= here
+        {
+            let Some(registers) = self.inside.remove(&(end, start)) else {
+                break;
+            };
+            let (low, high) = (usize::from(registers.start), usize::from(registers.end));
+            operations += set_range(&mut self.outside, low, high);
+            if let Some(current) = current.as_deref_mut() {
+                operations += set_range(current, low, high);
+            }
+        }
+        while let Some(lifetime) = self.by_start.get(self.next)
+            && lifetime.instructions.start == here
+        {
+            let registers = lifetime.registers.clone();
+            operations += clear_range(
+                &mut self.outside,
+                usize::from(registers.start),
+                usize::from(registers.end),
+            );
+            self.inside
+                .insert((lifetime.instructions.end, registers.start), registers);
+            self.next += 1;
+        }
+        operations
+    }
+
+    /// Taints in `current` the registers of every block the pass stands
+    /// in no stretch of; answers the word operations, none for a body
+    /// without lifetimes.
+    fn taint_outside(&self, current: &mut [u64]) -> u64 {
+        if self.outside.is_empty() {
+            return 0;
+        }
+        union_into(current, &self.outside)
+    }
+
+    /// Taints in `current`, at the head of a loop whose last back edge is
+    /// `loop_end`, the registers of every block whose stretch here ends
+    /// inside the loop, so that the loop stands outside it somewhere and
+    /// its back edge can bring them there tainted; the head takes those of
+    /// the blocks the pass stands in no stretch of besides
+    /// (`taint_outside`). Answers the word operations.
+    fn taint_loop_head(&self, loop_end: u32, current: &mut [u64]) -> u64 {
+        let mut operations = 0;
+        for registers in self
+            .inside
+            .range(..=(loop_end, u16::MAX))
+            .map(|(_, registers)| registers)
+        {
+            operations += set_range(
+                current,
+                usize::from(registers.start),
+                usize::from(registers.end),
+            );
+        }
+        operations
     }
 }
 
@@ -690,6 +911,32 @@ fn set_range(bits: &mut [u64], start: usize, end: usize) -> u64 {
             ((1u64 << width) - 1) << low
         };
         *word |= mask;
+    }
+    (last - first + 1) as u64
+}
+
+/// Clears the registers `start..end` of `bits`; answers the words it
+/// touched.
+fn clear_range(bits: &mut [u64], start: usize, end: usize) -> u64 {
+    if start >= end {
+        return 0;
+    }
+    let first = start / 64;
+    let last = (end - 1) / 64;
+    for (index, word) in bits.iter_mut().enumerate().take(last + 1).skip(first) {
+        let low = if index == first { start % 64 } else { 0 };
+        let high = if index == last {
+            (end - 1) % 64 + 1
+        } else {
+            64
+        };
+        let width = high - low;
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            ((1u64 << width) - 1) << low
+        };
+        *word &= !mask;
     }
     (last - first + 1) as u64
 }

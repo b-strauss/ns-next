@@ -1,0 +1,16 @@
+rules = ["semantics.literal.block", "semantics.block.closure", "vm.compiler.fallback-closure-by-reference", "vm.compiler.inlined-temporaries-fresh", "vm.compiler.inlined-temporaries-split"]
+stdout = '''
+101 50
+-97 -49
+105 52
+159
+1
+3
+5
+7
+9
+26
+27
+28
+35
+'''

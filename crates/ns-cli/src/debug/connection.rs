@@ -418,7 +418,7 @@ mod tests {
     /// What `finish` takes is held against what writing the queue would
     /// take, not against the deadline plus a margin: past the deadline it
     /// waits for the writer to see the close and for the thread to end,
-    /// which on a loaded machine -- the stress gate runs sixteen suites at
+    /// which on a loaded machine -- the stress gate runs eighteen suites at
     /// once -- took a second for a deadline of 100 ms. The queue cannot be
     /// written faster than a pause per byte, so a `finish` that waited for
     /// it, or for each message's own bound, would take at least that; one

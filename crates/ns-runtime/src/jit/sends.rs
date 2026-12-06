@@ -23,13 +23,14 @@ use crate::bytecode::{CallSite, CompiledCode, HEADER_REGISTERS};
 use crate::heap::machine_words::MachineWord;
 use crate::heap::{Heap, Immediate};
 use crate::interpreter::inline_cache::cells::{CELL_BYTES, CELL_WORDS, ChainStart};
+use crate::interpreter::inline_cache::initializers::{LEVEL_PASSES, LEVEL_STEPS_MASK};
 use crate::interpreter::inline_cache::{CacheRule, RULE_TAG_BITS, rule_tag, site_index};
 use crate::mixin::DispatchId;
 use crate::trace_events::Annotation;
 
 use super::baseline::{BodyAssembler, BodyRole, Lowering};
 use super::leaves::Leaf;
-use super::macro_assembler::{MacroAssembler, Operand};
+use super::macro_assembler::{KnownLevel, MacroAssembler, Operand};
 use super::optimizing::snapshot::{BodyFacts, SnapshotInstruction};
 use super::stubs::{BlockWord, ExitKind};
 
@@ -95,7 +96,12 @@ const _: () = assert!(
 /// (`Heap::synchronize_depth_limit`); a stress
 /// mode's hold leaves it, and the frames it lets nest take the hold at
 /// their polls.
-pub(super) fn prologue(body: &mut BodyAssembler, facts: &BodyFacts) {
+pub(super) fn prologue(
+    body: &mut BodyAssembler,
+    facts: &BodyFacts,
+    past_checks: Option<Label>,
+    entered_level: Option<KnownLevel>,
+) {
     let role = body.role;
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
@@ -184,7 +190,13 @@ pub(super) fn prologue(body: &mut BodyAssembler, facts: &BodyFacts) {
         current_class,
     );
     if facts.addresses_own_slots {
-        own_slot_words(macro_assembler, facts.argument_count, scratch, end);
+        own_slot_words(
+            macro_assembler,
+            facts.argument_count,
+            scratch,
+            end,
+            entered_level,
+        );
     }
     let assembler = macro_assembler.assembler();
     let header_end = facts.argument_count + HEADER_REGISTERS;
@@ -214,7 +226,31 @@ pub(super) fn prologue(body: &mut BodyAssembler, facts: &BodyFacts) {
     // After every word of the frame is written, where the call holds
     // nothing in a scratch register that the budget leaf's call could
     // clobber.
-    body.spend_budget(facts.instruction_count, 0);
+    body.spend_budget(
+        facts.instruction_count,
+        0,
+        super::macro_assembler::Spend::Entry,
+    );
+    // An initializer whose cell's record verified the checks its body
+    // opens with -- or whose leaf did -- goes on past them: the kind word
+    // the call handed over says so (`Heap::CLAUSES_VERIFIED`), read after
+    // the budget leaf, which writes no machine word a call hands over.
+    // Every other way into the body -- a push, a resumption -- enters
+    // past the prologue, before the checks, and runs them.
+    if let Some(past_checks) = past_checks
+        && role == BodyRole::Initializer
+        && facts.clause_checks > 0
+    {
+        let macro_assembler = &mut body.macro_assembler;
+        let kind = macro_assembler.roles().frame_extent;
+        macro_assembler.load_machine_words(machine_words);
+        let assembler = macro_assembler.assembler();
+        assembler.load(Width::Word64, kind, word(MachineWord::CalleeKind));
+        let verified = i32::try_from(Heap::CLAUSES_VERIFIED)
+            .expect("internal: the verified bit is a small constant");
+        assembler.test_immediate(kind, verified);
+        assembler.jump_if(Condition::NotEqual, past_checks);
+    }
 }
 
 /// What `Step::Block`'s push writes into a block's frame besides what
@@ -315,25 +351,29 @@ fn record_counted(macro_assembler: &mut MacroAssembler, argument_count: u16) {
 /// level is the current class's application, the class object's
 /// application word -- already the `SmallInteger` the header holds -- or
 /// `UNREGISTERED` for a class that names none; the guard is the
-/// receiver's when the receiver's own class is that level, the first
-/// compare of `Heap::receiver_has_level`, and none otherwise, so that the
-/// first own-slot access takes the cold check, which walks the receiver's
-/// chain for the level and records its guard (`jit::baseline`'s own-slot
-/// templates). Written here, once, rather than by the exit's walk, which
-/// would throw a recorded guard away (`Heap::write_machine_frame`).
+/// receiver's when the receiver's chain holds that level -- its own
+/// class's application, or the entry of its application's display at
+/// the level's depth, as `Heap::receiver_has_level` decides -- and none
+/// otherwise, a successor's level included, so that the first own-slot
+/// access takes the cold check, which records its guard
+/// (`jit::baseline`'s own-slot templates). Written here, once, rather than by the exit's walk, which
+/// would throw a recorded guard away (`Heap::write_machine_frame`). A
+/// customized copy knows the level it is entered at, `entered_level`,
+/// whose word and depth its display check takes as constants.
 /// Clobbers the flags, `scratch` and `spare`.
 fn own_slot_words(
     macro_assembler: &mut MacroAssembler,
     argument_count: u16,
     scratch: Register,
     spare: Register,
+    entered_level: Option<KnownLevel>,
 ) {
     let roles = macro_assembler.roles();
     let layout = Heap::machine_layout();
-    let (guard, entered_level) = Heap::own_slot_registers(argument_count);
-    let (guard, entered_level) = (
+    let (guard, entered_word) = Heap::own_slot_registers(argument_count);
+    let (guard, entered_word) = (
         frame_slot(roles.frame, guard),
-        frame_slot(roles.frame, entered_level),
+        frame_slot(roles.frame, entered_word),
     );
     let (none_word, unregistered_word) = Heap::machine_own_slot_words();
     let none_word = i32::try_from(none_word).expect("internal: the guard none is a small word");
@@ -345,7 +385,7 @@ fn own_slot_words(
     assembler.jump_if(Condition::NotEqual, registered);
     assembler.move_immediate(scratch, unregistered_word);
     assembler.bind(registered);
-    assembler.store(Width::Word64, entered_level, scratch);
+    assembler.store(Width::Word64, entered_word, scratch);
     assembler.store_immediate32(guard, none_word);
     macro_assembler.jump_unless_object(receiver, recorded);
     let assembler = macro_assembler.assembler();
@@ -360,9 +400,20 @@ fn own_slot_words(
         },
     );
     macro_assembler.load_application_word(spare, spare);
+    let matched = macro_assembler.assembler().label();
     let assembler = macro_assembler.assembler();
     assembler.compare(spare, scratch);
-    assembler.jump_if(Condition::NotEqual, recorded);
+    assembler.jump_if(Condition::Equal, matched);
+    // An inherited level: the receiver's display at the level's depth.
+    macro_assembler.jump_unless_display_holds(
+        spare,
+        scratch,
+        entered_word,
+        entered_level,
+        recorded,
+    );
+    let assembler = macro_assembler.assembler();
+    assembler.bind(matched);
     assembler.move_register(spare, receiver);
     assembler.add(spare, roles.object_space);
     assembler.load(
@@ -533,6 +584,38 @@ pub(super) fn return_from(body: &mut BodyAssembler, register: u16) -> Lowering {
         .load_frame_register(leaf_result, register);
     return_loaded(body);
     Lowering::Transfer
+}
+
+/// A jump to `reified` when the frame of a body taking `argument_count`
+/// arguments is reified: its reified word is not nil. Clobbers the flags
+/// and the idiom scratch register.
+pub(super) fn exit_if_reified(
+    macro_assembler: &mut MacroAssembler,
+    argument_count: u16,
+    reified: Label,
+) {
+    let divorce = Heap::machine_divorce(argument_count);
+    let nil = i32::try_from(Immediate::NIL.bits()).expect("internal: nil is a small word");
+    let roles = macro_assembler.roles();
+    let word = roles.idiom_scratch;
+    let assembler = macro_assembler.assembler();
+    assembler.load(
+        Width::Word64,
+        word,
+        frame_slot(roles.frame, divorce.reified_register),
+    );
+    assembler.compare_immediate(word, nil);
+    assembler.jump_if(Condition::NotEqual, reified);
+}
+
+/// The divorce `return_from` makes before it loads its value, for a
+/// return of optimized code that holds its value elsewhere first: an
+/// optimized twin's return to its own scope from an inlined block's `^`
+/// (`optimizing::emit`). Nothing for code that does not reify its frame.
+pub(super) fn divorce_at_return(body: &mut BodyAssembler) {
+    if body.reifies {
+        divorce_if_reified(body);
+    }
 }
 
 /// The rest of `return_from` once the value is in the value register
@@ -835,10 +918,26 @@ pub(super) fn send_super(
 /// interpreter decides it again and raises its error or pushes the body.
 /// The callee is called as a send's is, and its value stored into
 /// `destination`. A placement that needs a register to spare exits.
+///
+/// Before the leaf, an invocation whose start `start` names reads its
+/// initializer cell (`docs/design/dispatch.md`, "The initializer cell"):
+/// where the start's application word is the guard of the site's cell, or
+/// of one of the cells of a site that holds several records, in their
+/// order -- a record whose body takes the arguments placed -- every level
+/// the record's walk holds reads again as it does, and the cell names an
+/// entry, it calls that entry on the level the cell's steps above the
+/// start, the kind the cell holds handed over in the machine words as the
+/// leaf hands it, and calls no leaf. Every other invocation calls the
+/// leaf, which reads the records again in Rust and decides where none
+/// stands for the invocation: a record machine code may not take, one
+/// whose levels read otherwise, a site of an application it holds no
+/// record of, and a megamorphic site.
 pub(super) fn initialize(
     body: &mut BodyAssembler,
+    start: InitializerStart,
     slots: Option<(u16, &[u16])>,
     destination: u16,
+    call_site: CallSite,
 ) -> Lowering {
     let program_counter = body.program_counter;
     let argument_count = body.argument_count;
@@ -864,6 +963,19 @@ pub(super) fn initialize(
             (argument_base, argument_count)
         }
     };
+    let cell = site_index(body.feedback_base, body.family_size, call_site)
+        .and_then(|index| index.checked_mul(CELL_BYTES))
+        .and_then(|bytes| i32::try_from(bytes).ok());
+    let start = match (start, body.role) {
+        // Only a factory's body runs on a class object for certain: a
+        // crafted image's `InitializeInstance` elsewhere calls the leaf.
+        (InitializerStart::Receiver { .. }, BodyRole::Factory)
+        | (InitializerStart::Superclass { .. } | InitializerStart::AppliedLevel { .. }, _) => {
+            cell.map(|cell| (start, cell))
+        }
+        _ => None,
+    };
+    let labels = start.map(|(start, cell)| initializer_hit(body, start, cell));
     let macro_assembler = &mut body.macro_assembler;
     let roles = macro_assembler.roles();
     macro_assembler.call_leaf(
@@ -874,8 +986,119 @@ pub(super) fn initialize(
             Operand::CodeAddress,
         ],
     );
-    call_decided(body, argument_base, count, destination, INITIALIZER_CALLEE);
+    call_decided(
+        body,
+        argument_base,
+        count,
+        destination,
+        INITIALIZER_CALLEE,
+        labels.map(|(call, _)| call),
+    );
+    if let Some((_, passes)) = labels {
+        let macro_assembler = &mut body.macro_assembler;
+        let roles = macro_assembler.roles();
+        let assembler = macro_assembler.assembler();
+        let done = assembler.label();
+        assembler.jump(done);
+        assembler.bind(passes);
+        macro_assembler.store_frame_register(destination, roles.callee_receiver());
+        macro_assembler.assembler().bind(done);
+    }
     Lowering::Transfer
+}
+
+/// The class object an initializer invocation's decision starts at
+/// (`Mutator::decide_instance_initializer_cached` and its two siblings),
+/// where machine code can find it.
+#[derive(Clone, Copy)]
+pub(super) enum InitializerStart {
+    /// `InitializeInstance`'s: the factory's receiver; `instance` the
+    /// register of the instance it initializes.
+    Receiver { instance: u16 },
+    /// `InitializeSuperclass`'s: `steps` above the frame's current class;
+    /// its instance is the frame's receiver.
+    Superclass { steps: u16 },
+    /// `InitializeAppliedLevel`'s, a level a `<:` clause added: `steps`
+    /// above the frame's current class, as `Superclass`'s.
+    AppliedLevel { steps: u16 },
+}
+
+/// The initializer cell's hit, laid out before the leaf's call: the
+/// start found, the cell whose guard is its application word selected
+/// (`MacroAssembler::select_initializer_cell`), its walk read again, the
+/// level found the cell's steps above the start, the cell's entry checked
+/// to be one, then the callee's receiver, level and kind set as the leaf
+/// sets them and a jump to the call; every miss falls through to the
+/// leaf. Answers the label of the call and that of a pass's store.
+fn initializer_hit(body: &mut BodyAssembler, start: InitializerStart, cell: i32) -> (Label, Label) {
+    let argument_count = body.argument_count;
+    let macro_assembler = &mut body.macro_assembler;
+    let roles = macro_assembler.roles();
+    let (receiver, class) = (roles.callee_receiver(), roles.callee_class());
+    // The selected cell's address lies in `entry` until the entry's load.
+    let (guard, cells, level, entry) = (
+        roles.send_guard,
+        roles.send_cells,
+        roles.send_level,
+        roles.send_entry,
+    );
+    let cells_word = macro_assembler.block_word(BlockWord::Cells);
+    let cell_word = |displacement: i32| Memory {
+        base: entry,
+        displacement,
+    };
+    let assembler = macro_assembler.assembler();
+    let (call, passes, missed) = (assembler.label(), assembler.label(), assembler.label());
+    match start {
+        InitializerStart::Receiver { instance } => {
+            macro_assembler.load_receiver(class, argument_count);
+            macro_assembler.load_frame_register(receiver, instance);
+        }
+        InitializerStart::Superclass { steps } | InitializerStart::AppliedLevel { steps } => {
+            let layout = Heap::machine_layout();
+            let current_class =
+                frame_slot(roles.frame, Heap::current_class_register(argument_count));
+            let assembler = macro_assembler.assembler();
+            assembler.load(Width::Word64, class, current_class);
+            assembler.test_immediate(class, layout.tag_mask);
+            assembler.jump_if(Condition::NotEqual, missed);
+            assembler.move_immediate(level, u64::from(steps));
+            macro_assembler.walk_superclasses(class, level, missed);
+            macro_assembler.load_receiver(receiver, argument_count);
+        }
+    }
+    let assembler = macro_assembler.assembler();
+    assembler.load(Width::Word64, cells, cells_word);
+    macro_assembler.select_initializer_cell([entry, cells, guard, level], class, cell, missed);
+    let assembler = macro_assembler.assembler();
+    assembler.load(Width::Word64, level, cell_word(CELL_LEVEL));
+    macro_assembler.compare_initializer_walk(class, level, missed);
+    // A record that answers the instance runs no code: stored without a
+    // call (`initialize`).
+    let assembler = macro_assembler.assembler();
+    assembler.test_immediate(level, LEVEL_PASSES);
+    assembler.jump_if(Condition::NotEqual, passes);
+    assembler.and_immediate(level, LEVEL_STEPS_MASK);
+    macro_assembler.walk_superclasses(class, level, missed);
+    // The kind the callee's prologue records, as the leaf hands it over
+    // (`Heap::hand_machine_initializer`), read before the entry's load
+    // takes the cell's register.
+    let assembler = macro_assembler.assembler();
+    assembler.load(Width::Word64, level, cell_word(CELL_CHAIN_START));
+    assembler.load(Width::Word64, entry, cell_word(CELL_ENTRY));
+    assembler.compare_immediate(entry, 0);
+    assembler.jump_if(Condition::Equal, missed);
+    macro_assembler.load_machine_words(guard);
+    macro_assembler.assembler().store(
+        Width::Word64,
+        MacroAssembler::machine_word(guard, MachineWord::CalleeKind),
+        level,
+    );
+    macro_assembler.count_compiled_call();
+    let assembler = macro_assembler.assembler();
+    assembler.jump(call);
+    assembler.bind(missed);
+    (call, passes)
 }
 
 /// The call of the callee a leaf decided and answered in `leaf_result`
@@ -892,6 +1115,7 @@ pub(super) fn call_decided(
     count: u16,
     destination: u16,
     callee: &'static str,
+    hit: Option<Label>,
 ) {
     let program_counter = body.program_counter;
     let macro_assembler = &mut body.macro_assembler;
@@ -900,10 +1124,6 @@ pub(super) fn call_decided(
     let assembler = macro_assembler.assembler();
     assembler.compare_immediate(roles.leaf_result, 0);
     macro_assembler.exit_if(Condition::Equal, ExitKind::Reexecute, program_counter);
-    // After the last exit, as every template's store into its frame: the
-    // leaf decided without reading it.
-    store_program_counter(body);
-    let macro_assembler = &mut body.macro_assembler;
     let machine_words = roles.idiom_scratch;
     macro_assembler.load_machine_words(machine_words);
     let assembler = macro_assembler.assembler();
@@ -918,8 +1138,18 @@ pub(super) fn call_decided(
         roles.callee_class(),
         MacroAssembler::machine_word(machine_words, MachineWord::CalleeClass),
     );
+    // An initializer cell's hit joins here, its callee, receiver and
+    // level in the same registers.
+    if let Some(hit) = hit {
+        assembler.bind(hit);
+    }
+    // After the last exit, as every template's store into its frame: the
+    // leaf decided without reading it.
+    store_program_counter(body);
     let slots = i32::from(argument_base) * REGISTER_BYTES;
-    assembler.add_immediate(roles.frame, slots);
+    body.macro_assembler
+        .assembler()
+        .add_immediate(roles.frame, slots);
     body.call_send(entry, Some(Annotation::Target(callee)));
     let macro_assembler = &mut body.macro_assembler;
     macro_assembler

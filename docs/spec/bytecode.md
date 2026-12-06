@@ -111,6 +111,35 @@ reads a register that is dead along any path from the body's entry to it
 register is dead -- and a reference lowering, an image and every
 compiled body are held to this rule.
 
+r[bytecode.register.inlined-lifetimes]
+A body carries its *inlined lifetimes*: entries of a range of its named
+registers -- the temporaries and the indirection vector's register of a
+block a control-flow send inlines, which lie past its own vector's
+register and below its local count -- and a range of its instructions.
+The registers of an entry are live only at the instructions of that
+entry and of every other entry with the same registers. A frame standing
+at an instruction outside all of them -- the instruction it runs next,
+or the one it stopped at below a callee or a signal -- holds nothing in
+those registers that it reads again. They are dead there, as a callee's
+leftovers are ([`bytecode.register.leftovers`](#r-bytecode.register.leftovers)),
+and the collector nils them before it traces the frame, as does every
+copy of the frame's registers
+([`vm.compiler.inlined-temporaries-fresh`](vm-invariants.md#r-vm.compiler.inlined-temporaries-fresh)).
+An entry's instructions begin where its evaluation writes the block's
+registers afresh, and no instruction reads one of them where it may be
+dead: outside every entry of its registers, at an instruction a path
+reaches from outside them -- a jump from outside, or a loop's back edge
+when an entry of them inside the loop ends inside it -- before a write
+of it inside the entry, or after a write of it outside every entry,
+which the collector may nil before the next instruction. A compiled body
+and an image are held to this rule
+([`bytecode.verify.inlined-lifetimes`](#r-bytecode.verify.inlined-lifetimes)).
+The entries are in canonical order: by their registers' start, then by
+their instructions' start; two entries with the same registers have
+instruction ranges apart -- not even touching, since two that touch are
+one -- and ascending, and two with different registers have register
+ranges apart.
+
 ## Limits
 
 r[bytecode.limit.instructions]
@@ -135,14 +164,20 @@ body runs, signalling an error that names the limit
 ## Call sites
 
 r[bytecode.call-site]
-Every send of a body has a *call-site number*, its index among the sends
-of its *code family*: a method's, an initializer's or a superclass
-clause's body and every block nested in it, numbered densely from 0 in
-the order the compiler emits them. A body compiled by the reference
-lowering numbers no send: each is *uncached*, and runs the full lookup
-every time. The number identifies a send's inline cache and is never
-part of the wire encoding, which says only whether a body's sends are
-uncached.
+Every send and every initializer invocation -- `InitializeInstance`,
+`InitializeSuperclass`, `InitializeAppliedLevel` -- of a body has a
+*call-site number*, its index among those of its *code family*: a
+method's, an initializer's or a superclass clause's body and every block
+nested in it, numbered densely from 0 in the order the compiler emits
+them. A factory's body, which one arity's factories share, numbers its
+`InitializeInstance` 0 under either lowering. A body compiled by the
+reference lowering numbers no other: each is *uncached*, and runs the full
+lookup, or decides its initializer, every time. The number identifies a
+send's inline cache or an invocation's initializer cell, which records
+what the decision answered and decides nothing
+([`vm.dispatch.cache-records-lookup`](vm-invariants.md#r-vm.dispatch.cache-records-lookup)),
+and is never part of the wire encoding, which says only whether a body's
+sends are uncached.
 
 ## Register effects
 
@@ -252,12 +287,29 @@ and the three a body defers to its run, `UnresolvedIdentifier`,
    needs pattern matching, which ns-next does not build yet (§5.1.9)`
    ([`semantics.gap.pattern`](language/semantics.md#r-semantics.gap.pattern)).
 4. Otherwise `destination` := the literal's value: `nil`, `true`,
-   `false`, the `SmallInteger` or the `Float`; a new `String` each time it
-   runs; the `Symbol` of the text; a new `LargeInteger` each time it runs,
-   for an integer beyond a `SmallInteger`'s range
+   `false` or the `SmallInteger`; the `Float`; the one `String` of the
+   literal; the `Symbol` of the text; the one `LargeInteger` of the
+   literal, for an integer beyond a `SmallInteger`'s range
    ([`semantics.literal.integer`](language/semantics.md#r-semantics.literal.integer),
    [`semantics.literal.string`](language/semantics.md#r-semantics.literal.string),
    [`semantics.literal.symbol`](language/semantics.md#r-semantics.literal.symbol)).
+   A `String`, a `Symbol`, a `LargeInteger` and a `Float` the
+   `SmallFloat64` range does not hold are objects: each is made at the
+   literal's first evaluation and kept for the body in a row of the
+   heap's literal table, which every later evaluation of the literal
+   answers, one row per literal the body loads. A checked evaluation
+   makes the object afresh and keeps it in no row
+   ([`vm.activation.evaluation-checked`](vm-invariants.md#r-vm.activation.evaluation-checked)),
+   and so does every evaluation in a body the table has no room for.
+   A value object has no identity of its own
+   ([`semantics.value.identity`](language/semantics.md#r-semantics.value.identity)),
+   so no program tells which of these it was handed by `==`; the one
+   difference a program can see is liveness: the row keeps the object
+   alive while the body lives, so a weak array's element or an
+   ephemeron's key that is a literal's object is not cleared until then
+   ([`runtime.memory.weak`](runtime.md#r-runtime.memory.weak)). An image holds no
+   row: a loaded program makes each literal's object at its first
+   evaluation.
 
 ### LoadSelf
 
@@ -752,7 +804,8 @@ factory was sent to.
 ### InitializeInstance
 
 r[bytecode.instruction.initialize-instance]
-**Operands.** `instance` and `destination`, registers.
+**Operands.** `instance` and `destination`, registers; a
+[call site](#r-bytecode.call-site).
 **Encoding.** [Wire](#r-bytecode.wire.tags) tag 42; [eight-byte](#r-bytecode.compact.forms) forms `InitializeInstance`, `Wide`.
 **Reads** `instance`. **Writes** `destination`. **Jumps** nowhere.
 
@@ -799,7 +852,8 @@ An initializer's check of a `<:` clause, before anything of it runs
 
 r[bytecode.instruction.initialize-superclass]
 **Operands.** `steps`, a number of levels; `selector`, a symbol;
-`argument_base`, `argument_sources` and `destination` as a send's.
+`argument_base`, `argument_sources`, `destination` and a
+[call site](#r-bytecode.call-site) as a send's.
 **Encoding.** [Wire](#r-bytecode.wire.tags) tag 50; [eight-byte](#r-bytecode.compact.forms) forms `InitializeSuperclass`,
 `Wide`.
 **Reads** `argument_sources`. **Writes** `destination`. **Jumps**
@@ -821,7 +875,8 @@ An initializer's superclass initialization (Bracha §6.3).
 
 r[bytecode.instruction.initialize-applied-level]
 **Operands.** `steps`, a number of levels; `argument_base`,
-`argument_sources` and `destination` as a send's.
+`argument_sources`, `destination` and a
+[call site](#r-bytecode.call-site) as a send's.
 **Encoding.** [Wire](#r-bytecode.wire.tags) tag 51; [eight-byte](#r-bytecode.compact.forms) forms `InitializeAppliedLevel`,
 `Wide`.
 **Reads** `argument_sources`. **Writes** `destination`. **Jumps**
@@ -850,17 +905,23 @@ A body is written as, in this order: its kind's tag (`u8`); its argument
 count, register count, copied count and local count (each `u16`); its
 source span's start and end (each `u32`); its statement map, a `u32`
 count of entries, each a statement's index and its range's start and end
-(each `u32`); whether its sends are uncached (`u8`, 0 or 1); its
-instruction count (`u32`); and its instructions. Its outer reach, whether
-it addresses its own slots and its family size are not written: the
-decoder derives them from the instructions, as the compiler does.
+(each `u32`); its inlined lifetimes
+([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)),
+a `u32` count of entries, each a register range's start and end (each
+`u16`) and an instruction range's start and end (each `u32`); whether its
+sends are uncached (`u8`, 0 or 1); its instruction count (`u32`); and its
+instructions. Its outer reach, whether it addresses its own slots and its
+family size are not written: the decoder derives them from the
+instructions, as the compiler does.
 
 The fields of a body's record, in order, each with its width;
 `statements` is the statement map, a `u32` count and that many entries of
-three `u32`s, and `instructions` the instructions themselves:
+three `u32`s, `lifetimes` the inlined lifetimes, a `u32` count and that
+many entries of two `u16`s and two `u32`s, and `instructions` the
+instructions themselves:
 
 ```spec-table wire-body
-kind:u8  argument_count:u16  register_count:u16  copied_count:u16  local_count:u16  source_start:u32  source_end:u32  statement_map:statements  uncached:u8  instruction_count:u32  instructions:instructions
+kind:u8  argument_count:u16  register_count:u16  copied_count:u16  local_count:u16  source_start:u32  source_end:u32  statement_map:statements  inlined_lifetimes:lifetimes  uncached:u8  instruction_count:u32  instructions:instructions
 ```
 
 r[bytecode.wire.instruction]
@@ -883,10 +944,12 @@ for a `String` and an unresolved identifier's name; a `symbol` for a
 count of digits and that many `u64` digits, least significant first.
 
 r[bytecode.wire.call-sites]
-Call-site numbers are not written. The decoder numbers the sends of each
-code family in the order the compiler emitted them, which a family's
-bodies record -- or, for a body written uncached, marks every send
-uncached ([`bytecode.call-site`](#r-bytecode.call-site)).
+Call-site numbers are not written. The decoder numbers the sends and the
+initializer invocations of each code family in the order the compiler
+emitted them, which a family's bodies record -- or, for a body written
+uncached, marks every one uncached
+([`bytecode.call-site`](#r-bytecode.call-site)). A factory's body is
+never written: the decoder synthesizes it.
 
 r[bytecode.wire.tags]
 The tags of the four spaces a body's encoding uses -- instructions,
@@ -984,10 +1047,14 @@ code-kind          retired                      1
 code-kind          retired                      2
 code-kind          retired                      3
 code-kind          retired                      4
-code-kind          Method                       5
-code-kind          Block                        6
-code-kind          Initializer                  7
-code-kind          SuperclassClause             8
+code-kind          retired                      5
+code-kind          retired                      6
+code-kind          retired                      7
+code-kind          retired                      8
+code-kind          Method                       9
+code-kind          Block                        10
+code-kind          Initializer                  11
+code-kind          SuperclassClause             12
 ```
 
 The layouts, an instruction's or a literal's operands after its tag:
@@ -1077,7 +1144,10 @@ added:
 - `mirror_sites`, one per `SendMirror`: its window, its sources and its
   failure index;
 - `superclass_sites`, one per `InitializeSuperclass`: its level count,
-  selector, window and sources;
+  selector, window, sources and call site;
+- `initializer_sites`, one per `InitializeInstance` and
+  `InitializeAppliedLevel`: its call site and, for the second, its level
+  count;
 - `register_lists`, a `MakeArray`'s element registers and an
   `InitializeAppliedLevel`'s sources;
 - `wide`, the instruction itself for every `Wide` slot.
@@ -1181,11 +1251,11 @@ IntegerLessOrEqual           destination:u8  left:u8  right:u8  target:u32
 IntegerGreaterOrEqual        destination:u8  left:u8  right:u8  target:u32
 IntegerEqual                 destination:u8  left:u8  right:u8  target:u32
 AllocateInstance             destination:u8
-InitializeInstance           destination:u8  instance:u8
+InitializeInstance           destination:u8  instance:u8  site:u16
 CompleteInstance             instance:u8
 CheckAppliedClause           steps:u16  selector:symbol
 InitializeSuperclass         destination:u8  site:u16
-InitializeAppliedLevel       destination:u8  argument_base:u8  steps:u16  arguments:u16
+InitializeAppliedLevel       destination:u8  argument_base:u8  arguments:u16  site:u16
 Wide                         index:u32
 Breakpoint
 ```
@@ -1273,6 +1343,22 @@ r[bytecode.verify.send-arity]
     selector takes, so a send of fewer would hand it an argument it was
     not given and a send of more one it never reads; no lowering emits
     either.
+
+r[bytecode.verify.inlined-lifetimes]
+13. Every inlined lifetime names a non-empty range of registers at or
+    above the argument count plus 13 plus the copied count and at most
+    the local count -- never an argument, the header's numbers, a copied
+    value or a scratch register a callee may lie on -- and a non-empty
+    range of instructions within the body, and the lifetimes are in
+    canonical order, two entries with the same registers neither
+    overlapping nor touching. No instruction reads a lifetime's register
+    where the lifetimes leave it dead, along any path, the back edges
+    included
+    ([`bytecode.register.inlined-lifetimes`](#r-bytecode.register.inlined-lifetimes)):
+    the collector nils it there, and a debug build, which poisons what it
+    nils, would refuse the read. The leftover analysis checks it in the
+    same pass and within the same bound
+    ([`bytecode.verify.leftovers`](#r-bytecode.verify.leftovers)).
 
 r[bytecode.verify.not-checked]
 The decoder checks no more of a body than these rules. In particular it

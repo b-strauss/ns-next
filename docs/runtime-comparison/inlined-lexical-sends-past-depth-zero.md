@@ -62,6 +62,19 @@ code, the heap or an image.
   (`crates/ns-runtime/src/jit/macro_assembler.rs:3038`) walks out from
   the current class along the declaring-class fields, as
   `interpreter/sends.rs`'s `lexical_origin` does.
+- Baseline code calls a private nested class's accessor at any depth
+  through the guarded nested-class stub
+  (`crates/ns-runtime/src/jit/targets.rs`, `emit_guarded_nested_class`),
+  which compares the enclosing object's guard with the one the entry
+  recorded and loads the hidden slot. CD gives the first count of
+  lexical sends past depth 0 in a hot loop: every class of CD is a
+  `private class` its siblings' methods name at depth 1 -- `Vector2D
+  x:y:` in `plus:` and `minus:`, `Node`, `RedBlackTree` -- and before
+  the stub one iteration refused 174,835 such calls (12,424 at
+  `{CD/Vector2D>>minus:} at=0` alone), abandoning 3,657 bodies; with it
+  none is refused or abandoned, and CD ran 2.55 s against 0.89 s
+  (interim, one build a side; `docs/design/execution.md`, "Sends,
+  returns and the exit that materializes").
 - The optimizing tier leaves the send a send: "A site whose arms the
   graph does not express yet -- an arm always inlined, a lexical send's
   past depth 0, whose receiver the enclosing object's walk finds -- is

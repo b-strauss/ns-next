@@ -12,18 +12,32 @@ use ns_assembler::aarch64::{
 };
 use ns_assembler::x64::{
     DIVIDEND, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, REMAINDER, RSI,
-    RSP, XMM0, XMM1, XMM2,
+    RSP, SHIFT_COUNT, XMM0, XMM1, XMM2,
 };
 use ns_assembler::{
     Aarch64, Assembled, Assembler, AssemblyError, BranchForm, BranchKind, Condition, Encoder,
     FloatRegister, Label, LabelReference, Memory, Operation, Register, Width, X64,
 };
 
+use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
 use super::stubs::{BlockWord, ExitKind};
 use crate::bytecode::IntegerOperation;
 use crate::heap::machine_words::{MachineWord, MachineWords};
 use crate::trace_events::{Annotation, Architecture};
+
+/// How far a display's depth is shifted to be its entry's byte offset:
+/// an entry is one word (`mixin::Display::primary`).
+const DISPLAY_ENTRY_SHIFT: u8 = 3;
+
+/// The bytes of one display entry.
+const DISPLAY_ENTRY_BYTES: i32 = 1 << DISPLAY_ENTRY_SHIFT;
+
+/// The mask that strips `Heap::CLAUSES_VERIFIED` from the kind word an
+/// initializer is handed, every other bit kept: an immediate a 32-bit
+/// operand sign-extends to the whole word.
+const CLAUSES_KEPT_MASK: i32 = !1;
+const _: () = assert!(crate::heap::Heap::CLAUSES_VERIFIED == 1);
 
 /// The platform calling convention the stubs and leaf calls cross.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,6 +213,10 @@ pub(crate) struct Roles {
     pub(crate) dividend: Register,
     /// The scratch register a division leaves its remainder in.
     pub(crate) remainder: Register,
+    /// The scratch register a shift by a register takes its count in,
+    /// where the encoder fixes it (`Assembler::shift_left_by_register`):
+    /// neither the division's dividend nor its remainder.
+    pub(crate) shift_count: Register,
     /// The registers a send's argument placement holds the moved values
     /// in, every source loaded before any slot is stored; the first is
     /// also the one a placement made move after move goes through. None
@@ -243,6 +261,12 @@ pub(crate) struct Roles {
     pub(crate) lookup_rule: Register,
     /// The megamorphic stub's hash of its key, then the group it picks.
     pub(crate) lookup_hash: Register,
+    /// An initializer invocation's walk of its cell
+    /// (`compare_initializer_walk`): the level read again, the walk's
+    /// address, and a word read off a class object. Free there: the
+    /// invocation placed its arguments before, and a hit's callee, its
+    /// receiver and class are in registers no other role takes.
+    pub(crate) initializer_walk: [Register; 3],
     /// In the getter stub, the field its entry names, from the entry to
     /// the field's load: entered after the send, whose level and key it
     /// shares a register with, is done with both.
@@ -348,6 +372,7 @@ impl Roles {
                 scratch: &[RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R12],
                 dividend: DIVIDEND,
                 remainder: REMAINDER,
+                shift_count: SHIFT_COUNT,
                 placement: [RAX, RDX, R8, R9, R10, R12],
                 send_cells: R8,
                 send_guard: R9,
@@ -357,6 +382,7 @@ impl Roles {
                 lookup_rule: RDX,
                 lookup_hash: RAX,
                 accessor_field: R10,
+                initializer_walk: [RAX, RDX, R12],
                 depth_count: RCX,
                 frame_extent: RAX,
                 stack_end: RDX,
@@ -385,6 +411,7 @@ impl Roles {
                 scratch: &[X0, X1, X2, X3, X4, X5, X6, X7, X8],
                 dividend: X0,
                 remainder: X2,
+                shift_count: X1,
                 placement: [X0, X2, X5, X6, X7, X8],
                 send_cells: X5,
                 send_guard: X6,
@@ -394,6 +421,7 @@ impl Roles {
                 lookup_rule: X2,
                 lookup_hash: X0,
                 accessor_field: X7,
+                initializer_walk: [X0, X2, X8],
                 depth_count: X1,
                 frame_extent: X0,
                 stack_end: X2,
@@ -514,24 +542,22 @@ impl Roles {
     /// The registers optimized code computes a `SmallInteger` fast path in
     /// (`MacroAssembler::small_integer_operation`): the four that no value
     /// is allocated to and no pinned role takes -- the division's two, the
-    /// one scratch register besides them that is not allocatable, and the
-    /// idioms' own -- so that the operands, which stay in their allocated
-    /// registers for the fallback, are copied in and nothing a value is
-    /// held in is written before the fast path is sure to apply.
+    /// shift's count, the one scratch register besides them that is not
+    /// allocatable, and the idioms' own -- so that the operands, which stay
+    /// in their allocated registers for the fallback, are copied in and
+    /// nothing a value is held in is written before the fast path is sure
+    /// to apply.
     pub(crate) fn integer_temporaries(self) -> IntegerRegisters {
-        let third = self
-            .scratch
-            .iter()
-            .copied()
-            .find(|register| {
-                !self.allocatable.contains(register)
-                    && *register != self.dividend
-                    && *register != self.remainder
-            })
-            .expect("internal: a scratch register besides the division's is not allocatable");
+        debug_assert!(
+            self.scratch.contains(&self.shift_count)
+                && !self.allocatable.contains(&self.shift_count)
+                && self.shift_count != self.dividend
+                && self.shift_count != self.remainder,
+            "internal: the shift's count is a scratch register no value is allocated to"
+        );
         IntegerRegisters {
             left: self.dividend,
-            right: third,
+            right: self.shift_count,
             remainder: self.remainder,
             first_spare: self.idiom_scratch,
             second_spare: self.remainder,
@@ -554,6 +580,21 @@ impl Roles {
 /// An index into the leaf table `CodeZone::enter` is given.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct LeafIndex(pub(crate) u32);
+
+/// Where a spend of a body's optimization budget stands
+/// (`MacroAssembler::spend_budget`): which leaf its run-out calls, so that
+/// the leaf knows whether the frame stands at a loop's head, where a
+/// switch into an optimized copy could follow
+/// (`jit::budget_spent`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Spend {
+    /// The prologue's spend of the body's length, where the frame stands
+    /// at no backward jump (`sends`).
+    Entry,
+    /// A backward jump's spend of the loop's length, before the jump's
+    /// poll, at the loop's head.
+    BackJump,
+}
 
 /// An argument of a leaf call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -597,6 +638,8 @@ pub(crate) enum FloatOperand {
     Float,
     FloatOrSmallInteger,
 }
+
+pub(crate) use crate::jit::optimizing::snapshot::KnownLevel;
 
 /// Code placed after the body's last instruction, out of the straight
 /// line: the paths a check takes only when it fails.
@@ -1094,6 +1137,29 @@ impl MacroAssembler {
         let _ = program_counter;
     }
 
+    /// `target :=` the word of row `row` of the literal table
+    /// (`heap/literal_rows.rs`), found from the entry block's
+    /// `BlockWord::LiteralRows` and the row's offset, never an address the
+    /// code holds; a jump to `empty` when the row is not filled, its word
+    /// 0, which no value is. Clobbers the flags.
+    pub(crate) fn load_literal_row(&mut self, target: Register, row: u32, empty: Label) {
+        let rows = self.block_word(BlockWord::LiteralRows);
+        let displacement = i32::try_from(u64::from(row) * 8)
+            .expect("internal: the literal table's rows lie within a displacement");
+        let assembler = &mut self.assembler;
+        assembler.load(Width::Word64, target, rows);
+        assembler.load(
+            Width::Word64,
+            target,
+            Memory {
+                base: target,
+                displacement,
+            },
+        );
+        assembler.compare_immediate(target, 0);
+        assembler.jump_if(Condition::Equal, empty);
+    }
+
     /// The address of `word` of the entry block.
     pub(crate) fn block_word(&self, word: BlockWord) -> Memory {
         Memory {
@@ -1301,20 +1367,22 @@ impl MacroAssembler {
         }
     }
 
-    /// `IntegerBinary`'s `SmallInteger` fast path, `integer_into`'s, on the
-    /// words in `registers.left` and `registers.right`, answering the
-    /// register the result is left in: every case it does not compute --
-    /// an operand that is no `SmallInteger`, an overflow, a zero divisor --
-    /// calls `decline` with the condition under which the code branches
-    /// away, before any register but `registers`' own is written. The
-    /// baseline and optimized code both emit it, each with its own
-    /// registers and its own way to decline, so the two make the same
-    /// choice of instructions. An operand `known` to be a `SmallInteger`
-    /// is not tested. Clobbers the flags and every register of
-    /// `registers`, the operands' included.
+    /// A `SmallInteger` operation on the words in `registers.left` and
+    /// `registers.right` -- `IntegerBinary`'s fast path, `integer_into`'s,
+    /// or a row's (`IntegerRowOperation`), whose unary `abs` reads no
+    /// `right` -- answering the register the result is left in: every case
+    /// it does not compute -- an operand that is no `SmallInteger`, an
+    /// overflow, a zero divisor, a shift count the row's leaf takes another
+    /// way -- calls `decline` with the condition under which the code
+    /// branches away, before any register but `registers`' own is written.
+    /// The baseline, the row stubs and optimized code all emit it, each
+    /// with its own registers and its own way to decline, so they make the
+    /// same choice of instructions. An operand `known` to be a
+    /// `SmallInteger` is not tested. Clobbers the flags and every register
+    /// of `registers`, the operands' included.
     pub(crate) fn small_integer_operation(
         &mut self,
-        operation: IntegerOperation,
+        operation: SmallIntegerOperation,
         registers: IntegerRegisters,
         known: KnownSmallIntegers,
         decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
@@ -1333,6 +1401,12 @@ impl MacroAssembler {
             ]),
             "internal: a fast path's registers are distinct"
         );
+        let operation = match operation {
+            SmallIntegerOperation::Instruction(operation) => operation,
+            SmallIntegerOperation::Row(operation) => {
+                return self.small_integer_row_operation(operation, registers, known, decline);
+            }
+        };
         self.test_small_integer_tags(registers.left, registers.right, known, decline);
         let tag = small_integer_tag_word();
         let (left, right) = (registers.left, registers.right);
@@ -1379,6 +1453,174 @@ impl MacroAssembler {
             }
             IntegerOperation::Equal => self.small_integer_compare(registers, Condition::Equal),
         }
+    }
+
+    /// A row's `SmallInteger` operation, `small_integer_operation`'s, as
+    /// `builtins::numbers::integer` computes it for two `SmallInteger`s
+    /// -- for `abs`, the receiver alone -- declining every case whose
+    /// answer is no `SmallInteger` or that the leaf decides another way.
+    fn small_integer_row_operation(
+        &mut self,
+        operation: IntegerRowOperation,
+        registers: IntegerRegisters,
+        known: KnownSmallIntegers,
+        decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
+    ) -> Register {
+        // `abs` reads no argument, whose register holds none.
+        let known = match operation {
+            IntegerRowOperation::Absolute => KnownSmallIntegers {
+                right: true,
+                ..known
+            },
+            _ => known,
+        };
+        self.test_small_integer_tags(registers.left, registers.right, known, decline);
+        let tag = small_integer_tag_word();
+        let (left, right) = (registers.left, registers.right);
+        match operation {
+            // `a << 3 | 1` and `b << 3 | 1` and'ed or or'ed are `(a & b) << 3
+            // | 1` and `(a | b) << 3 | 1`, the tag kept; exclusively or'ed,
+            // the tag cancels and is set again. None leaves 61 bits.
+            IntegerRowOperation::BitAnd => {
+                self.assembler.and(left, right);
+                left
+            }
+            IntegerRowOperation::BitOr => {
+                self.assembler.or_register(left, right);
+                left
+            }
+            IntegerRowOperation::BitXor => {
+                self.assembler.xor(left, right);
+                self.tag_small_integer(left);
+                left
+            }
+            IntegerRowOperation::ShiftLeft => self.small_integer_shift_left(registers, decline),
+            IntegerRowOperation::ShiftRight => self.small_integer_shift_right(registers, decline),
+            IntegerRowOperation::Modulo => self.small_integer_modulo(registers, decline),
+            // `abs` of `a << 3`, the tag taken off, is `|a| << 3`; its
+            // negation overflows exactly for the smallest `SmallInteger`,
+            // whose `|a|` leaves 61 bits: `checked_abs` and
+            // `fits_small_integer` together.
+            IntegerRowOperation::Absolute => {
+                let negated = registers.first_spare;
+                let assembler = &mut self.assembler;
+                assembler.add_immediate(left, -tag);
+                assembler.move_immediate(negated, 0);
+                assembler.subtract(negated, left);
+                decline(self, Condition::Overflow);
+                let assembler = &mut self.assembler;
+                assembler.compare_immediate(left, 0);
+                assembler.move_if(Condition::Less, left, negated);
+                self.tag_small_integer(left);
+                left
+            }
+        }
+    }
+
+    /// `<<` of the `SmallInteger` in `registers.left` by the one in
+    /// `registers.right`, tagged, in the register it answers, for a count
+    /// from 0 to 63 whose result stays a `SmallInteger`; every other count
+    /// -- a negative one, which the leaf refuses, and one of 64 or more --
+    /// and a result that leaves 61 bits, which the leaf answers as a
+    /// `LargeInteger`, decline. `registers.right` is the shift's count,
+    /// where the encoder fixes it.
+    fn small_integer_shift_left(
+        &mut self,
+        registers: IntegerRegisters,
+        decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
+    ) -> Register {
+        let (value, count) = (registers.left, registers.right);
+        let (shifted, back) = (registers.first_spare, registers.second_spare);
+        debug_assert_eq!(
+            count, self.roles.shift_count,
+            "internal: a shift's count is in the register the encoder fixes"
+        );
+        self.untag_small_integer(count);
+        // Unsigned, a negative count is above 63 too.
+        self.assembler
+            .compare_immediate(count, i32::from(WIDEST_SHIFT));
+        decline(self, Condition::Above);
+        // `a << 3` shifted by the count and back again is itself exactly
+        // when no bit was lost and the sign kept: when `a << count` fits
+        // 61 bits, as `i64::try_from` and `fits_small_integer` decide it.
+        let assembler = &mut self.assembler;
+        assembler.add_immediate(value, -small_integer_tag_word());
+        assembler.move_register(shifted, value);
+        assembler.shift_left_by_register(shifted, count);
+        assembler.move_register(back, shifted);
+        assembler.shift_right_arithmetic_by_register(back, count);
+        assembler.compare(back, value);
+        decline(self, Condition::NotEqual);
+        self.tag_small_integer(shifted);
+        shifted
+    }
+
+    /// `>>` of the `SmallInteger` in `registers.left` by the one in
+    /// `registers.right`, tagged, in the register it answers: the
+    /// arithmetic shift, a count past 63 shifting as 63 does, every bit
+    /// shifted out as the leaf's `shift_right` shifts it for a count past
+    /// the width; a negative count, which the leaf refuses, declines.
+    /// `registers.right` is the shift's count, where the encoder fixes it.
+    fn small_integer_shift_right(
+        &mut self,
+        registers: IntegerRegisters,
+        decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
+    ) -> Register {
+        let (value, count, widest) = (registers.left, registers.right, registers.first_spare);
+        debug_assert_eq!(
+            count, self.roles.shift_count,
+            "internal: a shift's count is in the register the encoder fixes"
+        );
+        self.untag_small_integer(count);
+        self.assembler.compare_immediate(count, 0);
+        decline(self, Condition::Less);
+        let assembler = &mut self.assembler;
+        assembler.move_immediate(widest, u64::from(WIDEST_SHIFT));
+        assembler.compare(count, widest);
+        assembler.move_if(Condition::Above, count, widest);
+        self.untag_small_integer(value);
+        let assembler = &mut self.assembler;
+        assembler.shift_right_arithmetic_by_register(value, count);
+        assembler.shift_left(value, small_integer_tag_bits());
+        self.tag_small_integer(value);
+        value
+    }
+
+    /// `\\` of the `SmallInteger`s in `registers.left` and
+    /// `registers.right`, tagged, in the register it answers:
+    /// `floor_modulo`, the remainder taking the divisor's sign, which never
+    /// leaves 61 bits; a zero divisor declines. `registers.left` is the
+    /// division's dividend and `registers.remainder` its remainder, where
+    /// the encoder fixes them.
+    fn small_integer_modulo(
+        &mut self,
+        registers: IntegerRegisters,
+        decline: &mut dyn FnMut(&mut MacroAssembler, Condition),
+    ) -> Register {
+        let (dividend, divisor, remainder) = (registers.left, registers.right, registers.remainder);
+        self.untag_small_integer(dividend);
+        self.untag_small_integer(divisor);
+        self.assembler.compare_immediate(divisor, 0);
+        decline(self, Condition::Equal);
+        // Both are 61-bit integers, so the division cannot fault.
+        let assembler = &mut self.assembler;
+        assembler.divide_signed(dividend, remainder, divisor);
+        // A remainder of a sign other than the divisor's -- their exclusive
+        // or negative, which a zero remainder's never is -- takes the
+        // divisor on, as `floor_modulo` corrects it.
+        let signs = registers.first_spare;
+        let corrected = assembler.label();
+        assembler.move_register(signs, remainder);
+        assembler.xor(signs, divisor);
+        assembler.compare_immediate(signs, 0);
+        assembler.jump_if(Condition::GreaterOrEqual, corrected);
+        assembler.compare_immediate(remainder, 0);
+        assembler.jump_if(Condition::Equal, corrected);
+        assembler.add(remainder, divisor);
+        assembler.bind(corrected);
+        assembler.shift_left(remainder, small_integer_tag_bits());
+        self.tag_small_integer(remainder);
+        remainder
     }
 
     /// The Boolean of comparing the `SmallInteger`s in `registers.left`
@@ -2565,6 +2807,199 @@ impl MacroAssembler {
         self.assembler.bind(decided);
     }
 
+    /// `answer :=` whether the receiver in `receiver` equals the argument
+    /// in `argument` by `Value>>=`, for a receiver that is `nil`, `true`
+    /// or `false`, as `builtins::value`'s `constant_identity` and
+    /// `future::declines_for_a_future` decide it together: `true` for the
+    /// same word, `false` for any other immediate and for an object of
+    /// another application. Jumps to `undecided` for every other receiver,
+    /// and for an argument the leaf decides otherwise -- a future, which
+    /// may stand for the receiver, and an object whose dispatch id is the
+    /// receiver's, an instance of the constant's own class (`UndefinedObject
+    /// new`), which the leaf's walk compares by its state -- having
+    /// written nothing but `answer`, the flags, `scratch`, `machine_words`
+    /// and the idiom scratch register. `receiver` and `argument` are kept.
+    pub(crate) fn constant_identity(
+        &mut self,
+        (receiver, argument, answer): (Register, Register, Register),
+        (scratch, machine_words): (Register, Register),
+        undecided: Label,
+    ) {
+        debug_assert!(
+            distinct(&[
+                receiver,
+                argument,
+                answer,
+                scratch,
+                machine_words,
+                self.roles.idiom_scratch
+            ]),
+            "internal: a constant identity's registers are distinct"
+        );
+        let layout = crate::heap::Heap::machine_layout();
+        let object_space = self.roles.object_space;
+        self.jump_unless_constant(receiver, undecided);
+        let assembler = &mut self.assembler;
+        let done = assembler.label();
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(true).bits());
+        assembler.compare(argument, receiver);
+        assembler.jump_if(Condition::Equal, done);
+        // An identical argument is the same word: what is left is unequal
+        // unless it is an object the leaf has to see.
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(false).bits());
+        self.jump_unless_object_word(argument, done);
+        self.load_machine_words(machine_words);
+        let future_class = MacroAssembler::machine_word(machine_words, MachineWord::FutureClass);
+        self.jump_if_future(argument, scratch, future_class, undecided);
+        // The receiver's dispatch id, an immediate's machine word, against
+        // the argument's header guard.
+        self.load_guard(machine_words, receiver);
+        let assembler = &mut self.assembler;
+        assembler.move_register(scratch, argument);
+        assembler.add(scratch, object_space);
+        assembler.load(
+            Width::Word64,
+            scratch,
+            Memory {
+                base: scratch,
+                displacement: layout.header_displacement,
+            },
+        );
+        assembler.and_immediate(scratch, layout.guard_mask);
+        assembler.compare(scratch, machine_words);
+        assembler.jump_if(Condition::Equal, undecided);
+        assembler.bind(done);
+    }
+
+    /// `answer :=` whether the receiver in `receiver` is identical to the
+    /// argument in `argument` by `Object>>==`, as `object_class::identical`
+    /// and `future::declines_for_a_future` decide it together: `true` for
+    /// the same word, `false` for two different words neither of which
+    /// names a future (`jump_if_identity_undecided`, which says why two
+    /// boxed floats never reach it). Jumps to `undecided` for a future on
+    /// either side, which may stand for the other, having written nothing
+    /// but `answer`, the flags, `scratch` and `machine_words`. `receiver`
+    /// and `argument` are kept.
+    pub(crate) fn object_identity(
+        &mut self,
+        (receiver, argument, answer): (Register, Register, Register),
+        (scratch, machine_words): (Register, Register),
+        undecided: Label,
+    ) {
+        debug_assert!(
+            distinct(&[receiver, argument, answer, scratch, machine_words]),
+            "internal: an identity's registers are distinct"
+        );
+        let assembler = &mut self.assembler;
+        let done = assembler.label();
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(true).bits());
+        assembler.compare(argument, receiver);
+        assembler.jump_if(Condition::Equal, done);
+        self.jump_if_identity_undecided((receiver, argument), (scratch, machine_words), undecided);
+        let assembler = &mut self.assembler;
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(false).bits());
+        assembler.bind(done);
+    }
+
+    /// `answer :=` whether the receiver in `receiver` equals the argument
+    /// in `argument` by `Symbol>>=`, as `builtins::text`'s `Equal` arm and
+    /// `future::declines_for_a_future` decide it together, for a receiver
+    /// that is a Symbol as `Heap::is_symbol` tells one -- a String's format
+    /// and the class whose builtin field is `Symbol`'s: `true` for the same
+    /// word, `false` for any other word that names no future, a String of
+    /// the same text included, since a Symbol is canonical. Jumps to
+    /// `undecided` for every other receiver, which the leaf declines, and
+    /// for a future argument, which may stand for the receiver, having
+    /// written nothing but `answer`, the flags, `scratch` and
+    /// `machine_words`. `receiver` and `argument` are kept.
+    pub(crate) fn symbol_equality(
+        &mut self,
+        (receiver, argument, answer): (Register, Register, Register),
+        (scratch, machine_words): (Register, Register),
+        undecided: Label,
+    ) {
+        debug_assert!(
+            distinct(&[receiver, argument, answer, scratch, machine_words]),
+            "internal: a symbol equality's registers are distinct"
+        );
+        let layout = crate::heap::Heap::machine_layout();
+        let object_space = self.roles.object_space;
+        self.jump_unless_object_word(receiver, undecided);
+        let assembler = &mut self.assembler;
+        let (string, done) = (assembler.label(), assembler.label());
+        assembler.move_register(scratch, receiver);
+        assembler.add(scratch, object_space);
+        assembler.load(
+            Width::Word64,
+            scratch,
+            Memory {
+                base: scratch,
+                displacement: layout.header_displacement,
+            },
+        );
+        let [(wide_mask, wide_format), (narrow_mask, narrow_format)] = layout.string_formats;
+        assembler.move_register(answer, scratch);
+        assembler.and_immediate(answer, wide_mask);
+        assembler.compare_immediate(answer, wide_format);
+        assembler.jump_if(Condition::Equal, string);
+        assembler.and_immediate(scratch, narrow_mask);
+        assembler.compare_immediate(scratch, narrow_format);
+        assembler.jump_if(Condition::NotEqual, undecided);
+        assembler.bind(string);
+        // The class's builtin field, read afresh as every send reads it.
+        assembler.move_register(scratch, receiver);
+        assembler.add(scratch, object_space);
+        assembler.load(
+            Width::Word64,
+            scratch,
+            Memory {
+                base: scratch,
+                displacement: layout.class_word_displacement,
+            },
+        );
+        assembler.add(scratch, object_space);
+        assembler.load(
+            Width::Word64,
+            scratch,
+            Memory {
+                base: scratch,
+                displacement: layout.builtin_displacement,
+            },
+        );
+        assembler.compare_immediate(scratch, layout.symbol_builtin_word);
+        assembler.jump_if(Condition::NotEqual, undecided);
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(true).bits());
+        assembler.compare(argument, receiver);
+        assembler.jump_if(Condition::Equal, done);
+        // A Symbol is canonical: another word is another Symbol, or no
+        // Symbol, unless it is a future the leaf has to see through.
+        assembler.move_immediate(answer, crate::heap::Immediate::boolean(false).bits());
+        self.jump_unless_object_word(argument, done);
+        self.load_machine_words(machine_words);
+        let future_class = MacroAssembler::machine_word(machine_words, MachineWord::FutureClass);
+        self.jump_if_future(argument, scratch, future_class, undecided);
+        self.assembler.bind(done);
+    }
+
+    /// Jumps to `otherwise` unless the word in `value` is `nil`, `true` or
+    /// `false`. `value` is kept; clobbers the flags.
+    pub(crate) fn jump_unless_constant(&mut self, value: Register, otherwise: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let [false_word, true_word] = [false, true].map(|boolean| {
+            i32::try_from(crate::heap::Immediate::boolean(boolean).bits())
+                .expect("internal: a Boolean's word is a small immediate")
+        });
+        let assembler = &mut self.assembler;
+        let constant = assembler.label();
+        assembler.compare_immediate(value, layout.nil_word);
+        assembler.jump_if(Condition::Equal, constant);
+        assembler.compare_immediate(value, false_word);
+        assembler.jump_if(Condition::Equal, constant);
+        assembler.compare_immediate(value, true_word);
+        assembler.jump_if(Condition::NotEqual, otherwise);
+        assembler.bind(constant);
+    }
+
     /// Jumps to `future` if the object `object` names is a future: its
     /// class word `FutureImplementation`'s, `future_class`, which no
     /// program can subclass. `object` is kept; clobbers the flags and
@@ -2771,6 +3206,202 @@ impl MacroAssembler {
         assembler.add(address, index);
     }
 
+    /// `size :=` the element count of the `Array` `object` names, as the
+    /// `SmallInteger` `collections::size` answers it: jumps to `failed`,
+    /// nothing written, unless `object` names an object of an `Array`'s
+    /// format (`Format::IndexablePointers`), which is all the leaf asks --
+    /// the header's count, or the overflow word's, less its class word.
+    /// `object` is kept; clobbers the flags and the idiom scratch
+    /// register.
+    pub(crate) fn load_array_size(&mut self, object: Register, size: Register, failed: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let scratch = self.roles.idiom_scratch;
+        debug_assert!(
+            distinct(&[object, size, scratch]),
+            "internal: a size's registers are distinct and none is the idiom scratch register"
+        );
+        self.load_object_header(object, scratch, failed);
+        self.jump_unless_format(scratch, layout.indexable_pointers_format, failed);
+        self.assembler
+            .shift_right_logical(scratch, layout.word_count_shift);
+        self.load_overflow_count(object, scratch);
+        let assembler = &mut self.assembler;
+        assembler.move_register(size, scratch);
+        assembler.add_immediate(size, -1);
+        assembler.shift_left(size, layout.tag_bits);
+        self.tag_small_integer(size);
+    }
+
+    /// `size :=` the code points of the String or Symbol `object` names,
+    /// a byte string or a wide one, as the `SmallInteger`
+    /// `builtins::text`'s `Size` arm answers it: jumps to `failed`,
+    /// having written nothing but `size`, unless `object` names an object
+    /// of a string's format, which is all the leaf asks
+    /// (`Heap::string_size`). `object` is kept; clobbers the flags and
+    /// the idiom scratch register.
+    pub(crate) fn load_string_size(&mut self, object: Register, size: Register, failed: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let scratch = self.roles.idiom_scratch;
+        debug_assert!(
+            distinct(&[object, size, scratch]),
+            "internal: a size's registers are distinct and none is the idiom scratch register"
+        );
+        self.load_object_header(object, scratch, failed);
+        let (wide, counted) = (self.assembler.label(), self.assembler.label());
+        self.branch_on_string_format(scratch, size, wide, failed);
+        let [wide_units, byte_units] = layout.string_units;
+        self.count_code_points(object, scratch, size, byte_units);
+        self.assembler.jump(counted);
+        self.assembler.bind(wide);
+        self.count_code_points(object, scratch, size, wide_units);
+        let assembler = &mut self.assembler;
+        assembler.bind(counted);
+        assembler.move_register(size, scratch);
+        assembler.shift_left(size, layout.tag_bits);
+        self.tag_small_integer(size);
+    }
+
+    /// `code_point :=` the code point the one-based `index` names of the
+    /// String or Symbol `object` names, as the `SmallInteger`
+    /// `builtins::text`'s `ElementAt` arm answers it: jumps to `failed`,
+    /// having written nothing but `index`, `address` and `code_point`,
+    /// unless `object` names an object of a string's format and `index`
+    /// holds a `SmallInteger` from 1 to its size, as the leaf, which
+    /// raises for every other index, finds it. A byte string's unit is its
+    /// byte, a wide one's a 32-bit half of a word, the low half first, as
+    /// `PackedString::code_point_at` reads them, at the addresses a
+    /// little-endian machine -- every target with a JIT -- holds them at.
+    /// `object` is kept; clobbers the flags, `index`, `address` and the
+    /// idiom scratch register.
+    pub(crate) fn load_code_point(
+        &mut self,
+        object: Register,
+        index: Register,
+        (address, code_point): (Register, Register),
+        failed: Label,
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let scratch = self.roles.idiom_scratch;
+        debug_assert!(
+            distinct(&[object, index, address, code_point, scratch]),
+            "internal: a code point's registers are distinct and none is the idiom scratch register"
+        );
+        self.load_object_header(object, scratch, failed);
+        let assembler = &mut self.assembler;
+        assembler.test_immediate(index, layout.small_integer_tag);
+        assembler.jump_if(Condition::Equal, failed);
+        let (wide, read) = (assembler.label(), assembler.label());
+        self.branch_on_string_format(scratch, code_point, wide, failed);
+        let [wide_units, byte_units] = layout.string_units;
+        for (units, width) in [(byte_units, Width::Byte), (wide_units, Width::Word32)] {
+            if width == Width::Word32 {
+                self.assembler.bind(wide);
+            }
+            self.count_code_points(object, scratch, code_point, units);
+            // The index's position, below 0 -- past every size, unsigned --
+            // for an index below 1, and its unit's byte offset: a word's
+            // bytes over the units it holds.
+            let assembler = &mut self.assembler;
+            assembler.shift_right_arithmetic(index, layout.tag_bits);
+            assembler.add_immediate(index, -1);
+            assembler.compare(index, scratch);
+            assembler.jump_if(Condition::AboveOrEqual, failed);
+            let unit_bytes_shift = WORD_SHIFT - units.0;
+            if unit_bytes_shift > 0 {
+                assembler.shift_left(index, unit_bytes_shift);
+            }
+            assembler.move_register(address, object);
+            assembler.add(address, self.roles.object_space);
+            assembler.add(address, index);
+            assembler.load(
+                width,
+                code_point,
+                Memory {
+                    base: address,
+                    displacement: layout.fields_displacement,
+                },
+            );
+            if width == Width::Byte {
+                assembler.jump(read);
+            }
+        }
+        let assembler = &mut self.assembler;
+        assembler.bind(read);
+        assembler.shift_left(code_point, layout.tag_bits);
+        self.tag_small_integer(code_point);
+    }
+
+    /// `header :=` the header word of the object the word in `object`
+    /// names; jumps to `failed`, nothing written, unless `object` holds an
+    /// object's word. `object` is kept; clobbers the flags.
+    fn load_object_header(&mut self, object: Register, header: Register, failed: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let object_space = self.roles.object_space;
+        self.jump_unless_object_word(object, failed);
+        let assembler = &mut self.assembler;
+        assembler.move_register(header, object);
+        assembler.add(header, object_space);
+        assembler.load(
+            Width::Word64,
+            header,
+            Memory {
+                base: header,
+                displacement: layout.header_displacement,
+            },
+        );
+    }
+
+    /// Jumps to `wide` if the header word in `header` is a wide string's
+    /// (`Format::ThirtyTwoBit`), goes on if it is a byte string's
+    /// (`Format::Bytes`), and jumps to `failed` for every other format,
+    /// as `PackedString::new` tells them (`MachineLayout::string_formats`).
+    /// `header` is kept; clobbers the flags and `scratch`.
+    fn branch_on_string_format(
+        &mut self,
+        header: Register,
+        scratch: Register,
+        wide: Label,
+        failed: Label,
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let [(wide_mask, wide_format), (byte_mask, byte_format)] = layout.string_formats;
+        let assembler = &mut self.assembler;
+        assembler.move_register(scratch, header);
+        assembler.and_immediate(scratch, wide_mask);
+        assembler.compare_immediate(scratch, wide_format);
+        assembler.jump_if(Condition::Equal, wide);
+        assembler.move_register(scratch, header);
+        assembler.and_immediate(scratch, byte_mask);
+        assembler.compare_immediate(scratch, byte_format);
+        assembler.jump_if(Condition::NotEqual, failed);
+    }
+
+    /// `header :=` the code points of the string `object` names, its
+    /// header word in `header` when called and `units` its format's
+    /// (`MachineLayout::string_units`): its data words -- the header's
+    /// count, or the overflow word's, less its class word -- times the
+    /// units a word holds, less the unused units of the last, as
+    /// `PackedString::new` counts them. Clobbers the flags and `unused`.
+    fn count_code_points(
+        &mut self,
+        object: Register,
+        header: Register,
+        unused: Register,
+        (units_shift, unused_mask): (u8, i32),
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let assembler = &mut self.assembler;
+        assembler.move_register(unused, header);
+        assembler.shift_right_logical(unused, layout.unused_bytes_shift);
+        assembler.and_immediate(unused, unused_mask);
+        assembler.shift_right_logical(header, layout.word_count_shift);
+        self.load_overflow_count(object, header);
+        let assembler = &mut self.assembler;
+        assembler.add_immediate(header, -1);
+        assembler.shift_left(header, units_shift);
+        assembler.subtract(header, unused);
+    }
+
     /// Jumps to `failed` unless `value` holds the word of an object: an
     /// object's tag, and not the word 0, which `Word::object_offset`
     /// refuses. Clobbers the flags.
@@ -2801,7 +3432,8 @@ impl MacroAssembler {
     /// Spends `amount` of the body's optimization budget
     /// (`heap/optimization_budgets.rs`): subtracts it from the word whose
     /// address the body's data word `word` holds, and out of line, when
-    /// the word fell below zero, calls `Leaf::Budget` with the address,
+    /// the word fell below zero, calls `Leaf::Budget` -- `Leaf::EntryBudget`
+    /// for the spend at the body's entry, `spend` -- with the address,
     /// the frame's -- whose header names the key a method's body is
     /// optimized for (`jit::budget_spent`) -- and the code's own address,
     /// then goes on where the spend ends, since the leaf changes nothing
@@ -2826,7 +3458,13 @@ impl MacroAssembler {
     ///
     /// On an amount past `i32::MAX`, which no body's length reaches: the
     /// compile refuses a body past `u16::MAX` instructions.
-    pub(crate) fn spend_budget(&mut self, word: usize, amount: u32, program_counter: u32) {
+    pub(crate) fn spend_budget(
+        &mut self,
+        word: usize,
+        amount: u32,
+        program_counter: u32,
+        spend: Spend,
+    ) {
         let scratch = self.roles.idiom_scratch;
         let amount = i32::try_from(amount).expect("internal: a body's length fits an immediate");
         let (cold, rejoin) = (self.assembler.label(), self.assembler.label());
@@ -2842,7 +3480,10 @@ impl MacroAssembler {
         self.assembler.bind(rejoin);
         self.push_cold_path(ColdPath::CheckedLeafCall {
             label: cold,
-            leaf: super::leaves::Leaf::Budget.index(),
+            leaf: match spend {
+                Spend::Entry => super::leaves::Leaf::EntryBudget.index(),
+                Spend::BackJump => super::leaves::Leaf::Budget.index(),
+            },
             arguments: [
                 Operand::Register(scratch),
                 Operand::Register(self.roles.frame),
@@ -3173,6 +3814,192 @@ impl MacroAssembler {
         self.assembler.jump_if(Condition::NotEqual, missed);
     }
 
+    /// `cell :=` the address of the initializer cell whose guard is the
+    /// application word of the class object in `start`, which `guard`
+    /// takes (`Heap::class_application_word`): the site's own cell, `cell`
+    /// bytes past `cells`, the site cells' address, where its guard is
+    /// that word; else, where the site's cell names the cells of a site
+    /// that holds several records (`initializers::SEVERAL_RECORDS`), the
+    /// first of them whose guard is, in their order, as
+    /// `Mutator::initializer_hit` finds the record; a jump to `missed`
+    /// otherwise. `start` and `cells` are kept; clobbers the flags and
+    /// `level`.
+    pub(crate) fn select_initializer_cell(
+        &mut self,
+        [cell, cells, guard, level]: [Register; 4],
+        start: Register,
+        displacement: i32,
+        missed: Label,
+    ) {
+        use crate::interpreter::inline_cache::{
+            POLYMORPHIC_WIDTH, cells as cell_layout, initializers,
+        };
+        let cell_bytes = i32::try_from(cell_layout::CELL_BYTES)
+            .expect("internal: a cell's size fits an immediate");
+        let word = |base: Register, index: usize| Memory {
+            base,
+            displacement: i32::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_mul(WORD_BYTES))
+                .expect("internal: a cell's word lies within a load's reach"),
+        };
+        self.load_application_word(guard, start);
+        let assembler = &mut self.assembler;
+        let found = assembler.label();
+        assembler.move_register(cell, cells);
+        assembler.add_immediate(cell, displacement);
+        assembler.compare_memory(guard, word(cell, CELL_GUARD_WORD));
+        assembler.jump_if(Condition::Equal, found);
+        // `SEVERAL_RECORDS`, all ones, sign-extended from the immediate.
+        assembler.load(Width::Word64, level, word(cell, CELL_CHAIN_START_WORD));
+        assembler.compare_immediate(level, -1);
+        assembler.jump_if(Condition::NotEqual, missed);
+        assembler.load(Width::Word64, cell, word(cell, CELL_LEVEL_WORD));
+        assembler.shift_right_logical(cell, initializers::LEVEL_ROOM_SHIFT);
+        assembler.add(cell, cells);
+        let slots: Vec<Label> = (0..POLYMORPHIC_WIDTH).map(|_| assembler.label()).collect();
+        for (slot, label) in (0..).zip(&slots) {
+            assembler.compare_memory(
+                guard,
+                Memory {
+                    base: cell,
+                    displacement: slot * cell_bytes,
+                },
+            );
+            assembler.jump_if(Condition::Equal, *label);
+        }
+        assembler.jump(missed);
+        for (slot, label) in (0..).zip(&slots).skip(1) {
+            assembler.bind(*label);
+            assembler.add_immediate(cell, slot * cell_bytes);
+            assembler.jump(found);
+        }
+        assembler.bind(slots[0]);
+        assembler.bind(found);
+    }
+
+    /// Jumps to `missed` unless every level of the initializer cell's walk
+    /// reads, in the chain from the class object in `start`, as its walk
+    /// holds it (`inline_cache::initializers::WalkedLevel`): `level` holds
+    /// the cell's level word, whose walk's offset from the site cells in
+    /// `send_cells` it reads -- 0 for a record without one -- and each
+    /// level is found its steps above the one before, then its
+    /// applied-clause word, the application word of the metaclass of the
+    /// class its `<:` clause named -- or that field's `nil` -- its own
+    /// metaclass's, and its superclass's application word --
+    /// `VACANT_GUARD` for none -- compared with the walk's, until the
+    /// walk's end (`cells::WALK_END`), so that a walk of any length is
+    /// read in one loop. A class whose header is no metaclass of its own
+    /// misses, as the walk never holds one. `start` and `level` are kept;
+    /// clobbers the flags, `send_guard`, the idiom scratch register and
+    /// `initializer_walk`.
+    pub(crate) fn compare_initializer_walk(
+        &mut self,
+        start: Register,
+        level: Register,
+        missed: Label,
+    ) {
+        use crate::interpreter::inline_cache::{cells, initializers};
+        let layout = crate::heap::Heap::machine_layout();
+        let roles = self.roles;
+        let [class, walk, word] = roles.initializer_walk;
+        let (other, cells_register) = (roles.send_guard, roles.send_cells);
+        let walk_word = |index: usize| Memory {
+            base: walk,
+            displacement: i32::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_mul(WORD_BYTES))
+                .expect("internal: a walk's word lies within a load's reach"),
+        };
+        let level_bytes = i32::try_from(cells::WALK_LEVEL_WORDS)
+            .ok()
+            .and_then(|words| words.checked_mul(WORD_BYTES))
+            .expect("internal: a walked level's size fits an immediate");
+        let assembler = &mut self.assembler;
+        let (step, done) = (assembler.label(), assembler.label());
+        assembler.move_register(walk, level);
+        assembler.shift_right_logical(walk, initializers::LEVEL_ROOM_SHIFT);
+        assembler.compare_immediate(walk, 0);
+        assembler.jump_if(Condition::Equal, done);
+        assembler.add(walk, cells_register);
+        assembler.move_register(class, start);
+        assembler.bind(step);
+        assembler.load(Width::Word64, other, walk_word(cells::WALK_STEPS));
+        // `WALK_END`, all ones, sign-extended from the immediate.
+        assembler.compare_immediate(other, -1);
+        assembler.jump_if(Condition::Equal, done);
+        self.walk_superclasses(class, other, missed);
+        self.load_class_word(word, class, layout.applied_clause_displacement);
+        let assembler = &mut self.assembler;
+        assembler.compare_memory(word, walk_word(cells::WALK_APPLIED));
+        assembler.jump_if(Condition::NotEqual, missed);
+        let named_read = assembler.label();
+        self.load_class_word(word, class, layout.named_class_displacement);
+        let assembler = &mut self.assembler;
+        // `nil`, which the walk holds as it is where no class was named.
+        assembler.test_immediate(word, layout.tag_mask);
+        assembler.jump_if(Condition::NotEqual, named_read);
+        self.load_metaclass_word(word, other, missed);
+        let assembler = &mut self.assembler;
+        assembler.bind(named_read);
+        assembler.compare_memory(word, walk_word(cells::WALK_NAMED_METACLASS));
+        assembler.jump_if(Condition::NotEqual, missed);
+        assembler.move_register(word, class);
+        self.load_metaclass_word(word, other, missed);
+        let assembler = &mut self.assembler;
+        assembler.compare_memory(word, walk_word(cells::WALK_METACLASS));
+        assembler.jump_if(Condition::NotEqual, missed);
+        let (has_superclass, superclass_read) = (assembler.label(), assembler.label());
+        self.load_class_word(word, class, layout.superclass_displacement);
+        let assembler = &mut self.assembler;
+        assembler.test_immediate(word, layout.tag_mask);
+        assembler.jump_if(Condition::Equal, has_superclass);
+        assembler.move_immediate(word, cells::VACANT_GUARD);
+        assembler.jump(superclass_read);
+        assembler.bind(has_superclass);
+        self.load_application_word(word, word);
+        let assembler = &mut self.assembler;
+        assembler.bind(superclass_read);
+        assembler.compare_memory(word, walk_word(cells::WALK_SUPERCLASS));
+        assembler.jump_if(Condition::NotEqual, missed);
+        assembler.add_immediate(walk, level_bytes);
+        assembler.jump(step);
+        assembler.bind(done);
+    }
+
+    /// `target :=` the word at `displacement` of the class object in
+    /// `class`. `target` may be `class`.
+    fn load_class_word(&mut self, target: Register, class: Register, displacement: i32) {
+        let object_space = self.roles.object_space;
+        let assembler = &mut self.assembler;
+        assembler.move_register(target, class);
+        assembler.add(target, object_space);
+        assembler.load(
+            Width::Word64,
+            target,
+            Memory {
+                base: target,
+                displacement,
+            },
+        );
+    }
+
+    /// `class :=` the application word of the metaclass of the class
+    /// object in `class` (`Heap::class_metaclass`): its header class, whose
+    /// this-class field names it; a jump to `missed` for a class object
+    /// whose header is no metaclass of its own. Clobbers the flags, `other`
+    /// and the idiom scratch register.
+    fn load_metaclass_word(&mut self, class: Register, other: Register, missed: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let scratch = self.roles.idiom_scratch;
+        self.load_class_word(other, class, layout.class_word_displacement);
+        self.load_class_word(scratch, other, layout.this_class_displacement);
+        let assembler = &mut self.assembler;
+        assembler.compare(scratch, class);
+        assembler.jump_if(Condition::NotEqual, missed);
+        self.load_application_word(class, other);
+    }
+
     /// Jumps to `missed` unless the application field of the class object
     /// in `class` (`Heap::class_application_word`) holds the word at
     /// `cell_guard`, `guard` its register. Clobbers the flags; `class` is
@@ -3224,6 +4051,175 @@ impl MacroAssembler {
                 base: target,
                 displacement: layout.application_dispatch_id_displacement,
             },
+        );
+    }
+
+    /// Falls through when the application whose word -- the
+    /// `SmallInteger` a class object's application field holds --
+    /// `application` holds has the application whose word `level` holds,
+    /// which `level_word` holds too, among its ancestors, itself included,
+    /// and jumps to `missing` otherwise, as `Heap::receiver_has_level`
+    /// decides (`mixin::Display`), in HotSpot's form
+    /// (`check_klass_subtype_fast_path` over `_primary_supers`): the
+    /// receiver's row read at the level's depth, the display's entry
+    /// inline in it (`heap/application_ids.rs`), compared with the level's
+    /// word -- an entry past the receiver's own depth, and every word of a
+    /// vacant row, is 0, which no level's word is -- and, for a level past
+    /// the primary display, a walk up the rows that takes the jump pointer
+    /// where it lands no shallower than the level and the superclass
+    /// otherwise, O(log depth) hops, kept in the straight line: out of it,
+    /// as a cold path, the two taken jumps of every walk made a 40-deep
+    /// chain's instantiation 2.5% slower than inline, while the straight
+    /// line it saved made no measured program faster and the code no
+    /// smaller.
+    ///
+    /// With `known`, the level a customized copy is entered at
+    /// (`optimizing::snapshot::Customization`), its word and length are
+    /// constants: `level` is compared with the word, a level that is not
+    /// it jumps to `missing`, and the level's row is never read. Without
+    /// it the level's length is read from its row, a vacant one or one
+    /// past the bound jumping to `missing`.
+    ///
+    /// An application word that is no `SmallInteger` -- the `nil` of a
+    /// class object without an application -- jumps to `missing`, as the
+    /// heap's decision answers `false` for it; `level` is always one, the
+    /// entered level's word or the unregistered index's, which no row
+    /// holds (`Heap::machine_own_slot_words`). A word past the rows'
+    /// bound jumps to `missing` before any word of it is read, and so
+    /// does a row shallower than the level in the walk, so that the walk
+    /// ends whatever the rows hold. Clobbers the flags, `application`,
+    /// `level` and the idiom scratch register.
+    pub(crate) fn jump_unless_display_holds(
+        &mut self,
+        application: Register,
+        level: Register,
+        level_word: Memory,
+        known: Option<KnownLevel>,
+        missing: Label,
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let word_at = |base: Register, displacement: i32| Memory { base, displacement };
+        let primary_length = u32::try_from(layout.application_primary_length)
+            .expect("internal: the primary display's length is positive");
+        if let Some(known) = known {
+            let word = i32::try_from(known.word)
+                .expect("internal: an application word is a small immediate");
+            self.assembler.compare_immediate(level, word);
+            self.assembler.jump_if(Condition::NotEqual, missing);
+        }
+        self.assembler
+            .test_immediate(application, layout.small_integer_tag);
+        self.assembler.jump_if(Condition::Equal, missing);
+        self.assembler
+            .shift_right_arithmetic(application, layout.tag_bits);
+        self.load_application_row(application, missing);
+        if let Some(known) = known {
+            if known.length == 0 {
+                self.assembler.jump(missing);
+            } else if known.length <= primary_length {
+                // The entry at the level's depth, its length less one, a
+                // displacement of the code.
+                let entry = layout.application_display_displacement
+                    + i32::try_from(known.length - 1).expect("internal: a short depth")
+                        * DISPLAY_ENTRY_BYTES;
+                self.assembler
+                    .compare_memory(level, word_at(application, entry));
+                self.assembler.jump_if(Condition::NotEqual, missing);
+            } else {
+                self.assembler
+                    .move_immediate(level, u64::from(known.length));
+                self.emit_display_walk(application, level, missing);
+                self.assembler.compare_memory(application, level_word);
+                self.assembler.jump_if(Condition::NotEqual, missing);
+            }
+            return;
+        }
+        self.assembler
+            .shift_right_arithmetic(level, layout.tag_bits);
+        self.load_application_row(level, missing);
+        let assembler = &mut self.assembler;
+        let (deep, done) = (assembler.label(), assembler.label());
+        assembler.load(
+            Width::Word64,
+            level,
+            word_at(level, layout.application_length_displacement),
+        );
+        assembler.compare_immediate(level, layout.application_primary_length);
+        assembler.jump_if(Condition::Above, deep);
+        // The entry at the level's depth, its length less one; a vacant
+        // level's length 0 reads the word before the display, which no row
+        // writes and so holds 0, as a level that is none.
+        assembler.shift_left(level, DISPLAY_ENTRY_SHIFT);
+        assembler.add(application, level);
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(
+                application,
+                layout.application_display_displacement - DISPLAY_ENTRY_BYTES,
+            ),
+        );
+        assembler.compare_memory(application, level_word);
+        assembler.jump_if(Condition::NotEqual, missing);
+        assembler.jump(done);
+        assembler.bind(deep);
+        self.emit_display_walk(application, level, missing);
+        let assembler = &mut self.assembler;
+        assembler.compare_memory(application, level_word);
+        assembler.jump_if(Condition::NotEqual, missing);
+        assembler.bind(done);
+    }
+
+    /// The walk of `jump_unless_display_holds` for a level past the
+    /// primary display: up the rows from `application`'s, the jump pointer
+    /// taken where it lands no shallower than `level`'s length and the
+    /// superclass otherwise, until the row's length is the level's --
+    /// `application :=` that row's own word, falling through -- or
+    /// shallower, `missing`.
+    fn emit_display_walk(&mut self, application: Register, level: Register, missing: Label) {
+        let layout = crate::heap::Heap::machine_layout();
+        let word_at = |base: Register, displacement: i32| Memory { base, displacement };
+        let assembler = &mut self.assembler;
+        let (top, parent, next, found) = (
+            assembler.label(),
+            assembler.label(),
+            assembler.label(),
+            assembler.label(),
+        );
+        assembler.bind(top);
+        assembler.compare_memory(
+            level,
+            word_at(application, layout.application_length_displacement),
+        );
+        assembler.jump_if(Condition::Equal, found);
+        assembler.jump_if(Condition::Above, missing);
+        assembler.compare_memory(
+            level,
+            word_at(application, layout.application_jump_length_displacement),
+        );
+        assembler.jump_if(Condition::Above, parent);
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(application, layout.application_jump_displacement),
+        );
+        assembler.jump(next);
+        assembler.bind(parent);
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(application, layout.application_parent_displacement),
+        );
+        assembler.bind(next);
+        assembler.shift_right_arithmetic(application, layout.tag_bits);
+        self.load_application_row(application, missing);
+        let assembler = &mut self.assembler;
+        assembler.jump(top);
+        assembler.bind(found);
+        assembler.load(
+            Width::Word64,
+            application,
+            word_at(application, layout.application_own_word_displacement),
         );
     }
 
@@ -3510,8 +4506,10 @@ impl MacroAssembler {
     /// (`MachineWord::CalleeKind`) into the flags word of a frame whose
     /// code takes `argument_count` arguments, as the walk reads it back
     /// (`Heap::write_machine_frame`): added to the flags a debug build's
-    /// generation was just written with, or to a method's constant flags.
-    /// Clobbers `kind` and the idiom scratch register.
+    /// generation was just written with, or to a method's constant flags
+    /// -- without `Heap::CLAUSES_VERIFIED`, which the prologue reads
+    /// afresh (`jit::sends::prologue`). Clobbers `kind` and the idiom
+    /// scratch register.
     pub(crate) fn record_frame_kind(&mut self, argument_count: u16, kind: Register) {
         let machine_words = self.roles.idiom_scratch;
         self.load_machine_words(machine_words);
@@ -3522,6 +4520,7 @@ impl MacroAssembler {
             kind,
             Self::machine_word(machine_words, MachineWord::CalleeKind),
         );
+        assembler.and_immediate(kind, CLAUSES_KEPT_MASK);
         #[cfg(debug_assertions)]
         assembler.load(Width::Word64, machine_words, flags);
         #[cfg(not(debug_assertions))]
@@ -3817,9 +4816,24 @@ const WORD_SHIFT: u8 = 3;
 /// A word's bytes, as an immediate operand.
 const WORD_BYTES: i32 = 8;
 
+/// A cell's words, as `inline_cache::cells::Cell` lays them out.
+const CELL_GUARD_WORD: usize = 0;
+const CELL_LEVEL_WORD: usize = 2;
+const CELL_CHAIN_START_WORD: usize = 3;
+
+const _: () = assert!(
+    crate::interpreter::inline_cache::initializers::SEVERAL_RECORDS == u64::MAX
+        && crate::interpreter::inline_cache::cells::WALK_END == u64::MAX
+);
+
 /// The sign of a 64-bit word spread over all of it by an arithmetic
 /// shift: 0 for a word of zero or more, -1 for a negative one.
 const SIGN_SHIFT: u8 = 63;
+
+/// The widest shift of a 64-bit word: `<<` declines a count past it, and
+/// `>>` shifts by it for every count past it, every bit of a
+/// `SmallInteger` but its sign shifted out.
+const WIDEST_SHIFT: u8 = 63;
 
 /// The `SmallInteger` tag, as an immediate operand.
 fn small_integer_tag_word() -> i32 {
@@ -3848,15 +4862,18 @@ pub(crate) struct KnownSmallIntegers {
 /// (`MacroAssembler::small_integer_operation`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct IntegerRegisters {
-    /// The left operand; the result of a sum, a difference or a product;
-    /// a division's dividend, where the encoder fixes it.
+    /// The left operand; the result of a sum, a difference, a product, a
+    /// bit operation, a shift right and `abs`; a division's dividend,
+    /// where the encoder fixes it.
     pub(crate) left: Register,
-    /// The right operand; a division's divisor.
+    /// The right operand; a division's divisor; a shift's count, where the
+    /// encoder fixes it.
     pub(crate) right: Register,
-    /// A division's remainder, where the encoder fixes it.
+    /// A division's remainder, where the encoder fixes it, and the result
+    /// of `\\`.
     pub(crate) remainder: Register,
     /// Every operation's first spare register, and the result of a
-    /// comparison and of a division.
+    /// comparison, of a division and of a shift left.
     pub(crate) first_spare: Register,
     /// A comparison's and a division's second spare register, which may
     /// be `remainder`: the division reads its remainder before it writes
@@ -4342,7 +5359,7 @@ mod encoding_tests {
 mod tests {
     use ns_assembler::{Memory, Register};
 
-    use super::{Abi, ObjectSize, Roles};
+    use super::{Abi, KnownLevel, ObjectSize, Roles};
     use crate::jit::stubs::testing::Machine;
     use crate::jit::stubs::{ExitKind, MachineExit};
 
@@ -5163,6 +6180,152 @@ mod tests {
             table[row * words + word(layout.application_flags_displacement)] = *flags;
         }
         table
+    }
+
+    /// The application id table of a chain of `depth` applications, row
+    /// `index` the application at depth `index`, each with its length, own
+    /// word, parent, jump pointer and primary display, inline, as
+    /// `Heap::display_over` makes them.
+    fn chain_rows(depth: usize) -> Vec<u64> {
+        let layout = crate::heap::Heap::machine_layout();
+        let words = 1usize << (layout.application_row_shift - 3);
+        let word = |displacement: i32| usize::try_from(displacement / 8).expect("in the row");
+        let primary_length = usize::try_from(layout.application_primary_length).expect("small");
+        // Myers' jump pointers: (jump, jump's length) per depth.
+        let mut jumps: Vec<Option<(usize, usize)>> = Vec::with_capacity(depth);
+        for index in 0..depth {
+            let jump = index.checked_sub(1).map(|parent| {
+                let parent_length = parent + 1;
+                match jumps[parent] {
+                    Some((jump, jump_length))
+                        if jumps[jump].is_some()
+                            && parent_length - jump_length
+                                == jump_length - jumps[jump].map_or(0, |(_, length)| length) =>
+                    {
+                        jumps[jump].expect("checked")
+                    }
+                    _ => (parent, parent_length),
+                }
+            });
+            jumps.push(jump);
+        }
+        let mut table = vec![0u64; depth * words];
+        for index in 0..depth {
+            let row = &mut table[index * words..(index + 1) * words];
+            row[word(layout.application_length_displacement)] = index as u64 + 1;
+            row[word(layout.application_own_word_displacement)] = number(index as u64);
+            row[word(layout.application_parent_displacement)] = index
+                .checked_sub(1)
+                .map_or(0, |parent| number(parent as u64));
+            if let Some((jump, jump_length)) = jumps[index] {
+                row[word(layout.application_jump_displacement)] = number(jump as u64);
+                row[word(layout.application_jump_length_displacement)] = jump_length as u64;
+            }
+            let display = word(layout.application_display_displacement);
+            for ancestor in 0..=index.min(primary_length - 1) {
+                row[display + ancestor] = number(ancestor as u64);
+            }
+        }
+        table
+    }
+
+    /// Whether `jump_unless_display_holds` falls through for the
+    /// application word `application` and the level word `level`, the
+    /// level `known` to the code or read, against `table` of `rows` rows.
+    fn display_holds(
+        application: u64,
+        level: u64,
+        known: Option<KnownLevel>,
+        table: &[u64],
+        rows: u64,
+    ) -> bool {
+        let [first, second] = scratch();
+        let mut machine = machine_with_rows(table, rows);
+        let body = machine.body(|macro_assembler| {
+            let missing = macro_assembler.assembler().label();
+            macro_assembler.load_frame_register(first, 1);
+            macro_assembler.load_frame_register(second, 2);
+            let level_word = macro_assembler.frame_slot(2);
+            macro_assembler.jump_unless_display_holds(first, second, level_word, known, missing);
+            macro_assembler.exit(ExitKind::Reexecute, 1);
+            macro_assembler.assembler().bind(missing);
+            macro_assembler.exit(ExitKind::Reexecute, 2);
+        });
+        let mut frame = [0u64; 16];
+        frame[1] = application;
+        frame[2] = level;
+        let (exit, _) = machine.run(body, &mut frame, 0, false, &mut (), &[]);
+        match exit {
+            MachineExit::Reexecute { program_counter: 1 } => true,
+            MachineExit::Reexecute { program_counter: 2 } => false,
+            other => panic!("unexpected exit {other:?}"),
+        }
+    }
+
+    /// Machine code's display check answers as `Heap::receiver_has_level`
+    /// over a chain deeper than the primary display, at every pair of an
+    /// application and a level, through the display's entry inline in the
+    /// row and the walk past it, with the level read from its row and
+    /// with the level a customized copy knows; and refuses an application
+    /// word that is no `SmallInteger` -- a class object's `nil` -- a level
+    /// other than the known one, a vacant row and a word past the rows,
+    /// without following any of them.
+    // spec: vm.dispatch.class-chain-is-application-chain
+    #[test]
+    fn the_display_check_answers_every_level_of_a_chain_and_refuses_a_word_it_cannot_follow() {
+        const DEPTH: usize = 80;
+        let mut table = chain_rows(DEPTH);
+        let rows = DEPTH as u64;
+        let known = |level: usize| {
+            Some(KnownLevel {
+                word: number(level as u64),
+                length: u32::try_from(level + 1).expect("small"),
+            })
+        };
+        for application in 0..DEPTH {
+            for level in 0..DEPTH {
+                for knowing in [None, known(level)] {
+                    assert_eq!(
+                        display_holds(
+                            number(application as u64),
+                            number(level as u64),
+                            knowing,
+                            &table,
+                            rows
+                        ),
+                        level <= application,
+                        "application {application}, level {level}, known {knowing:?}"
+                    );
+                }
+            }
+        }
+        for knowing in [None, known(0)] {
+            assert!(!display_holds(NIL, number(0), knowing, &table, rows), "nil");
+            assert!(
+                !display_holds(number(rows), number(0), knowing, &table, rows),
+                "an application past the rows"
+            );
+        }
+        assert!(
+            !display_holds(number(5), number(rows), None, &table, rows),
+            "a level past the rows"
+        );
+        assert!(
+            !display_holds(number(5), number(2), known(3), &table, rows),
+            "a level other than the known one"
+        );
+        let words = 1usize << (crate::heap::Heap::machine_layout().application_row_shift - 3);
+        table[3 * words..4 * words].fill(0);
+        assert!(
+            !display_holds(number(40), number(3), None, &table, rows),
+            "a vacant level"
+        );
+        for knowing in [None, known(0)] {
+            assert!(
+                !display_holds(number(3), number(0), knowing, &table, rows),
+                "a vacant application"
+            );
+        }
     }
 
     /// A machine whose application id table is `table`, of `rows` rows.

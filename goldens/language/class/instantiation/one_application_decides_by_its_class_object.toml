@@ -1,0 +1,9 @@
+rules = ["semantics.superclass.clause", "semantics.class.per-enclosing-object"]
+status = 0
+stdout = '''
+100
+'the superclass clause of class E sends #y:, but the primary factory of class D is #new'
+7
+100
+'the superclass clause of class E sends #y:, but the primary factory of class D is #new'
+'''

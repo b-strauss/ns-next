@@ -31,12 +31,13 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 
 use crate::Symbol;
 use crate::builtins::primitive::{
-    BlockPrimitive, BytePrimitive, CollectionPrimitive, IntegerPrimitive, MIRROR, ObjectPrimitive,
-    Primitive,
+    AnyIntegerPrimitive, BlockPrimitive, BytePrimitive, CollectionPrimitive, IntegerPrimitive,
+    MIRROR, ObjectPrimitive, Primitive, StringPrimitive, ValuePrimitive,
 };
 use crate::bytecode::{CodeKind, HEADER_REGISTERS};
 use crate::heap::{ApplicationIndex, CodeId};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
+use crate::jit::integer_operations::IntegerRowOperation;
 use crate::mixin::{AccessorKind, DispatchId, MethodFastPath, QuickConstant};
 use crate::trace_events::InlineDecline;
 use crate::types::BuiltinClass;
@@ -333,8 +334,9 @@ pub(crate) enum AlwaysInlined {
     /// `nil`, the getter sent otherwise.
     LazyGetter { field: u32 },
     /// A leaf the graph expresses: `SmallInteger` arithmetic and
-    /// comparison, `==`, `class`, and `Array`'s and `ByteArray`'s `at:`
-    /// and `at:put:` (`expressed`).
+    /// comparison, `==`, `class`, `Array`'s and `ByteArray`'s `at:`
+    /// and `at:put:`, the float rows, and `Value>>=` for `nil`, `true` and
+    /// `false` (`expressed`).
     Primitive(Primitive),
 }
 
@@ -354,14 +356,18 @@ impl AlwaysInlined {
             AlwaysInlined::LazyGetter { .. } => "lazy-getter",
             AlwaysInlined::Primitive(primitive) => match primitive {
                 Primitive::Object(ObjectPrimitive::Identical) => "identity",
+                Primitive::Value(ValuePrimitive::SameAs) => "constant-identity",
                 Primitive::Object(ObjectPrimitive::Class) => "class",
                 Primitive::Collection(
                     CollectionPrimitive::ElementAt | CollectionPrimitive::ElementAtPut,
                 )
-                | Primitive::Bytes(BytePrimitive::ElementAt | BytePrimitive::ElementAtPut) => {
-                    "indexed"
+                | Primitive::Bytes(BytePrimitive::ElementAt | BytePrimitive::ElementAtPut)
+                | Primitive::String(StringPrimitive::ElementAt) => "indexed",
+                Primitive::Collection(CollectionPrimitive::Size)
+                | Primitive::String(StringPrimitive::Size) => "size",
+                Primitive::Integer(_) | Primitive::AnyInteger(AnyIntegerPrimitive::ShiftRight) => {
+                    "integer"
                 }
-                Primitive::Integer(_) => "integer",
                 _ if FloatOperation::of_primitive(primitive).is_some() => "float",
                 // No leaf the plan takes (`expressed`) is any other.
                 _ => "primitive",
@@ -934,8 +940,20 @@ fn returns_otherwise(snapshot: &Snapshot) -> bool {
 /// indexed access, or a row machine code computes a float operation of
 /// (`FloatOperation::of_primitive`) -- a `SmallInteger` receiver's mixed one only
 /// for a `SmallInteger`, since `Number`'s `/` is every number's whose
-/// class does not override it, whose operation would always decline.
+/// class does not override it, whose operation would always decline --
+/// and `Value>>=` only for `nil`, `true` and `false`, the receivers whose
+/// `=` is decided by identity without the leaf's walk; and a
+/// `SmallInteger` row's bit operation, `\\` or `abs`
+/// (`IntegerRowOperation::of_primitive`) only for a `SmallInteger`, since
+/// `>>`'s row is a `LargeInteger`'s too, whose operation would always
+/// trap.
 fn expressed(primitive: Primitive, receiver: &ReceiverFacts) -> bool {
+    if primitive == Primitive::Value(ValuePrimitive::SameAs) {
+        return receiver.constant;
+    }
+    if IntegerRowOperation::of_primitive(primitive).is_some() {
+        return receiver.small_integer;
+    }
     let integer_or_other = matches!(
         primitive,
         Primitive::Integer(
@@ -953,6 +971,8 @@ fn expressed(primitive: Primitive, receiver: &ReceiverFacts) -> bool {
                 CollectionPrimitive::ElementAt | CollectionPrimitive::ElementAtPut
             )
             | Primitive::Bytes(BytePrimitive::ElementAt | BytePrimitive::ElementAtPut)
+            | Primitive::String(StringPrimitive::Size | StringPrimitive::ElementAt)
+            | Primitive::Collection(CollectionPrimitive::Size)
     );
     integer_or_other
         || match FloatOperation::of_primitive(primitive) {
@@ -2286,6 +2306,36 @@ mod tests {
     use crate::jit::optimizing::snapshot::{Snapshot, SnapshotInstruction};
     use crate::jit::optimizing::tree::{CalleeFacts, SnapshotTree};
     use crate::{HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol};
+
+    /// Every leaf the plan inlines for a receiver is one the graph
+    /// expresses as a node: two tables, `expressed` and
+    /// `build::expressed_primitive`, which a row added to one alone would
+    /// set apart -- the plan inlining a leaf the graph then sends, its
+    /// scope counted and traced as inlined though the copy sends it.
+    #[test]
+    fn every_leaf_the_plan_inlines_the_graph_expresses() {
+        for row in crate::builtins::primitive::MIRROR {
+            for (small_integer, constant) in
+                [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let receiver = crate::jit::optimizing::tree::ReceiverFacts {
+                    small_integer,
+                    constant,
+                    ..crate::jit::optimizing::test_receiver(0, 0, 0)
+                };
+                if super::expressed(row.primitive, &receiver) {
+                    assert!(
+                        crate::jit::optimizing::build::expresses_primitive(
+                            row.primitive,
+                            row.leaf_arity()
+                        ),
+                        "`{}` is inlined by the plan but sent by the graph",
+                        row.selector
+                    );
+                }
+            }
+        }
+    }
 
     /// The plan of `tree` with blocks inlined, which most of these tests
     /// are about.

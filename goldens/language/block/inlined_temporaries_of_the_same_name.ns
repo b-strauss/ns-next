@@ -1,0 +1,87 @@
+/// Nested blocks may declare temporaries of the same name, the inner one
+/// shadowing the outer (§3.6), and each stays the variable of its own
+/// block's evaluation when the compiler inlines both.
+///
+/// The outer loop body's value and the inner loop body's are written in
+/// turn; the inner never changes the outer, and a block made in each
+/// reads its own: the outer blocks answer 0 10, the inner ones 1 2 11
+/// 12. Two sibling arms with the same name do not share one either.
+class InlinedTemporariesOfTheSameName = Object new (
+  |
+    transcript ::= nil.
+    private List ::= nil.
+  |
+) (
+  nested = (
+    |
+      outerTurn ::= 0.
+      outerBlocks = List new.
+      innerBlocks = List new.
+    |
+    [outerTurn < 2] whileTrue: [
+      |
+        value ::= outerTurn * 10.
+        innerTurn ::= 0.
+      |
+      outerBlocks add: [value].
+      [innerTurn < 2] whileTrue: [
+        |
+          value ::= nil.
+        |
+        innerTurn:: innerTurn + 1.
+        value:: outerTurn * 10 + innerTurn.
+        innerBlocks add: [value].
+      ].
+      transcript
+          show: value printString;
+          show: ' '.
+      outerTurn:: outerTurn + 1.
+    ].
+    transcript newLine.
+    self show: outerBlocks.
+    self show: innerBlocks.
+  )
+
+  siblings = (
+    |
+      turn ::= 0.
+    |
+    [turn < 4] whileTrue: [
+      turn \\ 2 = 0 ifTrue: [
+        |
+          value
+        |
+        transcript
+            show: value printString;
+            show: ' '.
+        value:: turn.
+      ] ifFalse: [
+        |
+          value
+        |
+        transcript
+            show: value printString;
+            show: ' '.
+        value:: turn.
+      ].
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  show: blocks = (
+    blocks do: [:each |
+      transcript
+          show: each value printString;
+          show: ' '.
+    ].
+    transcript newLine.
+  )
+
+  public main: platform args: arguments = (
+    transcript:: platform transcript.
+    List:: platform collections List.
+    self nested.
+    self siblings.
+  )
+)

@@ -38,8 +38,11 @@ use ns_assembler::{Assembled, Condition, Label, Memory, Register, Width};
 use super::SHIFTED_SLOTS;
 use super::float_operations::FloatOperation;
 use super::floats::{self, FloatRegisters};
+use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
-use super::macro_assembler::{Abi, MacroAssembler, Operand, Roles};
+use super::macro_assembler::{
+    Abi, IntegerRegisters, KnownSmallIntegers, MacroAssembler, Operand, Roles,
+};
 use super::stubs::{BlockWord, ExitKind, emit_miss, finish_stub};
 use crate::builtins::primitive::{MIRROR, MachineCall, ROW_STUB_COUNT, RowStub};
 use crate::heap::machine_words::MachineWord;
@@ -475,7 +478,8 @@ pub(crate) const GETTER_STUBS: u32 = 64;
 pub(crate) const SETTER_STUBS: u32 = 64;
 
 /// How many hidden slots have a nested class accessor's stub of their
-/// own: an accessor whose slot lies past them is the interpreter's.
+/// own, and a guarded one for a private or `super` chain: an accessor
+/// whose slot lies past them runs through the leaf stub.
 pub(crate) const NESTED_CLASS_STUBS: u32 = 64;
 
 /// How many parameter positions have a stub of their own: a quick
@@ -553,6 +557,9 @@ pub(crate) struct AccessorEntries {
     /// The nested class accessor whose class is cached in hidden slot
     /// `index`, by index.
     pub(crate) nested_classes: Vec<u32>,
+    /// The nested class accessor of a private or `super` chain whose
+    /// class is cached in hidden slot `index`, by index.
+    pub(crate) guarded_nested_classes: Vec<u32>,
     /// The closure stub of a block row of each arity, by arity.
     pub(crate) closure_values: Vec<u32>,
     /// The closure stub of `^<parameter> value`, by
@@ -608,9 +615,16 @@ pub(crate) struct AccessorEntries {
 ///   cell carries above its chain start, as `Mutator::slot_level_holds`
 ///   compares it first, then the public stubs' access; any other
 ///   receiver goes on to the leaf stub, which makes the rest of the check;
+/// - a nested class's accessor on a private or `super` chain, whose
+///   hidden slot the entry decided from N's or S's application: the
+///   receiver's guard compared with the one the entry recorded -- N's
+///   application's, or the running class's instances' -- as `act`'s
+///   materialization compares it, then the public nested-class stub's
+///   checks and load; any other receiver goes on to the leaf stub;
 /// - the leaf stub, for every other target machine code runs this way --
-///   a private or `super` slot accessor whose guard differs from the
-///   recorded one or whose field is past the stubs', a setter past
+///   a private or `super` slot accessor or nested class accessor whose
+///   guard differs from the recorded one, one whose field is past the
+///   stubs' and any nested class accessor whose slot is, a setter past
 ///   `SETTER_STUBS`, a primitive that is a mirror send of a leaf-safe row,
 ///   a builtin class's accessor: the leaf runs `act`'s arm through the
 ///   shim (`Leaf::Act`) and answers its value, or the word no value is
@@ -644,7 +658,8 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         assembler.label(),
         assembler.label(),
     );
-    let (guarded_getter, guarded_setter) = (assembler.label(), assembler.label());
+    let (guarded_getter, guarded_setter, guarded_nested_class) =
+        (assembler.label(), assembler.label(), assembler.label());
     // The leaf stub as a cell names it, and `act`, past its entry, where
     // the guarded accessors go on with the return address already saved.
     let act_entry = assembler.label();
@@ -682,6 +697,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     };
     let guarded_getters = guarded(GETTER_STUBS, guarded_getter);
     let guarded_setters = guarded(SETTER_STUBS, guarded_setter);
+    let guarded_nested_classes = guarded(NESTED_CLASS_STUBS, guarded_nested_class);
     let nested_class = assembler.label();
     let nested_classes: Vec<Label> = (0..NESTED_CLASS_STUBS)
         .map(|index| {
@@ -841,6 +857,8 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             act,
         );
     }
+    macro_assembler.assembler().bind(guarded_nested_class);
+    emit_guarded_nested_class(&mut macro_assembler, [index, element, spare], decline, act);
     let closure_body = macro_assembler.assembler().label();
     let closure_values: Vec<Label> = (0..CLOSURE_VALUE_ARITIES)
         .map(|arity| {
@@ -958,6 +976,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         guarded_getters: guarded_getters.into_iter().map(offset).collect(),
         guarded_setters: guarded_setters.into_iter().map(offset).collect(),
         nested_classes: nested_classes.into_iter().map(offset).collect(),
+        guarded_nested_classes: guarded_nested_classes.into_iter().map(offset).collect(),
         closure_values: closure_values.into_iter().map(offset).collect(),
         values_of_parameters: values_of_parameters.into_iter().map(offset).collect(),
         culls: culls.into_iter().map(offset).collect(),
@@ -1251,6 +1270,58 @@ fn emit_guarded_accessor(
     decline: Label,
     act: Label,
 ) {
+    let access = match kind {
+        AccessorKind::Getter => GuardedAccess::Getter,
+        AccessorKind::Setter => GuardedAccess::Setter,
+    };
+    emit_guarded_access(macro_assembler, access, registers, decline, act);
+}
+
+/// The shared part of a nested class accessor's stub of a private or
+/// `super` chain, the hidden slot in the field's role: the guarded
+/// getter's compare of the receiver's guard with the one the entry
+/// recorded -- N's application's, or the running class's instances',
+/// which `act`'s materialization lets take the slot -- and its checks and
+/// load, then the public nested-class stub's check that the slot holds a
+/// made class. A slot that holds none -- nil, or a creation underway --
+/// declines, so that the interpreter makes the class or raises; every
+/// receiver the guard does not admit goes on to the leaf stub at `act`,
+/// which answers a class already made and declines anything else.
+/// `registers` are as `emit_guarded_accessor`'s.
+fn emit_guarded_nested_class(
+    macro_assembler: &mut MacroAssembler,
+    registers: [Register; 3],
+    decline: Label,
+    act: Label,
+) {
+    emit_guarded_access(
+        macro_assembler,
+        GuardedAccess::NestedClass,
+        registers,
+        decline,
+        act,
+    );
+}
+
+/// What a guarded stub does once the receiver's guard holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GuardedAccess {
+    /// Answers the field.
+    Getter,
+    /// Stores the send's argument into the field and answers the receiver.
+    Setter,
+    /// Answers the hidden slot's class, declining a slot that holds none.
+    NestedClass,
+}
+
+/// `emit_guarded_accessor`'s and `emit_guarded_nested_class`'s body.
+fn emit_guarded_access(
+    macro_assembler: &mut MacroAssembler,
+    access: GuardedAccess,
+    registers: [Register; 3],
+    decline: Label,
+    act: Label,
+) {
     let roles = macro_assembler.roles();
     let layout = crate::heap::Heap::machine_layout();
     let [recorded, element, spare] = registers;
@@ -1307,12 +1378,19 @@ fn emit_guarded_accessor(
         base: element,
         displacement: layout.fields_displacement,
     };
-    match kind {
-        AccessorKind::Getter => assembler.load(Width::Word64, answer, slot),
-        AccessorKind::Setter => {
+    match access {
+        GuardedAccess::Getter => assembler.load(Width::Word64, answer, slot),
+        GuardedAccess::Setter => {
             assembler.load(Width::Word64, answer, argument_slot(roles, 0));
             macro_assembler.store_with_barrier_at(receiver, slot, answer, spare);
             macro_assembler.assembler().move_register(answer, receiver);
+        }
+        // Nil and a creation's `SmallInteger` are no object: the public
+        // nested-class stub's test.
+        GuardedAccess::NestedClass => {
+            assembler.load(Width::Word64, answer, slot);
+            assembler.test_immediate(answer, layout.tag_mask);
+            assembler.jump_if(Condition::NotEqual, decline);
         }
     }
     macro_assembler.assembler().return_();
@@ -1336,8 +1414,14 @@ const _: () = assert!(crate::mixin::DispatchId::NONE.bits() == 0);
 /// or a ByteArray's row, the element its index, in the send's slot 0,
 /// names -- read, or written with the value in slot 1 and the value
 /// answered -- once the receiver and the index are checked as the row's
-/// leaf checks them; for a `Float` row, its operation on the receiver
-/// and, for a binary one, the argument in slot 0 (`floats::emit`).
+/// leaf checks them; for an Array's and a String's `size`, its element
+/// count or its code points, and for a String's `at:`, the code point its
+/// index in slot 0 names; for a `Float` row, its operation on the receiver
+/// and, for a binary one, the argument in slot 0 (`floats::emit`); for
+/// `value:sameAs:ifFail:`, whether a `nil`, `true` or `false` receiver
+/// equals the argument in slot 0 (`MacroAssembler::constant_identity`);
+/// for a `SmallInteger` row, its operation on the receiver and, but for
+/// `abs`, the argument in slot 0 (`MacroAssembler::small_integer_operation`).
 /// Every other case continues at `mirror_method` with the row's number
 /// in the field's role, so that the row's leaf decides it. `registers` are three
 /// registers it may clobber: none is the receiver's, the field's or the
@@ -1356,10 +1440,9 @@ fn emit_row_stub(
     let (entry, fallback) = (assembler.label(), assembler.label());
     assembler.bind(entry);
     assembler.enter_called();
-    // A unary operation's send has no slot 0, so its stub reads none.
-    // Only a float stub's row has one (`every_row_with_a_float_operation_has_the_float_stub`).
+    // A unary row's send has no slot 0, so its stub reads none.
     let float_operation = FloatOperation::of_primitive(MIRROR[row].primitive);
-    if float_operation.is_none_or(|operation| operation.argument_count() > 0) {
+    if MIRROR[row].leaf_arity() > 0 {
         assembler.load(Width::Word64, index, argument_slot(roles, 0));
     }
     match (stub, float_operation) {
@@ -1401,6 +1484,15 @@ fn emit_row_stub(
             assembler.shift_right_logical(spare, layout.tag_bits);
             assembler.store(Width::Byte, word_at(element), spare);
         }
+        (RowStub::CollectionSize, _) => {
+            macro_assembler.load_array_size(receiver, answer, fallback);
+        }
+        (RowStub::StringSize, _) => {
+            macro_assembler.load_string_size(receiver, answer, fallback);
+        }
+        (RowStub::StringAt, _) => {
+            macro_assembler.load_code_point(receiver, index, (element, answer), fallback);
+        }
         (RowStub::Float, None) => {
             unreachable!("internal: a row with a float stub is a float operation's");
         }
@@ -1416,6 +1508,60 @@ fn emit_row_stub(
                 spare: element,
             };
             floats::emit(macro_assembler, operation, registers, fallback);
+        }
+        // In the three comparisons the argument is in the index's
+        // register; a decline writes only the answer's, the element's and
+        // the spare's -- and, for `ConstantIdentity`, the idiom scratch
+        // register -- none of which `mirror_method` reads before it writes
+        // it.
+        (RowStub::ConstantIdentity, _) => {
+            macro_assembler.constant_identity(
+                (receiver, index, answer),
+                (element, spare),
+                fallback,
+            );
+        }
+        (RowStub::Identical, _) => {
+            macro_assembler.object_identity((receiver, index, answer), (element, spare), fallback);
+        }
+        (RowStub::SymbolEquals, _) => {
+            macro_assembler.symbol_equality((receiver, index, answer), (element, spare), fallback);
+        }
+        // The receiver is copied into the answer's register, the
+        // division's dividend; the argument is in the index's, the shift's
+        // count, and the element's is the division's remainder. A decline
+        // writes only those, the spare's and the idiom scratch register,
+        // none of which `mirror_method` reads before it writes it: it reads
+        // the argument from its slot.
+        (RowStub::Integer, _) => {
+            let operation = IntegerRowOperation::of_primitive(MIRROR[row].primitive)
+                .expect("internal: a row with an integer stub is an integer operation's");
+            debug_assert_eq!(operation.argument_count(), MIRROR[row].leaf_arity());
+            debug_assert!(
+                answer == roles.dividend
+                    && index == roles.shift_count
+                    && element == roles.remainder,
+                "internal: the integer stub's registers are where the encoder fixes them"
+            );
+            let registers = IntegerRegisters {
+                left: answer,
+                right: index,
+                remainder: element,
+                first_spare: roles.idiom_scratch,
+                second_spare: spare,
+            };
+            macro_assembler.assembler().move_register(answer, receiver);
+            let result = macro_assembler.small_integer_operation(
+                SmallIntegerOperation::Row(operation),
+                registers,
+                KnownSmallIntegers::default(),
+                &mut |macro_assembler, condition| {
+                    macro_assembler.assembler().jump_if(condition, fallback);
+                },
+            );
+            if result != answer {
+                macro_assembler.move_register(answer, result);
+            }
         }
     }
     let assembler = macro_assembler.assembler();

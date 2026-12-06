@@ -29,6 +29,7 @@ use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{CompactInstruction, CompiledCode, Instruction};
 use crate::heap::{ActivationReference, ArgumentSlots, Word, register_number};
 use crate::interpreter::inline_cache::{self, MissAnswer};
+use crate::interpreter::instantiate::FeedbackSlot;
 use crate::interpreter::locals::receiver_keeps_entered_level;
 use crate::interpreter::mirror::{self, MachineMirrorAnswer};
 use crate::interpreter::{Arguments, Mutator, Step, StepArguments};
@@ -39,11 +40,11 @@ use crate::trace_events::profile::Noted;
 use crate::types::Value;
 use crate::vm::{
     allocate_instance_into, argument_window, initialize_slot, load_enclosing_object_into,
-    load_literal_into, make_future_into,
+    load_literal_into, load_wide_literal_into, make_future_into,
 };
 
 use super::cut::{cut, cut_frame};
-use super::macro_assembler::LeafIndex;
+use super::macro_assembler::{LeafIndex, Spend};
 use super::materialize;
 
 /// The leaves, each by its index in `table`.
@@ -105,6 +106,9 @@ pub(crate) enum Leaf {
     /// Records the optimization request of a body whose budget ran out,
     /// or points its spend at its row (`budget`).
     Budget = 19,
+    /// The budget leaf for the spend at a body's entry, where the frame
+    /// stands at no loop's backward jump (`entry_budget`).
+    EntryBudget = 20,
 }
 
 impl Leaf {
@@ -114,7 +118,7 @@ impl Leaf {
     }
 
     /// Every leaf, in index order.
-    const ALL: [Leaf; 20] = [
+    const ALL: [Leaf; 21] = [
         Leaf::Step,
         Leaf::Miss,
         Leaf::MaterializeFrame,
@@ -135,6 +139,7 @@ impl Leaf {
         Leaf::GrowStack,
         Leaf::Twin,
         Leaf::Budget,
+        Leaf::EntryBudget,
     ];
 
     /// The leaf's name, as a machine-code listing names a call of it:
@@ -161,6 +166,7 @@ impl Leaf {
             Leaf::GrowStack => "grow-stack",
             Leaf::Twin => "twin",
             Leaf::Budget => "budget",
+            Leaf::EntryBudget => "entry-budget",
         }
     }
 
@@ -181,7 +187,7 @@ const _: () = {
         assert!(Leaf::ALL[index] as usize == index);
         index += 1;
     }
-    assert!(Leaf::Budget as usize + 1 == Leaf::ALL.len());
+    assert!(Leaf::EntryBudget as usize + 1 == Leaf::ALL.len());
 };
 
 /// `leaf`, behind the count every call through the table takes
@@ -201,7 +207,7 @@ macro_rules! counted {
 /// The leaves, in `Leaf` order, each counted and handed the mutator the
 /// code was entered with: one table for the process, a constant the
 /// compiler promotes to a static, so that no entry builds it.
-pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
+pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] {
     // Each cast on its own: an array's elements meet at one type only by
     // the first element's, and a fn item generic over the mutator's brand
     // does not meet the pointer of one brand that way.
@@ -226,6 +232,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
         counted!(grow_stack),
         counted!(twin),
         counted!(budget),
+        counted!(entry_budget),
     ]
 }
 
@@ -239,7 +246,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
 /// and no inner function called from a second place, which the compiler
 /// would no longer inline into them. The miss leaf, whose count needs
 /// what its decision found, is a copy of its own instead.
-pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] {
+pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] {
     &[
         counting::<{ Leaf::Step as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counted!(counting_miss),
@@ -261,6 +268,7 @@ pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 20] 
         counting::<{ Leaf::GrowStack as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::Twin as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::Budget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::EntryBudget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
     ]
 }
 
@@ -321,7 +329,7 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
         Leaf::CutFrame => (ProfileKind::CutFrame, None),
         Leaf::GrowStack => (ProfileKind::GrowStack, None),
         Leaf::Twin => (ProfileKind::Twin, None),
-        Leaf::Budget => (ProfileKind::Budget, None),
+        Leaf::Budget | Leaf::EntryBudget => (ProfileKind::Budget, None),
         // Counted after the leaf, by what it answered.
         Leaf::Allocate | Leaf::Remember => return None,
         Leaf::Miss => unreachable!("internal: the miss leaf counts in its own copy"),
@@ -497,7 +505,9 @@ fn step_in(
             activation,
             register_base,
             u16::from(destination),
-            body.literal(usize::from(literal)),
+            &code,
+            usize::from(literal),
+            false,
         )
         .is_ok(),
         CompactInstruction::InitializeSlot { source, own_index } => initialize_slot(
@@ -540,9 +550,16 @@ fn step_in(
             Instruction::LoadLiteral {
                 destination,
                 literal,
-            } => {
-                load_literal_into(mutator, activation, register_base, *destination, literal).is_ok()
-            }
+            } => load_wide_literal_into(
+                mutator,
+                activation,
+                register_base,
+                *destination,
+                literal,
+                program_counter,
+                false,
+            )
+            .is_ok(),
             Instruction::InitializeSlot { source, own_index } => {
                 initialize_slot(mutator, activation, register_base, *source, *own_index).is_ok()
             }
@@ -642,12 +659,24 @@ fn initializer_in(
     let slots = |argument_base: u16, sources: &[u16]| {
         ArgumentSlots::new(register_base, argument_base, register_number(sources.len()))
     };
-    let (decided, placed) = match code.instruction(program_counter) {
+    let instruction = code.instruction(program_counter);
+    let Some(call_site) = instruction.feedback_site() else {
+        unreachable!("internal: the initializer leaf is handed {instruction:?}");
+    };
+    // The cell machine code read before it called the leaf, which the
+    // decision fills or reads as the interpreter's does.
+    let slot = FeedbackSlot::of_activation(&mutator.heap, activation, call_site);
+    let (decided, placed) = match instruction {
         Instruction::InitializeInstance { instance, .. } => {
             let instance = mutator.heap.register(register_base, instance);
             let arguments = ArgumentSlots::new(register_base, 0, code.argument_count);
             (
-                mutator.initialize_instance(activation, instance, Arguments::Slots(arguments)),
+                mutator.initialize_instance(
+                    activation,
+                    instance,
+                    Arguments::Slots(arguments),
+                    slot,
+                ),
                 code.argument_count,
             )
         }
@@ -660,11 +689,12 @@ fn initializer_in(
         } => {
             let arguments = slots(argument_base, &argument_sources);
             (
-                mutator.decide_superclass_initializer(
+                mutator.decide_superclass_initializer_cached(
                     activation,
                     steps,
                     selector,
                     Arguments::Slots(arguments),
+                    slot,
                 ),
                 arguments.count(),
             )
@@ -677,10 +707,11 @@ fn initializer_in(
         } => {
             let arguments = slots(argument_base, &argument_sources);
             (
-                mutator.decide_applied_level_initializer(
+                mutator.decide_applied_level_initializer_cached(
                     activation,
                     steps,
                     Arguments::Slots(arguments),
+                    slot,
                 ),
                 arguments.count(),
             )
@@ -725,12 +756,28 @@ fn initializer_in(
                 return 0;
             }
             let base = mutator.feedback_base_for(&code);
-            jit::note_entry_by_call(&mut mutator.jit, &code, base, None);
+            let literal_base = mutator.heap.literal_base(&code);
+            jit::note_entry_by_call(&mut mutator.jit, &code, base, literal_base, None);
             jit::after_compile_trigger_in_leaf(mutator);
             let Some(address) = jit::machine_entry_address(&mutator.jit, &code, base, None) else {
                 return 0;
             };
-            mutator.heap.hand_machine_initializer(receiver, level, body);
+            // The body may have been compiled since its cell was written:
+            // the next invocation then calls it from the cell.
+            if let Some(index) = slot.index() {
+                mutator.caches.refresh_initializer_cell(index, &mutator.jit);
+            }
+            // The verification of the body's run of `CheckAppliedClause`,
+            // decided afresh at every leaf invocation, a record's hit
+            // included: `Step` does not carry the record's bit, and the
+            // leaf's path is the cold one (`dispatch.md`, "The initializer
+            // cell").
+            let clauses_verified =
+                matches!(body, crate::interpreter::instantiate::InitializerBody::Full)
+                    && mutator.clauses_verified(level, &code);
+            mutator
+                .heap
+                .hand_machine_initializer(receiver, level, body, clauses_verified);
             address
         }
         _ => 0,
@@ -790,7 +837,14 @@ fn forcing_in(
             ..
         } => {
             let base = mutator.feedback_base_for(&method.code);
-            jit::note_entry_by_call(&mut mutator.jit, &method.code, base, Some(&method));
+            let literal_base = mutator.heap.literal_base(&method.code);
+            jit::note_entry_by_call(
+                &mut mutator.jit,
+                &method.code,
+                base,
+                literal_base,
+                Some(&method),
+            );
             jit::after_compile_trigger_in_leaf(mutator);
             let key = jit::entry_key(&mutator.heap, &method.code, receiver, Some(defining_class));
             let Some(address) = jit::machine_entry_address(&mutator.jit, &method.code, base, key)
@@ -1183,11 +1237,26 @@ fn twin(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// the exit that follows (`stubs::ExitKind::BudgetSpent`), whose walk up
 /// the stack (`jit::find_recompilee`) reads activations a leaf may not.
 fn budget(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    spent(mutator, arguments, Spend::BackJump)
+}
+
+/// The budget leaf for the spend at a body's entry
+/// (`Spend::Entry`): `budget`'s, but that the frame stands at no loop's
+/// backward jump, so that a run-out that finds the frame's copy
+/// installed asks for no switch into it, which only a backward jump
+/// makes (`jit::budget_spent`).
+fn entry_budget(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    spent(mutator, arguments, Spend::Entry)
+}
+
+/// The budget leaves' one body, for a spend that stands where `spend`
+/// says.
+fn spent(mutator: &mut Mutator<'_>, arguments: [u64; 3], spend: Spend) -> u64 {
     let [spent_from, frame_address, code_address] = arguments;
     let Ok(code_address) = usize::try_from(code_address) else {
         unreachable!("internal: an address fits the pointer width");
     };
-    if jit::budget_spent(mutator, spent_from, frame_address, code_address) {
+    if jit::budget_spent(mutator, spent_from, frame_address, code_address, spend) {
         REFUSED
     } else {
         DONE

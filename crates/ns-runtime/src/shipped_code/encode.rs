@@ -393,10 +393,14 @@ impl Out {
             outer_reach: _,
             addresses_own_slots: _,
             unwind_marker,
+            inlined_lifetimes,
             source,
             // A heap's answer, valid only in that heap; the decoded body
             // starts with none.
             code_id_cache: _,
+            // A heap's answer, valid only in that heap; the decoded body
+            // starts with none, and its literals are made afresh.
+            literal_base_cache: _,
             // What the collector asked of the body; the decoded body asks
             // afresh.
             tainted_sets: _,
@@ -426,6 +430,13 @@ impl Out {
         self.option(unwind_marker.as_ref(), |out, marker| {
             out.unwind_marker(*marker);
         });
+        self.length(inlined_lifetimes.len());
+        for lifetime in inlined_lifetimes {
+            self.u16(lifetime.registers.start);
+            self.u16(lifetime.registers.end);
+            self.u32(lifetime.instructions.start);
+            self.u32(lifetime.instructions.end);
+        }
         self.span(*source);
         self.length(instructions.len());
         for instruction in &instructions {
@@ -762,10 +773,12 @@ impl Out {
             Instruction::InitializeInstance {
                 instance,
                 destination,
+                call_site,
             } => {
                 self.u8(33);
                 self.u16(*instance);
                 self.u16(*destination);
+                self.call_site(*call_site);
             }
             Instruction::CompleteInstance { instance } => {
                 self.u8(34);
@@ -782,6 +795,7 @@ impl Out {
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => {
                 self.u8(36);
                 self.u16(*steps);
@@ -789,18 +803,21 @@ impl Out {
                 self.u16(*argument_base);
                 self.registers(argument_sources);
                 self.u16(*destination);
+                self.call_site(*call_site);
             }
             Instruction::InitializeAppliedLevel {
                 steps,
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => {
                 self.u8(37);
                 self.u16(*steps);
                 self.u16(*argument_base);
                 self.registers(argument_sources);
                 self.u16(*destination);
+                self.call_site(*call_site);
             }
         }
     }

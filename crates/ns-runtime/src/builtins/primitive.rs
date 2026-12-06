@@ -1051,9 +1051,14 @@ impl MachineCall {
 /// row through (`MachineCall::Stub`): the row's leaf for the case it
 /// answers most -- a receiver of its format and a `SmallInteger` index
 /// in range, and for `at:put:` on a ByteArray a byte to store; a `Float`
-/// operation's operands it takes -- in machine code
-/// (`jit::targets::assemble_accessor_stubs`). Each row marked with one
-/// has a stub of its own (`row_stub_index`).
+/// operation's operands it takes; a `nil`, `true` or `false` receiver
+/// of `=` and an argument that is no future and no object of the
+/// receiver's application (its dispatch id); `Object>>==` and a Symbol's
+/// `=` with an argument that is no future; an Array's size, a String's or
+/// a Symbol's, and a String's code point at an index in range; a
+/// `SmallInteger`'s bit operations, `\\` and `abs` of `SmallInteger`s
+/// whose result is one -- in machine code (`jit::targets::assemble_accessor_stubs`). Each row marked
+/// with one has a stub of its own (`row_stub_index`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowStub {
     /// An Array's `at:` (`collections::element_at`).
@@ -1063,12 +1068,51 @@ pub enum RowStub {
     ArrayAtPut,
     /// A ByteArray's `at:` (`bytes::element_at`).
     ByteArrayAt,
+    /// An Array's `size` (`collections::size`): its element count, read
+    /// from the header (`MacroAssembler::load_array_size`).
+    CollectionSize,
+    /// A String's or a Symbol's `size`, a byte string's or a wide one's
+    /// (`builtins::text`'s `Size` arm): its code points, counted from the
+    /// header (`MacroAssembler::load_string_size`).
+    StringSize,
+    /// A String's or a Symbol's `at:` (`builtins::text`'s `ElementAt`
+    /// arm): the code point a `SmallInteger` index from 1 to its size
+    /// names, as the `SmallInteger` the leaf answers, which allocates
+    /// nothing (`MacroAssembler::load_code_point`); every other index is
+    /// the leaf's, which raises.
+    StringAt,
     /// A ByteArray's `at:put:` (`bytes::element_at_put`).
     ByteArrayAtPut,
     /// The `Float` operation the row's primitive is
     /// (`jit::float_operations::FloatOperation::of_primitive`), its result boxed inline
     /// (`builtins::numbers`' `float`, `integer` and `tower`).
     Float,
+    /// The `SmallInteger` operation the row's primitive is
+    /// (`jit::integer_operations::IntegerRowOperation::of_primitive`): a
+    /// bit operation, `\\` or `abs` of `SmallInteger` operands whose
+    /// result is a `SmallInteger`, as `builtins::numbers::integer` computes
+    /// it (`MacroAssembler::small_integer_operation`); a `LargeInteger`, any
+    /// other operand, a future, a shift count below 0 or past 63 for `<<`,
+    /// below 0 for `>>`, a shift out of the range, a zero divisor and the
+    /// smallest `SmallInteger`'s `abs` are the leaf's.
+    Integer,
+    /// `Value>>=` with a `nil`, `true` or `false` receiver, decided as
+    /// `builtins::value`'s `constant_identity` decides it before the walk
+    /// (`MacroAssembler::constant_identity`); a future and an object of
+    /// the receiver's application -- its header guard the receiver's
+    /// dispatch id, as `UndefinedObject new`'s is -- are the leaf's.
+    ConstantIdentity,
+    /// `Object>>==`, decided as `builtins::object_class`'s `identical`
+    /// decides it (`MacroAssembler::object_identity`): the same word is
+    /// identical, two different words are not; a future on either side is
+    /// the leaf's.
+    Identical,
+    /// `Symbol>>=` with a Symbol receiver, decided as `builtins::text`'s
+    /// `Equal` arm decides it (`MacroAssembler::symbol_equality`): the same
+    /// word is equal, every other word -- a String of the same text
+    /// included -- is not, a Symbol being canonical; a receiver that is
+    /// no Symbol and a future argument are the leaf's.
+    SymbolEquals,
 }
 
 /// How many rows have a stub of their own (`MachineCall::Stub`).
@@ -1171,12 +1215,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: answers the receiver's class, an identity, the identity hash --
     // drawn once and kept -- or a new String, or declines for a future, having
-    // written nothing (`builtins::object_class`).
-    leaf(mirror(
-        "object:identicalTo:ifFail:",
-        "==",
-        Primitive::Object(ObjectPrimitive::Identical),
-    )),
+    // written nothing (`builtins::object_class`). Its stub answers every
+    // identity but a future's, `Object>>==`'s.
+    stubbed(
+        mirror(
+            "object:identicalTo:ifFail:",
+            "==",
+            Primitive::Object(ObjectPrimitive::Identical),
+        ),
+        RowStub::Identical,
+    ),
     // Leaf: answers the receiver's class, an identity, the identity hash --
     // drawn once and kept -- or a new String, or declines for a future, having
     // written nothing (`builtins::object_class`).
@@ -1205,12 +1253,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     // on a work stack of their own, bounded, allocate no object, send
     // nothing, and decline -- for a shape they do not serve, or a future --
     // or refuse an instance under construction, having written nothing
-    // (`builtins::value`).
-    leaf(mirror(
-        "value:sameAs:ifFail:",
-        "=",
-        Primitive::Value(ValuePrimitive::SameAs),
-    )),
+    // (`builtins::value`). Its stub answers a `nil`, `true` or `false`
+    // receiver's comparison, `Value>>==`'s commonest.
+    stubbed(
+        mirror(
+            "value:sameAs:ifFail:",
+            "=",
+            Primitive::Value(ValuePrimitive::SameAs),
+        ),
+        RowStub::ConstantIdentity,
+    ),
     // Leaf: as `value:sameAs:ifFail:`.
     leaf(mirror(
         "valueHash:ifFail:",
@@ -1338,12 +1390,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
-    // (`builtins::numbers`).
-    leaf(mirror(
-        "integerAbsolute:ifFail:",
-        "abs",
-        Primitive::Integer(IntegerPrimitive::Absolute),
-    )),
+    // (`builtins::numbers`). Its stub answers every `SmallInteger` but the
+    // smallest.
+    stubbed(
+        mirror(
+            "integerAbsolute:ifFail:",
+            "abs",
+            Primitive::Integer(IntegerPrimitive::Absolute),
+        ),
+        RowStub::Integer,
+    ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`).
@@ -1575,12 +1631,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
-    // every error write nothing (`builtins::text`).
-    leaf(mirror(
-        "stringSize:ifFail:",
-        "size",
-        Primitive::String(StringPrimitive::Size),
-    )),
+    // every error write nothing (`builtins::text`). Its stub answers a
+    // String's and a Symbol's size, `String>>size`'s.
+    stubbed(
+        mirror(
+            "stringSize:ifFail:",
+            "size",
+            Primitive::String(StringPrimitive::Size),
+        ),
+        RowStub::StringSize,
+    ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
     // every error write nothing (`builtins::text`).
@@ -1631,12 +1691,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
-    // every error write nothing (`builtins::text`).
-    leaf(mirror(
-        "symbol:equals:ifFail:",
-        "=",
-        Primitive::Symbol(SymbolPrimitive::Equal),
-    )),
+    // every error write nothing (`builtins::text`). Its stub answers a
+    // Symbol's comparison with every argument but a future, `Symbol>>=`'s.
+    stubbed(
+        mirror(
+            "symbol:equals:ifFail:",
+            "=",
+            Primitive::Symbol(SymbolPrimitive::Equal),
+        ),
+        RowStub::SymbolEquals,
+    ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
     // every error write nothing (`builtins::text`).
@@ -1655,12 +1719,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads or allocates an Array, and stores into one, through the
     // write barrier, only once the index or the range is checked, so that a
-    // decline and every error write nothing (`builtins::collections`).
-    leaf(mirror(
-        "collectionSize:ifFail:",
-        "size",
-        Primitive::Collection(CollectionPrimitive::Size),
-    )),
+    // decline and every error write nothing (`builtins::collections`). Its
+    // stub answers an Array's size, `Array>>size`'s.
+    stubbed(
+        mirror(
+            "collectionSize:ifFail:",
+            "size",
+            Primitive::Collection(CollectionPrimitive::Size),
+        ),
+        RowStub::CollectionSize,
+    ),
     // Leaf: reads or allocates an Array, and stores into one, through the
     // write barrier, only once the index or the range is checked, so that a
     // decline and every error write nothing (`builtins::collections`).
@@ -1921,12 +1989,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
-    // (`builtins::numbers`).
-    leaf(mirror(
-        "integer:modulo:ifFail:",
-        "\\\\",
-        Primitive::Integer(IntegerPrimitive::Modulo),
-    )),
+    // (`builtins::numbers`). Its stub answers two `SmallInteger`s whose
+    // result is one.
+    stubbed(
+        mirror(
+            "integer:modulo:ifFail:",
+            "\\\\",
+            Primitive::Integer(IntegerPrimitive::Modulo),
+        ),
+        RowStub::Integer,
+    ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`).
@@ -1937,12 +2009,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
-    // (`builtins::numbers`).
-    leaf(mirror(
-        "integer:bitAnd:ifFail:",
-        "bitAnd:",
-        Primitive::Integer(IntegerPrimitive::BitAnd),
-    )),
+    // (`builtins::numbers`). Its stub answers two `SmallInteger`s whose
+    // result is one.
+    stubbed(
+        mirror(
+            "integer:bitAnd:ifFail:",
+            "bitAnd:",
+            Primitive::Integer(IntegerPrimitive::BitAnd),
+        ),
+        RowStub::Integer,
+    ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`).
@@ -2009,12 +2085,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
-    // (`builtins::numbers`).
-    leaf(mirror(
-        "integer:bitOr:ifFail:",
-        "bitOr:",
-        Primitive::Integer(IntegerPrimitive::BitOr),
-    )),
+    // (`builtins::numbers`). Its stub answers two `SmallInteger`s whose
+    // result is one.
+    stubbed(
+        mirror(
+            "integer:bitOr:ifFail:",
+            "bitOr:",
+            Primitive::Integer(IntegerPrimitive::BitOr),
+        ),
+        RowStub::Integer,
+    ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`).
@@ -2025,12 +2105,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
-    // (`builtins::numbers`).
-    leaf(mirror(
-        "integer:bitXor:ifFail:",
-        "bitXor:",
-        Primitive::Integer(IntegerPrimitive::BitXor),
-    )),
+    // (`builtins::numbers`). Its stub answers two `SmallInteger`s whose
+    // result is one.
+    stubbed(
+        mirror(
+            "integer:bitXor:ifFail:",
+            "bitXor:",
+            Primitive::Integer(IntegerPrimitive::BitXor),
+        ),
+        RowStub::Integer,
+    ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`).
@@ -2041,12 +2125,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
-    // (`builtins::numbers`).
-    leaf(mirror(
-        "integer:shiftLeft:ifFail:",
-        "<<",
-        Primitive::Integer(IntegerPrimitive::ShiftLeft),
-    )),
+    // (`builtins::numbers`). Its stub answers two `SmallInteger`s whose
+    // result is one.
+    stubbed(
+        mirror(
+            "integer:shiftLeft:ifFail:",
+            "<<",
+            Primitive::Integer(IntegerPrimitive::ShiftLeft),
+        ),
+        RowStub::Integer,
+    ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`).
@@ -2065,12 +2153,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     )),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
-    // (`builtins::numbers`).
-    leaf(mirror(
-        "integer:shiftRight:ifFail:",
-        ">>",
-        Primitive::AnyInteger(AnyIntegerPrimitive::ShiftRight),
-    )),
+    // (`builtins::numbers`). Its stub answers two `SmallInteger`s whose
+    // result is one.
+    stubbed(
+        mirror(
+            "integer:shiftRight:ifFail:",
+            ">>",
+            Primitive::AnyInteger(AnyIntegerPrimitive::ShiftRight),
+        ),
+        RowStub::Integer,
+    ),
     // Leaf: reads its operands and allocates at most the number or the String
     // it answers; a decline and every error write nothing
     // (`builtins::numbers`).
@@ -2116,12 +2208,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
-    // every error write nothing (`builtins::text`).
-    leaf(mirror(
-        "string:at:ifFail:",
-        "at:",
-        Primitive::String(StringPrimitive::ElementAt),
-    )),
+    // every error write nothing (`builtins::text`). Its stub answers the
+    // code point an index in range names, `String>>at:`'s.
+    stubbed(
+        mirror(
+            "string:at:ifFail:",
+            "at:",
+            Primitive::String(StringPrimitive::ElementAt),
+        ),
+        RowStub::StringAt,
+    ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
     // every error write nothing (`builtins::text`).

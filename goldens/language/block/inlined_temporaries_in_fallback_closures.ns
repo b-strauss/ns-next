@@ -1,0 +1,109 @@
+/// An inlined conditional whose receiver is not a Boolean sends the real
+/// message with real closures made of its arms (§5.1.8), which the
+/// receiver may keep and run once the evaluation that made them is over.
+/// Such a closure reads and writes the temporaries of that evaluation,
+/// never of a later one, whether they are the arm's own or those of a
+/// loop body the compiler inlined around it.
+///
+/// The keeper runs each block it is given at once and keeps it.
+/// readAndWrite: each turn's arm adds 100 to that turn's temporary and
+/// answers it; run again after the loop, each adds 100 more to its own:
+/// 100 101 102, then 200 201 202. ownTemporaries: each kept arm counts
+/// its own temporary, fresh at each run: 1 1. loopInAnArm: the kept arm's
+/// inlined loop makes a block per turn over that turn's temporary, and
+/// running the arm again makes three more: 0 1 2 0 1 2.
+class InlinedTemporariesInFallbackClosures = Object new (
+  |
+    transcript ::= nil.
+    private List ::= nil.
+  |
+) (
+  class Keeper = Object new (
+    |
+      public kept = List new.
+    |
+  ) (
+    public ifTrue: block = (
+      kept add: block.
+      ^block value.
+    )
+
+    public and: block = (
+      kept add: block.
+      ^block value.
+    )
+
+    public runKept = (
+      ^kept collect: [:each | each value].
+    )
+  )
+
+  readAndWrite: keeper = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        seen ::= turn.
+      |
+      transcript
+          show: (keeper ifTrue: [seen:: seen + 100]) printString;
+          show: ' '.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  ownTemporaries: keeper = (
+    keeper and: [
+      |
+        count ::= 0.
+      |
+      count:: count + 1.
+    ].
+  )
+
+  loopInAnArm: keeper blocks: blocks = (
+    keeper ifTrue: [
+      |
+        turn ::= 0.
+      |
+      [turn < 3] whileTrue: [
+        |
+          seen = turn.
+        |
+        blocks add: [seen].
+        turn:: turn + 1.
+      ].
+    ].
+  )
+
+  show: values = (
+    values do: [:each |
+      transcript
+          show: each printString;
+          show: ' '.
+    ].
+    transcript newLine.
+  )
+
+  public main: platform args: arguments = (
+    |
+      keeper
+      blocks
+    |
+    transcript:: platform transcript.
+    List:: platform collections List.
+    keeper:: Keeper new.
+    self readAndWrite: keeper.
+    self show: keeper runKept.
+    keeper:: Keeper new.
+    self ownTemporaries: keeper.
+    self show: keeper runKept.
+    keeper:: Keeper new.
+    blocks:: List new.
+    self loopInAnArm: keeper blocks: blocks.
+    keeper runKept.
+    self show: (blocks collect: [:each | each value]).
+  )
+)

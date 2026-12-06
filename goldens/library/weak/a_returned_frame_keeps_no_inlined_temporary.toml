@@ -1,0 +1,5 @@
+rules = ["runtime.memory.weak", "vm.compiler.inlined-temporaries-fresh"]
+stdout = '''
+nil
+an Object
+'''

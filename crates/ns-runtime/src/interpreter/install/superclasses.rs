@@ -399,6 +399,7 @@ impl<'gc> Mutator<'gc> {
         if !written {
             unreachable!("internal: a re-parented class is a class object");
         }
+        self.heap.debug_check_class_chain(class);
         new
     }
 

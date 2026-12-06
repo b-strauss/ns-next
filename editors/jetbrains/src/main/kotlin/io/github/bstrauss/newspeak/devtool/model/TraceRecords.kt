@@ -235,8 +235,9 @@ data class ScopeParent(val scope: Int, val at: Int)
 data class Scope @JvmOverloads constructor(val scope: Int, val body: Int, val parent: ScopeParent?, val lines: List<String> = emptyList())
 
 /**
- * An install's machine code: its [tier] (`baseline`, `twin` or
- * `optimized`), an optimized copy's [key] and [entered] application, the
+ * An install's machine code: its [tier] (`baseline`, `twin`, `optimized`
+ * or `optimized-twin`, the optimized copy's twin a reified frame runs), an
+ * optimized copy's and its twin's [key] and [entered] application, the
  * address it was installed at, its [base], null where a record does not
  * give it, its size in [bytes], its instructions, data words and scopes,
  * and the offset [mark]ed, null in a trace.

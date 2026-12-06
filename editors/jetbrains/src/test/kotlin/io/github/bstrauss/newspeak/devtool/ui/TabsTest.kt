@@ -55,12 +55,15 @@ class TabsTest : BasePlatformTestCase() {
         assertEquals(1269, optimized.optimizedBytes)
         assertEquals(2816, optimized.baselineBytes)
         assertEquals(0, optimized.twinBytes)
+        assertEquals(0, optimized.optimizedTwinBytes)
     }
 
     fun testMethodsShowTheBytesOfEveryTier() {
         val run = fixtureRun(
             eventLine(3, "compile", "compiled-twin", ""","bytes":1800"""),
             """{"kind":"code","body":3,"tier":"twin","key":null,"entered":null,"architecture":"x64","base":4096,"bytes":1900,"instructions":[],"data":[],"scopes":[],"mark":null}""",
+            eventLine(3, "optimize", "optimized-twin", ""","key":null,"entered":null,"bytes":2400"""),
+            """{"kind":"code","body":3,"tier":"optimized-twin","key":null,"entered":null,"architecture":"x64","base":8192,"bytes":2300,"instructions":[],"data":[],"scopes":[],"mark":null}""",
         )
         val tab = MethodsTab(project, run, testRootDisposable)
         val square = tab.model.items.single { row -> row.name == "Demo>>square:" }
@@ -68,8 +71,10 @@ class TabsTest : BasePlatformTestCase() {
         // The largest of the twin's installs, whether an event or a listing tells of it.
         assertEquals(1900, square.twinBytes)
         assertEquals(0, square.optimizedBytes)
+        // The optimized twin is a tier of its own, never counted as the copy's or the baseline twin's.
+        assertEquals(2400, square.optimizedTwinBytes)
         val columns = (0 until tab.model.columnCount).map { index -> tab.model.getColumnName(index) }
-        assertEquals(listOf("Baseline bytes", "Twin bytes", "Optimized bytes"), columns.subList(5, 8))
+        assertEquals(listOf("Baseline bytes", "Twin bytes", "Optimized bytes", "Optimized twin bytes"), columns.subList(5, 9))
     }
 
     fun testMethodsListABodyTheRunDidNotDescribe() {

@@ -183,6 +183,7 @@ impl<'gc> Mutator<'gc> {
             })
             .collect();
         let stale = self.stale_after(&prepared, &old_applications);
+        self.heap.begin_commit_changes();
         self.replace_versions(&prepared);
         // Each module declared from source joins the heap with its tree of
         // ids, its text its current text, as a module's load registers it.
@@ -280,13 +281,20 @@ impl<'gc> Mutator<'gc> {
         // epoch tells a commit so, and the one cached is dropped.
         self.install_epoch += 1;
         self.prepared_install = None;
+        // The class objects the commit changed in place are judged afresh
+        // with their applications' others. Every initializer cell was
+        // vacated by the scrub above (`forget_stale`), so a judgement that
+        // differs from the one a cell was filled under finds none filled.
+        self.heap.rejudge_changed_applications();
+        self.vacate_for_irregular_applications();
         // The install stress mode: every entry the scoped vacate kept is
         // what a lookup decides now, and every cell still copies its entry.
         #[cfg(debug_assertions)]
         if self.stress_install {
             let checked = self
                 .verify_caches_against_lookups()
-                .and_then(|()| self.caches.verify_cells(&self.heap, &self.jit));
+                .and_then(|()| self.caches.verify_cells(&self.heap, &self.jit))
+                .and_then(|()| self.heap.verify_regular_applications());
             if let Err(problem) = checked {
                 panic!("internal: after an install, {problem}");
             }
@@ -717,6 +725,7 @@ impl<'gc> Mutator<'gc> {
             if !self.heap.class_install_application(class, Rc::clone(&new)) {
                 unreachable!("internal: the walk collects class objects");
             }
+            self.heap.debug_check_class_chain(class);
             // The applied mixin's code walks out from the named class's
             // context (§6.2), which a re-parenting that gave the named
             // class a body, or took it away, changed.

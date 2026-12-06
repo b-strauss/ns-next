@@ -4,10 +4,11 @@
 //! the safepoint request, which a back edge polls, the depth count and
 //! limit, the end of the activation stack's ordinary room, the
 //! immediates' classes and guards, and what an allocation in machine code
-//! writes and counts -- held in an allocation of their own rather than
-//! inline in the heap (`docs/design/execution.md`, "The machine words").
-//! Eden's top and limit, which machine code bumps in place, lie in an
-//! allocation of `ns-memory`'s, the reservation's own cursor
+//! writes and counts -- held in place outside the heap
+//! (`ns_memory::SharedWords`): in the cage's words page, or apart where
+//! there is no cage (`docs/design/execution.md`, "The machine words";
+//! `memory.md`, "The cage"). Eden's top and limit, which machine code
+//! bumps in place, lie in place too, the reservation's own cursor
 //! (`ns_memory::SharedCursor`), for the same reason.
 //!
 //! # Why apart from the heap
@@ -19,19 +20,15 @@
 //! entry would be a foreign access to the protected reference -- undefined
 //! behaviour as soon as a leaf wrote it, though no processor would notice
 //! and Miri cannot run machine code to say so. So no such word lies in
-//! the mutator's own bytes: the area is an allocation the heap points to,
-//! which no retag of the mutator, the heap or any reference to them
-//! covers.
+//! the mutator's own bytes: the area lies in place, which the heap only
+//! points to, so no retag of the mutator, the heap or any reference to
+//! them covers it.
 //!
-//! The words are atomics behind an `Arc` that this module never lends
-//! mutably (`Arc::get_mut` is never called): Rust reads and writes them
-//! only through shared references to atomics, which assert no uniqueness,
-//! and machine code through the address `address` exposes, derived from
-//! the `Arc`'s own pointer without a reference in between. So no access
-//! from either side invalidates the other's, at any time -- the address
-//! does not even depend on being asked afresh. An `Arc` rather than a
-//! `Box`: a `Box` is retagged as unique wherever it moves, as a `&mut`
-//! is, an `Arc`'s pointer never.
+//! The words are atomics this module never lends mutably: Rust reads and
+//! writes them only through shared references to atomics, and machine
+//! code through the address `address` exposes, derived from the memory's
+//! own pointer -- the argument is `execution.md`'s, "The machine words".
+//! The address does not depend on being asked afresh.
 //!
 //! Atomics, so that a clone can cross to another thread, which may arm
 //! the safepoint request while the mutator runs. The mutator's own
@@ -43,8 +40,8 @@
 //! `SeqCst` read-modify-write (`fetch_or`, `fetch_and`), paired with
 //! `fence` where an ordering beyond the one word is needed.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use ns_memory::SharedWords;
+use std::sync::atomic::Ordering;
 
 /// How many immediates there are: `nil`, `false`, `true`, a `SmallInteger`
 /// and a `Float`, the indexes `Value::immediate_index` answers.
@@ -267,7 +264,7 @@ impl MachineWord {
 
 /// The words the area holds: `MachineWord`'s, and room for the words the
 /// later stages put here, so that adding one moves none.
-const WORD_COUNT: usize = 40;
+pub(super) const WORD_COUNT: usize = 40;
 
 const _: () = assert!(MachineWord::FloatHeader.index() < WORD_COUNT);
 
@@ -276,14 +273,24 @@ const _: () = assert!(MachineWord::FloatHeader.index() < WORD_COUNT);
 /// to write its end, and which may cross to another thread.
 #[derive(Clone)]
 pub(crate) struct MachineWords {
-    words: Arc<[AtomicU64; WORD_COUNT]>,
+    words: SharedWords<WORD_COUNT>,
 }
 
 impl MachineWords {
+    /// Words of their own: a test's, or the JIT's until the heap shares
+    /// its own (`JitState::share_machine_words`).
     pub(crate) fn new() -> MachineWords {
-        let words = MachineWords {
-            words: Arc::new(std::array::from_fn(|_| AtomicU64::new(0))),
-        };
+        MachineWords::with(SharedWords::new())
+    }
+
+    /// The area, in `layout`'s words page when it has one
+    /// (docs/design/memory.md, "The cage").
+    pub(crate) fn new_in(layout: &super::layout::Layout) -> MachineWords {
+        MachineWords::with(layout.machine_words())
+    }
+
+    fn with(words: SharedWords<WORD_COUNT>) -> MachineWords {
+        let words = MachineWords { words };
         words.set(
             MachineWord::UnpointedBudget,
             UNPOINTED_BUDGET.cast_unsigned(),
@@ -293,25 +300,25 @@ impl MachineWords {
 
     #[inline(always)]
     pub(crate) fn get(&self, word: MachineWord) -> u64 {
-        self.words[word.index()].load(Ordering::Relaxed)
+        self.words.words()[word.index()].load(Ordering::Relaxed)
     }
 
     #[inline(always)]
     pub(crate) fn set(&self, word: MachineWord, value: u64) {
-        self.words[word.index()].store(value, Ordering::Relaxed);
+        self.words.words()[word.index()].store(value, Ordering::Relaxed);
     }
 
     /// Sets the bits of `bits` in `word` and answers its previous value:
     /// one indivisible step, so that a bit another thread sets meanwhile
     /// is never lost to this change, nor this one to its.
     pub(crate) fn fetch_or(&self, word: MachineWord, bits: u64) -> u64 {
-        self.words[word.index()].fetch_or(bits, Ordering::SeqCst)
+        self.words.words()[word.index()].fetch_or(bits, Ordering::SeqCst)
     }
 
     /// Clears the bits of `word` that `mask` does not hold and answers its
     /// previous value, indivisibly, as `fetch_or` sets them.
     pub(crate) fn fetch_and(&self, word: MachineWord, mask: u64) -> u64 {
-        self.words[word.index()].fetch_and(mask, Ordering::SeqCst)
+        self.words.words()[word.index()].fetch_and(mask, Ordering::SeqCst)
     }
 
     /// Stores `value` into `word`, sequentially consistent: the debugger's
@@ -319,7 +326,7 @@ impl MachineWords {
     /// `fetch_or` of a request bit, so that the VM's fenced re-read of the
     /// request word orders against both (`Heap::synchronize_depth_limit`).
     pub(crate) fn set_sequentially_consistent(&self, word: MachineWord, value: u64) {
-        self.words[word.index()].store(value, Ordering::SeqCst);
+        self.words.words()[word.index()].store(value, Ordering::SeqCst);
     }
 
     /// A sequentially consistent fence, for one pairing: the VM's store
@@ -337,7 +344,7 @@ impl MachineWords {
     /// at (`jit::stubs::BlockWord::MachineWords`).
     #[cfg(ns_jit)]
     pub(crate) fn address(&self) -> usize {
-        Arc::as_ptr(&self.words).expose_provenance()
+        self.words.address()
     }
 
     /// `word`'s byte offset from the area's address.

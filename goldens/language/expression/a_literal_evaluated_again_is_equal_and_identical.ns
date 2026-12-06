@@ -1,0 +1,49 @@
+/// A String, a Symbol, a `LargeInteger` and a boxed `Float` literal answer
+/// an equal and identical value at every evaluation of their site, a loop's
+/// turns included, and two sites of one text answer equal and identical
+/// values (§5.1.5: string literals are canonicalized value objects; §5.1.6:
+/// two equal symbols are one object; a value's identity is its value). A
+/// literal's `identityHash` is the same at every evaluation.
+class LiteralEvaluatedAgain = () (
+  public main: platform args: arguments = (
+    |
+      first = self string.
+      same ::= true.
+    |
+    1 to: 200 do: [:index |
+      (self string == first) ifFalse: [same:: false].
+      (self symbol == self symbol) ifFalse: [same:: false].
+      (self large == self large) ifFalse: [same:: false].
+      (self float == self float) ifFalse: [same:: false].
+    ].
+    platform transcript
+        show: same printString;
+        newLine;
+        show: ('abc' == 'abc') printString;
+        newLine;
+        show: (#abc == #abc) printString;
+        newLine;
+        show: (self string identityHash = self string identityHash) printString;
+        newLine;
+        show: (self large identityHash = self large identityHash) printString;
+        newLine;
+        show: self string;
+        newLine.
+  )
+
+  string = (
+    ^'abc'.
+  )
+
+  symbol = (
+    ^#abc.
+  )
+
+  large = (
+    ^100000000000000000000.
+  )
+
+  float = (
+    ^1.0e300.
+  )
+)

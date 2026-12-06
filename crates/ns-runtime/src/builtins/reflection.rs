@@ -2159,7 +2159,32 @@ mod tests {
             ) : ()
         "};
 
-    /// `sum_across_a_forward`'s run, of the loaded fixture.
+    /// A sink that keeps the leaf stub's `act` calls the profile counts at
+    /// the slot accessors the forward tests run -- every body but
+    /// `Forwarding>>sumWith:`, whose `Point` and `Wide` are nested-class
+    /// accessors, which a miss sends through the leaf stub too.
+    #[cfg(ns_jit)]
+    struct AccessorActCalls(std::rc::Rc<std::cell::Cell<u64>>);
+
+    #[cfg(ns_jit)]
+    impl crate::TraceSink for AccessorActCalls {
+        fn event(&mut self, event: &crate::TraceEvent) {
+            if let crate::TraceEventKind::Counted { kind, count, .. } = &event.kind
+                && *kind == crate::trace_events::ProfileKind::Act
+                && event
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| !body.name.ends_with(">>sumWith:"))
+            {
+                self.0.set(self.0.get() + count);
+            }
+        }
+    }
+
+    /// `sum_across_a_forward`'s run, of the loaded fixture: the sums of
+    /// its two rounds, and over the second its back edges in machine code,
+    /// its entries resumed there and the leaf stub's `act` calls at the
+    /// slot accessors (`AccessorActCalls`).
     #[cfg(ns_jit)]
     fn run_across_a_forward(
         resolved: &crate::types::ResolvedModule,
@@ -2175,7 +2200,21 @@ mod tests {
         let mirror = the_vm_mirror(&mut interpreter);
         let mut sums = [0; 2];
         let mut before = interpreter.jit_statistics();
-        for sum in &mut sums {
+        let accessor_act_calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        for (round, sum) in sums.iter_mut().enumerate() {
+            if round == 1 {
+                interpreter.set_trace(
+                    crate::TraceSettings {
+                        categories: crate::TraceCategories::default()
+                            .with(crate::TraceCategory::Profile),
+                        filter: crate::TraceFilter::everything(),
+                        printing: crate::Printing::default(),
+                        print_filter: crate::TraceFilter::everything(),
+                        describe_bodies: false,
+                    },
+                    Box::new(AccessorActCalls(std::rc::Rc::clone(&accessor_act_calls))),
+                );
+            }
             before = interpreter.jit_statistics();
             let answer = expect_ok(
                 interpreter.send(
@@ -2196,7 +2235,7 @@ mod tests {
             [
                 after.machine_back_edges - before.machine_back_edges,
                 after.resumed_entries - before.resumed_entries,
-                after.act_leaf_calls - before.act_leaf_calls,
+                accessor_act_calls.get(),
             ],
         )
     }
@@ -2362,6 +2401,62 @@ mod tests {
                 let sum = send(&mut interpreter, subject, "sum");
                 let sum = interpreter.enter(|mutator| render(mutator, mutator.fetch(&sum)));
                 assert_eq!(sum, expected, "{name}: a sum changed");
+            }
+        }
+    }
+
+    /// No row that writes its subject changes a literal's one object: each
+    /// declines or signals for a String, a Symbol, a `LargeInteger` and a
+    /// boxed `Float` a body's literal answered, and the literal answers the
+    /// same object, reading as it was written. A literal is made once per
+    /// row (`bytecode.instruction.load-literal`), so a row that wrote one
+    /// would change what every later evaluation of it answers.
+    // spec: bytecode.instruction.load-literal
+    // spec: semantics.literal.string
+    #[test]
+    fn no_row_writing_its_subject_changes_a_literal() {
+        let source = indoc! {"
+            class Literals = Object new () (
+              public string = (^'abc')
+              public symbol = (^#forward)
+              public large = (^100000000000000000000)
+              public float = (^1.0e300)
+            ) : ()
+        "};
+        let module = ns_syntax::parse(source).expect("the fixture parses");
+        let resolved = match crate::resolve(
+            module,
+            std::rc::Rc::from(source),
+            crate::SourceOrigin::File(std::path::PathBuf::from("literals.ns")),
+        ) {
+            Ok(resolved) => resolved,
+            Err(_) => panic!("the fixture resolves"),
+        };
+        let mut interpreter = Interpreter::bootstrap();
+        let class = interpreter.load_module(&resolved);
+        let fixture = expect_ok(interpreter.instantiate(&class, &[]), "Literals new");
+        let one = interpreter.stash(Value::small_integer(1));
+        let writing: Vec<&str> = crate::builtins::primitive::mirror_rows()
+            .filter(|(_, primitive)| {
+                primitive.written() == Some(crate::builtins::effect::Written::Subject)
+            })
+            .map(|(selector, _)| selector)
+            .collect();
+        assert!(!writing.is_empty(), "some rows write their subject");
+        for getter in ["string", "symbol", "large", "float"] {
+            let literal = send(&mut interpreter, &fixture, getter);
+            let before = interpreter.enter(|mutator| render(mutator, mutator.fetch(&literal)));
+            for selector in &writing {
+                let arguments = vec![one.clone(); selector.matches(':').count() - 2];
+                // A decline or a signal: either leaves the subject alone.
+                let _ = leaf(&mut interpreter, selector, &literal, &arguments);
+                let again = send(&mut interpreter, &fixture, getter);
+                assert!(
+                    same(&mut interpreter, &literal, &again),
+                    "{getter} after {selector}: the literal's one object"
+                );
+                let after = interpreter.enter(|mutator| render(mutator, mutator.fetch(&again)));
+                assert_eq!(after, before, "{getter} after {selector}");
             }
         }
     }

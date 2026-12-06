@@ -46,6 +46,9 @@ const CAPACITY_ROWS: usize = 1 << 20;
 /// The bytes of one row.
 const ROW_BYTES: usize = 8;
 
+/// The bytes the table reserves, a row past the last for the sink.
+pub(super) const RESERVATION_BYTES: usize = (CAPACITY_ROWS + 1) * ROW_BYTES;
+
 /// The least a growth commits.
 const MINIMUM_GROWTH: usize = 64 << 10;
 
@@ -73,10 +76,15 @@ pub(crate) struct OptimizationBudgets {
 impl OptimizationBudgets {
     /// Reserves the table, committing none of it. A refusal is running out
     /// of memory, as the object space's is.
-    pub(crate) fn new() -> OptimizationBudgets {
-        let bytes = (CAPACITY_ROWS + 1) * ROW_BYTES;
-        let reservation =
-            Reservation::reserve(bytes).unwrap_or_else(|_| super::out_of_memory(bytes));
+    pub(crate) fn new(layout: &super::layout::Layout) -> OptimizationBudgets {
+        let bytes = RESERVATION_BYTES;
+        let reservation = layout
+            .reserve(
+                super::layout::Region::OptimizationBudgets,
+                bytes,
+                Reservation::reserve,
+            )
+            .unwrap_or_else(|_| super::out_of_memory(bytes));
         OptimizationBudgets {
             reservation,
             rows: 0,
@@ -325,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_raise_never_lowers_a_budget() {
-        let mut budgets = OptimizationBudgets::new();
+        let mut budgets = OptimizationBudgets::new(&crate::heap::layout::Layout::apart());
         budgets.arm(id(3), 50_000);
         budgets.raise(id(3), 20_000);
         assert_eq!(budgets.budget(id(3)), 50_000);
@@ -338,7 +346,7 @@ mod tests {
     /// spends from it no more.
     #[test]
     fn only_an_armed_row_is_raised_or_parked() {
-        let mut budgets = OptimizationBudgets::new();
+        let mut budgets = OptimizationBudgets::new(&crate::heap::layout::Layout::apart());
         budgets.raise(id(5), 20_000);
         budgets.park(id(5));
         assert_eq!(budgets.budget(id(5)), 0);
@@ -358,7 +366,7 @@ mod tests {
     /// past the capacity from the parked sink.
     #[test]
     fn an_id_past_the_capacity_spends_from_the_parked_sink() {
-        let mut budgets = OptimizationBudgets::new();
+        let mut budgets = OptimizationBudgets::new(&crate::heap::layout::Layout::apart());
         let row = budgets.spending_address(id(9));
         assert_eq!(row, budgets.address() + 9 * 8);
         assert!(budgets.rows() > 9);

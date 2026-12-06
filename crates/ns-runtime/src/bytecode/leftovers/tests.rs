@@ -60,7 +60,7 @@ fn tainted(
     register_count: u16,
     program_counter: u32,
 ) -> Vec<u16> {
-    if let Err(refusal) = check(instructions, local_count, register_count) {
+    if let Err(refusal) = check(instructions, local_count, register_count, &[]) {
         panic!("refused: {refusal:?}");
     }
     let answers = tainted_at(
@@ -78,7 +78,7 @@ fn tainted(
 fn scratch_is_tainted_at_entry() {
     let body = [Instruction::Return { register: 7 }];
     assert_eq!(
-        check(&body, 6, 10),
+        check(&body, 6, 10, &[]),
         Err(LeftoverRefusal::Read {
             instruction: 0,
             register: 7
@@ -108,7 +108,7 @@ fn a_send_taints_from_its_slot_end_and_writes_none_of_its_slots() {
     let mut refused = body.clone();
     refused[6] = Instruction::Return { register: 11 };
     assert_eq!(
-        check(&refused, 5, 14),
+        check(&refused, 5, 14, &[]),
         Err(LeftoverRefusal::Read {
             instruction: 6,
             register: 11
@@ -177,7 +177,7 @@ fn a_read_a_join_brings_back_is_refused() {
         Instruction::Return { register: 7 },
     ]);
     assert_eq!(
-        check(&body, 5, 10),
+        check(&body, 5, 10, &[]),
         Err(LeftoverRefusal::Read {
             instruction: 7,
             register: 7
@@ -260,7 +260,7 @@ fn a_jump_into_a_loop_past_its_head_is_past_the_bound() {
         Instruction::Return { register: 0 },
     ];
     assert_eq!(
-        check(&body, 5, 10),
+        check(&body, 5, 10, &[]),
         Err(LeftoverRefusal::PastTheBound { instruction: 0 })
     );
     // Into the inner of two nested loops, from inside the outer one.
@@ -284,7 +284,7 @@ fn a_jump_into_a_loop_past_its_head_is_past_the_bound() {
         Instruction::Return { register: 0 },
     ];
     assert_eq!(
-        check(&body, 5, 10),
+        check(&body, 5, 10, &[]),
         Err(LeftoverRefusal::PastTheBound { instruction: 2 })
     );
 }
@@ -305,7 +305,7 @@ fn crossing_loops_are_past_the_bound() {
         Instruction::Return { register: 0 },
     ];
     assert!(matches!(
-        check(&body, 5, 10),
+        check(&body, 5, 10, &[]),
         Err(LeftoverRefusal::PastTheBound { .. })
     ));
 }
@@ -326,14 +326,14 @@ fn more_than_257_pending_targets_are_past_the_bound() {
     assert_eq!(PENDING_LIMIT, 257);
     let limit = PENDING_LIMIT as u32;
     assert_eq!(
-        check(&nested_branches(limit + 1), 5, 10),
+        check(&nested_branches(limit + 1), 5, 10, &[]),
         Err(LeftoverRefusal::PastTheBound { instruction: limit })
     );
-    assert_eq!(check(&nested_branches(limit), 5, 10), Ok(()));
+    assert_eq!(check(&nested_branches(limit), 5, 10, &[]), Ok(()));
     // Jumps to one target share its pending state.
     let mut body: Vec<Instruction> = (0..2 * limit).map(|_| branch_if_false(2 * limit)).collect();
     body.push(Instruction::Return { register: 0 });
-    assert_eq!(check(&body, 5, 10), Ok(()));
+    assert_eq!(check(&body, 5, 10, &[]), Ok(()));
 }
 
 #[test]
@@ -353,7 +353,13 @@ fn a_load_that_raises_ends_its_path() {
 
 #[test]
 fn the_most_a_body_holds_is_258_bitsets_of_the_widest_register_file() {
-    let analysis = match analyze(&nested_branches(PENDING_LIMIT as u32), 5, u16::MAX, &[]) {
+    let analysis = match analyze(
+        &nested_branches(PENDING_LIMIT as u32),
+        5,
+        u16::MAX,
+        &[],
+        &[],
+    ) {
         Ok(analysis) => analysis,
         Err(refusal) => panic!("refused: {refusal:?}"),
     };
@@ -374,7 +380,7 @@ fn the_most_a_body_holds_is_258_bitsets_of_the_widest_register_file() {
 fn a_body_past_the_instruction_limit_is_past_the_bound() {
     let body = vec![Instruction::Return { register: 0 }; INSTRUCTION_LIMIT as usize + 1];
     assert_eq!(
-        check(&body, 5, 10),
+        check(&body, 5, 10, &[]),
         Err(LeftoverRefusal::PastTheBound {
             instruction: INSTRUCTION_LIMIT
         })
@@ -395,7 +401,7 @@ fn tainted_at_answers_each_program_counter() {
         load(8),
         Instruction::Return { register: 5 },
     ]);
-    assert_eq!(check(&body, 5, 9), Ok(()));
+    assert_eq!(check(&body, 5, 9, &[]), Ok(()));
     let answers = tainted_at(&body, 5, 9, &[0, 4, 5, 5, 6, 7, 8]);
     assert_eq!(
         answers,
@@ -447,10 +453,10 @@ fn more_than_128_open_loops_are_past_the_bound() {
     assert_eq!(LOOP_LIMIT, 128);
     let limit = LOOP_LIMIT as u32;
     assert_eq!(
-        check(&nested_loops(limit + 1), 5, 10),
+        check(&nested_loops(limit + 1), 5, 10, &[]),
         Err(LeftoverRefusal::PastTheBound { instruction: limit })
     );
-    match analyze(&nested_loops(limit), 5, 10, &[]) {
+    match analyze(&nested_loops(limit), 5, 10, &[], &[]) {
         Ok(analysis) => assert_eq!(analysis.spent.peak_open_loops, LOOP_LIMIT),
         Err(refusal) => panic!("refused: {refusal:?}"),
     }
@@ -654,7 +660,7 @@ fn crafted_bodies_agree_with_the_oracle() {
         let length = 4 + generator.next(40);
         let register_count = 6 + generator.next(10) as u16;
         let body = crafted_body(&mut generator, length, register_count);
-        match check(&body, 4, register_count) {
+        match check(&body, 4, register_count, &[]) {
             Ok(()) => {
                 accepted += 1;
                 if let Err(message) = agrees_with_the_oracle(&body, 4, register_count) {
@@ -676,7 +682,7 @@ fn crafted_bodies_of_many_registers_agree_with_the_oracle() {
         let length = 4 + generator.next(60);
         let register_count = 60 + generator.next(200) as u16;
         let body = crafted_body(&mut generator, length, register_count);
-        if check(&body, 4, register_count).is_ok()
+        if check(&body, 4, register_count, &[]).is_ok()
             && let Err(message) = agrees_with_the_oracle(&body, 4, register_count)
         {
             panic!("round {round}: {message}\n{body:#?}");
@@ -815,19 +821,27 @@ impl Largest {
     }
 }
 
-/// Runs the pass over `code` and holds it to the bound: at most
-/// `PENDING_LIMIT + 1` bitsets, and at most three bitset operations per
-/// instruction.
+/// Runs the pass over `code`, held to its inlined lifetimes, and holds it
+/// to the bound: at most `PENDING_LIMIT + 2` bitsets -- the pending ones,
+/// the current one and the one of the blocks outside their stretches --
+/// and at most eight bitset operations per instruction
+/// (`docs/design/compiler.md`, "What a callee leaves").
 fn measure(code: &CompiledCode) -> Result<Spent, String> {
     let instructions = code.instructions();
-    let spent = analyze(&instructions, code.local_count, code.register_count, &[])
-        .map(|analysis| analysis.spent)
-        .map_err(|refusal| format!("{refusal:?}"))?;
+    let spent = analyze(
+        &instructions,
+        code.local_count,
+        code.register_count,
+        &[],
+        &code.inlined_lifetimes,
+    )
+    .map(|analysis| analysis.spent)
+    .map_err(|refusal| format!("{refusal:?}"))?;
     assert!(spent.peak_pending <= PENDING_LIMIT);
     assert!(spent.peak_open_loops <= LOOP_LIMIT);
-    assert!(spent.peak_bitsets <= PENDING_LIMIT + 1);
-    assert!(spent.peak_bytes <= ((PENDING_LIMIT + 1) * spent.words * 8) as u64);
-    assert!(spent.most_word_operations <= 3 * spent.words as u64);
+    assert!(spent.peak_bitsets <= PENDING_LIMIT + 2);
+    assert!(spent.peak_bytes <= ((PENDING_LIMIT + 2) * spent.words * 8) as u64);
+    assert!(spent.most_word_operations <= 8 * spent.words as u64);
     Ok(spent)
 }
 
@@ -1077,5 +1091,86 @@ fn the_parser_accepts_no_deeper_nesting() {
     assert!(
         deepest <= PARSER_NESTING_LIMIT,
         "the parser accepts {deepest} nested blocks; raise PARSER_NESTING_LIMIT and re-derive the bound"
+    );
+}
+
+fn lifetime(registers: Range<u16>, instructions: Range<u32>) -> InlinedLifetime {
+    InlinedLifetime {
+        registers,
+        instructions,
+    }
+}
+
+// spec: bytecode.register.inlined-lifetimes
+// spec: vm.compiler.inlined-temporaries-fresh
+#[test]
+fn an_inlined_blocks_registers_are_dead_outside_every_stretch_of_theirs() {
+    // Two blocks: r14..r16 over two stretches, r16 over one.
+    let lifetimes = [
+        lifetime(14..16, 2..5),
+        lifetime(14..16, 8..10),
+        lifetime(16..17, 4..9),
+    ];
+    // Inside a stretch of each, nothing is added.
+    assert_eq!(
+        with_ended_temporaries(spans(&[(20, 22)]), &lifetimes, 4),
+        spans(&[(20, 22)])
+    );
+    // Past the first block's first stretch, before its second, inside the
+    // second block's: only the first block's registers are dead.
+    assert_eq!(
+        with_ended_temporaries(spans(&[(20, 22)]), &lifetimes, 6),
+        vec![14..16, 20..22]
+    );
+    // A stretch's end is past it, and both blocks' registers join into
+    // one range, as does a leftover that touches them.
+    assert_eq!(
+        with_ended_temporaries(spans(&[(17, 18)]), &lifetimes, 10),
+        spans(&[(14, 18)])
+    );
+    assert_eq!(
+        with_ended_temporaries(Vec::new(), &lifetimes, 0),
+        spans(&[(14, 17)])
+    );
+    // A body without inlined lifetimes keeps its leftovers as they are.
+    assert_eq!(
+        with_ended_temporaries(spans(&[(20, 22)]), &[], 6),
+        spans(&[(20, 22)])
+    );
+}
+
+// spec: bytecode.register.inlined-lifetimes
+// spec: vm.compiler.inlined-temporaries-fresh
+#[test]
+fn the_tainted_set_of_a_body_holds_its_ended_inlined_temporaries() {
+    // What the collector's pre-pass, a frame object's copy and the
+    // debugger read: a frame standing outside a block's stretches finds
+    // its temporaries among the registers it may not read.
+    let mut code = CompiledCode::new(
+        crate::bytecode::CodeKind::Method,
+        vec![
+            load(14),
+            send(16, vec![14], 16),
+            load(15),
+            Instruction::Return { register: 15 },
+        ],
+        1,
+        18,
+        0,
+        vec![(0, 0..4)],
+        ns_syntax::Span::new(0, 0),
+    );
+    code.local_count = 16;
+    code.inlined_lifetimes = vec![lifetime(14..15, 0..2)].into_boxed_slice();
+    assert!(
+        !code
+            .tainted_before(1)
+            .iter()
+            .any(|range| range.contains(&14))
+    );
+    assert!(
+        code.tainted_before(2)
+            .iter()
+            .any(|range| range.contains(&14))
     );
 }

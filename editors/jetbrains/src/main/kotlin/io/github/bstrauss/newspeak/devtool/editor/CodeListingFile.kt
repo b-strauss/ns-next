@@ -223,7 +223,8 @@ fun codeListing(names: ListingNames, code: Code): CodeListing {
     code.base?.let { base -> head.append(" base=0x").append(java.lang.Long.toHexString(base)) }
     head.append(" bytes=${code.bytes}")
     writer.line(head.toString())
-    val optimized = code.tier == OPTIMIZED
+    // An optimized copy and its twin lay out their inlined scopes.
+    val optimized = code.tier == OPTIMIZED || code.tier == OPTIMIZED_TWIN
     if (optimized) {
         writer.line("scopes:")
         writeScopeTree(writer, names, code.scopes)
@@ -309,5 +310,7 @@ private fun hex(offset: Int): String = Integer.toHexString(offset).padStart(OFFS
 private const val OFFSET_DIGITS = 4
 
 private const val OPTIMIZED = "optimized"
+
+private const val OPTIMIZED_TWIN = "optimized-twin"
 
 private const val END = "--- end"

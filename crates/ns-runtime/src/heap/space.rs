@@ -156,11 +156,19 @@ pub(in crate::heap) struct Space {
 }
 
 impl Space {
-    pub(in crate::heap) fn new(reservation_bytes: usize) -> Result<Space, MemoryError> {
-        let mut reservation = reserve_falling_back(reservation_bytes, Reservation::reserve)?;
+    pub(in crate::heap) fn new(
+        layout: &super::layout::Layout,
+        reservation_bytes: usize,
+    ) -> Result<Space, MemoryError> {
+        let mut reservation = layout.reserve(
+            super::layout::Region::ObjectSpace,
+            reservation_bytes,
+            |bytes| reserve_falling_back(bytes, Reservation::reserve),
+        )?;
         if reservation.size() < NURSERY_END + MINIMUM_COMMIT {
             return Err(MemoryError::InvalidRange);
         }
+        layout.place_cursor(&mut reservation);
         let committed = round_up_to_page(NURSERY_END + MINIMUM_COMMIT)
             .unwrap_or(NURSERY_END + MINIMUM_COMMIT)
             .min(reservation.size());
@@ -555,7 +563,7 @@ mod tests {
 
     #[test]
     fn a_new_space_is_four_empty_regions_with_the_nursery_committed() {
-        let space = Space::new(SMALL).expect("reserve");
+        let space = Space::new(&crate::heap::layout::Layout::apart(), SMALL).expect("reserve");
         let past = space.region(RegionName::PastSurvivor);
         let future = space.future_survivor();
         let eden = space.region(RegionName::Eden);
@@ -577,7 +585,7 @@ mod tests {
 
     #[test]
     fn each_region_bumps_its_own_top() {
-        let mut space = Space::new(SMALL).expect("reserve");
+        let mut space = Space::new(&crate::heap::layout::Layout::apart(), SMALL).expect("reserve");
         assert_eq!(space.allocate_old(2), Some(NURSERY_END));
         assert_eq!(space.allocate_old(5), Some(NURSERY_END + 16));
         assert_eq!(space.allocate_young(3), Some(EDEN_START));
@@ -597,7 +605,7 @@ mod tests {
 
     #[test]
     fn eden_and_a_survivor_space_refuse_what_would_cross_their_slack() {
-        let mut space = Space::new(SMALL).expect("reserve");
+        let mut space = Space::new(&crate::heap::layout::Layout::apart(), SMALL).expect("reserve");
         let eden_words = (EDEN_BYTES - REGION_SLACK) / 8;
         assert_eq!(space.allocate_young(eden_words + 1), None);
         assert_eq!(space.allocate_young(eden_words), Some(EDEN_START));
@@ -609,7 +617,7 @@ mod tests {
 
     #[test]
     fn a_shifted_eden_keeps_its_fast_limit_below_the_threshold() {
-        let mut space = Space::new(SMALL).expect("reserve");
+        let mut space = Space::new(&crate::heap::layout::Layout::apart(), SMALL).expect("reserve");
         let threshold = EDEN_BYTES / 2;
         space.set_young_threshold(Some(threshold));
         space.set_region_extent(RegionName::Eden, EDEN_START + 64, EDEN_START + 64);
@@ -623,7 +631,7 @@ mod tests {
 
     #[test]
     fn a_flip_and_an_emptied_nursery_put_eden_back_at_its_base() {
-        let mut space = Space::new(SMALL).expect("reserve");
+        let mut space = Space::new(&crate::heap::layout::Layout::apart(), SMALL).expect("reserve");
         space.set_young_threshold(Some(EDEN_BYTES / 2));
         space.set_region_extent(RegionName::Eden, EDEN_START + 64, EDEN_START + 640);
         space.flip_survivors();
@@ -646,7 +654,8 @@ mod tests {
     #[test]
     fn one_allocation_larger_than_everything_committed_commits_enough_at_once() {
         // Three times what the nursery's commit holds no longer fits `SMALL`.
-        let mut space = Space::new(4 * SMALL).expect("reserve");
+        let mut space =
+            Space::new(&crate::heap::layout::Layout::apart(), 4 * SMALL).expect("reserve");
         let committed = space.committed();
         let words = committed / 8 * 3;
         let start = space.allocate_old(words).expect("inside the reservation");
@@ -657,7 +666,7 @@ mod tests {
 
     #[test]
     fn an_allocation_past_the_reservation_answers_none_and_leaves_the_top() {
-        let mut space = Space::new(SMALL).expect("reserve");
+        let mut space = Space::new(&crate::heap::layout::Layout::apart(), SMALL).expect("reserve");
         let top = space.region(RegionName::Old).top;
         assert_eq!(
             space.allocate_old(usize::MAX / 8),
@@ -674,7 +683,7 @@ mod tests {
 
     #[test]
     fn the_walk_finds_every_object_an_overflow_word_included() {
-        let mut space = Space::new(SMALL).expect("reserve");
+        let mut space = Space::new(&crate::heap::layout::Layout::apart(), SMALL).expect("reserve");
         // 254 is the widest count the header's byte holds, 255 the first
         // in an overflow word and the overflow mark itself.
         let sizes = [1, 300, 3, 254, 255, 256];
@@ -771,7 +780,7 @@ mod tests {
 
     #[test]
     fn releasing_never_cuts_below_the_top_and_gives_back_what_lies_above() {
-        let mut space = Space::new(SMALL).expect("reserve");
+        let mut space = Space::new(&crate::heap::layout::Layout::apart(), SMALL).expect("reserve");
         space
             .allocate_old(SMALL / 8 / 4)
             .expect("a quarter of the reservation");

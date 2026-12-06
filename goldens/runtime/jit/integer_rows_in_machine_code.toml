@@ -1,0 +1,15 @@
+rules = ["semantics.literal.integer", "vm.dispatch.future-seen-through", "vm.machine.row-stub-as-leaf"]
+stdout = '''
+685627164
+589475220
+903848063
+218177780
+318748971
+640467091
+145529618
+999969225
+999969672
+2305843009213693950
+1152921504606846976
+1 -1 -1
+'''

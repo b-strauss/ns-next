@@ -802,6 +802,57 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A split inlined block (`vm.compiler.inlined-temporaries-split`): each
+/// turn's `total` and `inner` live in their registers until the
+/// conditional's receiver is no Boolean, and from there in their vector,
+/// which the fallback closure writes, the register keeping the value it
+/// held before. So one name of one body lives in two places, and the
+/// stops a turn of the outer loop sees read it at either.
+const SPLIT_PAUSED_PROGRAM: &str = indoc! {"
+    class SplitPaused = Object new (
+    ) (
+      class NotABoolean = Object new (
+      ) (
+        public ifTrue: block = (
+          ^block value
+        )
+      ) : ()
+      loop: receiver = (
+        | turn ::= 0. sum ::= 0. |
+        [turn < 30] whileTrue: [
+          | total step |
+          total:: turn.
+          step:: 0.
+          [step > 0] whileFalse: [
+            | inner |
+            inner:: total.
+            (turn \\\\ 3 = 0 ifTrue: [receiver] ifFalse: [true]) ifTrue: [
+              inner:: inner + 1.
+              total:: total + inner].
+            step:: 1].
+          sum:: sum + total.
+          turn:: turn + 1].
+        ^sum
+      )
+      public run = (
+        ^self loop: NotABoolean new
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    // spec: vm.compiler.inlined-temporaries-split
+    fn the_pause_stress_mode_reads_a_split_temporary_where_each_stop_holds_it(lowering) {
+        let (plain, _) = run_paused(SPLIT_PAUSED_PROGRAM, lowering, false);
+        assert_eq!(plain, "answered 900", "the control");
+        // The mode's reader evaluates the top frame's variables and holds
+        // each answer to the value the variables view showed.
+        let (paused, pauses) = run_paused(SPLIT_PAUSED_PROGRAM, lowering, true);
+        assert_eq!(paused, plain);
+        assert!(pauses > 0, "the pause stress mode never stopped");
+    }
+}
+
 // The breakpoint stress mode: every statement start of every body found
 // running at a safepoint patched with a breakpoint that never stops, each hit gone past
 // through the run loop's arm (`docs/design/debugger.md`, "The breakpoint

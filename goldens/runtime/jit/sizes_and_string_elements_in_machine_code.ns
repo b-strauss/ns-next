@@ -1,0 +1,72 @@
+/// An Array's, a String's and a Symbol's sizes and a String's code points
+/// from compiled loops, whose sends of `Array>>size`, `String>>size` and
+/// `String>>at:` run the rows `collectionSize:ifFail:`,
+/// `stringSize:ifFail:` and `string:at:ifFail:` through their stubs
+/// (`docs/design/execution.md`, "Sends in machine code"): a String's
+/// element is the code point at a one-based index (newspeak-spec.pdf
+/// 5.1.5), of a string of one-byte code points or of one holding a code
+/// point above 255, and every other index -- 0, one past the size, a
+/// LargeInteger, an index that is no Integer -- is refused. A future
+/// (6.3.2) is its value. An instance of a program's subclass of `String`
+/// is no string, and its `size` and `at:` are refused.
+///
+/// Each loop runs a thousand times, so that its method is compiled at its
+/// second entry and every send after the first hits its cell; a refusal
+/// counts as -1.
+class SizesAndStringElementsInMachineCode = Value new () (
+  class Text = String () ()
+
+  sum: reading over: values = (
+    |
+      sum ::= 0.
+    |
+    1 to: 1000 do: [:index |
+      values do: [:value | sum:: sum + ([reading value: value] on: Error do: [:error | -1])].
+    ].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      Future = platform kernel Future.
+      text = 'forward'.
+      wide = 'ΩmΣ'.
+      long ::= text.
+      collections = {Array new: 3. Array new: 0. Array new: 300. {1. 2}}.
+      texts = {text. wide. ''. #forward. Text new}.
+      indices = {0. 1. 2. 3. 4. 7. 8. -1. 100000000000000000000. nil. true. false. 1.5}.
+    |
+    1 to: 9 do: [:index | long:: long , long].
+    transcript
+        show: (sum: [:value | value size] over: collections) printString;
+        newLine.
+    transcript
+        show: (sum: [:value | value size] over: texts) printString;
+        newLine.
+    transcript
+        show: (sum: [:index | text at: index] over: indices) printString;
+        newLine.
+    transcript
+        show: (sum: [:index | wide at: index] over: indices) printString;
+        newLine.
+    transcript
+        show: (sum: [:index | #forward at: index] over: indices) printString;
+        newLine.
+    transcript
+        show: (sum: [:index | Text new at: index] over: {1. 2}) printString;
+        newLine.
+    transcript
+        show: (sum: [:index | long at: index] over: {long size. long size + 1}) printString;
+        newLine.
+    transcript
+        show: long size printString;
+        newLine.
+    transcript
+        show: (text at: (Future computing: [2])) printString;
+        newLine.
+    transcript
+        show: (Future computing: [wide]) size printString;
+        newLine.
+  )
+)

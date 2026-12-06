@@ -542,10 +542,19 @@ all, so it marks the whole body rather than leaving each send to say so), and
 two counts, `copied_count`, so that a block's register layout is known from its
 code alone, and `local_count`, its first scratch register, which the
 verification holds its sends and the outer accesses into it to ("Verification"
-below). The record opens with its kind, tags 5-8 (`encode::code_kind_tag`):
-0-3 named the kinds of the record before it carried `local_count` and are
-retired with 4 (`opcodes::RETIRED_CODE_KIND_TAGS`), so a stale record meets a
-retired tag rather than having its source span read as its local count. `outer_reach` is not on the wire either: the decoder derives it as
+below). After its statement map it carries its inlined lifetimes, each a
+range of registers and a range of instructions, the stretches over which an
+inlined block's temporaries live, which the collector's pre-pass reads
+([compiler.md](compiler.md), "Control-flow inlining";
+`r[bytecode.register.inlined-lifetimes]`); the decoder holds them to the
+body's named locals and instructions and to their canonical order
+("Verification" below). The record opens with its kind, tags 9-12
+(`encode::code_kind_tag`): 0-3 named the kinds of the record before it
+carried `local_count`, 5-8 those of the record before it carried the
+inlined lifetimes, and both are retired with 4
+(`opcodes::RETIRED_CODE_KIND_TAGS`), so a stale record meets a retired tag
+rather than having its source span read as its local count or its
+uncached flag as a count of lifetimes. `outer_reach` is not on the wire either: the decoder derives it as
 the compiler does, in `CompiledCode::from_builder`, which works because a
 block's code precedes its parent's in the table. A body's `family_size` is not
 on the wire either way; both sides derive it from the sends' numbers and the
@@ -553,7 +562,7 @@ blocks' sizes the same way, read off the encoding as `bytecode::family_size_of`
 reads the decoded view. A block precedes its parent in the table, but its
 numbers depend on where its `MakeClosure` sits in its root's emission order, so
 the decoder numbers a family only once its root -- the body nothing else's
-`MakeClosure` creates -- has been read in full. The golden image is 1677 bytes.
+`MakeClosure` creates -- has been read in full. The golden image is 1760 bytes.
 
 Both lists are declared once, in `image/opcodes.rs`, and used by the encoder and
 the decoder alike rather than repeated as magic numbers on each side.
@@ -1521,6 +1530,26 @@ instruction count (`StatementMapOutOfRange`,
 `r[bytecode.verify.statement-map]`), because the debugger's stops
 and lines and the trace's descriptions place a frame's instruction index
 by it (`a_statement_map_leaving_its_body_is_refused`).
+
+**The inlined lifetimes name the body's named locals.** The collector's
+pre-pass nils an inlined lifetime's registers wherever a frame stands
+outside every stretch of theirs, so each lifetime's registers must be named
+locals -- past the arguments, the header's numbers and the copied values,
+below `local_count`, where no callee's header lies -- and its instructions
+the body's, and the lifetimes stand in canonical order, one block's
+stretches together and two blocks' registers apart, or one block's stretch
+would be taken for another's (`InlinedLifetimeOutOfRange`,
+`InlinedLifetimesOutOfOrder`; `r[bytecode.verify.inlined-lifetimes]`;
+`an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused`,
+`inlined_lifetimes_out_of_canonical_order_are_refused`), one block's
+stretches neither overlapping nor touching, since two that touch are one
+and the lowering writes it once. And no instruction reads such a register
+where the pre-pass may have nilled it -- outside every stretch of its, or
+in one a path entered without a write of it: a debug build poisons what
+the pre-pass nils and refuses its read, so an image that read one would
+panic a debug build where a release build read `nil`. The leftover
+analysis checks it in its one pass (`EndedTemporaryRead`;
+`a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused`).
 
 **No instruction names its own frame's header numbers.** A body's register
 numbers `argument_count .. argument_count + HEADER_REGISTERS` are its frame

@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ns_runtime::bytecode::{
-    BodyLimit, CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction, IntegerOperation,
-    Literal, Unbuilt,
+    BodyLimit, CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
+    IntegerOperation, Literal, Unbuilt,
 };
 use ns_runtime::image;
 use ns_runtime::image::opcodes::*;
@@ -922,12 +922,20 @@ fn every_instruction_variant_round_trips() {
 fn every_instantiation_instruction() -> CompiledCode {
     const FIRST: u16 = 2 + HEADER_REGISTERS;
     let mut instructions = vec![Instruction::AllocateInstance { destination: FIRST }];
+    // Numbered densely in emission order, as the decoder numbers them.
+    let mut next = 0;
+    let mut take = || {
+        let call_site = CallSite { number: next };
+        next += 1;
+        call_site
+    };
     for count in [0_u16, 1, 2, 255] {
         // Above every slot, since a source may be no other slot.
         let arguments: Vec<u16> = (0..count).map(|index| FIRST + 301 + index).collect();
         instructions.push(Instruction::InitializeInstance {
             instance: FIRST,
             destination: FIRST + 600,
+            call_site: take(),
         });
         for steps in [0, 1, u16::MAX] {
             instructions.push(Instruction::CheckAppliedClause {
@@ -940,12 +948,14 @@ fn every_instantiation_instruction() -> CompiledCode {
                 argument_base: FIRST + 1,
                 argument_sources: arguments.clone(),
                 destination: FIRST + 2,
+                call_site: take(),
             });
             instructions.push(Instruction::InitializeAppliedLevel {
                 steps,
                 argument_base: FIRST + 1,
                 argument_sources: arguments.clone(),
                 destination: FIRST + 300,
+                call_site: take(),
             });
         }
     }
@@ -986,33 +996,40 @@ fn each_instantiation_instruction_survives_an_image_round_trip() {
     });
 }
 
-/// `Instruction::call_site` and `call_site_mut` share one macro-defined
-/// variant list (`bytecode.rs`), but the macro only proves the two *cannot*
-/// enumerate the four send variants with different tokens -- it does not by
-/// itself prove the two accessors answer alike on real data (a typo inside
-/// the shared pattern, for instance, would still compile and still affect
-/// both, but should still be caught here). `every_instruction_once` already
-/// covers every `Instruction` variant once (`every_instruction_variant_round_trips`
-/// above pins that claim), so walking it is a direct check that the two
-/// accessors agree on which instructions carry a call site and, where they
-/// do, name the same one -- rather than trusting that a future edit to
-/// either function keeps them looking at the same field.
+/// `Instruction::feedback_site` and `feedback_site_mut` share one
+/// macro-defined variant list (`bytecode.rs`), but the macro only proves the
+/// two *cannot* enumerate the sends and the initializer invocations with
+/// different tokens -- it does not by itself prove the two accessors answer
+/// alike on real data (a typo inside the shared pattern, for instance, would
+/// still compile and still affect both, but should still be caught here).
+/// `every_instruction_once` and `every_instantiation_instruction` together
+/// cover every `Instruction` variant (`every_instruction_variant_round_trips`
+/// and `each_instantiation_instruction_survives_an_image_round_trip` pin
+/// that claim), so walking them is a direct check that the two accessors agree on which
+/// instructions take a feedback slot and, where they do, name the same one,
+/// and that every send's call site is its feedback slot.
 #[test]
-fn call_site_and_call_site_mut_agree_on_every_instruction_variant() {
-    let code = every_instruction_once();
-    let mut saw_a_call_site = false;
-    for instruction in &code.instructions() {
-        let immutable = instruction.call_site();
-        let mutable = instruction.clone().call_site_mut().copied();
+fn feedback_site_and_feedback_site_mut_agree_on_every_instruction_variant() {
+    let mut instructions = every_instruction_once().instructions();
+    instructions.extend(every_instantiation_instruction().instructions());
+    let (mut saw_a_call_site, mut saw_an_initializer) = (false, false);
+    for instruction in &instructions {
+        let immutable = instruction.feedback_site();
+        let mutable = instruction.clone().feedback_site_mut().copied();
         assert_eq!(
             immutable, mutable,
-            "call_site and call_site_mut disagree for {instruction:?}"
+            "feedback_site and feedback_site_mut disagree for {instruction:?}"
         );
-        saw_a_call_site |= immutable.is_some();
+        if let Some(call_site) = instruction.call_site() {
+            assert_eq!(immutable, Some(call_site), "a send's slot is its call site");
+            saw_a_call_site = true;
+        } else {
+            saw_an_initializer |= immutable.is_some();
+        }
     }
     assert!(
-        saw_a_call_site,
-        "every_instruction_once must still include at least one send for this test to mean anything"
+        saw_a_call_site && saw_an_initializer,
+        "the two must still include a send and an initializer invocation for this test to mean anything"
     );
 }
 
@@ -1175,6 +1192,7 @@ fn a_make_closure_code_id_out_of_range_is_a_decode_error_not_a_panic() {
     writer.write_u32(0); // source.start
     writer.write_u32(0); // source.end
     writer.write_u32(0); // no statement_program_counter entries
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
     writer.write_u32(1); // one instruction ...
     writer.write_u8(OPCODE_MAKE_CLOSURE);
@@ -1205,6 +1223,7 @@ fn a_forward_make_closure_code_id_is_a_decode_error_not_a_panic() {
     writer.write_u32(0);
     writer.write_u32(0);
     writer.write_u32(0);
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
     writer.write_u32(1); // one instruction ...
     writer.write_u8(OPCODE_MAKE_CLOSURE);
@@ -1239,11 +1258,11 @@ fn an_invalid_code_kind_tag_is_a_decode_error_not_a_panic() {
 }
 
 /// A code table naming a retired code kind -- the clause-message kind, or a
-/// kind of the layout before `local_count` -- meets the refusal of
-/// a tag never assigned.
+/// kind of the layouts before `local_count` and before the inlined
+/// lifetimes -- meets the refusal of a tag never assigned.
 #[test]
 fn a_retired_code_kind_tag_is_refused() {
-    assert_eq!(RETIRED_CODE_KIND_TAGS, [0, 1, 2, 3, 4]);
+    assert_eq!(RETIRED_CODE_KIND_TAGS, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
     for tag in RETIRED_CODE_KIND_TAGS {
         let mut writer = encode::Writer::new();
         writer.write_u32(1);
@@ -1274,6 +1293,7 @@ fn an_invalid_instruction_tag_is_a_decode_error_not_a_panic() {
     writer.write_u32(0);
     writer.write_u32(0);
     writer.write_u32(0);
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
     writer.write_u32(1); // one instruction ...
     writer.write_u8(53); // ... one past the last real tag
@@ -1306,6 +1326,7 @@ fn one_method_code_table(
     writer.write_u32(0); // source.start
     writer.write_u32(0); // source.end
     writer.write_u32(0); // no statement_program_counter entries
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(uncached);
     writer.write_u32(instruction_count);
     write_instructions(&mut writer);
@@ -1443,6 +1464,7 @@ fn an_invalid_or_retired_literal_tag_is_a_decode_error_not_a_panic() {
         writer.write_u32(0);
         writer.write_u32(0);
         writer.write_u32(0);
+        writer.write_u32(0); // no inlined lifetimes
         writer.write_boolean(false); // not compiled uncached
         writer.write_u32(1); // one instruction ...
         writer.write_u8(OPCODE_LOAD_LITERAL);
@@ -1505,6 +1527,77 @@ fn a_large_integer_value_round_trips() {
                 expected,
                 "{selector}"
             );
+        });
+    }
+}
+
+/// The literal table is no part of an image: an image written after a
+/// body's literals were evaluated is the image written before, and the
+/// loaded program makes each literal's object afresh at its first
+/// evaluation, which every later one answers again.
+// spec: bytecode.instruction.load-literal
+// spec: image.load.caches
+#[test]
+fn an_image_holds_no_literal_table() {
+    let source = indoc! {"
+        class X = Object new (
+        ) (
+          public greeting = ( ^'hello' )
+          public large = ( ^100000000000000000000 )
+          public touch = (
+            self greeting.
+            self large.
+            ^nil
+          )
+        ) : ()
+    "};
+    let (mut interpreter, class) = load(source);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let image_of = |interpreter: &mut Interpreter| {
+        interpreter.enter(|mutator| {
+            let instance = mutator.fetch(&instance);
+            let class = class_reference(mutator, &class);
+            snapshot_one(mutator, true, "t.ns", class, &[instance]).expect("snapshot")
+        })
+    };
+    let before = image_of(&mut interpreter);
+    let filled = interpreter.table_sizes().literal_rows_filled;
+    for _ in 0..3 {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern("touch"), &[]),
+            "touch",
+        );
+    }
+    assert!(
+        interpreter.table_sizes().literal_rows_filled >= filled + 2,
+        "the literals filled their rows"
+    );
+    let after = image_of(&mut interpreter);
+    assert!(before == after, "the image does not change with the table");
+    let mut loaded = image::load(&after).expect("load");
+    for selector in ["greeting", "large"] {
+        let filled = loaded.interpreter.table_sizes().literal_rows_filled;
+        let first = expect_ok(
+            loaded
+                .interpreter
+                .send(&loaded.roots[0], Symbol::intern(selector), &[]),
+            selector,
+        );
+        let again = expect_ok(
+            loaded
+                .interpreter
+                .send(&loaded.roots[0], Symbol::intern(selector), &[]),
+            selector,
+        );
+        assert_eq!(
+            loaded.interpreter.table_sizes().literal_rows_filled,
+            filled + 1,
+            "{selector}: made afresh at its first evaluation after the load"
+        );
+        loaded.interpreter.enter(|mutator| {
+            let first = mutator.fetch(&first).as_object().expect("an object");
+            let again = mutator.fetch(&again).as_object().expect("an object");
+            assert!(first.same(again), "{selector}: one object after the load");
         });
     }
 }
@@ -1836,6 +1929,7 @@ fn an_instantiation_instruction_a_crafted_image_runs_raises_an_error() {
                 Instruction::InitializeInstance {
                     instance: HEADER_REGISTERS,
                     destination,
+                    call_site: CallSite { number: 0 },
                 },
                 not_a_class,
             ),
@@ -1853,6 +1947,7 @@ fn an_instantiation_instruction_a_crafted_image_runs_raises_an_error() {
                     argument_base: destination,
                     argument_sources: vec![],
                     destination,
+                    call_site: CallSite { number: 0 },
                 },
                 None,
             ),
@@ -1862,6 +1957,7 @@ fn an_instantiation_instruction_a_crafted_image_runs_raises_an_error() {
                     argument_base: destination,
                     argument_sources: vec![],
                     destination,
+                    call_site: CallSite { number: 0 },
                 },
                 no_applied_level,
             ),
@@ -2984,6 +3080,7 @@ fn an_invalid_integer_operation_tag_is_a_decode_error_not_a_panic() {
     writer.write_u32(0);
     writer.write_u32(0);
     writer.write_u32(0);
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
     writer.write_u32(1); // one instruction ...
     writer.write_u8(OPCODE_INTEGER_BINARY);
@@ -3146,6 +3243,7 @@ fn code_table_with_nested_blocks(levels: usize) -> Vec<u8> {
         writer.write_u32(0); // source.start
         writer.write_u32(0); // source.end
         writer.write_u32(0); // no statement_program_counter entries
+        writer.write_u32(0); // no inlined lifetimes
         writer.write_boolean(false); // not compiled uncached
         match creates {
             Some(block) => {
@@ -8807,6 +8905,241 @@ fn a_statement_map_leaving_its_body_is_refused() {
     }
 }
 
+/// A method of one argument, eighteen registers and a local count of 16,
+/// whose three instructions are two `nil` loads into a scratch register
+/// and a return of it, with `lifetimes`: registers 14 and 15 are its only
+/// named locals past its argument and its header's numbers.
+fn body_with_lifetimes(lifetimes: Vec<InlinedLifetime>) -> Rc<CompiledCode> {
+    body_of(
+        vec![
+            Instruction::LoadLiteral {
+                destination: 16,
+                literal: Literal::Nil,
+            },
+            Instruction::LoadLiteral {
+                destination: 16,
+                literal: Literal::Nil,
+            },
+            Instruction::Return { register: 16 },
+        ],
+        lifetimes,
+    )
+}
+
+/// `body_with_lifetimes`'s method with `instructions` for its body.
+fn body_of(instructions: Vec<Instruction>, lifetimes: Vec<InlinedLifetime>) -> Rc<CompiledCode> {
+    let count = instructions.len();
+    let mut code = CompiledCode::new(
+        CodeKind::Method,
+        instructions,
+        1,
+        18,
+        0,
+        vec![(0, 0..count)],
+        Span::new(0, 0),
+    );
+    code.local_count = 16;
+    code.inlined_lifetimes = lifetimes.into_boxed_slice();
+    Rc::new(code)
+}
+
+fn lifetime(
+    registers: std::ops::Range<u16>,
+    instructions: std::ops::Range<u32>,
+) -> InlinedLifetime {
+    InlinedLifetime {
+        registers,
+        instructions,
+    }
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn inlined_lifetimes_in_canonical_order_within_the_body_are_accepted() {
+    let code = body_with_lifetimes(vec![
+        lifetime(14..15, 0..1),
+        lifetime(14..15, 2..3),
+        lifetime(15..16, 0..3),
+    ]);
+    assert_eq!(decode::verify_code_table(&table_of(vec![code])), Ok(()));
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn an_inlined_lifetime_outside_the_named_locals_or_the_body_is_refused() {
+    // Each would have the collector's pre-pass nil what no inlined block
+    // holds: an argument, a header's number, a scratch register a callee
+    // lies on, or nothing at all, or stand at no instruction of the body.
+    // A backwards range is built field by field: clippy refuses the
+    // literal.
+    let no_registers = std::ops::Range { start: 15, end: 14 };
+    let no_instructions = std::ops::Range { start: 1, end: 1 };
+    for (registers, instructions) in [
+        (0..1, 0..1),
+        (13..15, 0..1),
+        (15..17, 0..1),
+        (no_registers, 0..1),
+        (14..15, no_instructions),
+        (14..15, 1..4),
+    ] {
+        let code = body_with_lifetimes(vec![lifetime(registers.clone(), instructions.clone())]);
+        let error = decode::verify_code_table(&table_of(vec![code]))
+            .expect_err("a lifetime past the named locals or the body");
+        assert_eq!(
+            error,
+            decode::DecodeError::InlinedLifetimeOutOfRange {
+                index: 0,
+                registers: registers.clone(),
+                instructions: instructions.clone(),
+                local_count: 16,
+                instruction_count: 3,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "inlined lifetime 0, registers {}..{} over instructions {}..{}, is not a range of named locals below a local count of 16 over a body of 3 instruction(s)",
+                registers.start, registers.end, instructions.start, instructions.end
+            )
+        );
+    }
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn inlined_lifetimes_out_of_canonical_order_are_refused() {
+    // Out of order, overlapping one block's stretch, or two blocks'
+    // registers overlapping: the pre-pass would take one block's stretch
+    // for another's, or none for its own. Two stretches of one block that
+    // touch are one, which has one encoding.
+    for lifetimes in [
+        vec![lifetime(15..16, 0..1), lifetime(14..15, 0..1)],
+        vec![lifetime(14..15, 0..2), lifetime(14..15, 1..2)],
+        vec![lifetime(14..15, 0..1), lifetime(14..15, 1..2)],
+        vec![lifetime(14..15, 1..2), lifetime(14..15, 0..1)],
+        vec![lifetime(14..16, 0..1), lifetime(15..16, 1..2)],
+    ] {
+        let code = body_with_lifetimes(lifetimes);
+        let error =
+            decode::verify_code_table(&table_of(vec![code])).expect_err("lifetimes out of order");
+        assert_eq!(
+            error,
+            decode::DecodeError::InlinedLifetimesOutOfOrder { index: 1 }
+        );
+        assert_eq!(
+            error.to_string(),
+            "inlined lifetime 1 is not past the one before it"
+        );
+    }
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn a_read_of_an_inlined_register_the_pre_pass_may_have_nilled_is_refused() {
+    // Each reads register 14 where the collector's pre-pass may have set
+    // it to nil -- which a debug build poisons, whose read it refuses: past
+    // its stretch; in one entered without a write of it; after a write
+    // outside it, where the pre-pass may nil it before the next
+    // instruction; and at a loop's head, which its back edge reaches from
+    // past the stretch.
+    let load = |destination| Instruction::LoadLiteral {
+        destination,
+        literal: Literal::Nil,
+    };
+    let read = Instruction::Move {
+        destination: 16,
+        source: 14,
+    };
+    let cases = [
+        (
+            vec![load(14), read.clone(), Instruction::Return { register: 16 }],
+            vec![lifetime(14..15, 0..1)],
+            1,
+        ),
+        (
+            vec![load(16), read.clone(), Instruction::Return { register: 16 }],
+            vec![lifetime(14..15, 1..2)],
+            1,
+        ),
+        (
+            vec![load(14), read.clone(), Instruction::Return { register: 16 }],
+            vec![lifetime(14..15, 1..3)],
+            1,
+        ),
+        (
+            vec![load(14), read.clone(), Instruction::Jump { target: 1 }],
+            vec![lifetime(14..15, 0..2)],
+            1,
+        ),
+    ];
+    for (instructions, lifetimes, instruction) in cases {
+        let code = body_of(instructions, lifetimes);
+        let error = decode::verify_code_table(&table_of(vec![code]))
+            .expect_err("a read of an ended inlined register");
+        assert_eq!(
+            error,
+            decode::DecodeError::EndedTemporaryRead {
+                instruction,
+                register: 14,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "register r14, an inlined block's temporary, is read at instruction {instruction} where its inlined lifetimes let the collector set it to nil"
+            )
+        );
+    }
+}
+
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn a_read_inside_a_stretch_that_wrote_the_register_is_accepted() {
+    // The write and the read in one stretch, a loop whose back edge stays
+    // inside it among them.
+    let read = Instruction::Move {
+        destination: 16,
+        source: 14,
+    };
+    let load = Instruction::LoadLiteral {
+        destination: 14,
+        literal: Literal::Nil,
+    };
+    for (instructions, lifetimes) in [
+        (
+            vec![
+                load.clone(),
+                read.clone(),
+                Instruction::Return { register: 16 },
+            ],
+            vec![lifetime(14..15, 0..2)],
+        ),
+        (
+            vec![load.clone(), read.clone(), Instruction::Jump { target: 1 }],
+            vec![lifetime(14..15, 0..3)],
+        ),
+    ] {
+        let code = body_of(instructions, lifetimes);
+        assert_eq!(decode::verify_code_table(&table_of(vec![code])), Ok(()));
+    }
+}
+
+// spec: bytecode.wire.body
+// spec: bytecode.verify.inlined-lifetimes
+#[test]
+fn inlined_lifetimes_round_trip_through_the_code_table() {
+    let code = body_with_lifetimes(vec![lifetime(14..15, 0..1), lifetime(15..16, 0..3)]);
+    let mut writer = encode::Writer::new();
+    let mut table = symbols::Builder::new();
+    encode::encode_code_table(&mut writer, &[], std::slice::from_ref(&code), &mut table)
+        .expect("the table encodes");
+    let bytes = writer.into_bytes();
+    let mut reader = decode::Reader::new(&bytes);
+    let decoded =
+        decode::decode_code_table(&mut reader, &table.build()).expect("the table decodes");
+    assert_eq!(decoded.codes[0].inlined_lifetimes, code.inlined_lifetimes);
+}
+
 // spec: bytecode.verify.control-flow
 #[test]
 fn every_conditional_jump_target_is_checked_too() {
@@ -11341,20 +11674,24 @@ const NESTED_MODULE: &str = indoc! {"
 /// (not yet implemented) nested-class accessor will eventually do for
 /// `Inner`. Built by hand because there is no other way yet to reach a
 /// nested mixin's own class object.
+/// A class object of `mixin` applied over `superclass`'s application,
+/// whose superclass is `superclass`, as every class object's chain is its
+/// application's (`vm.dispatch.class-chain-is-application-chain`).
 fn apply_and_wrap<'gc>(
     mutator: &mut Mutator<'gc>,
     class_of_class: ClassReference<'gc>,
     mixin: &Rc<Mixin>,
-    superclass: Option<&Rc<MixinApplication>>,
+    superclass: ClassReference<'gc>,
 ) -> ClassReference<'gc> {
-    let application = mutator.apply_mixin(mixin, superclass);
+    let superclass_application = mutator.heap().class_application(superclass);
+    let application = mutator.apply_mixin(mixin, superclass_application.as_ref());
     mutator.heap_mut().allocate_class(
         class_of_class,
         NewClass {
             application,
             enclosing: None,
             declaring_class: None,
-            superclass: None,
+            superclass: Some(superclass),
             builtin: None,
         },
     )
@@ -11448,16 +11785,7 @@ fn a_send_reaches_a_nested_mixins_method_after_a_snapshot_and_load() {
         // code the decoded mixin actually carries, not code compiled fresh
         // just now.
         let object_class = mutator.builtin_class(BuiltinClass::Object);
-        let object_application = mutator
-            .heap()
-            .class_application(object_class)
-            .expect("Object is a class object");
-        let inner_class = apply_and_wrap(
-            mutator,
-            object_class,
-            &inner_mixin,
-            Some(&object_application),
-        );
+        let inner_class = apply_and_wrap(mutator, object_class, &inner_mixin, object_class);
         mutator.stash(Value::object(inner_class))
     });
     let inner_instance = expect_ok(
@@ -12858,8 +13186,10 @@ fn a_class_object_without_a_metaclass_is_refused() {
     let result = interpreter.enter(|mutator| {
         let class = class_reference(mutator, &class);
         let mixin = root_mixin_of(mutator.heap(), class);
-        let application = mutator.apply_mixin(&mixin, None);
         let object_class = mutator.builtin_class(BuiltinClass::Object);
+        // Applied over `Object`'s application, as its superclass is `Object`.
+        let object_application = mutator.heap().class_application(object_class);
+        let application = mutator.apply_mixin(&mixin, object_application.as_ref());
         let without: ClassReference = mutator.heap_mut().allocate_class(
             object_class,
             NewClass {
@@ -21015,6 +21345,7 @@ fn code_header(
     writer.write_u32(0); // source.start
     writer.write_u32(0); // source.end
     writer.write_u32(0); // no statement_program_counter entries
+    writer.write_u32(0); // no inlined lifetimes
     writer.write_boolean(false); // not compiled uncached
 }
 

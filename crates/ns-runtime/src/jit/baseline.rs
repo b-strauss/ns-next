@@ -17,7 +17,7 @@ use crate::interpreter::FeedbackBase;
 use super::closures;
 use super::leaves::Leaf;
 use super::macro_assembler::{
-    IntegerRegisters, KnownSmallIntegers, LeafIndex, MacroAssembler, ObjectSize, Operand,
+    IntegerRegisters, KnownSmallIntegers, LeafIndex, MacroAssembler, ObjectSize, Operand, Spend,
 };
 use super::optimizing::snapshot::BodyFacts;
 use super::sends;
@@ -243,6 +243,14 @@ pub(super) struct BodyAssembler {
     /// room to (`sends::prologue`); 0 for a body that inlines nothing.
     pub(super) deepest_chain: u16,
     pub(super) deepest_extent: u32,
+    /// The row of the literal table the `LoadLiteral` being lowered reads
+    /// its literal's one object from (`heap/literal_rows.rs`), when its
+    /// body has a range; `None` for any other instruction, and for a
+    /// literal of a body the table has no room for, which the step leaf
+    /// makes at every evaluation. Set before each instruction is lowered,
+    /// by the baseline from its body's range and by optimized code from the
+    /// scope's snapshot (`Snapshot::literal_rows`).
+    pub(super) literal_row: Option<u32>,
 }
 
 /// What the templates read of the body whose instruction is being
@@ -259,6 +267,12 @@ pub(crate) struct ScopeFacts {
     pub(super) frame_register_count: usize,
     pub(super) instruction_count: u32,
     pub(super) inlined_depth: u16,
+    /// Whether the scope's frame is reified while it runs: the body's own
+    /// scope in an optimized twin (`BodyCopy::Twin`), whose templates
+    /// store their program counter, divorce at their return and make a
+    /// closure over the frame, as the baseline twin's do. An inlined
+    /// scope's never is: the exit lays its frame, unreified.
+    pub(super) reifies: bool,
 }
 
 impl ScopeFacts {
@@ -280,6 +294,7 @@ impl ScopeFacts {
             frame_register_count: facts.frame_register_count,
             instruction_count: facts.instruction_count,
             inlined_depth,
+            reifies: false,
         }
     }
 }
@@ -336,16 +351,19 @@ impl BodyAssembler {
     /// The assembler of optimized code for a body of `facts` that runs as
     /// `role`, its sends' cells found from `feedback_base`
     /// (`optimizing::emit`): the lean copy's, which never reifies its
-    /// frame, spends no budget and takes no backward jump of its own. A
-    /// body past the program counters a map holds is refused as the
-    /// baseline refuses it. `MakeFuture` lowers as `futures_exit` says,
-    /// the setting the body's baseline code was compiled under.
+    /// frame, or, for `BodyCopy::Twin`, the optimized twin's, whose own
+    /// scope runs on a reified frame (`ScopeFacts::reifies`); neither
+    /// spends a budget or takes a backward jump of its own. A body past
+    /// the program counters a map holds is refused as the baseline refuses
+    /// it. `MakeFuture` lowers as `futures_exit` says, the setting the
+    /// body's baseline code was compiled under.
     pub(super) fn for_optimized(
         mut macro_assembler: MacroAssembler,
         facts: &BodyFacts,
         feedback_base: FeedbackBase,
         role: BodyRole,
         futures_exit: bool,
+        copy: BodyCopy,
     ) -> Result<BodyAssembler, Refusal> {
         let count =
             u16::try_from(facts.instruction_count).map_err(|_| Refusal::TooManyInstructions)?;
@@ -364,7 +382,7 @@ impl BodyAssembler {
             family_size: facts.family_size,
             window_end: facts.window_end(),
             role,
-            reifies: false,
+            reifies: copy == BodyCopy::Twin,
             twin_transfers: Vec::new(),
             frame_register_count: facts.frame_register_count,
             futures_exit,
@@ -373,6 +391,7 @@ impl BodyAssembler {
             inlined_depth: 0,
             deepest_chain: 0,
             deepest_extent: 0,
+            literal_row: None,
         })
     }
 
@@ -393,6 +412,7 @@ impl BodyAssembler {
             instruction_count: u32::try_from(self.starts.len())
                 .expect("internal: a body's instructions are numbered in 32 bits"),
             inlined_depth: self.inlined_depth,
+            reifies: self.reifies,
         };
         self.argument_count = scope.argument_count;
         self.declaration_code = scope.declaration_code;
@@ -402,6 +422,7 @@ impl BodyAssembler {
         self.role = scope.role;
         self.frame_register_count = scope.frame_register_count;
         self.inlined_depth = scope.inlined_depth;
+        self.reifies = scope.reifies;
         // Optimized code points each jump's label at the block it enters
         // before the template that jumps (`set_start`), so a scope longer
         // than the body only needs the room.
@@ -430,9 +451,10 @@ impl BodyAssembler {
     /// Spends `amount` instructions of the body's optimization budget
     /// (`MacroAssembler::spend_budget`), through the one data word every
     /// spend of this copy shares, before the instruction at
-    /// `program_counter`, where the run-out's exit goes on. Clobbers the
+    /// `program_counter`, where the run-out's exit goes on, `spend` saying
+    /// whether at the body's entry or at a backward jump. Clobbers the
     /// flags and the idiom scratch register.
-    pub(super) fn spend_budget(&mut self, amount: u32, program_counter: u32) {
+    pub(super) fn spend_budget(&mut self, amount: u32, program_counter: u32, spend: Spend) {
         if self.optimized {
             return;
         }
@@ -445,7 +467,7 @@ impl BodyAssembler {
             }
         };
         self.macro_assembler
-            .spend_budget(word, amount, program_counter);
+            .spend_budget(word, amount, program_counter, spend);
     }
 
     /// The instructions a backward jump from the instruction being lowered
@@ -462,7 +484,7 @@ impl BodyAssembler {
     fn jump_to(&mut self, target: u32) {
         if target <= self.program_counter {
             self.macro_assembler.count_back_edge();
-            self.spend_budget(self.back_jump_distance(target), target);
+            self.spend_budget(self.back_jump_distance(target), target, Spend::BackJump);
             self.macro_assembler.poll(target);
         }
         let label = self.starts[target as usize];
@@ -495,7 +517,7 @@ impl BodyAssembler {
             // The jump's own instruction, the one the code after it
             // stands at.
             self.program_counter = target + distance - 1;
-            self.spend_budget(distance, target);
+            self.spend_budget(distance, target, Spend::BackJump);
             self.macro_assembler.poll(target);
             let start = self.starts[target as usize];
             self.macro_assembler.assembler().jump(start);
@@ -567,7 +589,7 @@ impl BodyAssembler {
             optimized: *optimized,
         };
         let result = macro_assembler.small_integer_operation(
-            operation,
+            operation.into(),
             integer_registers,
             KnownSmallIntegers::default(),
             &mut |macro_assembler, condition| branches.jump_if(macro_assembler, condition, target),
@@ -1022,14 +1044,13 @@ impl BodyAssembler {
     /// `ReturnSlotIfFilled`: a lazy slot's getter returns the receiver's
     /// own slot `own_index` as `Return` returns a value once the slot is
     /// filled, anything but `nil` (`interpreter::locals::filled_own_slot`),
-    /// and goes on to compute it otherwise. Its return tests no reified
-    /// word, as the twin's `Return` does (`sends::return_from`), since it
-    /// is the getter's first instruction: a frame that runs it in machine
-    /// code was either pushed just before -- by machine code, a call stub
-    /// or the run loop -- and is not reified, or was reified while it
-    /// stood suspended at program counter 0 and is resumed in the twin
-    /// (`jit::resumed`) as the run loop's entry frame, whose pop by the
-    /// run loop divorces it (`vm::finish`).
+    /// and goes on to compute it otherwise. Code that reifies its frame --
+    /// a twin's -- leaves a filled slot's return from a reified frame to
+    /// the interpreter, whose pop divorces it, having stored nothing: a
+    /// getter's first instruction runs on a reified frame only once a
+    /// stop reified it there, so that every return machine code makes
+    /// leaves its frame unreified, whatever frame it is
+    /// (`r[vm.machine.reify-only-in-twin]`).
     fn return_slot_if_filled(&mut self, own_index: u32) -> Lowering {
         let registers = self.registers();
         let Some((_, address, failed)) = self.own_slot(own_index, registers) else {
@@ -1051,6 +1072,10 @@ impl BodyAssembler {
         );
         assembler.compare_immediate(value, layout.nil_word);
         assembler.jump_if(Condition::Equal, unfilled);
+        if self.reifies {
+            sends::exit_if_reified(&mut self.macro_assembler, self.argument_count, failed);
+        }
+        let macro_assembler = &mut self.macro_assembler;
         sends::return_value(macro_assembler);
         macro_assembler.assembler().bind(unfilled);
         macro_assembler.exit_at(failed, ExitKind::Reexecute, program_counter);
@@ -1179,6 +1204,38 @@ impl BodyAssembler {
         }
     }
 
+    /// `LoadLiteral` of a literal made once, whose row of the literal
+    /// table is `row`: the frame's `destination :=` the row's object, as
+    /// `vm::load_literal_into` reads it. A row not filled calls the step
+    /// leaf out of line, the template's miss, which runs the instruction
+    /// through that same function -- making the literal, filling its row
+    /// and writing `destination` -- and goes on after the template; the
+    /// template itself writes the frame only once the row was read.
+    fn load_literal_row(&mut self, destination: u16, row: u32) {
+        let word = self.registers().first;
+        let program_counter = self.program_counter;
+        let frame = self.macro_assembler.roles().frame;
+        let macro_assembler = &mut self.macro_assembler;
+        let (empty, loaded) = (
+            macro_assembler.assembler().label(),
+            macro_assembler.assembler().label(),
+        );
+        macro_assembler.load_literal_row(word, row, empty);
+        macro_assembler.store_frame_register(destination, word);
+        macro_assembler.assembler().bind(loaded);
+        macro_assembler.call_leaf_out_of_line_or_exit(
+            empty,
+            Leaf::Step.index(),
+            [
+                Operand::Register(frame),
+                Operand::Immediate(u64::from(program_counter)),
+                Operand::CodeAddress,
+            ],
+            program_counter,
+            loaded,
+        );
+    }
+
     /// The call of the generic leaf, which runs the instruction being
     /// lowered through the interpreter's own effect function in the frame
     /// whose register 0 the frame register points at, whichever frame of
@@ -1214,8 +1271,9 @@ fn boolean_word(boolean: bool) -> i32 {
         .expect("internal: a Boolean's word is a small constant")
 }
 
-/// Whether the generic leaf may load `literal`, one `make_value`
-/// allocates and that cannot fail. A literal that raises an error, and a
+/// Whether the generic leaf may load `literal`, one made once for its row
+/// of the literal table (`interpreter::literals::made_once`) and that
+/// cannot fail. A literal that raises an error, and a
 /// `SmallInteger` literal outside 61 bits, which no lowering makes and
 /// `Value::small_integer` refuses with a panic a leaf could not unwind
 /// from, are left to the interpreter.
@@ -1243,6 +1301,7 @@ pub(crate) fn compile(
     code: &CompiledCode,
     mut macro_assembler: MacroAssembler,
     feedback_base: FeedbackBase,
+    literal_base: Option<u32>,
     role: BodyRole,
     futures_exit: bool,
     copy: BodyCopy,
@@ -1277,6 +1336,7 @@ pub(crate) fn compile(
         inlined_depth: 0,
         deepest_chain: 0,
         deepest_extent: 0,
+        literal_row: None,
     };
     // A method's lean body is entered by a `super` or private lexical
     // send through its dispatching entry once it has copies
@@ -1289,7 +1349,12 @@ pub(crate) fn compile(
         (start, rows_word)
     });
     if copy == BodyCopy::Lean {
-        sends::prologue(&mut body, &BodyFacts::of_code(code));
+        let facts = BodyFacts::of_code(code);
+        // A verified entry goes on at the instruction past the run of
+        // `CheckAppliedClause`, whose start every body has, a return at
+        // least following the run.
+        let past_checks = body.starts.get(facts.clause_checks as usize).copied();
+        sends::prologue(&mut body, &facts, past_checks, None);
     }
     let mut exits = Vec::with_capacity(usize::from(count));
     let mut transfers = Vec::with_capacity(usize::from(count));
@@ -1305,6 +1370,10 @@ pub(crate) fn compile(
         let lowering = if code.is_patched(program_counter as usize) {
             Lowering::Exit
         } else {
+            body.literal_row = literal_base.and_then(|base| {
+                let row = code.body().literal_row(program_counter as usize)?;
+                base.checked_add(u32::try_from(row).ok()?)
+            });
             let instruction = code.instruction(program_counter as usize);
             // What every lowering ends with, not a second dispatch on
             // the instruction: the instruction was decided by `lower`'s
@@ -1496,7 +1565,13 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
                 body.load_immediate(*destination, immediate);
                 Lowering::Template
             }
-            None if allocated_literal(literal) => body.step(),
+            None if allocated_literal(literal) => match body.literal_row {
+                Some(row) => {
+                    body.load_literal_row(*destination, row);
+                    Lowering::Template
+                }
+                None => body.step(),
+            },
             None => Lowering::Exit,
         },
         Instruction::LoadSelf { destination } => {
@@ -1636,21 +1711,46 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
         // The initializers' invocations, each a compiled call of the body
         // the initializer leaf decides (`sends::initialize`), the check of
         // a `<:` clause, and the lexical walk an implicit receiver makes.
-        Instruction::InitializeInstance { destination, .. } => {
-            sends::initialize(body, None, *destination)
-        }
+        Instruction::InitializeInstance {
+            instance,
+            destination,
+            call_site,
+        } => sends::initialize(
+            body,
+            sends::InitializerStart::Receiver {
+                instance: *instance,
+            },
+            None,
+            *destination,
+            *call_site,
+        ),
         Instruction::InitializeSuperclass {
+            steps,
             argument_base,
             argument_sources,
             destination,
+            call_site,
             ..
-        }
-        | Instruction::InitializeAppliedLevel {
+        } => sends::initialize(
+            body,
+            sends::InitializerStart::Superclass { steps: *steps },
+            Some((*argument_base, argument_sources)),
+            *destination,
+            *call_site,
+        ),
+        Instruction::InitializeAppliedLevel {
+            steps,
             argument_base,
             argument_sources,
             destination,
-            ..
-        } => sends::initialize(body, Some((*argument_base, argument_sources)), *destination),
+            call_site,
+        } => sends::initialize(
+            body,
+            sends::InitializerStart::AppliedLevel { steps: *steps },
+            Some((*argument_base, argument_sources)),
+            *destination,
+            *call_site,
+        ),
         Instruction::CheckAppliedClause { .. } => body.step(),
         Instruction::LoadEnclosingObject { destination, depth } => {
             body.load_enclosing_object(*destination, *depth)
@@ -1665,7 +1765,7 @@ pub(super) fn lower(instruction: &Instruction, body: &mut BodyAssembler) -> Lowe
             ..
         } => {
             if body.reifies {
-                closures::make_closure(body, *destination, code, copied)
+                closures::make_closure(body, *destination, code.outer_reach > 0, copied)
             } else {
                 closures::transfer_to_twin(body)
             }
@@ -1816,6 +1916,7 @@ mod tests {
             code,
             macro_assembler,
             FeedbackBase::NOT_ASSIGNED,
+            None,
             super::BodyRole::Method,
             false,
             super::BodyCopy::Lean,
@@ -1910,6 +2011,7 @@ mod tests {
             inlined_depth: 0,
             deepest_chain: 0,
             deepest_extent: 0,
+            literal_row: None,
         };
         // Each call is followed by more code of its instruction, so that a
         // label bound anywhere but right after the call would show.

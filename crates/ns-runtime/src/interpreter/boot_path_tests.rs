@@ -86,9 +86,10 @@ enum Mode {
     Optimize,
     Deopt,
     Invalidate,
+    Switch,
 }
 
-const MODES: [Mode; 14] = [
+const MODES: [Mode; 15] = [
     Mode::Plain,
     Mode::Moves,
     Mode::Caches,
@@ -103,6 +104,7 @@ const MODES: [Mode; 14] = [
     Mode::Optimize,
     Mode::Deopt,
     Mode::Invalidate,
+    Mode::Switch,
 ];
 
 impl Mode {
@@ -122,6 +124,7 @@ impl Mode {
             Mode::Optimize => interpreter.set_optimize_stress(true),
             Mode::Deopt => interpreter.set_deopt_stress(true),
             Mode::Invalidate => interpreter.set_invalidate_stress(true),
+            Mode::Switch => interpreter.set_switch_stress(true),
         }
     }
 }

@@ -1095,6 +1095,17 @@ const MULTIPLY_SUBTRACT: u32 = 0x9B00_8000;
 /// <https://support.arm.com/documentation/ddi0602/latest/Base-Instructions/MSUB--Multiply-subtract->
 const ADDEND_SHIFT: u32 = 10;
 
+/// `LSLV Xd, Xn, Xm` (64-bit) — `Xn` shifted left by `Xm` modulo 64.
+///
+/// <https://support.arm.com/documentation/ddi0602/latest/Base-Instructions/LSLV--Logical-shift-left-variable->
+const SHIFT_LEFT_VARIABLE: u32 = 0x9AC0_2000;
+
+/// `ASRV Xd, Xn, Xm` (64-bit) — `Xn` shifted right by `Xm` modulo 64,
+/// the sign copied in.
+///
+/// <https://support.arm.com/documentation/ddi0602/latest/Base-Instructions/ASRV--Arithmetic-shift-right-variable->
+const SHIFT_RIGHT_ARITHMETIC_VARIABLE: u32 = 0x9AC0_2800;
+
 /// `SDIV Xd, Xn, Xm` (64-bit) — the signed quotient, truncated toward
 /// zero.
 ///
@@ -1820,6 +1831,34 @@ impl Encoder for Aarch64 {
             }
             Operation::AndImmediate { target, value } => {
                 logical(code, AND_IMMEDIATE, AND_REGISTER, target, value);
+            }
+            Operation::OrRegister { target, source } => {
+                let (target, source) = (general(target, "an or"), general(source, "an or"));
+                emit(code, three_registers(OR_REGISTER, target, target, source));
+            }
+            Operation::Xor { target, source } => {
+                let (target, source) = (
+                    general(target, "an exclusive or"),
+                    general(source, "an exclusive or"),
+                );
+                emit(
+                    code,
+                    three_registers(EXCLUSIVE_OR_REGISTER, target, target, source),
+                );
+            }
+            Operation::ShiftLeftByRegister { target, count } => {
+                let (target, count) = (general(target, "a shift"), general(count, "a shift"));
+                emit(
+                    code,
+                    three_registers(SHIFT_LEFT_VARIABLE, target, target, count),
+                );
+            }
+            Operation::ShiftRightArithmeticByRegister { target, count } => {
+                let (target, count) = (general(target, "a shift"), general(count, "a shift"));
+                emit(
+                    code,
+                    three_registers(SHIFT_RIGHT_ARITHMETIC_VARIABLE, target, target, count),
+                );
             }
             Operation::OrImmediate { target, value } => {
                 logical(code, OR_IMMEDIATE, OR_REGISTER, target, value);

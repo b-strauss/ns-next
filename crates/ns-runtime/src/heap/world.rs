@@ -142,9 +142,10 @@ impl World {
         lowering: Lowering,
         shipped_code_path: crate::shipped_code::ShippedCodePath,
     ) -> World {
+        let layout = crate::heap::layout::Layout::new();
         let mut world = World {
             mutator: Mutator {
-                heap: Heap::new(),
+                heap: Heap::new_in(&layout),
                 builtin_classes: Vec::new(),
                 platform_singleton: None,
                 vm_mirror: None,
@@ -155,6 +156,7 @@ impl World {
                 value_mixin: None,
                 behavior_mixin: None,
                 metaclasses_ready: false,
+                host_factory_bodies: std::collections::HashMap::new(),
                 applications: IdentityMap::default(),
                 metaclass_mixins: crate::interpreter::MetaclassMixins::default(),
                 #[cfg(debug_assertions)]
@@ -163,8 +165,8 @@ impl World {
                 shipped_code_path,
                 dispatch_ids: crate::heap::DispatchIdAllocator::new(),
                 next_creation_serial: 1,
-                caches: crate::interpreter::inline_cache::InlineCaches::new(),
-                jit: crate::jit::JitState::new(),
+                caches: crate::interpreter::inline_cache::InlineCaches::new_in(&layout),
+                jit: crate::jit::JitState::new_in(&layout),
                 unhandled_exceptions_to_resume: 0,
                 last_unhandled_stack: Vec::new(),
                 depth_reserve: None,
@@ -456,6 +458,10 @@ impl World {
         // After `reclaim_ids`, which let the bodies of freed code rows die:
         // their machine code is freed now, not when the zone fills.
         self.mutator.jit.free_dead_bodies();
+        // After `reclaim_ids`, which let the bodies of freed code rows and
+        // dead families die, and before the compaction, which then
+        // forwards only the live bodies' rows.
+        self.mutator.heap.free_dead_literal_rows();
         let mut forwarder = self.mutator.heap.compact_with(slide.as_ref());
         self.forward_step_state(&mut forwarder);
         self.mutator.heap.recycle_forwarding(forwarder);

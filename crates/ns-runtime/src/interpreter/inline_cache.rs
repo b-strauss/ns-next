@@ -9,8 +9,11 @@
 //! not (`resolve.rs`).
 
 pub(crate) mod cells;
+pub(crate) mod initializers;
 #[cfg(debug_assertions)]
 mod verify;
+
+pub(crate) use initializers::{DecisionReads, InitializerSite};
 
 use super::Arguments;
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +29,7 @@ use crate::dispatch::{self, LexicalOrigin};
 use crate::hash::IdentityMap;
 use crate::heap::limits::{GrowthLimit, SITE_FLOOR};
 use crate::heap::reclaim::{FreedIds, StaleIds};
-use crate::heap::{ActivationReference, ApplicationIndex, Heap};
+use crate::heap::{ActivationReference, ApplicationIndex, FreeRanges, Heap};
 use crate::interpreter::counting;
 use crate::jit::{self, JitState};
 use crate::mixin::{AccessorKind, DispatchId, Mixin, MixinMethod};
@@ -94,11 +97,14 @@ pub(crate) enum Target {
         recorded_guard: DispatchId,
     },
     NestedClass {
-        mixin: Rc<Mixin>,
-        /// The absolute index of the hidden slot `mixin`'s class is cached
-        /// in, in the layout of the application the entry's guard names
-        /// (`record`); `nested::NO_CACHED_FIELD` where that application
-        /// reserves none or the index passes `u32`.
+        /// The declaration and the guard the entry recorded, behind one
+        /// reference, so that a target stays the 16 bytes the caches were
+        /// measured at.
+        recorded: Rc<NestedClassRecord>,
+        /// The absolute index of the hidden slot the declaration's class
+        /// is cached in, in the layout of the application the entry's
+        /// guard names (`record`); `nested::NO_CACHED_FIELD` where that
+        /// application reserves none or the index passes `u32`.
         field: u32,
         level: u16,
         chain: Chain,
@@ -127,6 +133,28 @@ pub(crate) enum Target {
     Megamorphic {
         private: bool,
     },
+    /// An initializer invocation's decision, at its initializer cell
+    /// (`initializers`); its entry's guard is the instances id of the
+    /// application of the class object the decision started at. The record
+    /// lies beside the sites, at the site's index, and is the entry's only
+    /// where it carries `stamp` (`InlineCaches::initializer_record`): a
+    /// reference in the target would give every write of an entry the
+    /// record's drop, which grew the run loop by about 450 instructions.
+    Initializer {
+        stamp: u32,
+    },
+}
+
+/// What a nested-class entry records beside its slot, level and chain.
+pub(crate) struct NestedClassRecord {
+    pub(crate) mixin: Rc<Mixin>,
+    /// For a private or `super` site, the dispatch id a receiver must
+    /// have for the entry's field to be its own -- N's application's on a
+    /// private chain, the running class's instances' on a `super` one --
+    /// when the receiver the entry was filled for has it, and
+    /// `DispatchId::NONE` otherwise (`record`): the one compare the
+    /// guarded nested-class stub makes before it reads the slot.
+    pub(crate) recorded_guard: DispatchId,
 }
 
 impl Target {
@@ -134,7 +162,7 @@ impl Target {
     /// `None` while the site is vacant and the decision not yet made.
     fn site_privacy(&self) -> Option<bool> {
         match self {
-            Target::Vacant => None,
+            Target::Vacant | Target::Initializer { .. } => None,
             Target::Polymorphic { private, .. } | Target::Megamorphic { private } => Some(*private),
             Target::Method { chain, .. }
             | Target::Slot { chain, .. }
@@ -199,68 +227,6 @@ pub(crate) enum SiteEntries<'caches> {
 
 pub(crate) const POLYMORPHIC_WIDTH: usize = 4;
 pub(crate) const GLOBAL_CACHE_ENTRIES: usize = 1024;
-
-/// The free ranges of the site table, by start, never two adjacent.
-#[derive(Default)]
-struct FreeRanges {
-    /// Start -> size.
-    ranges: BTreeMap<u32, u32>,
-    /// The sites the ranges hold together, kept by every change to them:
-    /// what the sites' growth limit subtracts from the table's length.
-    free_sites: usize,
-}
-
-impl FreeRanges {
-    /// The first range of at least `size` sites, taken; its remainder stays
-    /// free.
-    fn take_first_fit(&mut self, size: u32) -> Option<u32> {
-        let (start, range_size) = self
-            .ranges
-            .iter()
-            .find(|(_, range_size)| **range_size >= size)
-            .map(|(start, range_size)| (*start, *range_size))?;
-        self.ranges.remove(&start);
-        if range_size > size {
-            self.ranges.insert(start + size, range_size - size);
-        }
-        self.free_sites -= size as usize;
-        Some(start)
-    }
-
-    /// Makes `start..start + size` free, merged with its neighbours, so that
-    /// two adjacent freed families serve one larger one.
-    fn free(&mut self, start: u32, size: u32) {
-        // An empty range would sit at another one's start or end and break
-        // the rule that no two are adjacent.
-        debug_assert!(size > 0, "internal: an empty range is never freed");
-        self.free_sites += size as usize;
-        let mut start = start;
-        let mut size = size;
-        if let Some((&before_start, &before_size)) = self.ranges.range(..start).next_back()
-            && before_start + before_size == start
-        {
-            self.ranges.remove(&before_start);
-            start = before_start;
-            size += before_size;
-        }
-        if let Some(after_size) = self.ranges.remove(&(start + size)) {
-            size += after_size;
-        }
-        self.ranges.insert(start, size);
-    }
-
-    /// Removes and answers the free range that ends at `end`, if one does:
-    /// what `InlineCaches` truncates `sites` by.
-    fn take_ending_at(&mut self, end: u32) -> Option<(u32, u32)> {
-        let (&start, &size) = self.ranges.range(..end).next_back()?;
-        if start + size != end {
-            return None;
-        }
-        self.ranges.remove(&start);
-        self.free_sites -= size as usize;
-        Some((start, size))
-    }
-}
 
 /// One bit per site of the table, indexed as `InlineCaches::sites` is and
 /// sized with it: a bit past the table's length is always clear, so a
@@ -387,6 +353,18 @@ pub(crate) struct InlineCaches {
     /// (`CacheStatistics`).
     site_slides: u64,
     sites_moved: u64,
+    /// How many initializer invocations the interpreter or the initializer
+    /// leaf took from their cells without deciding (`CacheStatistics`).
+    pub(crate) initializer_hits: u64,
+    /// How many initializer invocations were decided afresh
+    /// (`CacheStatistics`).
+    pub(crate) initializer_decisions: u64,
+    /// The records of each initializer entry, at its site's index, with
+    /// the stamp its target carries; stale ones, at a site vacated or
+    /// filled since, are never read (`initializers::InitializerSite`).
+    initializer_sites: Vec<Option<InitializerSite>>,
+    /// The stamp the next initializer entry carries.
+    next_initializer_stamp: u32,
     /// Whether a full collection slides whenever any range is free, not
     /// only once a quarter of the table is: the collect stress mode's
     /// (`Interpreter::set_stress_collect`), so that its collections
@@ -404,8 +382,15 @@ struct Family {
 }
 
 impl InlineCaches {
+    /// `new_in` apart from any cage. For tests.
+    #[cfg(test)]
     pub(crate) fn new() -> InlineCaches {
-        let mut cells = Cells::new();
+        InlineCaches::new_in(&crate::heap::layout::Layout::apart())
+    }
+
+    /// Empty caches whose cells lie in `layout`'s region of them.
+    pub(crate) fn new_in(layout: &crate::heap::layout::Layout) -> InlineCaches {
+        let mut cells = Cells::new_in(layout);
         cells.vacate_global_rows(0..GLOBAL_CACHE_ENTRIES);
         InlineCaches {
             sites: Vec::new(),
@@ -423,6 +408,10 @@ impl InlineCaches {
             loose_ranges: BTreeMap::new(),
             site_slides: 0,
             sites_moved: 0,
+            initializer_hits: 0,
+            initializer_decisions: 0,
+            initializer_sites: Vec::new(),
+            next_initializer_stamp: 0,
             #[cfg(debug_assertions)]
             eager_slides: false,
         }
@@ -657,6 +646,7 @@ impl InlineCaches {
             freed.push((FeedbackBase(*start), *size));
             false
         });
+        let mut dropped_records = Vec::new();
         let InlineCaches {
             sites,
             executed,
@@ -675,6 +665,7 @@ impl InlineCaches {
                 continue;
             }
             let range = base.index()..base.index() + size as usize;
+            dropped_records.push(range.clone());
             for entry in &mut sites[range.clone()] {
                 if let Target::Polymorphic { block, .. } = entry.target
                     && let Some(slots) = pool.get_mut(block as usize)
@@ -698,6 +689,14 @@ impl InlineCaches {
         sites.truncate(end as usize);
         executed.resize(sites.len());
         trapped.resize(sites.len());
+        // A record of a vacated site would hold its callee's code, whose
+        // family `strong_count` then keeps, and its walk.
+        for range in dropped_records {
+            for index in range {
+                self.drop_initializer_record(index);
+            }
+        }
+        self.truncate_initializer_records(self.sites.len());
     }
 
     /// A range of `size` sites: the first free one that fits, else a new one
@@ -854,9 +853,16 @@ impl InlineCaches {
                 *feedback_base = slide.remap_base(*feedback_base);
             }
         };
-        for entry in &mut self.sites {
+        for (index, entry) in self.sites.iter_mut().enumerate() {
+            // An initializer record names its callee's base, behind the
+            // reference its target shares: decided afresh instead.
+            if matches!(entry.target, Target::Initializer { .. }) {
+                *entry = CacheEntry::vacant();
+                self.cells.write_site(index, Cell::VACANT);
+            }
             remap_target(&mut entry.target);
         }
+        self.clear_initializer_records();
         for slots in &mut self.pool {
             for slot in slots {
                 remap_target(&mut slot.target);
@@ -978,6 +984,7 @@ impl InlineCaches {
                     self.cells.write_block_cell(block, position, cell);
                 }
             }
+            Target::Initializer { .. } => self.refresh_initializer_cell(index, jit),
             _ if entry.guard == guard => {
                 let cell = Cell {
                     entry: jit::cell_entry(jit, entry),
@@ -1016,10 +1023,16 @@ impl InlineCaches {
             return;
         }
         let named = |address: u64| addresses.binary_search(&address).is_ok();
-        for (index, entry) in self.sites.iter().enumerate() {
+        for index in 0..self.sites.len() {
+            if matches!(self.sites[index].target, Target::Initializer { .. }) {
+                if self.initializer_cells_name(index, &named) {
+                    self.refresh_initializer_cell(index, jit);
+                }
+                continue;
+            }
             let cell = self.cells.site(index);
             if named(cell.entry) {
-                let entry = jit::cell_entry(jit, entry);
+                let entry = jit::cell_entry(jit, &self.sites[index]);
                 self.cells.write_site(index, Cell { entry, ..cell });
             }
         }
@@ -1064,8 +1077,13 @@ impl InlineCaches {
     /// compaction at every safepoint read each of them.
     pub(crate) fn remap_cell_entries(&mut self, plan: &crate::jit::zone::CompactionPlan) {
         for index in 0..self.sites.len() {
-            if matches!(self.sites[index].target, Target::Vacant) {
-                continue;
+            match self.sites[index].target {
+                Target::Vacant => continue,
+                Target::Initializer { .. } => {
+                    self.remap_initializer_cells(index, plan);
+                    continue;
+                }
+                _ => {}
             }
             let cell = self.cells.site(index);
             let entry = plan.remap(cell.entry);
@@ -1270,6 +1288,7 @@ impl InlineCaches {
         self.free_blocks.clear();
         self.global.clear(&mut self.cells);
         self.verified_slot_level = None;
+        self.clear_initializer_records();
     }
 
     /// Vacates exactly the entries that name an id a collection freed
@@ -1313,6 +1332,13 @@ impl InlineCaches {
                         }
                     }
                 }
+                // Every initializer entry names every application
+                // (`target_names`); its records, which hold their callees'
+                // code, are dropped with it, all at once below.
+                Target::Initializer { .. } => {
+                    *entry = CacheEntry::vacant();
+                    self.cells.write_site(index, Cell::VACANT);
+                }
                 _ => {
                     if names_stale(entry) {
                         *entry = CacheEntry::vacant();
@@ -1321,6 +1347,9 @@ impl InlineCaches {
                 }
             }
         }
+        // No initializer entry is left, so that the region is given back
+        // whole, as the slide and `invalidate` give it back.
+        self.clear_initializer_records();
         self.global.retain(&mut self.cells, |entry| {
             let lexical_stale =
                 matches!(entry.rule, CacheRule::Lexical(guard) if stale.guards.contains(&guard));
@@ -1367,6 +1396,8 @@ impl InlineCaches {
             loose_ranges: self.loose_ranges.len(),
             site_slides: self.site_slides,
             sites_moved: self.sites_moved,
+            initializer_hits: self.initializer_hits,
+            initializer_decisions: self.initializer_decisions,
         }
     }
 
@@ -1442,6 +1473,15 @@ pub struct CacheStatistics {
     /// sites they moved in all (`InlineCaches::plan_slide`).
     pub site_slides: u64,
     pub sites_moved: u64,
+    /// How many initializer invocations were taken from their initializer
+    /// cells in Rust -- by the interpreter or the initializer leaf --
+    /// without deciding; machine code's inline hits are not counted
+    /// (`docs/design/dispatch.md`, "The initializer cell").
+    pub initializer_hits: u64,
+    /// How many initializer invocations a decision ran for -- the
+    /// interpreter's or the initializer leaf's -- whether or not its record
+    /// was kept: every one no cell stood for, in any tier.
+    pub initializer_decisions: u64,
 }
 
 /// One live range of a slide: where it starts, how many sites it has, and
@@ -1525,15 +1565,22 @@ impl SiteSlide {
 /// names no id but its entry's guard.
 fn target_names(target: &Target, stale: &StaleIds) -> bool {
     match target {
+        // A decision reads the start's chain and the mixins of its levels,
+        // any of which an install or a reclaimed id may have changed: it is
+        // decided afresh after every one.
+        Target::Initializer { .. } => true,
         Target::Slot {
             level,
             recorded_guard,
             ..
         } => stale.applications.contains(level) || stale.guards.contains(recorded_guard),
-        Target::NestedClass { mixin, .. } => stale
-            .declarations
-            .iter()
-            .any(|replaced| Rc::ptr_eq(replaced, mixin)),
+        Target::NestedClass { recorded, .. } => {
+            stale.guards.contains(&recorded.recorded_guard)
+                || stale
+                    .declarations
+                    .iter()
+                    .any(|replaced| Rc::ptr_eq(replaced, &recorded.mixin))
+        }
         _ => false,
     }
 }
@@ -1933,10 +1980,13 @@ fn record<'gc>(
             declaring_class,
             ..
         } => Target::NestedClass {
-            mixin: mixin.clone(),
             field: nested_field(mutator, chain, key, mixin),
             level: levels_between(&mutator.heap, start?, *declaring_class)?,
             chain,
+            recorded: Rc::new(NestedClassRecord {
+                mixin: mixin.clone(),
+                recorded_guard: nested_guard(mutator, chain, key),
+            }),
         },
         Resolved::Primitive {
             primitive, level, ..
@@ -1978,6 +2028,33 @@ fn nested_field<'gc>(
         .and_then(|class| super::nested::hidden_slot_index(mutator, class, mixin))
         .and_then(|index| u32::try_from(index).ok())
         .unwrap_or(super::nested::NO_CACHED_FIELD)
+}
+
+/// The guard a nested-class entry records: the dispatch id `materialize`
+/// lets take the hidden slot `nested_field` decided without the receiver
+/// -- the key's, N's application, on a private site, and the running
+/// class's instances' on a `super` one -- when the receiver the entry is
+/// filled for has it, so that a hit on that receiver's application takes
+/// the slot in the stub with one compare; `DispatchId::NONE` otherwise,
+/// and on a public or protected site, whose guard is the receiver's own
+/// already.
+fn nested_guard<'gc>(mutator: &Mutator<'gc>, chain: Chain, key: SendKey<'_, 'gc>) -> DispatchId {
+    let required = match chain {
+        Chain::Private => Some(key.guard),
+        Chain::Super => key
+            .current_class
+            .map(|current_class| mutator.heap.class_dispatch_ids(current_class).instances),
+        _ => None,
+    };
+    match required {
+        Some(required)
+            if required != DispatchId::NONE
+                && mutator.heap.dispatch_id(*key.receiver) == required =>
+        {
+            required
+        }
+        _ => DispatchId::NONE,
+    }
 }
 
 /// The guard a slot entry records: the receiver's own, for a private or
@@ -2045,11 +2122,12 @@ fn materialize<'gc>(
             FeedbackBase::NOT_ASSIGNED,
         ),
         Target::NestedClass {
-            mixin,
+            recorded,
             field,
             level,
             chain,
         } => {
+            let mixin = recorded_mixin(recorded);
             let start = chain_start(mutator, chain, key)?;
             let declaring_class = level_above(&mutator.heap, start, level)?;
             // The field is the guard's application's, which is the
@@ -2117,9 +2195,23 @@ fn materialize<'gc>(
             _ => return None,
         },
         // Site states are guarded by `VACANT`, which no receiver has, so a
-        // guard that matched never names one.
-        Target::Vacant | Target::Polymorphic { .. } | Target::Megamorphic { .. } => return None,
+        // guard that matched never names one; and no send's site holds an
+        // initializer's decision.
+        Target::Vacant
+        | Target::Polymorphic { .. }
+        | Target::Megamorphic { .. }
+        | Target::Initializer { .. } => return None,
     })
+}
+
+/// The declaration a nested-class entry's record holds, the record
+/// released: out of line, since the release's drop of a last reference --
+/// a record whose entry a collection or an install vacated meanwhile --
+/// inlined into every cached send grew `vm::run` past its instruction
+/// budget (`xtask/src/codegen.rs`).
+#[inline(never)]
+fn recorded_mixin(recorded: Rc<NestedClassRecord>) -> Rc<Mixin> {
+    Rc::clone(&recorded.mixin)
 }
 
 /// The key of an explicit-receiver send to `receiver` (§5.5): its guard
@@ -3204,10 +3296,12 @@ fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAns
             return MissAnswer::Refuse(MissOutcome::RefusedFactoryArguments);
         }
         let base = mutator.feedback_base_for(code);
+        let literal_base = mutator.heap.literal_base(code);
         jit::note_entry(
             &mut mutator.jit,
             code,
             base,
+            literal_base,
             None,
             crate::trace_events::CompileTrigger::Call,
         );
@@ -3277,7 +3371,14 @@ fn decided_at<'gc>(mutator: &mut Mutator<'gc>, decided: Decided<'gc>) -> MissAns
     } else {
         base
     };
-    jit::note_entry_by_call(&mut mutator.jit, &method.code, base, Some(&method));
+    let literal_base = mutator.heap.literal_base(&method.code);
+    jit::note_entry_by_call(
+        &mut mutator.jit,
+        &method.code,
+        base,
+        literal_base,
+        Some(&method),
+    );
     jit::after_compile_trigger_in_leaf(mutator);
     // The callee entered at its copy for its key, which a cell names only
     // behind a guard that is the receiver's own id.
@@ -3426,10 +3527,10 @@ fn cell_for<'gc>(mutator: &Mutator<'gc>, key: SendKey<'_, 'gc>, target: &Target)
 }
 
 /// A cell's `chain_start` word for `target`, counted from `chain_start`:
-/// the chain start, and above it a private or `super` slot accessor's
-/// recorded guard, which its stub compares a receiver's with
-/// (`Cell::chain_start`) -- a copy of what the entry records, so that the
-/// cell stays a function of its entry's target.
+/// the chain start, and above it a private or `super` slot accessor's or
+/// nested class accessor's recorded guard, which its stub compares a
+/// receiver's with (`Cell::chain_start`) -- a copy of what the entry
+/// records, so that the cell stays a function of its entry's target.
 fn chain_start_word(chain_start: ChainStart, target: &Target) -> u64 {
     let recorded = match target {
         Target::Slot {
@@ -3437,6 +3538,11 @@ fn chain_start_word(chain_start: ChainStart, target: &Target) -> u64 {
             recorded_guard,
             ..
         } => u64::from(recorded_guard.bits()),
+        Target::NestedClass {
+            chain: Chain::Private | Chain::Super,
+            recorded,
+            ..
+        } => u64::from(recorded.recorded_guard.bits()),
         _ => 0,
     };
     chain_start as u64 | (recorded << CHAIN_START_BITS)
@@ -3466,6 +3572,9 @@ fn cell_level(target: &Target) -> u64 {
         | Target::Primitive { level, .. } => u64::from(*level),
         Target::Polymorphic { block, .. } => u64::from(*block),
         Target::Vacant
+        // An initializer site's cells are written from its records alone
+        // (`initializers::site_cells`).
+        | Target::Initializer { .. }
         | Target::Megamorphic { .. }
         | Target::Slot { .. }
         | Target::Factory { .. } => 0,
@@ -3658,7 +3767,8 @@ impl InlineCaches {
 
     /// `verify_cells`, handing `visit` the entry address of every cell of
     /// an entry that is not vacant -- a site's own, a polymorphic block's,
-    /// a global row -- in that order, as the cells hold them: what a debug
+    /// an initializer room's, a global row -- in that order, as the cells
+    /// hold them: what a debug
     /// build's check after a compaction or a slide holds to naming no twin
     /// (`Mutator::verify_code_zone_holders`), with no second walk of the
     /// cells. A vacant entry's cell is held to `Cell::VACANT` whole, its
@@ -3696,6 +3806,8 @@ impl InlineCaches {
         jit: &JitState,
         visit: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
+        self.verify_initializer_records()?;
+        let mut room_entries = Vec::new();
         let site_words = self.cells.site_words(self.sites.len());
         let block_words = self.cells.block_words(self.pool.len());
         let global_words = self.cells.global_words(self.global.entries.len());
@@ -3724,6 +3836,11 @@ impl InlineCaches {
                 }
                 let found = Cell::from_words(words);
                 visit(found.entry);
+                // Checked against its record by the site's walk below; a
+                // block holding one is refused there as a site state.
+                if matches!(entry.target, Target::Initializer { .. }) {
+                    return Ok(Some(found));
+                }
                 match expected_cell(entry.guard, &entry.target, found, application_of, jit) {
                     Ok(Some(expected)) if !cell_may_be(found, expected, jit) => Err(format!(
                         "{}: the cell reads {found:?}, its entry's is {expected:?}",
@@ -3740,7 +3857,19 @@ impl InlineCaches {
             .zip(site_words.as_chunks::<{ cells::CELL_WORDS }>().0)
             .enumerate()
         {
-            if let Some(found) = check_cell(entry, words, &|| format!("site {index}"))? {
+            let checked = check_cell(entry, words, &|| format!("site {index}"))?;
+            if let (Target::Initializer { .. }, Some(found)) = (&entry.target, checked) {
+                self.verify_initializer_site(
+                    index,
+                    entry,
+                    found,
+                    application_of,
+                    jit,
+                    &mut room_entries,
+                )?;
+                continue;
+            }
+            if let Some(found) = checked {
                 verify_site_state_cell(entry, found, jit)
                     .map_err(|problem| format!("site {index}: {problem}"))?;
             }
@@ -3765,6 +3894,10 @@ impl InlineCaches {
                     return Err(format!("{}: a block holds a site state", place()));
                 }
             }
+        }
+        // An initializer site's room of cells, after the blocks'.
+        for entry in room_entries {
+            visit(entry);
         }
         let rows = global_words.as_chunks::<{ cells::ROW_WORDS }>().0;
         for (index, (entry, words)) in self.global.entries.iter().zip(rows).enumerate() {
@@ -3855,6 +3988,9 @@ fn expected_cell(
     let chain = match target {
         Target::Vacant => return Ok(Some(Cell::VACANT)),
         Target::Polymorphic { .. } | Target::Megamorphic { .. } => return Ok(None),
+        Target::Initializer { .. } => {
+            unreachable!("internal: an initializer cell is checked on its own")
+        }
         Target::Method { chain, .. }
         | Target::Slot { chain, .. }
         | Target::NestedClass { chain, .. }
@@ -3940,18 +4076,21 @@ fn sent_selector(instruction: &Instruction) -> Option<Symbol> {
 /// `target` in the test view; `None` for a site state.
 fn cached_target(target: &Target) -> Option<CachedTarget> {
     let (kind, chain) = match target {
-        Target::Vacant | Target::Polymorphic { .. } | Target::Megamorphic { .. } => return None,
+        Target::Vacant
+        | Target::Polymorphic { .. }
+        | Target::Megamorphic { .. }
+        | Target::Initializer { .. } => return None,
         Target::Factory { chain, .. } => (CachedTargetKind::Factory, *chain),
         Target::Method { method, chain, .. } => (CachedTargetKind::Method(method.selector), *chain),
         Target::Slot { field, chain, .. } => (CachedTargetKind::Slot { field: *field }, *chain),
         Target::NestedClass {
-            mixin,
+            recorded,
             field,
             chain,
             ..
         } => (
             CachedTargetKind::NestedClass {
-                name: mixin.name,
+                name: recorded.mixin.name,
                 field: (*field != super::nested::NO_CACHED_FIELD).then_some(*field),
             },
             *chain,

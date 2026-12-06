@@ -13,9 +13,10 @@
 //! (`Node::calls_leaf`).
 use std::ops::Range;
 
-use crate::bytecode::{HEADER_REGISTERS, IntegerOperation};
+use crate::bytecode::{HEADER_REGISTERS, InlinedLifetime, IntegerOperation, leftovers};
 use crate::heap::{ApplicationIndex, CodeId, Immediate};
 use crate::jit::float_operations::FloatOperation;
+use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
 
 pub(crate) use super::plan::{EliminatedId, ScopeId};
@@ -88,6 +89,9 @@ pub(crate) struct GraphScope {
     /// body's instructions, in its own numbering
     /// (`Snapshot::tainted_before`).
     pub(crate) tainted_before: Vec<Vec<Range<u16>>>,
+    /// The stretches of the body's inlined blocks' registers
+    /// (`Snapshot::inlined_lifetimes`).
+    pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
     /// For a block's scope, the eliminated block whose `value` it runs:
     /// its activation's closure is that block, made by the exit.
     pub(crate) block: Option<EliminatedId>,
@@ -186,9 +190,13 @@ pub(crate) enum ValueKind {
 
 impl ValueKind {
     /// The kind of an `IntegerBinary` fast path's result: a
-    /// `SmallInteger` for arithmetic, which declines what leaves 61 bits,
-    /// and a Boolean for a comparison.
-    pub(crate) fn of_operation(operation: IntegerOperation) -> ValueKind {
+    /// `SmallInteger` for arithmetic and a row's operation, which decline
+    /// what leaves 61 bits, and a Boolean for a comparison.
+    pub(crate) fn of_operation(operation: SmallIntegerOperation) -> ValueKind {
+        let operation = match operation {
+            SmallIntegerOperation::Instruction(operation) => operation,
+            SmallIntegerOperation::Row(_) => return ValueKind::SmallInteger,
+        };
         match operation {
             IntegerOperation::Add
             | IntegerOperation::Subtract
@@ -317,7 +325,11 @@ pub(crate) enum Node {
     /// writes the frame back and exits to run the instruction again
     /// (`docs/design/execution.md`, "Speculation", "Guards and traps"), so
     /// that past the node the result is certain and no merge with the
-    /// fallback's way costs a phi. `mixed` is, for an arm of a
+    /// fallback's way costs a phi. An arm always inlined whose callee is a
+    /// `SmallInteger` row machine code computes
+    /// (`integer_operations::IntegerRowOperation`) is the node too, its
+    /// `operation` the row's, `right` its argument -- none for `abs` --
+    /// and its failure always a trap. `mixed` is, for an arm of a
     /// `SmallInteger` receiver always inlined, its row's mixed operation
     /// on the same operands -- a `Float` argument's -- which the fast
     /// path's failure runs out of line before the fallback or the trap,
@@ -325,12 +337,12 @@ pub(crate) enum Node {
     /// run the fast path alone, and a `Float` argument stays in machine
     /// code.
     IntegerBinary {
-        operation: IntegerOperation,
+        operation: SmallIntegerOperation,
         program_counter: u32,
         destination_register: u16,
         value: ValueId,
         left: ValueId,
-        right: ValueId,
+        right: Option<ValueId>,
         fallback: Option<BlockId>,
         mixed: Option<FloatOperation>,
     },
@@ -406,6 +418,14 @@ pub(crate) enum Node {
     /// addresses own slots: its own-slot templates check the receiver's
     /// level once and record it. Emits no call.
     ResetOwnSlotGuard,
+    /// The program counter of an instruction at `program_counter` of the
+    /// body's own scope at which the interpreter stores it -- a send the
+    /// copy inlined, a `MakeClosure` whose block it eliminated -- stored
+    /// into the frame's program counter word, as the interpreter stores
+    /// it: only in an
+    /// optimized twin, whose reified frame's divorce, and the exit's walk,
+    /// read it (`build::build_inlined_copy`). Emits no call.
+    StoreProgramCounter { program_counter: u32 },
     /// The physical registers an inlined callee's frame is laid over, at
     /// its entry, or that it leaves, at its return: their bindings end
     /// unwritten, every one a register the leftover analysis taints there
@@ -443,10 +463,20 @@ pub(crate) enum Node {
     /// they do not: either a future, for which the leaf declines. No
     /// number reaches it on its left, whose bits would decide: every
     /// number is a `Value`, whose `==` is `=`.
+    ///
+    /// With `constant_receiver`, `Value>>=` inlined for a receiver of
+    /// `nil`'s, `true`'s or `false`'s class, decided as the row stub of
+    /// `value:sameAs:ifFail:` decides it (`MacroAssembler::constant_identity`):
+    /// `true` for the same word, `false` for another immediate or an
+    /// object of another application, and a trap for a receiver that is
+    /// none of the three words -- an instance of their own class -- for a
+    /// future argument and for an argument of the receiver's application,
+    /// which the leaf walks.
     IdentityCompare {
         value: ValueId,
         left: ValueId,
         right: ValueId,
+        constant_receiver: bool,
         program_counter: u32,
     },
     /// `class` inlined: the class object of `object`, as
@@ -454,20 +484,32 @@ pub(crate) enum Node {
     /// immediate's class from the machine words -- which never needs the
     /// heap's tables, so it is a simple node.
     ClassOf { value: ValueId, object: ValueId },
-    /// `at:` of an `Array` or a `ByteArray` inlined: the element the
-    /// one-based `index` names of the object `object` names. Every check
+    /// `at:` of an `Array`, a `ByteArray` or a String inlined: the element
+    /// the one-based `index` names of the object `object` names, a
+    /// String's its code point. Every check
     /// the row's leaf makes -- the object's kind, the index a
     /// `SmallInteger` within its bounds -- is a trap that runs the send at
     /// `program_counter` again, so that the interpreter decides, and
     /// raises, what the leaf would.
     IndexedLoad {
-        kind: IndexedKind,
+        kind: LoadKind,
         value: ValueId,
         object: ValueId,
         index: ValueId,
         program_counter: u32,
     },
-    /// `at:put:` inlined, as `IndexedLoad` checks it, a `ByteArray`'s
+    /// `size` of an `Array` or a String inlined: the element count of the
+    /// object `object` names, or its code points, as a `SmallInteger`. The
+    /// one check the row's leaf makes, the object's kind, is a trap that
+    /// runs the send at `program_counter` again.
+    IndexedSize {
+        kind: SizedKind,
+        value: ValueId,
+        object: ValueId,
+        program_counter: u32,
+    },
+    /// `at:put:` of an `Array` or a `ByteArray` inlined -- no String is
+    /// ever stored into -- as `IndexedLoad` checks it, a `ByteArray`'s
     /// byte also checked to be a `SmallInteger` from 0 to 255: `source`
     /// stored, into an `Array` through the inline write barrier, only once
     /// every check passed. It answers `source`, which the builder binds
@@ -495,12 +537,30 @@ pub(crate) enum Node {
     EliminatedBlock { value: ValueId, block: EliminatedId },
 }
 
-/// What an inlined indexed access reads or writes (`Node::IndexedLoad`,
-/// `Node::IndexedStore`): an `Array`'s elements, or a `ByteArray`'s bytes.
+/// What an inlined indexed access reads or writes at the element's
+/// address (`Node::IndexedLoad`, `Node::IndexedStore`): an `Array`'s
+/// elements, or a `ByteArray`'s bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexedKind {
     Array,
     ByteArray,
+}
+
+/// What an inlined `at:` reads (`Node::IndexedLoad`): an element at its
+/// address, or a String's or a Symbol's code point, which no store
+/// writes -- so that a store into a String is no node the graph can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoadKind {
+    Element(IndexedKind),
+    CodePoint,
+}
+
+/// What an inlined `size` counts (`Node::IndexedSize`): an `Array`'s
+/// elements, or a String's or a Symbol's code points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SizedKind {
+    Array,
+    String,
 }
 
 /// Where a `Node::CurrentClass` starts its steps.
@@ -536,8 +596,14 @@ pub(crate) enum End {
         if_false: BlockId,
         not_boolean: Option<BlockId>,
     },
+    /// Returns `value`, read from the physical register `register`: in
+    /// an optimized twin, where the body's own returns are frame nodes,
+    /// the `^` of a block the compile eliminated whose home is the body's
+    /// own scope, whose value waits in that frame word across the
+    /// frame's divorce (`emit`'s `return_divorced`).
     Return {
         value: ValueId,
+        register: u16,
     },
     /// A customized copy's `ReturnSlotIfFilled`: returns `value`, the
     /// slot it read, unless it is `nil`, a lazy slot not yet computed
@@ -594,11 +660,13 @@ impl Node {
             | Node::IdentityCompare { value, .. }
             | Node::ClassOf { value, .. }
             | Node::IndexedLoad { value, .. }
+            | Node::IndexedSize { value, .. }
             | Node::EliminatedBlock { value, .. } => Some(*value),
             Node::Copy { .. }
             | Node::Frame { .. }
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
             | Node::FieldStore { .. }
             | Node::IndexedStore { .. }
             | Node::TrapIfNil { .. } => None,
@@ -620,9 +688,10 @@ impl Node {
             Node::FloatOperation { operation, .. } => ValueKind::of_float_operation(*operation),
             Node::IdentityCompare { .. } => ValueKind::Boolean,
             Node::IndexedLoad {
-                kind: IndexedKind::ByteArray,
+                kind: LoadKind::Element(IndexedKind::ByteArray) | LoadKind::CodePoint,
                 ..
-            } => ValueKind::SmallInteger,
+            }
+            | Node::IndexedSize { .. } => ValueKind::SmallInteger,
             Node::FrameRead { .. }
             | Node::Receiver { .. }
             | Node::Copy { .. }
@@ -631,11 +700,12 @@ impl Node {
             | Node::CurrentClass { .. }
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
             | Node::FieldStore { .. }
             | Node::ClassOf { .. }
             | Node::IndexedLoad {
-                kind: IndexedKind::Array,
+                kind: LoadKind::Element(IndexedKind::Array),
                 ..
             }
             | Node::IndexedStore { .. }
@@ -664,6 +734,9 @@ impl Node {
                 program_counter, ..
             }
             | Node::IndexedLoad {
+                program_counter, ..
+            }
+            | Node::IndexedSize {
                 program_counter, ..
             }
             | Node::IndexedStore {
@@ -700,10 +773,12 @@ impl Node {
             | Node::CurrentClass { .. }
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
             | Node::FieldLoad { .. }
             | Node::IdentityCompare { .. }
             | Node::ClassOf { .. }
             | Node::IndexedLoad { .. }
+            | Node::IndexedSize { .. }
             | Node::IndexedStore {
                 kind: IndexedKind::ByteArray,
                 ..
@@ -721,16 +796,19 @@ impl Node {
             | Node::Receiver { .. }
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
             | Node::CurrentClass { from: source, .. }
             | Node::FieldLoad { object: source, .. }
             | Node::ClassOf { object: source, .. }
+            | Node::IndexedSize { object: source, .. }
             | Node::TrapIfNil { value: source, .. } => vec![*source],
             Node::OwnSlotLoad { receiver, .. } => vec![*receiver],
-            Node::IntegerBinary { left, right, .. } | Node::IdentityCompare { left, right, .. } => {
-                vec![*left, *right]
+            Node::IntegerBinary { left, right, .. } => {
+                [Some(*left), *right].into_iter().flatten().collect()
             }
+            Node::IdentityCompare { left, right, .. } => vec![*left, *right],
             Node::FloatOperation {
                 receiver, argument, ..
             } => [Some(*receiver), *argument].into_iter().flatten().collect(),
@@ -797,7 +875,7 @@ impl End {
         match self {
             End::Branch { condition, .. } => Some(*condition),
             End::TypeCase { receiver, .. } => Some(*receiver),
-            End::Return { value } | End::ReturnUnlessNil { value, .. } => Some(*value),
+            End::Return { value, .. } | End::ReturnUnlessNil { value, .. } => Some(*value),
             End::Jump(_) | End::Frame | End::FrameJump { .. } | End::Trap { .. } => None,
         }
     }
@@ -903,6 +981,16 @@ impl Graph {
         }
         let (scope, program_counter) = self.block(block).taint_point;
         tainted_at(&self.scopes, scope, program_counter)
+    }
+
+    /// The physical registers whose inlined blocks' stretches have ended
+    /// at the top of `block`, at its `taint_point` (`ended_at`).
+    pub(crate) fn ended_at_top(&self, block: BlockId) -> Vec<Range<u16>> {
+        if self.scopes.is_empty() {
+            return Vec::new();
+        }
+        let (scope, program_counter) = self.block(block).taint_point;
+        ended_at(&self.scopes, scope, program_counter)
     }
 
     /// `scope` and every scope it is inlined into, innermost first.
@@ -1088,4 +1176,35 @@ pub(crate) fn tainted_at(
     }
     tainted.retain(|range| !range.is_empty());
     tainted
+}
+
+/// The physical registers of the inlined blocks whose stretches have
+/// ended at `program_counter` of `scope` and at the send each scope it is
+/// inlined into stopped at: registers the allocation's dead sets need not
+/// hold dead, since a stretch does not follow control flow, but whose
+/// frame words the collector's pre-pass nils all the same
+/// (`r[vm.compiler.inlined-temporaries-fresh]`).
+pub(crate) fn ended_at(
+    scopes: &[GraphScope],
+    scope: ScopeId,
+    program_counter: u32,
+) -> Vec<Range<u16>> {
+    let mut ended = Vec::new();
+    let mut stopped = Some((scope, program_counter));
+    while let Some((id, program_counter)) = stopped {
+        let owner = &scopes[id.0 as usize];
+        ended.extend(
+            leftovers::with_ended_temporaries(
+                Vec::new(),
+                &owner.inlined_lifetimes,
+                program_counter,
+            )
+            .into_iter()
+            .map(|range| {
+                range.start.saturating_add(owner.offset)..range.end.saturating_add(owner.offset)
+            }),
+        );
+        stopped = owner.parent;
+    }
+    ended
 }

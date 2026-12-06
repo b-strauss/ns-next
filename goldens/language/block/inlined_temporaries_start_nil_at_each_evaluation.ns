@@ -1,0 +1,107 @@
+/// A block's temporaries are fresh at each invocation, nil until written
+/// (§5.1.8). The compiler inlines a loop's and a conditional's literal
+/// blocks even where they declare temporaries, so each evaluation of
+/// such a block sets them to nil again: a temporary read before it is
+/// written in a later turn answers nil, never the earlier turn's value.
+///
+/// whileTrue: reads seen before writing it in every turn: nil, nil, nil.
+/// The condition block's own temporary likewise. repeat leaves through a
+/// ^ once its temporary has been nil three times. whileFalse: with an
+/// ifTrue: inside whose arm declares a temporary of its own.
+class InlinedTemporariesStartNilAtEachEvaluation = Object new (
+  |
+    transcript ::= nil.
+  |
+) (
+  loopBody = (
+    |
+      turn ::= 0.
+    |
+    [turn < 3] whileTrue: [
+      |
+        seen
+      |
+      transcript
+          show: seen printString;
+          show: ' '.
+      seen:: turn.
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  loopCondition = (
+    |
+      turn ::= 0.
+    |
+    [
+      |
+        seen
+      |
+      transcript
+          show: seen printString;
+          show: ' '.
+      seen:: turn.
+      turn:: turn + 1.
+      turn < 4.
+    ] whileTrue.
+    transcript newLine.
+  )
+
+  repeated = (
+    |
+      turn ::= 0.
+    |
+    [
+      |
+        seen
+      |
+      transcript
+          show: seen printString;
+          show: ' '.
+      seen:: turn.
+      turn:: turn + 1.
+      turn = 3 ifTrue: [
+        transcript newLine.
+        ^seen.
+      ].
+    ] repeat.
+  )
+
+  inABranch = (
+    |
+      turn ::= 0.
+    |
+    [turn >= 3] whileFalse: [
+      turn \\ 2 = 1 ifTrue: [
+        |
+          seen
+        |
+        transcript
+            show: seen printString;
+            show: ' '.
+        seen:: turn.
+      ] ifFalse: [
+        |
+          other
+        |
+        transcript
+            show: other printString;
+            show: ' '.
+        other:: turn.
+      ].
+      turn:: turn + 1.
+    ].
+    transcript newLine.
+  )
+
+  public main: platform args: arguments = (
+    transcript:: platform transcript.
+    self loopBody.
+    self loopCondition.
+    transcript
+        show: self repeated printString;
+        newLine.
+    self inABranch.
+  )
+)

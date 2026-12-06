@@ -613,6 +613,45 @@ fn an_and_of_registers_is_an_and() {
     }
 }
 
+#[test]
+fn an_or_and_an_exclusive_or_of_registers_are_an_orr_and_an_eor() {
+    for target in allowed() {
+        for source in allowed() {
+            assert_eq!(
+                text(|assembler| assembler.or_register(target, source)),
+                format!("orr {0}, {0}, {1}", name(target), name(source))
+            );
+            assert_eq!(
+                text(|assembler| assembler.xor(target, source)),
+                format!("eor {0}, {0}, {1}", name(target), name(source))
+            );
+        }
+    }
+}
+
+/// A shift by a register is the variable shift, any register the count's.
+#[test]
+fn shifts_by_a_register_are_lslv_and_asrv() {
+    for target in allowed() {
+        for count in allowed() {
+            assert_eq!(
+                text(|assembler| assembler.shift_left_by_register(target, count)),
+                format!("lsl {0}, {0}, {1}", name(target), name(count))
+            );
+            assert_eq!(
+                text(|assembler| assembler.shift_right_arithmetic_by_register(target, count)),
+                format!("asr {0}, {0}, {1}", name(target), name(count))
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "the stack pointer is no operand of a shift")]
+fn a_shift_by_the_stack_pointer_is_refused() {
+    text(|assembler| assembler.shift_left_by_register(aarch64::X0, aarch64::SP));
+}
+
 /// The instructions of `mnemonic` (`and`, `orr`) of `value` into
 /// `target`.
 fn logical_lines(mnemonic: &str, target: Register, value: i32) -> Vec<String> {

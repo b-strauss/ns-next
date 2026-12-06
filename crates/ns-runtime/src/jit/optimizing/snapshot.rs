@@ -17,8 +17,8 @@ use std::rc::Rc;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
-    CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, Instruction, IntegerOperation, Literal,
-    falls_through, jump_target, leftovers,
+    CallSite, CodeKind, CompiledCode, HEADER_REGISTERS, InlinedLifetime, Instruction,
+    IntegerOperation, Literal, falls_through, jump_target, leftovers,
 };
 use crate::heap::{CodeId, Heap};
 use crate::interpreter::inline_cache::{FeedbackBase, InlineCaches};
@@ -39,6 +39,11 @@ pub(crate) struct BodyFacts {
     pub(crate) unwind_marker: bool,
     pub(crate) frame_register_count: usize,
     pub(crate) instruction_count: u32,
+    /// How many `CheckAppliedClause` the body opens with, which its
+    /// prologue lets a verified entry skip (`sends::prologue`); 0 where a
+    /// breakpoint or a step patched one of them, whose stop no entry may
+    /// skip.
+    pub(crate) clause_checks: u32,
 }
 
 impl BodyFacts {
@@ -58,6 +63,14 @@ impl BodyFacts {
             // instruction, so the count always fits.
             instruction_count: u32::try_from(code.instruction_count())
                 .expect("internal: a body holds at most INSTRUCTION_LIMIT instructions"),
+            clause_checks: {
+                let run = crate::interpreter::instantiate::clause_check_run(code).count();
+                if (0..run).any(|index| code.is_patched(index)) {
+                    0
+                } else {
+                    u32::try_from(run).expect("internal: a run of checks is a body's instructions")
+                }
+            },
         }
     }
 
@@ -233,6 +246,7 @@ pub(crate) enum SnapshotInstruction {
     InitializeInstance {
         instance: u16,
         destination: u16,
+        call_site: CallSite,
     },
     CompleteInstance {
         instance: u16,
@@ -247,18 +261,25 @@ pub(crate) enum SnapshotInstruction {
         argument_base: u16,
         argument_sources: Vec<u16>,
         destination: u16,
+        call_site: CallSite,
     },
     InitializeAppliedLevel {
         steps: u16,
         argument_base: u16,
         argument_sources: Vec<u16>,
         destination: u16,
+        call_site: CallSite,
     },
     MakeClosure {
         destination: u16,
         block: CodeId,
         parameter_count: u16,
         copied: Vec<u16>,
+        /// Whether the block reads its creator's registers by reference
+        /// (`CompiledCode::outer_reach`), so that the frame it reifies
+        /// retains them past its return: what an optimized twin's
+        /// `MakeClosure` decides by (`closures::make_closure`).
+        retains: bool,
     },
 }
 
@@ -279,6 +300,18 @@ impl SnapshotInstruction {
     /// for a `MakeClosure`, which calls nothing.
     pub(crate) fn of_unclosed(instruction: &Instruction) -> Option<SnapshotInstruction> {
         convert(instruction, &mut |_| None)
+    }
+
+    /// Whether the interpreter stores the instruction's program counter on
+    /// every path through it (`Instruction::stores_program_counter`), a
+    /// `MakeClosure` among them.
+    pub(crate) fn stores_program_counter(&self) -> bool {
+        match self {
+            SnapshotInstruction::MakeClosure { .. } => true,
+            other => other
+                .unsnapshot()
+                .is_some_and(|instruction| instruction.stores_program_counter()),
+        }
     }
 
     /// The instruction as the interpreter's own form, which the register
@@ -522,9 +555,11 @@ impl SnapshotInstruction {
             SnapshotInstruction::InitializeInstance {
                 instance,
                 destination,
+                call_site,
             } => Instruction::InitializeInstance {
                 instance: *instance,
                 destination: *destination,
+                call_site: *call_site,
             },
             SnapshotInstruction::CompleteInstance { instance } => Instruction::CompleteInstance {
                 instance: *instance,
@@ -541,23 +576,27 @@ impl SnapshotInstruction {
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => Instruction::InitializeSuperclass {
                 steps: *steps,
                 selector: *selector,
                 argument_base: *argument_base,
                 argument_sources: argument_sources.clone(),
                 destination: *destination,
+                call_site: *call_site,
             },
             SnapshotInstruction::InitializeAppliedLevel {
                 steps,
                 argument_base,
                 argument_sources,
                 destination,
+                call_site,
             } => Instruction::InitializeAppliedLevel {
                 steps: *steps,
                 argument_base: *argument_base,
                 argument_sources: argument_sources.clone(),
                 destination: *destination,
+                call_site: *call_site,
             },
         })
     }
@@ -653,6 +692,7 @@ fn convert(
             parameter_count: u16::try_from(parameters.len())
                 .expect("internal: a block takes at most 255 parameters"),
             copied: copied.clone(),
+            retains: code.outer_reach > 0,
         },
         Instruction::LoadLiteral {
             destination,
@@ -883,9 +923,11 @@ fn convert(
         Instruction::InitializeInstance {
             instance,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeInstance {
             instance: *instance,
             destination: *destination,
+            call_site: *call_site,
         },
         Instruction::CompleteInstance { instance } => SnapshotInstruction::CompleteInstance {
             instance: *instance,
@@ -902,23 +944,27 @@ fn convert(
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeSuperclass {
             steps: *steps,
             selector: *selector,
             argument_base: *argument_base,
             argument_sources: argument_sources.clone(),
             destination: *destination,
+            call_site: *call_site,
         },
         Instruction::InitializeAppliedLevel {
             steps,
             argument_base,
             argument_sources,
             destination,
+            call_site,
         } => SnapshotInstruction::InitializeAppliedLevel {
             steps: *steps,
             argument_base: *argument_base,
             argument_sources: argument_sources.clone(),
             destination: *destination,
+            call_site: *call_site,
         },
     })
 }
@@ -939,14 +985,49 @@ pub(crate) struct SiteFacts {
     pub(crate) trapped: bool,
 }
 
+/// The level a customized copy is entered at, whose word and display
+/// length its prologue's check of the receiver's display takes as
+/// constants (`MacroAssembler::jump_unless_display_holds`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct KnownLevel {
+    /// The application word, as a class object's application field holds
+    /// it.
+    pub(crate) word: u64,
+    /// The display's length, the application's depth plus one.
+    pub(crate) length: u32,
+}
+
 /// What a customized copy is compiled for (`docs/design/execution.md`,
-/// "Speculation", "Own slots at fixed offsets"): its key, and the own
-/// slot base of the application the key enters at, which fixes the
-/// absolute index of every own slot the body addresses.
+/// "Speculation", "Own slots at fixed offsets"): its key, and of the
+/// application the key enters at the own slot base, which fixes the
+/// absolute index of every own slot the body addresses, and the
+/// application word and display length, which make the level the
+/// prologue's check of the receiver's display reads a constant
+/// (`MacroAssembler::jump_unless_display_holds`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Customization {
     pub(crate) key: CustomizationKey,
     pub(crate) own_slot_base: u32,
+    pub(crate) entered_level: KnownLevel,
+}
+
+impl Customization {
+    /// The customization of a copy for `key`, entered at `entered`;
+    /// `None` where its slot base fits no field,
+    /// which no application of this heap has.
+    pub(crate) fn entered_at(
+        key: CustomizationKey,
+        entered: &crate::mixin::MixinApplication,
+    ) -> Option<Customization> {
+        Some(Customization {
+            key,
+            own_slot_base: u32::try_from(entered.own_slot_base).ok()?,
+            entered_level: KnownLevel {
+                word: crate::heap::Heap::application_word_of(entered),
+                length: entered.display.length,
+            },
+        })
+    }
 }
 
 /// A body as the optimizing compiler reads it, taken at a safepoint.
@@ -962,6 +1043,11 @@ pub(crate) struct Snapshot {
     /// pre-pass nils. An interrupt point owes the frame word of every
     /// other register its value (`metadata::verify_allocation`).
     pub(crate) tainted_before: Vec<Vec<Range<u16>>>,
+    /// The stretches of the body's inlined blocks' registers
+    /// (`CompiledCode::inlined_lifetimes`): outside them the collector's
+    /// pre-pass nils those registers too, so a frame keeps no word of
+    /// theirs there (`metadata::kept_at`).
+    pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
     /// For each instruction, whether it is an `IntegerBinary` whose
     /// fallback send's site has cached `Float` receivers and no other
     /// (`InlineCaches::saw_only_receivers_of`): float arithmetic, which
@@ -987,6 +1073,13 @@ pub(crate) struct Snapshot {
     /// for a body's one uncustomized copy, whose own-slot instructions
     /// keep their templates, which find the slot base and check the guard.
     pub(crate) customization: Option<Customization>,
+    /// For each instruction, the row of the literal table a `LoadLiteral`
+    /// of a literal made once reads its object from (`Heap::literal_base`,
+    /// `EncodedBody::literal_row`), which its template takes as the
+    /// baseline's does; `None` for every other instruction, and for every
+    /// instruction of a body the table has no range for. A test's
+    /// snapshot may leave it empty, every instruction then without one.
+    pub(crate) literal_rows: Vec<Option<u32>>,
 }
 
 #[cfg(test)]
@@ -1016,9 +1109,15 @@ fn super_sends_read_as_never_run() -> bool {
     }
 }
 
-/// The registers tainted before each instruction of `code`, as
-/// `CompiledCode::tainted_before` answers them, from one pass and without
-/// keeping them on the body: a snapshot owns its copy.
+/// The registers tainted before each instruction of `code` by the leftover
+/// analysis, from one pass and without keeping them on the body: a
+/// snapshot owns its copy. Not the inlined blocks' ended temporaries,
+/// which `CompiledCode::tainted_before` adds: the allocation's check holds
+/// every edge to the dead set at its successor's top, which a stretch --
+/// ending where its evaluation's value was read, not where control flow
+/// stops reading the registers -- does not follow; the collector's
+/// pre-pass nils those registers in the frame all the same
+/// (`r[vm.compiler.inlined-temporaries-fresh]`).
 pub(crate) fn tainted_before_each(code: &CompiledCode) -> Vec<Vec<Range<u16>>> {
     let instructions = code.instructions();
     let program_counters: Vec<u32> = (0..instructions.len())
@@ -1084,10 +1183,24 @@ impl Snapshot {
                 .map(|instruction| SnapshotInstruction::of_instruction(instruction, heap))
                 .collect(),
             tainted_before: tainted_before_each(code),
+            inlined_lifetimes: code.inlined_lifetimes.clone(),
             fallback_taken,
             sites: Self::sites_of(&instructions, code.family_size, caches, feedback_base),
             customization,
+            literal_rows: Self::literal_rows_of(code, heap),
         }
+    }
+
+    /// Each instruction's row of the literal table (`literal_rows`), the
+    /// body's range given if it has none yet.
+    fn literal_rows_of(code: &Rc<CompiledCode>, heap: &mut Heap) -> Vec<Option<u32>> {
+        let base = heap.literal_base(code);
+        (0..code.body().len())
+            .map(|program_counter| {
+                let row = code.body().literal_row(program_counter)?;
+                base?.checked_add(u32::try_from(row).ok()?)
+            })
+            .collect()
     }
 
     /// The site each instruction's speculation rests on, with what the
@@ -1528,6 +1641,7 @@ mod tests {
             Instruction::InitializeInstance {
                 instance: 81,
                 destination: 82,
+                call_site: CallSite { number: 0 },
             },
             Instruction::CheckAppliedClause {
                 steps: 3,
@@ -1539,12 +1653,14 @@ mod tests {
                 argument_base: 83,
                 argument_sources: vec![84, 85],
                 destination: 86,
+                call_site: CallSite { number: 0 },
             },
             Instruction::InitializeAppliedLevel {
                 steps: 1,
                 argument_base: 87,
                 argument_sources: vec![88],
                 destination: 89,
+                call_site: CallSite { number: 0 },
             },
             Instruction::MakeClosure {
                 destination: 90,

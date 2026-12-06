@@ -3,7 +3,10 @@
 > **Status:** built, including the reference lowering it is checked against.
 > **Code:** `crates/ns-runtime/src/bytecode.rs` (the instruction set and the
 > compiled-code shapes), `bytecode/compact.rs` (the `CodeBuilder` and the
-> eight-byte form a body is stored in), `compiler/mod.rs` (entry points,
+> eight-byte form a body is stored in), `bytecode/leftovers.rs` (what a
+> callee leaves in a frame's registers, and every body held to its inlined
+> lifetimes; "What a callee leaves", "Control-flow inlining"),
+> `compiler/mod.rs` (entry points,
 > the initializers' prologue and `factory_body`),
 > `compiler/lower.rs` (lowering, register allocation, the scope stack, the converted register
 > layout), `compiler/capture.rs` (the capture analysis closure conversion runs
@@ -571,14 +574,75 @@ never lexical or super, since an implicit receiver for `ifTrue:` is meaningless 
 its selector is one of the fixed special selectors, and every block-position
 argument, plus the receiver for `whileTrue:`/`whileFalse:` and for the unary
 `whileTrue`, `whileFalse` and `repeat`, is a syntactic block
-literal directly at the call site, declaring **no parameters and no
-temporaries**. If any condition fails the compiler emits an ordinary send and
-does not try.
+literal directly at the call site, declaring **no parameters**. If any
+condition fails the compiler emits an ordinary send and does not try.
 
-The no-temporaries rule matters: a block with its own `| t |` gets a fresh `t` per
-invocation, and a closure created inside a loop body would observe that. A
-register can only be one `t`, so such blocks are simply not inlined and keep their
-exact semantics.
+A block's temporaries do not stop it. A block with its own `| t |` gets a fresh
+`t` per invocation, and a closure created inside a loop body would observe that,
+so an inlined block's temporaries start afresh at each evaluation
+(`r[vm.compiler.inlined-temporaries-fresh]`): they are registers of every frame
+that lowers the block -- the frame, and the fallback closure of each inlined
+conditional between the frame and the block, whose run of registers follows the
+frame's own vector register (`Layout::inlined`) -- and `begin_inlined_temporaries`
+starts each evaluation with a new indirection vector when one of them lives in
+one, every other set to `nil`, then each initializer in declaration order, a
+simultaneous clause's futures resolved at its end. The capture analysis keys such
+a block `BodyKey::Inlined(span)` and decides its temporaries' places as a frame's
+locals', counting only the loops inside the block, since each evaluation has its
+own; a block made in one evaluation is handed a copy or that evaluation's vector.
+The frame keeps nothing an ended evaluation held, and no instruction nils
+it: the body carries its *inlined lifetimes* (`CompiledCode::inlined_lifetimes`,
+`bytecode::InlinedLifetime`; `r[bytecode.register.inlined-lifetimes]`), the
+stretches of instructions over which each block's registers live, from the
+writes that start the evaluation afresh to where the inlined form has read its value -- a
+conditional's or a mirror send's `Move` into its result, a loop condition's
+test, a loop body's back edge, each turn an evaluation of its own -- and, for
+a loop's condition, the `Move` of a value that is no Boolean out of it on the
+path that signals `NonBooleanReceiver` (`close_inlined_evaluations`). Wherever
+a frame stands outside every stretch of a block's registers, they are as dead
+as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
+to the set `CompiledCode::tainted_before` answers, so the collector's pre-pass
+nils them, and a suspension's copy and the debugger's reads take nothing
+from them. A returned frame that keeps its registers keeps none of an inlined
+block's in its frame object, wherever it returned (`Heap::divorce`): every
+block made inside one holds a copy or the evaluation's vector, so nothing
+reads them by reference once the frame returned, and the program counter a
+return leaves in the header may be the last send's. The optimizing tier's snapshot keeps the leftover
+analysis alone (`snapshot::tainted_before_each`): its allocation is checked
+edge by edge against a dead set that follows control flow, which a
+stretch, ending where its evaluation's value was read, does not; there an
+ended evaluation's register is a register no instruction reads before it
+writes it, whose frame word the pre-pass nils at the next collection all
+the same, and which a poll's entry therefore never reads back
+(`metadata::kept_at`). The leftover analysis holds every body to them in
+the pass that checks its leftovers (`bytecode::leftovers::check`, given the
+lifetimes): outside every stretch of a block's, its registers are tainted
+and a write there cleans none, since the pre-pass may nil it before the next
+instruction; a loop's head is tainted with the registers of every block whose
+stretch there ends inside the loop; a read of a tainted one is refused --
+a compiler defect in a debug build's check of every body, an image's
+`EndedTemporaryRead` at the decoder (`r[bytecode.verify.inlined-lifetimes]`). A nil at each evaluation's end would cost a store per
+register at every conditional's join and every turn of a loop, where an
+evaluation also ends; the stretches cost nothing at run time.
+The fallback closure of a conditional inside the block reaches its frame's own
+locals by reference, which would read a later evaluation's temporary, so it is
+handed the temporaries it needs as a converted block would be, and a temporary
+written inside such a conditional, or after such a closure was made, lives in
+the vector ([execution.md](execution.md), "Fallback blocks", "Inlined blocks
+with temporaries"; `capture::Walker::blocks_between`). Where only fallback
+closures need the vector, the block is split
+(`r[vm.compiler.inlined-temporaries-split]`; `Place::Split`): lowered twice
+from the same tree with the same registers, the first copy keeps the
+temporaries in their registers, and a conditional's fallback path makes the
+vector, stores them into it and jumps to the same conditional's fallback path
+in the second copy, which reads and writes them there
+(`lower_inline_block_body`, `lower_fallback_or_split`; [execution.md](execution.md),
+"Splitting a block at its fallback paths"); a split block's vector register
+lives only from each fallback path's `MakeVector` to its jump and over the
+second copy, so that it is dead all through a later evaluation's first copy.
+The
+debugger names each temporary over its block's instructions only
+([debugger.md](debugger.md), "The metadata").
 
 When the gate passes the compiler emits a receiver-class run-time guard, branches
 around the two bodies lowered inline — no `MakeClosure`, no new `Frame` — and,
@@ -637,8 +701,9 @@ instruction with the reduced depth.
 The rewrite applies equally to a real block compiled inside an inlined region,
 whose `MakeClosure` captures the enclosing *frame*, so a reference the resolver
 counted through the inlined scope is one hop shorter at run time.
-A `Binding::Local` inside an inlined scope cannot occur, because the gate admits no
-names there, and is a compiler-invariant violation. Lexical and super sends are
+A binding to an inlined block's own scope names one of its temporaries, which
+the body lowering the block holds in registers of its own, and a block made
+inside it in what it was handed (`inlined_variable_access`). Lexical and super sends are
 unaffected: they resolve against the frame's receiver and `current_class`, which
 an inlined block shares.
 
@@ -800,7 +865,7 @@ mirror row and the failure block for a send that is:
 - a keyword send whose selector names a `MIRROR` row
   (`builtins::primitive::mirror_primitive_named`); and
 - ending in a literal block the inlining gate would accept, with no
-  parameters and no temporaries.
+  parameters.
 
 Anything else carrying the mark compiles as an ordinary send to the mirror
 object, which still runs the row, sent ([dispatch.md](dispatch.md), "A
@@ -904,6 +969,13 @@ no image. The debugger compiles with one only, and only a declaration's
 level, through `Mutator::mixin_level`, the function that builds a level
 when a module loads; what it compiles is compared with the running body
 (`bytecode::compiles_alike`) and never registered, installed or run.
+The optimized lowerer also measures where it lowers each item of each
+copy of an inline block (`debugger::metadata::ItemRange`), as it
+measures its own statements for `statement_program_counter`, and hands
+the measures to a collector that keeps them -- the metadata oracle's
+alone (`MetadataCollector::keeping_item_ranges`), whose check holds every
+inline statement start to them ([debugger.md](debugger.md), "The
+oracle"); they are in no body's tables, no `CompiledCode` and no image.
 
 **A send's `CallSite` is its number within its code family**
 (`bytecode::CallSite { number: u32 }`). A family is one root body — a method,
@@ -1092,30 +1164,61 @@ derived once, in `leftovers.rs`:
 **The bound**, for a body of at most 65,535 registers, so of at most
 1,024 words a bitset:
 
-- **Memory:** at most `PENDING_LIMIT + 1 = 258` bitsets, the pending ones
-  and the current one, of `ceil(register_count / 64)` words each: at most
-  258 × 8 KiB = 2,064 KiB, 2.02 MiB, per body, freed with it. Beside them
+- **Memory:** at most `PENDING_LIMIT + 2 = 259` bitsets, the pending ones,
+  the current one and, for a body with inlined lifetimes, the one of the
+  blocks the pass stands outside every stretch of, of
+  `ceil(register_count / 64)` words each: at most 259 × 8 KiB = 2,072 KiB,
+  2.02 MiB, per body, freed with it. The lifetimes are kept by their
+  start, one eight-byte reference each (`Stretches::by_start`), and the
+  stretches the pass stands in by their end, at most one entry a block
+  (`Stretches::inside`), both proportional to the body's lifetimes and
+  freed with it. Beside them
   the pass keeps the body's loops, one twelve-byte entry per backward jump,
   smaller than the instructions it is read from, and the at most 128 loops
   it is inside. A debug build also keeps a copy of each open loop's head
   state for its back edges' assertion, found by binary search among the
-  loops: at most `258 + 128 = 386` bitsets, 3.02 MiB, per body.
-- **Work:** at most `3 × ceil(register_count / 64) + c` word operations per
-  instruction. An instruction takes at most three bitset operations: the
-  OR of a reached target's bitset (taking it over is a swap); a loop
-  head's floor; and one more, a send's taint or a forward jump's OR or
-  copy, never both, since the one send that jumps, `SendMirror`, taints
-  nothing. `c` covers the bit tests of the at most `ARGUMENT_LIMIT + 2`
-  registers an instruction reads, a write's bit, and the search and the
-  insertion among at most 257 pending targets. Finding the loops sorts the
-  backward jumps, whose logarithm `INSTRUCTION_LIMIT` bounds by 20. Nothing
-  is charged per target beyond that, and no state is undone.
+  loops: at most `259 + 128 = 387` bitsets, 3.02 MiB, per body.
+- **Work:** at most `8 × words + 2 × leaving + entering + held + c` word
+  operations per instruction, where `words` is `ceil(register_count / 64)`,
+  `leaving` and `entering` count the blocks whose stretch ends or starts
+  there, and `held`, at a loop's head, the blocks whose open stretch ends
+  inside that loop. An instruction takes at most three bitset operations
+  of the leftovers: the OR of a reached target's bitset (taking it over is
+  a swap); a loop head's floor; and one more, a send's taint or a forward
+  jump's OR or copy, never both, since the one send that jumps,
+  `SendMirror`, taints nothing. The lifetimes add one more, the OR of the
+  outside bitset after a merge or at a loop head, never both, and four
+  operations a block's registers at a time (`Stretches::cross`,
+  `Stretches::taint_loop_head`): each stretch it leaves there, set in the
+  outside bitset and in the current one; each it enters, cleared from the
+  outside one; and at a loop's head each stretch the pass stands in that
+  ends inside the loop, set in the current one. Each of those touches the
+  words a block's registers span, at least one; two blocks' registers lie
+  apart, so the blocks of one such operation together touch at most
+  `words` plus one word for each of them. A crafted body of K one-register
+  blocks whose stretches all end at one instruction costs that
+  instruction about 2K, K up to almost 65,535, where `8 × words` is 8,192.
+  Over the body the per-block terms stay linear: a stretch is entered and
+  left once, so `2 × leaving + entering` adds up to three times the
+  lifetimes; and a stretch is set again at each loop head the pass meets
+  while it is open and whose loop it ends inside, loops that nest, so
+  `held` adds up to at most `LOOP_LIMIT` (128) times the lifetimes.
+  `every_golden_body_stays_within_the_bound` holds every compiled body to
+  `8 × words` an instruction, the per-block terms included. `c` covers
+  the bit tests of the at most `ARGUMENT_LIMIT + 2` registers an
+  instruction reads, a write's bit, the search and the insertion among at
+  most 257 pending targets, and for each stretch entered or left its
+  insertion into or removal from `Stretches::inside`, and at a loop's head
+  its search there, logarithmic in the blocks. Finding the loops sorts the
+  backward jumps, whose logarithm `INSTRUCTION_LIMIT` bounds by 20, and
+  the lifetimes by their start. Nothing is charged per target beyond that,
+  and no state is undone.
 
 Measured, the largest figures:
 
 | Bodies | Bitsets at once | Pending at once | Bytes of bitsets | Word operations per instruction |
 |---|---|---|---|---|
-| every compiled body, both lowerings | 15 (`CD.ns`) | 14 (`CD.ns`) | 144 (`three_hundred_registers.ns`, 323 registers) | 12, at 6 words a bitset; at most 2 per word |
+| every compiled body, both lowerings, with its lifetimes | 19 (`CD.ns`) | 17 (`CD.ns`) | 152 (`CD.ns`, 62 registers) | 12, at 6 words a bitset; at most 7 per word |
 | the 125-deep `whileTrue:` nesting | 251 | 250 | 14,056 | 14, at 7 words; 2 per word |
 | the flat case at N = 2,000, a tuple of inlined conditionals | 4 | 3 | 4,032 | 252, at 126 words; 2 per word |
 | 257 nested forward jumps over 65,535 registers, crafted | 258 | 257 | 2,113,536 | 1,024, at 1,024 words; 1 per word |
@@ -1237,9 +1340,11 @@ most" and "implementation-defined").
 Every integer literal is representable (§5.1.1), so none is deferred. One that
 fits a `SmallInteger`'s 61 bits lowers to `Literal::SmallInteger`, any other to
 `Literal::LargeInteger`, which carries its value as an `ArbitraryInteger`, never
-its text; `LoadLiteral` makes a fresh `LargeInteger` of it through
-`Mutator::new_integer` each time it runs, and a float literal outside the
-`SmallFloat64` range a fresh boxed `Float` through `Mutator::new_float`. A radix
+its text; `LoadLiteral` makes the `LargeInteger` of it through
+`Mutator::new_integer` at its first evaluation and keeps it in the
+literal's row of the literal table, and a float literal outside the
+`SmallFloat64` range its boxed `Float` through `Mutator::new_float`
+likewise ([memory.md](memory.md), "The literal table"). A radix
 or digit that denotes nothing is a parse error, and a fraction or exponent makes
 a float, so `parse_integer_literal` (`interpreter/literals.rs`) refusing a
 literal the parser accepted is a compiler invariant, and `lower_literal` panics
@@ -1429,8 +1534,7 @@ against code nothing had checked.
 10. `statement_program_counter` and `register_count` follow the same rules as in
     `lower.rs`. Every send carries `CallSite::UNCACHED`, and `family_size` is 0.
 11. A `whileTrue:` or `whileFalse:` that `control_flow::recognize` accepts --
-    receiver and argument both block literals without parameters or
-    temporaries -- and the unary `whileTrue`, `whileFalse` and `repeat` on
+    receiver and argument both block literals without parameters -- and the unary `whileTrue`, `whileFalse` and `repeat` on
     such a receiver, the first two without a body and `repeat` without a
     condition or its guard, are a naive loop (`Body::while_loop`): both blocks real
     closures, made once before it; each turn a `SendInlinable` of `value` to
@@ -1593,8 +1697,10 @@ loop's `value` sends.
   both lowerings make the same real send with real closures, and from there
   count alike; a non-Boolean loop condition signals its `NonBooleanReceiver`
   from the same depth under both. A recursion from a literal loop's body
-  counts one activation a level under both
-  (`goldens/runtime/depth-limit/recursion_through_a_literal_loop_counts_alike_under_both_lowerings`).
+  counts one activation a level under both, and so does one from a loop whose
+  blocks declare temporaries
+  (`goldens/runtime/depth-limit/recursion_through_a_literal_loop_counts_alike_under_both_lowerings`,
+  `recursion_through_a_loop_with_block_temporaries_counts_alike_under_both_lowerings`).
   A loop over blocks held in variables is a real send of `whileTrue:` under
   both, one counted `Closure>>whileTrue:` activation, whose own literal loop
   each lowering lowers as above; the receiver and argument blocks it sends

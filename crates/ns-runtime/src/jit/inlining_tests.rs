@@ -41,6 +41,11 @@ pub(crate) struct Recorder {
     /// loads a machine register from named when the frame left, and when
     /// it went back in, by their offsets.
     reentered_objects: Vec<Vec<ObjectsAcross>>,
+    /// Each frame that switched into optimized code at a backward jump
+    /// (`jit::switch_into_optimized`): the body of the frame at the jump,
+    /// the body of the copy's frame and how many activations between them
+    /// the copy inlined.
+    optimized_switches: Vec<(CodeId, CodeId, u16)>,
 }
 
 /// What an exit made of one block optimized code eliminated, as the
@@ -251,6 +256,24 @@ pub(crate) fn record_poll_reentry(
     }
 }
 
+/// Records the switch of `innermost` into the optimized copy of
+/// `physical`, which inlined the `inlined` activations between them.
+pub(crate) fn record_optimized_switch(
+    mutator: &mut Mutator<'_>,
+    innermost: ActivationReference,
+    physical: ActivationReference,
+    inlined: u16,
+) {
+    let switch = (
+        mutator.heap.activation_code_id(innermost),
+        mutator.heap.activation_code_id(physical),
+        inlined,
+    );
+    if let Some(recorder) = mutator.jit.recorder.as_mut() {
+        recorder.optimized_switches.push(switch);
+    }
+}
+
 /// Records the frame a leaf runs in, written for it (`leaf_frame`);
 /// `inlined` when it is an inlined scope's.
 pub(crate) fn record_leaf(
@@ -307,7 +330,10 @@ const NESTED: &str = indoc! {"
 "};
 
 /// `middle:` reads a string literal, which machine code loads through the
-/// generic leaf (`leaves::step`), inside its scope inlined into `outer:`.
+/// generic leaf (`leaves::step`), inside its scope inlined into `outer:`,
+/// the literal table refusing the body a range
+/// (`Interpreter::set_literal_rows_refused`): with a row, the literal
+/// would be read from it, with no leaf.
 const LEAF_IN_A_CALLEE: &str = indoc! {"
     class Subject = Object new () (
       middle: value = (
@@ -365,6 +391,17 @@ fn run_recording_after(
     (warmed, deopt): (bool, bool),
     sends: &[(&str, &str)],
 ) -> Recording {
+    run_recording_configured(source, (warmed, deopt), sends, |_| {})
+}
+
+/// `run_recording_after`, the interpreter set up by `configure` before the
+/// module is loaded.
+fn run_recording_configured(
+    source: &str,
+    (warmed, deopt): (bool, bool),
+    sends: &[(&str, &str)],
+    configure: impl FnOnce(&mut Interpreter),
+) -> Recording {
     let module = ns_syntax::parse(source).expect("parse");
     let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
@@ -384,6 +421,7 @@ fn run_recording_after(
     interpreter.set_stress_step(false);
     interpreter.set_jit_enabled(true);
     interpreter.set_jit_stress(true);
+    configure(&mut interpreter);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     if warmed {
@@ -691,7 +729,12 @@ fn a_leaf_called_from_an_inlined_scope_reads_that_scope() {
         recorder,
         sends,
         ..
-    } = run_recording(LEAF_IN_A_CALLEE, false, &[("middle:", "size")]);
+    } = run_recording_configured(
+        LEAF_IN_A_CALLEE,
+        (false, false),
+        &[("middle:", "size")],
+        |interpreter| interpreter.set_literal_rows_refused(true),
+    );
     assert_eq!(answer, sum_of_indices(3));
     let [(middle, size_send)] = sends[..] else {
         panic!("one send");
@@ -1174,6 +1217,769 @@ fn an_inlined_site_meeting_an_unseen_receiver_traps_and_is_recompiled_with_its_s
     );
 }
 
+/// `same:` and `trueSame:` compare `nil` and `true` with their argument
+/// by `==`, which `Value` answers by `=`, and `falseEquals:` compares
+/// `false` by `=`: `run` sends them constants, `SmallInteger`s and an
+/// object, `instances` instances of `nil`'s and `true`'s own classes,
+/// `futures` futures whose values are constants and an integer, each loop
+/// counting the answers that are `true`, a `true` that should be `false`
+/// by a million.
+const CONSTANT_COMPARES: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      class Thing = () ()
+      same: value = (
+        ^nil == value
+      )
+      trueSame: value = (
+        ^true == value
+      )
+      falseEquals: value = (
+        ^false = value
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          thing = Thing new.
+        |
+        [index < 3000] whileTrue: [
+          (self same: nil) ifTrue: [sum:: sum + 1].
+          (self same: index) ifTrue: [sum:: sum + 1000000].
+          (self same: thing) ifTrue: [sum:: sum + 1000000].
+          (self trueSame: true) ifTrue: [sum:: sum + 10].
+          (self trueSame: false) ifTrue: [sum:: sum + 1000000].
+          (self trueSame: thing) ifTrue: [sum:: sum + 1000000].
+          (self falseEquals: false) ifTrue: [sum:: sum + 100].
+          (self falseEquals: nil) ifTrue: [sum:: sum + 1000000].
+          (self falseEquals: index) ifTrue: [sum:: sum + 1000000].
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public instances = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          undefined = UndefinedObject new.
+          truth = True new.
+        |
+        [index < 3000] whileTrue: [
+          (self same: undefined) ifTrue: [sum:: sum + 1].
+          (self trueSame: truth) ifTrue: [sum:: sum + 10].
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public futures = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          (self same: (Future computing: [nil])) ifTrue: [sum:: sum + 1].
+          (self same: (Future computing: [index])) ifTrue: [sum:: sum + 1000000].
+          (self trueSame: (Future computing: [true])) ifTrue: [sum:: sum + 10].
+          (self trueSame: (Future computing: [nil])) ifTrue: [sum:: sum + 1000000].
+          (self falseEquals: (Future computing: [false])) ifTrue: [sum:: sum + 100].
+          (self falseEquals: (Future computing: [true])) ifTrue: [sum:: sum + 1000000].
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// `CONSTANT_COMPARES`'s subject, as `subject_of` makes it.
+fn constant_compares(jit: bool) -> (Interpreter, Root, Root) {
+    subject_of(CONSTANT_COMPARES, jit)
+}
+
+/// `source`'s subject, the JIT on whatever the environment says and,
+/// under `jit`, every body compiled at its first entry and optimized at
+/// its first spend, with the recorder on; and its class.
+fn subject_of(source: &str, jit: bool) -> (Interpreter, Root, Root) {
+    let module = ns_syntax::parse(source).expect("parse");
+    let resolved = crate::resolve(module, source.into(), SourceOrigin::File("test.ns".into()))
+        .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    // The runs' feedback is what the compiles read: the cache stress mode
+    // would vacate it at the runs' safepoints.
+    #[cfg(debug_assertions)]
+    interpreter.set_stress_caches(false);
+    // A body the breakpoint or step stress mode patched is neither
+    // optimized nor inlined.
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_enabled(jit);
+    interpreter.set_jit_stress(jit);
+    interpreter.set_optimize_stress(jit);
+    let class = interpreter.load_module(&resolved);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "usingPlatform:",
+    );
+    interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+    (interpreter, class, instance)
+}
+
+/// `selector` sent to `instance`, its answer a `SmallInteger`.
+fn send_for_integer(interpreter: &mut Interpreter, instance: &Root, selector: &str) -> i64 {
+    let answer = expect_ok(
+        interpreter.send(instance, Symbol::intern(selector), &[]),
+        selector,
+    );
+    interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        crate::ValueKind::SmallInteger(integer) => integer,
+        _ => panic!("{selector}: expected a small integer"),
+    })
+}
+
+/// `nil == x` and `true == x` send `Value>>==`, whose `self = other`
+/// reaches `value:sameAs:ifFail:` for the constant, and `false = x`
+/// reaches it at once: the plan of each of `same:`, `trueSame:` and
+/// `falseEquals:` expresses that `=` as a compare for the constant
+/// receiver -- inside the inlined `==` for the first two -- declining
+/// nothing as not expressed, and the optimized code answers as the
+/// interpreter, `true` for an instance of `nil`'s or `true`'s own class,
+/// which `=` walks.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn nil_equals_is_expressed_after_value_identity_is_inlined() {
+    use crate::builtins::primitive::{Primitive, ValuePrimitive};
+    use crate::jit::optimizing::plan::{AlwaysInlined, ArmPlan, Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+    use crate::trace_events::InlineDecline;
+
+    let (expected, instances) = (3000 * 111, 3000 * 11);
+    let (mut interpreted, _, subject) = constant_compares(false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "run"),
+        expected
+    );
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "instances"),
+        instances
+    );
+    let (mut interpreter, class, instance) = constant_compares(true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        expected
+    );
+    for selector in ["same:", "trueSame:", "falseEquals:"] {
+        let (declined, expressed) = interpreter.enter(|mutator| {
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                MethodSide::Instance,
+                Symbol::intern(selector),
+            )
+            .expect("the method");
+            let base = mutator.caches.known_base(&code).expect("it ran");
+            let tree = SnapshotTree::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &Limits::STANDARD,
+            );
+            let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
+            let declined: Vec<InlineDecline> = planned
+                .declined
+                .iter()
+                .map(|declined| declined.reason)
+                .collect();
+            let expressed = planned
+                .sites
+                .values()
+                .flat_map(|site| site.arms.iter())
+                .filter(|(_, _, arm)| {
+                    *arm == ArmPlan::Always(AlwaysInlined::Primitive(Primitive::Value(
+                        ValuePrimitive::SameAs,
+                    )))
+                })
+                .count();
+            (declined, expressed)
+        });
+        assert!(
+            !declined.contains(&InlineDecline::NotExpressed),
+            "{selector}: nothing declined as not expressed: {declined:?}"
+        );
+        assert_eq!(expressed, 1, "{selector}: the `=` is a compare");
+    }
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "instances"),
+        instances
+    );
+}
+
+/// A future compared with `nil`, `true` or `false` in optimized code,
+/// where the compare is expressed, goes to the send, which forces it and
+/// compares its value: every answer is the interpreter's, `true` for a
+/// future whose value is the constant.
+// spec: vm.machine.row-stub-as-leaf
+// spec: vm.dispatch.future-seen-through
+#[test]
+fn the_constant_compare_goes_to_the_send_for_a_future() {
+    let expected = 3000 * 111;
+    let (mut interpreted, _, subject) = constant_compares(false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "futures"),
+        expected
+    );
+    let (mut interpreter, _, instance) = constant_compares(true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        expected
+    );
+    // Only the exits `futures` makes count: `run` met no argument the
+    // compare leaves to the send, so no site of it has trapped yet.
+    interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+    let first = send_for_integer(&mut interpreter, &instance, "futures");
+    // The first futures met the compares in optimized code and trapped
+    // there, inside `==`'s scope and at `falseEquals:`'s own `=`; a
+    // stress mode of the environment may have freed or left the copies
+    // before.
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+    });
+    if !a_stress_mode_is_on {
+        let trapped_in = |interpreter: &mut Interpreter, selector: &str| {
+            interpreter.enter(|mutator| {
+                let recorder = mutator.jit.recorder.as_ref().expect("recording");
+                recorder.exits.iter().any(|exit| {
+                    exit.trapped
+                        && exit
+                            .frames
+                            .first()
+                            .is_some_and(|frame| frame.selector == Some(Symbol::intern(selector)))
+                })
+            })
+        };
+        assert!(
+            trapped_in(&mut interpreter, "=="),
+            "a future trapped at the compare inside `==`"
+        );
+        assert!(
+            trapped_in(&mut interpreter, "falseEquals:"),
+            "a future trapped at `false =`"
+        );
+    }
+    assert_eq!(first, expected);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "futures"),
+        expected
+    );
+}
+
+/// An Array's and a String's sizes and a String's code points, read by
+/// `arraySize:`, `textSize:` and `element:of:` in loops: `run` reads them
+/// in range, `edges` at the indices the leaf refuses -- 0, one past the
+/// size, `true`, whose word shifted as a `SmallInteger`'s would be 2 --
+/// and through a future index, which the leaf sees through;
+/// `wideEdges` one past a wide string's size; and `formatEdges` sizes an
+/// instance of a program's subclass of `Array` and of `String`, of no
+/// Array's and no string's format, which the leaves decline and the
+/// superclasses refuse.
+const SIZES_AND_ELEMENTS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      class Row = Array () ()
+      class Text = String () ()
+      arraySize: array = (
+        ^array size
+      )
+      textSize: text = (
+        ^text size
+      )
+      element: index of: text = (
+        ^text at: index
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          array = Array new: 5.
+          text = 'forward'.
+          wide = 'ΩmΣ'.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (self arraySize: array) + (self textSize: text) + (self textSize: wide)
+              + (self element: 1 + (index \\\\ 7) of: text)
+              + (self element: 1 + (index \\\\ 3) of: wide).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public edges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ([self element: 0 of: 'forward'] on: Error do: [:error | 1])
+              + ([self element: 8 of: 'forward'] on: Error do: [:error | 10])
+              + ([self element: true of: 'forward'] on: Error do: [:error | 100])
+              + (self element: (Future computing: [2]) of: 'forward').
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public wideEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ([self element: 4 of: 'ΩmΣ'] on: Error do: [:error | 1]).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public formatEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ([self arraySize: Row new] on: Error do: [:error | 1])
+              + ([self textSize: Text new] on: Error do: [:error | 10]).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// Whether an exit `interpreter`'s recorder holds trapped in a scope of
+/// `selector`, its innermost frame; always when a stress mode of the
+/// environment is on, which may have freed or left the copies before.
+fn trapped_in(interpreter: &mut Interpreter, selector: &str) -> bool {
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+    });
+    a_stress_mode_is_on
+        || interpreter.enter(|mutator| {
+            let recorder = mutator.jit.recorder.as_ref().expect("recording");
+            recorder.exits.iter().any(|exit| {
+                exit.trapped
+                    && exit
+                        .frames
+                        .first()
+                        .is_some_and(|frame| frame.selector == Some(Symbol::intern(selector)))
+            })
+        })
+}
+
+/// What `SIZES_AND_ELEMENTS`'s `run` answers: each turn an Array of 5,
+/// two strings of 7 and 3 code points, and the code points of `forward`
+/// and of `ΩmΣ` its index names.
+fn sizes_and_elements_run() -> i64 {
+    let (text, wide) = ([102, 111, 114, 119, 97, 114, 100], [937, 109, 931]);
+    (0..3000_usize)
+        .map(|index| 5 + 7 + 3 + text[index % 7] + wide[index % 3])
+        .sum()
+}
+
+/// `size` of an Array and of a String and a String's `at:` are expressed
+/// in optimized code: the plan of each of `arraySize:`, `textSize:` and
+/// `element:of:` inlines its row as the size or the element read,
+/// declining nothing as not expressed, and the optimized code answers as
+/// the interpreter.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn sizes_and_a_string_s_element_are_expressed() {
+    use crate::builtins::primitive::{CollectionPrimitive, Primitive, StringPrimitive};
+    use crate::jit::optimizing::plan::{AlwaysInlined, ArmPlan, Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+    use crate::trace_events::InlineDecline;
+
+    let expected = sizes_and_elements_run();
+    let (mut interpreted, _, subject) = subject_of(SIZES_AND_ELEMENTS, false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "run"),
+        expected
+    );
+    let (mut interpreter, class, instance) = subject_of(SIZES_AND_ELEMENTS, true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        expected
+    );
+    for (selector, primitive) in [
+        (
+            "arraySize:",
+            Primitive::Collection(CollectionPrimitive::Size),
+        ),
+        ("textSize:", Primitive::String(StringPrimitive::Size)),
+        ("element:of:", Primitive::String(StringPrimitive::ElementAt)),
+    ] {
+        let (declined, expressed) = interpreter.enter(|mutator| {
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                MethodSide::Instance,
+                Symbol::intern(selector),
+            )
+            .expect("the method");
+            let base = mutator.caches.known_base(&code).expect("it ran");
+            let tree = SnapshotTree::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &Limits::STANDARD,
+            );
+            let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
+            let declined: Vec<InlineDecline> = planned
+                .declined
+                .iter()
+                .map(|declined| declined.reason)
+                .collect();
+            let expressed = planned
+                .sites
+                .values()
+                .flat_map(|site| site.arms.iter())
+                .filter(|(_, _, arm)| *arm == ArmPlan::Always(AlwaysInlined::Primitive(primitive)))
+                .count();
+            (declined, expressed)
+        });
+        assert!(
+            !declined.contains(&InlineDecline::NotExpressed),
+            "{selector}: nothing declined as not expressed: {declined:?}"
+        );
+        assert_eq!(expressed, 1, "{selector}: the row is expressed");
+    }
+}
+
+/// A String's `at:` in optimized code, where it is expressed, goes to the
+/// send for every index the leaf refuses, a wide string's one past its
+/// size among them, and for a future index, which the leaf sees through;
+/// and a `size` met by an instance of a program's subclass of `Array` or
+/// `String` goes to the send, which the leaf declines and the superclass
+/// refuses: every answer is the interpreter's. Such a receiver traps at
+/// the type-case's guard, since its application is not the arm's; the
+/// size node's own test of the format is reached by no program, an arm's
+/// guard admitting only instances of the Array's or the String's own
+/// application, whose format is that row's.
+// spec: vm.machine.row-stub-as-leaf
+// spec: vm.dispatch.future-seen-through
+#[test]
+fn a_string_s_element_goes_to_the_send_at_its_bounds() {
+    let (mut interpreted, _, subject) = subject_of(SIZES_AND_ELEMENTS, false);
+    // Each probe in a subject of its own, whose copies `run` made: a site
+    // that trapped is sent, never expressed, in every later compile.
+    for (selector, expected, trapped) in [
+        ("edges", 3000 * (1 + 10 + 100 + 111), &["element:of:"][..]),
+        ("wideEdges", 3000, &["element:of:"][..]),
+        ("formatEdges", 3000 * 11, &["arraySize:", "textSize:"][..]),
+    ] {
+        assert_eq!(
+            send_for_integer(&mut interpreted, &subject, selector),
+            expected,
+            "{selector} interpreted"
+        );
+        let (mut interpreter, _, instance) = subject_of(SIZES_AND_ELEMENTS, true);
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, "run"),
+            sizes_and_elements_run()
+        );
+        interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+        let first = send_for_integer(&mut interpreter, &instance, selector);
+        for scope in trapped {
+            assert!(
+                trapped_in(&mut interpreter, scope),
+                "{selector}: a refused case trapped in `{scope}`"
+            );
+        }
+        assert_eq!(first, expected, "{selector}");
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, selector),
+            expected,
+            "{selector} again"
+        );
+    }
+}
+
+/// A `SmallInteger`'s bit operations, `\\` and `abs`, each in a method of
+/// its own, called by `run` with two `SmallInteger`s; the edges' methods
+/// call them with operands the rows' leaves decide: a shift out of the
+/// range, a negative count, a zero divisor, a `LargeInteger`, an argument
+/// that is no integer and a future.
+const INTEGER_ROWS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      and: left with: right = (
+        ^left bitAnd: right
+      )
+      or: left with: right = (
+        ^left bitOr: right
+      )
+      xor: left with: right = (
+        ^left bitXor: right
+      )
+      shift: value left: count = (
+        ^value << count
+      )
+      shift: value right: count = (
+        ^value >> count
+      )
+      modulo: left by: right = (
+        ^left \\\\ right
+      )
+      absolute: value = (
+        ^value abs
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (self and: index with: 12) + (self or: index with: 3)
+              + (self xor: index with: 5) + (self shift: index left: 2)
+              + (self shift: index right: 1) + (self modulo: index - 1000 by: 7)
+              + (self absolute: 1000 - index).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public shiftEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ((self shift: 1 left: 61) \\\\ 7)
+              + ([self shift: 1 left: -1] on: Error do: [:error | 10])
+              + (self shift: 5 right: 200)
+              + ([self shift: 5 right: -1] on: Error do: [:error | 100])
+              + (self shift: 7 left: (Future computing: [1])).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public moduloEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ([self modulo: 7 by: 0] on: Error do: [:error | 1])
+              + (self modulo: -7 by: 2)
+              + (self modulo: 7 by: (Future computing: [-2]))
+              + (self modulo: 100000000000000000000 by: 7).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public bitEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + (self xor: 7 with: (Future computing: [6]))
+              + ([self and: 7 with: nil] on: Error do: [:error | 10])
+              + ((self or: 1152921504606846975 with: 100000000000000000000) \\\\ 1000).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public absoluteEdges = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + ((self absolute: -1152921504606846976) \\\\ 1000).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// What `INTEGER_ROWS`'s `run` answers.
+fn integer_rows_run() -> i64 {
+    (0..3000_i64)
+        .map(|index| {
+            (index & 12)
+                + (index | 3)
+                + (index ^ 5)
+                + (index << 2)
+                + (index >> 1)
+                + (index - 1000).rem_euclid(7)
+                + (1000 - index).abs()
+        })
+        .sum()
+}
+
+/// A `SmallInteger`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\`
+/// and `abs` are expressed in optimized code: the plan of each method
+/// that sends one inlines its row as an integer node, declining nothing
+/// as not expressed, and the optimized code answers as the interpreter.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn integer_rows_are_expressed() {
+    use crate::builtins::primitive::{AnyIntegerPrimitive, IntegerPrimitive, Primitive};
+    use crate::jit::integer_operations::SmallIntegerOperation;
+    use crate::jit::optimizing::plan::{AlwaysInlined, ArmPlan, Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+    use crate::trace_events::InlineDecline;
+
+    let expected = integer_rows_run();
+    let (mut interpreted, _, subject) = subject_of(INTEGER_ROWS, false);
+    assert_eq!(
+        send_for_integer(&mut interpreted, &subject, "run"),
+        expected
+    );
+    let (mut interpreter, class, instance) = subject_of(INTEGER_ROWS, true);
+    assert_eq!(
+        send_for_integer(&mut interpreter, &instance, "run"),
+        expected
+    );
+    for (selector, primitive) in [
+        ("and:with:", Primitive::Integer(IntegerPrimitive::BitAnd)),
+        ("or:with:", Primitive::Integer(IntegerPrimitive::BitOr)),
+        ("xor:with:", Primitive::Integer(IntegerPrimitive::BitXor)),
+        (
+            "shift:left:",
+            Primitive::Integer(IntegerPrimitive::ShiftLeft),
+        ),
+        (
+            "shift:right:",
+            Primitive::AnyInteger(AnyIntegerPrimitive::ShiftRight),
+        ),
+        ("modulo:by:", Primitive::Integer(IntegerPrimitive::Modulo)),
+        ("absolute:", Primitive::Integer(IntegerPrimitive::Absolute)),
+    ] {
+        let (declined, expressed) = interpreter.enter(|mutator| {
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                MethodSide::Instance,
+                Symbol::intern(selector),
+            )
+            .expect("the method");
+            let base = mutator.caches.known_base(&code).expect("it ran");
+            let tree = SnapshotTree::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &Limits::STANDARD,
+            );
+            let planned = plan(&tree, crate::jit::optimizing::Speculation::Traps);
+            let declined: Vec<InlineDecline> = planned
+                .declined
+                .iter()
+                .map(|declined| declined.reason)
+                .collect();
+            let expressed = planned
+                .sites
+                .values()
+                .flat_map(|site| site.arms.iter())
+                .filter(|(_, _, arm)| *arm == ArmPlan::Always(AlwaysInlined::Primitive(primitive)))
+                .count();
+            // The arm is laid out as the row's node, not as its send.
+            let graph = crate::jit::optimizing::build::build_inlined(
+                &tree,
+                &planned,
+                crate::jit::optimizing::Speculation::Traps,
+            );
+            let nodes = graph
+                .blocks
+                .iter()
+                .flat_map(|block| &block.nodes)
+                .filter(|node| {
+                    matches!(
+                        node,
+                        crate::jit::optimizing::graph::Node::IntegerBinary {
+                            operation: SmallIntegerOperation::Row(_),
+                            ..
+                        }
+                    )
+                })
+                .count();
+            (declined, expressed.min(nodes))
+        });
+        assert!(
+            !declined.contains(&InlineDecline::NotExpressed),
+            "{selector}: nothing declined as not expressed: {declined:?}"
+        );
+        assert_eq!(expressed, 1, "{selector}: the row is expressed as its node");
+    }
+}
+
+/// A `SmallInteger` row's node in optimized code goes to the send for
+/// every case the row's leaf decides -- a shift out of the range, a
+/// negative count, a zero divisor, a `LargeInteger`, an argument that is
+/// no integer, a future, the smallest `SmallInteger`'s `abs` -- by a trap
+/// that runs the send again: every answer is the interpreter's.
+// spec: vm.machine.row-stub-as-leaf
+// spec: vm.dispatch.future-seen-through
+#[test]
+fn integer_rows_go_to_the_send_at_their_edges() {
+    let (mut interpreted, _, subject) = subject_of(INTEGER_ROWS, false);
+    // Each probe in a subject of its own, whose copies `run` made: a site
+    // that trapped is sent, never expressed, in every later compile.
+    for (selector, expected, trapped) in [
+        (
+            "shiftEdges",
+            3000 * (2 + 10 + 100 + 14),
+            &["shift:left:", "shift:right:"][..],
+        ),
+        ("moduloEdges", 3000 * (1 + 1 - 1 + 2), &["modulo:by:"][..]),
+        (
+            "bitEdges",
+            3000 * (1 + 10 + 911),
+            &["xor:with:", "and:with:", "or:with:"][..],
+        ),
+        ("absoluteEdges", 3000 * 976, &["absolute:"][..]),
+    ] {
+        assert_eq!(
+            send_for_integer(&mut interpreted, &subject, selector),
+            expected,
+            "{selector} interpreted"
+        );
+        let (mut interpreter, _, instance) = subject_of(INTEGER_ROWS, true);
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, "run"),
+            integer_rows_run()
+        );
+        interpreter.enter(|mutator| mutator.jit.recorder = Some(Recorder::default()));
+        let first = send_for_integer(&mut interpreter, &instance, selector);
+        for scope in trapped {
+            assert!(
+                trapped_in(&mut interpreter, scope),
+                "{selector}: a refused case trapped in `{scope}`"
+            );
+        }
+        assert_eq!(first, expected, "{selector}");
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, selector),
+            expected,
+            "{selector} again"
+        );
+    }
+}
+
 /// `store:` stores a young `Array` into the `item` slot of `holder`
 /// through the setter its optimized copy inlines, which `run` compiles;
 /// `storeLast` stores one more, and `check` reads it back.
@@ -1253,9 +2059,20 @@ fn a_setter_arm_stores_through_the_barrier() {
     // nor inlined, and its baseline code exits at every statement.
     #[cfg(debug_assertions)]
     interpreter.set_stress_breakpoints(false);
+    // The zone stress mode frees every body no activation runs at the
+    // run's safepoints, `store:`'s copy among them, and `run`'s frame,
+    // switched into its own copy, which inlined `store:`, never sends
+    // `store:` again to have its copy compiled anew: the copy this test
+    // reads would be gone.
+    #[cfg(debug_assertions)]
+    interpreter.set_stress_zone(false);
     interpreter.set_jit_enabled(true);
     interpreter.set_jit_stress(true);
     interpreter.set_optimize_stress(true);
+    // The switch stress mode leaves the frames here for the exit's walk,
+    // which optimizes their callers in their stead: the copies this
+    // test reads are the optimize stress mode's own.
+    interpreter.set_switch_stress(false);
     let class = interpreter.load_module(&resolved);
     let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
     expect_ok(
@@ -1679,14 +2496,16 @@ fn a_failure_way_that_starts_running_traps_and_its_block_is_made() {
     assert_eq!(run(&mut interpreter), 300_000);
     // The zone stress mode compacts the zone at every safepoint, and the
     // freeing at every other compaction leaves no copy for the way to
-    // trap in; the optimize, deopt and invalidate modes change which copy
-    // runs when, compiling one before the run above filled the caches,
+    // trap in; the optimize, deopt, invalidate and switch modes change
+    // which copy runs when, compiling one before the run above filled the caches,
     // leaving one before it reaches the way, or freeing it. The answer is
     // still the interpreter's.
-    let changes_the_copy = ["OPTIMIZE", "DEOPT", "INVALIDATE"].iter().any(|mode| {
-        std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
-            .is_some_and(|value| !value.is_empty() && value != "0")
-    });
+    let changes_the_copy = ["OPTIMIZE", "DEOPT", "INVALIDATE", "SWITCH"]
+        .iter()
+        .any(|mode| {
+            std::env::var_os(format!("NS_NEXT_STRESS_{mode}"))
+                .is_some_and(|value| !value.is_empty() && value != "0")
+        });
     if the_zone_stress_mode_is_on() || changes_the_copy {
         assert_eq!(run(&mut interpreter), 300_000);
         assert_eq!(run(&mut interpreter), 300_000);
@@ -2021,7 +2840,9 @@ mod polls {
     /// once a frame among its scopes is reified, since optimized code keeps
     /// no reified word: the block the copy eliminated is made, in the frame
     /// that left, and every scope goes on in its baseline code, answering
-    /// the interpreter's sum.
+    /// the interpreter's sum. The switch is off, so that a frame the hook
+    /// reified does not enter its copy's optimized twin, whose polls take
+    /// it back (`a_twin_s_poll_takes_its_reified_frame_back`).
     // spec: vm.machine.back-into-optimized-code
     #[test]
     fn a_reified_scope_s_poll_deoptimizes() {
@@ -2030,7 +2851,15 @@ mod polls {
             recorder,
             statistics,
             ..
-        } = run_polling(2_000, Some(reify_the_innermost));
+        } = run_polling_with(
+            (AN_ALLOCATING_INLINED_LOOP, 10100),
+            2_000,
+            Some(reify_the_innermost),
+            (
+                |_| {},
+                |interpreter| interpreter.set_optimized_switch(false),
+            ),
+        );
         assert_eq!(answer, 2_000 * 2_001);
         if a_stress_mode_is_on() {
             return;
@@ -2045,6 +2874,35 @@ mod polls {
             "the poll's frame made its block: {:?}",
             recorder.blocks
         );
+    }
+
+    /// Reifies the frame about to go back into its optimized code.
+    fn reify_the_physical(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        let _ = mutator.heap.reify(stopped.physical());
+    }
+
+    /// A frame reified at the safepoint of a poll of its lean copy does
+    /// not go back in, the lean copy's code divorcing nothing; it goes on
+    /// in its baseline twin until its next backward jump switches it into
+    /// the copy's optimized twin, whose polls take it back, reified as it
+    /// is, answering the interpreter's sum.
+    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.switch-into-optimized-code
+    #[test]
+    fn a_twin_s_poll_takes_its_reified_frame_back() {
+        let Polled {
+            answer, statistics, ..
+        } = run_polling(2_000, Some(reify_the_physical));
+        assert_eq!(answer, 2_000 * 2_001);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
+        assert!(
+            statistics.optimized_switches_into_twins >= 1,
+            "{statistics:?}"
+        );
+        assert!(statistics.poll_reentries >= 1, "{statistics:?}");
     }
 
     /// Frees every optimized copy there is.
@@ -2336,4 +3194,81 @@ mod polls {
         assert_eq!(statistics.poll_deoptimizations, 0, "{statistics:?}");
         assert!(statistics.materialized_blocks >= 1, "{statistics:?}");
     }
+}
+
+/// `run` makes a block every turn, which reifies its frame, through a
+/// loop long enough for hundreds of its budgets to run out once its copy
+/// is installed.
+const A_LOOP_MAKING_A_BLOCK: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 1.
+          block
+        |
+        [index <= 200000] whileTrue: [
+          block:: [sum:: sum + index].
+          block value.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+/// A reified frame whose copy's optimized twin was refused for good --
+/// the test's refusal standing for a twin the zone could never hold -- is
+/// sent to the interpreter to switch once, compiling the twin it is
+/// refused, and never again: every later run-out of its budget waits the
+/// plain wait in its baseline twin (`jit::reified_beyond_its_copy`).
+// spec: vm.machine.switch-into-optimized-code
+#[test]
+fn a_reified_frame_whose_twin_was_refused_is_not_sent_again() {
+    let module = ns_syntax::parse(A_LOOP_MAKING_A_BLOCK).expect("parse");
+    let resolved = crate::resolve(
+        module,
+        A_LOOP_MAKING_A_BLOCK.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_caches(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_enabled(true);
+    interpreter.set_optimization_budget(5_000);
+    interpreter.enter(|mutator| mutator.jit.refuse_optimized_twins = true);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let before = interpreter.jit_statistics();
+    let answer = expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let statistics = interpreter.jit_statistics();
+    let answer = interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        crate::ValueKind::SmallInteger(integer) => integer,
+        _ => panic!("run: expected a small integer"),
+    });
+    assert_eq!(answer, 200_000 * 200_001 / 2);
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_str()
+            .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
+            && !value.is_empty()
+            && value != "0"
+    });
+    if a_stress_mode_is_on {
+        return;
+    }
+    let exits = statistics.budget_exits - before.budget_exits;
+    assert!(
+        statistics.optimized_bodies > before.optimized_bodies,
+        "the copy is installed: {statistics:?}"
+    );
+    assert_eq!(statistics.optimized_twins, before.optimized_twins);
+    assert!(exits < 10, "not sent at every run-out: {exits} exits");
 }

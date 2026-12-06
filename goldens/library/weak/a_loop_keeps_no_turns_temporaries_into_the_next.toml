@@ -1,0 +1,17 @@
+rules = ["runtime.memory.weak", "vm.compiler.inlined-temporaries-fresh", "vm.compiler.inlined-temporaries-split", "bytecode.register.inlined-lifetimes"]
+stdout = '''
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+'''

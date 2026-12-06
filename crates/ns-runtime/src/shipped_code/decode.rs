@@ -11,8 +11,8 @@ use crate::ArbitraryInteger;
 use crate::Symbol;
 use crate::builtins::primitive::MirrorPrimitive;
 use crate::bytecode::{
-    CallSite, CodeBuilder, CodeKind, CompiledCode, Instruction, IntegerOperation, Literal,
-    UnwindMarker,
+    CallSite, CodeBuilder, CodeKind, CompiledCode, InlinedLifetime, Instruction, IntegerOperation,
+    Literal, UnwindMarker,
 };
 use crate::mixin::{
     AccessorKind, ClassAccessor, ClauseMessage, DeclarationText, Factory, MethodEntry,
@@ -320,6 +320,16 @@ impl Decoder<'_> {
             })
             .collect();
         let unwind_marker = self.option(Decoder::unwind_marker);
+        let inlined_lifetimes = (0..self.reader.length())
+            .map(|_| {
+                let registers = self.reader.u16()..self.reader.u16();
+                let instructions = self.reader.u32()..self.reader.u32();
+                InlinedLifetime {
+                    registers,
+                    instructions,
+                }
+            })
+            .collect();
         let source = self.span();
         let mut builder = CodeBuilder::new();
         for _ in 0..self.reader.length() {
@@ -337,6 +347,7 @@ impl Decoder<'_> {
             source,
         );
         code.unwind_marker = unwind_marker;
+        code.inlined_lifetimes = inlined_lifetimes;
         Rc::new(code)
     }
 
@@ -658,9 +669,11 @@ impl Decoder<'_> {
             33 => {
                 let instance = self.reader.u16();
                 let destination = self.reader.u16();
+                let call_site = self.call_site();
                 Instruction::InitializeInstance {
                     instance,
                     destination,
+                    call_site,
                 }
             }
             34 => Instruction::CompleteInstance {
@@ -677,12 +690,14 @@ impl Decoder<'_> {
                 let argument_base = self.reader.u16();
                 let argument_sources = self.registers();
                 let destination = self.reader.u16();
+                let call_site = self.call_site();
                 Instruction::InitializeSuperclass {
                     steps,
                     selector,
                     argument_base,
                     argument_sources,
                     destination,
+                    call_site,
                 }
             }
             37 => {
@@ -690,11 +705,13 @@ impl Decoder<'_> {
                 let argument_base = self.reader.u16();
                 let argument_sources = self.registers();
                 let destination = self.reader.u16();
+                let call_site = self.call_site();
                 Instruction::InitializeAppliedLevel {
                     steps,
                     argument_base,
                     argument_sources,
                     destination,
+                    call_site,
                 }
             }
             tag => panic!("internal: the embedded shipped code has instruction tag {tag}"),

@@ -91,6 +91,9 @@ const _: () = assert!(
 /// interpreter alone.
 const CAPACITY_ROWS: usize = 1 << 20;
 
+/// The bytes the table reserves.
+pub(super) const RESERVATION_BYTES: usize = CAPACITY_ROWS * ROW_BYTES;
+
 /// The least a growth commits.
 const MINIMUM_GROWTH: usize = 64 << 10;
 
@@ -117,10 +120,15 @@ pub(crate) struct MachineEntries {
 impl MachineEntries {
     /// Reserves the table, committing none of it. A refusal is running out
     /// of memory, as the object space's is.
-    pub(crate) fn new() -> MachineEntries {
-        let bytes = CAPACITY_ROWS * ROW_BYTES;
-        let reservation =
-            Reservation::reserve(bytes).unwrap_or_else(|_| super::out_of_memory(bytes));
+    pub(crate) fn new(layout: &super::layout::Layout) -> MachineEntries {
+        let bytes = RESERVATION_BYTES;
+        let reservation = layout
+            .reserve(
+                super::layout::Region::MachineEntries,
+                bytes,
+                Reservation::reserve,
+            )
+            .unwrap_or_else(|_| super::out_of_memory(bytes));
         MachineEntries {
             reservation,
             rows: 0,
@@ -338,7 +346,7 @@ mod tests {
     /// does not name, nor misses one it does.
     #[test]
     fn the_names_entry_bit_follows_every_write_of_a_row() {
-        let mut entries = MachineEntries::new();
+        let mut entries = MachineEntries::new(&crate::heap::layout::Layout::apart());
         assert!(!entries.names_entry(0));
         let words = |entry: u64| -> [u64; ROW_WORDS] { [entry, 8, 1, 0] };
         entries.record(3, words(0x1000));

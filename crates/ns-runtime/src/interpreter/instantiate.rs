@@ -3,6 +3,7 @@
 //! steps the factory body and the initializers' instructions decide here.
 
 use super::Arguments;
+use super::inline_cache::DecisionReads;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -10,6 +11,7 @@ use ns_syntax::Span;
 use ns_syntax::ast;
 
 use crate::Symbol;
+use crate::bytecode::CallSite;
 use crate::debugger::metadata::MetadataCollector;
 use crate::hash::IdentityMap;
 use crate::heap::{ActivationReference, ClassLevel, Heap, Root};
@@ -19,6 +21,7 @@ use crate::mixin::{
 };
 use crate::types::*;
 
+use super::inline_cache::FeedbackBase;
 use super::{
     HostError, HostResult, HostSignal, HostStart, Interpreter, Mutator, Signal, Step, StepArguments,
 };
@@ -655,8 +658,12 @@ impl<'gc> Mutator<'gc> {
 
     /// The factory activation a host's `instantiate` runs on `class` with
     /// `argument_count` arguments, which the step takes from the send's.
-    /// Its body is `compiler::factory_body` of that count, the body every
-    /// factory entry of that arity holds, so that a class object whose
+    /// Its body is the class's own factory entry's where that takes
+    /// `argument_count` arguments (`factory_code`), so that the host's
+    /// instantiations read and fill the initializer cell the program's
+    /// factory sends do; otherwise `compiler::factory_body` of that count,
+    /// the body every factory entry of that arity holds, one per arity
+    /// (`Mutator::host_factory_bodies`), so that a class object whose
     /// metaclass holds none -- one a host built by hand -- instantiates
     /// too, and the factory's arity is checked where a send's is, by
     /// `decide_instance_initializer`, after the allocation's refusals.
@@ -667,7 +674,7 @@ impl<'gc> Mutator<'gc> {
     /// factory takes another count raises the arity error, as it does for
     /// any other wrong count.
     pub(crate) fn decide_instantiation(
-        &self,
+        &mut self,
         class: ClassReference<'gc>,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<Step<'gc>, Signal<'gc>> {
@@ -679,10 +686,24 @@ impl<'gc> Mutator<'gc> {
                 arguments,
             )?;
         }
-        let code = crate::compiler::factory_body(u16::try_from(argument_count).unwrap_or(u16::MAX));
+        // The class's own factory body where it takes this many arguments,
+        // so that the host's instantiations share its initializer cell and
+        // its name with the program's factory sends; else the one body of
+        // the arity, whose cell every such instantiation shares.
+        let arity = u16::try_from(argument_count).unwrap_or(u16::MAX);
+        let code = match factory_code(&self.heap, class)
+            .filter(|code| usize::from(code.argument_count) == argument_count)
+        {
+            Some(code) => code,
+            None => self
+                .host_factory_bodies
+                .entry(arity)
+                .or_insert_with(|| Rc::new(crate::compiler::factory_body(arity)))
+                .clone(),
+        };
         Ok(Step::Factory {
             class,
-            code: Rc::new(code),
+            code,
             arguments: StepArguments::Send,
         })
     }
@@ -721,7 +742,14 @@ impl<'gc> Mutator<'gc> {
         registers: FactoryRegisters,
         arguments: Arguments<'_, 'gc>,
     ) -> Result<(ActivationReference, usize), Signal<'gc>> {
-        let decided = self.decide_instance_initializer(class, Value::nil(), arguments);
+        // The cell of the pushed factory's `InitializeInstance`, read
+        // through the factory's own range, as the instruction reads it.
+        let slot = FeedbackSlot {
+            feedback_base: self.heap.activation_feedback_base(factory),
+            family_size: registers.family_size,
+            call_site: registers.call_site,
+        };
+        let decided = self.decide_instance_initializer_cached(class, Value::nil(), arguments, slot);
         // Read where the decision left it rather than moved out whole: a
         // move read back in sixteen-byte pieces what the decision had just
         // written in smaller ones, a store-forwarding stall.
@@ -945,10 +973,108 @@ impl<'gc> Mutator<'gc> {
         activation: ActivationReference,
         instance: Value<'gc>,
         arguments: Arguments<'_, 'gc>,
+        slot: FeedbackSlot,
     ) -> Result<Step<'gc>, Signal<'gc>> {
         let receiver = self.heap.activation_receiver(activation);
         let class = self.class_receiver(receiver)?;
-        self.decide_instance_initializer(class, instance, arguments)
+        self.decide_instance_initializer_cached(class, instance, arguments, slot)
+    }
+
+    /// `decide_instance_initializer` through the initializer cell `slot`
+    /// names (`docs/design/dispatch.md`, "The initializer cell"): its
+    /// record when it holds one for `class`, the decision recorded there
+    /// otherwise -- never one that raised an error.
+    pub(crate) fn decide_instance_initializer_cached(
+        &mut self,
+        class: ClassReference<'gc>,
+        instance: Value<'gc>,
+        arguments: Arguments<'_, 'gc>,
+        slot: FeedbackSlot,
+    ) -> Result<Step<'gc>, Signal<'gc>> {
+        let index = slot.index();
+        if let Some(index) = index
+            && let Some(step) = self.initializer_hit(index, class, instance)
+        {
+            return Ok(step);
+        }
+        let decided = self.decide_instance_initializer(class, instance, arguments);
+        if let (Some(index), Ok(step)) = (index, &decided) {
+            self.record_initializer(
+                index,
+                class,
+                step,
+                placed_count(arguments),
+                DecisionReads::ToEnteredLevel,
+            );
+        }
+        decided
+    }
+
+    /// `decide_superclass_initializer` through the initializer cell
+    /// `slot` names, keyed by the class `steps` above the activation's,
+    /// as `decide_instance_initializer_cached` is by its class.
+    pub(crate) fn decide_superclass_initializer_cached(
+        &mut self,
+        activation: ActivationReference,
+        steps: u16,
+        selector: Symbol,
+        arguments: Arguments<'_, 'gc>,
+        slot: FeedbackSlot,
+    ) -> Result<Step<'gc>, Signal<'gc>> {
+        let Some(index) = slot.index() else {
+            return self.decide_superclass_initializer(activation, steps, selector, arguments);
+        };
+        let (instance, applying) = self.heap.activation_receiver_and_current_class(activation);
+        let start = applying.and_then(|applying| self.level_above(applying, steps));
+        if let Some(start) = start
+            && let Some(step) = self.initializer_hit(index, start, instance)
+        {
+            return Ok(step);
+        }
+        let decided = self.decide_superclass_initializer(activation, steps, selector, arguments);
+        if let (Some(start), Ok(step)) = (start, &decided) {
+            self.record_initializer(
+                index,
+                start,
+                step,
+                placed_count(arguments),
+                DecisionReads::ToEnteredLevel,
+            );
+        }
+        decided
+    }
+
+    /// `decide_applied_level_initializer` through the initializer cell
+    /// `slot` names, keyed by the level `steps` above the activation's
+    /// class, as `decide_instance_initializer_cached` is by its class.
+    pub(crate) fn decide_applied_level_initializer_cached(
+        &mut self,
+        activation: ActivationReference,
+        steps: u16,
+        arguments: Arguments<'_, 'gc>,
+        slot: FeedbackSlot,
+    ) -> Result<Step<'gc>, Signal<'gc>> {
+        let Some(index) = slot.index() else {
+            return self.decide_applied_level_initializer(activation, steps, arguments);
+        };
+        let (instance, applying) = self.heap.activation_receiver_and_current_class(activation);
+        let start = applying.and_then(|applying| self.level_above(applying, steps));
+        if let Some(start) = start
+            && let Some(step) = self.initializer_hit(index, start, instance)
+        {
+            return Ok(step);
+        }
+        let decided = self.decide_applied_level_initializer(activation, steps, arguments);
+        if let (Some(start), Ok(step)) = (start, &decided) {
+            self.record_initializer(
+                index,
+                start,
+                step,
+                placed_count(arguments),
+                DecisionReads::Start,
+            );
+        }
+        decided
     }
 
     /// Steps 2-5 of `docs/design/object-model.md`, "Instantiation", for
@@ -1012,6 +1138,34 @@ impl<'gc> Mutator<'gc> {
         let level = self.heap.class_level(target);
         check_arity(target, declared_factory_arity(level), arguments)?;
         self.enter_or_pass(target, level, instance)
+    }
+
+    /// Whether every check of the run of `CheckAppliedClause` that `code`,
+    /// a full initializer entered at `level`, opens with
+    /// (`clause_check_run`) would pass: the same test as
+    /// `check_applied_clause`'s, which never raises. A record of a decision
+    /// that entered such a body holds the class objects the checks read
+    /// (`clause_checks_reach`), so that a hit verifies them again and
+    /// machine code may let the body skip the run
+    /// (`docs/design/dispatch.md`, "The initializer cell"); a check that
+    /// would fail answers `false`, and the body raises its error itself,
+    /// from its frame, as it does without a record. `false` for a body
+    /// without the run.
+    pub(crate) fn clauses_verified(
+        &self,
+        level: ClassReference<'gc>,
+        code: &crate::bytecode::CompiledCode,
+    ) -> bool {
+        let mut checks = clause_check_run(code).peekable();
+        checks.peek().is_some()
+            && checks.all(|(steps, selector)| {
+                self.level_above(level, steps)
+                    .filter(|applied| self.heap.class_is_applied_level(*applied))
+                    .is_some_and(|applied| {
+                        self.check_clause_names_the_factory(level, applied, selector)
+                            .is_ok()
+                    })
+            })
     }
 
     /// `CheckAppliedClause`'s work, step 1 of the running initializer: §6.1's
@@ -1231,18 +1385,42 @@ impl<'gc> Mutator<'gc> {
     /// levels are counted (`object-model.md`, "Mixin application"). Any other
     /// level a clause added is entered.
     fn passes(&self, level: ClassReference<'gc>, view: ClassLevel<'_, 'gc>) -> Option<Pass> {
+        self.pass_reading(level, view).0
+    }
+
+    /// How many superclasses above `level` the decision whether to pass it
+    /// (`passes`) read when it entered `level`: through the last of the
+    /// levels its own `<:` clauses added that `applied_levels_run_nothing`
+    /// looked at, or 0 where it read none -- an applied level, or a level
+    /// whose own facts decide it. A record of a decision that entered
+    /// `level` holds those levels too (`Mutator::record_initializer`).
+    pub(crate) fn levels_read_above_entered(&self, level: ClassReference<'gc>) -> usize {
+        self.pass_reading(level, self.heap.class_level(level)).1
+    }
+
+    /// `passes`, and how many superclasses above `level` it read
+    /// (`levels_read_above_entered`).
+    fn pass_reading(
+        &self,
+        level: ClassReference<'gc>,
+        view: ClassLevel<'_, 'gc>,
+    ) -> (Option<Pass>, usize) {
         let (facts, own_level) = match view.body_less_declaration() {
             Some(declaration) => (Some(crate::mixin::LevelFacts::of_mixin(declaration)), 0),
-            None if view.is_applied_level() => return None,
+            None if view.is_applied_level() => return (None, 0),
             None => (view.level_facts(), 1),
         };
         let applied_count = facts.map_or(0, |facts| facts.applied_clause_count);
-        let runs_nothing = facts.is_none_or(|facts| {
+        let facts_pass = facts.is_none_or(|facts| {
             !facts.needs_initializer_code
                 && !facts.clause_has_arguments
                 && !facts.applied_clauses_pass_arguments
-        }) && self.applied_levels_run_nothing(level, applied_count, own_level);
-        runs_nothing.then_some(Pass {
+        });
+        if !facts_pass {
+            return (None, 0);
+        }
+        let (runs_nothing, read) = self.applied_levels_run_nothing(level, applied_count, own_level);
+        let pass = runs_nothing.then_some(Pass {
             applied_count,
             own_level,
             // §6.1: "if the message is omitted, it defaults to `new`" --
@@ -1250,7 +1428,8 @@ impl<'gc> Mutator<'gc> {
             // and read from there rather than from the declaration: a
             // mixin decoded from an image has none.
             clause_selector: facts.map_or(Symbol::NEW, |facts| facts.clause_selector),
-        })
+        });
+        (pass, read)
     }
 
     /// Whether the `count` levels the `<:` clauses of `level`'s declaration
@@ -1259,38 +1438,40 @@ impl<'gc> Mutator<'gc> {
     /// clause added, its mixin needs no own code and its factory takes the
     /// no arguments its clause passes. A count past what an initializer's
     /// steps address is never passed: its body is the too-large one, which
-    /// raises when it runs.
+    /// raises when it runs. Answers too how many superclasses above
+    /// `level` it read, through the last level it looked at.
     fn applied_levels_run_nothing(
         &self,
         level: ClassReference<'gc>,
         count: usize,
         own_level: usize,
-    ) -> bool {
+    ) -> (bool, usize) {
         if count >= usize::from(u16::MAX) {
-            return false;
+            return (false, 0);
         }
         if count == 0 {
-            return true;
+            return (true, 0);
         }
         let mut current = Some(level);
         for _ in 0..own_level {
             current = current.and_then(|class| self.heap.class_superclass(class));
         }
-        for _ in 0..count {
+        for index in 0..count {
             let Some(applied) = current else {
-                return false;
+                return (false, (own_level + index).saturating_sub(1));
             };
+            let read = own_level + index;
             let runs_nothing = self.heap.class_is_applied_level(applied)
                 && self.heap.class_level_facts(applied).is_some_and(|facts| {
                     !facts.needs_initializer_code
                         && facts.factory_arity.is_none_or(|arity| arity == 0)
                 });
             if !runs_nothing {
-                return false;
+                return (false, read);
             }
             current = self.heap.class_superclass(applied);
         }
-        true
+        (true, own_level + count - 1)
     }
 
     /// The checks a passed level's full body opens with
@@ -1326,6 +1507,32 @@ impl<'gc> Mutator<'gc> {
         }
         Ok(())
     }
+}
+
+/// The run of `CheckAppliedClause` a full initializer opens with -- its
+/// steps and selector each, in order -- empty for a body without one
+/// (`Lowerer::lower_instance_initialization_prologue`).
+pub(crate) fn clause_check_run(
+    code: &crate::bytecode::CompiledCode,
+) -> impl Iterator<Item = (u16, Symbol)> + '_ {
+    (0..code.instruction_count())
+        .map(|index| code.instruction(index))
+        .map_while(|instruction| match instruction {
+            crate::bytecode::Instruction::CheckAppliedClause { steps, selector } => {
+                Some((steps, selector))
+            }
+            _ => None,
+        })
+}
+
+/// How many superclasses above the level it runs at the checks of
+/// `code`'s run of `CheckAppliedClause` read (`clause_check_run`): the
+/// farthest check's steps, 0 for a body without the run.
+pub(crate) fn clause_checks_reach(code: &crate::bytecode::CompiledCode) -> usize {
+    clause_check_run(code)
+        .map(|(steps, _)| usize::from(steps))
+        .max()
+        .unwrap_or(0)
 }
 
 /// The body the initializer of the level `view` shows runs and which of
@@ -1372,12 +1579,53 @@ fn declared_factory_arity(view: ClassLevel<'_, '_>) -> Option<usize> {
 /// (`compiler::factory_body`).
 pub(crate) const FACTORY_INITIALIZE: usize = 1;
 
+/// An initializer invocation's feedback slot: the range of the activation
+/// that runs it, its family's size and the instruction's call site, which
+/// name its initializer cell (`inline_cache::site_index`).
+#[derive(Clone, Copy)]
+pub(crate) struct FeedbackSlot {
+    pub(crate) feedback_base: FeedbackBase,
+    pub(crate) family_size: u32,
+    pub(crate) call_site: CallSite,
+}
+
+impl FeedbackSlot {
+    /// The slot of the invocation at `call_site` of the code `activation`
+    /// runs, read off the activation: what the run loop and the
+    /// initializer leaf hand the decision, out of the run loop's arms.
+    pub(crate) fn of_activation(
+        heap: &crate::heap::Heap<'_>,
+        activation: ActivationReference,
+        call_site: CallSite,
+    ) -> FeedbackSlot {
+        FeedbackSlot {
+            feedback_base: heap.activation_feedback_base(activation),
+            family_size: heap.activation_code(activation).family_size,
+            call_site,
+        }
+    }
+
+    /// The cell's index in the table, `None` for an invocation that runs
+    /// uncached.
+    pub(crate) fn index(self) -> Option<usize> {
+        super::inline_cache::site_index(self.feedback_base, self.family_size, self.call_site)
+    }
+}
+
+/// How many arguments an invocation placed for its callee, which a body
+/// machine code calls from an initializer cell must take.
+fn placed_count(arguments: Arguments<'_, '_>) -> u16 {
+    u16::try_from(arguments.len()).unwrap_or(u16::MAX)
+}
+
 /// The two registers a factory body (`compiler::factory_body`) writes
-/// after its arguments.
+/// after its arguments, and its `InitializeInstance`'s feedback slot.
 #[derive(Clone, Copy)]
 pub(crate) struct FactoryRegisters {
     instance: u16,
     answer: u16,
+    family_size: u32,
+    call_site: CallSite,
 }
 
 /// The registers of `code` when it is a factory body
@@ -1397,6 +1645,7 @@ pub(crate) fn factory_registers(code: &crate::bytecode::CompiledCode) -> Option<
             CompactInstruction::InitializeInstance {
                 destination: answer,
                 instance,
+                site,
             },
             CompactInstruction::CompleteInstance {
                 instance: completed,
@@ -1406,6 +1655,8 @@ pub(crate) fn factory_registers(code: &crate::bytecode::CompiledCode) -> Option<
             Some(FactoryRegisters {
                 instance: u16::from(instance),
                 answer: u16::from(answer),
+                family_size: code.family_size,
+                call_site: code.body().initializer_site(usize::from(site)).call_site(),
             })
         }
         _ => None,
