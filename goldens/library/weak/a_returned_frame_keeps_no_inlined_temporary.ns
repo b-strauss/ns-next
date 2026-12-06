@@ -1,0 +1,63 @@
+/// A frame that returns keeping its registers -- since a closure that
+/// reads one of its locals by reference outlives it -- keeps no object an
+/// inlined block's ended evaluation held: the block's temporaries end with
+/// the evaluation, as a real block's activation ends when it returns. The
+/// inlined block stores its object through a method of its own, so that
+/// no register but the temporary holds it, and a collection after the
+/// frame returned finds nothing that still reaches it. The frame returns
+/// three times, so that its last return is also machine code's where a
+/// body is compiled at its second entry.
+class AReturnedFrameKeepsNoInlinedTemporary = Object new () (
+  /// No Boolean, but answers `ifTrue:` by keeping the block it is sent,
+  /// so that the fallback closure of a conditional sent to it, which
+  /// reads its frame's locals by reference, outlives the frame.
+  class Keeper = (
+    |
+      public kept.
+    |
+  ) (
+    /// Keeps `block` without evaluating it.
+    public ifTrue: block = (
+      kept:: block.
+    )
+  )
+
+  public main: platform args: arguments = (
+    |
+      kernel = platform kernel.
+      weak = kernel WeakArray new: 1.
+      keeper
+    |
+    1 to: 3 do: [:turn | keeper:: self fill: weak].
+    kernel garbageCollect.
+    platform transcript
+        show: (weak at: 1) printString;
+        newLine;
+        show: keeper kept value printString;
+        newLine.
+  )
+
+  /// Stores an object an inlined block's temporary held in `weak`, then
+  /// answers a keeper of a closure that reads this frame's `keeper` by
+  /// reference.
+  fill: weak = (
+    |
+      keeper
+    |
+    keeper:: Keeper new.
+    true ifTrue: [
+      |
+        temporary
+      |
+      temporary:: Object new.
+      self store: temporary in: weak.
+    ].
+    keeper ifTrue: [keeper].
+    ^keeper.
+  )
+
+  /// Stores `object` in `weak`'s only element.
+  store: object in: weak = (
+    weak at: 1 put: object.
+  )
+)

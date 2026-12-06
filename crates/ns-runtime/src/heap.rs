@@ -1701,7 +1701,7 @@ fn copy_registers_out(
     start: usize,
     offset: usize,
     end: usize,
-    dead: &[Range<u16>],
+    dead: impl IntoIterator<Item = Range<u16>>,
     fields: &mut [u64],
 ) -> bool {
     let argument_count = offset - start;
@@ -9539,7 +9539,9 @@ impl<'gc> Heap<'gc> {
     /// its registers keeps those below its body's `local_count` only --
     /// the arguments, the copied values and the named temporaries, all a
     /// block reaching them by reference can name -- and nil for every
-    /// scratch register, which may hold a word a callee left. Inline into
+    /// scratch register, which may hold a word a callee left, and for
+    /// every register of an inlined block's temporaries, which no block
+    /// reaches by reference. Inline into
     /// both of its callers, the pop above all: outlined once machine
     /// code's return became its second caller, it cost every pop of a
     /// reified frame a call and its spills.
@@ -9567,6 +9569,19 @@ impl<'gc> Heap<'gc> {
                 unreachable!("internal: a running frame names a live code row")
             };
             let scratch = entry.code.local_count..u16::MAX;
+            // An inlined block's temporaries too, wherever the frame
+            // returned: every block made inside one holds a copy or the
+            // evaluation's vector, so no closure reads them by reference
+            // once the frame returned, and a frame object that kept them
+            // would keep an ended evaluation's objects
+            // (`r[vm.compiler.inlined-temporaries-fresh]`). Their stretches
+            // are not asked, since the program counter a return leaves in
+            // the header may be the last send's.
+            let inlined = entry
+                .code
+                .inlined_lifetimes
+                .iter()
+                .map(|lifetime| lifetime.registers.clone());
             let stack_words = stack.frames.words();
             let space_words = space.words_mut();
             let range = block_range(space_words, header_index(frame));
@@ -9575,7 +9590,7 @@ impl<'gc> Heap<'gc> {
                 start,
                 offset,
                 end,
-                std::slice::from_ref(&scratch),
+                std::iter::once(scratch).chain(inlined),
                 &mut space_words[range][FIELDS + frame_field::COUNT..],
             )
         };
@@ -9838,7 +9853,7 @@ impl<'gc> Heap<'gc> {
                 start,
                 header,
                 end,
-                &tainted,
+                tainted.iter().cloned(),
                 &mut words[frame_field::COUNT..],
             );
             drop(tainted);

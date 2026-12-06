@@ -599,8 +599,12 @@ path that signals `NonBooleanReceiver` (`close_inlined_evaluations`). Wherever
 a frame stands outside every stretch of a block's registers, they are as dead
 as a callee's leftovers: `bytecode::leftovers::with_ended_temporaries` adds them
 to the set `CompiledCode::tainted_before` answers, so the collector's pre-pass
-nils them, and a frame object, a suspension's copy and the debugger's reads
-take nothing from them. The optimizing tier's snapshot keeps the leftover
+nils them, and a suspension's copy and the debugger's reads take nothing
+from them. A returned frame that keeps its registers keeps none of an inlined
+block's in its frame object, wherever it returned (`Heap::divorce`): every
+block made inside one holds a copy or the evaluation's vector, so nothing
+reads them by reference once the frame returned, and the program counter a
+return leaves in the header may be the last send's. The optimizing tier's snapshot keeps the leftover
 analysis alone (`snapshot::tainted_before_each`): its allocation is checked
 edge by edge against a dead set that follows control flow, which a
 stretch, ending where its evaluation's value was read, does not; there an

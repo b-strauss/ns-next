@@ -1654,10 +1654,14 @@ Wherever a frame stands outside every stretch of a block's registers --
 at the instruction it runs next, or at the send or signal it stopped at
 -- they are dead, and every reader of the frame's registers treats them
 so: the collector's pre-pass nils them before it traces the frame, a
-frame object, a suspension's copy and a debugger's evaluation take
-nothing from them, so that between a loop's turns, in its condition and
-in the handlers of that signal no earlier evaluation's temporaries are
-kept. Optimized code may hold such a register's last value in its frame
+suspension's copy and a debugger's evaluation take nothing from them,
+so that between a loop's turns, in its condition and in the handlers of
+that signal no earlier evaluation's temporaries are kept. A frame that
+returns keeping its registers, since a block reads one of its locals by
+reference, keeps none of an inlined block's registers in its frame
+object, wherever it returned: every block made inside an inlined block
+holds a copy of its temporaries or the evaluation's vector, so nothing
+reads them by reference once the frame returned. Optimized code may hold such a register's last value in its frame
 word at an interrupt point, since its allocation follows the leftover
 analysis alone, which the pre-pass nils all the same; a frame entering
 optimized code at a poll reads none of them back. A debug build checks every compiled body: where a register of
