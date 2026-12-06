@@ -148,6 +148,20 @@ pub(crate) enum DecisionReads {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WalkedLevel {
     steps: u32,
+    /// Packs the id of the declaration whose clause added the level, which
+    /// a collection may free and mint again for another declaration
+    /// without vacating this record. The record stays right: which
+    /// declaration a clause is decides an initializer only where the
+    /// declaration's own full initializer runs the clause's level -- a
+    /// start of an application of the declaration's mixin, or of a
+    /// body-less declaration's last level, whose metaclass, the one
+    /// `Mutator::metaclass_mixin` makes of the declaration, the walk
+    /// compares (`metaclass`) -- and such an application lives as long as
+    /// the id does (`Heap::applied_mixin_ids`), its free vacating every
+    /// record (`InlineCaches::forget_stale`); a start of any other class
+    /// reaches the level from outside, its mixin's standalone body
+    /// entered whichever declaration added it, and compares the word
+    /// only.
     applied: u64,
     named_metaclass: u64,
     metaclass: u64,
