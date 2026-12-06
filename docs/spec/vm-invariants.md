@@ -2586,12 +2586,19 @@ scope at the head's own instruction, its first included -- which
 neither lowering makes a loop's head, but a body an image carries may --
 since a backward jump to a scope's first instruction stands past the
 inlined scope's entry, which a poll describes at the sender's send. A refused frame goes on in
-baseline code, the copy kept, and tries again a budget later -- but a
+baseline code, the copy kept, and tries again a budget later where its
+refusal may pass -- a value of another kind or constant, two words no
+longer one value, or no room -- but a
 frame reified among the activations a copy would inline, which none
 takes while it lives, is not sent to try, nor a reified frame its own
 copy can never take -- the copy's twin refused for good, or no poll of
 the copy's own scope taking frames --, nor a frame at its body's
-entry, which stands at no loop's head; the activations the copy inlined
+entry, which stands at no loop's head, nor a frame whose facts the
+poll fails for a reason that lasts as long as the frames live --
+another scope chain, receiver class or feedback base, a reified frame,
+an eliminated block or no poll: such a frame asks for the recompile
+walk instead, and where the walk ends at the frame itself its budget
+waits the plain wait; the activations the copy inlined
 are taken out of the stack's bookkeeping as a poll's re-entry takes
 them.
 
