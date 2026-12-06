@@ -180,10 +180,10 @@ const STRESS_SUITE_SECONDS: &[(&str, u32)] = &[
 /// The test threads each of the stress group's suites `modes` takes, in
 /// their order, out of a budget of the machine's `threads` rounded up to
 /// a multiple of the suites. The suites run at once: at the profile's 18
-/// threads apiece sixteen suites put 288 test processes on 24 cores, and
-/// a test that waits on a process it started -- a debug agent's
-/// connection, a language server's answer -- stalled past its wall-clock
-/// bound. An even share left the short suites' cores idle while the long
+/// threads apiece the eighteen suites would put 324 test processes on 24
+/// cores, and at 288 a test that waits on a process it started -- a debug
+/// agent's connection, a language server's answer -- stalled past its
+/// wall-clock bound. An even share left the short suites' cores idle while the long
 /// ones ran on, so each suite starts with one thread and every further
 /// thread goes to the suite whose measured length per thread is the
 /// longest (`STRESS_SUITE_SECONDS`).

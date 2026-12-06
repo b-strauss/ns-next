@@ -463,8 +463,9 @@ NS_NEXT_NO_JIT=1 cargo nextest run --workspace          # the JIT off: every bod
 # plain: "ran 6, failed 0, skipped 205" -- every row under both lowerings
 # `cargo xtask gates stress` runs the eighteen suites at once, the machine's
 # threads shared among them by each suite's measured length (36 on 24
-# cores, one to six a suite: at 18 each, 288 test processes stalled tests
-# that wait on a process they start past their bounds), each into its own log, `.temp/stress-NO_JIT.log` the last's
+# cores, one to six a suite: at 18 each they would be 324 test processes,
+# and 288 already stalled tests that wait on a process they start past
+# their bounds), each into its own log, `.temp/stress-NO_JIT.log` the last's
 # (`--only "stress <MODE>"` runs one alone, on every thread, its output shown), in the nextest profile `stress`
 # (`.config/nextest.toml`) without `ns-syntax`, `ns-assembler` and
 # `ns-memory`, which cannot reach the runtime, the tests that ended a measured

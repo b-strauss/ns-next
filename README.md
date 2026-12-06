@@ -147,7 +147,8 @@ first that fails stops it. `CLAUDE.md`, "The gates", says when each runs.
 The commit gate also runs on GitHub Actions, on Linux x64, Windows x64 and
 macOS on Apple silicon, at every push to `master` and every pull request
 (`.github/workflows/tests.yml`), and the stress modes run nightly on Linux
-x64 and macOS, one job a mode (`.github/workflows/stress.yml`).
+x64, macOS on Apple silicon and Windows x64, under both lowerings, one
+job a mode and one without the JIT (`.github/workflows/stress.yml`).
 
 ```bash
 # every commit: cargo fmt --all, clippy warning-free, the suite with every
