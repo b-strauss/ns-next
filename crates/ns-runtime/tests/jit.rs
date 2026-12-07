@@ -11943,6 +11943,114 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `add:`, a method of `A` that sums its argument twenty times, run on an
+/// `A` and on a `B`, a subclass, so that it has a copy for each key, each
+/// compiled while the sum's site never trapped: both speculate that the
+/// sum is a `SmallInteger`'s, which a `Float` argument fails.
+const TWO_COPIES_ONE_SITE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        a = A new.
+        b = B new.
+      |
+    ) (
+      class A = () (
+        public add: number = (
+          |
+            sum ::= 0.
+            index ::= 1.
+          |
+          [index <= 20] whileTrue: [
+            sum:: sum + number.
+            index:: index + 1.
+          ].
+          ^sum asInteger
+        )
+      )
+      class B = A () ()
+      public runA: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (a add: 1).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public runB: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (b add: 1).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public probeA: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (a add: 0.5).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public probeB: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (b add: 0.5).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A copy's first trap at a site is no repeat although another copy
+    /// trapped there first: `add:`'s copy for an `A` traps at the sum and
+    /// sets the site's trapped bit, which the copy for a `B`, compiled
+    /// while it was clear, still expresses the check of. Its own first
+    /// trap there leaves it entrant; its second, a check it expressed
+    /// failing again, makes it not entrant.
+    fn a_copys_first_trap_where_another_trapped_is_no_repeat(lowering) {
+        let (mut interpreter, class) = load_spending_with(TWO_COPIES_ONE_SITE, lowering);
+        // The drivers' frames never switch into their copies, which would
+        // inline `add:`, nor do `add:`'s own frames go back into its copy
+        // after a trap: only `add:`'s copies are entered, once a call.
+        interpreter.set_optimized_switch(false);
+        interpreter.set_optimization_budget(100);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        assert_eq!(send_number(&mut interpreter, &subject, "runA:", 2_000), 2_000 * 20);
+        assert_eq!(send_number(&mut interpreter, &subject, "runB:", 2_000), 2_000 * 20);
+        let start = interpreter.jit_statistics();
+        assert_eq!(send_number(&mut interpreter, &subject, "probeA:", 1), 10);
+        let after_a = since(interpreter.jit_statistics(), start);
+        assert_eq!(send_number(&mut interpreter, &subject, "probeB:", 1), 10);
+        let after_b = since(interpreter.jit_statistics(), start);
+        assert_eq!(send_number(&mut interpreter, &subject, "probeB:", 1), 10);
+        let after_repeat = since(interpreter.jit_statistics(), start);
+        if pins_the_tiers(lowering) {
+            assert_eq!((after_a.traps, after_a.made_not_entrant), (1, 0), "{after_a:?}");
+            assert_eq!((after_b.traps, after_b.made_not_entrant), (2, 0), "{after_b:?}");
+            assert_eq!(
+                (after_repeat.traps, after_repeat.made_not_entrant),
+                (3, 1),
+                "{after_repeat:?}"
+            );
+        }
+    }
+}
+
 /// A module whose `make` answers an instance of a nested class whose
 /// application only that instance's class object names: once the
 /// instance is dropped, a full collection reclaims the application and

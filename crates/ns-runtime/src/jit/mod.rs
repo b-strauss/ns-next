@@ -398,7 +398,7 @@ pub struct JitStatistics {
     /// `optimized_exits`, no trap, counted against no exit budget.
     pub eden_full_exits: u64,
     /// Optimized copies made not entrant for their traps (`count_trap`):
-    /// a second trap at a site, or `TRAP_LIMIT` traps of one copy.
+    /// a copy's second trap at one site, or `TRAP_LIMIT` traps of one copy.
     pub made_not_entrant: u64,
     /// Keys -- or a body's one uncustomized copy -- left in baseline code
     /// for good, their copy past `LAST_VERSION` made not entrant or
@@ -1527,6 +1527,15 @@ struct InstalledBody {
     /// and never its baseline code, whose slot counts the baseline's
     /// (`count_exit`). Unused for baseline code.
     exits: Cell<u32>,
+    /// The sites optimized code trapped at, each by its family's feedback
+    /// base and its index, which no slide moves while the code lives
+    /// (`invalidate_copies_of_moved_bases`): a second trap at one is a
+    /// check the copy expressed failing again, which retires it
+    /// (`count_trap`). The site's trapped bit cannot say so, since every
+    /// copy of the body or inlining it shares it, and a copy compiled while it
+    /// was clear expressed the check all the same. Empty for baseline
+    /// code.
+    trapped_sites: RefCell<Vec<(FeedbackBase, u32)>>,
     /// The bytes a compile of the body's optimized code needed, its
     /// alignment's slack included, when it last found no room; 0 if none
     /// did, as `JitSlot::needed` is the lean body's own and `twin_needed`
@@ -5809,6 +5818,7 @@ fn install_body(
         baseline,
         push_entry,
         exits: Cell::new(0),
+        trapped_sites: RefCell::new(Vec::new()),
         optimized_needed: 0,
         key: None,
         dispatching,
@@ -10399,9 +10409,10 @@ fn abandon_optimized(
 /// Counts a trap of the optimized code the innermost frame of an exit,
 /// `innermost`, ran, at a speculation resting on `site`: the site's
 /// trapped bit is set, so that the next compile gives it its slow path,
-/// and the copy is made not entrant (`retire_optimized`) when the site
-/// had trapped before -- the same speculation failed again, in code that
-/// will go on failing it -- or the copy's traps reach `TRAP_LIMIT`.
+/// and the copy is made not entrant (`retire_optimized`) when it had
+/// trapped at the site before (`InstalledBody::trapped_sites`) -- the
+/// same speculation failed again, in code that will go on failing it --
+/// or the copy's traps reach `TRAP_LIMIT`.
 /// Counted against no exit budget: a trap says the feedback has widened,
 /// not that the code exits where it must. Between entries only, as every
 /// retirement is.
@@ -10433,7 +10444,21 @@ fn count_trap(
     // A site past the family runs uncached and records nothing, as one of
     // a family without a range does, and its bit would be a neighbouring
     // family's: it reads as trapped before, as the snapshot reads it.
-    let trapped_before = site >= family_size || mutator.caches.note_trap(feedback_base, site);
+    // Otherwise the bit is set for every later compile, but it counts as a
+    // repeat only where this copy trapped before: a copy lays a trap only
+    // at a site whose bit was clear when it was compiled, so another copy's
+    // trap since says nothing of this copy's check.
+    let trapped_before = site >= family_size || {
+        let mut trapped_sites = body.trapped_sites.borrow_mut();
+        let known = trapped_sites.contains(&(feedback_base, site));
+        if !known {
+            trapped_sites.push((feedback_base, site));
+        }
+        known
+    };
+    if site < family_size {
+        mutator.caches.note_trap(feedback_base, site);
+    }
     let traps = code.jit.count_trap(copy);
     if (trapped_before || traps >= TRAP_LIMIT)
         && retire_optimized(mutator, &code, copy, RetireReason::Traps)

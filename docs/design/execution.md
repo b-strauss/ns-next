@@ -13541,10 +13541,16 @@ the cold write-back. The exit names its site in the entry block
 against the copy the frame ran (`count_trap`), never against an exit
 budget: a trap says the feedback has widened, which the instruction run
 again widens further through its cache. The site's trapped bit is set,
-and the copy is made not entrant at a second trap at a site that
-trapped before -- the same speculation failed again -- or at its
+and the copy is made not entrant at its own second trap at a site --
+the same speculation failed again in the same code -- or at its
 `TRAP_LIMIT`th trap, 5, Strongtalk's `UncommonRecompileLimit`
-(`runtime/uncommonBranch.cpp:121-221`).
+(`runtime/uncommonBranch.cpp:121-221`). Each copy keeps the sites it
+trapped at (`InstalledBody::trapped_sites`), since the bit cannot say
+whose trap set it: every copy of the body or inlining it shares it, and
+a copy compiled while it was clear expressed the check all the same, so
+that another copy's trap there says nothing of this copy's. A copy lays
+a trap only at a site whose bit was clear when it was compiled, so its
+own record is the whole of what counts as a repeat.
 
 **A full eden is an exit, not a trap** (decided with the user on
 2026-12-07). An optimized node that allocates -- `Node::NewArray`, and
@@ -13591,10 +13597,9 @@ size past 253 that the program gives a site only after a copy inlining
 it was compiled still traps once there, and the copy's recompile sends
 `new:`. Without the bit, DeltaBlue's `Vector>>growTo:` -- inlined into
 the `append:` copies for `Som`'s `Vector` and for `DeltaBlue`'s `Plan`
--- trapped on its first growth past 253, the shared trapped bit made the
-`Plan` copy's first trap count as a repeat, and its retirement sent
-every `Vector` slot read on a `Plan` through the leaf stub until the
-copy came back.
+-- trapped on its first growth past 253 in each copy, and a second
+growth past it retired the copy, which sent every `Vector` slot read on
+a `Plan` through the leaf stub until the copy came back.
 
 Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
 an inlined loop condition's non-Boolean path keeps its exit;
@@ -13603,10 +13608,7 @@ body's budget and a site's trapped bit are shared by every key of the
 body;
 [issue 70](../issues/0070-a-lazy-slots-getter-and-with-a-future.md), a
 lazy slot's getter and `==` with a future trap again at every such
-instance;
-[issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md),
-a copy's first trap at a site another copy trapped at counts as a
-repeat.
+instance.
 
 ### Versions and the refusal for good
 
