@@ -10218,21 +10218,25 @@ were never `Array`'s (`Som`'s `Set>>forEach:` and its neighbours on an
 calls, each where eden was full; DeltaBlue's 13.1 million of each
 17,291 and 233,184; CD's 1.93 million 10,677 and 15; Havlak's 9.6
 million 24,180 and 20,835. The Splay driver's 5,631,992 calls of
-`string:concatenate:ifFail:` are 74. DeltaBlue's remaining leaf stub
-calls, 232,266 in one iteration against `master`'s 139,462 beside its
-`Array` sends, are `Som`'s `Vector` methods reading their slots on a
-`Plan` (`append:`, `growTo:`, `forEach:`), nearly all in the first
-iteration: a whole timed reading counts about as many (233,184), and
-`master`'s about as many as its own iteration (155,653).
-Read again on a release build of `450f8842`, where a full eden in
-optimized code is an exit that is no trap, one iteration counts the
-same: Storage no trap, no exit for a full eden and no call of either
-leaf; DeltaBlue 232,266 leaf stub calls, 94 of the mirror method leaf
-and 43 traps, none of them for a full eden -- the 3 at
-`Vector>>growTo:`'s `new:` are sizes past 253 -- and `Vector>>append:`
-still retired on `Plan` for traps at its `==` and its `storage` send. So
-the rise above `master`'s 139,462 is not the allocation's trap, and
-what it is was not established.
+`string:concatenate:ifFail:` are 74. DeltaBlue's leaf stub
+calls in one iteration on a release build of `e0bebefe` are `master`'s
+139,462 exactly: `Som`'s `Vector` methods reading their slots on a
+`Plan` -- `append:` 9,825 at each of seven sites, `growTo:` 15,355 and
+15,345, `forEach:` 19,985 and 19,980 -- beside 99 calls of the mirror
+method leaf at `new:`, 95 of them `growTo:`'s sizes past 253. Without
+the declined bit ("Speculation", "A decline seen at a site is
+feedback") they were 232,266: the node at `growTo:`'s `new:`, inlined
+into the `append:` copies for `Vector` and for `Plan`, trapped on the
+first growth past 253, the trapped bit the first copy's trap set made
+the `Plan` copy's own first trap there count as a repeat
+([issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md)),
+and its retirement left the plan's growth to baseline code, whose
+`Vector` slot reads on a `Plan` go through the leaf stub, 92,804 calls
+more. The site now records its decline before any copy inlining it is
+compiled, and no copy traps there: the iteration takes
+37 traps, none at `growTo:`, and `append:` is retired only for `Vector`,
+at its `==` and its `storage` send. Storage takes no trap, no exit for a
+full eden and no call of either leaf.
 Not covered: the other Are We Fast Yet programs and the micro sources,
 which neither stub was aimed at; Linux x64 and AArch64.
 
@@ -13534,11 +13538,18 @@ trapped bit made the `Plan` copy's first trap count as a repeat, and its
 retirement sent every `Vector` slot read on a `Plan` through the leaf
 stub until the copy came back.
 
+Open: [issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md),
+a copy's first trap at a site another copy trapped at counts as a
+repeat.
+
 Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
 an inlined loop condition's non-Boolean path keeps its exit;
 [issue 65](../issues/0065-a-bodys-budget-and-a-sites-trapped-bit.md), a
 body's budget and a site's trapped bit are shared by every key of the
 body;
+[issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md),
+a copy's first trap at a site another copy trapped at counts as a
+repeat;
 [issue 70](../issues/0070-a-lazy-slots-getter-and-with-a-future.md), a
 lazy slot's getter and `==` with a future trap again at every such
 instance.

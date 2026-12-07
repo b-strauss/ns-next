@@ -499,4 +499,6 @@ and that the index is current.
 | [408](0408-ctrl-c-does-not-pause-a-run-through.md) | Ctrl-C does not pause a run through the poll words | enhancement | debugger, interpreter | P3 |
 | [410](0410-code-placement-takes-no-account-of-the-processor.md) | Code placement takes no account of the processor it runs on | research | jit | P3 |
 | [411](0411-a-loop-head-is-aligned-however-rarely-it.md) | A loop head is aligned however rarely its loop runs a second time | enhancement | jit | P3 |
+| [412](0412-a-copys-first-trap-at-a-site-another-copy.md) | A copy's first trap at a site another copy trapped at counts as a repeat | performance | jit | P3 |
+| [413](0413-print-inlining-lists-a-checked-arm-at-a.md) | `--print-inlining` lists a checked arm at a trapped site as `always` | code-quality | devtool, jit | P3 |
 <!-- end index -->

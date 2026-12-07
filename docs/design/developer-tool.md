@@ -1348,6 +1348,9 @@ never a whole listing but that one, and the CLI's and the MCP server's
 tests strip every stress mode from the child; without a JIT the MCP
 server's assert what the answer says there, the CLI's nothing.
 
+Open: [issue 413](../issues/0413-print-inlining-lists-a-checked-arm-at-a.md),
+`--print-inlining` lists a checked arm at a trapped site as `always`.
+
 ## Stage 3: the developer tool in the IDE
 
 **Built** (2026-11-21;

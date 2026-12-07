@@ -9746,10 +9746,16 @@ findings, taken into machine code by the user's decisions E1 to E6 of
   `Array new:` fall from 5,459 to none in Storage, from 108,219 to 94 in
   DeltaBlue, from 106,950 to 506 in CD and from 737,276 to 1,336 in
   Havlak, the Splay driver's 5.6 million `,`s to 74; read again with the
-  exit for a full eden, Storage and DeltaBlue count the same, DeltaBlue's
-  232,266 leaf stub calls against `master`'s 139,462 not the
-  allocation's trap. Issues 83 and 84
-  are closed, and issue 69 no longer names a builtin class's accessor.
+  exit for a full eden, Storage and DeltaBlue count the same.
+- **A decline seen at a site is feedback** ([execution.md](design/execution.md),
+  "Speculation"): the cold path that decides an `Array new:` -- the
+  interpreter's send, the row stub's fallback, the leaf stub -- records
+  a class or a size the inlined allocation does not take in the site's
+  declined bit, and the plan sends `new:` there. DeltaBlue's leaf stub
+  calls in one iteration fall from 232,266 to `master`'s 139,462, the
+  `Plan` copy of `Vector>>append:` no longer retired at its inlined
+  `growTo:`'s first size past 253. Issues 83 and 84 are closed, and
+  issue 69 no longer names a builtin class's accessor.
 - **Left open** ([the issues](issues/README.md)): an `Array new:` past
   253 elements and every allocation with eden full through the leaf; the
   leaf stub's slot reads on a subclass's receiver, DeltaBlue's `Plan`,
