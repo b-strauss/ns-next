@@ -13770,8 +13770,10 @@ stack. `crates/ns-runtime/tests/jit.rs` pins the copies per key and
 per level, a block's one copy, the dispatching entry for a `super`, a
 private and an interpreted send, past the rows too, a compaction of
 the rows, a trap per speculation, the settling within the last version,
-the refusal for good and the other keys it leaves armed, the
-invalidation by an edit, by a reclaimed id and under the stress mode.
+the refusal for good and the other keys it leaves armed, a copy's
+first trap where another copy trapped no repeat, the invalidation by
+an edit and under the stress mode, and a live copy keeping its
+applications across a full collection.
 A debug build checks after every compaction and slide that each
 body's dispatching words and block hold exactly its copies' rows
 (`verify_dispatching_rows`), which the zone stress mode's compactions

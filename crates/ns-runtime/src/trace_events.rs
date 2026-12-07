@@ -907,8 +907,10 @@ pub enum InvalidationCause {
     /// A bulk forward (`elementsOf:forwardIdentityToElementsOf:ifFail:`),
     /// which may have replaced any object a copy was verified for.
     BulkForward,
-    /// A full collection reclaimed an application id the copy is keyed on
-    /// or tests, which is minted again for another application.
+    /// A full collection reclaimed an application id a pending request's
+    /// key names, which is minted again for another application: only a
+    /// dropped request's cause, since a full collection keeps every
+    /// application a live copy names (`jit::copied_applications`).
     ReclaimedId,
     /// A full collection moved the feedback base of a body the copy
     /// inlined.
