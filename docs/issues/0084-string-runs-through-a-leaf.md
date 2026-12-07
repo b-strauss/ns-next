@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-12-05
 closed: 2026-12-07
-resolution: "Closed by the branch feature/allocating-row-stubs: the row stub `StringConcatenate` concatenates two strings of any of the four width combinations whose result holds at most 253 words inline in eden; the Splay driver's 5,631,992 calls of `string:concatenate:ifFail:` are 74, and it runs 40.1% faster (execution.md, \"What the profile's findings moved\")"
+resolution: "Closed by the branch feature/allocating-row-stubs: the row stub `StringConcatenate` concatenates two strings of any of the four width combinations whose result holds at most 253 words inline in eden; the Splay driver's 5,631,992 calls of `string:concatenate:ifFail:` are 74, and it runs 39.4% faster (execution.md, \"What the profile's findings moved\")"
 origin: "2026-12-05, the profile's readings after its findings."
 related: [237]
 ---

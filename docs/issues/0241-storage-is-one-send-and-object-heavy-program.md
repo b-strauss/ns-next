@@ -31,11 +31,11 @@ initializer; Storage's 44.4 million are 22.2 million of each at
 `buildTreeDepth:with:`'s two `Array new:` -- the whole of what Storage does
 through a leaf ([issue
 83](0083-array-new-leaves-machine-code-through-two-leaf.md)). Since the
-allocating row stubs (2026-12-07) Storage makes no leaf stub call and 2,893 of
-`Array new:`'s mirror method leaf in such a reading, each where eden was full,
-and runs 67.7% faster, 0.139 ms a run against 0.432 ms; DeltaBlue makes 17,291
-of the mirror method leaf and 233,184 of the leaf stub, nearly all its `Vector`
-methods' slot reads on a `Plan` in the first iteration, and runs 12.0% faster
+allocating row stubs (2026-12-07) Storage makes no call of either leaf in such
+a reading, its 3,136 full edens exits from optimized code, and runs 66.6%
+faster, 0.143 ms a run against 0.427 ms; DeltaBlue makes 17,698 of the mirror
+method leaf and 155,652 of the leaf stub, nearly all its `Vector` methods' slot
+reads on a `Plan` in the first iteration, and runs 12.9% faster
 ([execution.md](../design/execution.md), "What the profile's findings moved").
 
 ### Proposal or hypotheses

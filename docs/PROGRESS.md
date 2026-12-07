@@ -9740,13 +9740,15 @@ findings, taken into machine code by the user's decisions E1 to E6 of
   at most 253 words, its loops inline (`copy_units`); optimized code
   sends `,` through its cell to the stub.
 - **What it moved** ([execution.md](design/execution.md), "What the
-  profile's findings moved"): Storage 67.7%, the Splay driver 40.1%,
-  Havlak 14.6%, DeltaBlue 12.0% and CD 5.9% faster, three builds a side,
-  every round separated; one iteration's calls of both leaves at
-  `Array new:` fall from 5,459 to none in Storage, from 108,219 to 94 in
-  DeltaBlue, from 106,950 to 506 in CD and from 737,276 to 1,336 in
-  Havlak, the Splay driver's 5.6 million `,`s to 74; read again with the
-  exit for a full eden, Storage and DeltaBlue count the same.
+  profile's findings moved"), measured at `0bbefcf8`: Storage 66.6%,
+  the Splay driver 39.4%, Havlak 13.4%, DeltaBlue 12.9% and CD 6.3%
+  faster, and a loop allocating an `Array` a turn in its optimized copy
+  75.0%, leaving the copy at each of its 193 full edens and switching
+  back at the loop's head; three builds a side, every round separated.
+  One iteration's calls of both leaves at `Array new:` fall from 5,459
+  to none in Storage, from 108,219 to 99 in DeltaBlue, from 106,950 to
+  508 in CD and from 737,276 to 1,336 in Havlak, the Splay driver's 5.6
+  million `,`s to 74.
 - **A decline seen at a site is feedback** ([execution.md](design/execution.md),
   "Speculation"): the cold path that decides an `Array new:` -- the
   interpreter's send and the row stub's fallback -- records

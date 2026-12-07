@@ -10181,45 +10181,62 @@ change, which only the tasks' interim measurements, one build a side,
 give; Linux x64 and AArch64; and Java and CPython measured again.
 
 **What the allocating row stubs moved.** Measured 2026-12-07,
-`a7f3bc42` against `master` (`cc4ccc9b`), by the same final protocol:
-three pinned release builds a side with debug information, a, b and c
-and the code zones' paddings as there; `vm::run` spans 45.0, 48.2 and
-52.1 KB with 459 calls on both sides, and no build has a `run_stretch`
-or a `vm::run` closure of its own. Three rounds in one sitting, the
-order of the six binaries rotated each round, every process held to the
-eight performance cores (`0xC03C03`); `bench --iterations 3` for CD,
-Havlak, DeltaBlue and the Splay driver (a driver project beside
-Splay's unmodified source that instantiates it once and sends its
-`bench` 1,000 times a run;
+`0bbefcf8` -- a full eden in optimized code an exit that is no trap,
+and a decline of `Array new:` recorded at its site ("Speculation") --
+against `master` (`cc4ccc9b`), by the same final protocol: three pinned
+release builds a side with debug information, a, b and c and the code
+zones' paddings as there; `vm::run` spans 45.0, 48.2 and 52.1 KB with
+459 calls on both sides, and no build has a `run_stretch` or a
+`vm::run` closure of its own. Three rounds in one sitting, the order of
+the six binaries rotated each round, every process held to the eight
+performance cores (`0xC03C03`); `bench --iterations 3` for CD, Havlak,
+DeltaBlue and the Splay driver (a driver project beside Splay's
+unmodified source that instantiates it once and sends its `bench` 1,000
+times a run;
 [issue 237](../issues/0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md)),
-`--iterations 8` for Storage. Each cell is a side's medians per build
-pooled by geometric mean, in milliseconds; every round of the branch's
-builds lies below every round of `master`'s.
+`--iterations 8` for Storage and the allocating loop -- the golden
+`goldens/runtime/optimizer/allocating_inlined_loop.ns` with its loop
+sent 2,500 times instead of 100, five million turns that each make a
+`Pair` and a 32-element `Array` in the loop's optimized copy. Each cell
+is a side's medians per build pooled by geometric mean, in
+milliseconds; every round of the branch's builds lies below every round
+of `master`'s.
 
 | Program | master (ms) | master's builds | branch (ms) | builds | vs master | separated |
 |---|---|---|---|---|---|---|
-| `Storage` | 0.432 | 0.428–0.438 | 0.139 | 0.136–0.142 | -67.7% | faster |
-| `DeltaBlue` | 42.613 | 42.422–42.783 | 37.499 | 37.300–37.652 | -12.0% | faster |
-| `CD` | 324.695 | 324.436–324.858 | 305.537 | 304.986–306.625 | -5.9% | faster |
-| `Havlak` | 334.981 | 333.586–335.853 | 286.132 | 284.154–288.326 | -14.6% | faster |
-| Splay driver | 1591.837 | 1588.299–1595.347 | 953.371 | 948.769–958.324 | -40.1% | faster |
+| `Storage` | 0.427 | 0.426–0.428 | 0.143 | 0.135–0.148 | -66.6% | faster |
+| `DeltaBlue` | 42.616 | 42.488–42.792 | 37.103 | 36.605–38.092 | -12.9% | faster |
+| `CD` | 324.339 | 323.851–324.759 | 304.051 | 303.602–304.294 | -6.3% | faster |
+| `Havlak` | 334.797 | 334.538–334.937 | 289.850 | 289.784–289.932 | -13.4% | faster |
+| Splay driver | 1585.448 | 1576.623–1596.035 | 960.080 | 952.429–965.488 | -39.4% | faster |
+| allocating loop | 422.829 | 418.711–429.348 | 105.598 | 105.435–105.812 | -75.0% | faster |
+
+The allocating loop leaves its copy at every full eden: one run takes
+193 exits for a full eden, each materializing the inlined frames and
+switching back into the same copy at the loop's head, no trap and no
+retirement, where `master` makes each of its five million Arrays
+through the leaf stub and the mirror method leaf; the exits' own cost
+lies in the 105.6 ms and is not separated from it.
 
 What left machine code, from `--trace=profile` readings of build a on
 each side, one iteration of each program: Storage made 5,460 leaf stub
-calls and 5,459 calls of `arrayClass:new:ifFail:` and makes none;
-DeltaBlue 108,219 of the mirror method leaf and 108,022 leaf stub calls
-at `Som`'s `Vector` initializer, now 94 and none; CD 106,950 and
-106,965, now 506 -- `Vector>>growTo:` past 253 elements -- and 15; and
-Havlak 737,276 and 751,026, now 1,336 -- `growTo:` and
-`Dictionary>>resize` past 253 -- and 13,751, the leaf stub's calls that
+calls and 5,459 calls of `arrayClass:new:ifFail:` and makes none, with
+no trap and no exit for a full eden; DeltaBlue 108,219 of the mirror
+method leaf and 108,022 leaf stub calls at `Som`'s `Vector`
+initializer, now 99 and none; CD 106,950 and 106,965, now 508 --
+`Vector>>growTo:` past 253 elements -- and 15, with two exits for a
+full eden; and Havlak 737,276 and 751,026, now 1,336 -- `growTo:` and
+`Dictionary>>resize` past 253 -- and 13,750, the leaf stub's calls that
 were never `Array`'s (`Som`'s `Set>>forEach:` and its neighbours on an
-`IdentitySet`). In the timed readings (`--timed --warm-up 1000 --measure
-5000`), the 38.2 million of each in Storage are 2,893 mirror method leaf
-calls, each where eden was full; DeltaBlue's 13.1 million of each
-17,291 and 233,184; CD's 1.93 million 10,677 and 15; Havlak's 9.6
-million 24,180 and 20,835. The Splay driver's 5,631,992 calls of
+`IdentitySet`), with six exits for a full eden and three traps, as
+`master`'s. In the timed readings (`--timed --warm-up 1000 --measure
+5000`), the 38.2 million of each in Storage are none, its 3,136 full
+edens exits; DeltaBlue's 13.1 million of each 17,698 and 155,652; CD's
+1.93 million 10,651 and 15; Havlak's 9.6 million 24,048 and 20,835,
+its copies retired for exits as `master`'s are, none of them for a full
+eden. The Splay driver's 5,631,992 calls of
 `string:concatenate:ifFail:` are 74. DeltaBlue's leaf stub
-calls in one iteration on a release build of `e0bebefe` are `master`'s
+calls in one iteration are `master`'s
 139,462 exactly: `Som`'s `Vector` methods reading their slots on a
 `Plan` -- `append:` 9,825 at each of seven sites, `growTo:` 15,355 and
 15,345, `forEach:` 19,985 and 19,980 -- beside 99 calls of the mirror
@@ -10235,10 +10252,10 @@ and its retirement left the plan's growth to baseline code, whose
 more. The site now records its decline before any copy inlining it is
 compiled, and no copy traps there: the iteration takes
 37 traps, none at `growTo:`, and `append:` is retired only for `Vector`,
-at its `==` and its `storage` send. Storage takes no trap, no exit for a
-full eden and no call of either leaf.
+at its `==` and its `storage` send.
 Not covered: the other Are We Fast Yet programs and the micro sources,
-which neither stub was aimed at; Linux x64 and AArch64.
+which neither stub was aimed at; the cost of one exit for a full eden
+apart from the loop around it; Linux x64 and AArch64.
 
 Open: [issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md),
 several sends still leave machine code after the profile's findings,

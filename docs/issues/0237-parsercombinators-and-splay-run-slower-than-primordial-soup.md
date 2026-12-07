@@ -47,8 +47,8 @@ spreading widely. Since the allocating row stubs (2026-12-07; [issue
 `string:concatenate:ifFail:`, leaving the remembered-set leaf and
 `Float>>printString` the most frequent, and three pinned builds a side, the
 protocol's final measurement with a driver that instantiates `Splay` once and
-sends its `bench` 1,000 times, pool 953.4 ms against 1,591.8 ms on `master`,
-40.1% faster ([execution.md](../design/execution.md), "What the profile's
+sends its `bench` 1,000 times, pool 960.1 ms against 1,585.4 ms on `master`,
+39.4% faster ([execution.md](../design/execution.md), "What the profile's
 findings moved"). Whether that closes the gap to Primordial Soup is unmeasured:
 the outside measurement has not been repeated. ParserCombinators was not
 profiled.

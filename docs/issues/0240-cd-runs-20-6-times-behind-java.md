@@ -38,9 +38,9 @@ send of `Array` and of `Array new:`'s mirror method leaf, in `Som`'s
 each of `Float`'s `sin` and `cos` through their mirror method leaves. Since
 the allocating row stubs (2026-12-07; [issue
 83](0083-array-new-leaves-machine-code-through-two-leaf.md)) the same reading
-counts 15 leaf stub calls and 10,677 of `Array new:`'s mirror method leaf, each
+counts 15 leaf stub calls and 10,651 of `Array new:`'s mirror method leaf, each
 in `Vector>>growTo:` past 253 elements, beside 0.52 million each of `sin` and
-`cos`, and CD runs 5.9% faster, 305.5 ms a run against 324.7 ms
+`cos`, and CD runs 6.3% faster, 304.1 ms a run against 324.3 ms
 ([execution.md](../design/execution.md), "What the profile's findings moved").
 
 ### Proposal or hypotheses

@@ -30,17 +30,17 @@ sizes, identities and a String's `at:` since their row stubs (2026-12-05), nor
 allocating row stubs (2026-12-07; [issue
 83](0083-array-new-leaves-machine-code-through-two-leaf.md)). Of what still
 does, one iteration's `--trace=profile` reading on a release build of
-`e0bebefe` counts most leaf stub calls (`Leaf::Act`) in DeltaBlue, 139,462 of
+`0bbefcf8` counts most leaf stub calls (`Leaf::Act`) in DeltaBlue, 139,462 of
 `Som`'s `Vector` methods reading their slots on a `Plan` (`append:`, `growTo:`,
 `forEach:`), nearly all in the first iteration and as many as `master`'s --
 before a decline of `Array new:` was recorded at its site they were 232,266,
 the `Plan` copy of `Vector>>append:` retired at its inlined `growTo:`'s first
 size past 253 ([execution.md](../design/execution.md), "What the profile's
-findings moved") -- and 13,751 in Havlak, `Som`'s
+findings moved") -- and 13,750 in Havlak, `Som`'s
 `Set>>forEach:` and its neighbours on an `IdentitySet`; of the mirror method
 leaf, CD's `Float` `sin` and `cos`, 24,999 each, and the Splay driver's
 `Float>>printString`, 87,997 in 1,000 sends of its `bench`; and an `Array new:`
-past 253 elements, CD's 506 and Havlak's 1,336 (what else leaves machine code:
+past 253 elements, CD's 508 and Havlak's 1,336 (what else leaves machine code:
 [issue 86](0086-several-sends-still-leave-machine-code-after-profile.md)).
 
 ### Proposal or hypotheses
