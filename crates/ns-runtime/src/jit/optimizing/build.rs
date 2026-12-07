@@ -3652,7 +3652,6 @@ impl<'flat> Builder<'flat> {
                     value,
                     receiver,
                     argument: (operation.argument_count() == 1).then(|| argument(0)),
-                    fallback: None,
                 });
                 value
             }
@@ -6537,7 +6536,8 @@ pub(crate) mod inlining_tests {
         let [node] = float_operations(&graph)[..] else {
             panic!("one float operation: {graph:#?}");
         };
-        assert!(matches!(node, Node::FloatOperation { fallback: None, .. }));
+        assert!(matches!(node, Node::FloatOperation { .. }));
+        assert_eq!(node.fallback(), None);
         assert_eq!(node.trap(), Some(send));
         tree.root.sites[send as usize]
             .as_mut()

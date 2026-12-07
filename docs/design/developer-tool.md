@@ -2208,10 +2208,10 @@ there is no profiler measuring time per method and per send site.
   `refused-no-machine-entry`, `refused-unhandled`,
   `refused-no-stub-entry` (`MissOutcome`); `mirror:<row>` and
   `mirror-method:<row>`, a mirror row's leaf by its selector;
-  `exit:<kind>`, `reexecute`, `safepoint`, `dead-register`, `trap` or
-  `budget-spent`; `push-refused:<stub>`, the stub or prologue that
-  refused a push -- `accessor`, `leaf`, `closure`, `row`, `float`,
-  `refusing`, `dispatching`, `miss`, `prologue` or `unknown`
+  `exit:<kind>`, `reexecute`, `safepoint`, `dead-register`, `trap`,
+  `budget-spent` or `eden-full`; `push-refused:<stub>`, the stub or
+  prologue that refused a push -- `accessor`, `leaf`, `closure`, `row`,
+  `float`, `refusing`, `dispatching`, `miss`, `prologue` or `unknown`
   (`DeclinedStub`); `interpreted-send:<outcome>`, what decided a send
   the interpreter made -- `hit`, `polymorphic-hit`, `global-hit`,
   `miss`, `uncached`, `primitive`, `mirror-leaf` or `machine-code`

@@ -37,7 +37,7 @@ use ns_assembler::{Assembled, Condition, Label, Memory, Register, Width};
 
 use super::SHIFTED_SLOTS;
 use super::float_operations::FloatOperation;
-use super::floats::{self, FloatRegisters};
+use super::floats::{self, Declines, FloatRegisters};
 use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
 use super::macro_assembler::{
@@ -1494,7 +1494,13 @@ fn emit_row_stub(
         // register, none of which `mirror_method` reads before it writes
         // it.
         (RowStub::ArrayNew, _) => {
-            macro_assembler.allocate_nil_array(receiver, index, answer, [element, spare], fallback);
+            macro_assembler.allocate_nil_array(
+                receiver,
+                index,
+                answer,
+                [element, spare],
+                (fallback, fallback),
+            );
         }
         // The argument is in the index's register. A decline writes only
         // the answer's, the element's, the spare's, the other two given,
@@ -1552,7 +1558,12 @@ fn emit_row_stub(
                 result: answer,
                 spare: element,
             };
-            floats::emit(macro_assembler, operation, registers, fallback);
+            floats::emit(
+                macro_assembler,
+                operation,
+                registers,
+                Declines::all_to(fallback),
+            );
         }
         // In the three comparisons the argument is in the index's
         // register; a decline writes only the answer's, the element's and

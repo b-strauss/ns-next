@@ -393,6 +393,10 @@ pub struct JitStatistics {
     /// (`stubs::ExitKind::Trap`): of `optimized_exits`, counted against no
     /// exit budget.
     pub traps: u64,
+    /// Exits of optimized code at an allocation that found eden without
+    /// room under its limit (`stubs::ExitKind::EdenFull`): of
+    /// `optimized_exits`, no trap, counted against no exit budget.
+    pub eden_full_exits: u64,
     /// Optimized copies made not entrant for their traps (`count_trap`):
     /// a second trap at a site, or `TRAP_LIMIT` traps of one copy.
     pub made_not_entrant: u64,
@@ -9927,6 +9931,19 @@ fn resumption_after_exit(
                 program_counter,
             }
         }
+        // An allocation found eden full: the instruction runs again, its
+        // leaf allocating as the interpreter does. No speculation failed,
+        // so nothing is counted against the copy, which the next entry
+        // enters as it was; counted, a loop that allocates would retire
+        // its copy for every few scavenges.
+        MachineExit::EdenFull { program_counter } => {
+            debug_assert!(optimized, "internal: only optimized code exits for eden");
+            mutator.jit.statistics.eden_full_exits += 1;
+            Resumption::Interpreted {
+                activation: innermost,
+                program_counter,
+            }
+        }
         // The innermost frame is the caller, stopped at the send the walk
         // wrote as its program counter: it runs the send again.
         MachineExit::PushRefused { .. } => {
@@ -10036,7 +10053,8 @@ fn profile_exit(
         | MachineExit::Trap {
             program_counter, ..
         }
-        | MachineExit::BudgetSpent { program_counter } => program_counter,
+        | MachineExit::BudgetSpent { program_counter }
+        | MachineExit::EdenFull { program_counter } => program_counter,
         MachineExit::PushRefused { .. } => {
             u32::try_from(mutator.heap.activation_program_counter(innermost))
                 .expect("internal: a program counter fits 32 bits")
@@ -10070,6 +10088,7 @@ fn profile_exit(
         MachineExit::DeadRegister { .. } => (ProfileKind::Exit(ProfileExit::DeadRegister), None),
         MachineExit::Trap { .. } => (ProfileKind::Exit(ProfileExit::Trap), None),
         MachineExit::BudgetSpent { .. } => (ProfileKind::Exit(ProfileExit::BudgetSpent), None),
+        MachineExit::EdenFull { .. } => (ProfileKind::Exit(ProfileExit::EdenFull), None),
         MachineExit::Returned { .. } => {
             unreachable!("internal: a return is answered before the exit is decoded")
         }
@@ -10167,7 +10186,8 @@ struct ExitCircumstances {
 /// Whether `exit` counts against its body's exit budget (`count_exit`):
 /// an exit at an instruction and a refused push do, unless what refused
 /// it says nothing of the code; no other exit -- a poll, a trap, a
-/// return, a budget's run-out -- does.
+/// return, a budget's run-out, an allocation that found eden full --
+/// does.
 #[cfg(ns_jit)]
 fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bool {
     use stubs::MachineExit;

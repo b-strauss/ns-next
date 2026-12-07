@@ -258,6 +258,9 @@ pub enum ProfileExit {
     /// A body's optimization budget ran out and an optimization is due
     /// (`budget-spent`).
     BudgetSpent,
+    /// An allocation of optimized code found eden without room under its
+    /// limit, no speculation failing (`eden-full`).
+    EdenFull,
 }
 
 impl ProfileExit {
@@ -270,6 +273,7 @@ impl ProfileExit {
             ProfileExit::DeadRegister => "dead-register",
             ProfileExit::Trap => "trap",
             ProfileExit::BudgetSpent => "budget-spent",
+            ProfileExit::EdenFull => "eden-full",
         }
     }
 }

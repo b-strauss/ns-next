@@ -175,6 +175,28 @@ impl FloatOperation {
             | FloatOperation::IntegerAsFloat => 0,
         }
     }
+
+    /// Whether the operation answers a `Float`, which a result outside the
+    /// `SmallFloat64` range boxes in eden: the only operations that may
+    /// find eden full.
+    pub(crate) fn answers_float(self) -> bool {
+        match self {
+            FloatOperation::Arithmetic { .. }
+            | FloatOperation::SquareRoot
+            | FloatOperation::Negated
+            | FloatOperation::Absolute
+            | FloatOperation::Floor
+            | FloatOperation::Ceiling
+            | FloatOperation::Truncated
+            | FloatOperation::Rounded
+            | FloatOperation::IntegerAsFloat => true,
+            FloatOperation::Compare { .. }
+            | FloatOperation::IsNaN
+            | FloatOperation::IsFinite
+            | FloatOperation::IsInfinite
+            | FloatOperation::AsInteger => false,
+        }
+    }
 }
 
 #[cfg(test)]

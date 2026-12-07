@@ -2541,17 +2541,19 @@ impl MacroAssembler {
     /// of words that equals the leaf's test of the class object's builtin
     /// field only because the kernel's `Array` is the one class object
     /// whose builtin is `Array`'s -- and `size` a `SmallInteger` from 0
-    /// to `MAX_INLINE_ARRAY_ELEMENTS`; it also jumps there when eden has no
-    /// room under its limit. Every other case is the leaf's. The object is
-    /// new, so its stores need no barrier. `class` and `size` are kept;
-    /// clobbers the flags, `scratch` and the idiom scratch register.
+    /// to `MAX_INLINE_ARRAY_ELEMENTS`; and to `eden_full`, likewise, when
+    /// eden has no room under its limit -- `decline` again for a row's
+    /// stub, the exit that is no trap for optimized code's node.
+    /// Every other case is the leaf's. The object is new, so its stores
+    /// need no barrier. `class` and `size` are kept; clobbers the flags,
+    /// `scratch` and the idiom scratch register.
     pub(crate) fn allocate_nil_array(
         &mut self,
         class: Register,
         size: Register,
         result: Register,
         scratch: [Register; 2],
-        decline: Label,
+        (decline, eden_full): (Label, Label),
     ) {
         let layout = crate::heap::Heap::machine_layout();
         let [header, bytes] = scratch;
@@ -2609,7 +2611,13 @@ impl MacroAssembler {
         assembler.add(header, result);
         assembler.add_immediate(bytes, 2);
         assembler.shift_left(bytes, WORD_SHIFT);
-        self.bump_allocate(result, ObjectSize::Register(bytes), header, class, decline);
+        self.bump_allocate(
+            result,
+            ObjectSize::Register(bytes),
+            header,
+            class,
+            eden_full,
+        );
         self.nil_fill_block(result, bytes, header);
     }
 

@@ -13479,6 +13479,26 @@ trapped before -- the same speculation failed again -- or at its
 `TRAP_LIMIT`th trap, 5, Strongtalk's `UncommonRecompileLimit`
 (`runtime/uncommonBranch.cpp:121-221`).
 
+**A full eden is an exit, not a trap** (decided with the user on
+2026-12-07). An optimized node that allocates -- `Node::NewArray`, and
+a `Float` result's box in `Node::FloatOperation` or an
+`IntegerBinary`'s mixed operation -- finds eden without room under its
+limit once every few scavenges' worth of allocations however right its
+speculation is. It leaves by `ExitKind::EdenFull`, from the same
+interrupt point and through the same cold write-back as its trap, and
+the interpreter runs the send again, whose leaf allocates and requests
+the scavenge; but `resumption_after_exit` counts nothing against the
+copy -- no trapped bit, no trap, no exit budget -- so the next entry,
+or the switch at the loop's head, finds the copy as it was. Counted as
+a trap, a loop that allocates retired its copy after a few scavenges and
+its recompile sent `new:` for good: Storage's `buildTreeDepth:with:`
+trapped three times and then made its 38 million Arrays through the row
+stub, and `Som`'s `Vector>>append:` lost its copy keyed on DeltaBlue's
+`Plan`. Its operand declines -- another class, another size, an
+operand the operation does not take -- stay traps. The node calls no
+leaf, so that no value it keeps in a register need survive a call: the
+exit costs the hot path nothing.
+
 Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
 an inlined loop condition's non-Boolean path keeps its exit;
 [issue 65](../issues/0065-a-bodys-budget-and-a-sites-trapped-bit.md), a
@@ -13762,9 +13782,11 @@ every case the stub leaves to the leaf a trap (Task 7); and `Array new:`
 where that is inlined too, allocated in eden by the idiom the row stub of
 `arrayClass:new:ifFail:` runs (`MacroAssembler::allocate_nil_array`):
 `nil`s of a `SmallInteger` size from 0 to 253 for the kernel's `Array`,
-every other class object and size and an eden without room a trap that
-runs `new:` again in the interpreter, whose leaf allocates the Array or
-raises its error. A node with a check is
+every other class object and size a trap that runs `new:` again in the
+interpreter, whose leaf allocates the Array or raises its error, and an
+eden without room the exit for a full eden, which runs `new:` again the
+same way but is no trap ("Speculation", "Guards and traps"). A node
+with a check is
 laid out only in a copy that speculates, at a site that never trapped
 (`build::Laying::expressed`);
 each trap runs the send again, whose error the interpreter raises.
@@ -16397,12 +16419,15 @@ or more, and a result to box with eden full. The goldens under
   type-case arm on a `Float` receiver whose callee is a float row is a
   `Node::FloatOperation` (`jit/optimizing/graph.rs`), emitted by the very
   `floats::emit` the stub runs: tagged in and out, no interrupt point
-  and no call on its fast path, its decline going to the send's block
-  or, at a site that never trapped, to a trap that runs the send again,
-  by `IntegerBinary`'s rule ("Speculation"). A `SmallInteger` arm whose
+  and no call on its fast path, its decline a trap that runs the send
+  again ("Speculation"), since the arm is laid only at a site that never
+  trapped, and a site that trapped sends; a result to box with eden
+  full takes the exit for a full eden instead, which is no trap (below).
+  A `SmallInteger` arm whose
   row also takes a `Float` argument is an `IntegerBinary` whose `mixed`
   operation is tried out of line where the fast path's test fails, so
-  that two `SmallInteger`s run what they ran before; its value is then
+  that two `SmallInteger`s run what they ran before, its box with eden
+  full going to the fast path's fallback or the same exit; its value is then
   of no known kind, since it may be a `Float`, and a later node tests
   its tag again, which measured level ("What floats in machine code
   moved"). `asFloat` and `Number`'s `/` are float operations taken only
@@ -16424,8 +16449,13 @@ or more, and a result to box with eden full. The goldens under
   `genInstantiateFloatValue:into:scratchReg:scratchReg:mayFail:`
   (`:15911-15985`) and Maglev's `Float64ToTagged`, which allocates its
   heap number inline (`prior-art/v8/src/maglev/maglev-ir.cc:5982-5997`).
-  With eden full the operation declines and the leaf allocates, and
-  collects if it must.
+  With eden full a row stub declines and the leaf allocates, and
+  collects if it must; optimized code's node leaves by its exit for a
+  full eden (`ExitKind::EdenFull`), after which the interpreter runs the
+  send again and its leaf does the same. That exit is no failed
+  speculation: it sets no trapped bit, counts no trap and counts
+  against no exit budget, so the next entry finds the copy as it was
+  ("Speculation", "Guards and traps").
 - **Four groups of rows.** Binary, a `Float` receiver's `+ - * /` and
   `< > <= >= =` with a `Float` or a `SmallInteger` argument; unary in
   an instruction or a few, `sqrt`, `negated` and `abs` (the sign bit

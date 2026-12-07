@@ -172,6 +172,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         forced_exits: after.forced_exits - before.forced_exits,
         deepest_forced_exit: after.deepest_forced_exit,
         traps: after.traps - before.traps,
+        eden_full_exits: after.eden_full_exits - before.eden_full_exits,
         made_not_entrant: after.made_not_entrant - before.made_not_entrant,
         refused_for_good: after.refused_for_good - before.refused_for_good,
         invalidated_copies: after.invalidated_copies - before.invalidated_copies,
@@ -5521,7 +5522,20 @@ fn run_optimize_stressed(
     jit: bool,
     runs: usize,
 ) -> (Vec<i64>, JitStatistics, JitStatistics) {
+    run_optimize_stressed_configured(source, lowering, jit, runs, |_| {})
+}
+
+/// `run_optimize_stressed`, the interpreter set up by `configure` once
+/// the module is loaded.
+fn run_optimize_stressed_configured(
+    source: &str,
+    lowering: Lowering,
+    jit: bool,
+    runs: usize,
+    configure: impl FnOnce(&mut Interpreter),
+) -> (Vec<i64>, JitStatistics, JitStatistics) {
     let (mut interpreter, class) = load_with(source, lowering);
+    configure(&mut interpreter);
     interpreter.set_jit_enabled(jit);
     interpreter.set_jit_stress(jit);
     interpreter.set_jit_counting(jit);
@@ -5693,6 +5707,107 @@ ns_runtime::for_each_lowering! {
             }
         }
     }
+}
+
+/// `source`'s `run` sent six times under the optimize stress mode, with
+/// eden's scavenge threshold a few dozen objects, and again with eden as
+/// it is: asserts that the answers are the interpreter's, and that the
+/// full edens -- one every few dozen allocations of the loop -- left the
+/// copies by an exit that is no trap: they trapped no more often and
+/// retired no copy more than the roomy eden's runs did, which trap only
+/// where a site had never run, and the last run, every site run before
+/// it, exited for eden in the copy again and again without a trap.
+/// Answers the first run's answer.
+#[cfg(debug_assertions)]
+fn assert_eden_full_exits_trap_nothing(source: &str) -> i64 {
+    let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
+    let (compiled, statistics, last) =
+        run_optimize_stressed_configured(source, Lowering::Optimized, true, 6, small_eden);
+    let (interpreted, _, _) =
+        run_optimize_stressed_configured(source, Lowering::Optimized, false, 6, small_eden);
+    assert_eq!(compiled, interpreted);
+    if !a_stress_mode_is_on() {
+        let (_, roomy, _) = run_optimize_stressed(source, Lowering::Optimized, true, 6);
+        assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
+        assert_eq!(roomy.eden_full_exits, 0, "{roomy:?}");
+        assert_eq!(
+            (statistics.traps, statistics.made_not_entrant),
+            (roomy.traps, roomy.made_not_entrant),
+            "a full eden trapped nothing: {statistics:?}"
+        );
+        assert_eq!(statistics.abandoned_optimized_bodies, 0, "{statistics:?}");
+        assert_eq!(last.traps, 0, "{last:?}");
+        assert!(
+            last.eden_full_exits > 1,
+            "the copy still allocates and finds eden full: {last:?}"
+        );
+    }
+    interpreted[0]
+}
+
+/// An optimized `Array new:` whose eden is past its scavenge threshold
+/// leaves its copy by an exit that is no trap: the interpreter runs the
+/// send again, whose leaf allocates and asks for the scavenge, the site's
+/// trapped bit stays clear and the copy is neither made not entrant nor
+/// abandoned, however often eden fills; and the answers are the
+/// interpreter's. Debug builds only, where a test sets the scavenge
+/// threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.row-stub-as-leaf
+// spec: vm.machine.allocation-as-interpreter
+#[test]
+fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
+    let answer = assert_eden_full_exits_trap_nothing(ARRAYS_ALLOCATED);
+    assert_eq!(answer, 1999 * 2000 / 2 + 3 * 2000);
+}
+
+/// An optimized `Float` operation whose result is boxed with eden past
+/// its scavenge threshold leaves its copy by an exit that is no trap, as
+/// `Array new:`'s node does: no site trapped for it, no copy retired, and
+/// the answers are the interpreter's. Debug builds only, where a test
+/// sets the scavenge threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.float-rows-as-leaf
+// spec: vm.machine.allocation-as-interpreter
+#[test]
+fn an_optimized_float_box_with_eden_full_exits_without_a_trap() {
+    let answer = assert_eden_full_exits_trap_nothing(FLOAT_BOXES);
+    assert!(answer > 10_000_000_000, "{answer}");
+}
+
+/// A loop whose every product of a `SmallInteger` and a `Float` lies
+/// outside the `SmallFloat64` range, boxed in eden by the integer
+/// operation's mixed path: the product is a cascade's message, a send
+/// rather than an `IntegerBinary` instruction, whose inlined row is the
+/// integer fast path with its mixed operation.
+#[cfg(debug_assertions)]
+const MIXED_BOXES: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          value ::= 0.0.
+          index ::= 1.
+        |
+        [index <= 2000] whileTrue: [
+          value:: value + (index yourself; * 1.0e290).
+          index:: index + 1.
+        ].
+        ^(value / 1.0e290) asInteger.
+      )
+    ) : ()
+"};
+
+/// A `SmallInteger`'s operation whose mixed path boxes a `Float` with
+/// eden past its scavenge threshold leaves its copy by an exit that is no
+/// trap, as a `Float` operation's node does. Debug builds only, where a
+/// test sets the scavenge threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.float-rows-as-leaf
+// spec: vm.machine.allocation-as-interpreter
+#[test]
+fn an_optimized_mixed_box_with_eden_full_exits_without_a_trap() {
+    let answer = assert_eden_full_exits_trap_nothing(MIXED_BOXES);
+    assert!((2_000_000..=2_002_000).contains(&answer), "{answer}");
 }
 
 /// `make:` sends `new:` to the class it is given with the same class as

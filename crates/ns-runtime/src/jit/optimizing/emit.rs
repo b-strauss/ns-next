@@ -55,7 +55,7 @@ use crate::heap::{CodeId, Heap, Immediate};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, TwinTransfer, lower};
 use crate::jit::float_operations::FloatOperation;
-use crate::jit::floats::{self, FloatRegisters};
+use crate::jit::floats::{self, Declines, FloatRegisters};
 use crate::jit::macro_assembler::KnownSmallIntegers;
 use crate::jit::stubs::ExitKind;
 use crate::jit::{Refusal, closures, sends};
@@ -498,8 +498,9 @@ struct Poll {
 /// (`Node::IntegerBinary`'s `mixed`): the label the fast path's failure
 /// jumps to, the frame register's shift and the position there, the
 /// operation and its operands' registers, the register its answer is
-/// defined in, if any, the label its decline jumps to -- the fallback's
-/// or the trap's -- and the label past the fast path, where it goes on.
+/// defined in, if any, the labels its declines jump to -- the fallback's,
+/// or the trap's and, for a full eden, the exit that is no trap -- and
+/// the label past the fast path, where it goes on.
 struct MixedPath {
     label: Label,
     shift: i32,
@@ -508,14 +509,14 @@ struct MixedPath {
     receiver: Register,
     argument: Register,
     target: Option<Register>,
-    declined: Label,
+    declines: Declines,
     done: Label,
 }
 
-/// A guard's trap, out of line: the label its failed test jumps to, the
-/// shift of the frame register there, the stores it owes the frame, its
-/// interrupt point, the instruction it runs again and the site its
-/// speculation rested on.
+/// A guard's trap, or an allocation's exit for a full eden, out of line:
+/// the label its failed test jumps to, the shift of the frame register
+/// there, the stores it owes the frame, its interrupt point, the
+/// instruction it runs again and which exit it is.
 struct Trap {
     label: Label,
     shift: i32,
@@ -523,7 +524,19 @@ struct Trap {
     point: usize,
     scope: ScopeId,
     program_counter: u32,
-    site: u32,
+    exit: TrapExit,
+}
+
+/// Which exit a `Trap` takes once it has written the frame back.
+#[derive(Clone, Copy)]
+enum TrapExit {
+    /// The trap of a speculation resting on the site
+    /// (`MacroAssembler::trap`), which the run loop counts against the
+    /// copy.
+    Speculation { site: u32 },
+    /// An allocation that found eden full (`ExitKind::EdenFull`): no
+    /// speculation failed, and nothing is counted against the copy.
+    EdenFull,
 }
 
 struct Emitter<'graph> {
@@ -826,15 +839,34 @@ impl Emitter<'_> {
                 // The fast path's failure goes to its fallback, entered
                 // with the frame register at the physical register 0, or
                 // else to its trap, whose write-back lies on that way
-                // alone.
-                let fallback = match fallback {
+                // alone; a mixed operation's box with eden full to the
+                // fallback, or else to the exit that is no trap, which
+                // shares the trap's write-back.
+                let (fallback, eden_full) = match fallback {
                     Some(fallback) => {
                         Self::shift_to(body, 0);
-                        self.labels[fallback.index()]
+                        let fallback = self.labels[fallback.index()];
+                        (fallback, fallback)
                     }
                     None => {
                         let scope = self.graph.block(block_id).scope;
-                        self.trap_out_of_line(body, use_position, *program_counter, scope, None)
+                        let trap = self.trap_out_of_line(
+                            body,
+                            use_position,
+                            *program_counter,
+                            scope,
+                            None,
+                        );
+                        let eden_full = match mixed {
+                            Some(mixed) if mixed.answers_float() => self.eden_full_out_of_line(
+                                body,
+                                use_position,
+                                *program_counter,
+                                scope,
+                            ),
+                            _ => trap,
+                        };
+                        (trap, eden_full)
                     }
                 };
                 let macro_assembler = &mut body.macro_assembler;
@@ -883,7 +915,10 @@ impl Emitter<'_> {
                         receiver: left,
                         argument: right.expect("internal: a mixed operation is a binary one's"),
                         target,
-                        declined: fallback,
+                        declines: Declines {
+                            operand: fallback,
+                            eden_full,
+                        },
                         done,
                     });
                 }
@@ -894,7 +929,6 @@ impl Emitter<'_> {
                 value,
                 receiver,
                 argument,
-                fallback,
                 ..
             } => {
                 let receiver = self.register_of(*receiver, use_position);
@@ -903,21 +937,22 @@ impl Emitter<'_> {
                 let argument = argument.map_or(receiver, |argument| {
                     self.register_of(argument, use_position)
                 });
-                // The decline goes to the fallback, entered with the frame
-                // register at the physical register 0, or else to the trap,
-                // whose write-back lies on that way alone.
-                let declined = match fallback {
-                    Some(fallback) => {
-                        Self::shift_to(body, 0);
-                        self.labels[fallback.index()]
-                    }
-                    None => {
-                        let scope = self.graph.block(block_id).scope;
-                        self.trap_out_of_line(body, use_position, *program_counter, scope, None)
-                    }
+                // An operand's decline goes to the trap, a box with eden
+                // full to the exit that is no trap, whose write-backs lie
+                // on those ways alone.
+                let scope = self.graph.block(block_id).scope;
+                let trap = self.trap_out_of_line(body, use_position, *program_counter, scope, None);
+                let eden_full = if operation.answers_float() {
+                    self.eden_full_out_of_line(body, use_position, *program_counter, scope)
+                } else {
+                    trap
+                };
+                let declines = Declines {
+                    operand: trap,
+                    eden_full,
                 };
                 let target = defined_in(*value);
-                Self::float_operation(body, *operation, receiver, argument, target, declined);
+                Self::float_operation(body, *operation, receiver, argument, target, declines);
             }
             Node::NewArray {
                 program_counter,
@@ -940,7 +975,11 @@ impl Emitter<'_> {
                     // never laid out.
                     body.macro_assembler.assembler().jump(declined);
                 } else {
-                    Self::new_array(body, class, size, defined_in(*value), declined);
+                    // A full eden is no failed speculation: its exit is
+                    // not the trap's, so that the copy stays entered.
+                    let eden_full =
+                        self.eden_full_out_of_line(body, use_position, *program_counter, scope);
+                    Self::new_array(body, class, size, defined_in(*value), (declined, eden_full));
                 }
             }
             // Its registers are the callee's: what the sender held there
@@ -1222,18 +1261,18 @@ impl Emitter<'_> {
     }
 
     /// `operation` of the operands in `receiver` and `argument`, which it
-    /// keeps, its answer into `target`, if any, or a jump to `declined`
-    /// having written nothing a value is held in: it computes in the
-    /// integer temporaries no value is allocated to -- the operands are
-    /// read where they are, since `floats::emit` writes neither -- and the
-    /// float scratch registers (`Roles::float_scratch`).
+    /// keeps, its answer into `target`, if any, or a jump to one of
+    /// `declines` having written nothing a value is held in: it computes
+    /// in the integer temporaries no value is allocated to -- the operands
+    /// are read where they are, since `floats::emit` writes neither -- and
+    /// the float scratch registers (`Roles::float_scratch`).
     fn float_operation(
         body: &mut BodyAssembler,
         operation: FloatOperation,
         receiver: Register,
         argument: Register,
         target: Option<Register>,
-        declined: Label,
+        declines: Declines,
     ) {
         let macro_assembler = &mut body.macro_assembler;
         let temporaries = macro_assembler.roles().integer_temporaries();
@@ -1245,7 +1284,7 @@ impl Emitter<'_> {
         };
         // Every check runs whether or not the answer is read: a decline
         // is the leaf's to decide.
-        floats::emit(macro_assembler, operation, registers, declined);
+        floats::emit(macro_assembler, operation, registers, declines);
         if let Some(target) = target {
             macro_assembler.move_register(target, registers.result);
         }
@@ -1253,7 +1292,8 @@ impl Emitter<'_> {
 
     /// A new Array of as many `nil`s as `size` says, if `class` is the
     /// kernel's `Array` (`Node::NewArray`), into `target`, if any, or a
-    /// jump to `declined` having written nothing a value is held in: it
+    /// jump to `declined` -- to `eden_full` when eden has no room under
+    /// its limit -- having written nothing a value is held in: it
     /// allocates in the integer temporaries no value is allocated to, the
     /// operands read where they are, since `allocate_nil_array` keeps
     /// both. The Array is made whether or not its value is read, since a
@@ -1263,7 +1303,7 @@ impl Emitter<'_> {
         class: Register,
         size: Register,
         target: Option<Register>,
-        declined: Label,
+        declines: (Label, Label),
     ) {
         let macro_assembler = &mut body.macro_assembler;
         let temporaries = macro_assembler.roles().integer_temporaries();
@@ -1272,7 +1312,7 @@ impl Emitter<'_> {
             macro_assembler.temporary(temporaries.right),
             macro_assembler.temporary(temporaries.remainder),
         ];
-        macro_assembler.allocate_nil_array(class, size, result, scratch, declined);
+        macro_assembler.allocate_nil_array(class, size, result, scratch, declines);
         if let Some(target) = target {
             macro_assembler.move_register(target, result);
         }
@@ -1280,8 +1320,9 @@ impl Emitter<'_> {
 
     /// Each `SmallInteger` fast path's mixed operation, out of line: the
     /// operation on the fast path's operands, its answer into the node's
-    /// register, then back past the fast path; its decline goes on to the
-    /// fast path's own fallback or trap.
+    /// register, then back past the fast path; its declines go on to the
+    /// fast path's own fallback, or to its trap and the exit for a full
+    /// eden.
     fn emit_mixed_paths(&mut self, body: &mut BodyAssembler) {
         for path in std::mem::take(&mut self.mixed_paths) {
             body.macro_assembler.assembler().bind(path.label);
@@ -1294,7 +1335,7 @@ impl Emitter<'_> {
                 path.receiver,
                 path.argument,
                 path.target,
-                path.declined,
+                path.declines,
             );
             body.macro_assembler.assembler().jump(path.done);
         }
@@ -1815,13 +1856,47 @@ impl Emitter<'_> {
         scope: ScopeId,
         site: Option<u32>,
     ) -> Label {
-        let label = body.macro_assembler.assembler().label();
         let site = site.unwrap_or_else(|| {
             let index = usize::try_from(program_counter).expect("internal: a program counter fits");
             self.scope(scope).snapshot.sites[index]
                 .expect("internal: a trap rests on a site")
                 .site
         });
+        self.push_trap(
+            body,
+            position,
+            program_counter,
+            scope,
+            TrapExit::Speculation { site },
+        )
+    }
+
+    /// The label of the exit at `position` for an allocation that found
+    /// eden full, which runs the instruction at `program_counter` of
+    /// `scope` again as a trap does, its write-back the trap's, laid out
+    /// after the body (`emit_traps`); but no speculation failed, so the
+    /// run loop counts nothing against the copy (`ExitKind::EdenFull`).
+    fn eden_full_out_of_line(
+        &mut self,
+        body: &mut BodyAssembler,
+        position: u32,
+        program_counter: u32,
+        scope: ScopeId,
+    ) -> Label {
+        self.push_trap(body, position, program_counter, scope, TrapExit::EdenFull)
+    }
+
+    /// Lays out, after the body, the write-back of the trap point at
+    /// `position` and `exit`, answering the label that reaches them.
+    fn push_trap(
+        &mut self,
+        body: &mut BodyAssembler,
+        position: u32,
+        program_counter: u32,
+        scope: ScopeId,
+        exit: TrapExit,
+    ) -> Label {
+        let label = body.macro_assembler.assembler().label();
         let (point, _) = self.points[&position];
         self.traps.push(Trap {
             label,
@@ -1830,13 +1905,14 @@ impl Emitter<'_> {
             point,
             scope,
             program_counter,
-            site,
+            exit,
         });
         label
     }
 
-    /// Each guard's way to its trap: the write-back, then the trap, which
-    /// runs the instruction again in the interpreter.
+    /// Each guard's way to its trap, and each allocation's to its exit for
+    /// a full eden: the write-back, then the exit, which runs the
+    /// instruction again in the interpreter.
     fn emit_traps(&mut self, body: &mut BodyAssembler) {
         for trap in std::mem::take(&mut self.traps) {
             body.macro_assembler.assembler().bind(trap.label);
@@ -1852,7 +1928,14 @@ impl Emitter<'_> {
                 body.macro_assembler.store_physical_register(register, from);
             }
             self.leave_at(body, trap.point);
-            body.macro_assembler.trap(trap.program_counter, trap.site);
+            match trap.exit {
+                TrapExit::Speculation { site } => {
+                    body.macro_assembler.trap(trap.program_counter, site);
+                }
+                TrapExit::EdenFull => body
+                    .macro_assembler
+                    .exit(ExitKind::EdenFull, trap.program_counter),
+            }
             body.macro_assembler.set_site(None);
         }
     }

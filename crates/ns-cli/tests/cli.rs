@@ -586,9 +586,11 @@ const AN_ELIMINATED_BLOCK_MADE_AT_A_TRAP: &str = indoc! {"
 /// and made by the exit at a trap there, counts the sites and the scopes
 /// inlined, the type-case arms, the block eliminated and made, the
 /// inlined frames the exit wrote and the budget exits whose walk found
-/// the recompilee above, and answers the interpreter's sums; and a loop
-/// whose inlined callees allocate counts the polls it went back into its
-/// code at, after each scavenge.
+/// the recompilee above, and answers the interpreter's sums; a loop whose
+/// inlined callees allocate through a leaf counts the polls it went back
+/// into its code at, after each scavenge; and a loop whose copy allocates
+/// inline leaves it at each full eden by an exit that is no trap, its
+/// copy never retired.
 #[test]
 fn jit_statistics_count_what_inlining_did() {
     let directory = ScratchDirectory::new("jit-statistics-inlining");
@@ -614,7 +616,7 @@ fn jit_statistics_count_what_inlining_did() {
     };
     assert!(counts.iter().all(|count| *count > 0), "{counts:?}");
     let reentries = plain_jit_counts(
-        &common::golden("runtime/optimizer/allocating_inlined_loop"),
+        &common::golden("runtime/optimizer/leaf_allocating_loop"),
         "40000400000
 40
 8200040
@@ -624,6 +626,17 @@ fn jit_statistics_count_what_inlining_did() {
     .expect("a target with a JIT");
     assert!(reentries[0] > 0, "{reentries:?}");
     assert_eq!(reentries[1], 0, "{reentries:?}");
+    let inline = plain_jit_counts(
+        &common::golden("runtime/optimizer/allocating_inlined_loop"),
+        "40000400000
+40
+8200040
+",
+        &["traps)", "made not entrant", "inlined frames materialized"],
+    )
+    .expect("a target with a JIT");
+    assert_eq!(inline[..2], [0, 0], "{inline:?}");
+    assert!(inline[2] > 0, "{inline:?}");
 }
 
 /// Four optimizer goldens reach in a plain run the path they are written

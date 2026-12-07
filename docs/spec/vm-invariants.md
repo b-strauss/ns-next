@@ -2647,9 +2647,10 @@ r[vm.machine.scope-resumes-at-boundary]
 A scope leaving machine code resumes in one of two ways only: the value
 of the send at its stored program counter is delivered to that send's
 destination, or the instruction at it runs again, after a failed guard,
-a trap or a non-Boolean conditional; nothing resumes inside an
-instruction, and a trap is an exit whose write-back leaves the frame the
-interpreter's word for word.
+a trap, an optimized allocation that found eden full or a non-Boolean
+conditional; nothing resumes inside an instruction, and a trap and an
+allocation's exit for a full eden are exits whose write-back leaves the
+frame the interpreter's word for word.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order)
@@ -3102,10 +3103,12 @@ Protects:
 r[vm.machine.allocation-as-interpreter]
 Machine code allocates by bumping eden's cursor inline against the limit
 the interpreter's fast path bumps against, writing header and class word
-as the interpreter does; past the limit a leaf makes the interpreter's
-cold-path decision -- request a scavenge, allocate old and born
-remembered once eden is spent -- and never collects, and a store into an
-object machine code has just allocated takes no barrier.
+as the interpreter does; past the limit a leaf -- or, for an optimized
+node, the interpreter running the send again after the node's exit for
+a full eden -- makes the interpreter's cold-path decision -- request a
+scavenge, allocate old and born remembered once eden is spent -- and
+machine code never collects; a store into an object machine code has
+just allocated takes no barrier.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.identity-hash`](runtime.md#r-runtime.memory.identity-hash),
@@ -3114,7 +3117,9 @@ Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 r[vm.machine.float-rows-as-leaf]
 A float operation machine code computes, in a row stub or an optimized
 node, answers bit for bit what its row's leaf answers, or declines to
-the leaf; a double lives in machine code only in registers every
+the leaf -- an optimized node by a trap, or, for a result to box with
+eden full, by its exit for a full eden, both running the send again; a
+double lives in machine code only in registers every
 convention lets a callee clobber, never across a leaf call, an exit or a
 node's end.
 
@@ -3127,7 +3132,8 @@ A row's stub, and an optimized node that expresses the row, answers,
 for each case it takes, what the row's leaf answers, and goes on to the
 row's leaf for every other case before it writes anything but registers
 the leaf's call does not read -- the node by a trap that runs the send
-again: an operand that is a future, for which the leaf declines so
+again, or, for an eden with no room under its limit, by its exit for a
+full eden, which runs the send again as the trap does: an operand that is a future, for which the leaf declines so
 that the future is seen through, is always the leaf's, and so is every
 case the leaf decides by more than the words the stub or the node
 reads -- `value:sameAs:ifFail:`'s stub and node answer only for a
