@@ -9749,7 +9749,7 @@ findings, taken into machine code by the user's decisions E1 to E6 of
   exit for a full eden, Storage and DeltaBlue count the same.
 - **A decline seen at a site is feedback** ([execution.md](design/execution.md),
   "Speculation"): the cold path that decides an `Array new:` -- the
-  interpreter's send, the row stub's fallback, the leaf stub -- records
+  interpreter's send and the row stub's fallback -- records
   a class or a size the inlined allocation does not take in the site's
   declined bit, and the plan sends `new:` there. DeltaBlue's leaf stub
   calls in one iteration fall from 232,266 to `master`'s 139,462, the

@@ -2661,8 +2661,8 @@ trapped and declined bits, the receivers a fallback saw -- and the
 loop-head rule decide only what optimized code loads, stores and how it
 lays out its ways, never what it computes, so every tier answers what
 the interpreter answers. A site's declined bit is set by the cold path
-that decides its `Array new:` -- the interpreter's send, the row stub's
-fallback to the mirror method leaf, the leaf stub -- for a case the
+that decides its `Array new:` -- the interpreter's send and the row
+stub's fallback to the mirror method leaf -- for a case the
 inlined allocation does not take, never for a full eden, and a site
 whose bit is set is sent `new:` rather than allocated inline.
 

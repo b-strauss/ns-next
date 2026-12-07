@@ -11264,13 +11264,16 @@ impl<'gc> Heap<'gc> {
         Header::new(DispatchId::NONE, Format::FixedPointers, 0, word_count).0
     }
 
-    /// The count a header word holds for an object of this many words
-    /// after it or more, whose true count lies in an overflow word: an
-    /// allocation of a size known only at run time bumps inline only an
-    /// object whose header holds its count
-    /// (`jit::macro_assembler::MAX_INLINE_ARRAY_ELEMENTS`).
-    #[cfg(ns_jit)]
-    pub(crate) const MACHINE_WORD_COUNT_OVERFLOW: usize = WORD_COUNT_OVERFLOW;
+    /// The most elements an `Array` machine code allocates inline of a
+    /// size known only at run time may have
+    /// (`jit::macro_assembler::MAX_INLINE_ARRAY_ELEMENTS`): one whose
+    /// header holds its count -- its elements and its class word, below
+    /// the count a header word holds for an object whose true count lies
+    /// in an overflow word, which an allocation of a size known only at
+    /// run time does not bump inline. Defined here, outside the JIT, because every
+    /// build's interpreter records an `Array new:` past it at its site
+    /// (`builtins::collections::allocation_declines_inline`).
+    pub(crate) const MAX_INLINE_ARRAY_ELEMENTS: usize = WORD_COUNT_OVERFLOW - 2;
 
     /// The object space's base address, every handle's origin
     /// (`jit::stubs::BlockWord::ObjectSpaceBase`).

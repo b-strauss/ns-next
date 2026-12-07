@@ -804,8 +804,7 @@ pub(crate) const BODY_WORDS_ALIGNMENT: u32 = 64;
 /// below the overflow mark -- so that its block has no overflow word and
 /// lies below the large-object threshold, as `ObjectSize::Register`
 /// requires.
-pub(crate) const MAX_INLINE_ARRAY_ELEMENTS: usize =
-    crate::heap::Heap::MACHINE_WORD_COUNT_OVERFLOW - 2;
+pub(crate) const MAX_INLINE_ARRAY_ELEMENTS: usize = crate::heap::Heap::MAX_INLINE_ARRAY_ELEMENTS;
 
 /// The most field words a `String` machine code concatenates inline may
 /// have (`MacroAssembler::concatenate_strings`), as many as the largest

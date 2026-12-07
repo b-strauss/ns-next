@@ -20,13 +20,16 @@ copy was never compiled against the trap.
 
 ### Measurement
 
-DeltaBlue, one iteration on a release build, before a decline of `Array new:`
-was recorded at its site: `Som`'s `Vector>>growTo:` was inlined into the copies
+DeltaBlue, one iteration (`ns-next run --trace=profile,deoptimize
+benchmarks/are-we-fast-yet/newspeak -- DeltaBlue`) on release builds of
+`a7f3bc42` and `450f8842`, before a decline of `Array new:` was recorded at
+its site: `Som`'s `Vector>>growTo:` was inlined into the copies
 of `Vector>>append:` for `Vector` and for `Plan`, both compiled while
 `growTo:`'s `new:` had not yet taken a size past 253. The `Vector` copy trapped
 there first and set the bit; the `Plan` copy's own first trap there then counted
 as a repeat, the copy was retired, and the plan's slot reads went through the
-leaf stub from baseline code: 232,266 leaf stub calls against 139,462. The
+leaf stub from baseline code: 232,266 leaf stub calls against `master`'s
+139,462, and 139,462 again on `78667e9a`, where the decline is recorded. The
 declined bit removed this instance ([execution.md](../design/execution.md),
 "What the profile's findings moved"); the mechanism stands for every other
 check an inlined body's site expresses.

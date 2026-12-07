@@ -2266,9 +2266,11 @@ fn allocations_and_sends_of(
 }
 
 /// A site whose `Array new:` took a size past the ones machine code
-/// allocates inline -- seen by the interpreter's send, and with the JIT by
-/// the row stub's fallback to the mirror method leaf -- records the
-/// decline, and a copy that speculates sends `new:` there rather than
+/// allocates inline records the decline -- in both runs at the
+/// interpreter's first send, before the body is compiled; the mirror
+/// method leaf's recording is `tests/jit.rs`'s
+/// `a_site_that_declined_the_inline_allocation_takes_no_trap`, whose
+/// optimized run fails without it -- and a copy that speculates sends `new:` there rather than
 /// allocating in a node that would trap on the size the program already
 /// gave it, its plan declining the row as not expressed, as
 /// `--print-inlining` lists it; a site that never declined is still

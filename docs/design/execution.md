@@ -13515,12 +13515,11 @@ exit costs the hot path nothing.
 2026-12-07). `Node::NewArray` speculates on a size from 0 to 253, which
 no cache entry records: the entry holds the target, `Array class>>new:`,
 and not the sizes it was sent. So the cold path that decides an `Array
-new:` -- the interpreter's send (`mirror::execute_method`), the row
-stub's fallback to the mirror method leaf (`jit::leaves`'s
-`mirror_method`, which finds its site from the call's return address
-and the sending scope's frame) and the leaf stub (`inline_cache::act_at`,
-which no cell names for the row today, every cell naming its stub)
--- sets the site's declined bit for every case the node would trap on,
+new:` -- the interpreter's send (the row's leaf, `collections::execute`,
+reading the send at the top activation) and the row stub's fallback to
+the mirror method leaf (`jit::leaves`'s `mirror_method`, which finds its
+site from the call's return address and the sending scope's frame and
+allocates through `collections::allocate_for_machine_code`) -- sets the site's declined bit for every case the node would trap on,
 a class other than the kernel's `Array` or a size that is no
 `SmallInteger` from 0 to 253 (`collections::allocation_declines_inline`,
 `InlineCaches::note_decline`), one store beside the leaf's own work; a
@@ -13528,8 +13527,11 @@ full eden sets nothing, being no failed speculation. The bit is kept,
 cleared and slid as the trapped bit is, read into the snapshot's
 `SiteFacts::declined`, and the plan declines the row at a site whose bit
 is set as not expressed (`plan::Planner::classify_at`), so that the site
-is sent `new:` and `--print-inlining` says so. The row stub's fast path and the node are
-unchanged. A size past 253 that the program gives a site only after a
+is sent `new:` and `--print-inlining` says so. The row stub's fast path,
+the node and the interpreter's mirror fast path are unchanged, the test
+standing in the row's own arm. No cell names the leaf stub for the row
+-- `jit::stub_entry` names its stub -- and `inline_cache::act_at`
+asserts it in a debug build, since the leaf stub would not record. A size past 253 that the program gives a site only after a
 copy inlining it was compiled still traps once there, and the copy's
 recompile sends `new:`. Without the bit, DeltaBlue's `Vector>>growTo:`
 -- inlined into the `append:` copies for `Som`'s `Vector` and for
@@ -13538,21 +13540,17 @@ trapped bit made the `Plan` copy's first trap count as a repeat, and its
 retirement sent every `Vector` slot read on a `Plan` through the leaf
 stub until the copy came back.
 
-Open: [issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md),
-a copy's first trap at a site another copy trapped at counts as a
-repeat.
-
 Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
 an inlined loop condition's non-Boolean path keeps its exit;
 [issue 65](../issues/0065-a-bodys-budget-and-a-sites-trapped-bit.md), a
 body's budget and a site's trapped bit are shared by every key of the
 body;
-[issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md),
-a copy's first trap at a site another copy trapped at counts as a
-repeat;
 [issue 70](../issues/0070-a-lazy-slots-getter-and-with-a-future.md), a
 lazy slot's getter and `==` with a future trap again at every such
-instance.
+instance;
+[issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md),
+a copy's first trap at a site another copy trapped at counts as a
+repeat.
 
 ### Versions and the refusal for good
 

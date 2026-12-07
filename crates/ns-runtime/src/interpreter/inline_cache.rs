@@ -3453,20 +3453,16 @@ pub(crate) fn act_at<'gc>(
         decision.argument_base,
         decision.argument_count,
     ));
-    // The leaf stub is a cold path that decides an `Array new:` as the
-    // row's leaf: a case the inlined allocation does not take is recorded
-    // at the send. No cell names the leaf stub for the row today, every
-    // cell naming the row's stub, whose fallback records it in the mirror
-    // method leaf; this keeps a cell that did from losing the fact.
-    if allocates_array(&decision.resolved)
-        && crate::builtins::collections::allocation_declines_inline(
-            &mutator.heap,
-            decision.receiver,
-            arguments.try_get(&mutator.heap, 0),
-        )
-    {
-        note_declined_send(mutator, activation, program_counter);
-    }
+    // `Array new:`'s decline is recorded where the send is decided: by the
+    // interpreter's leaf and by the mirror method leaf the row's stub falls
+    // back to (`r[vm.machine.feedback-decides-layout]`). No cell names the
+    // leaf stub for the row -- `jit::stub_entry` names the row's stub -- and
+    // a cell that did would lose the fact here, and the interpreter's leaf
+    // would read a frame header machine code left stale.
+    debug_assert!(
+        !allocates_array(&decision.resolved),
+        "internal: the leaf stub decided `Array new:`, whose decline it does not record"
+    );
     mutator.act_for_machine_code(
         decision.resolved,
         decision.receiver,

@@ -382,8 +382,21 @@ pub(crate) fn allocation_declines_inline<'gc>(
     let inline_size = size
         .and_then(|size| size.as_small_integer())
         .and_then(|size| usize::try_from(size).ok())
-        .is_some_and(|size| size <= crate::jit::macro_assembler::MAX_INLINE_ARRAY_ELEMENTS);
+        .is_some_and(|size| size <= crate::heap::Heap::MAX_INLINE_ARRAY_ELEMENTS);
     !(array && inline_size)
+}
+
+/// `allocate`'s value for machine code's mirror method leaf, which has
+/// recorded a decline at its own send already: `None` for a decline or
+/// an error, which the interpreter runs again.
+#[cfg(ns_jit)]
+pub(crate) fn allocate_for_machine_code<'gc>(
+    mutator: &mut Mutator<'gc>,
+    receiver: Value<'gc>,
+    selector: Symbol,
+    arguments: Arguments<'_, 'gc>,
+) -> Option<Value<'gc>> {
+    allocate(mutator, receiver, selector, arguments)?.ok()
 }
 
 /// `Array new: size`: an array of `size` `nil`s. Its subject is the class
@@ -480,6 +493,17 @@ pub(crate) fn execute<'gc>(
             leaf_step(element_at_put(mutator, receiver, selector, arguments))
         }
         CollectionPrimitive::Allocate => {
+            // The interpreter's send is a cold path that decides an `Array
+            // new:`: a case the inlined allocation does not take is
+            // recorded at the send. Machine code's mirror method leaf
+            // records at its own send and calls `allocate_for_machine_code`.
+            if allocation_declines_inline(
+                &mutator.heap,
+                receiver,
+                arguments.try_get(&mutator.heap, 0),
+            ) {
+                crate::interpreter::inline_cache::note_declined_interpreted_send(mutator, selector);
+            }
             leaf_step(allocate(mutator, receiver, selector, arguments))
         }
         CollectionPrimitive::CopyRange => {
