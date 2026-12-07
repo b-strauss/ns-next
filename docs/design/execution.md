@@ -10224,6 +10224,15 @@ calls, 232,266 in one iteration against `master`'s 139,462 beside its
 `Plan` (`append:`, `growTo:`, `forEach:`), nearly all in the first
 iteration: a whole timed reading counts about as many (233,184), and
 `master`'s about as many as its own iteration (155,653).
+Read again on a release build of `450f8842`, where a full eden in
+optimized code is an exit that is no trap, one iteration counts the
+same: Storage no trap, no exit for a full eden and no call of either
+leaf; DeltaBlue 232,266 leaf stub calls, 94 of the mirror method leaf
+and 43 traps, none of them for a full eden -- the 3 at
+`Vector>>growTo:`'s `new:` are sizes past 253 -- and `Vector>>append:`
+still retired on `Plan` for traps at its `==` and its `storage` send. So
+the rise above `master`'s 139,462 is not the allocation's trap, and
+what it is was not established.
 Not covered: the other Are We Fast Yet programs and the micro sources,
 which neither stub was aimed at; Linux x64 and AArch64.
 
@@ -13493,8 +13502,7 @@ or the switch at the loop's head, finds the copy as it was. Counted as
 a trap, a loop that allocates retired its copy after a few scavenges and
 its recompile sent `new:` for good: Storage's `buildTreeDepth:with:`
 trapped three times and then made its 38 million Arrays through the row
-stub, and `Som`'s `Vector>>append:` lost its copy keyed on DeltaBlue's
-`Plan`. Its operand declines -- another class, another size, an
+stub. Its operand declines -- another class, another size, an
 operand the operation does not take -- stay traps. The node calls no
 leaf, so that no value it keeps in a register need survive a call: the
 exit costs the hot path nothing.

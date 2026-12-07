@@ -9724,9 +9724,16 @@ findings, taken into machine code by the user's decisions E1 to E6 of
   `SmallInteger` size from 0 to 253, every element `nil`, when the
   receiver is the kernel's `Array` itself, through
   `MacroAssembler::allocate_nil_array`, which optimized code's
-  `Node::NewArray` runs too, its decline a trap; every other receiver
+  `Node::NewArray` runs too, its declines traps; every other receiver
   and size and an eden without room go on to the row's leaf
   (`vm.machine.row-stub-as-leaf`).
+- **A full eden is an exit, not a trap** (decided with the user, E7;
+  execution.md, "Speculation"): `Node::NewArray` and the box of
+  `Node::FloatOperation` and of an `IntegerBinary`'s mixed operation
+  leave optimized code for a full eden by `ExitKind::EdenFull`, which
+  sets no trapped bit and counts against no trap or exit budget, so the
+  copy is entered again as it was; `Node::FloatOperation`'s fallback,
+  never set, is gone.
 - **`String`'s `,` in a row stub** (the same section):
   `RowStub::StringConcatenate` concatenates a String's or a Symbol's `,`
   with a string of any of the four width combinations whose result holds
@@ -9738,7 +9745,10 @@ findings, taken into machine code by the user's decisions E1 to E6 of
   every round separated; one iteration's calls of both leaves at
   `Array new:` fall from 5,459 to none in Storage, from 108,219 to 94 in
   DeltaBlue, from 106,950 to 506 in CD and from 737,276 to 1,336 in
-  Havlak, the Splay driver's 5.6 million `,`s to 74. Issues 83 and 84
+  Havlak, the Splay driver's 5.6 million `,`s to 74; read again with the
+  exit for a full eden, Storage and DeltaBlue count the same, DeltaBlue's
+  232,266 leaf stub calls against `master`'s 139,462 not the
+  allocation's trap. Issues 83 and 84
   are closed, and issue 69 no longer names a builtin class's accessor.
 - **Left open** ([the issues](issues/README.md)): an `Array new:` past
   253 elements and every allocation with eden full through the leaf; the

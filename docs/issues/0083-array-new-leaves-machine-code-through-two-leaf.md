@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-12-05
 closed: 2026-12-07
-resolution: "Closed by the branch feature/allocating-row-stubs: the send of `Array` answered by its builtin class's stub (`Node::BuiltinClass` in optimized code), and `new:` of a size from 0 to 253 by the row stub `ArrayNew`, which allocates in eden, and by `Node::NewArray` in optimized code; one iteration's mirror method leaf and leaf stub calls fall to none and none in Storage, 94 and none at the `Vector` initializer in DeltaBlue, 506 and 15 in CD, 1,336 and 13,751 (none of them `Array`'s) in Havlak, and the programs run 67.7%, 12.0%, 5.9% and 14.6% faster (execution.md, \"What the profile's findings moved\")"
+resolution: "Closed by the branch feature/allocating-row-stubs: the send of `Array` answered by its builtin class's stub (`Node::BuiltinClass` in optimized code), and `new:` of a size from 0 to 253 by the row stub `ArrayNew`, which allocates in eden, and by `Node::NewArray` in optimized code, which leaves for a full eden by an exit that is no trap; one iteration's mirror method leaf and leaf stub calls fall to none and none in Storage, 94 and none at the `Vector` initializer in DeltaBlue, 506 and 15 in CD, 1,336 and 13,751 (none of them `Array`'s) in Havlak, (read again with the exit for a full eden: the same in Storage and DeltaBlue, no trap for a full eden in either), and the programs run 67.7%, 12.0%, 5.9% and 14.6% faster (execution.md, \"What the profile's findings moved\")"
 origin: "2026-12-05, the profile's readings after its findings."
 ---
 
