@@ -122,3 +122,65 @@ keeping the copies' applications moved").
 - `forget_freed_copies`, `heap/reclaim.rs`, `interpreter/reclaim.rs`
 - [execution.md](../design/execution.md), "Speculation"
 - [object-model.md](../design/object-model.md), "An application has two ids"
+
+### Resolution
+
+Fixed on the branch feature/copies-across-reclamation (pull request #23,
+merged as `1ba6e578`; the work in `46e63533` and `78d7d495`). In step 1
+of `Mutator::reclaim_ids` (`interpreter/reclaim.rs`), after the
+applications the heap and the activations name are closed over their
+superclass links and successors, a loop adds, for every live customized
+copy whose key's receiver and entered application are live, every
+application the copy relied on (`CopyDependencies::applications`),
+closes those over in turn, and runs until no further key comes alive.
+`jit::copied_applications` lists the copies' keys and dependencies by
+guard. A copy never roots its own key, and a body's uncustomized copy
+roots nothing. `forget_freed_copies` still frees every copy keyed on a
+reclaimed id, and every uncustomized copy relying on one, as before.
+
+Havlak's `Dictionary` copies, keyed by `IdentityDictionary`, now keep
+the per-dictionary `IdentityEntry` application their type-case arms
+test: the next dictionary finds it in the application cache under its
+old id, and the copies run on. Havlak ran 8.8% faster (289.89 against
+264.28 ms, builds apart) and the twenty-five sources' geometric mean
+0.52% faster, by the final protocol with issue 412's change on the same
+branch; those builds kept every application a copy named, its own key's
+included, and a release run of the fixpoint counts the same for Havlak:
+no copy invalidated, 5 traps, 2 retirements.
+
+Tests: `a_copy_whose_key_lives_keeps_the_applications_it_relied_on`
+(the kept application under its old id, no copy freed),
+`a_copy_keyed_on_a_reclaimed_id_is_freed` (`tests/jit.rs`) and
+`a_dead_module_with_optimized_code_is_reclaimed`
+(`interpreter/reclaim.rs`). What stays: a copy keyed on a class made
+per instance goes with its application, and a dropped module whose
+class a live-keyed copy tested in a type-case stays until that copy is
+freed. [execution.md](../design/execution.md), "Invalidation",
+[object-model.md](../design/object-model.md), "An application has two
+ids", and `r[vm.heap.id-reclaimed-only-when-unnamed]` describe it.
+
+### Rationale
+
+The cause traced above made "shield the hot copies" the fix: the
+copies' keys were alive, only an application they tested died, and it
+died only because no dictionary was alive at the moment of the
+collection, though the program made the next one at once. Keeping what
+a live copy relied on is the rule the collection already applied to
+the code ids a copy inlined.
+
+The user decided on 2026-12-07 first that a live copy keeps every
+application it names. The branch's final review then found that a copy
+rooting its own key keeps its own module alive -- the entered
+application holds the mixin, whose tree holds the copy's body -- so
+that a module loaded, optimized and dropped a thousand times left 2,096
+mixin rows, 1,096 applications and 3,000 code ids against `master`'s
+133, 134 and none, until the code zone filled. The user decided the same
+day for the fixpoint: a copy roots what it relied on only once its key
+lives without it, which keeps Havlak's gain, since `IdentityDictionary`
+lives through `Som`'s class object, and reclaims a dropped module as
+before.
+
+Rejected: the application cache holding every application while its
+mixin is current, which would undo the weak table of applications and
+need a rule for obsolete trees; and compiling a freed copy again without
+waiting, which keeps every compile and its cost.
