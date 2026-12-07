@@ -2604,6 +2604,18 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
       ) (
         public class Cell = base new () (
           lazy public step = 2.
+
+          public sum = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 100] whileTrue: [
+              sum:: sum + step.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
         )
       )
 
@@ -2650,14 +2662,111 @@ fn sum_of(interpreter: &mut Interpreter, subject: &Root, cell: &Root) -> i64 {
     })
 }
 
+/// `Cell`, a class nested in `Box` and so made afresh with every `Box`,
+/// over `Narrow` or over `Wide`, whose `step` answers 2; and `sumOf:`, a
+/// method of the `Subject`, which lives, summing a cell's `step` in a
+/// loop: its copy, keyed on the `Subject`, inlines `step` behind a
+/// type-case arm on the cell's application -- Havlak's `Dictionary`
+/// copies and their `IdentityEntry` in small.
+const A_COPY_OVER_A_CLASS_PER_INSTANCE: &str = indoc! {"
+    class Subject = Object new () (
+      class Narrow = Object new () ()
+
+      class Wide = Object new (
+        |
+          public first ::= 100.
+        |
+      ) ()
+
+      class Box on: base = Object new (
+        |
+          base = base.
+        |
+      ) (
+        public class Cell = base new () (
+          public step = (
+            ^2.
+          )
+        )
+      )
+
+      public bases = (
+        ^Narrow == Wide ifTrue: [1] ifFalse: [0].
+      )
+
+      public narrow = (
+        ^(Box on: Narrow) Cell new.
+      )
+
+      public wide = (
+        ^(Box on: Wide) Cell new.
+      )
+
+      public sumOf: cell = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 100] whileTrue: [
+          sum:: sum + cell step.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A copy whose key lives keeps the applications it relied on, so that
+    /// a full collection never frees the copy of a program that makes the
+    /// class again at once: `sumOf:`'s copy, keyed on the `Subject`,
+    /// inlines `step` behind a type-case arm on the application of `Cell`
+    /// over `Narrow`, which loses its last class object with its last
+    /// `Box`. The collection keeps it and frees no copy; `Cell` over
+    /// `Wide`, made first after it, takes an id of its own, and the next
+    /// `Box` on `Narrow` finds the kept application in the application
+    /// cache under its old id.
+    // spec: vm.heap.id-reclaimed-only-when-unnamed
+    // spec: vm.machine.stale-copies-freed
+    fn a_copy_whose_key_lives_keeps_the_applications_it_relied_on(lowering) {
+        let (mut interpreter, class) =
+            load_customizing(A_COPY_OVER_A_CLASS_PER_INSTANCE, lowering);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        assert_eq!(send_unary(&mut interpreter, &subject, "bases"), 0);
+        interpreter.collect_now();
+        let mut narrow_id = None;
+        for _ in 0..3 {
+            let cell = class_answered(&mut interpreter, &subject, "narrow");
+            assert_eq!(sum_of(&mut interpreter, &subject, &cell), 200);
+            narrow_id = Some(dispatch_id_and_application(&mut interpreter, &cell).0);
+        }
+        let statistics_before = interpreter.jit_statistics();
+        interpreter.collect_now();
+        let collected = since(interpreter.jit_statistics(), statistics_before);
+        let wide = class_answered(&mut interpreter, &subject, "wide");
+        assert_eq!(sum_of(&mut interpreter, &subject, &wide), 200);
+        let narrow = class_answered(&mut interpreter, &subject, "narrow");
+        assert_eq!(sum_of(&mut interpreter, &subject, &narrow), 200);
+        // Only the optimized lowering inlines `step`, and only where the
+        // tiers are pinned is the copy still there at the collection.
+        if pins_the_tiers(lowering) {
+            assert_eq!(collected.invalidated_copies, 0, "{collected:?}");
+            let id = dispatch_id_and_application(&mut interpreter, &narrow).0;
+            assert_eq!(Some(id), narrow_id, "the same application, kept");
+        }
+    }
+}
+
 #[cfg(debug_assertions)]
 ns_runtime::for_each_lowering! {
     /// A full collection that reclaims the id of an application frees
     /// the copies keyed on it and drops their rows: `Cell` over `Narrow`
-    /// has a copy of `step`'s getter, which reads its slot at the first
-    /// field; the application dies with its last `Box`, the collection
-    /// frees its id, and `Cell` over `Wide` is minted it again -- a copy
-    /// left keyed on it would answer `Wide`'s first slot, 100, for
+    /// has a copy of its own `sum`, which reads `step`'s slot at the first
+    /// field, sent from the host, so that no copy of a live key relies on
+    /// the application; the application dies with its last `Box`, the
+    /// collection frees its id, and `Cell` over `Wide` is minted it again
+    /// -- a copy left keyed on it would answer `Wide`'s first slot, 100, for
     /// `Cell`'s 2.
     // spec: vm.machine.stale-copies-freed
     fn a_copy_keyed_on_a_reclaimed_id_is_freed(lowering) {
@@ -2671,14 +2780,14 @@ ns_runtime::for_each_lowering! {
         interpreter.collect_now();
         for _ in 0..3 {
             let cell = class_answered(&mut interpreter, &subject, "narrow");
-            assert_eq!(sum_of(&mut interpreter, &subject, &cell), 200);
+            assert_eq!(send_unary(&mut interpreter, &cell, "sum"), 200);
         }
         interpreter.collect_now();
         let expected_of_the_new_class = 200;
         for _ in 0..3 {
             let cell = class_answered(&mut interpreter, &subject, "wide");
             assert_eq!(
-                sum_of(&mut interpreter, &subject, &cell),
+                send_unary(&mut interpreter, &cell, "sum"),
                 expected_of_the_new_class
             );
         }
@@ -11925,6 +12034,114 @@ ns_runtime::for_each_lowering! {
             assert_eq!(retired.made_not_entrant, 1, "{retired:?}");
             assert!(probed.traps >= 1, "the B copy compiled again: {probed:?}");
             assert_eq!(after.refused_for_good, 1, "{after:?}");
+        }
+    }
+}
+
+/// `add:`, a method of `A` that sums its argument twenty times, run on an
+/// `A` and on a `B`, a subclass, so that it has a copy for each key, each
+/// compiled while the sum's site never trapped: both speculate that the
+/// sum is a `SmallInteger`'s, which a `Float` argument fails.
+const TWO_COPIES_ONE_SITE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        a = A new.
+        b = B new.
+      |
+    ) (
+      class A = () (
+        public add: number = (
+          |
+            sum ::= 0.
+            index ::= 1.
+          |
+          [index <= 20] whileTrue: [
+            sum:: sum + number.
+            index:: index + 1.
+          ].
+          ^sum asInteger
+        )
+      )
+      class B = A () ()
+      public runA: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (a add: 1).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public runB: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (b add: 1).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public probeA: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (a add: 0.5).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public probeB: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (b add: 0.5).
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A copy's first trap at a site is no repeat although another copy
+    /// trapped there first: `add:`'s copy for an `A` traps at the sum and
+    /// sets the site's trapped bit, which the copy for a `B`, compiled
+    /// while it was clear, still expresses the check of. Its own first
+    /// trap there leaves it entrant; its second, a check it expressed
+    /// failing again, makes it not entrant.
+    fn a_copys_first_trap_where_another_trapped_is_no_repeat(lowering) {
+        let (mut interpreter, class) = load_spending_with(TWO_COPIES_ONE_SITE, lowering);
+        // The drivers' frames never switch into their copies, which would
+        // inline `add:`, nor do `add:`'s own frames go back into its copy
+        // after a trap: only `add:`'s copies are entered, once a call.
+        interpreter.set_optimized_switch(false);
+        interpreter.set_optimization_budget(100);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        assert_eq!(send_number(&mut interpreter, &subject, "runA:", 2_000), 2_000 * 20);
+        assert_eq!(send_number(&mut interpreter, &subject, "runB:", 2_000), 2_000 * 20);
+        let start = interpreter.jit_statistics();
+        assert_eq!(send_number(&mut interpreter, &subject, "probeA:", 1), 10);
+        let after_a = since(interpreter.jit_statistics(), start);
+        assert_eq!(send_number(&mut interpreter, &subject, "probeB:", 1), 10);
+        let after_b = since(interpreter.jit_statistics(), start);
+        assert_eq!(send_number(&mut interpreter, &subject, "probeB:", 1), 10);
+        let after_repeat = since(interpreter.jit_statistics(), start);
+        if pins_the_tiers(lowering) {
+            assert_eq!((after_a.traps, after_a.made_not_entrant), (1, 0), "{after_a:?}");
+            assert_eq!((after_b.traps, after_b.made_not_entrant), (2, 0), "{after_b:?}");
+            assert_eq!(
+                (after_repeat.traps, after_repeat.made_not_entrant),
+                (3, 1),
+                "{after_repeat:?}"
+            );
         }
     }
 }

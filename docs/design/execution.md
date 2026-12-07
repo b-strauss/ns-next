@@ -10265,6 +10265,79 @@ none looked into;
 [issue 241](../issues/0241-storage-is-one-send-and-object-heavy-program.md),
 storage is the one send- and object-heavy program still near CPython.
 
+### What keeping the copies' applications moved
+
+**Measured 2026-12-07, against `master` (`766e7bc8`)**, the branch's two
+changes -- a full collection keeping what a live copy relied on
+("Invalidation") and a trap counted as a repeat only where its own copy
+trapped before ("Guards and traps") -- by the `measuring-performance`
+skill's final protocol: three pinned release builds a side, a, b and c
+laid out as there, the code zones at the same three paddings on both
+sides, built without debug information, so that `vm::run`'s spans were
+not read (neither change touches the send's path). Three rounds in one
+sitting, the two sides' order reversed each round, every process held
+to the eight performance cores (the mask `0xC03C03`) from its start;
+`--iterations 3` for CD, Havlak, Mandelbrot, NBody and DeltaBlue and
+`--iterations 8` for the rest. Each cell is a side's medians per build
+pooled by geometric mean, in milliseconds; "Apart" says whether the
+three builds of one side all lie beyond the other's. The builds were of
+`a61f45f3`, whose collection kept every application a live copy named,
+its own key's included; the rule now keeps those only once the copy's
+key lives without it, which changes nothing for these programs: the
+copies Havlak keeps are keyed by `IdentityDictionary`, which `Som`'s
+class object keeps, and no program drops a module.
+
+| Source | `master` | Branch | Change | Apart |
+|---|---|---|---|---|
+| CD | 303.829 | 302.570 | -0.41% | no |
+| DeltaBlue | 37.295 | 37.038 | -0.69% | no |
+| Havlak | 289.887 | 264.282 | -8.83% | yes |
+| Mandelbrot | 430.044 | 429.681 | -0.08% | no |
+| NBody | 248.500 | 248.588 | +0.04% | no |
+| Bounce | 0.077 | 0.078 | +1.92% | no |
+| DeltaBlueTon80 | 1.233 | 1.230 | -0.25% | no |
+| Json | 1.183 | 1.187 | +0.39% | no |
+| List | 0.058 | 0.057 | -1.83% | no |
+| Permute | 0.071 | 0.071 | +0.45% | no |
+| Queens | 0.072 | 0.072 | +0.47% | no |
+| Richards | 3.118 | 3.139 | +0.66% | no |
+| RichardsTon80 | 0.439 | 0.435 | -0.76% | no |
+| Sieve | 0.094 | 0.095 | +0.17% | no |
+| Storage | 0.147 | 0.149 | +0.82% | no |
+| Towers | 0.098 | 0.100 | +1.82% | yes |
+| `bench_block_loop.ns` | 1.508 | 1.502 | -0.37% | no |
+| `bench_block.ns` | 0.330 | 0.277 | -16.14% | no |
+| `bench_loop.ns` | 0.080 | 0.081 | +0.56% | no |
+| `bench_megamorphic.ns` | 0.257 | 0.263 | +2.34% | no |
+| `bench_recursion.ns` | 0.466 | 0.520 | +11.47% | no |
+| `bench_running_maximum.ns` | 4.239 | 4.271 | +0.76% | no |
+| `bench_send.ns` | 0.078 | 0.077 | -1.25% | no |
+| `bench_signal.ns` | 17.546 | 17.259 | -1.63% | yes |
+| `bench_while.ns` | 3.235 | 3.233 | -0.08% | no |
+
+**Havlak 8.8% faster, the geometric mean of the twenty-five sources
+0.52% faster.** Run once each with `--jit-statistics`, only two of the
+sixteen Are We Fast Yet programs count other traps, retirements or
+invalidations on the branch: Havlak frees no copy for a reclaimed id
+where `master` freed 102 in a run of `bench --iterations 1` -- copies of
+`Som`'s `Dictionary>>at:`, `at:put:`, `insertBucketEntry:value:hash:head:`
+and `transferEntries:` keyed by `IdentityDictionary`, whose type-case
+arms test the guard of `IdentityEntry`'s application, made afresh per
+dictionary ("Invalidation") -- and takes 5 traps and 2 retirements
+against 3 and 1, its copies living long enough to meet them; CD takes
+21 traps against 20, with the same 10 retirements. The other
+programs' differences are the builds': Towers, whose builds lie apart
+at +1.82%, takes no trap and no collection on either side, nor does
+`bench_recursion.ns`, whose +11.47% is one build's median falling
+on the slower of the two times its runs take (0.46 and 0.62 ms), as
+`master`'s build b's does for `bench_block.ns`'s -16.14%, whose two
+traps and two scavenges are the same on both sides.
+[Issue 414](../issues/0414-a-full-collection-that-reclaims-ids-frees-copies-the.md)
+had measured the 1.35% one more such collection a sample cost; the
+collections the program always made cost the rest.
+Not covered: the memory the applications a copy keeps hold; Linux x64
+and AArch64.
+
 ## The trampoline
 
 Sends do not recurse on the Rust stack. Every running activation lives on the
@@ -13504,10 +13577,16 @@ the cold write-back. The exit names its site in the entry block
 against the copy the frame ran (`count_trap`), never against an exit
 budget: a trap says the feedback has widened, which the instruction run
 again widens further through its cache. The site's trapped bit is set,
-and the copy is made not entrant at a second trap at a site that
-trapped before -- the same speculation failed again -- or at its
+and the copy is made not entrant at its own second trap at a site --
+the same speculation failed again in the same code -- or at its
 `TRAP_LIMIT`th trap, 5, Strongtalk's `UncommonRecompileLimit`
-(`runtime/uncommonBranch.cpp:121-221`).
+(`runtime/uncommonBranch.cpp:121-221`). Each copy keeps the sites it
+trapped at (`InstalledBody::trapped_sites`), since the bit cannot say
+whose trap set it: every copy of the body or inlining it shares it, and
+a copy compiled while it was clear expressed the check all the same, so
+that another copy's trap there says nothing of this copy's. A copy lays
+a trap only at a site whose bit was clear when it was compiled, so its
+own record is the whole of what counts as a repeat.
 
 **A full eden is an exit, not a trap** (decided with the user on
 2026-12-07). An optimized node that allocates -- `Node::NewArray`, and
@@ -13554,10 +13633,9 @@ size past 253 that the program gives a site only after a copy inlining
 it was compiled still traps once there, and the copy's recompile sends
 `new:`. Without the bit, DeltaBlue's `Vector>>growTo:` -- inlined into
 the `append:` copies for `Som`'s `Vector` and for `DeltaBlue`'s `Plan`
--- trapped on its first growth past 253, the shared trapped bit made the
-`Plan` copy's first trap count as a repeat, and its retirement sent
-every `Vector` slot read on a `Plan` through the leaf stub until the
-copy came back.
+-- trapped on its first growth past 253 in each copy, and a second
+growth past it retired the copy, which sent every `Vector` slot read on
+a `Plan` through the leaf stub until the copy came back.
 
 Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
 an inlined loop condition's non-Boolean path keeps its exit;
@@ -13566,10 +13644,7 @@ body's budget and a site's trapped bit are shared by every key of the
 body;
 [issue 70](../issues/0070-a-lazy-slots-getter-and-with-a-future.md), a
 lazy slot's getter and `==` with a future trap again at every such
-instance;
-[issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md),
-a copy's first trap at a site another copy trapped at counts as a
-repeat.
+instance.
 
 ### Versions and the refusal for good
 
@@ -13626,7 +13701,29 @@ in `JitStatistics::invalidated_copies`:
   it, with its copy and its pending requests (`forget_freed_copies`), so
   that the id minted again for an application of another layout meets
   neither the copy nor the old row's refusal, version, level or
-  application word.
+  application word. It reclaims none a customized copy relied on while
+  the copy's key lives without it: once the key's receiver and entered
+  application live, the collection counts every application the copy
+  relied on live too, until no further key comes alive
+  (`jit::copied_applications`, `Mutator::reclaim_ids`). A nested class's
+  class object is made per enclosing object, so its application loses
+  its last class object whenever no instance of the enclosing class
+  lives, though the program makes the next one at once: kept, it is
+  found again in the application cache under its old id, and the copies
+  that tested it run on. Freeing them instead cost Havlak 8.8%: its
+  `Dictionary` copies, keyed by `IdentityDictionary`, which `Som`'s
+  class object keeps, inline `IdentityEntry>>match:key:` behind a
+  type-case arm on the guard of `IdentityEntry`'s application, made per
+  dictionary, and were compiled again after each of its full
+  collections ("What keeping the copies' applications moved"). A copy
+  never roots its own key: its entered application holds the mixin
+  whose tree holds the copy's body, so a dead module would stay until a
+  compaction of the zone freed the copy. A copy whose key lives and
+  whose type-case arm tests a class of a dropped module does keep that
+  module, up to four arms a site, until the copy is freed -- by an
+  install, a bulk forward, its traps or a compaction of the zone. A copy keyed on a class made
+  per instance, and a body's uncustomized copy, still go with an
+  application that loses its last class object.
 - **A breakpoint set or removed** frees, with the patched body's own
   machine code, every copy whose dependencies name the body's code id
   (`jit::free_for_patch`), and every copy once it switches a method's
@@ -13655,10 +13752,6 @@ with its cause -- an edit, a bulk forward, a reclaimed id, a moved
 feedback base, a breakpoint or the invalidate stress mode's round
 ([developer-tool.md](developer-tool.md), "Stage 1: tracing").
 
-Open: [issue 414](../issues/0414-a-full-collection-that-reclaims-ids-frees-copies-the.md),
-a full collection that reclaims ids frees copies the program compiles again
-at once.
-
 ### Verification
 
 `NS_NEXT_STRESS_INVALIDATE`, a debug build's, implies the optimize
@@ -13684,8 +13777,10 @@ stack. `crates/ns-runtime/tests/jit.rs` pins the copies per key and
 per level, a block's one copy, the dispatching entry for a `super`, a
 private and an interpreted send, past the rows too, a compaction of
 the rows, a trap per speculation, the settling within the last version,
-the refusal for good and the other keys it leaves armed, the
-invalidation by an edit, by a reclaimed id and under the stress mode.
+the refusal for good and the other keys it leaves armed, a copy's
+first trap where another copy trapped no repeat, the invalidation by
+an edit, by a reclaimed id and under the stress mode, and a copy whose
+key lives keeping what it relied on across a full collection.
 A debug build checks after every compaction and slide that each
 body's dispatching words and block hold exactly its copies' rows
 (`verify_dispatching_rows`), which the zone stress mode's compactions
@@ -14398,7 +14493,9 @@ the applications (`invalidate_applications`; an install rebuilds every
 application one of whose levels it edits, so an edit anywhere on the chain
 from the receiver's level to the definer rebuilds the receiver's), a full
 collection that reclaims one (`forget_freed_copies`, since the id minted again
-would be taken for the dead one's), and a slide that moves one of the feedback
+would be taken for the dead one's) -- which it never does while the copy's key
+lives without the copy (`jit::copied_applications`; "Speculation",
+"Invalidation") -- and a slide that moves one of the feedback
 bases (`invalidate_copies_of_moved_bases`). The code ids never change under a
 live copy: a full collection names every code id a live copy inlined
 (`jit::inlined_code_ids`), so that an inlined method no activation runs keeps

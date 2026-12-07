@@ -259,7 +259,6 @@ and that the index is current.
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
-| [414](0414-a-full-collection-that-reclaims-ids-frees-copies-the.md) | A full collection that reclaims ids frees copies the program compiles again at once | performance | jit, memory | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
@@ -500,6 +499,5 @@ and that the index is current.
 | [408](0408-ctrl-c-does-not-pause-a-run-through.md) | Ctrl-C does not pause a run through the poll words | enhancement | debugger, interpreter | P3 |
 | [410](0410-code-placement-takes-no-account-of-the-processor.md) | Code placement takes no account of the processor it runs on | research | jit | P3 |
 | [411](0411-a-loop-head-is-aligned-however-rarely-it.md) | A loop head is aligned however rarely its loop runs a second time | enhancement | jit | P3 |
-| [412](0412-a-copys-first-trap-at-a-site-another-copy.md) | A copy's first trap at a site another copy trapped at counts as a repeat | performance | jit | P3 |
 | [413](0413-print-inlining-lists-a-checked-arm-at-a.md) | `--print-inlining` lists a checked arm at a trapped site as `always` | code-quality | devtool, jit | P3 |
 <!-- end index -->

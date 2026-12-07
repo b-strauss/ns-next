@@ -86,7 +86,8 @@ and a dispatching entry for `super`, private lexical and interpreted sends; own
 slots at fixed offsets; guards that trap at arithmetic, conditionals and sites
 never executed; versions against deoptimization loops, an abandonment one too,
 the last compiled without traps; the invalidation of copies by an edit, a bulk
-forward and a reclaimed id, and `NS_NEXT_STRESS_INVALIDATE`; measured -3.17% on
+forward and a reclaimed id, what a copy whose key lives relied on kept across a
+full collection, and `NS_NEXT_STRESS_INVALIDATE`; measured -3.17% on
 the geometric mean against `master` ("What speculation moved"). Its third stage,
 inlining, is built (2026-11-07 to 2026-11-09; "Inlining"): a plan over a tree of
 snapshots of the body and its callees, by frequency under limits measured;
