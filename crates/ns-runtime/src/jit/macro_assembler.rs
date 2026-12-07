@@ -7,12 +7,14 @@
 //! calling convention").
 
 use ns_assembler::aarch64::{
-    D0, D1, D2, SP, X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X19, X20, X21, X22, X23, X24, X25, X26,
-    X27, X28, X29,
+    D0, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13, D14, D15, D16, D17, D18, D19, D20,
+    D21, D22, D23, D24, D25, D26, D27, D28, D29, D30, D31, SP, X0, X1, X2, X3, X4, X5, X6, X7, X8,
+    X9, X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29,
 };
 use ns_assembler::x64::{
     DIVIDEND, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, REMAINDER, RSI,
-    RSP, SHIFT_COUNT, XMM0, XMM1, XMM2,
+    RSP, SHIFT_COUNT, XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11,
+    XMM12, XMM13, XMM14, XMM15,
 };
 use ns_assembler::{
     Aarch64, Assembled, Assembler, AssemblyError, BranchForm, BranchKind, Condition, Encoder,
@@ -311,12 +313,29 @@ pub(crate) struct Roles {
     /// shim's block and leaf index in them, so the count differs.
     pub(crate) survive_leaf_calls: usize,
     /// The floating-point registers a `Float` operation computes in
-    /// (`jit::floats`), the only ones machine code uses: three every
-    /// convention has its callee clobber, so that the entry stub, which
-    /// saves no vector register, owes the host none, and no
-    /// floating-point value lives across a leaf call, an exit or a node
-    /// boundary.
+    /// (`jit::floats`): three every convention has its callee clobber, in
+    /// which no floating-point value lives across a leaf call, an exit or
+    /// a node boundary.
     pub(crate) float_scratch: [FloatRegister; 3],
+    /// The floating-point registers optimized code may keep its `Float64`
+    /// values in: every one but `float_scratch`, those the host convention
+    /// has its callee preserve last, so that an allocator that takes a
+    /// register a value must keep across a leaf call from the end finds
+    /// one a leaf call preserves. Machine code may clobber every one of
+    /// them, since the entry stub saves `host_preserved_floats` for the
+    /// host (`r[vm.machine.host-float-registers-preserved]`).
+    pub(crate) float_allocatable: &'static [FloatRegister],
+    /// How many of `float_allocatable`'s last registers keep their values
+    /// across a leaf call (`MacroAssembler::call_leaf`), a Rust function
+    /// of the host convention: Win64's `xmm6` to `xmm15` and AAPCS64's
+    /// `d8` to `d15`, the low halves that hold a double; System V
+    /// preserves none.
+    pub(crate) float_survive_leaf_calls: usize,
+    /// The floating-point registers the host convention has its callee
+    /// preserve, which the entry, call and closure call stubs save at
+    /// their start and restore on every way out of machine code, so that
+    /// machine code owes the host none of them.
+    pub(crate) host_preserved_floats: &'static [FloatRegister],
     /// The registers a stub or a call is entered with, which the methods
     /// below name.
     entered_with: EnteredWith,
@@ -340,10 +359,10 @@ impl Roles {
     /// conventions: the pinned roles sit in registers both have their
     /// callees preserve, so a leaf call keeps them, and the entry stub
     /// saves every general-purpose register either convention preserves,
-    /// so a body may use the rest of them freely. It saves no vector
-    /// register: Win64 has its callee preserve XMM6-XMM15 as well, so a
-    /// template that uses one of those requires the entry stub to save
-    /// them first.
+    /// so a body may use the rest of them freely. Their float registers
+    /// differ: Win64 has its callee preserve `xmm6` to `xmm15`, which the
+    /// entry stub saves, and System V none, so a leaf call keeps a float
+    /// only under Win64.
     ///
     /// Two registers play no role and are no scratch registers, `r13` and
     /// `rbp`: preserved by both conventions and saved by the entry stub,
@@ -393,6 +412,18 @@ impl Roles {
                 allocatable: &[R13, RBP, R12, RSI, RDI, R8, R9, R10],
                 survive_leaf_calls: if abi == Abi::Windows64 { 5 } else { 3 },
                 float_scratch: [XMM0, XMM1, XMM2],
+                float_allocatable: &[
+                    XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14,
+                    XMM15,
+                ],
+                float_survive_leaf_calls: if abi == Abi::Windows64 { 10 } else { 0 },
+                host_preserved_floats: if abi == Abi::Windows64 {
+                    &[
+                        XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15,
+                    ]
+                } else {
+                    &[]
+                },
                 entered_with: EnteredWith {
                     exit_program_counter: RCX,
                     exit_code_address: RDX,
@@ -432,6 +463,12 @@ impl Roles {
                 allocatable: &[X22, X23, X24, X25, X26, X27, X28, X3, X4, X5, X6, X7, X8],
                 survive_leaf_calls: 7,
                 float_scratch: [D0, D1, D2],
+                float_allocatable: &[
+                    D3, D4, D5, D6, D7, D16, D17, D18, D19, D20, D21, D22, D23, D24, D25, D26, D27,
+                    D28, D29, D30, D31, D8, D9, D10, D11, D12, D13, D14, D15,
+                ],
+                float_survive_leaf_calls: 8,
+                host_preserved_floats: &[D8, D9, D10, D11, D12, D13, D14, D15],
                 entered_with: EnteredWith {
                     exit_program_counter: X1,
                     exit_code_address: X2,
@@ -1215,6 +1252,79 @@ impl MacroAssembler {
         assembler.load(Width::Word64, scratch, entered_by_call);
         assembler.compare_immediate(scratch, 0);
         assembler.jump_if(Condition::Equal, entered_at_push);
+    }
+
+    /// Saves the float registers the host convention has its callee
+    /// preserve (`Roles::host_preserved_floats`) in room it reserves on the
+    /// native stack, right below the registers `Abi::callee_saved` an entry
+    /// stub has just pushed: each register's preserved bits
+    /// (`Assembler::store_preserved_float`), the room's base aligned to 16
+    /// bytes. Nothing under System V. So machine code may clobber every
+    /// float register (`r[vm.machine.host-float-registers-preserved]`).
+    /// Keeps the flags.
+    pub(crate) fn save_host_preserved_floats(&mut self) {
+        let (each, reserved) = self.host_preserved_floats_room();
+        if reserved == 0 {
+            return;
+        }
+        self.assembler.add_stack(-reserved);
+        let mut displacement = 0;
+        for register in self.roles.host_preserved_floats {
+            let slot = Memory {
+                base: self.roles.stack_pointer,
+                displacement,
+            };
+            self.assembler.store_preserved_float(slot, *register);
+            displacement += each;
+        }
+    }
+
+    /// Restores what `save_host_preserved_floats` saved and gives its room
+    /// back, the stack pointer where the save left it: on the entry
+    /// stubs' return and in the exit stub, once it reset the stack
+    /// pointer to the saved one. Keeps the flags.
+    pub(crate) fn restore_host_preserved_floats(&mut self) {
+        let (each, reserved) = self.host_preserved_floats_room();
+        if reserved == 0 {
+            return;
+        }
+        let mut displacement = 0;
+        for register in self.roles.host_preserved_floats {
+            let slot = Memory {
+                base: self.roles.stack_pointer,
+                displacement,
+            };
+            self.assembler.load_preserved_float(*register, slot);
+            displacement += each;
+        }
+        self.assembler.add_stack(reserved);
+    }
+
+    /// The bytes each host-preserved float register takes in the save's
+    /// room -- the whole `xmm` register on x64, the `d` view on AArch64 --
+    /// and the room's size, padded so that its base is 16-byte aligned:
+    /// the stub's caller called it with the stack aligned to 16, and the
+    /// return address and each register pushed since took a stack slot.
+    fn host_preserved_floats_room(&self) -> (i32, i32) {
+        /// The stack's alignment at a call under every convention the JIT
+        /// crosses, and the room's.
+        const STACK_ALIGNMENT: i32 = 16;
+        let each = match self.abi {
+            Abi::Windows64 | Abi::SystemV => 16,
+            Abi::Aapcs64 => 8,
+        };
+        let count = self.roles.host_preserved_floats.len();
+        let pushed = 1 + self.abi.callee_saved().len();
+        let (Ok(count), Ok(pushed)) = (i32::try_from(count), i32::try_from(pushed)) else {
+            unreachable!("internal: a convention preserves a few registers");
+        };
+        let saved = count * each;
+        if saved == 0 {
+            return (each, 0);
+        }
+        let misaligned = (pushed * self.abi.stack_slot_bytes()) % STACK_ALIGNMENT;
+        let padding = (STACK_ALIGNMENT - (misaligned + saved) % STACK_ALIGNMENT) % STACK_ALIGNMENT;
+        (each, saved + padding)
     }
 
     /// The address of the frame's register `register`.
@@ -5567,6 +5677,45 @@ mod encoding_tests {
     fn an_abi_s_stack_slot_is_its_encoder_s() {
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             assert_eq!(abi.stack_slot_bytes(), abi.encoding().stack_slot_bytes());
+        }
+    }
+
+    /// Optimized code may keep a `Float64` in every float register but the
+    /// float operations' scratch ones, each once, and the registers a leaf
+    /// call keeps are exactly the last `float_survive_leaf_calls` of them:
+    /// the host-preserved ones, which the entry stub saves.
+    // spec: vm.machine.host-float-registers-preserved
+    #[test]
+    fn every_float_register_but_the_scratch_ones_is_allocatable_the_preserved_last() {
+        use ns_assembler::FloatRegister;
+
+        for (abi, registers, preserved) in [
+            (Abi::Windows64, 16, 6..16),
+            (Abi::SystemV, 16, 0..0),
+            (Abi::Aapcs64, 32, 8..16),
+        ] {
+            let roles = Roles::of_abi(abi);
+            let expected: Vec<FloatRegister> = (0..registers)
+                .map(FloatRegister)
+                .filter(|register| !roles.float_scratch.contains(register))
+                .collect();
+            let mut allocatable = roles.float_allocatable.to_vec();
+            assert_eq!(allocatable.len(), expected.len(), "{abi:?}");
+            let host_preserved: Vec<FloatRegister> = preserved.clone().map(FloatRegister).collect();
+            assert_eq!(roles.host_preserved_floats, host_preserved, "{abi:?}");
+            assert_eq!(
+                roles.float_survive_leaf_calls,
+                host_preserved.len(),
+                "{abi:?}"
+            );
+            let survivors = allocatable.split_off(allocatable.len() - host_preserved.len());
+            assert_eq!(survivors, host_preserved, "{abi:?}: the preserved last");
+            for register in &allocatable {
+                assert!(!preserved.contains(&register.0), "{abi:?} {register:?}");
+            }
+            allocatable.extend(survivors);
+            allocatable.sort_by_key(|register| register.0);
+            assert_eq!(allocatable, expected, "{abi:?}: every one once");
         }
     }
 

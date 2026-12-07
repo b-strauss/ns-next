@@ -9950,6 +9950,67 @@ and `master` as shipped, without `target-cpu`, so that whether
 x86-64-v2 pays on the Rust side is not measured
 ([issue 88](../issues/0088-whether-target-cpu-x86-64-v2-pays-on.md)).
 
+### What saving the host's float registers moved
+
+**Measured 2026-12-08, the commit that saves them against its parent
+`3a3e7ddd`**, the entry, call and closure call stubs saving Win64's
+`xmm6` to `xmm15` by ten `movups` into 168 bytes of room and restoring
+them on the return and in the exit stub ("The optimizing JIT",
+"Numbers", decision 4), nothing else changed: no code allocates a float
+register yet. By the protocol of "What removing the re-entries moved":
+on the Core Ultra 9 285K, three pinned release builds a side with debug
+information, `-p ns-cli`, the block and code-zone layouts a, b and c,
+the embedded shipped code current in both trees; `vm::run` spans 45.0,
+48.2 and 52.1 KB on both sides with 459 calls, and no build has a
+`run_stretch` or a `vm::run` closure of its own. Three rounds in one
+sitting, the order of the binaries rotated each round, every process
+held to the eight performance cores (the mask `0xC03C03`) from its
+start; `--iterations 3` for CD, Havlak, Mandelbrot, NBody and DeltaBlue
+and `--iterations 8` for the rest. Each cell is a side's medians per
+build pooled by geometric mean, in milliseconds.
+
+| Program | parent (ms) | parent's builds | saves (ms) | builds | vs parent | separated |
+|---|---|---|---|---|---|---|
+| `Bounce` | 0.075 | 0.074–0.077 | 0.075 | 0.074–0.076 | -0.1% | no |
+| `CD` | 307.535 | 306.760–308.116 | 307.569 | 307.164–307.911 | +0.0% | no |
+| `DeltaBlue` | 37.393 | 37.080–37.697 | 37.257 | 36.909–37.569 | -0.4% | no |
+| `DeltaBlueTon80` | 1.228 | 1.219–1.238 | 1.231 | 1.226–1.235 | +0.2% | no |
+| `Havlak` | 266.595 | 265.817–267.325 | 266.742 | 266.163–267.827 | +0.1% | no |
+| `Json` | 1.181 | 1.179–1.182 | 1.192 | 1.182–1.210 | +0.9% | no |
+| `List` | 0.057 | 0.057–0.057 | 0.057 | 0.057–0.057 | -0.3% | no |
+| `Mandelbrot` | 434.327 | 433.301–435.567 | 434.306 | 433.387–435.077 | -0.0% | no |
+| `NBody` | 246.369 | 243.868–247.733 | 245.534 | 244.485–247.286 | -0.3% | no |
+| `Permute` | 0.070 | 0.070–0.071 | 0.071 | 0.070–0.071 | +1.1% | no |
+| `Queens` | 0.071 | 0.068–0.074 | 0.070 | 0.070–0.071 | -1.2% | no |
+| `Richards` | 3.134 | 3.062–3.192 | 3.178 | 3.122–3.258 | +1.4% | no |
+| `RichardsTon80` | 0.435 | 0.432–0.439 | 0.438 | 0.433–0.445 | +0.7% | no |
+| `Sieve` | 0.095 | 0.093–0.097 | 0.094 | 0.093–0.096 | -0.8% | no |
+| `Storage` | 0.141 | 0.140–0.141 | 0.138 | 0.137–0.138 | -2.2% | faster |
+| `Towers` | 0.098 | 0.098–0.099 | 0.099 | 0.098–0.101 | +1.1% | no |
+| `bench_block` | 0.279 | 0.277–0.280 | 0.278 | 0.277–0.280 | -0.2% | no |
+| `bench_block_loop` | 1.517 | 1.510–1.527 | 1.515 | 1.512–1.521 | -0.1% | no |
+| `bench_loop` | 0.081 | 0.080–0.082 | 0.081 | 0.079–0.082 | -0.5% | no |
+| `bench_megamorphic` | 0.258 | 0.257–0.260 | 0.254 | 0.253–0.255 | -1.8% | faster |
+| `bench_recursion` | 0.558 | 0.526–0.602 | 0.474 | 0.464–0.486 | -15.1% | faster |
+| `bench_running_maximum` | 4.276 | 4.248–4.329 | 4.211 | 4.186–4.250 | -1.5% | no |
+| `bench_send` | 0.077 | 0.076–0.078 | 0.077 | 0.074–0.079 | -0.3% | no |
+| `bench_signal` | 18.200 | 17.716–19.073 | 17.764 | 17.755–17.777 | -2.4% | no |
+| `bench_while` | 3.239 | 3.144–3.434 | 3.247 | 3.153–3.419 | +0.2% | no |
+
+The geometric mean over the twenty-five sources is -0.90%, the builds
+1.342, 1.334 and 1.333 against the parent's 1.352, 1.339 and 1.355, and
+no row is separated slower: the saves cost nothing a program shows. The
+three rows separated faster are no effect of twenty more memory
+accesses an entry: `bench_recursion` is bimodal, as "What floats in
+machine code moved" found, its parent's builds falling into the slow
+mode, and Storage and `bench_megamorphic` move by 2%, within the spread
+of a layout.
+
+**Not covered**: AArch64, which runs under QEMU only and saves `d8` to
+`d15`, and Linux x64, whose System V convention preserves no float
+register and whose stubs are unchanged; a count of entries per program,
+which would say how often each paid the saves.
+
 ### What Rust 1.100.0 moved
 
 The branch that raised the toolchain from 1.98.0 to 1.100.0 (LLVM 22 to
@@ -14740,8 +14801,13 @@ Oil's citations are to
    exits, cut and deoptimization would have to restore each frame's
    saved registers through a register map, which C2 avoids for its
    uncommon traps (`x86.ad:66-68`). The cost is the entry stub's saves
-   at every entry from Rust, about 20 memory accesses on Win64 and 8 on
-   AArch64, measured first in the stage's plan.
+   at every entry from Rust, 20 memory accesses on Win64 and 16 on
+   AArch64. Built: the entry, call and closure call stubs save them
+   (`MacroAssembler::save_host_preserved_floats`) and their return and
+   the exit stub restore them
+   (`r[vm.machine.host-float-registers-preserved]`), measured in "What
+   saving the host's float registers moved"; nothing allocates a float
+   register yet.
 5. **Across a send a `Float64` lives raw in the raw area, and the exit
    writes it.** A send the code did not inline stores a live `Float64`
    raw into its code's raw area and loads it after: its frame word is
@@ -15095,10 +15161,13 @@ the baseline JIT's foundation moved" that of the first two.
   emitter add the positions of the instructions they lower.
 - **The stubs** (`jit/stubs.rs`), at the zone's base: the entry stub saves
   every general-purpose register either x64 convention has its callee
-  preserve, and under AAPCS64 `x19` to `x29` (`Abi::callee_saved`; no
-  vector register: a template that uses `xmm6`-`xmm15` on
-  Win64, or `d8`-`d15` under AAPCS64, must have the stub save them
-  first), loads the pinned roles from the block, saves the stack pointer in block word `SavedStackPointer`
+  preserve, and under AAPCS64 `x19` to `x29` (`Abi::callee_saved`),
+  then the float registers the host convention preserves
+  (`Roles::host_preserved_floats`: Win64's `xmm6` to `xmm15`, whole,
+  by `movups`, AAPCS64's `d8` to `d15`, System V none) in room below
+  them aligned to 16 bytes, which its return and the exit stub restore
+  (`r[vm.machine.host-float-registers-preserved]`; "The optimizing JIT",
+  "Numbers", decision 4), loads the pinned roles from the block, saves the stack pointer in block word `SavedStackPointer`
   (10) and calls the body -- at a push through `call_unentered`, since
   it enters a body's middle ("Fixed registers and the calling
   convention" below). A body never returns to it: an exit **jumps**
@@ -16805,8 +16874,15 @@ or more, and a result to box with eden full. The goldens under
   (`sin`, `ln`, `raisedTo:` and the rest), `hash` and the printing rows
   stay leaves. The floating-point registers are `Roles::float_scratch`,
   three every convention lets its callee clobber (`xmm0` to `xmm2`,
-  `d0` to `d2`), so the entry stub saves none, and no double lives
-  across a leaf call, an exit or a node's end.
+  `d0` to `d2`), and no double lives across a leaf call, an exit or a
+  node's end. The entry stub saves the float registers the host
+  convention has its callee preserve all the same, so that machine code
+  may clobber every float register ("The optimizing JIT", "Numbers",
+  decision 4): `Roles::float_allocatable` names the registers beside the
+  scratch ones -- `xmm3` to `xmm15`; `d3` to `d7`, `d16` to `d31`, then
+  `d8` to `d15` -- the host-preserved last, the last
+  `Roles::float_survive_leaf_calls` of them kept across a leaf call (10
+  on Win64, none on System V, 8 under AAPCS64).
 - **The binary requires x86-64-v2.** Every x86_64 target is built with
   `target-cpu=x86-64-v2` (`.cargo/config.toml`: SSE3, SSSE3, SSE4.1,
   SSE4.2, POPCNT, CMPXCHG16B, LAHF-SAHF), and the templates emit SSE4.1's `roundsd`

@@ -1921,6 +1921,14 @@ impl Encoder for Aarch64 {
             }
             Operation::LoadFloat { target, source } => float_access(code, true, target, source),
             Operation::StoreFloat { target, source } => float_access(code, false, source, target),
+            // AAPCS64 has a callee preserve only the low 64 bits of `v8` to
+            // `v15`, the `d` view a float access transfers.
+            Operation::LoadPreservedFloat { target, source } => {
+                float_access(code, true, target, source);
+            }
+            Operation::StorePreservedFloat { target, source } => {
+                float_access(code, false, source, target);
+            }
             Operation::FloatArithmetic {
                 operation,
                 target,

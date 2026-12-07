@@ -2929,6 +2929,20 @@ Undetected: a native frame skipped without returning through it is
 undefined behaviour no processor reports, and no sanitizer runs machine
 code.
 
+r[vm.machine.host-float-registers-preserved]
+Every entry into machine code -- the entry stub, the call stub and the
+closure call stub -- saves every float register the host convention has
+its callee preserve, Win64's `xmm6` to `xmm15` whole and AAPCS64's `d8`
+to `d15`, before it calls a body, and restores each on every way out:
+the body's return, a non-local return the cut carries to the entry's
+body, and the exit stub, through which every exit leaves. So machine
+code may clobber every float register, and the Rust frames below an
+entry find their floats as they left them.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`semantics.literal.float`](language/semantics.md#r-semantics.literal.float),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
+
 r[vm.machine.entry-block-current]
 The entry block's lasting words -- the object space's, activation
 stack's, machine words' and bump cursor's addresses, the exit stub, the
