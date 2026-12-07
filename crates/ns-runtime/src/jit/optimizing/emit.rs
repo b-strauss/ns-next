@@ -924,25 +924,24 @@ impl Emitter<'_> {
                 value,
                 class,
                 size,
-                fallback,
                 ..
             } => {
                 let (class, size) = (
                     self.register_of(*class, use_position),
                     self.register_of(*size, use_position),
                 );
-                // The decline goes where a float operation's goes.
-                let declined = match fallback {
-                    Some(fallback) => {
-                        Self::shift_to(body, 0);
-                        self.labels[fallback.index()]
-                    }
-                    None => {
-                        let scope = self.graph.block(block_id).scope;
-                        self.trap_out_of_line(body, use_position, *program_counter, scope, None)
-                    }
-                };
-                Self::new_array(body, class, size, defined_in(*value), declined);
+                let scope = self.graph.block(block_id).scope;
+                let declined =
+                    self.trap_out_of_line(body, use_position, *program_counter, scope, None);
+                if class == size {
+                    // One value as both, `a new: a`: a class object is no
+                    // `SmallInteger`, so the leaf decides, and the idiom,
+                    // which reads its operands from distinct registers, is
+                    // never laid out.
+                    body.macro_assembler.assembler().jump(declined);
+                } else {
+                    Self::new_array(body, class, size, defined_in(*value), declined);
+                }
             }
             // Its registers are the callee's: what the sender held there
             // is never stored.

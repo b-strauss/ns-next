@@ -373,15 +373,17 @@ pub(crate) enum Node {
     /// `MAX_INLINE_ARRAY_ELEMENTS`. It runs no Newspeak code and calls
     /// nothing. Its decline -- any other class object or size, an eden
     /// with no room under its limit, every case the row's leaf decides --
-    /// goes to `fallback`, the block of the send, or, for `None`, a trap
-    /// that runs the send again, by `IntegerBinary`'s rule.
+    /// is a trap that runs the send again: it is only ever an
+    /// always-inlined arm's, whose checks the builder lays before the
+    /// arm's bindings with no block of the send to go to, unlike the
+    /// `IntegerBinary` instruction's fast path, whose fallback send is a
+    /// block of its own.
     NewArray {
         program_counter: u32,
         destination_register: u16,
         value: ValueId,
         class: ValueId,
         size: ValueId,
-        fallback: Option<BlockId>,
     },
     /// A customized copy's read of the receiver's field at
     /// `absolute_index` (`LoadOwnSlot`, `ReturnSlotIfFilled`): the
@@ -758,9 +760,7 @@ impl Node {
                 ..
             }
             | Node::NewArray {
-                program_counter,
-                fallback: None,
-                ..
+                program_counter, ..
             }
             | Node::IdentityCompare {
                 program_counter, ..
@@ -861,13 +861,13 @@ impl Node {
     }
 
     /// The block the node's failure goes to, if it goes to one rather
-    /// than to a trap or nowhere: an integer fast path's fallback, a
-    /// float operation's or an Array allocation's.
+    /// than to a trap or nowhere: an integer fast path's fallback, or a
+    /// float operation's.
     pub(crate) fn fallback(&self) -> Option<BlockId> {
         match self {
-            Node::IntegerBinary { fallback, .. }
-            | Node::FloatOperation { fallback, .. }
-            | Node::NewArray { fallback, .. } => *fallback,
+            Node::IntegerBinary { fallback, .. } | Node::FloatOperation { fallback, .. } => {
+                *fallback
+            }
             _ => None,
         }
     }

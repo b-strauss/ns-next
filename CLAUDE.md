@@ -152,8 +152,9 @@ Rust 1.100.0, edition 2024, seven crates:
   stubs' rows as nodes through their idioms -- `nil`, `true` and
   `false`'s `=` an `IdentityCompare` of a constant receiver, the sizes,
   a String's `at:`, the `SmallInteger` bit operations, `\\` and `abs`,
-  and `Array new:` a `NewArray` allocating in eden --, factories, initializers and nested classes' accessors never
-  inlined (`tree.rs`'s `CalleeFacts::Other`), each
+  and `Array new:` a `NewArray` allocating in eden --, factories,
+  initializers and nested classes' accessors never inlined
+  (`tree.rs`'s `CalleeFacts::Other`), each
   inlined scope laid out where the interpreter would push its
   activation, a block compiled with its home and eliminated where
   nothing lets it escape, the exit writing every scope's header and

@@ -5626,6 +5626,46 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `make:` sends `new:` to the class it is given with the same class as
+/// the size, which the loop gives `Array`, counting each error the leaf
+/// raises: the allocation's class and size are one value.
+const ARRAY_NEW_OF_ITSELF: &str = indoc! {"
+    class Subject = Object new () (
+      make: class = (
+        ^(class new: class) size.
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 2000] whileTrue: [
+          sum:: sum + ([make: Array] on: Error do: [:error | 1 + error description size]).
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An optimized `Array new:` whose class and size are the same value
+    /// -- both in one register -- goes to the send, since a class object
+    /// is no `SmallInteger`, and the leaf raises what the interpreter
+    /// raises: every run answers the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    fn an_array_new_node_of_its_own_class_goes_to_the_leaf(lowering) {
+        let (compiled, statistics, _) =
+            run_optimize_stressed(ARRAY_NEW_OF_ITSELF, lowering, true, 3);
+        let (interpreted, _, _) = run_optimize_stressed(ARRAY_NEW_OF_ITSELF, lowering, false, 3);
+        assert_eq!(compiled, interpreted);
+        assert!(interpreted[0] > 2000, "{interpreted:?}");
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
+        }
+    }
+}
+
 /// A public setter sent a thousand times from a compiled loop, of field
 /// 0 and of a field holding Arrays: its cell names the setter stub, which
 /// stores through the inline barrier.

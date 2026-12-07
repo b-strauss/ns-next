@@ -3598,7 +3598,6 @@ impl<'flat> Builder<'flat> {
                     value,
                     class: receiver,
                     size: argument(0),
-                    fallback: None,
                 });
                 value
             }
