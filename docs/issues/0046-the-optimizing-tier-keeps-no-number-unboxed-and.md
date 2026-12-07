@@ -24,6 +24,27 @@ between them ("Inlining").
 
 ### Proposal
 
+**Designed with the user on 2026-12-07** in seven decisions, which replace
+the sketch below where the two differ
+([execution.md](../design/execution.md), "The optimizing JIT", "Numbers"):
+`SmallInteger`s stay tagged, so there is no `Int64` representation and no
+range checked at tagging -- an untagged chain is [issue
+415](0415-optimized-code-computes-every-smallinteger-chain-tagged.md); a
+`Float64` comes from a float operation or a constant and is tagged lazily
+at its uses; a phi is `Float64` where every input is, proven inside a loop
+and checked once at its entry; floats get a register class, the entry stub
+saving Win64's `xmm6` to `xmm15` and AArch64's `d8` to `d15` so that every
+float register is caller-saved in machine code; across a send a `Float64`
+lives raw in the raw area, which lies on the native stack below the return
+address, its room checked in the prologue, and the exit's walk writes it
+into its frame word, boxing in Rust what the `SmallFloat64` range does not
+hold; and every NaN a `Float` object holds is the canonical one ([issue
+220](0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md)). The
+batch also takes [issue
+75](0075-an-integerbinary-with-a-mixed-operation-answers-no.md).
+
+The sketch from road step 9's design (2026-11-05):
+
 As the design's stage 5 says: the representations, phi untagging, the range
 checked at tagging, the differential number tests, and the raw area, built with
 the first unboxed value, since nothing is unboxed before this stage and the area

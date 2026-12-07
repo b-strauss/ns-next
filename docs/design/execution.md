@@ -12601,7 +12601,9 @@ section are to the generated C under
   (`prior-art/v8/src/builtins/x64/builtins-x64.cc:2008-2031`) -- so a call
   costs two stores more than HotSpot's and less than Cog's. A value that lives
   across a send the code did not inline is stored into its slot before the
-  send, as HotSpot and V8 spill every live value across a call.
+  send, as HotSpot and V8 spill every live value across a call -- but for
+  an unboxed float of optimized code, which is stored raw into its code's
+  raw area (below).
 - **The return addresses are on the native stack** of the thread that
   runs the interpreter, on which compiled code calls and returns with the
   processor's `call` and `ret`, so a return is predicted by the return
@@ -12612,7 +12614,9 @@ section are to the generated C under
   need none ("The baseline JIT", "The native stack carries the
   return addresses"). It holds only the return addresses of the
   compiled frames above the run loop's latest entry into machine code,
-  and the frame's own base register addresses the activation stack.
+  and the frame's own base register addresses the activation stack;
+  stage 5 of the optimizing tier adds each optimized frame's raw area
+  below its return address (below; not built).
 - **Machine code holds no handle** (`r[vm.machine.code-holds-no-handle]`),
   as compiled code holds none today
   ([compiler.md](compiler.md), "Readers of compiled code take the
@@ -12625,20 +12629,35 @@ section are to the generated C under
   places between its arguments and its other registers, so that its
   register `r` is the physical frame's register `offset + r`, `offset`
   its sender's plus the send's `argument_base`. At every interrupt
-  point every scope's words are the interpreter's; its receiver and
+  point every scope's words are the interpreter's -- but a register
+  holding an unboxed float, whose word the metadata describe as a raw
+  value in a register or the raw area, and which the exit writes before
+  anything reads the frame (stage 5, not built; "Numbers", under "The
+  optimizing JIT"); its receiver and
   current class are written back like registers, and the exit writes
   every other header word of each inlined scope, so that nothing is
   rebuilt, copied or deoptimized lazily ("Inlining", "Inlined scopes in
   the frame").
-- **Optimized code may declare a raw area** in its frame, a range of
-  words fixed per code -- not per program counter -- that the walk of the
-  stack, the leftover pre-pass and the debug poison all pass over. An
-  unboxed float or integer then lives across a call without being boxed;
-  with only tagged spills, a float outside the `SmallFloat64` range kept
-  across a call in a hot loop would allocate a box on every iteration.
-  HotSpot affords raw spills through its oop maps; one range per code is
-  the whole map ns-next needs. Baseline code declares none, and
-  optimized code none until its stage 5 unboxes a number.
+- **Optimized code may declare a raw area** on the native stack, below
+  its return address, a number of words fixed per code -- not per
+  program counter -- that its prologue reserves and its epilogue gives
+  back (decided with the user on 2026-12-07; not built, stage 5,
+  [issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)).
+  An unboxed float then lives across a send without being tagged or
+  boxed; with only tagged spills, a float outside the `SmallFloat64`
+  range kept across a call in a hot loop would allocate a box on every
+  iteration. No observer reads the native stack -- the collector, the
+  leftover pre-pass, the debug poison, the debugger, a reification and
+  a divorce read the activation stack alone -- so none of them changes;
+  the exit's walk of the return addresses, which runs while the native
+  stack stands, reads each raw area and writes its values into their
+  frame words ("Numbers", under "The optimizing JIT"). The activation
+  stack has no room for it: a send's callee lies on its sending scope's
+  argument slots and covers every word above them. Maglev spills its
+  untagged values to the machine stack beside its tagged ones
+  (`maglev/maglev-regalloc.cc:222-256`), HotSpot its raw ones through its
+  oop maps. Baseline code declares none, and optimized code none until
+  its stage 5 unboxes a number.
 
 ### The exit materializes
 
@@ -14645,10 +14664,145 @@ with their home ("Inlining" above).
 The float operations themselves are built: `floats::emit` computes every
 float row machine code takes, tagged in and out, for the baseline's row
 stubs and the third stage's `Node::FloatOperation` ("Floats in machine
-code"); no number is kept unboxed yet.
+code"); no number is kept unboxed yet. Stage 5 keeps floats unboxed,
+designed with the user on 2026-12-07 in seven decisions, after reading
+Maglev, Turbofan, HotSpot's C1 and C2, Cog's Sista and Oil cogits,
+Strongtalk, Eastasia and Eurasia for it; not built
+([issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)).
+Oil's citations are to
+`prior-art/opensmalltalk-vm/src/spur64.oil/cogitX64SysV.c`.
+
+1. **Two representations: tagged and `Float64`.** A `SmallInteger`
+   stays tagged in optimized code: on the 61-bit encoding the tagged
+   operation's overflow flag is the exact range test, so an untagged
+   `Int64` would save at most one `sar` an operation and cost a range
+   test and a tag at every tagged use and a `LargeInteger` made by the
+   exit -- estimated at about 10 instructions against 3 or 4 for one
+   operation between two tagged ends, even at about four in a row. Cog
+   and Strongtalk (`TArithRRNode`, `compiler/node.hpp:930-950`), whose
+   small integers are tagged as ns-next's are, compute them tagged; V8
+   untags to `Int32` because its small integers are 31 bits, and Oil
+   untags only chains that pay (`fuseIntegers`, `:49780-49792`), which
+   [issue 415](../issues/0415-optimized-code-computes-every-smallinteger-chain-tagged.md)
+   keeps. A `SmallInteger` is converted to a double from its tagged word
+   (`sar`, `cvtsi2sd`).
+2. **A `Float64` comes from a float operation or a constant, and is
+   tagged lazily.** Every `Node::FloatOperation` that answers a `Float`
+   defines a `Float64`, and so does every `Float` constant; a use that
+   needs a tagged word -- a send, a store into a slot or an array, a
+   return, a type-case on an unknown value -- converts it, once a value,
+   the conversion cached, as Maglev's `GetTaggedValue` does
+   (`maglev/maglev-reducer-inl.h:1474-1574`); a tagged operand of a float
+   operation is checked and decoded inside it, as today (`load_float`).
+   A `Float64` value's class is `Float`, so a type-case on it folds to
+   its `Float` arm. A value that may be a `SmallInteger` -- an
+   `IntegerBinary` whose `mixed` operation can answer a `Float` among
+   them -- is never a `Float64`: `1` and `1.0` are two objects of two
+   classes.
+3. **A phi is `Float64` where every input is, proven inside a loop and
+   checked at its entry.** A phi whose every input is a `Float64` takes
+   the representation, a loop's phi found optimistically and refuted as
+   `find_phi_kinds` finds kinds; a loop phi whose back edges all bring a
+   `Float64` but whose entry brings a tagged value -- a parameter, a slot,
+   a send's result -- converts that one input on the edge into the loop,
+   checked, trapping before the loop for anything but a `Float`, a
+   `SmallInteger` included; a back edge that brings a tagged value leaves
+   the phi tagged. So a loop over floats tags nothing, and the only
+   speculation runs once a loop's entry: a copy that keeps trapping
+   there is retired by its version as every trap's is ("Speculation",
+   "Versions and the refusal for good"). Maglev untags a phi by a pass
+   after the graph is built (`maglev-phi-representation-selector.cc:150-483`),
+   speculating on its back edge only in a peeled loop (`:252-262`) and
+   on an on-stack replacement's entry value by default (`:264-275`); Oil
+   checks a float loop's variables once at its entry (`genFloatLoopEntry`,
+   `:42384-42412`). A frame switched into the copy at a loop's head, or
+   going back in at a poll, holds the phi's value tagged in its frame
+   word: the entry's facts gain "a `Float`", checked as every fact is,
+   a refusal retried a budget later, and the restore decodes it
+   (`metadata::entry_facts`, `poll_restores`).
+4. **Floats get a register class, every float register caller-saved in
+   machine code.** The linear scan allocates `Float64` values in float
+   registers beside the general ones, as Maglev's allocator
+   (`maglev-regalloc.h:162-163`) and C1's
+   (`c1/c1_LinearScan.cpp:5748-5761`) do; `Roles::float_scratch` stays
+   `floats::emit`'s. The entry stub saves the float registers the
+   convention has its callee preserve -- Win64's `xmm6` to `xmm15`, the
+   low halves of AAPCS64's `d8` to `d15` -- so that machine code may use
+   every float register as caller-saved: 13 on x64 under either
+   convention, about 21 on AArch64; a leaf call, Rust's, preserves those
+   registers itself, so a float in one lives across it unspilled. This
+   is HotSpot's call stub on Win64
+   (`cpu/x86/stubGenerator_x86_64.cpp:247-251`, `:374-375`), whose C2
+   then treats every XMM register as saved on call (`cpu/x86/x86.ad:39-58`).
+   Rejected: only the volatile registers, three on Win64 beside the
+   scratch ones; and a callee-saved discipline per optimized frame, whose
+   exits, cut and deoptimization would have to restore each frame's
+   saved registers through a register map, which C2 avoids for its
+   uncommon traps (`x86.ad:66-68`). The cost is the entry stub's saves
+   at every entry from Rust, about 20 memory accesses on Win64 and 8 on
+   AArch64, measured first in the stage's plan.
+5. **Across a send a `Float64` lives raw in the raw area, and the exit
+   writes it.** A send the code did not inline stores a live `Float64`
+   raw into its code's raw area and loads it after: its frame word is
+   not written, and the send's metadata describe the register as a raw
+   value in a raw slot. A trap, a poll and an exit describe a `Float64`
+   in a register or a raw slot alike. The exit's walk, while the native
+   stack stands, reads each optimized frame's raw values and writes into
+   their frame words those in the `SmallFloat64` range, and records the
+   rest, which Rust boxes once every frame is the stack's, as it makes
+   the blocks the compile eliminated (`materialize_blocks`), and V8
+   materializes its heap numbers after writing the frames
+   (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing reads a frame
+   before an exit, so every observer reads it as the interpreter's. A
+   poll's cold path stores its `Float64`s raw and leaves by the exit; a
+   frame going back in at the poll decodes them from its frame words
+   (decision 3). Rejected: tagging every live float into its frame word
+   at every send, Oil's way (`spillLiveAt`, `:49047`), about 13
+   instructions a float a send and a box a send outside the range.
+6. **The raw area lies on the native stack, its room checked in the
+   prologue.** Below its return address, reserved by the prologue and
+   given back by the epilogue of a code that declares one, so that no
+   walker of the activation stack changes ("Where a compiled frame
+   lives", under "The deoptimization contract"). An entry into machine
+   code checks room for the depth limit's return addresses, not for raw
+   areas, so a prologue that reserves one compares the stack pointer
+   with a limit among the machine words and refuses the push where the
+   room is gone (`ExitKind::PushRefused`). Rejected: a cap on a raw
+   area's size, which would raise the room every entry needs to about
+   4 MiB for four slots and tag every float past it; and the activation
+   stack, where a callee covers every word above its sender's argument
+   slots.
+7. **Every NaN a `Float` object holds is the canonical one.** The three
+   places that make a `Float` object -- `Mutator::new_float`, machine
+   code's `box_float` and the exit's boxing -- write the quiet positive
+   NaN `0x7FF8000000000000` for every NaN. A NaN is never a
+   `SmallFloat64`, so it is always boxed, and the test runs on the box's
+   path alone, never in arithmetic; in registers and raw areas a NaN may
+   hold any payload, which nothing observes. So the tier, the platform
+   -- SSE and AArch64 propagate a signalling NaN differently -- and the
+   libm leaves' payloads are invisible to a program; `=`, `==` and
+   `hash` already treat every NaN alike, and a typed array's bytes were
+   the one place a payload showed
+   ([issue 220](../issues/0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md)).
+   Rejected: pinning the leaf's operand order to SSE's, which leaves
+   AArch64's machine code and the libm leaves apart or costs a branch in
+   every float operation there.
+
+With the stage, the `mixed` `IntegerBinary` keeps its two ways apart up
+to their merge, the fast way's value a known `SmallInteger`
+([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md));
+`r[vm.machine.float-rows-as-leaf]`, which keeps a double inside a node,
+becomes the rule of where a `Float64` lives; and the verification the
+design asked for comes with it: the representations verified after
+every pass, the metadata's raw values replayed against the interpreter
+as the frame words are, and differential tests over `SmallInteger`,
+`LargeInteger`, `SmallFloat64` and boxed `Float` at the 61-bit, 64-bit
+and `SmallFloat64` bounds, optimized and interpreted.
 
 Open: [issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
-the optimizing tier keeps no number unboxed and has no raw area.
+the optimizing tier keeps no number unboxed and has no raw area;
+[issue 415](../issues/0415-optimized-code-computes-every-smallinteger-chain-tagged.md),
+optimized code computes every `SmallInteger` chain tagged.
 
 ### Closures, frames and non-local return in inlined scopes
 

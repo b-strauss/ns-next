@@ -26,6 +26,11 @@ A kind that says "a `SmallInteger` on the fast path's way" would remove the
 test, and the mixed operation can only decline where the right operand is known
 to be a `SmallInteger`, so it could be left out there.
 
+Taken into road step 9's stage 5 with the user on 2026-12-07
+([execution.md](../design/execution.md), "The optimizing JIT", "Numbers"):
+the `mixed` `IntegerBinary` keeps its two ways apart up to their merge, the
+fast way's value a known `SmallInteger`, the mixed way's a `Float64`.
+
 ### Where
 
 `IntegerBinary`'s `mixed` operation; [execution.md](../design/execution.md),
