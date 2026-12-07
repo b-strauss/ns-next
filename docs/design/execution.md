@@ -13655,6 +13655,10 @@ with its cause -- an edit, a bulk forward, a reclaimed id, a moved
 feedback base, a breakpoint or the invalidate stress mode's round
 ([developer-tool.md](developer-tool.md), "Stage 1: tracing").
 
+Open: [issue 414](../issues/0414-a-full-collection-that-reclaims-ids-frees-copies-the.md),
+a full collection that reclaims ids frees copies the program compiles again
+at once.
+
 ### Verification
 
 `NS_NEXT_STRESS_INVALIDATE`, a debug build's, implies the optimize
