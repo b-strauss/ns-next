@@ -2512,9 +2512,9 @@ wire: the image encoder numbers its own records and bodies.
 guard id is reusable once no object header, no inline- or global-cache
 entry and no recorded guard -- an activation's, a slot accessor's cache
 entry's or the caches' verified pair -- names it; a full-width index once
-no class object, no activation's entered level, no live optimized copy,
-no application-cache key or value and no other application's superclass
-link or successor entry names it; a mixin id once no application, no class object's applied-clause
+no class object, no activation's entered level, no live optimized copy
+whose key lives without it, no application-cache key or value and no
+other application's superclass link or successor entry names it; a mixin id once no application, no class object's applied-clause
 field, no reified mixin object and no holder of one of its versions names
 it or any other id of its tree -- its module's, or the obsolete tree a
 declaration an install removed roots, freed on its own; a code id once no closure or
@@ -2554,13 +2554,16 @@ one nothing reaches is dropped, since nothing can compare it any more.
 1. **Applications.** Live: every gathered index, every activation's
    entered level, every application whose guard an activation
    recorded -- a receiver forwarded under that guard must never meet it
-   minted again -- and every application a live optimized copy names,
-   its key's and those it relied on (`jit::copied_applications`), so
-   that a nested class's application, which loses its last class object
-   whenever no instance of the enclosing class lives, is found again in
-   the application cache under its id and its copies run on
-   ([execution.md](execution.md), "Invalidation") -- closed over
-   superclass links and successors. A
+   minted again -- closed over superclass links and successors; then,
+   until no further key comes alive, every application a live
+   customized copy relied on once its key's receiver and entered
+   application live (`jit::copied_applications`), so that a nested
+   class's application, which loses its last class object whenever no
+   instance of the enclosing class lives, is found again in the
+   application cache under its id and the copies that tested it run on
+   ([execution.md](execution.md), "Invalidation"). A copy never roots
+   its own key: its entered application holds the mixin whose tree
+   holds the copy's body, and a dead module would stay. A
    successor entry is kept only while its old index lives, and then keeps
    its new one (`Heap::retain_successors`), so an index minted again never
    inherits a successor. Every other row is freed with its index and its

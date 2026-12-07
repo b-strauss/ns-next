@@ -1908,9 +1908,9 @@ ns_runtime::for_each_lowering! {
         // Only the statistic shows the copy freed: no receiver carries the
         // old application's id after the install, so a copy left keyed on
         // it would never be entered again. `invalidate_applications` frees
-        // it, which prevents no wrong answer but lets a later full
-        // collection reclaim the old application, which a live copy keeps
-        // (`a_live_copy_keeps_the_applications_it_names`).
+        // its memory early; it prevents no wrong answer, which the
+        // reclaim's dropping of the rows does
+        // (`a_copy_keyed_on_a_reclaimed_id_is_freed`).
         let statistics_before = interpreter.jit_statistics();
         assert_eq!(send_unary(&mut interpreter, &subject, "edit"), 0);
         let statistics_after = since(interpreter.jit_statistics(), statistics_before);
@@ -2604,6 +2604,18 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
       ) (
         public class Cell = base new () (
           lazy public step = 2.
+
+          public sum = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 100] whileTrue: [
+              sum:: sum + step.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
         )
       )
 
@@ -2650,49 +2662,132 @@ fn sum_of(interpreter: &mut Interpreter, subject: &Root, cell: &Root) -> i64 {
     })
 }
 
+/// `Cell`, a class nested in `Box` and so made afresh with every `Box`,
+/// over `Narrow` or over `Wide`, whose `step` answers 2; and `sumOf:`, a
+/// method of the `Subject`, which lives, summing a cell's `step` in a
+/// loop: its copy, keyed on the `Subject`, inlines `step` behind a
+/// type-case arm on the cell's application -- Havlak's `Dictionary`
+/// copies and their `IdentityEntry` in small.
+const A_COPY_OVER_A_CLASS_PER_INSTANCE: &str = indoc! {"
+    class Subject = Object new () (
+      class Narrow = Object new () ()
+
+      class Wide = Object new (
+        |
+          public first ::= 100.
+        |
+      ) ()
+
+      class Box on: base = Object new (
+        |
+          base = base.
+        |
+      ) (
+        public class Cell = base new () (
+          public step = (
+            ^2.
+          )
+        )
+      )
+
+      public bases = (
+        ^Narrow == Wide ifTrue: [1] ifFalse: [0].
+      )
+
+      public narrow = (
+        ^(Box on: Narrow) Cell new.
+      )
+
+      public wide = (
+        ^(Box on: Wide) Cell new.
+      )
+
+      public sumOf: cell = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 100] whileTrue: [
+          sum:: sum + cell step.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
 #[cfg(debug_assertions)]
 ns_runtime::for_each_lowering! {
-    /// A live copy keeps the applications it names, so that a full
-    /// collection never frees the copy of a class the program makes again
-    /// at once: `Cell` over `Narrow` has a copy of `step`'s getter; the
-    /// application loses its last class object with its last `Box`, but
-    /// the copy keeps it, and the next `Box` on `Narrow` finds it in the
-    /// application cache, under the same id, entering the same copy with
-    /// nothing compiled again. `Cell` over `Wide` is minted an id of its
-    /// own -- a copy keyed on an id minted again would answer `Wide`'s
-    /// first slot, 100, for `Cell`'s 2.
+    /// A copy whose key lives keeps the applications it relied on, so that
+    /// a full collection never frees the copy of a program that makes the
+    /// class again at once: `sumOf:`'s copy, keyed on the `Subject`,
+    /// inlines `step` behind a type-case arm on the application of `Cell`
+    /// over `Narrow`, which loses its last class object with its last
+    /// `Box`. The collection keeps it and frees no copy; `Cell` over
+    /// `Wide`, made first after it, takes an id of its own, and the next
+    /// `Box` on `Narrow` finds the kept application in the application
+    /// cache under its old id.
     // spec: vm.heap.id-reclaimed-only-when-unnamed
     // spec: vm.machine.stale-copies-freed
-    fn a_live_copy_keeps_the_applications_it_names(lowering) {
+    fn a_copy_whose_key_lives_keeps_the_applications_it_relied_on(lowering) {
+        let (mut interpreter, class) =
+            load_customizing(A_COPY_OVER_A_CLASS_PER_INSTANCE, lowering);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        assert_eq!(send_unary(&mut interpreter, &subject, "bases"), 0);
+        interpreter.collect_now();
+        let mut narrow_id = None;
+        for _ in 0..3 {
+            let cell = class_answered(&mut interpreter, &subject, "narrow");
+            assert_eq!(sum_of(&mut interpreter, &subject, &cell), 200);
+            narrow_id = Some(dispatch_id_and_application(&mut interpreter, &cell).0);
+        }
+        let statistics_before = interpreter.jit_statistics();
+        interpreter.collect_now();
+        let collected = since(interpreter.jit_statistics(), statistics_before);
+        let wide = class_answered(&mut interpreter, &subject, "wide");
+        assert_eq!(sum_of(&mut interpreter, &subject, &wide), 200);
+        let narrow = class_answered(&mut interpreter, &subject, "narrow");
+        assert_eq!(sum_of(&mut interpreter, &subject, &narrow), 200);
+        // Only the optimized lowering inlines `step`, and only where the
+        // tiers are pinned is the copy still there at the collection.
+        if pins_the_tiers(lowering) {
+            assert_eq!(collected.invalidated_copies, 0, "{collected:?}");
+            let id = dispatch_id_and_application(&mut interpreter, &narrow).0;
+            assert_eq!(Some(id), narrow_id, "the same application, kept");
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+ns_runtime::for_each_lowering! {
+    /// A full collection that reclaims the id of an application frees
+    /// the copies keyed on it and drops their rows: `Cell` over `Narrow`
+    /// has a copy of its own `sum`, which reads `step`'s slot at the first
+    /// field, sent from the host, so that no copy of a live key relies on
+    /// the application; the application dies with its last `Box`, the
+    /// collection frees its id, and `Cell` over `Wide` is minted it again
+    /// -- a copy left keyed on it would answer `Wide`'s first slot, 100, for
+    /// `Cell`'s 2.
+    // spec: vm.machine.stale-copies-freed
+    fn a_copy_keyed_on_a_reclaimed_id_is_freed(lowering) {
         let (mut interpreter, class) = load_customizing(ONE_MIXIN_OVER_TWO_BASES, lowering);
         let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         // Both bases' applications minted before either `Cell`'s, and the
         // ids that died before collected, so that `Cell` over `Narrow`
-        // takes the smallest free id, which `Cell` over `Wide` would take
-        // were it freed (`DispatchIdAllocator::mint`).
+        // takes the smallest free id, which its death frees for `Cell`
+        // over `Wide` to take (`DispatchIdAllocator::mint`).
         assert_eq!(send_unary(&mut interpreter, &subject, "bases"), 0);
         interpreter.collect_now();
         for _ in 0..3 {
             let cell = class_answered(&mut interpreter, &subject, "narrow");
-            assert_eq!(sum_of(&mut interpreter, &subject, &cell), 200);
-        }
-        let statistics_before = interpreter.jit_statistics();
-        interpreter.collect_now();
-        for _ in 0..3 {
-            let cell = class_answered(&mut interpreter, &subject, "narrow");
-            assert_eq!(sum_of(&mut interpreter, &subject, &cell), 200);
-        }
-        let statistics_after = since(interpreter.jit_statistics(), statistics_before);
-        if counts_the_copies() {
-            assert_eq!(statistics_after.invalidated_copies, 0, "{statistics_after:?}");
-            assert_eq!(statistics_after.optimized_bodies, 0, "{statistics_after:?}");
+            assert_eq!(send_unary(&mut interpreter, &cell, "sum"), 200);
         }
         interpreter.collect_now();
         let expected_of_the_new_class = 200;
         for _ in 0..3 {
             let cell = class_answered(&mut interpreter, &subject, "wide");
             assert_eq!(
-                sum_of(&mut interpreter, &subject, &cell),
+                send_unary(&mut interpreter, &cell, "sum"),
                 expected_of_the_new_class
             );
         }

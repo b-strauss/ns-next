@@ -94,7 +94,7 @@ first.
 | The profile's findings -- the guarded nested-class stub for private and `super` chains; row stubs and optimized nodes for `nil`, `true` and `false`'s `=`, `==`, a Symbol's `=`, the sizes, a String's `at:` and the `SmallInteger` bit operations, `\` and `abs`; the initializer cell, polymorphic up to four records and megamorphic beyond, a record walking the irregular levels it read and verifying the clauses; each String, Symbol, `LargeInteger` and boxed `Float` literal made once in the literal table; blocks with temporaries inlined and split at their fallback paths; the supertype display inline in the application id table's rows; the cage, every region machine code reads at a fixed offset of one aligned reservation at a random base; on-stack replacement into the normal optimized copy at a loop's head, and a reified frame into its copy's optimized twin, compiled from the plan the copy keeps; and an inlined block's temporaries dead outside the stretches each body records, its inlined lifetimes, which the collector's pre-pass nils and the decoder holds every image's reads to -- CD 8.1 times, DeltaBlue 3.6 times and Richards 3.1 times faster, -48.6% on the geometric mean of the Are We Fast Yet programs, nothing slower | Complete | 2026-12-06 | [profile-findings](superpowers/plans/2026-12-03-1000-profile-findings.md) |
 | The open work as issue files -- 408 issue files under `docs/issues/`, each an item of the former open-work list or, issues 404 to 408, one the design documents left open beside it, checked and indexed by `cargo xtask issues`; the road in `docs/ROADMAP.md`; the design documents' planned sections moved into their issues, a design decided with the user but not built staying in its document and naming its issue, each mechanism naming its issues in an `Open:` paragraph; the skills that file, work on and close an issue | Complete | 2026-12-06 | [open-work-as-issue-files](superpowers/plans/2026-12-06-1830-open-work-as-issue-files.md) |
 | The allocating row stubs -- `Array new:` of a size from 0 to 253 and `String`'s `,` of a result of at most 253 words allocated in eden by row stubs, `Array new:` an optimized node too, a builtin class's accessor its class's machine word, a full eden an exit and no trap, and a decline of `Array new:` recorded at its site -- Storage 66.6%, Havlak 13.4%, DeltaBlue 12.9% and CD 6.3% faster | Complete | 2026-12-07 | [allocating-row-stubs](superpowers/plans/2026-12-07-0900-allocating-row-stubs.md) |
-| Copies across a reclamation, and a trap's repeat per copy -- a full collection keeping every application a live optimized copy names, so that a nested class's application, made per enclosing object, keeps its id and its copies; a trap counted as a repeat only where its own copy trapped before -- Havlak 8.8% faster | Complete | 2026-12-07 | — |
+| Copies across a reclamation, and a trap's repeat per copy -- a full collection keeping every application a live optimized copy relied on once the copy's key lives without it, so that a nested class's application, made per enclosing object, keeps its id and the copies that tested it; a trap counted as a repeat only where its own copy trapped before -- Havlak 8.8% faster | Complete | 2026-12-07 | — |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9770,18 +9770,20 @@ findings, taken into machine code by the user's decisions E1 to E6 of
 Branch `feature/copies-across-reclamation`, no plan: issues 414 and 412,
 the performance issues the allocating row stubs left.
 
-- **A live copy keeps the applications it names**
+- **A copy whose key lives keeps what it relied on**
   ([execution.md](design/execution.md), "Invalidation";
   [object-model.md](design/object-model.md), "An application has two
-  ids"; decided with the user 2026-12-07): a full collection counts the
-  key's receiver and entered application of every live optimized copy,
-  and every application it relied on, live (`jit::copied_applications`),
-  as it names the code ids a copy inlined. Havlak's `Dictionary` copies,
-  whose type-case arms test the guard of `IdentityEntry`'s application,
-  made per dictionary, were freed by each of its full collections and
-  compiled again; the next dictionary now finds the application in the
-  application cache under its old id. `forget_freed_copies` drops only
-  the rows and requests of reclaimed keys, none of which has a copy.
+  ids"; decided with the user 2026-12-07, the fixpoint after the final
+  review): once a live customized copy's receiver and entered
+  application live, a full collection counts every application the copy
+  relied on live too, until no further key comes alive
+  (`jit::copied_applications`). Havlak's `Dictionary` copies, keyed by
+  `IdentityDictionary`, whose type-case arms test the guard of
+  `IdentityEntry`'s application, made per dictionary, were freed by
+  each of its full collections and compiled again; the next dictionary
+  now finds the application in the application cache under its old id.
+  A copy never roots its own key, so a dropped module with optimized
+  code is reclaimed as before.
 - **A trap is a repeat only where its own copy trapped before**
   ([execution.md](design/execution.md), "Guards and traps"): each
   installed copy keeps the sites it trapped at

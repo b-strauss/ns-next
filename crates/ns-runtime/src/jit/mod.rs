@@ -406,8 +406,9 @@ pub struct JitStatistics {
     pub refused_for_good: u64,
     /// Optimized copies freed because what they were compiled against
     /// changed: the copies keyed on an application an install rebuilt
-    /// (`invalidate_applications`), every copy whose recorded dependencies
-    /// an install or a slide changed (`CopyDependencies`), every
+    /// (`invalidate_applications`) or whose id a full collection reclaimed
+    /// (`forget_freed_copies`), every copy whose recorded dependencies an
+    /// install, a reclaim or a slide changed (`CopyDependencies`), every
     /// copy at a bulk forward
     /// (`invalidate_all_optimized`), and those the invalidate stress mode's
     /// rounds free (`invalidate_optimized_for_stress`). Neither a trap nor
@@ -3700,9 +3701,8 @@ pub(crate) struct OptimizedMetadata;
 /// what the copy holds instead of relying on -- its inlined bodies' code
 /// ids, which a full collection keeps named while it lives -- never
 /// changes under it.
-/// Its key's applications are not repeated here: an install frees a copy
-/// keyed on one it rebuilt (`invalidate_applications`), and a full
-/// collection keeps them as it keeps these (`copied_applications`).
+/// Its key's applications are not repeated here: the key's own rules free
+/// a copy keyed on one (`invalidate_applications`, `forget_freed_copies`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct CopyDependencies {
     /// The instances guard of every application an arm or a customized
@@ -3715,12 +3715,13 @@ pub(crate) struct CopyDependencies {
     /// removing or adding a method anywhere on that chain -- an override
     /// below the definer included -- rebuilds the receiver's application,
     /// and an edit of any other class none of these
-    /// (`invalidate_applications`). A full collection keeps every one
-    /// while the copy lives (`copied_applications`): the id freed would be
-    /// minted again for another application, which a type-case would take
-    /// for the dead one, and an application that lost its last class
-    /// object -- a nested class's, made per enclosing object -- is found
-    /// again in the application cache by the next class object made.
+    /// (`invalidate_applications`). A full collection that frees one
+    /// mints it again for another application, which a type-case would
+    /// take for the dead one (`forget_freed_copies`); it frees none while
+    /// the copy's key lives without the copy (`copied_applications`), so
+    /// that an application that lost its last class object -- a nested
+    /// class's, made per enclosing object -- is found again in the
+    /// application cache by the next class object made.
     pub(crate) applications: Vec<DispatchId>,
     /// Every inlined body's code id, a method's or a block's, by which the
     /// copy's interrupt points name its scopes
@@ -10678,6 +10679,25 @@ fn invalidate_dependent_copies(
     armed
 }
 
+/// Records in `carried`, what a full collection carries of each body's
+/// budget to the id it has after it (`budgets_before_collection`), the
+/// arming each body of `armed` was given in the collection, or the
+/// collection would arm a body whose id it frees with what was left
+/// before.
+#[cfg(ns_jit)]
+fn carry_armings(
+    mutator: &Mutator<'_>,
+    armed: Vec<(Rc<CompiledCode>, u8)>,
+    carried: &mut IdentityMap<usize, i64>,
+) {
+    for (code, version) in armed {
+        carried.insert(
+            Rc::as_ptr(&code) as usize,
+            optimization_budget_after(mutator.jit.optimization_budget, version),
+        );
+    }
+}
+
 /// Frees every customized copy whose key names one of `rebuilt` -- the
 /// instances ids of the applications an install replaced
 /// (`Mutator::commit_install`) -- as its receiver's or its entered
@@ -10979,20 +10999,26 @@ impl JitState {
 }
 
 /// Drops every key's row whose receiver's or entered application's id a
-/// full collection reclaimed (`Mutator::reclaim_ids`), with every pending
-/// request for it: the id is minted again for another application, of
-/// another layout, which must meet nothing the row says of the dead one --
-/// a refusal that would block the new key for good, a version that would
-/// hold back its first copy, the level and the application word its cells
-/// and dispatching rows would match it by. No such row has a copy: a live
-/// copy names its key's applications and every application it relied on,
-/// which the collection therefore kept (`copied_applications`). Run in
-/// the collection, between marking and compaction, where nothing runs; it
-/// allocates nothing and moves nothing. A body whose pending request it
+/// full collection reclaimed (`Mutator::reclaim_ids`), with its copy and
+/// every pending request for it: the id is minted again for another
+/// application, of another layout, which must meet neither the copy nor
+/// what the row says of the dead one -- a refusal that would block the
+/// new key for good, a version that would hold back its first copy, the
+/// level and the application word its cells and dispatching rows would
+/// match it by. A copy whose key lives keeps every application it relied
+/// on (`copied_applications`), so a customized copy is freed here only
+/// with its key's application, and an uncustomized one with an
+/// application it relied on.
+/// Run in the collection, between marking and compaction, where nothing
+/// runs; it allocates nothing and moves nothing. No version is raised:
+/// the row it would be raised in is gone. A body whose pending request it
 /// dropped has its parked budget armed afresh at the plain wait
 /// (`rearm_after_dropped_requests`), and `carried`, what the collection
 /// carries of each body's budget to the id it has after it
-/// (`budgets_before_collection`), takes the arming too.
+/// (`budgets_before_collection`), takes the arming too. Every copy whose
+/// dependencies name a reclaimed id (`CopyDependencies::applications`)
+/// is freed as well, its key's row staying, and its body's budget armed
+/// as an invalidation arms it, which `carried` takes too.
 #[cfg(ns_jit)]
 pub(crate) fn forget_freed_copies(
     mutator: &mut Mutator<'_>,
@@ -11012,25 +11038,43 @@ pub(crate) fn forget_freed_copies(
         .map(|(code, _)| (code, 0))
         .collect();
     rearm_after_dropped_requests(mutator, dropped, Some(carried));
-    debug_assert!(
-        mutator.jit.copies_depending_on(&freed.guards).is_empty(),
-        "internal: a full collection reclaimed an application a live copy relied on"
-    );
+    let mut entries = Vec::new();
     for code in mutator.jit.customized_codes() {
-        debug_assert!(
-            code.jit
-                .copies
-                .borrow()
-                .iter()
-                .all(|copy| copy.body == NO_BODY || !stale(copy.key)),
-            "internal: a full collection reclaimed a live copy's key"
-        );
+        let keys: Vec<CustomizationKey> = code
+            .jit
+            .copies
+            .borrow()
+            .iter()
+            .map(|copy| copy.key)
+            .filter(|key| stale(*key))
+            .collect();
+        for key in keys {
+            invalidate_copy(
+                mutator,
+                &code,
+                Some(key),
+                InvalidationCause::ReclaimedId,
+                &mut entries,
+            );
+        }
         code.jit.copies.borrow_mut().retain(|copy| !stale(copy.key));
     }
+    // A type-case's arm tests a guard the collection mints again for
+    // another application, which would run the inlined callee of the dead
+    // one: its copy goes too, its key's row staying.
+    let dependent = mutator.jit.copies_depending_on(&freed.guards);
+    let armed = invalidate_dependent_copies(
+        mutator,
+        dependent,
+        InvalidationCause::ReclaimedId,
+        &mut entries,
+    );
+    carry_armings(mutator, armed, carried);
     mutator
         .jit
         .customized
         .retain(|code| code.upgrade().is_some_and(|code| code.jit.has_copies()));
+    refresh_cells_entering(mutator, entries);
 }
 
 /// The code ids every live copy of optimized code inlined
@@ -11053,37 +11097,49 @@ pub(crate) fn inlined_code_ids(mutator: &Mutator<'_>) -> Vec<CodeId> {
     code_ids
 }
 
-/// The guards of every application a live copy of optimized code names
-/// -- its key's receiver and entered application and every application
-/// it relied on (`CopyDependencies::applications`) -- which a full
-/// collection keeps beside the applications the heap names
-/// (`Mutator::reclaim_ids`). A nested class's class object is made per
-/// enclosing object, so its application loses its last class object
-/// whenever no instance of the enclosing class lives, though the program
-/// makes the next one at once; kept, it is found again in the
-/// application cache under its id, and the copy runs on instead of being
-/// freed and compiled again (`docs/design/execution.md`,
-/// "Invalidation"). A copy keeps them only while it lives: an install or
-/// a compaction of the zone that frees it lets the next full collection
-/// reclaim them.
+/// What a live customized copy of optimized code names: its key's
+/// receiver and entered application, and every application it relied on
+/// (`CopyDependencies::applications`), all by their guards.
+pub(crate) struct CopiedApplications {
+    pub(crate) receiver: DispatchId,
+    pub(crate) entered: DispatchId,
+    pub(crate) relied_on: Vec<DispatchId>,
+}
+
+/// What every live customized copy names, which a full collection keeps
+/// once the copy's key lives without it (`Mutator::reclaim_ids`). A
+/// nested class's class object is made per enclosing object, so its
+/// application loses its last class object whenever no instance of the
+/// enclosing class lives, though the program makes the next one at once:
+/// kept, it is found again in the application cache under its id, and a
+/// copy whose type-case arm tests it runs on instead of being freed and
+/// compiled again (`docs/design/execution.md`, "Invalidation"). Only a
+/// key that lives without the copy roots what it relied on: the copy's
+/// entered application holds the mixin whose tree holds the copy's own
+/// body, so a copy rooting its own key would keep a dead module alive
+/// until a compaction of the zone freed it. A copy without a key, a
+/// body's one uncustomized copy, roots nothing.
 #[cfg(ns_jit)]
-pub(crate) fn copied_applications(mutator: &Mutator<'_>) -> Vec<DispatchId> {
-    let mut guards = Vec::new();
-    for body in &mutator.jit.bodies {
-        if !body.free && body.tier == Tier::Optimized {
-            guards.extend_from_slice(&body.dependencies.applications);
-            if let Some(key) = body.key {
-                guards.push(key.receiver);
-                guards.push(key.entered);
-            }
-        }
-    }
-    guards
+pub(crate) fn copied_applications(mutator: &Mutator<'_>) -> Vec<CopiedApplications> {
+    mutator
+        .jit
+        .bodies
+        .iter()
+        .filter(|body| !body.free && body.tier == Tier::Optimized)
+        .filter_map(|body| {
+            let key = body.key?;
+            Some(CopiedApplications {
+                receiver: key.receiver,
+                entered: key.entered,
+                relied_on: body.dependencies.applications.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Without a JIT no copy names an application.
 #[cfg(not(ns_jit))]
-pub(crate) fn copied_applications(_mutator: &Mutator<'_>) -> Vec<DispatchId> {
+pub(crate) fn copied_applications(_mutator: &Mutator<'_>) -> Vec<CopiedApplications> {
     Vec::new()
 }
 

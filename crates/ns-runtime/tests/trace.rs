@@ -1811,13 +1811,13 @@ const ONE_MIXIN_OVER_TWO_BASES: &str = indoc! {"
     ) : ()
 "};
 
-/// A full collection after `Cell` over `Narrow`'s last class object died
-/// invalidates no copy: the copies keyed on the application keep it, so
-/// that its id is not reclaimed and no `deoptimize` event says
-/// `reclaimed-id`.
-// spec: vm.heap.id-reclaimed-only-when-unnamed
+/// A full collection that reclaims `Cell` over `Narrow`'s application
+/// frees the copies keyed on its dispatch id, and the invalidation names
+/// the key's class as it was before the id was freed -- never `#<id>`,
+/// which the flush after the collection would find for an id no
+/// application holds.
 #[test]
-fn a_full_collection_invalidates_no_live_copy() {
+fn a_reclaimed_id_s_invalidation_names_its_class() {
     let module = ns_syntax::parse(ONE_MIXIN_OVER_TWO_BASES).expect("parse");
     let resolved = ns_runtime::resolve(
         module,
@@ -1891,7 +1891,21 @@ fn a_full_collection_invalidates_no_live_copy() {
             )
         })
         .collect();
-    assert!(reclaimed.is_empty(), "{events:?}");
+    assert!(
+        reclaimed.iter().any(|event| matches!(
+            &event.kind,
+            TraceEventKind::Invalidated { key: Some(key), .. } if key == "Subject/Box.Cell"
+        )),
+        "{events:?}"
+    );
+    for event in reclaimed {
+        let TraceEventKind::Invalidated { key, entered, .. } = &event.kind else {
+            unreachable!("filtered to invalidations");
+        };
+        for name in key.iter().chain(entered) {
+            assert!(!name.starts_with('#'), "{events:?}");
+        }
+    }
 }
 
 /// The JIT switched off after `ABANDONING`'s `step:` was abandoned refuses

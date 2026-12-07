@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-12-07
 closed: 2026-12-07
-resolution: "Closed by the branch feature/copies-across-reclamation: a full collection counts every application a live optimized copy names -- its key's and those it relied on -- live (`jit::copied_applications`), so the per-dictionary `IdentityEntry` application its `Dictionary` copies' type-case arms test is found again in the application cache and the copies run on; Havlak 8.8% faster, no `reclaimed-id` invalidation left (execution.md, \"What keeping the copies' applications moved\")"
+resolution: "Closed by the branch feature/copies-across-reclamation: once a live customized copy's key lives, a full collection counts every application the copy relied on live too, to a fixpoint (`jit::copied_applications`), so the per-dictionary `IdentityEntry` application its `Dictionary` copies' type-case arms test is found again in the application cache and the copies run on; Havlak 8.8% faster, no `reclaimed-id` invalidation left (execution.md, \"What keeping the copies' applications moved\")"
 origin: "The allocating row stubs' bisect of Havlak's 1.35% step, 2026-12-07, branch feature/allocating-row-stubs; sent here by the user"
 related: [255, 412]
 ---
@@ -94,10 +94,22 @@ names -- its key's receiver and entered application and every application
 it relied on -- as it already keeps the code ids it inlined. The next
 dictionary's `IdentityEntry` then finds the kept application in the
 application cache, keyed by its mixin and its superclass's application,
-under its old id. Rejected: the application cache holding every
-application while its mixin is current, which would undo the weak table
-of applications and need a rule for obsolete trees; and compiling a freed
-copy again without waiting, which keeps the compiles.
+under its old id. The branch's final review found that a copy rooting its
+own key keeps the module its body lives in: the entered application holds
+the mixin, whose tree holds the body. Loading, optimizing and dropping a
+one-class module a thousand times left 2,096 mixin rows, 1,096
+applications and 3,000 code ids where `master` keeps 133, 134 and none,
+freed only once the code zone filled. Decided with the user the same day:
+a copy roots what it relied on only once its key lives without it,
+iterated to a fixpoint; a dropped module is reclaimed as on `master`, and
+Havlak's copies, keyed by `IdentityDictionary`, which `Som`'s class object
+keeps, still keep `IdentityEntry`'s application. A copy keyed on a class
+made per instance, and a body's uncustomized copy, still go with an
+application that loses its last class object. Rejected: the application
+cache holding every application while its mixin is current, which would
+undo the weak table of applications and need a rule for obsolete trees;
+and compiling a freed copy again without waiting, which keeps the
+compiles.
 
 Measured, three pinned release builds a side, with issue 412's change
 on the same branch: Havlak 289.89 ms on `master` against 264.28 ms, 8.8%

@@ -145,9 +145,9 @@ Rust 1.100.0, edition 2024, seven crates:
   `heap/optimized_copies.rs`; its own slots read at fixed offsets, a
   site the caches' executed and trapped bits say never ran a guard that
   traps, a copy that keeps trapping or exiting retired with its version
-  raised, past the last compiled without traps, and the copies an edit
-  or a bulk forward makes stale freed at once, a full collection keeping
-  every application a live copy names; and
+  raised, past the last compiled without traps, and the copies an edit,
+  a bulk forward or a reclaimed id makes stale freed at once, a full
+  collection keeping what a copy whose key lives relied on; and
   inlining: a plan over a tree of snapshots of the body and its callees
   (`tree.rs`, `plan.rs`), a cached send a type-case of inlined callees,
   accessors, quick methods, `==`, `class`, indexed access and tagged
