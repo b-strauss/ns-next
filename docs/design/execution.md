@@ -10268,38 +10268,71 @@ storage is the one send- and object-heavy program still near CPython.
 
 ### What keeping the copies' applications moved
 
-**Measured 2026-12-07, Havlak alone, the change against `master`
-(`766e7bc8`)** -- built before `forget_freed_copies` lost the freeing
-it no longer reaches, the same code in a release build -- by the `measuring-performance` skill's
-protocol: three pinned release builds a side, a, b and c laid out as
-there, the code zones at the same three paddings on both sides; three
-rounds in one sitting, the two sides' order reversed each round, every
-process held to the eight performance cores (the mask `0xC03C03`) from
-its start, `bench --iterations 3`. Each cell is a build's median of the
-three rounds' medians, in milliseconds.
+**Measured 2026-12-07, `a61f45f3` against `master` (`766e7bc8`)**, the
+branch's two changes -- a live copy keeping the applications it names
+("Invalidation") and a trap counted as a repeat only where its own copy
+trapped before ("Guards and traps") -- by the `measuring-performance`
+skill's final protocol: three pinned release builds a side, a, b and c
+laid out as there, the code zones at the same three paddings on both
+sides, built without debug information, so that `vm::run`'s spans were
+not read (neither change touches the send's path). Three rounds in one
+sitting, the two sides' order reversed each round, every process held
+to the eight performance cores (the mask `0xC03C03`) from its start;
+`--iterations 3` for CD, Havlak, Mandelbrot, NBody and DeltaBlue and
+`--iterations 8` for the rest. Each cell is a side's medians per build
+pooled by geometric mean, in milliseconds; "Apart" says whether the
+three builds of one side all lie beyond the other's.
 
-| Build | `master` | Branch |
-|---|---|---|
-| a | 291.57 | 266.96 |
-| b | 294.12 | 268.58 |
-| c | 293.18 | 264.09 |
-| Pooled | 292.96 | 266.54 |
+| Source | `master` | Branch | Change | Apart |
+|---|---|---|---|---|
+| CD | 303.829 | 302.570 | -0.41% | no |
+| DeltaBlue | 37.295 | 37.038 | -0.69% | no |
+| Havlak | 289.887 | 264.282 | -8.83% | yes |
+| Mandelbrot | 430.044 | 429.681 | -0.08% | no |
+| NBody | 248.500 | 248.588 | +0.04% | no |
+| Bounce | 0.077 | 0.078 | +1.92% | no |
+| DeltaBlueTon80 | 1.233 | 1.230 | -0.25% | no |
+| Json | 1.183 | 1.187 | +0.39% | no |
+| List | 0.058 | 0.057 | -1.83% | no |
+| Permute | 0.071 | 0.071 | +0.45% | no |
+| Queens | 0.072 | 0.072 | +0.47% | no |
+| Richards | 3.118 | 3.139 | +0.66% | no |
+| RichardsTon80 | 0.439 | 0.435 | -0.76% | no |
+| Sieve | 0.094 | 0.095 | +0.17% | no |
+| Storage | 0.147 | 0.149 | +0.82% | no |
+| Towers | 0.098 | 0.100 | +1.82% | yes |
+| `bench_block_loop.ns` | 1.508 | 1.502 | -0.37% | no |
+| `bench_block.ns` | 0.330 | 0.277 | -16.14% | no |
+| `bench_loop.ns` | 0.080 | 0.081 | +0.56% | no |
+| `bench_megamorphic.ns` | 0.257 | 0.263 | +2.34% | no |
+| `bench_recursion.ns` | 0.466 | 0.520 | +11.47% | no |
+| `bench_running_maximum.ns` | 4.239 | 4.271 | +0.76% | no |
+| `bench_send.ns` | 0.078 | 0.077 | -1.25% | no |
+| `bench_signal.ns` | 17.546 | 17.259 | -1.63% | yes |
+| `bench_while.ns` | 3.235 | 3.233 | -0.08% | no |
 
-**Havlak 9.0% faster**, no build of one side within 20 ms of the other's.
-On `master` a run of the program traced 54 `deoptimize` events with
-the cause `reclaimed-id`, each a copy of `Som`'s `Dictionary>>at:`,
-`at:put:`, `insertBucketEntry:value:hash:head:` or
-`transferEntries:` keyed by `IdentityDictionary`, 13 or 14 of each;
-on the branch none. The copies inline `IdentityEntry>>match:key:`
-behind a type-case arm on the guard of `IdentityEntry`'s application,
-whose class object is made per `IdentityDictionary`: a full collection
-that met no dictionary alive reclaimed the application, and every
-copy went with it to be compiled again at once ("Invalidation").
+**Havlak 8.8% faster, the geometric mean of the twenty-five sources
+0.52% faster.** Run once each with `--jit-statistics`, only two of the
+sixteen Are We Fast Yet programs count other traps, retirements or
+invalidations on the branch: Havlak frees no copy for a reclaimed id
+where `master` freed 102 in a run of `bench --iterations 1` -- copies of
+`Som`'s `Dictionary>>at:`, `at:put:`, `insertBucketEntry:value:hash:head:`
+and `transferEntries:` keyed by `IdentityDictionary`, whose type-case
+arms test the guard of `IdentityEntry`'s application, made afresh per
+dictionary ("Invalidation") -- and takes 5 traps and 2 retirements
+against 3 and 1, its copies living long enough to meet them; CD takes
+21 traps against 20, with the same 10 retirements. The other
+programs' differences are the builds': Towers, whose builds lie apart
+at +1.82%, takes no trap and no collection on either side, nor does
+`bench_recursion.ns`, whose +11.47% is one build's median falling
+on the slower of the two times its runs take (0.46 and 0.62 ms), as
+`master`'s build b's does for `bench_block.ns`'s -16.14%, whose two
+traps and two scavenges are the same on both sides.
 [Issue 414](../issues/0414-a-full-collection-that-reclaims-ids-frees-copies-the.md)
-measured the 1.35% one more such collection a sample cost; the
+had measured the 1.35% one more such collection a sample cost; the
 collections the program always made cost the rest.
-Not covered: the other Are We Fast Yet programs and the micro sources;
-the memory a copy's kept applications hold; Linux x64 and AArch64.
+Not covered: the memory a copy's kept applications hold; Linux x64 and
+AArch64.
 
 ## The trampoline
 
@@ -13670,7 +13703,7 @@ in `JitStatistics::invalidated_copies`:
   class object whenever no instance of the enclosing class lives, though
   the program makes the next one at once: the application cache then
   answers the kept application, under its old id, and the copy runs on.
-  Freeing the copy instead cost Havlak 9.3%, its `Dictionary` copies,
+  Freeing the copy instead cost Havlak 8.8%, its `Dictionary` copies,
   which inline `IdentityEntry>>match:key:` behind a type-case arm on the
   per-dictionary `IdentityEntry` application's guard, compiled again
   after each of its full collections ("What keeping the copies' applications

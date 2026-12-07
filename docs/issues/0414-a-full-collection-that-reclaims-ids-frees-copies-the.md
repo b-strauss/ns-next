@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-12-07
 closed: 2026-12-07
-resolution: "Closed by the branch feature/copies-across-reclamation: a full collection counts every application a live optimized copy names -- its key's and those it relied on -- live (`jit::copied_applications`), so the per-dictionary `IdentityEntry` application its `Dictionary` copies' type-case arms test is found again in the application cache and the copies run on; Havlak 9.0% faster, no `reclaimed-id` invalidation left (execution.md, \"What keeping the copies' applications moved\")"
+resolution: "Closed by the branch feature/copies-across-reclamation: a full collection counts every application a live optimized copy names -- its key's and those it relied on -- live (`jit::copied_applications`), so the per-dictionary `IdentityEntry` application its `Dictionary` copies' type-case arms test is found again in the application cache and the copies run on; Havlak 8.8% faster, no `reclaimed-id` invalidation left (execution.md, \"What keeping the copies' applications moved\")"
 origin: "The allocating row stubs' bisect of Havlak's 1.35% step, 2026-12-07, branch feature/allocating-row-stubs; sent here by the user"
 related: [255, 412]
 ---
@@ -99,9 +99,11 @@ application while its mixin is current, which would undo the weak table
 of applications and need a rule for obsolete trees; and compiling a freed
 copy again without waiting, which keeps the compiles.
 
-Measured, Havlak alone, three pinned release builds a side: 292.96 ms on
-`master` against 266.54 ms, 9.0% faster, no `reclaimed-id` invalidation
-left (execution.md, "What keeping the copies' applications moved").
+Measured, three pinned release builds a side, with issue 412's change
+on the same branch: Havlak 289.89 ms on `master` against 264.28 ms, 8.8%
+faster, the builds apart, no `reclaimed-id` invalidation left, and the
+twenty-five sources' geometric mean 0.52% faster (execution.md, "What
+keeping the copies' applications moved").
 
 ### Where
 
