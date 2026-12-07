@@ -3,8 +3,10 @@ title: "A full collection that reclaims ids frees copies the program compiles ag
 kind: performance
 areas: [jit, memory]
 priority: P2
-status: open
+status: closed
 opened: 2026-12-07
+closed: 2026-12-07
+resolution: "Closed by the branch feature/copies-across-reclamation: once a live customized copy's key lives, a full collection counts every application the copy relied on live too, to a fixpoint (`jit::copied_applications`), so the per-dictionary `IdentityEntry` application its `Dictionary` copies' type-case arms test is found again in the application cache and the copies run on; Havlak 8.8% faster, no `reclaimed-id` invalidation left (execution.md, \"What keeping the copies' applications moved\")"
 origin: "The allocating row stubs' bisect of Havlak's 1.35% step, 2026-12-07, branch feature/allocating-row-stubs; sent here by the user"
 related: [255, 412]
 ---
@@ -70,6 +72,50 @@ trace.
   speculation) could be compiled again without waiting for its budget.
 - **Weigh the cost.** What the reclamation itself costs a full collection is
   [issue 255](0255-what-reclamation-of-ids-costs-full-collection-is.md).
+
+**Cause found.** Traced on `master` (`766e7bc8`, `--trace=deoptimize`): one
+Havlak run frees 54 copies with the cause `reclaimed-id`, 13 or 14 of each of
+`Dictionary>>at:`, `at:put:`, `insertBucketEntry:value:hash:head:` and
+`transferEntries:`, all keyed by `IdentityDictionary`. The key is not what dies:
+`IdentityDictionary`'s application lives as long as `Som`'s class object. The
+copies are freed by their dependencies. They inline `IdentityEntry>>match:key:`
+behind a type-case arm on the guard of `IdentityEntry`'s application, whose
+class object is made per `IdentityDictionary`, as every nested class's is per
+enclosing object. A full collection that meets no dictionary alive finds no
+class object naming the application, reclaims it with its guard, and frees every
+copy whose arm tests the guard; the next dictionary is applied afresh under a
+new id, and the copies are compiled again. So the reading under "Not
+established" was right in kind: the ids are those of applications made per
+enclosing instance, and the copies keyed by `IdentityDictionary` are freed with
+them through their arms.
+
+Decided with the user 2026-12-07: a live copy keeps the applications it names --
+its key's receiver and entered application and every application it relied on --
+as it already keeps the code ids it inlined. The next dictionary's
+`IdentityEntry` then finds the kept application in the application cache, keyed
+by its mixin and its superclass's application, under its old id. The branch's
+final review found that a copy rooting its own key keeps the module its body
+lives in: the entered application holds the mixin, whose tree holds the body.
+Loading, optimizing and dropping a one-class module a thousand times left 2,096
+mixin rows, 1,096 applications and 3,000 code ids where `master` keeps 133, 134
+and none, freed only once the code zone filled. Decided with the user the same
+day: a copy roots what it relied on only once its key lives without it, iterated
+to a fixpoint; a dropped module is reclaimed as on `master` unless a copy whose
+key lives tested one of its classes in a type-case, which keeps that
+application, and with it the module, until the copy is freed; and Havlak's
+copies, keyed by `IdentityDictionary`, which `Som`'s class object keeps, still
+keep `IdentityEntry`'s application. A copy keyed on a class made per instance,
+and a body's uncustomized copy, still go with an application that loses its last
+class object. Rejected: the application cache holding every application while
+its mixin is current, which would undo the weak table of applications and need a
+rule for obsolete trees; and compiling a freed copy again without waiting, which
+keeps the compiles.
+
+Measured, three pinned release builds a side, with issue 412's change
+on the same branch: Havlak 289.89 ms on `master` against 264.28 ms, 8.8%
+faster, the builds apart, no `reclaimed-id` invalidation left, and the
+twenty-five sources' geometric mean 0.52% faster (execution.md, "What
+keeping the copies' applications moved").
 
 ### Where
 

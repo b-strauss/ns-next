@@ -60,7 +60,8 @@ impl Mutator<'_> {
         // what an activation was entered at, the application whose guard
         // an activation recorded -- a receiver forwarded under it must
         // never meet the guard reused -- and, transitively, superclass
-        // links and successors.
+        // links and successors; then what a live customized copy relied
+        // on, once its key lives without it.
         let rows = self.heap.application_rows();
         // The buffers of the last collection, emptied when it ended: a
         // collection at every safepoint, as the collect stress mode makes,
@@ -97,20 +98,46 @@ impl Mutator<'_> {
         );
         // None unless an install replaced an application: no lookup per row.
         let has_successors = self.heap.has_successors();
-        while let Some(index) = work.pop() {
-            let Some(flag) = live.get_mut(index.index()) else {
-                continue;
+        // And, once a live copy's key lives without it -- through what the
+        // heap names or what another such copy relied on -- every
+        // application the copy relied on, until no further key comes
+        // alive (`jit::copied_applications`).
+        let mut copies = crate::jit::copied_applications(self);
+        loop {
+            while let Some(index) = work.pop() {
+                let Some(flag) = live.get_mut(index.index()) else {
+                    continue;
+                };
+                if std::mem::replace(flag, true) {
+                    continue;
+                }
+                if let Some(application) = self.heap.application_ref(index)
+                    && let Some(superclass) = &application.superclass
+                {
+                    work.push(superclass.index());
+                }
+                if has_successors && let Some(successor) = self.heap.successor(index) {
+                    work.push(successor);
+                }
+            }
+            let heap = &self.heap;
+            let lives = |guard: DispatchId| {
+                heap.application_of_dispatch_id(guard)
+                    .is_some_and(|index| live.get(index.index()).copied().unwrap_or(false))
             };
-            if std::mem::replace(flag, true) {
-                continue;
-            }
-            if let Some(application) = self.heap.application_ref(index)
-                && let Some(superclass) = &application.superclass
-            {
-                work.push(superclass.index());
-            }
-            if has_successors && let Some(successor) = self.heap.successor(index) {
-                work.push(successor);
+            copies.retain(|copy| {
+                if !(lives(copy.receiver) && lives(copy.entered)) {
+                    return true;
+                }
+                work.extend(
+                    copy.relied_on
+                        .iter()
+                        .filter_map(|guard| heap.application_of_dispatch_id(*guard)),
+                );
+                false
+            });
+            if work.is_empty() {
+                break;
             }
         }
         if has_successors {
@@ -1030,6 +1057,81 @@ mod tests {
         });
     }
 
+    /// A module of one class whose `count` loops long enough to be
+    /// optimized: the copy keyed on `Hot`'s application, whose code lives
+    /// in the module's own tree.
+    #[cfg(all(ns_jit, debug_assertions))]
+    const HOT: &str = indoc! {"
+        Newspeak3
+        'Test'
+        class Hot = (
+        ) (
+          public count = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 2000] whileTrue: [
+              sum:: sum + index.
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
+
+    /// A module nothing names any more is reclaimed whole although a live
+    /// optimized copy of its own code is keyed on its class's application:
+    /// the copy roots what it relied on only once its key lives without it
+    /// (`jit::copied_applications`), and its entered application holds the
+    /// mixin whose tree holds the copy's body, so a copy rooting its own
+    /// key would keep the module until a compaction of the zone freed it.
+    /// Each round loads the module afresh, optimizes `count` and drops
+    /// everything; every row of each round's tree is free after its
+    /// collection.
+    #[cfg(all(ns_jit, debug_assertions))]
+    // spec: vm.heap.id-reclaimed-only-when-unnamed
+    #[test]
+    fn a_dead_module_with_optimized_code_is_reclaimed() {
+        let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        interpreter.set_jit_enabled(true);
+        interpreter.set_optimize_stress(true);
+        for _ in 0..3 {
+            let hot = load_into(&mut interpreter, HOT);
+            let instance = expect_ok(interpreter.instantiate(&hot, &[]), "a Hot");
+            let optimized_before = interpreter.jit_statistics().optimized_bodies;
+            for _ in 0..5 {
+                let answer = send(&mut interpreter, &instance, "count");
+                assert_eq!(integer(&mut interpreter, &answer), Some(1999 * 1000));
+            }
+            assert!(
+                interpreter.jit_statistics().optimized_bodies > optimized_before,
+                "count was optimized"
+            );
+            let hot_id = id_of(&mut interpreter, &hot);
+            let tree = interpreter.enter(|mutator| {
+                mutator
+                    .heap
+                    .module_trees()
+                    .into_iter()
+                    .find(|tree| tree.contains(&hot_id))
+                    .expect("the module has a tree")
+            });
+            drop((hot, instance));
+            interpreter.collect_now();
+            interpreter.enter(|mutator| {
+                for id in &tree {
+                    assert!(
+                        mutator.heap.mixin(*id).is_none(),
+                        "a row of the dead module's tree is free"
+                    );
+                }
+            });
+        }
+    }
+
     /// A host's `Rc` of a module's mixin keeps the whole tree's ids: the
     /// mixin answers its id after a collection nothing else survives, and
     /// its nested declaration the same one as before.
@@ -1611,6 +1713,12 @@ mod tests {
         // spec: vm.dispatch.freed-ids-scrubbed
         fn a_reused_guard_misses_every_cache_entry_of_its_old_application(lowering) {
             let (mut interpreter, class) = load_with(lowering, GUARDS);
+            // No optimized copy of `probe:`, `poly:` or `mega:`: one keyed
+            // on the live `Guards` would keep `A`'s application, whose
+            // type-case arm it tests, and with it the guard this reuses
+            // (`jit::copied_applications`).
+            // Off, it turns the deopt, invalidate and switch modes off too.
+            interpreter.set_optimize_stress(false);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "a Guards");
             let instance_of_a = send(&mut interpreter, &instance, "newA");
             let guard = interpreter.enter(|mutator| mutator.heap.dispatch_id(mutator.fetch(&instance_of_a)));

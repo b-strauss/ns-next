@@ -398,7 +398,7 @@ pub struct JitStatistics {
     /// `optimized_exits`, no trap, counted against no exit budget.
     pub eden_full_exits: u64,
     /// Optimized copies made not entrant for their traps (`count_trap`):
-    /// a second trap at a site, or `TRAP_LIMIT` traps of one copy.
+    /// a copy's second trap at one site, or `TRAP_LIMIT` traps of one copy.
     pub made_not_entrant: u64,
     /// Keys -- or a body's one uncustomized copy -- left in baseline code
     /// for good, their copy past `LAST_VERSION` made not entrant or
@@ -1528,6 +1528,15 @@ struct InstalledBody {
     /// and never its baseline code, whose slot counts the baseline's
     /// (`count_exit`). Unused for baseline code.
     exits: Cell<u32>,
+    /// The sites optimized code trapped at, each by its family's feedback
+    /// base and its index, which no slide moves while the code lives
+    /// (`invalidate_copies_of_moved_bases`): a second trap at one is a
+    /// check the copy expressed failing again, which retires it
+    /// (`count_trap`). The site's trapped bit cannot say so, since every
+    /// copy of the body or inlining it shares it, and a copy compiled while it
+    /// was clear expressed the check all the same. Empty for baseline
+    /// code.
+    trapped_sites: RefCell<Vec<(FeedbackBase, u32)>>,
     /// The bytes a compile of the body's optimized code needed, its
     /// alignment's slack included, when it last found no room; 0 if none
     /// did, as `JitSlot::needed` is the lean body's own and `twin_needed`
@@ -3708,7 +3717,12 @@ pub(crate) struct CopyDependencies {
     /// and an edit of any other class none of these
     /// (`invalidate_applications`). A full collection that frees one
     /// mints it again for another application, which a type-case would
-    /// take for the dead one (`forget_freed_copies`).
+    /// take for the dead one (`forget_freed_copies`); it frees none while
+    /// a customized copy's key lives without the copy
+    /// (`copied_applications`), so
+    /// that an application that lost its last class object -- a nested
+    /// class's, made per enclosing object -- is found again in the
+    /// application cache by the next class object made.
     pub(crate) applications: Vec<DispatchId>,
     /// Every inlined body's code id, a method's or a block's, by which the
     /// copy's interrupt points name its scopes
@@ -5806,6 +5820,7 @@ fn install_body(
         baseline,
         push_entry,
         exits: Cell::new(0),
+        trapped_sites: RefCell::new(Vec::new()),
         optimized_needed: 0,
         key: None,
         dispatching,
@@ -10396,9 +10411,10 @@ fn abandon_optimized(
 /// Counts a trap of the optimized code the innermost frame of an exit,
 /// `innermost`, ran, at a speculation resting on `site`: the site's
 /// trapped bit is set, so that the next compile gives it its slow path,
-/// and the copy is made not entrant (`retire_optimized`) when the site
-/// had trapped before -- the same speculation failed again, in code that
-/// will go on failing it -- or the copy's traps reach `TRAP_LIMIT`.
+/// and the copy is made not entrant (`retire_optimized`) when it had
+/// trapped at the site before (`InstalledBody::trapped_sites`) -- the
+/// same speculation failed again, in code that will go on failing it --
+/// or the copy's traps reach `TRAP_LIMIT`.
 /// Counted against no exit budget: a trap says the feedback has widened,
 /// not that the code exits where it must. Between entries only, as every
 /// retirement is.
@@ -10430,7 +10446,21 @@ fn count_trap(
     // A site past the family runs uncached and records nothing, as one of
     // a family without a range does, and its bit would be a neighbouring
     // family's: it reads as trapped before, as the snapshot reads it.
-    let trapped_before = site >= family_size || mutator.caches.note_trap(feedback_base, site);
+    // Otherwise the bit is set for every later compile, but it counts as a
+    // repeat only where this copy trapped before: a copy lays a trap only
+    // at a site whose bit was clear when it was compiled, so another copy's
+    // trap since says nothing of this copy's check.
+    let trapped_before = site >= family_size || {
+        let mut trapped_sites = body.trapped_sites.borrow_mut();
+        let known = trapped_sites.contains(&(feedback_base, site));
+        if !known {
+            trapped_sites.push((feedback_base, site));
+        }
+        known
+    };
+    if site < family_size {
+        mutator.caches.note_trap(feedback_base, site);
+    }
     let traps = code.jit.count_trap(copy);
     if (trapped_before || traps >= TRAP_LIMIT)
         && retire_optimized(mutator, &code, copy, RetireReason::Traps)
@@ -10976,12 +11006,16 @@ impl JitState {
 /// what the row says of the dead one -- a refusal that would block the
 /// new key for good, a version that would hold back its first copy, the
 /// level and the application word its cells and dispatching rows would
-/// match it by. Run in the collection, between marking and compaction,
-/// where nothing runs; it allocates nothing and moves nothing. No version
-/// is raised: the row it would be raised in is gone. A body whose pending
-/// request it dropped has its parked budget armed afresh at the plain
-/// wait (`rearm_after_dropped_requests`), and `carried`, what the
-/// collection carries of each body's budget to the id it has after it
+/// match it by. A copy whose key lives keeps every application it relied
+/// on (`copied_applications`), so a customized copy is freed here only
+/// with its key's application, and an uncustomized one with an
+/// application it relied on.
+/// Run in the collection, between marking and compaction, where nothing
+/// runs; it allocates nothing and moves nothing. No version is raised:
+/// the row it would be raised in is gone. A body whose pending request it
+/// dropped has its parked budget armed afresh at the plain wait
+/// (`rearm_after_dropped_requests`), and `carried`, what the collection
+/// carries of each body's budget to the id it has after it
 /// (`budgets_before_collection`), takes the arming too. Every copy whose
 /// dependencies name a reclaimed id (`CopyDependencies::applications`)
 /// is freed as well, its key's row staying, and its body's budget armed
@@ -11062,6 +11096,52 @@ pub(crate) fn inlined_code_ids(mutator: &Mutator<'_>) -> Vec<CodeId> {
         }
     }
     code_ids
+}
+
+/// What a live customized copy of optimized code names: its key's
+/// receiver and entered application, and every application it relied on
+/// (`CopyDependencies::applications`), all by their guards.
+pub(crate) struct CopiedApplications {
+    pub(crate) receiver: DispatchId,
+    pub(crate) entered: DispatchId,
+    pub(crate) relied_on: Vec<DispatchId>,
+}
+
+/// What every live customized copy names, which a full collection keeps
+/// once the copy's key lives without it (`Mutator::reclaim_ids`). A
+/// nested class's class object is made per enclosing object, so its
+/// application loses its last class object whenever no instance of the
+/// enclosing class lives, though the program makes the next one at once:
+/// kept, it is found again in the application cache under its id, and a
+/// copy whose type-case arm tests it runs on instead of being freed and
+/// compiled again (`docs/design/execution.md`, "Invalidation"). Only a
+/// key that lives without the copy roots what it relied on: the copy's
+/// entered application holds the mixin whose tree holds the copy's own
+/// body, so a copy rooting its own key would keep a dead module alive
+/// until a compaction of the zone freed it. A copy without a key, a
+/// body's one uncustomized copy, roots nothing.
+#[cfg(ns_jit)]
+pub(crate) fn copied_applications(mutator: &Mutator<'_>) -> Vec<CopiedApplications> {
+    mutator
+        .jit
+        .bodies
+        .iter()
+        .filter(|body| !body.free && body.tier == Tier::Optimized)
+        .filter_map(|body| {
+            let key = body.key?;
+            Some(CopiedApplications {
+                receiver: key.receiver,
+                entered: key.entered,
+                relied_on: body.dependencies.applications.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Without a JIT no copy names an application.
+#[cfg(not(ns_jit))]
+pub(crate) fn copied_applications(_mutator: &Mutator<'_>) -> Vec<CopiedApplications> {
+    Vec::new()
 }
 
 /// A debug build's check, after a full collection freed the code ids
