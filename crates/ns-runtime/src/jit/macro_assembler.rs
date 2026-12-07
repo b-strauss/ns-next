@@ -5814,10 +5814,11 @@ mod encoding_tests {
     }
 
     /// The floating-point registers templates and nodes compute in are
-    /// ones every convention has its callee clobber, so that the entry
-    /// stub, which saves no vector register, owes the host none: Win64's
-    /// `xmm6`-`xmm15` and AAPCS64's `d8`-`d15` are preserved, so none of
-    /// them may be among them.
+    /// ones every convention has its callee clobber -- none of Win64's
+    /// `xmm6`-`xmm15` or AAPCS64's `d8`-`d15` -- since no float value
+    /// lives in a scratch register across a leaf call, so that the
+    /// host-preserved registers, which survive one, stay free for the
+    /// values that must.
     #[test]
     fn float_scratch_registers_are_volatile_under_every_convention() {
         use ns_assembler::aarch64::{D8, D15};

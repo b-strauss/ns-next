@@ -363,8 +363,8 @@ pub(crate) fn decode_exit(block: &EntryBlock, kind: u64) -> MachineExit {
 
 /// The entry stub: a function of `abi`'s C calling convention taking the
 /// block's address, as `CodeZone::enter` calls it. It saves every
-/// general-purpose register the convention has its callee preserve and
-/// every float register (`Roles::host_preserved_floats`: Win64's `xmm6`
+/// general-purpose and every float register the convention has its callee
+/// preserve (`Roles::host_preserved_floats`: Win64's `xmm6`
 /// to `xmm15` whole, AAPCS64's `d8` to `d15`), so a body may use them all
 /// (`r[vm.machine.host-float-registers-preserved]`); pins the roles from
 /// the block; saves the stack
@@ -1068,7 +1068,10 @@ mod host_float_tests {
 
     fn aarch64_accesses(assembled: &Assembled) -> Accesses {
         use yaxpeax_arch::{Decoder, U8Reader};
-        use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction};
+        use yaxpeax_arm::armv8::a64::{InstDecoder, Instruction, Opcode, Operand, SIMDSizeCode};
+
+        /// The stack pointer's number as a memory operand's base.
+        const STACK_POINTER: u16 = 31;
 
         let mut accesses = Accesses {
             stores: Vec::new(),
@@ -1081,28 +1084,30 @@ mod host_float_tests {
             decoder
                 .decode_into(&mut instruction, &mut U8Reader::new(word))
                 .expect("every word decodes");
-            let text = instruction.to_string();
-            let Some((mnemonic, rest)) = text.split_once(" d") else {
+            // Only a memory access of a float register is a save or a
+            // restore; any other float instruction is no concern here.
+            let accessed = match instruction.opcode {
+                Opcode::STR | Opcode::STUR => &mut accesses.stores,
+                Opcode::LDR | Opcode::LDUR => &mut accesses.loads,
+                Opcode::STP | Opcode::LDP => {
+                    assert!(
+                        !matches!(instruction.operands[0], Operand::SIMDRegister(..)),
+                        "a float register saved in pairs: {instruction}"
+                    );
+                    continue;
+                }
+                _ => continue,
+            };
+            let Operand::SIMDRegister(size, number) = instruction.operands[0] else {
                 continue;
             };
-            let Some((number, address)) = rest.split_once(", [sp") else {
-                panic!("a float register accessed off the stack: {text}");
+            assert_eq!(size, SIMDSizeCode::D, "the d view saved: {instruction}");
+            let register = FloatRegister(u8::try_from(number).expect("a float register"));
+            let Operand::RegPreIndex(STACK_POINTER, displacement, false) = instruction.operands[1]
+            else {
+                panic!("a float register accessed other than at the stack pointer: {instruction}");
             };
-            let register = FloatRegister(number.parse().expect("a d register"));
-            let displacement = address
-                .trim_end_matches(']')
-                .trim_start_matches(", #")
-                .trim_start_matches("0x");
-            let displacement = if displacement.is_empty() {
-                0
-            } else {
-                i64::from_str_radix(displacement, 16).expect("a displacement")
-            };
-            match mnemonic {
-                "str" => accesses.stores.push((register, displacement)),
-                "ldr" => accesses.loads.push((register, displacement)),
-                _ => panic!("a float register saved otherwise: {text}"),
-            }
+            accessed.push((register, i64::from(displacement)));
         }
         accesses
     }
