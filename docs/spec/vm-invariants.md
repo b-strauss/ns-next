@@ -762,8 +762,11 @@ r[vm.heap.number-one-representation]
 Each integer and float has exactly one representation: an integer in the
 small-integer range is always immediate and never an arbitrary-size
 integer object, which is canonical (no zero top digit, zero never
-negative), and a finite float in the immediate range is never boxed; one
-function makes each kind of number from a computed one.
+negative), a finite float in the immediate range is never boxed, and
+every NaN a float object holds is the one canonical NaN, the quiet
+positive NaN with no payload, whatever payload its computation left; one
+function makes each kind of number from a computed one, and machine
+code's box of a float writes what that function writes.
 
 Protects:
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),

@@ -13975,8 +13975,9 @@ laid out only in a copy that speculates, at a site that never trapped
 each trap runs the send again, whose error the interpreter raises.
 At an `IntegerBinary`'s fallback send, where its test already failed,
 a `SmallInteger` row is its mixed operation alone. Two `NaN`s' sum
-carries the left operand's payload in machine code and LLVM's choice in
-the leaf; no program text depends on a `NaN`'s payload. A builtin
+carries the left operand's payload in machine code's register and
+LLVM's choice in the leaf, and the box makes either the canonical NaN
+("Floats in machine code"), so no program sees which. A builtin
 class's accessor is a `Node::BuiltinClass`, a simple node that loads the
 class's machine word (`BuiltinClassWord`, "The machine words" below),
 rewritten after every mover as `act` reads the builtin classes' table.
@@ -14786,7 +14787,9 @@ Oil's citations are to
    ([issue 220](../issues/0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md)).
    Rejected: pinning the leaf's operand order to SSE's, which leaves
    AArch64's machine code and the libm leaves apart or costs a branch in
-   every float operation there.
+   every float operation there. Built for `Mutator::new_float`, through
+   `Heap::allocate_float`, and for `box_float`, both writing
+   `CANONICAL_NAN_BITS` (`heap/value.rs`; "Floats in machine code").
 
 With the stage, the `mixed` `IntegerBinary` keeps its two ways apart up
 to their merge, the fast way's value a known `SmallInteger`
@@ -16765,7 +16768,11 @@ or more, and a result to box with eden full. The goldens under
   boxes any other through eden's bump (`box_float`), writing the
   `FloatHeader` and the `Float` class's `BuiltinClassWord` machine words
   as `Heap::allocate_float`
-  writes them, a new object's stores needing no barrier: Cog's
+  writes them, and for a NaN -- the double compared with itself,
+  unordered -- the canonical NaN's bits (`canonical_nan_bits`) instead
+  of the register's, as `allocate_float` writes them, so that no
+  payload an operation leaves reaches an object ("The optimizing JIT",
+  "Numbers", decision 7), a new object's stores needing no barrier: Cog's
   `genInstantiateFloatValue:into:scratchReg:scratchReg:mayFail:`
   (`:15911-15985`) and Maglev's `Float64ToTagged`, which allocates its
   heap number inline (`prior-art/v8/src/maglev/maglev-ir.cc:5982-5997`).
@@ -16779,7 +16786,8 @@ or more, and a result to box with eden full. The goldens under
 - **Four groups of rows.** Binary, a `Float` receiver's `+ - * /` and
   `< > <= >= =` with a `Float` or a `SmallInteger` argument; unary in
   an instruction or a few, `sqrt`, `negated` and `abs` (the sign bit
-  flipped or cleared, a NaN's payload kept), `isNaN`, `isFinite`,
+  flipped or cleared, a NaN's payload kept in the register and its box
+  the canonical NaN), `isNaN`, `isFinite`,
   `isInfinite`, `asInteger` and `SmallInteger>>asFloat`; the roundings,
   `floor`, `ceiling` and `truncated` by `roundsd` and `frintm`, `frintp`
   and `frintz`, and `rounded`, half away from zero, from the truncation
@@ -16835,9 +16843,7 @@ the runtime's hash tables do not hash with `crc32`;
 [issue 88](../issues/0088-whether-target-cpu-x86-64-v2-pays-on.md),
 whether `target-cpu=x86-64-v2` pays on the Rust side is unmeasured;
 [issue 89](../issues/0089-each-float-row-stub-carries-its-own-copy.md),
-each float row stub carries its own copy of the box and the return;
-[issue 220](../issues/0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md),
-a NaN's payload after arithmetic on two NaNs depends on the tier.
+each float row stub carries its own copy of the box and the return.
 
 ### The register cache
 

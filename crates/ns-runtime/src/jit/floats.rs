@@ -641,7 +641,10 @@ mod tests {
     use super::{Declines, FloatRegisters, emit};
     use crate::builtins::numbers::tower::{self, Operand};
     use crate::heap::machine_words::MachineWord;
-    use crate::heap::{Heap, Immediate, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, is_small_float_bits};
+    use crate::heap::{
+        CANONICAL_NAN_BITS, Heap, Immediate, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN,
+        is_small_float_bits,
+    };
     use crate::jit::float_operations::{FloatComparison, FloatOperation, FloatReceiver};
     use crate::jit::macro_assembler::{Abi, Roles};
     use crate::jit::stubs::testing::Machine;
@@ -1042,15 +1045,20 @@ mod tests {
         /// Whether `word`, an answer, is the value of `double`: its
         /// `SmallFloat64` word in the range, else a boxed `Float` just
         /// placed at eden's start with `FloatHeader`, the `Float` class's
-        /// word and its bits, eden's top moved past it.
+        /// word and its bits -- the canonical NaN's for a NaN, as
+        /// `Heap::allocate_float` boxes one --, eden's top moved past it.
         fn holds_double(&self, word: u64, double: f64) -> bool {
+            let boxed_bits = if double.is_nan() {
+                CANONICAL_NAN_BITS
+            } else {
+                double.to_bits()
+            };
             match Immediate::small_float(double) {
                 Some(immediate) => word == immediate.bits() && self.cursor[0] == self.start(),
                 None => {
                     !is_small_float_bits(double.to_bits())
                         && word == self.start()
-                        && self.eden[..4]
-                            == [float_header(), FLOAT_CLASS, double.to_bits(), UNWRITTEN]
+                        && self.eden[..4] == [float_header(), FLOAT_CLASS, boxed_bits, UNWRITTEN]
                         && self.cursor[0] == self.start() + 24
                 }
             }

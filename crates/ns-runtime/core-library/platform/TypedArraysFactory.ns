@@ -1322,7 +1322,8 @@ class TypedArraysFactory usingVmMirror: mirror kernel: kernel = Value (
   /// converts it and then rounded to the nearest binary32, a tie to the one
   /// whose last bit is even, a finite value past binary32's range becoming
   /// an infinity of its sign and a NaN staying a NaN; `at:` answers the
-  /// binary32 widened exactly. `TypedArray` describes the rest of the
+  /// binary32 widened exactly, a NaN becoming the canonical NaN, whatever
+  /// payload its bytes hold. `TypedArray` describes the rest of the
   /// protocol.
   ///
   /// @factory makes a Float32Array viewing `aByteArray`, which it keeps as
@@ -1340,7 +1341,8 @@ class TypedArraysFactory usingVmMirror: mirror kernel: kernel = Value (
     )
 
     /// Reads the element at `index` from its 4 bytes in `bytes`,
-    /// little-endian, and widens the binary32 exactly.
+    /// little-endian, and widens the binary32 exactly, any NaN becoming
+    /// the canonical NaN.
     ///
     /// @param index an Integer from 1 to `size`.
     /// @answers the element, a Float.
@@ -1440,7 +1442,9 @@ class TypedArraysFactory usingVmMirror: mirror kernel: kernel = Value (
 
   /// A typed array of binary64 floats, each element a Float in 8 bytes,
   /// little-endian. `at:put:` takes any Number, converted as `asFloat`
-  /// converts it. `TypedArray` describes the rest of the protocol.
+  /// converts it; `at:` answers the binary64, a NaN becoming the canonical
+  /// NaN, whatever payload its bytes hold. `TypedArray` describes the rest
+  /// of the protocol.
   ///
   /// @factory makes a Float64Array viewing `aByteArray`, which it keeps as
   /// `bytes`, itself and not a copy.
@@ -1457,7 +1461,7 @@ class TypedArraysFactory usingVmMirror: mirror kernel: kernel = Value (
     )
 
     /// Reads the element at `index` from its 8 bytes in `bytes`,
-    /// little-endian.
+    /// little-endian, any NaN becoming the canonical NaN.
     ///
     /// @param index an Integer from 1 to `size`.
     /// @answers the element, a Float.

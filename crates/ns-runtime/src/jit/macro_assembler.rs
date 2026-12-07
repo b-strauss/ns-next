@@ -2353,7 +2353,8 @@ impl MacroAssembler {
     /// eden through `bump_allocate`'s bump and count, its header the
     /// `FloatHeader` word and its class word the `Float` class's
     /// `BuiltinClassWord`, as
-    /// `Heap::allocate_float` writes it; or a jump to `slow`, nothing
+    /// `Heap::allocate_float` writes it, a NaN as the canonical NaN
+    /// (`canonical_nan_bits`); or a jump to `slow`, nothing
     /// written, when eden has no room under its limit. The object is new,
     /// so its stores need no barrier. `source` is kept; clobbers the
     /// flags, `scratch` and the idiom scratch register.
@@ -2401,13 +2402,21 @@ impl MacroAssembler {
                 scratch,
             );
         }
-        assembler.store_float(
-            Memory {
-                base: object,
-                displacement: layout.fields_displacement,
-            },
-            source,
-        );
+        // A NaN is boxed as the canonical NaN, as `allocate_float` boxes
+        // it: the payload an operation leaves differs by tier and platform.
+        let field = Memory {
+            base: object,
+            displacement: layout.fields_displacement,
+        };
+        let (ordered, stored) = (assembler.label(), assembler.label());
+        assembler.float_compare(source, source);
+        assembler.jump_if(Condition::Ordered, ordered);
+        assembler.move_immediate(scratch, layout.canonical_nan_bits);
+        assembler.store(Width::Word64, field, scratch);
+        assembler.jump(stored);
+        assembler.bind(ordered);
+        assembler.store_float(field, source);
+        assembler.bind(stored);
         assembler.subtract(object, object_space);
         self.count_machine_allocation(scratch);
     }

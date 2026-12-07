@@ -34,6 +34,14 @@ pub(crate) const fn is_small_float_bits(bits: u64) -> bool {
     }
 }
 
+/// The bits of the one NaN a `Float` object holds: the quiet positive NaN
+/// with no payload. Every NaN is boxed, never a `SmallFloat64`, and the box
+/// writes these bits for every NaN -- `Heap::allocate_float` and machine
+/// code's `MacroAssembler::box_float` -- so that the payload an operation
+/// leaves, which differs by tier, platform and libm, never reaches a program
+/// (`r[vm.heap.number-one-representation]`).
+pub(crate) const CANONICAL_NAN_BITS: u64 = 0x7FF8_0000_0000_0000;
+
 /// One tagged word, Spur's: the low three bits say what the rest is
 /// (`docs/design/object-model.md`, "Values and objects"). An object is its
 /// byte offset, a multiple of 8, so its low three bits are the object tag;

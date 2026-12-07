@@ -24,7 +24,6 @@ copy.
 |---|---|---|---|---|
 | [130](0130-application-lists-declared-slots-of-its-whole-chain.md) | An application lists the declared slots of its whole chain, quadratic in its depth | bug | interpreter, memory | P1 |
 | [194](0194-mirror-on-future-program-resolved-answers-by-when.md) | A mirror on a future the program resolved answers by when the collector ran | bug, wrong-output | library, memory | P1 |
-| [220](0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md) | A NaN's payload after arithmetic on two NaNs depends on the tier | bug, wrong-output | jit, library | P1 |
 | [276](0276-started-stopwatch-carried-across-snapshot-reads-wrong-time.md) | A started `Stopwatch` carried across a snapshot reads a wrong time in another process | bug, wrong-output | library, image | P1 |
 | [277](0277-valid-method-whose-body-is-one-long-chain.md) | A valid method whose body is one long chain of messages aborts `ns-next run` | bug | compiler, debugger | P1 |
 | [279](0279-read-only-local-closure-captures-before-its-initializer.md) | A read-only local a closure captures before its initializer runs reads nil under the optimized lowering | bug, wrong-output | compiler | P1 |

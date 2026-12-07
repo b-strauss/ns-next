@@ -84,9 +84,9 @@ use space::{
 };
 pub use tables::{ApplicationIndex, CodeId, MixinId};
 pub(crate) use tables::{CodeEntry, CodeIdCache, MixinRow, Tables};
-pub(crate) use value::is_small_float_bits;
 #[cfg(ns_jit)]
 pub(crate) use value::machine as value_bits;
+pub(crate) use value::{CANONICAL_NAN_BITS, is_small_float_bits};
 pub use value::{
     Immediate, ImmediateKind, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, Value, ValueKind, Word,
     fits_small_integer,
@@ -910,6 +910,9 @@ pub(crate) struct MachineLayout {
     /// one field, the double's bits (`allocate_float`, `set_float_header`,
     /// `MacroAssembler::box_float`).
     pub(crate) boxed_float_words: usize,
+    /// The bits a boxed `Float` holds for every NaN (`CANONICAL_NAN_BITS`;
+    /// `allocate_float`, `MacroAssembler::box_float`).
+    pub(crate) canonical_nan_bits: u64,
     /// The header word's format bits of a `LargeInteger` and a boxed
     /// `Float`, under `instance_format_bits`, whose one field
     /// `Heap::float_value` reads for a boxed `Float`.
@@ -3480,14 +3483,22 @@ impl<'gc> Heap<'gc> {
         object
     }
 
-    /// A boxed `Float` of `class` holding `value`. `Mutator::new_float` is
-    /// the one caller, and decides that `value` lies outside the immediate
+    /// A boxed `Float` of `class` holding `value`, or the canonical NaN
+    /// (`CANONICAL_NAN_BITS`) for every NaN. `Mutator::new_float` is the
+    /// one caller, and decides that `value` lies outside the immediate
     /// range, so each float has one representation.
     pub(crate) fn allocate_float(
         &mut self,
         class: ClassReference<'gc>,
         value: f64,
     ) -> ObjectReference<'gc> {
+        // A NaN's payload differs by tier, platform and libm; the object
+        // keeps none, so that no program sees which computed it.
+        let bits = if value.is_nan() {
+            CANONICAL_NAN_BITS
+        } else {
+            value.to_bits()
+        };
         let class_word = self.store(Value::object(class));
         let header = Header::new(
             self.immediate_dispatch_ids[FLOAT_DISPATCH_INDEX],
@@ -3498,12 +3509,12 @@ impl<'gc> Heap<'gc> {
         debug_assert_eq!(header.guard(), self.header_dispatch_id(class));
         if let Some((offset, block)) = self.space.bump_object_array::<3>(header, class_word.bits())
         {
-            block[FIELDS] = value.to_bits();
+            block[FIELDS] = bits;
             self.count_young_allocation();
             return self.object_handle(offset);
         }
         let (object, fields) = self.allocate_object(class, Format::SixtyFourBit, 0, false, 1);
-        self.space.words_mut()[fields].fill(value.to_bits());
+        self.space.words_mut()[fields].fill(bits);
         object
     }
 
@@ -11414,6 +11425,7 @@ impl<'gc> Heap<'gc> {
             tag_bits: small_count(value::machine::TAG_BITS),
             small_float_exponent_offset: value::machine::SMALL_FLOAT_EXPONENT_OFFSET,
             boxed_float_words: BOXED_FLOAT_WORDS,
+            canonical_nan_bits: CANONICAL_NAN_BITS,
             sixty_four_bit_format: small(header::SIXTY_FOUR_BIT_BITS),
             instance_format_bits: small(header::FORMAT_BITS),
             word_count_shift: small_count(header::WORD_COUNT_SHIFT),

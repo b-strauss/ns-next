@@ -1,0 +1,13 @@
+rules = ["vm.heap.number-one-representation", "semantics.literal.float"]
+stdout = '''
+quiet 7FF8000000000000 0
+signalling 7FF8000000000000 0
+single 7FF8000000000000 0
+sum 7FF8000000000000 0
+product 7FF8000000000000 0
+sine 7FF8000000000000 0
+negation 7FF8000000000000 0
+absolute 7FF8000000000000 0
+difference 7FF8000000000000 0
+quotient 7FF8000000000000 0
+'''
