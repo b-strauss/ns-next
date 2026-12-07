@@ -54,6 +54,10 @@ pub(crate) struct ReceiverFacts {
     /// Whether the guard is a `SmallInteger`'s, whose mixed rows with a
     /// `Float` argument machine code computes (`plan::expressed`).
     pub(crate) small_integer: bool,
+    /// Whether the guard is a `Float`'s, a boxed one's and an immediate
+    /// one's alike: the arm a type-case on a `Float64` value goes to
+    /// (`Graph::float_guard`).
+    pub(crate) float: bool,
     /// Whether the guard is `UndefinedObject`'s, `True`'s or `False`'s:
     /// that of `nil`, `true` and `false` -- and of an instance of their
     /// own class -- whose `=` machine code decides by identity
@@ -138,6 +142,19 @@ impl SnapshotTree {
             root_receiver: None,
             root_entered: None,
         }
+    }
+
+    /// The guard of a `Float`'s sends, if any site's arm or the root's
+    /// receiver was recorded for one: every `Float` of a heap has the one
+    /// guard (`Heap::float_dispatch_id`).
+    pub(crate) fn float_guard(&self) -> Option<DispatchId> {
+        self.sites
+            .values()
+            .flat_map(|site| site.arms.iter().map(|(receiver, _)| receiver))
+            .chain(&self.root_receiver)
+            .chain(&self.root_entered)
+            .find(|receiver| receiver.float)
+            .map(|receiver| receiver.dispatch_id)
     }
 
     /// The snapshot of the body `code_id` names: the root's, a method
@@ -599,6 +616,7 @@ fn receiver_facts(heap: &Heap, guard: DispatchId) -> Option<ReceiverFacts> {
         applications,
         own_slot_bases,
         small_integer: heap.dispatch_id(crate::heap::Value::small_integer(0)) == guard,
+        float: heap.float_dispatch_id() == guard,
         constant: [
             crate::heap::Value::nil(),
             crate::heap::Value::boolean(true),

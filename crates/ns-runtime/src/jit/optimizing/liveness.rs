@@ -222,6 +222,9 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::IndexedSize { .. }
                 | Node::IndexedStore { .. }
                 | Node::TrapIfNil { .. }
+                | Node::FloatToTagged { .. }
+                | Node::TaggedToFloat { .. }
+                | Node::FloatConstant { .. }
                 | Node::EliminatedBlock { .. } => {}
             }
         }
@@ -297,6 +300,9 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
         | Node::IndexedSize { .. }
         | Node::IndexedStore { .. }
         | Node::TrapIfNil { .. }
+        | Node::FloatToTagged { .. }
+        | Node::TaggedToFloat { .. }
+        | Node::FloatConstant { .. }
         | Node::EliminatedBlock { .. } => {}
     }
 }

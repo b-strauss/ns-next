@@ -260,6 +260,18 @@ impl Immediate {
         fits_small_integer(value).then(|| Immediate(Value::<'static>::small_integer(value).word))
     }
 
+    /// The bits of the double `word` holds, if it is a `SmallFloat64`'s:
+    /// what the optimizing compiler holds a `Float` constant as, raw
+    /// (`Node::FloatConstant`).
+    pub(crate) fn small_float_bits(word: u64) -> Option<u64> {
+        (word & TAG_MASK == SMALL_FLOAT_TAG).then(|| {
+            match Value::<'static>::immediate(word).kind() {
+                ValueKind::SmallFloat(float) => float.to_bits(),
+                _ => unreachable!("internal: a word tagged as a SmallFloat64 is one"),
+            }
+        })
+    }
+
     /// `None` outside the `SmallFloat64` range, where the float is boxed.
     pub fn small_float(value: f64) -> Option<Immediate> {
         is_small_float_bits(value.to_bits())

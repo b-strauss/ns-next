@@ -3,7 +3,7 @@
 //! value only where it is defined, and a phi has an input for each way in.
 //! The rules apply to the blocks reachable from block 0; an unreachable
 //! block never runs.
-use super::graph::{Block, BlockId, End, Graph, Node, Place, ValueId, ValueKind};
+use super::graph::{Block, BlockId, End, Graph, Node, Place, Representation, ValueId, ValueKind};
 
 /// What `verify` refuses in a graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +61,10 @@ pub(crate) enum VerifyError {
     /// `value` is said to be of a kind (`ValueKind`) its definition does
     /// not guarantee: a test the code leaves out for it would be wrong.
     KindUnfounded { value: ValueId },
+    /// `value` is held otherwise than its definition makes it or than a
+    /// use of it takes it (`Representation`): raw bits read as a tagged
+    /// word, or a tagged word as a double.
+    RepresentationDisagrees { value: ValueId },
     /// A frame node of `block` reads or writes other than its own
     /// instruction's registers where its scope lies, or names a scope
     /// other than its block's or none of the graph's: its template, run
@@ -179,6 +183,7 @@ pub(crate) fn verify(graph: &Graph) -> Result<(), VerifyError> {
         }
     }
     check_kinds(graph, &reachable)?;
+    check_representations(graph, &reachable)?;
     check_scopes(graph, &reachable)?;
     check_frame_lifetimes(graph, &reachable)
 }
@@ -264,6 +269,70 @@ fn check_kinds(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), V
                     return Err(VerifyError::KindUnfounded { value });
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Every value is held as its definition makes it and as each of its uses
+/// takes it (`docs/design/execution.md`, "Numbers"): a `Float64` is defined
+/// by a float operation that answers a `Float`, a `Float` constant, the
+/// checked conversion at a loop's entry or a phi whose every input is one,
+/// and is of no known kind; it is read only by a float operation, which
+/// takes either representation, a binding, which emits nothing, the
+/// conversion that tags it and a `Float64` phi. Every other value, and
+/// every other read, is tagged.
+fn check_representations(
+    graph: &Graph,
+    reachable: &dyn Fn(usize) -> bool,
+) -> Result<(), VerifyError> {
+    let float = |value: ValueId| {
+        graph
+            .values
+            .get(value.index())
+            .is_some_and(|definition| definition.representation == Representation::Float64)
+    };
+    let disagrees = |value: ValueId| Err(VerifyError::RepresentationDisagrees { value });
+    for (index, block) in graph.blocks.iter().enumerate() {
+        if !reachable(index) {
+            continue;
+        }
+        for phi in &block.phis {
+            if phi
+                .inputs
+                .iter()
+                .any(|input| float(*input) != float(phi.value))
+                || (float(phi.value) && graph.kind(phi.value) != ValueKind::Unknown)
+            {
+                return disagrees(phi.value);
+            }
+        }
+        for node in &block.nodes {
+            if let Some(value) = node.defined() {
+                let founded = match node {
+                    Node::FloatOperation { operation, .. } => {
+                        operation.answers_float() || !float(value)
+                    }
+                    Node::FloatConstant { .. } | Node::TaggedToFloat { .. } => float(value),
+                    _ => !float(value),
+                };
+                if !founded || (float(value) && graph.kind(value) != ValueKind::Unknown) {
+                    return disagrees(value);
+                }
+            }
+            let misread = match node {
+                Node::FloatOperation { .. } | Node::Copy { .. } => None,
+                Node::FloatToTagged { input, .. } => (!float(*input)).then_some(*input),
+                _ => node.uses().into_iter().find(|value| float(*value)),
+            };
+            if let Some(value) = misread {
+                return disagrees(value);
+            }
+        }
+        if let Some(value) = block.end.uses()
+            && float(value)
+        {
+            return disagrees(value);
         }
     }
     Ok(())
@@ -851,6 +920,57 @@ mod tests {
             verify(&graph),
             Err(VerifyError::NotDominated { .. })
         ));
+    }
+
+    /// A `Float64` a return reads raw is refused, and so is a tagged value
+    /// said to be one; read through its tagging, it is accepted.
+    // spec: vm.machine.float-rows-as-leaf
+    #[test]
+    fn a_float64_read_as_a_tagged_word_is_refused() {
+        use crate::jit::optimizing::graph::Representation;
+        let returning = |nodes: Vec<Node>, returned: ValueId| {
+            let mut graph = Graph::from_blocks(vec![block(
+                0,
+                nodes,
+                End::Return {
+                    value: returned,
+                    register: 0,
+                },
+                vec![],
+            )]);
+            graph.values[0].representation = Representation::Float64;
+            graph
+        };
+        let constant = Node::FloatConstant {
+            value: ValueId(0),
+            bits: 0.5_f64.to_bits(),
+        };
+        assert_eq!(
+            verify(&returning(vec![constant.clone()], ValueId(0))),
+            Err(VerifyError::RepresentationDisagrees { value: ValueId(0) })
+        );
+        let tagged = Node::FloatToTagged {
+            program_counter: 0,
+            value: ValueId(1),
+            input: ValueId(0),
+        };
+        assert_eq!(
+            verify(&returning(vec![constant, tagged], ValueId(1))),
+            Ok(())
+        );
+        let word = crate::heap::Immediate::small_float(0.5)
+            .expect("a SmallFloat64")
+            .bits();
+        assert_eq!(
+            verify(&returning(
+                vec![Node::Constant {
+                    value: ValueId(0),
+                    word,
+                }],
+                ValueId(0)
+            )),
+            Err(VerifyError::RepresentationDisagrees { value: ValueId(0) })
+        );
     }
 
     /// A value said to be a `SmallInteger` that its definition does not

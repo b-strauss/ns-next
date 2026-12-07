@@ -14781,7 +14781,22 @@ Oil's citations are to
    going back in at a poll, holds the phi's value tagged in its frame
    word: the entry's facts gain "a `Float`", checked as every fact is,
    a refusal retried a budget later, and the restore decodes it
-   (`metadata::entry_facts`, `poll_restores`).
+   (`metadata::entry_facts`, `poll_restores`). Built in the graph, not
+   yet in compiles: every value's `Representation`, the conversions
+   `Node::FloatToTagged` and `Node::TaggedToFloat` and the constant
+   `Node::FloatConstant` (`graph.rs`), and the pass that chooses them
+   (`represent::choose_representations`): the `Float64`s marked, the
+   phis found optimistically, each type-case on a `Float64` folded to
+   the arm of a `Float`'s guard (`Graph::float_guard`) or its
+   fall-through, a loop's entry input converted at the end of the way's
+   block where that block goes only to the loop's head in the head's
+   scope, otherwise in a block of its own laid out right before the
+   head, and a `Float64` tagged before the first use that needs a word,
+   the tagging reused wherever it dominates -- a frame node's read and a
+   return's register bound to the tagged word, a binding (`Node::Copy`)
+   taking either representation; `verify::check_representations` holds
+   every graph to it. Only the tests run the pass until emission reads
+   representations.
 4. **Floats get a register class, every float register caller-saved in
    machine code.** The linear scan allocates `Float64` values in float
    registers beside the general ones, as Maglev's allocator

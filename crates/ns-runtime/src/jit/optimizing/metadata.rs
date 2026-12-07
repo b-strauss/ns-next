@@ -544,6 +544,9 @@ fn replay(
                 | Node::IndexedSize { .. }
                 | Node::IndexedStore { .. }
                 | Node::TrapIfNil { .. }
+                | Node::FloatToTagged { .. }
+                | Node::TaggedToFloat { .. }
+                | Node::FloatConstant { .. }
                 | Node::EliminatedBlock { .. } => {}
             }
             apply(&mut replay, allocation, definition)?;

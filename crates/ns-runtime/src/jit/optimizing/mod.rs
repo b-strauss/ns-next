@@ -13,6 +13,7 @@ pub(crate) mod liveness;
 #[cfg(ns_jit)]
 pub(crate) mod metadata;
 pub(crate) mod plan;
+pub(crate) mod represent;
 pub(crate) mod snapshot;
 pub(crate) mod tree;
 pub(crate) mod verify;
@@ -805,6 +806,7 @@ pub(crate) fn test_receiver(
         applications: vec![application, application],
         own_slot_bases: vec![own_slot_base, own_slot_base],
         small_integer: false,
+        float: false,
         constant: false,
     }
 }

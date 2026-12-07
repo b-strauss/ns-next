@@ -402,6 +402,12 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         }
         | Node::TrapIfNil {
             program_counter, ..
+        }
+        | Node::FloatToTagged {
+            program_counter, ..
+        }
+        | Node::TaggedToFloat {
+            program_counter, ..
         } => Some((scope, *program_counter)),
         Node::FrameRead { .. }
         | Node::Constant { .. }
@@ -416,6 +422,7 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::FieldStore { .. }
         | Node::ClassOf { .. }
         | Node::BuiltinClass { .. }
+        | Node::FloatConstant { .. }
         | Node::EliminatedBlock { .. } => None,
     }
 }
@@ -1242,6 +1249,13 @@ impl Emitter<'_> {
                 let assembler = body.macro_assembler.assembler();
                 assembler.compare_immediate(value, Heap::machine_layout().nil_word);
                 assembler.jump_if(Condition::Equal, unfilled);
+            }
+            Node::FloatToTagged { .. }
+            | Node::TaggedToFloat { .. }
+            | Node::FloatConstant { .. } => {
+                unreachable!(
+                    "internal: no compile makes a representation's node until the                      representations pass runs in compiles"
+                )
             }
             Node::Frame {
                 scope,

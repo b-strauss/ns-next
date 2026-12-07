@@ -132,6 +132,29 @@ pub(crate) fn build_inlined(
     build_inlined_copy(tree, plan, speculation, false)
 }
 
+/// `build_inlined` with every value's representation chosen
+/// (`represent::choose_representations`): a `Float` constant a
+/// `Node::FloatConstant`, a float operation's result and the phis every
+/// input of which is one -- a loop's checked at its entry -- `Float64`,
+/// and a conversion before every use that needs a tagged word. Only the
+/// tests build it until emission reads representations
+/// (`docs/design/execution.md`, "Numbers").
+#[cfg(test)]
+pub(crate) fn build_represented(
+    tree: &SnapshotTree,
+    plan: &InliningPlan,
+    speculation: Speculation,
+) -> Graph {
+    let mut graph = build_inlined(tree, plan, speculation);
+    super::represent::choose_representations(&mut graph);
+    debug_assert!(
+        super::verify::verify(&graph).is_ok(),
+        "internal: the represented graph is refused: {:?}",
+        super::verify::verify(&graph)
+    );
+    graph
+}
+
 /// `build_inlined`, or, where `reifying` says, the graph of the copy's
 /// optimized twin, whose frame is reified (`docs/design/execution.md`, "A
 /// reified frame enters the copy's twin"): the body's own returns --
@@ -165,7 +188,9 @@ pub(crate) fn build_inlined_copy(
     );
     let mut flat = Flat::of_plan(tree, plan, speculation);
     flat.reifying = reifying;
-    build_flat(&flat, speculation)
+    let mut graph = build_flat(&flat, speculation);
+    graph.float_guard = tree.float_guard();
+    graph
 }
 
 /// The graph of `flat`, built as `build` says.

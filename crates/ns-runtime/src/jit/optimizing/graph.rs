@@ -66,6 +66,12 @@ pub(crate) struct Graph {
     /// arm, an inlined scope or a callee always inlined -- rather than
     /// sent: what `--jit-statistics` counts as inlined sites.
     pub(crate) inlined_sites: u32,
+    /// The guard of a `Float`'s sends in the heap the tree was taken from,
+    /// if any arm of the tree's sites was decided for it: the arm a
+    /// type-case on a `Float64` value goes to (`represent`'s folding).
+    /// `None` for a graph made by hand, whose type-cases fold to their
+    /// fall-through.
+    pub(crate) float_guard: Option<DispatchId>,
 }
 
 /// One scope of a graph, where it lies in the physical frame
@@ -167,13 +173,29 @@ impl GraphScope {
 }
 
 /// Where a value is defined: a phi or a node of a block, by its index in
-/// the block's `phis` or `nodes`; and what kind of value it is known to
-/// be wherever it is read.
+/// the block's `phis` or `nodes`; what kind of value it is known to be
+/// wherever it is read; and how it is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ValueDefinition {
     pub(crate) block: BlockId,
     pub(crate) place: Place,
     pub(crate) kind: ValueKind,
+    pub(crate) representation: Representation,
+}
+
+/// How a value is held (`docs/design/execution.md`, "Numbers", decisions
+/// 1 to 3): a tagged word, as the interpreter's frame holds every value,
+/// or the raw bits of a double, which only a float operation, a `Float`
+/// constant, the checked conversion at a loop's entry and a phi of such
+/// values define. A `SmallInteger` stays tagged: on the 61-bit encoding
+/// its tagged operation's overflow flag is the exact range test. A
+/// `Float64` value's class is `Float`; its kind is `ValueKind::Unknown`,
+/// since no kind names a `Float`. Every value is `Tagged` until
+/// `represent::choose_representations` decides otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Representation {
+    Tagged,
+    Float64,
 }
 
 /// What a value is known to be, so that what it is is not tested again
@@ -556,6 +578,58 @@ pub(crate) enum Node {
         value: ValueId,
         program_counter: u32,
     },
+    /// The tagged word of the `Float64` value `input`, made where a use
+    /// needs one -- a send, a store, a return, a test of its class -- once
+    /// for every use it dominates (`represent`), as Maglev's
+    /// `GetTaggedValue` caches its conversion: a `SmallFloat64`'s word, or
+    /// a `Float` boxed in eden. A box that finds eden without room under
+    /// its limit takes the exit for a full eden, which runs the
+    /// instruction at `program_counter` -- the use's -- again, as a float
+    /// operation's does (`ExitKind::EdenFull`). It runs no Newspeak code.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only the representations pass makes one, which only tests run until \
+                      emission reads representations"
+        )
+    )]
+    FloatToTagged {
+        program_counter: u32,
+        value: ValueId,
+        input: ValueId,
+    },
+    /// The double of the tagged value `input`, on the edge into a loop
+    /// whose phi it enters as a `Float64` (`docs/design/execution.md`,
+    /// "Numbers", decision 3): checked, a trap that runs the loop head's
+    /// instruction at `program_counter` again for anything but a `Float`,
+    /// a `SmallInteger` included, since `1` and `1.0` are two objects of
+    /// two classes.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only the representations pass makes one, which only tests run until \
+                      emission reads representations"
+        )
+    )]
+    TaggedToFloat {
+        program_counter: u32,
+        value: ValueId,
+        input: ValueId,
+    },
+    /// A `Float` literal whose word is a `SmallFloat64`'s, as the raw
+    /// `bits` of its double: a `Float64`. A boxed literal stays a load of
+    /// its body's literal row.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only the representations pass makes one, which only tests run until \
+                      emission reads representations"
+        )
+    )]
+    FloatConstant { value: ValueId, bits: u64 },
     /// A block the compile never creates (`plan::BlockPlan::Eliminated`):
     /// a value no machine code reads -- every use of it is an inlined
     /// `value` send of it or a move -- whose frame words hold `nil` until
@@ -691,6 +765,9 @@ impl Node {
             | Node::BuiltinClass { value, .. }
             | Node::IndexedLoad { value, .. }
             | Node::IndexedSize { value, .. }
+            | Node::FloatToTagged { value, .. }
+            | Node::TaggedToFloat { value, .. }
+            | Node::FloatConstant { value, .. }
             | Node::EliminatedBlock { value, .. } => Some(*value),
             Node::Copy { .. }
             | Node::Frame { .. }
@@ -742,6 +819,9 @@ impl Node {
             }
             | Node::IndexedStore { .. }
             | Node::TrapIfNil { .. }
+            | Node::FloatToTagged { .. }
+            | Node::TaggedToFloat { .. }
+            | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => ValueKind::Unknown,
         }
     }
@@ -777,6 +857,12 @@ impl Node {
                 program_counter, ..
             }
             | Node::TrapIfNil {
+                program_counter, ..
+            }
+            | Node::FloatToTagged {
+                program_counter, ..
+            }
+            | Node::TaggedToFloat {
                 program_counter, ..
             } => Some(*program_counter),
             _ => None,
@@ -820,6 +906,9 @@ impl Node {
                 ..
             }
             | Node::TrapIfNil { .. }
+            | Node::FloatToTagged { .. }
+            | Node::TaggedToFloat { .. }
+            | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => false,
         }
     }
@@ -834,13 +923,16 @@ impl Node {
             | Node::ResetOwnSlotGuard
             | Node::StoreProgramCounter { .. }
             | Node::BuiltinClass { .. }
+            | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
             | Node::CurrentClass { from: source, .. }
             | Node::FieldLoad { object: source, .. }
             | Node::ClassOf { object: source, .. }
             | Node::IndexedSize { object: source, .. }
-            | Node::TrapIfNil { value: source, .. } => vec![*source],
+            | Node::TrapIfNil { value: source, .. }
+            | Node::FloatToTagged { input: source, .. }
+            | Node::TaggedToFloat { input: source, .. } => vec![*source],
             Node::OwnSlotLoad { receiver, .. } => vec![*receiver],
             Node::IntegerBinary { left, right, .. } => {
                 [Some(*left), *right].into_iter().flatten().collect()
@@ -859,6 +951,53 @@ impl Node {
                 ..
             } => vec![*object, *index, *source],
             Node::Frame { reads, .. } => reads.iter().map(|(_, value)| *value).collect(),
+        }
+    }
+
+    /// The values the node reads, in operand order, to be replaced: a
+    /// frame node's are the values its reads pair with its registers.
+    pub(crate) fn uses_mut(&mut self) -> Vec<&mut ValueId> {
+        match self {
+            Node::FrameRead { .. }
+            | Node::Constant { .. }
+            | Node::Receiver { .. }
+            | Node::Overlay { .. }
+            | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
+            | Node::BuiltinClass { .. }
+            | Node::FloatConstant { .. }
+            | Node::EliminatedBlock { .. } => Vec::new(),
+            Node::Copy { source, .. }
+            | Node::CurrentClass { from: source, .. }
+            | Node::FieldLoad { object: source, .. }
+            | Node::ClassOf { object: source, .. }
+            | Node::IndexedSize { object: source, .. }
+            | Node::TrapIfNil { value: source, .. }
+            | Node::FloatToTagged { input: source, .. }
+            | Node::TaggedToFloat { input: source, .. }
+            | Node::OwnSlotLoad {
+                receiver: source, ..
+            } => vec![source],
+            Node::IntegerBinary { left, right, .. } => {
+                [Some(left), right.as_mut()].into_iter().flatten().collect()
+            }
+            Node::IdentityCompare { left, right, .. } => vec![left, right],
+            Node::NewArray { class, size, .. } => vec![class, size],
+            Node::FloatOperation {
+                receiver, argument, ..
+            } => [Some(receiver), argument.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Node::FieldStore { object, source, .. } => vec![object, source],
+            Node::IndexedLoad { object, index, .. } => vec![object, index],
+            Node::IndexedStore {
+                object,
+                index,
+                source,
+                ..
+            } => vec![object, index, source],
+            Node::Frame { reads, .. } => reads.iter_mut().map(|(_, value)| value).collect(),
         }
     }
 
@@ -903,6 +1042,42 @@ impl End {
             }
         }
         successors
+    }
+
+    /// The value the end reads, if it reads one, to be replaced.
+    pub(crate) fn uses_mut(&mut self) -> Option<&mut ValueId> {
+        match self {
+            End::Branch { condition, .. } => Some(condition),
+            End::TypeCase { receiver, .. } => Some(receiver),
+            End::Return { value, .. } | End::ReturnUnlessNil { value, .. } => Some(value),
+            End::Jump(_) | End::Frame | End::FrameJump { .. } | End::Trap { .. } => None,
+        }
+    }
+
+    /// Every block the end names, to be replaced: each target once per
+    /// mention, so that a block named twice is replaced in both places.
+    pub(crate) fn targets_mut(&mut self) -> Vec<&mut BlockId> {
+        match self {
+            End::Jump(target) | End::ReturnUnlessNil { next: target, .. } => vec![target],
+            End::Branch {
+                if_true,
+                if_false,
+                not_boolean,
+                ..
+            } => [Some(if_true), Some(if_false), not_boolean.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            End::Return { .. } | End::Frame | End::Trap { .. } => Vec::new(),
+            End::FrameJump { next, target } => vec![next, target],
+            End::TypeCase {
+                arms, fall_through, ..
+            } => arms
+                .iter_mut()
+                .map(|(_, block)| block)
+                .chain(fall_through.as_mut())
+                .collect(),
+        }
     }
 
     /// The value the end reads, if it reads one.
@@ -956,7 +1131,12 @@ impl Graph {
             if found.len() <= index {
                 found.resize(index + 1, None);
             }
-            found[index].get_or_insert(ValueDefinition { block, place, kind });
+            found[index].get_or_insert(ValueDefinition {
+                block,
+                place,
+                kind,
+                representation: Representation::Tagged,
+            });
         };
         for (block_index, block) in blocks.iter().enumerate() {
             let block_id = BlockId::of_index(block_index);
@@ -981,6 +1161,7 @@ impl Graph {
             scopes: Vec::new(),
             arm_applications: Vec::new(),
             inlined_sites: 0,
+            float_guard: None,
         };
         graph.find_phi_kinds();
         graph
@@ -1102,6 +1283,16 @@ impl Graph {
     /// What `value` is known to be.
     pub(crate) fn kind(&self, value: ValueId) -> ValueKind {
         self.values[value.index()].kind
+    }
+
+    /// How `value` is held.
+    pub(crate) fn representation(&self, value: ValueId) -> Representation {
+        self.values[value.index()].representation
+    }
+
+    /// Whether `value` is a `Float64`, whose class is `Float`.
+    pub(crate) fn is_float(&self, value: ValueId) -> bool {
+        self.representation(value) == Representation::Float64
     }
 
     /// The program counter of the trap `block`'s end takes, if it takes
