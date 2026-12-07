@@ -40,3 +40,28 @@ to one is a measurement's to argue for, such as eden's first touch
 ### Where
 
 - [memory.md](../design/memory.md), "Generations"
+
+### Resolution
+
+The user confirmed all six constants as chosen on 2026-12-06. Nothing
+changed in the code:
+
+- eden's 512 KiB reserve;
+- an allocation that finds eden spent going old, born remembered;
+- the 264 bytes of slack in every nursery region;
+- the old space's first 256 KiB committed past the nursery;
+- a scavenge leaving resolved futures to the full collection;
+- the remembered set's verification under `NS_NEXT_STRESS_SCAVENGE`
+  only.
+
+A change to one of them is a measurement's to argue for, as issue 258,
+eden's first touch, does. [memory.md](../design/memory.md),
+"Generations", describes them.
+
+### Rationale
+
+The user confirmed the constants as chosen. Road step 4's measurement
+found nothing for or against the reserve or the 32 KiB large-object
+limit, and none of the six had been measured on its own, so there was
+no reading to move one. Changing one is left to a measurement that
+argues for it.

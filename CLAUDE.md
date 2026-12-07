@@ -585,9 +585,11 @@ of the tree, each held to its SHA-256 (`references.rs`;
 `docs/references/PROVENANCE.md`); and `issues`, which writes the index
 of the open issues into `docs/issues/README.md` and with `--check`, the
 commit gate's step, checks the issue files -- every header, every body's
-headings and width, every number, every link and path to an issue, every
-`Open:` paragraph naming open issues only -- and that the index is
-current (`issues.rs`; `docs/issues/README.md`).
+headings and width, a closed issue's `### Resolution` and `### Rationale`
+at its end, every
+number, every link and path to an issue, every `Open:` paragraph naming
+open issues only -- and that the index is current (`issues.rs`; the
+file's form in `docs/issues/TEMPLATE.md`).
 
 `docs/spec/` — the specification of ns-next, an mdBook of Markdown
 chapters: an informal overview, the language (its lexical structure,
@@ -671,7 +673,10 @@ the road to a high-performance VM, and `docs/issues/` everything else still to
 be done, one file an issue (`docs/issues/README.md`): file one when a review,
 measurement or design leaves something open that belongs to a future topic or
 to none the branch works on, and close one -- its file kept, its header saying
-`status: closed`, when and by what -- in the commit whose work closes it. A finding the branch's own work
+`status: closed`, when and by what, its body ending with a `### Resolution`
+that describes the solution as it stood then and a `### Rationale` that says
+why -- in the commit whose work
+closes it. A finding the branch's own work
 caused that belongs to its topic -- a small defect, a missing test, a gap a
 review names -- is fixed on that branch before it is merged, not written there,
 Minors and a re-review's residuals included, each residual by one more fix
