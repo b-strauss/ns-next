@@ -2531,9 +2531,10 @@ impl MacroAssembler {
     /// with the count of its elements and its class word added, its class
     /// word `class`, and every element `nil`. Jumps to `decline`, nothing
     /// written but `result` and `scratch`, unless `class` is the kernel's
-    /// `Array` class object (`MachineWord::BuiltinClassWord`) -- the one
-    /// class object of the builtin, so that this is the leaf's test of the
-    /// class object's builtin field -- and `size` a `SmallInteger` from 0
+    /// `Array` class object (`MachineWord::BuiltinClassWord`) -- a compare
+    /// of words that equals the leaf's test of the class object's builtin
+    /// field only because the kernel's `Array` is the one class object
+    /// whose builtin is `Array`'s -- and `size` a `SmallInteger` from 0
     /// to `MAX_INLINE_ARRAY_ELEMENTS`, and when eden has no room under its
     /// limit; every other case is the leaf's. The object is new, so its
     /// stores need no barrier. `class` and `size` are kept; clobbers the

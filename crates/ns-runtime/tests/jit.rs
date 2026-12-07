@@ -13992,9 +13992,9 @@ ns_runtime::for_each_lowering! {
 }
 
 /// `new:` sent to `Array` and to a program's subclass of it from one
-/// send, so that the send's cell records both: the subclass's class
-/// object is no `Array`, so the row's leaf declines and `super new:`
-/// signals. Each probe answers 1 for a `MessageNotUnderstood`, 2 for an
+/// send, whose cell serves `Array` through the row's stub: a subclass
+/// inherits no class-side method, so the subclass's `new:` is not
+/// understood, and neither the stub nor the leaf is reached. Each probe answers 1 for a `MessageNotUnderstood`, 2 for an
 /// `ArgumentError`, 3 for any other error, plus ten times the error's
 /// description's size, or the Array's size, folded into one number.
 const ARRAY_SUBCLASS_NEW: &str = indoc! {"
@@ -14041,12 +14041,14 @@ const ARRAY_SUBCLASS_NEW: &str = indoc! {"
 "};
 
 ns_runtime::for_each_lowering! {
-    /// `new:` sent to a program's subclass of `Array` through the send
-    /// whose cell names the row's stub: the stub declines for a class
-    /// object that is no `Array`, and the row's leaf declines too, so that
-    /// the send signals what the interpreter signals.
+    /// `new:` sent to a program's subclass of `Array` at a send whose
+    /// cell also serves `Array` through the row's stub: the class side is
+    /// not inherited, so the subclass's send is not understood under the
+    /// JIT as in the interpreter, and `Array`'s sends at the same site
+    /// still answer their Arrays.
     // spec: vm.machine.row-stub-as-leaf
-    fn array_new_of_a_subclass_is_the_leaf_s(lowering) {
+    // spec: semantics.class-side
+    fn array_new_of_a_subclass_is_not_understood(lowering) {
         // A hundred Arrays of 2, then three times the subclass's
         // `MessageNotUnderstood`, 'an object does not understand #new:',
         // and an Array of 4.

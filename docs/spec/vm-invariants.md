@@ -3174,10 +3174,13 @@ the builtin -- and a `SmallInteger` size from 0 to 253, an Array whose
 header holds its count, answering a new Array of that many `nil`s,
 allocated in eden as
 [`vm.machine.allocation-as-interpreter`](#r-vm.machine.allocation-as-interpreter)
-says, so that a subclass's class object, every larger or negative size,
-every size that is no `SmallInteger`, a future size and an eden with no
-room under its limit are the leaf's, which allocates, raises, declines
-or sees the future through.
+says, so that every other class object -- none reaches the row today,
+since a class side is not inherited
+([`semantics.class-side`](language/semantics.md#r-semantics.class-side))
+--, every larger or negative size, every size that is no
+`SmallInteger`, a future size and an eden with no room under its limit
+are the leaf's, which allocates, raises, declines or sees the future
+through.
 
 Protects:
 [`semantics.literal.integer`](language/semantics.md#r-semantics.literal.integer),
