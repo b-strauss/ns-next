@@ -9702,3 +9702,45 @@ user on 2026-12-06 (the plan's decisions).
   `handling-review-findings` and `briefing-subagents` file, work on and
   close an issue as a file, and a pull request names the issues it opens
   and closes.
+
+## The allocating row stubs (2026-12-07)
+
+Plan: [allocating-row-stubs](superpowers/plans/2026-12-07-0900-allocating-row-stubs.md).
+Branch `feature/allocating-row-stubs`. `Array new:` and `String`'s `,`,
+the largest counts of calls leaving machine code after the profile's
+findings, taken into machine code by the user's decisions E1 to E6 of
+2026-12-06 and 2026-12-07 (the plan's decisions).
+
+- **A builtin class's accessor in machine code**
+  ([execution.md](design/execution.md), "Sends, returns and the exit that
+  materializes", "Inlining"): every builtin class's class word among the
+  machine words (`BuiltinClassWord`), written with the builtin classes
+  and rewritten after every mover (`vm.machine.class-words-rewritten`),
+  the words `ArrayClass` and `FloatClass` giving way to it; a stub of its
+  own per builtin class's accessor in place of the leaf stub, and
+  `Node::BuiltinClass` in optimized code.
+- **`Array new:` in a row stub and a node** ("Floats in machine code",
+  "Inlining"): `RowStub::ArrayNew` allocates in eden an `Array` of a
+  `SmallInteger` size from 0 to 253, every element `nil`, when the
+  receiver is the kernel's `Array` itself, through
+  `MacroAssembler::allocate_nil_array`, which optimized code's
+  `Node::NewArray` runs too, its decline a trap; every other receiver
+  and size and an eden without room go on to the row's leaf
+  (`vm.machine.row-stub-as-leaf`).
+- **`String`'s `,` in a row stub** (the same section):
+  `RowStub::StringConcatenate` concatenates a String's or a Symbol's `,`
+  with a string of any of the four width combinations whose result holds
+  at most 253 words, its loops inline (`copy_units`); optimized code
+  sends `,` through its cell to the stub.
+- **What it moved** ([execution.md](design/execution.md), "What the
+  profile's findings moved"): Storage 67.7%, the Splay driver 40.1%,
+  Havlak 14.6%, DeltaBlue 12.0% and CD 5.9% faster, three builds a side,
+  every round separated; one iteration's calls of both leaves at
+  `Array new:` fall from 5,459 to none in Storage, from 108,219 to 94 in
+  DeltaBlue, from 106,950 to 506 in CD and from 737,276 to 1,336 in
+  Havlak, the Splay driver's 5.6 million `,`s to 74. Issues 83 and 84
+  are closed, and issue 69 no longer names a builtin class's accessor.
+- **Left open** ([the issues](issues/README.md)): an `Array new:` past
+  253 elements and every allocation with eden full through the leaf; the
+  leaf stub's slot reads on a subclass's receiver, DeltaBlue's `Plan`,
+  and the other sends issues 15 and 86 name.

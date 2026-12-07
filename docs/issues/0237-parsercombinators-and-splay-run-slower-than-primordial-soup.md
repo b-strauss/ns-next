@@ -42,7 +42,14 @@ leaf (`string:concatenate:ifFail:`), two at each of `Leaf`'s initializers
 leaf calls and 87,997 `Float>>printString`s; the collector's share is not in it.
 One pinned build a side, `bench --iterations 3` of the driver, three rounds:
 medians 2.94 to 3.79 s on `master` against 1.97 to 2.37 s, each side's rounds
-spreading widely. Whether that closes the gap to Primordial Soup is unmeasured:
+spreading widely. Since the allocating row stubs (2026-12-07; [issue
+84](0084-string-runs-through-a-leaf.md)) the reading counts 74 calls of
+`string:concatenate:ifFail:`, leaving the remembered-set leaf and
+`Float>>printString` the most frequent, and three pinned builds a side, the
+protocol's final measurement with a driver that instantiates `Splay` once and
+sends its `bench` 1,000 times, pool 953.4 ms against 1,591.8 ms on `master`,
+40.1% faster ([execution.md](../design/execution.md), "What the profile's
+findings moved"). Whether that closes the gap to Primordial Soup is unmeasured:
 the outside measurement has not been repeated. ParserCombinators was not
 profiled.
 

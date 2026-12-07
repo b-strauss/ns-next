@@ -10180,11 +10180,54 @@ materializes" time instantiation); each task's share of a program's
 change, which only the tasks' interim measurements, one build a side,
 give; Linux x64 and AArch64; and Java and CPython measured again.
 
-Open: [issue 83](../issues/0083-array-new-leaves-machine-code-through-two-leaf.md),
-`Array new:` leaves machine code through two leaf calls;
-[issue 84](../issues/0084-string-runs-through-a-leaf.md), `String`'s `,`
-runs through a leaf;
-[issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md),
+**What the allocating row stubs moved.** Measured 2026-12-07,
+`a7f3bc42` against `master` (`cc4ccc9b`), by the same final protocol:
+three pinned release builds a side with debug information, a, b and c
+and the code zones' paddings as there; `vm::run` spans 45.0, 48.2 and
+52.1 KB with 459 calls on both sides, and no build has a `run_stretch`
+or a `vm::run` closure of its own. Three rounds in one sitting, the
+order of the six binaries rotated each round, every process held to the
+eight performance cores (`0xC03C03`); `bench --iterations 3` for CD,
+Havlak, DeltaBlue and the Splay driver (a driver project beside
+Splay's unmodified source that instantiates it once and sends its
+`bench` 1,000 times a run;
+[issue 237](../issues/0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md)),
+`--iterations 8` for Storage. Each cell is a side's medians per build
+pooled by geometric mean, in milliseconds; every round of the branch's
+builds lies below every round of `master`'s.
+
+| Program | master (ms) | master's builds | branch (ms) | builds | vs master | separated |
+|---|---|---|---|---|---|---|
+| `Storage` | 0.432 | 0.428–0.438 | 0.139 | 0.136–0.142 | -67.7% | faster |
+| `DeltaBlue` | 42.613 | 42.422–42.783 | 37.499 | 37.300–37.652 | -12.0% | faster |
+| `CD` | 324.695 | 324.436–324.858 | 305.537 | 304.986–306.625 | -5.9% | faster |
+| `Havlak` | 334.981 | 333.586–335.853 | 286.132 | 284.154–288.326 | -14.6% | faster |
+| Splay driver | 1591.837 | 1588.299–1595.347 | 953.371 | 948.769–958.324 | -40.1% | faster |
+
+What left machine code, from `--trace=profile` readings of build a on
+each side, one iteration of each program: Storage made 5,460 leaf stub
+calls and 5,459 calls of `arrayClass:new:ifFail:` and makes none;
+DeltaBlue 108,219 of the mirror method leaf and 108,022 leaf stub calls
+at `Som`'s `Vector` initializer, now 94 and none; CD 106,950 and
+106,965, now 506 -- `Vector>>growTo:` past 253 elements -- and 15; and
+Havlak 737,276 and 751,026, now 1,336 -- `growTo:` and
+`Dictionary>>resize` past 253 -- and 13,751, the leaf stub's calls that
+were never `Array`'s (`Som`'s `Set>>forEach:` and its neighbours on an
+`IdentitySet`). In the timed readings (`--timed --warm-up 1000 --measure
+5000`), the 38.2 million of each in Storage are 2,893 mirror method leaf
+calls, each where eden was full; DeltaBlue's 13.1 million of each
+17,291 and 233,184; CD's 1.93 million 10,677 and 15; Havlak's 9.6
+million 24,180 and 20,835. The Splay driver's 5,631,992 calls of
+`string:concatenate:ifFail:` are 74. DeltaBlue's remaining leaf stub
+calls, 232,266 in one iteration against `master`'s 139,462 beside its
+`Array` sends, are `Som`'s `Vector` methods reading their slots on a
+`Plan` (`append:`, `growTo:`, `forEach:`), nearly all in the first
+iteration: a whole timed reading counts about as many (233,184), and
+`master`'s about as many as its own iteration (155,653).
+Not covered: the other Are We Fast Yet programs and the micro sources,
+which neither stub was aimed at; Linux x64 and AArch64.
+
+Open: [issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md),
 several sends still leave machine code after the profile's findings,
 none looked into;
 [issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md), CD runs

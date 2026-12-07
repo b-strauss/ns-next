@@ -129,8 +129,6 @@ and that the index is current.
 | [58](0058-about-one-nbody-run-in-thirty-five-is.md) | About one NBody run in thirty-five is slow since its `do:` block is eliminated | investigation | jit | P2 |
 | [68](0068-no-gate-runs-the-stress-modes-in-pairs.md) | No gate runs the stress modes in pairs | missing-test | tooling, jit | P2 |
 | [82](0082-call-from-machine-code-into-callee-without-machine.md) | A call from machine code into a callee without machine code is a full exit | performance | jit, interpreter, memory | P2 |
-| [83](0083-array-new-leaves-machine-code-through-two-leaf.md) | `Array new:` leaves machine code through two leaf calls | performance | jit, library | P2 |
-| [84](0084-string-runs-through-a-leaf.md) | `String`'s `,` runs through a leaf | performance | jit, library | P2 |
 | [95](0095-vm-run-reloads-mutator-pointer-from-its-frame.md) | `vm::run` reloads the `Mutator` pointer from its frame | investigation | interpreter | P2 |
 | [96](0096-builtins-execute-result-comes-back-through-store-forwarding.md) | `builtins::execute`'s result comes back through a store-forwarding stall | performance | interpreter | P2 |
 | [99](0099-bench-megamorphic-ns-is-1-3-to-3.md) | `bench_megamorphic.ns` is 1.3 to 3.1% slower since road step 5b1, undiagnosed | investigation | interpreter | P2 |

@@ -25,11 +25,19 @@ Such a call costs about 3.4 ns (measured 2026-10-31, when 83 million of CD's 85
 million leaf calls a run were `Float`'s); `Float`'s operations no longer make
 it, run by row stubs and nodes instead ("Floats in machine code" in
 [execution.md](../design/execution.md)), nor do `Integer`'s bit operations,
-sizes, identities and a String's `at:` since their row stubs (2026-12-05), and
-of what still does, `Array new:` is the hottest left ([issue
-83](0083-array-new-leaves-machine-code-through-two-leaf.md); what else leaves
-machine code: [issue
-86](0086-several-sends-still-leave-machine-code-after-profile.md)).
+sizes, identities and a String's `at:` since their row stubs (2026-12-05), nor
+`Array`, `Array new:` up to 253 elements and `String`'s `,` since the
+allocating row stubs (2026-12-07; [issue
+83](0083-array-new-leaves-machine-code-through-two-leaf.md)). Of what still
+does, one iteration's `--trace=profile` reading on a release build of
+`a7f3bc42` counts most leaf stub calls (`Leaf::Act`) in DeltaBlue, 232,266 of
+`Som`'s `Vector` methods reading their slots on a `Plan` (`append:`, `growTo:`,
+`forEach:`), nearly all in the first iteration, and 13,751 in Havlak, `Som`'s
+`Set>>forEach:` and its neighbours on an `IdentitySet`; of the mirror method
+leaf, CD's `Float` `sin` and `cos`, 24,999 each, and the Splay driver's
+`Float>>printString`, 87,997 in 1,000 sends of its `bench`; and an `Array new:`
+past 253 elements, CD's 506 and Havlak's 1,336 (what else leaves machine code:
+[issue 86](0086-several-sends-still-leave-machine-code-after-profile.md)).
 
 ### Proposal or hypotheses
 

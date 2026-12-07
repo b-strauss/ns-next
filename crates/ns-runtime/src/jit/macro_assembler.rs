@@ -2542,9 +2542,9 @@ impl MacroAssembler {
     /// field only because the kernel's `Array` is the one class object
     /// whose builtin is `Array`'s -- and `size` a `SmallInteger` from 0
     /// to `MAX_INLINE_ARRAY_ELEMENTS`; it also jumps there when eden has no
-    /// room under its limit. Every other case is the leaf's. The object is new, so its
-    /// stores need no barrier. `class` and `size` are kept; clobbers the
-    /// flags, `scratch` and the idiom scratch register.
+    /// room under its limit. Every other case is the leaf's. The object is
+    /// new, so its stores need no barrier. `class` and `size` are kept;
+    /// clobbers the flags, `scratch` and the idiom scratch register.
     pub(crate) fn allocate_nil_array(
         &mut self,
         class: Register,
@@ -3456,9 +3456,9 @@ impl MacroAssembler {
     /// result needs at most `MAX_INLINE_STRING_WORDS` words, a String
     /// whose header holds its count; it also jumps there when eden has no
     /// room under its limit. Every other case is the leaf's, which
-    /// allocates, raises or declines. The object is new, so its stores need no barrier.
-    /// `receiver` and `argument` are kept; clobbers the flags, `scratch`
-    /// and the idiom scratch register.
+    /// allocates, raises or declines. The object is new, so its stores need
+    /// no barrier. `receiver` and `argument` are kept; clobbers the flags,
+    /// `scratch` and the idiom scratch register.
     pub(crate) fn concatenate_strings(
         &mut self,
         (receiver, argument, result): (Register, Register, Register),
