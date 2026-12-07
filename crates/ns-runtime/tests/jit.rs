@@ -5709,6 +5709,54 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A loop whose `make:` makes Arrays of 300 and of 10 by turns, 300 first:
+/// its `Array new:` takes a size past the ones machine code allocates
+/// inline from its first send on.
+const ARRAY_SIZES_PAST_THE_INLINE_ONES: &str = indoc! {"
+    class Subject = Object new () (
+      make: size = (
+        ^(Array new: size) size.
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 2000] whileTrue: [
+          sum:: sum + (make: 300 - (index \\\\ 2 * 290)).
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A site whose `Array new:` took a size past the ones machine code
+    /// allocates inline before any copy inlining it was compiled -- the
+    /// row stub's fallback records the decline -- is sent `new:` in every
+    /// copy: no copy traps there, none is retired, and every run answers
+    /// what the interpreter's does.
+    // spec: vm.machine.feedback-decides-layout
+    // spec: vm.machine.row-stub-as-leaf
+    fn a_site_that_declined_the_inline_allocation_takes_no_trap(lowering) {
+        let (compiled, statistics, _) =
+            run_optimize_stressed(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, true, 3);
+        let (interpreted, _, _) =
+            run_optimize_stressed(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, false, 3);
+        assert_eq!(compiled, interpreted);
+        assert_eq!(interpreted[0], 1000 * 300 + 1000 * 10);
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
+            assert_eq!(
+                (statistics.traps, statistics.made_not_entrant),
+                (0, 0),
+                "no copy trapped at the allocation: {statistics:?}"
+            );
+        }
+    }
+}
+
 /// `source`'s `run` sent six times under the optimize stress mode, with
 /// eden's scavenge threshold a few dozen objects, and again with eden as
 /// it is: asserts that the answers are the interpreter's, and that the

@@ -13507,6 +13507,33 @@ operand the operation does not take -- stay traps. The node calls no
 leaf, so that no value it keeps in a register need survive a call: the
 exit costs the hot path nothing.
 
+**A decline seen at a site is feedback** (decided with the user on
+2026-12-07). `Node::NewArray` speculates on a size from 0 to 253, which
+no cache entry records: the entry holds the target, `Array class>>new:`,
+and not the sizes it was sent. So the cold path that decides an `Array
+new:` -- the interpreter's send (`mirror::execute_method`), the row
+stub's fallback to the mirror method leaf (`jit::leaves`'s
+`mirror_method`, which finds its site from the call's return address
+and the sending scope's frame) and the leaf stub (`inline_cache::act_at`,
+which no cell names for the row today, every cell naming its stub)
+-- sets the site's declined bit for every case the node would trap on,
+a class other than the kernel's `Array` or a size that is no
+`SmallInteger` from 0 to 253 (`collections::allocation_declines_inline`,
+`InlineCaches::note_decline`), one store beside the leaf's own work; a
+full eden sets nothing, being no failed speculation. The bit is kept,
+cleared and slid as the trapped bit is, read into the snapshot's
+`SiteFacts::declined`, and the plan declines the row at a site whose bit
+is set as not expressed (`plan::Planner::classify_at`), so that the site
+is sent `new:` and `--print-inlining` says so. The row stub's fast path and the node are
+unchanged. A size past 253 that the program gives a site only after a
+copy inlining it was compiled still traps once there, and the copy's
+recompile sends `new:`. Without the bit, DeltaBlue's `Vector>>growTo:`
+-- inlined into the `append:` copies for `Som`'s `Vector` and for
+`DeltaBlue`'s `Plan` -- trapped on its first growth past 253, the shared
+trapped bit made the `Plan` copy's first trap count as a repeat, and its
+retirement sent every `Vector` slot read on a `Plan` through the leaf
+stub until the copy came back.
+
 Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
 an inlined loop condition's non-Boolean path keeps its exit;
 [issue 65](../issues/0065-a-bodys-budget-and-a-sites-trapped-bit.md), a
@@ -13793,8 +13820,10 @@ where that is inlined too, allocated in eden by the idiom the row stub of
 every other class object and size a trap that runs `new:` again in the
 interpreter, whose leaf allocates the Array or raises its error, and an
 eden without room the exit for a full eden, which runs `new:` again the
-same way but is no trap ("Speculation", "Guards and traps"). A node
-with a check is
+same way but is no trap ("Speculation", "Guards and traps"), and
+expressed only at a site whose declined bit is clear, where no cold
+path saw the send take a case the node traps on ("Speculation", "A
+decline seen at a site is feedback"). A node with a check is
 laid out only in a copy that speculates, at a site that never trapped
 (`build::Laying::expressed`);
 each trap runs the send again, whose error the interpreter raises.

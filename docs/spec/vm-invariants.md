@@ -2656,11 +2656,15 @@ Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order)
 
 r[vm.machine.feedback-decides-layout]
-The feedback an optimizing compile reads -- cached receivers, executed
-and trapped bits, the receivers a fallback saw -- and the loop-head rule
-decide only what optimized code loads, stores and how it lays out its
-ways, never what it computes, so every tier answers what the interpreter
-answers.
+The feedback an optimizing compile reads -- cached receivers, executed,
+trapped and declined bits, the receivers a fallback saw -- and the
+loop-head rule decide only what optimized code loads, stores and how it
+lays out its ways, never what it computes, so every tier answers what
+the interpreter answers. A site's declined bit is set by the cold path
+that decides its `Array new:` -- the interpreter's send, the row stub's
+fallback to the mirror method leaf, the leaf stub -- for a case the
+inlined allocation does not take, never for a full eden, and a site
+whose bit is set is sent `new:` rather than allocated inline.
 
 Protects:
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
@@ -3187,7 +3191,10 @@ since a class side is not inherited
 --, every larger or negative size, every size that is no
 `SmallInteger`, a future size and an eden with no room under its limit
 are the leaf's, which allocates, raises, declines or sees the future
-through; and `string:concatenate:ifFail:`'s stub only for a receiver
+through, the inlined allocation standing only at a site where no such
+case but a full eden was seen
+([`vm.machine.feedback-decides-layout`](#r-vm.machine.feedback-decides-layout));
+and `string:concatenate:ifFail:`'s stub only for a receiver
 and an argument of a byte string's or a wide string's format, which is
 all the leaf asks of them -- their classes unread -- and a result of at
 most 253 words, 2,024 byte code points or 506 wide ones, answering a new

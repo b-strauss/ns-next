@@ -1,18 +1,18 @@
 /// A hot loop whose callees allocate through a leaf, enough that the
 /// nursery is scavenged again and again while the optimized code runs:
 /// every turn `pairAt:` makes a `Pair` and `Pair`'s `spread` a
-/// 300-element Array -- past the 253 elements machine code allocates, so
-/// that the first copy's allocation traps and the copy compiled again
-/// sends `new:`, whose leaf makes the Array and requests each scavenge --
-/// both inlined into `sum:from:keeping:`, whose loop's poll leaves for
-/// each scavenge
-/// and goes back into the same code after it, the values it holds in
-/// registers restored from the frame the scavenge updated. The loop is
-/// sent a hundred times, 2000 indices each, so that its copy is entered
-/// once it is compiled. Every 5000th index keeps its Array in a list, so
-/// that the kept ones survive the scavenges and are tenured while the
-/// rest die; the kept Arrays are read back at the end, so a stale or
-/// unforwarded handle changes a sum.
+/// 300-element Array -- past the 253 elements machine code allocates,
+/// so that the send's decline is recorded at its site and every copy
+/// sends `new:`, whose leaf makes the Array and requests each scavenge
+/// -- both inlined into `sum:from:keeping:`, whose loop's poll leaves
+/// for each scavenge and goes back into the same code after it, the
+/// values it holds in registers restored from the frame the scavenge
+/// updated. The loop is sent a hundred times, 2000 indices each, so
+/// that its copy is entered once it is compiled. Every 5000th index
+/// keeps its Array in a list, so that the kept ones survive the
+/// scavenges and are tenured while the rest die; the kept Arrays are
+/// read back at the end, so a stale or unforwarded handle changes a
+/// sum.
 ///
 /// The pair of `index` holds `index` and `index + 1`, and `spread` puts
 /// the first at 1 and the second at 300: a turn adds 2 * index + 1, and 1

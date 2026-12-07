@@ -2177,6 +2177,139 @@ fn array_new_is_expressed() {
     );
 }
 
+/// `small` answers `Array new: 10`, a size machine code allocates inline,
+/// and `large:` `Array new:` of the size it is given, which `run` makes
+/// 300, past the sizes it allocates inline.
+const ARRAY_NEW_PAST_THE_INLINE_SIZES: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new () (
+      small = (
+        ^Array new: 10
+      )
+      large: size = (
+        ^Array new: size
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + small size + (large: 300) size.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// The program counters of the `Node::NewArray`s and of the sends the
+/// graph of `selector`'s method in `class` holds, as a copy that
+/// speculates compiles it from the caches' feedback, and of the callees
+/// its plan declined as not expressed.
+fn allocations_and_sends_of(
+    interpreter: &mut Interpreter,
+    class: &Root,
+    selector: &str,
+) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    use crate::jit::optimizing::Speculation;
+    use crate::jit::optimizing::graph::Node;
+    use crate::jit::optimizing::plan::{Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+
+    interpreter.enter(|mutator| {
+        let code = crate::interpreter::method_code(
+            mutator,
+            class,
+            MethodSide::Instance,
+            Symbol::intern(selector),
+        )
+        .expect("the method");
+        let base = mutator.caches.known_base(&code).expect("it ran");
+        let tree = SnapshotTree::take(
+            &code,
+            &mut mutator.heap,
+            &mutator.caches,
+            base,
+            None,
+            &Limits::STANDARD,
+        );
+        let planned = plan(&tree, Speculation::Traps);
+        let not_expressed = planned
+            .declined
+            .iter()
+            .filter(|declined| declined.reason == crate::trace_events::InlineDecline::NotExpressed)
+            .map(|declined| declined.program_counter)
+            .collect();
+        let graph =
+            crate::jit::optimizing::build::build_inlined(&tree, &planned, Speculation::Traps);
+        let nodes = || graph.blocks.iter().flat_map(|block| &block.nodes);
+        let allocations = nodes()
+            .filter_map(|node| match node {
+                Node::NewArray {
+                    program_counter, ..
+                } => Some(*program_counter),
+                _ => None,
+            })
+            .collect();
+        let sends = nodes()
+            .filter_map(|node| match node {
+                Node::Frame {
+                    instruction,
+                    program_counter,
+                    ..
+                } if instruction.argument_slots().is_some() => Some(*program_counter),
+                _ => None,
+            })
+            .collect();
+        (allocations, sends, not_expressed)
+    })
+}
+
+/// A site whose `Array new:` took a size past the ones machine code
+/// allocates inline -- seen by the interpreter's send, and with the JIT by
+/// the row stub's fallback to the mirror method leaf -- records the
+/// decline, and a copy that speculates sends `new:` there rather than
+/// allocating in a node that would trap on the size the program already
+/// gave it, its plan declining the row as not expressed, as
+/// `--print-inlining` lists it; a site that never declined is still
+/// allocated inline.
+// spec: vm.machine.feedback-decides-layout
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn a_site_that_declined_the_inline_allocation_sends_new() {
+    for jit in [false, true] {
+        let (mut interpreter, class, instance) = subject_of(ARRAY_NEW_PAST_THE_INLINE_SIZES, jit);
+        assert_eq!(
+            send_for_integer(&mut interpreter, &instance, "run"),
+            3000 * 310
+        );
+        let (small_allocations, small_sends, small_declined) =
+            allocations_and_sends_of(&mut interpreter, &class, "small");
+        assert_eq!(
+            small_allocations.len(),
+            1,
+            "jit {jit}: a site that never declined allocates inline"
+        );
+        assert!(small_sends.is_empty(), "jit {jit}: {small_sends:?}");
+        assert!(small_declined.is_empty(), "jit {jit}: {small_declined:?}");
+        let (large_allocations, large_sends, large_declined) =
+            allocations_and_sends_of(&mut interpreter, &class, "large:");
+        assert!(
+            large_allocations.is_empty(),
+            "jit {jit}: a site that declined allocates nothing inline: {large_allocations:?}"
+        );
+        assert_eq!(
+            large_sends.len(),
+            1,
+            "jit {jit}: a site that declined sends `new:`"
+        );
+        assert_eq!(
+            large_declined, large_sends,
+            "jit {jit}: the plan declines the row where it is sent"
+        );
+    }
+}
+
 /// `store:` stores a young `Array` into the `item` slot of `holder`
 /// through the setter its optimized copy inlines, which `run` compiles;
 /// `storeLast` stores one more, and `check` reads it back.

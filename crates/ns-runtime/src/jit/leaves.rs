@@ -25,7 +25,8 @@
 //! and every call through the table is counted once
 //! (`JitStatistics::leaf_calls`).
 
-use crate::builtins::primitive::MirrorPrimitive;
+use crate::builtins::collections;
+use crate::builtins::primitive::{CollectionPrimitive, MirrorPrimitive, Primitive, mirror_entry};
 use crate::bytecode::{CompactInstruction, CompiledCode, Instruction};
 use crate::heap::{ActivationReference, ArgumentSlots, Word, register_number};
 use crate::interpreter::inline_cache::{self, MissAnswer};
@@ -1012,6 +1013,25 @@ fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             *value = read;
         }
         let given: &[Value<'_>] = &values[..usize::from(site.argument_count)];
+        // The row stub's fallback is a cold path that decides an `Array
+        // new:`: a case the inlined allocation does not take is recorded
+        // at the send, in the frame of the scope that makes it.
+        if mirror_entry(row).primitive == Primitive::Collection(CollectionPrimitive::Allocate)
+            && collections::allocation_declines_inline(
+                &mutator.heap,
+                receiver,
+                given.first().copied(),
+            )
+        {
+            let frame = materialize::sender_leaf_frame(
+                mutator,
+                sender_address,
+                return_address,
+                site.program_counter,
+            );
+            inline_cache::note_declined_send(mutator, frame.activation, site.program_counter);
+            materialize::release_leaf_frame(mutator, frame);
+        }
         return mirror::execute_method_for_machine_code(
             mutator,
             row,

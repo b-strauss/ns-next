@@ -817,7 +817,8 @@ pub enum InlineDecline {
     /// a factory, or a target a `doesNotUnderstand:` lookup found.
     NotSnapshotted,
     /// The callee is a leaf or primitive the graph does not express
-    /// inline for the receiver.
+    /// inline for the receiver, or at the site: `Array new:` where a cold
+    /// path saw the send take a case its inlined allocation does not take.
     NotExpressed,
     /// The callee's body leaves its activation otherwise than by a
     /// return, which an inlined scope's jump back cannot stand for.

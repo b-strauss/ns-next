@@ -739,6 +739,7 @@ pub(crate) fn unrun_every_site(snapshot: &mut snapshot::Snapshot) {
     for facts in snapshot.sites.iter_mut().flatten() {
         facts.executed = false;
         facts.trapped = false;
+        facts.declined = false;
     }
 }
 
@@ -750,6 +751,7 @@ pub(crate) fn unrun_site(snapshot: &mut snapshot::Snapshot, index: usize, site: 
         site,
         executed: false,
         trapped: false,
+        declined: false,
     });
 }
 
@@ -779,6 +781,7 @@ pub(crate) fn ran_site(snapshot: &mut snapshot::Snapshot, index: usize, site: u3
         site,
         executed: true,
         trapped: false,
+        declined: false,
     });
 }
 

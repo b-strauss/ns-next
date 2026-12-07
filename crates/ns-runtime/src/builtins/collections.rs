@@ -364,6 +364,28 @@ fn element_at_put<'gc>(
     Some(Ok(value))
 }
 
+/// Whether `Array new:` sent to `receiver` with the size `size` takes a
+/// case its inlined allocation does not take (`Node::NewArray`, the row's
+/// stub): a receiver other than the kernel's `Array`, or a size that is
+/// no `SmallInteger` from 0 to `MAX_INLINE_ARRAY_ELEMENTS`. A cold path
+/// that decides the send records it at the send's site
+/// (`InlineCaches::note_decline`), so that no copy speculates there on
+/// the case the program already left; a full eden is no such case.
+pub(crate) fn allocation_declines_inline<'gc>(
+    heap: &Heap<'gc>,
+    receiver: Value<'gc>,
+    size: Option<Value<'gc>>,
+) -> bool {
+    let array = receiver
+        .as_object()
+        .is_some_and(|class| heap.class_builtin(class) == Some(BuiltinClass::Array));
+    let inline_size = size
+        .and_then(|size| size.as_small_integer())
+        .and_then(|size| usize::try_from(size).ok())
+        .is_some_and(|size| size <= crate::jit::macro_assembler::MAX_INLINE_ARRAY_ELEMENTS);
+    !(array && inline_size)
+}
+
 /// `Array new: size`: an array of `size` `nil`s. Its subject is the class
 /// the forwarder runs in, which is only ever `Array` itself -- §3.2's
 /// metaclasses are flat, so no subclass inherits `new:` -- and anything

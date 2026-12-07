@@ -5110,6 +5110,7 @@ mod tests {
                     site: 0,
                     executed,
                     trapped,
+                    declined: false,
                 });
             }
             let graph = build(&snapshot);
@@ -5175,6 +5176,7 @@ mod tests {
             site: 0,
             executed: true,
             trapped: false,
+            declined: false,
         });
         let graph = build(&snapshot);
         assert_eq!(verify(&graph), Ok(()));

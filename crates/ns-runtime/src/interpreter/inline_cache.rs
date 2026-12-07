@@ -304,6 +304,15 @@ pub(crate) struct InlineCaches {
     /// (`note_trap`), kept and cleared as `executed` is: a site that
     /// trapped is not speculated on again.
     trapped: SiteBits,
+    /// The sites whose send a cold path saw take a case the inlined
+    /// allocation of `Array new:` does not take (`note_decline`): a
+    /// receiver other than the kernel's `Array`, or a size that is no
+    /// `SmallInteger` from 0 to `MAX_INLINE_ARRAY_ELEMENTS`. Kept and
+    /// cleared as `executed` is, and set only where the row's leaf decided
+    /// the send, never by a full eden, which is no such case: the
+    /// optimizing compiler expresses no `Node::NewArray` at a site whose
+    /// bit is set, where it would trap on a case the program already took.
+    declined: SiteBits,
     /// Polymorphic blocks, four entries each in the order first seen --
     /// V8's width, Strongtalk's shape.
     pool: Vec<[CacheEntry; POLYMORPHIC_WIDTH]>,
@@ -396,6 +405,7 @@ impl InlineCaches {
             sites: Vec::new(),
             executed: SiteBits::default(),
             trapped: SiteBits::default(),
+            declined: SiteBits::default(),
             pool: Vec::new(),
             free_blocks: Vec::new(),
             free_ranges: FreeRanges::default(),
@@ -562,6 +572,24 @@ impl InlineCaches {
         }
     }
 
+    /// Whether a cold path saw the send at `site` of the range at
+    /// `feedback_base` take a case the inlined allocation does not take
+    /// (`note_decline`); true, as `site_trapped` answers, for a site the
+    /// table holds no record of.
+    pub(crate) fn site_declined(&self, feedback_base: FeedbackBase, site: u32) -> bool {
+        Self::bit_index(feedback_base, site).is_none_or(|index| self.declined.contains(index))
+    }
+
+    /// Records that the send at `site` of the range at `feedback_base`
+    /// took a case the inlined allocation does not take: one store, made
+    /// on the cold path that decided the case. A site the table holds no
+    /// record of records nothing, and reads as declined already.
+    pub(crate) fn note_decline(&mut self, feedback_base: FeedbackBase, site: u32) {
+        if let Some(index) = Self::bit_index(feedback_base, site) {
+            self.declined.insert(index);
+        }
+    }
+
     /// Whether a new range has grown the sites to their growth limit since
     /// the last collection: the caches have no heap, so the mutator that
     /// minted the range requests the collection (`Mutator::feedback_base_for`,
@@ -651,6 +679,7 @@ impl InlineCaches {
             sites,
             executed,
             trapped,
+            declined,
             pool,
             free_blocks,
             free_ranges,
@@ -679,6 +708,7 @@ impl InlineCaches {
             // The next family the range serves has run none of its sends.
             executed.clear(range.clone());
             trapped.clear(range.clone());
+            declined.clear(range.clone());
             cells.vacate_sites(range);
             free_ranges.free(base.raw(), size);
         }
@@ -689,6 +719,7 @@ impl InlineCaches {
         sites.truncate(end as usize);
         executed.resize(sites.len());
         trapped.resize(sites.len());
+        declined.resize(sites.len());
         // A record of a vacated site would hold its callee's code, whose
         // family `strong_count` then keeps, and its walk.
         for range in dropped_records {
@@ -718,6 +749,7 @@ impl InlineCaches {
                 self.sites.resize(end as usize, CacheEntry::vacant());
                 self.executed.resize(self.sites.len());
                 self.trapped.resize(self.sites.len());
+                self.declined.resize(self.sites.len());
                 self.cells.vacate_sites(start..end as usize);
                 self.check_site_limit();
                 // `end` fits 32 bits, and `start` lies `size` below it.
@@ -832,12 +864,14 @@ impl InlineCaches {
                 self.cells.write_site(destination, cell);
                 self.executed.move_bit(source, destination);
                 self.trapped.move_bit(source, destination);
+                self.declined.move_bit(source, destination);
             }
             self.sites_moved += u64::from(range.size);
         }
         self.sites.truncate(slide.end as usize);
         self.executed.resize(self.sites.len());
         self.trapped.resize(self.sites.len());
+        self.declined.resize(self.sites.len());
         self.cells.vacate_sites(slide.end as usize..old_end);
         self.free_ranges = FreeRanges::default();
         self.site_slides += 1;
@@ -3419,12 +3453,92 @@ pub(crate) fn act_at<'gc>(
         decision.argument_base,
         decision.argument_count,
     ));
+    // The leaf stub is a cold path that decides an `Array new:` as the
+    // row's leaf: a case the inlined allocation does not take is recorded
+    // at the send. No cell names the leaf stub for the row today, every
+    // cell naming the row's stub, whose fallback records it in the mirror
+    // method leaf; this keeps a cell that did from losing the fact.
+    if allocates_array(&decision.resolved)
+        && crate::builtins::collections::allocation_declines_inline(
+            &mutator.heap,
+            decision.receiver,
+            arguments.try_get(&mutator.heap, 0),
+        )
+    {
+        note_declined_send(mutator, activation, program_counter);
+    }
     mutator.act_for_machine_code(
         decision.resolved,
         decision.receiver,
         decision.selector,
         arguments,
     )
+}
+
+/// Whether `resolved` runs `Array new:`'s row: a method whose fast path
+/// it is, on any chain but a handler's.
+fn allocates_array(resolved: &Resolved<'_>) -> bool {
+    match resolved {
+        Resolved::Method { method, chain, .. } => {
+            !matches!(
+                chain,
+                Chain::DoesNotUnderstand | Chain::SuperDoesNotUnderstand
+            ) && matches!(
+                method.fast_path(),
+                Some(crate::mixin::MethodFastPath::Mirror(row))
+                    if crate::builtins::primitive::mirror_entry(row).primitive
+                        == crate::builtins::primitive::Primitive::Collection(
+                            crate::builtins::primitive::CollectionPrimitive::Allocate,
+                        )
+            )
+        }
+        _ => false,
+    }
+}
+
+/// Records that the send `activation` makes at `program_counter` took a
+/// case `Array new:`'s inlined allocation does not take
+/// (`collections::allocation_declines_inline`), for the cold path that
+/// decided it: the site's declined bit, by which no later optimizing
+/// compile expresses the allocation there (`InlineCaches::note_decline`).
+/// A send past its family runs uncached and records nothing, as it
+/// records no other fact.
+pub(crate) fn note_declined_send(
+    mutator: &mut Mutator<'_>,
+    activation: ActivationReference,
+    program_counter: u32,
+) {
+    let code = mutator.heap.activation_code(activation);
+    let Some(send) = code.cached_send(program_counter as usize) else {
+        return;
+    };
+    if send.call_site.number < code.family_size {
+        let feedback_base = mutator.heap.activation_feedback_base(activation);
+        mutator
+            .caches
+            .note_decline(feedback_base, send.call_site.number);
+    }
+}
+
+/// `note_declined_send` for the send of `selector` the interpreter is
+/// making: the innermost activation's, at the program counter `vm::invoke`
+/// stored before it decided the send. A leaf reached any other way -- a
+/// host's send, a mirror's `sendTo:` -- finds no send of `selector` there
+/// and records nothing.
+#[cold]
+#[inline(never)]
+pub(crate) fn note_declined_interpreted_send(mutator: &mut Mutator<'_>, selector: Symbol) {
+    let Some(activation) = mutator.heap.top_activation() else {
+        return;
+    };
+    let program_counter = mutator.heap.activation_program_counter(activation);
+    let code = mutator.heap.activation_code(activation);
+    let sent = code
+        .cached_send(program_counter)
+        .is_some_and(|send| send.selector == selector);
+    if let (true, Ok(program_counter)) = (sent, u32::try_from(program_counter)) {
+        note_declined_send(mutator, activation, program_counter);
+    }
 }
 
 /// `cached`'s decision, without `act`: the site's own entry
@@ -5246,6 +5360,13 @@ mod tests {
             Target::Vacant
         ));
         assert!(caches.site_executed(base, site));
+        caches.note_decline(base, site);
+        caches.invalidate();
+        assert!(
+            caches.site_declined(base, site),
+            "a decline outlives an invalidation"
+        );
+        assert!(!caches.site_declined(base, 0));
         let mut freed = FreedIds::default();
         freed.guards.insert(guard);
         caches.advance_public(base.index() + 1, guard, any_slot(), false, &jit);
@@ -5266,11 +5387,13 @@ mod tests {
         let guard = DispatchId::from_counter(DispatchId::FIRST_MINTED);
         caches.advance_public(base.index() + 1, guard, any_slot(), false, &jit);
         assert!(!caches.note_trap(base, site));
+        caches.note_decline(base, site);
         assert!(caches.site_executed(base, site));
         drop(forgotten);
         caches.forget_families(&BTreeSet::new());
         assert!(!caches.site_executed(base, site));
         assert!(!caches.site_trapped(base, site));
+        assert!(!caches.site_declined(base, site));
         // The range, inside the table, serves the next family afresh.
         assert_eq!(caches.base_for(&body(2)), base);
         assert!(!caches.site_executed(base, site));
@@ -5280,7 +5403,7 @@ mod tests {
     /// The bits stay with their family's sites as a slide moves them, and
     /// the free tail a truncation cut off grows back clear.
     #[test]
-    fn a_slide_carries_the_executed_and_trapped_bits() {
+    fn a_slide_carries_the_executed_trapped_and_declined_bits() {
         let mut caches = InlineCaches::new();
         let jit = JitState::new();
         let (dropped, moved) = (body(2), body(2));
@@ -5289,6 +5412,7 @@ mod tests {
         let guard = DispatchId::from_counter(DispatchId::FIRST_MINTED);
         caches.advance_public(old_base.index() + 1, guard, any_slot(), false, &jit);
         caches.note_trap(old_base, 0);
+        caches.note_decline(old_base, 1);
         drop(dropped);
         caches.forget_families(&BTreeSet::new());
         let slide = caches.plan_slide().expect("half the table is free");
@@ -5299,10 +5423,13 @@ mod tests {
         assert!(!caches.site_executed(new_base, 0));
         assert!(caches.site_trapped(new_base, 0));
         assert!(!caches.site_trapped(new_base, 1));
+        assert!(caches.site_declined(new_base, 1));
+        assert!(!caches.site_declined(new_base, 0));
         let fresh = caches.fresh_range(2);
         assert_eq!(fresh.index(), 2);
         assert!(!caches.site_executed(fresh, 1));
         assert!(!caches.site_trapped(fresh, 0));
+        assert!(!caches.site_declined(fresh, 1));
         drop(moved);
     }
 
@@ -5324,6 +5451,23 @@ mod tests {
         assert!(caches.site_executed(unassigned, 0));
         assert!(caches.site_trapped(unassigned, 0));
         assert!(caches.note_trap(unassigned, 0));
+    }
+
+    /// A decline is recorded at its site alone, and a family the table had
+    /// no room for, which records nothing, reads as declined so that no
+    /// allocation is expressed on it.
+    #[test]
+    fn a_decline_is_recorded_at_its_site() {
+        let mut caches = InlineCaches::new();
+        let base = caches.fresh_range(2);
+        assert!(!caches.site_declined(base, 1));
+        caches.note_decline(base, 1);
+        assert!(caches.site_declined(base, 1));
+        assert!(!caches.site_declined(base, 0));
+        assert!(!caches.site_trapped(base, 1), "a decline is no trap");
+        let unassigned = FeedbackBase::NOT_ASSIGNED;
+        caches.note_decline(unassigned, 0);
+        assert!(caches.site_declined(unassigned, 0));
     }
 
     /// A factory entry records the body the lookup found, and a hit hands

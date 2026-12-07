@@ -10,7 +10,9 @@
 //! methods").
 
 use super::Arguments;
-use crate::builtins::primitive::{MIRROR, MirrorEntry, MirrorPrimitive, mirror_entry};
+use crate::builtins::primitive::{
+    CollectionPrimitive, MIRROR, MirrorEntry, MirrorPrimitive, Primitive, mirror_entry,
+};
 use crate::heap::Heap;
 use crate::interpreter::{Signal, Step, StepArguments};
 use crate::types::*;
@@ -167,6 +169,17 @@ pub(crate) fn execute_method<'gc>(
     arguments: Arguments<'_, 'gc>,
 ) -> Option<Result<Step<'gc>, Signal<'gc>>> {
     let leaf = mirror_entry(primitive).primitive;
+    // The interpreter's send is a cold path that decides an `Array new:`:
+    // a case the inlined allocation does not take is recorded at the send.
+    if leaf == Primitive::Collection(CollectionPrimitive::Allocate)
+        && crate::builtins::collections::allocation_declines_inline(
+            &mutator.heap,
+            receiver,
+            arguments.try_get(&mutator.heap, 0),
+        )
+    {
+        crate::interpreter::inline_cache::note_declined_interpreted_send(mutator, selector);
+    }
     match crate::builtins::execute(mutator, leaf, receiver, selector, arguments) {
         Some(Ok(step)) => Some(Ok(step)),
         failed => crate::interpreter::future::after_a_failed_leaf(

@@ -1379,26 +1379,28 @@ impl<'tree> Planner<'tree> {
         };
         let mut arms = Vec::with_capacity(candidates.arms.len());
         for (position, (receiver, callee)) in candidates.arms.iter().enumerate() {
-            arms.push(match classify(receiver, callee) {
-                Callee::Always(always) => Some((
-                    receiver.dispatch_id,
-                    receiver.application,
-                    ArmPlan::Always(always),
-                )),
-                Callee::Method { snapshot, .. } => {
-                    self.push(
-                        scope,
-                        program_counter,
-                        snapshot.code_id,
-                        CandidateKind::Arm(position),
-                    );
-                    None
-                }
-                Callee::Not(reason) => {
-                    self.decline(scope, program_counter, callee_code(callee), reason);
-                    None
-                }
-            });
+            arms.push(
+                match self.classify_at((scope, program_counter), receiver, callee) {
+                    Callee::Always(always) => Some((
+                        receiver.dispatch_id,
+                        receiver.application,
+                        ArmPlan::Always(always),
+                    )),
+                    Callee::Method { snapshot, .. } => {
+                        self.push(
+                            scope,
+                            program_counter,
+                            snapshot.code_id,
+                            CandidateKind::Arm(position),
+                        );
+                        None
+                    }
+                    Callee::Not(reason) => {
+                        self.decline(scope, program_counter, callee_code(callee), reason);
+                        None
+                    }
+                },
+            );
         }
         SiteDecision::TypeCase {
             arms,
@@ -1432,7 +1434,7 @@ impl<'tree> Planner<'tree> {
         else {
             return SiteDecision::Unguarded(None);
         };
-        match classify(receiver, callee) {
+        match self.classify_at((scope, program_counter), receiver, callee) {
             Callee::Always(always) => SiteDecision::Unguarded(Some((
                 receiver.dispatch_id,
                 receiver.application,
@@ -1991,6 +1993,34 @@ impl<'tree> Planner<'tree> {
                 *complete && !arms.is_empty() && arms.iter().all(inline) && !self.trapped(key)
             }
             None => false,
+        }
+    }
+
+    /// `classify` at the site `key`: `Array new:`'s row is not expressed
+    /// at a site whose declined bit is set, where a cold path saw the send
+    /// take a case the inlined allocation does not take (`SiteFacts`) --
+    /// the node would trap on what the program already did there -- so
+    /// that the site is sent, and the plan says so.
+    fn classify_at(
+        &self,
+        (scope, program_counter): (ScopeId, u32),
+        receiver: &ReceiverFacts,
+        callee: &'tree CalleeFacts,
+    ) -> Callee<'tree> {
+        match classify(receiver, callee) {
+            Callee::Always(AlwaysInlined::Primitive(Primitive::Collection(
+                CollectionPrimitive::Allocate,
+            ))) if self.scopes[scope.index()]
+                .snapshot
+                .sites
+                .get(program_counter as usize)
+                .copied()
+                .flatten()
+                .is_none_or(|facts| facts.declined) =>
+            {
+                Callee::Not(InlineDecline::NotExpressed)
+            }
+            classified => classified,
         }
     }
 
