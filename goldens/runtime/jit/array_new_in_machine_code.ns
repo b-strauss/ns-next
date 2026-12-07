@@ -3,9 +3,10 @@
 /// stub, which allocates an Array of up to 253 `nil`s inline. Each Array
 /// is shown by its size, whether every element is `nil` and whether its
 /// class, read through mirrors, is `Array`; the sizes past the inline
-/// bound, the errors and the subclass go on to the row's leaf. The loop
-/// in between fills eden over and over, so that some Arrays are made
-/// where eden is full, and `garbageCollect` runs a full collection.
+/// bound, the errors and the subclass go on to the row's leaf. Between
+/// the two rounds `garbageCollect` runs a full collection, after which
+/// the Arrays are made in an emptied eden; an eden full is the debug
+/// build's tests', which can lower its threshold.
 class ArrayNewInMachineCode = Object new () (
   /// A program's subclass of `Array`, whose class side understands no
   /// `new:`.

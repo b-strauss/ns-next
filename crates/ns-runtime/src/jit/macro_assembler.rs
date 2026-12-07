@@ -2541,8 +2541,8 @@ impl MacroAssembler {
     /// of words that equals the leaf's test of the class object's builtin
     /// field only because the kernel's `Array` is the one class object
     /// whose builtin is `Array`'s -- and `size` a `SmallInteger` from 0
-    /// to `MAX_INLINE_ARRAY_ELEMENTS`, and when eden has no room under its
-    /// limit; every other case is the leaf's. The object is new, so its
+    /// to `MAX_INLINE_ARRAY_ELEMENTS`; it also jumps there when eden has no
+    /// room under its limit. Every other case is the leaf's. The object is new, so its
     /// stores need no barrier. `class` and `size` are kept; clobbers the
     /// flags, `scratch` and the idiom scratch register.
     pub(crate) fn allocate_nil_array(
@@ -3454,9 +3454,9 @@ impl MacroAssembler {
     /// idiom scratch register, unless both name objects of a string's
     /// format -- all the leaf asks of them, their classes unread -- and the
     /// result needs at most `MAX_INLINE_STRING_WORDS` words, a String
-    /// whose header holds its count, and when eden has no room under its
-    /// limit; every other case is the leaf's, which allocates, raises or
-    /// declines. The object is new, so its stores need no barrier.
+    /// whose header holds its count; it also jumps there when eden has no
+    /// room under its limit. Every other case is the leaf's, which
+    /// allocates, raises or declines. The object is new, so its stores need no barrier.
     /// `receiver` and `argument` are kept; clobbers the flags, `scratch`
     /// and the idiom scratch register.
     pub(crate) fn concatenate_strings(
@@ -3466,6 +3466,13 @@ impl MacroAssembler {
         decline: Label,
     ) {
         let [receiver_units, argument_units, spare, ..] = scratch;
+        debug_assert!(
+            crate::heap::Heap::machine_block(MAX_INLINE_STRING_WORDS + 1).inline
+                && crate::heap::Heap::machine_block(MAX_INLINE_STRING_WORDS + 1)
+                    .overflow_word
+                    .is_none(),
+            "internal: the largest String concatenated inline is bumped without an overflow word"
+        );
         debug_assert!(
             distinct(&[
                 receiver,

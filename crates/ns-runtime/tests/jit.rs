@@ -5444,9 +5444,10 @@ fn array_new_with_eden_full_is_the_leaf_s() {
 
 /// How many Strings `STRINGS_CONCATENATED`' loop makes per run.
 #[cfg(debug_assertions)]
-const STRINGS_CONCATENATED_COUNT: u64 = 4000;
+const STRINGS_CONCATENATED_COUNT: u64 = 8000;
 
-/// A loop that concatenates a byte String and a wide one at every turn
+/// A loop that concatenates Strings of every pair of widths at every
+/// turn -- byte and byte, wide and byte, byte and wide, wide and wide --
 /// and sums the sizes and a code point of each.
 #[cfg(debug_assertions)]
 const STRINGS_CONCATENATED: &str = indoc! {"
@@ -5462,6 +5463,10 @@ const STRINGS_CONCATENATED: &str = indoc! {"
           sum:: sum + text size + (text at: 4).
           text:: 'Ω' , 'xy'.
           sum:: sum + text size + (text at: 1).
+          text:: 'xy' , 'Ω'.
+          sum:: sum + text size + (text at: 3).
+          text:: 'Ω' , 'Σ'.
+          sum:: sum + text size + (text at: 2).
           index:: index + 1.
         ].
         ^sum.
@@ -5486,8 +5491,11 @@ fn string_concatenation_with_eden_full_is_the_leaf_s() {
     let (interpreted, _) =
         run_thrice_configured(STRINGS_CONCATENATED, Lowering::Optimized, false, small_eden);
     assert_eq!(compiled, interpreted);
-    // 7 + $d and 3 + Ω, two thousand times.
-    assert_eq!(interpreted[0], 2000 * (7 + 100 + 3 + 937));
+    // 7 + $d, 3 + Ω, 3 + Ω and 2 + Σ, two thousand times.
+    assert_eq!(
+        interpreted[0],
+        2000 * (7 + 100 + 3 + 937 + 3 + 937 + 2 + 931)
+    );
     if !a_stress_mode_is_on() {
         // Every leaf call is a String that found eden full.
         assert!(
@@ -14224,7 +14232,8 @@ ns_runtime::for_each_lowering! {
 /// side, so that the result's words begin and end at every unit; a
 /// Symbol receiver and a Symbol argument; results of 2,024 and 2,025
 /// byte units and of 506 and 507 wide ones, on both sides of the most
-/// the row's stub allocates inline. Each result is compared with a String
+/// the row's stub allocates inline, and receivers past it, whose counts
+/// lie in overflow words. Each result is compared with a String
 /// of the same code points made without `,` -- or with the literal of its
 /// text -- by `=`, by `hash` and by its class, read through mirrors, and
 /// answers its size, or -1 when any of the three differs, folded into
@@ -14324,6 +14333,8 @@ const STRING_CONCATENATION_WIDTHS: &str = indoc! {"
           into: answer.
         answer:: fold: (probe: (textOf: 506 from: wide) with: '') into: answer.
         answer:: fold: (probe: '' with: (textOf: 507 from: wide)) into: answer.
+        answer:: fold: (probe: (textOf: 2025 from: narrow) with: '') into: answer.
+        answer:: fold: (probe: (textOf: 507 from: wide) with: '') into: answer.
         ^answer.
       )
     ) : ()
@@ -14349,7 +14360,7 @@ ns_runtime::for_each_lowering! {
             }
         }
         probes.extend([5, 5, 4, 4, 0, 9, 5, 5, 4, 4]);
-        probes.extend([2024, 2025, 2024, 2025, 506, 507, 506, 507, 506, 507]);
+        probes.extend([2024, 2025, 2024, 2025, 506, 507, 506, 507, 506, 507, 2025, 507]);
         let expected = probes
             .iter()
             .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
