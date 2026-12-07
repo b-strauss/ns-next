@@ -374,8 +374,9 @@ module's tree of mixin ids, a superseded mixin version, a code id, a
 cache range -- only between marking and compaction and only once nothing
 names it: no marked object, header, cache entry or recorded guard, no
 running or suspended activation (its entered level counted), no reified
-mixin or host holder, no optimized copy that inlined the body and no
-breakpoint that patched it; a superseded version stays while a closure,
+mixin or host holder, no live optimized copy keyed on the application or
+relying on it, no optimized copy that inlined the body and no breakpoint
+that patched it; a superseded version stays while a closure,
 a frame or an activation runs its code, and a class's change of
 application restamps every instance before its old guard can be freed.
 
@@ -2758,8 +2759,9 @@ enter baseline code: an install frees every copy whose key or recorded
 dependencies name an application it rebuilt, found through a list per
 application of the copies depending on it that holds every installed
 copy and no freed one, the bulk forward every
-copy, a full collection that reclaims an application id every key row
-and copy naming it, a slide of a feedback base every copy that inlined a
+copy, a full collection that reclaims an application id -- which no
+live copy names -- every key row naming it, a slide of a feedback base
+every copy that inlined a
 body against it, and a breakpoint set or removed every copy naming the
 body; each runs where no return address into the code zone exists.
 

@@ -52,8 +52,9 @@
 > receiver application and entered application, which reads its own
 > slots at fixed offsets; a site the feedback says never ran traps,
 > and a copy that keeps failing is compiled again ever more rarely,
-> past its last version without traps; an edit, a bulk forward and a
-> reclaimed id free the copies they make stale. A cached send inlines
+> past its last version without traps; an edit and a bulk forward free
+> the copies they make stale, and a live copy keeps the applications it
+> names across a full collection. A cached send inlines
 > its callees in a type-case, each inlined scope laid out where the
 > interpreter would push its activation, and a copy is freed when
 > anything it inlined changes ("Inlining"). A frame interpreted at a
@@ -10265,6 +10266,41 @@ none looked into;
 [issue 241](../issues/0241-storage-is-one-send-and-object-heavy-program.md),
 storage is the one send- and object-heavy program still near CPython.
 
+### What keeping the copies' applications moved
+
+**Measured 2026-12-07, Havlak alone, the change against `master`
+(`766e7bc8`)** -- built before `forget_freed_copies` lost the freeing
+it no longer reaches, the same code in a release build -- by the `measuring-performance` skill's
+protocol: three pinned release builds a side, a, b and c laid out as
+there, the code zones at the same three paddings on both sides; three
+rounds in one sitting, the two sides' order reversed each round, every
+process held to the eight performance cores (the mask `0xC03C03`) from
+its start, `bench --iterations 3`. Each cell is a build's median of the
+three rounds' medians, in milliseconds.
+
+| Build | `master` | Branch |
+|---|---|---|
+| a | 291.57 | 266.96 |
+| b | 294.12 | 268.58 |
+| c | 293.18 | 264.09 |
+| Pooled | 292.96 | 266.54 |
+
+**Havlak 9.0% faster**, no build of one side within 20 ms of the other's.
+On `master` a run of the program traced 54 `deoptimize` events with
+the cause `reclaimed-id`, each a copy of `Som`'s `Dictionary>>at:`,
+`at:put:`, `insertBucketEntry:value:hash:head:` or
+`transferEntries:` keyed by `IdentityDictionary`, 13 or 14 of each;
+on the branch none. The copies inline `IdentityEntry>>match:key:`
+behind a type-case arm on the guard of `IdentityEntry`'s application,
+whose class object is made per `IdentityDictionary`: a full collection
+that met no dictionary alive reclaimed the application, and every
+copy went with it to be compiled again at once ("Invalidation").
+[Issue 414](../issues/0414-a-full-collection-that-reclaims-ids-frees-copies-the.md)
+measured the 1.35% one more such collection a sample cost; the
+collections the program always made cost the rest.
+Not covered: the other Are We Fast Yet programs and the micro sources;
+the memory a copy's kept applications hold; Linux x64 and AArch64.
+
 ## The trampoline
 
 Sends do not recurse on the Rust stack. Every running activation lives on the
@@ -13303,8 +13339,9 @@ its own slots at fixed offsets; in every optimized body a site the
 feedback says never ran is a guard that traps; a trap counts against
 its copy, and a copy that keeps trapping or exiting is retired and
 compiled again ever more rarely, with no trap past its last version;
-an edit, a bulk forward and a reclaimed id free the copies they make
-stale. Its sends keep their cells; a send site speculates in the third
+an edit and a bulk forward free the copies they make stale, and a live
+copy keeps the applications it names across a full collection. Its
+sends keep their cells; a send site speculates in the third
 stage's type-cases ("Inlining" below). Measured in "What speculation moved": -3.17% on
 the geometric mean of the twenty-seven sources against `master`, and
 `fib:` a quarter faster. **Code:** in `crates/ns-runtime/src/`,
@@ -13622,11 +13659,28 @@ in `JitStatistics::invalidated_copies`:
   uncustomized ones too (`invalidate_all_optimized`): a forwarded object
   may be the receiver a copy was verified for or reached through any of
   its slots.
-- **A full collection that reclaims an id** drops every key's row naming
-  it, with its copy and its pending requests (`forget_freed_copies`), so
-  that the id minted again for an application of another layout meets
-  neither the copy nor the old row's refusal, version, level or
-  application word.
+- **A full collection never reclaims an application a live copy
+  names** -- its key's receiver and entered application and every
+  application it relied on (`jit::copied_applications`, counted live
+  beside the marked class objects by `Mutator::reclaim_ids`), as it
+  never frees a code id a live copy inlined. A nested class's class
+  object is made per enclosing object, so an application loses its last
+  class object whenever no instance of the enclosing class lives, though
+  the program makes the next one at once: the application cache then
+  answers the kept application, under its old id, and the copy runs on.
+  Freeing the copy instead cost Havlak 9.3%, its `Dictionary` copies,
+  which inline `IdentityEntry>>match:key:` behind a type-case arm on the
+  per-dictionary `IdentityEntry` application's guard, compiled again
+  after each of its full collections ("What keeping the copies' applications
+  moved"). A collection that reclaims an id drops every key's row naming
+  it -- none has a copy -- with its pending requests
+  (`forget_freed_copies`), so that the id minted again for an
+  application of another layout meets neither the old row's refusal,
+  version, level or application word nor a request compiled for the
+  dead one. A copy keeps its applications only while it lives: an
+  install frees it with what it rebuilt, and a compaction of the code
+  zone frees the least used, after which the next full collection
+  reclaims what nothing else names.
 - **A breakpoint set or removed** frees, with the patched body's own
   machine code, every copy whose dependencies name the body's code id
   (`jit::free_for_patch`), and every copy once it switches a method's
@@ -13651,13 +13705,10 @@ budget is armed at the longest wait the freed copies' versions earned,
 so that the next copy waits for feedback gathered since. The caches go
 on being flushed whole ([dispatch.md](dispatch.md), "Invalidation").
 Each copy an invalidation frees is traced in the category `deoptimize`
-with its cause -- an edit, a bulk forward, a reclaimed id, a moved
-feedback base, a breakpoint or the invalidate stress mode's round
+with its cause -- an edit, a bulk forward, a moved feedback base, a
+breakpoint or the invalidate stress mode's round -- and each pending
+request a reclaimed id drops in `optimize`
 ([developer-tool.md](developer-tool.md), "Stage 1: tracing").
-
-Open: [issue 414](../issues/0414-a-full-collection-that-reclaims-ids-frees-copies-the.md),
-a full collection that reclaims ids frees copies the program compiles again
-at once.
 
 ### Verification
 
@@ -14396,13 +14447,14 @@ at once** (`r[vm.machine.stale-copies-freed]`), through the path every
 invalidation takes, uncounted as a failure: an install that rebuilds one of
 the applications (`invalidate_applications`; an install rebuilds every
 application one of whose levels it edits, so an edit anywhere on the chain
-from the receiver's level to the definer rebuilds the receiver's), a full
-collection that reclaims one (`forget_freed_copies`, since the id minted again
-would be taken for the dead one's), and a slide that moves one of the feedback
-bases (`invalidate_copies_of_moved_bases`). The code ids never change under a
-live copy: a full collection names every code id a live copy inlined
+from the receiver's level to the definer rebuilds the receiver's), and a
+slide that moves one of the feedback bases
+(`invalidate_copies_of_moved_bases`). Neither the applications nor the code
+ids change under a live copy: a full collection counts every application a
+live copy names live (`jit::copied_applications`), since its id minted again
+would be taken for the dead one's, and names every code id a live copy inlined
 (`jit::inlined_code_ids`), so that an inlined method no activation runs keeps
-its id. The zone frees a copy's metadata, dependencies and poll entries with
+its id ("Speculation", "Invalidation"). The zone frees a copy's metadata, dependencies and poll entries with
 it (`jit/zone.rs`, `mark_free`), or its scopes would keep every version an
 edit replaced -- and their families' sites -- alive.
 
@@ -14572,12 +14624,12 @@ value object is always allocated.
 
 ### Invalidation
 
-What is built frees the copies an install, a bulk forward or a
-reclaimed id makes stale, by their keys, at once ("Speculation",
-"Invalidation"), and those whose recorded dependencies -- the
-applications an arm or a customized read relied on, the inlined
-bodies' code ids and feedback bases -- an install, a reclaim or a
-slide changes ("Inlining", "Dependencies"): each runs after an exit or
+What is built frees the copies an install or a bulk forward makes
+stale, by their keys, at once ("Speculation", "Invalidation"), and
+those whose recorded dependencies -- the applications an arm or a
+customized read relied on, the inlined bodies' code ids and feedback
+bases -- an install or a slide changes; a full collection keeps every
+application and code id a live copy names ("Inlining", "Dependencies"): each runs after an exit or
 at a safepoint, so a frame below the top that stands for several
 activations is one already. The copies an application makes stale are found through a list per
 application of the copies that depend on it, by their recorded

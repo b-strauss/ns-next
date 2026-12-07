@@ -95,6 +95,11 @@ impl Mutator<'_> {
                 .iter()
                 .filter_map(|guard| self.heap.application_of_dispatch_id(*guard)),
         );
+        work.extend(
+            crate::jit::copied_applications(self)
+                .into_iter()
+                .filter_map(|guard| self.heap.application_of_dispatch_id(guard)),
+        );
         // None unless an install replaced an application: no lookup per row.
         let has_successors = self.heap.has_successors();
         while let Some(index) = work.pop() {
