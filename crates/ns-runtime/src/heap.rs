@@ -19411,6 +19411,45 @@ mod tests {
         );
     }
 
+    /// The `ByteStringHeader` and `WideStringHeader` words, with the count
+    /// of the words after the header -- the class word and the data words
+    /// -- and the last word's unused units added as a concatenation in
+    /// machine code adds them (`MacroAssembler::concatenate_strings`), are
+    /// the header words `allocate_string` writes, for a byte and a wide
+    /// `String` of several words whose last word has units unused: a drift
+    /// between `set_string_headers` and `allocate_string` would pass every
+    /// test that builds its header from the machine layout the way the
+    /// production code does.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.allocation-as-interpreter
+    #[test]
+    fn the_string_header_words_are_the_headers_of_allocated_strings() {
+        let mut heap = frame_heap();
+        let class = builtin_named_class(&mut heap, "String", Some(BuiltinClass::String));
+        heap.set_string_headers(class);
+        let layout = Heap::machine_layout();
+        for (text, word, format) in [
+            ("abcdefghijk", MachineWord::ByteStringHeader, Format::Bytes),
+            ("Ωmega", MachineWord::WideStringHeader, Format::ThirtyTwoBit),
+        ] {
+            let code_points = crate::CodePoints::from(text);
+            let (shape_format, unused, word_count) = object::string_shape(&code_points);
+            assert_eq!(shape_format, format, "{text}");
+            assert!(
+                word_count > 1 && unused > 0,
+                "{text}: {word_count} words, {unused} unused"
+            );
+            let string = heap.allocate_string(class, code_points);
+            assert_eq!(
+                heap.header(string).0,
+                heap.machine_word(word)
+                    + Heap::machine_word_count_bits(word_count + 1)
+                    + (u64::from(unused) << layout.unused_bytes_shift),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn a_fast_float_is_the_cold_float() {
         let mut heap = frame_heap();

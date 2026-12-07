@@ -4498,6 +4498,16 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
                 )
             }
             Some(MethodFastPath::BuiltinClass(class)) => {
+                // The mirror's class and `Top` have stubs only so that the
+                // table is indexed by every class: no program names them,
+                // so no accessor of theirs is ever recognized.
+                debug_assert!(
+                    !matches!(
+                        class,
+                        crate::types::BuiltinClass::VmMirror | crate::types::BuiltinClass::Top
+                    ),
+                    "internal: no accessor answers the mirror's class or Top"
+                );
                 Some(address(zone.accessors.builtin_classes[class as usize]))
             }
             // A row that activates its receiver, a closure, with the send's

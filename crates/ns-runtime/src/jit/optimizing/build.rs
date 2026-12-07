@@ -3553,6 +3553,12 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::BuiltinClass(class) => {
+                // No program names the mirror's class or `Top`, so no
+                // accessor of theirs is recognized, nor its node laid.
+                debug_assert!(
+                    !matches!(class, BuiltinClass::VmMirror | BuiltinClass::Top),
+                    "internal: no accessor answers the mirror's class or Top"
+                );
                 let value = self.new_value(None);
                 self.blocks[block]
                     .nodes
