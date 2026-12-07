@@ -469,7 +469,7 @@ fn jit_statistics_print_one_line_to_stderr() {
         "jit: # bodies, # twins compiled in # ms; # back-edge switches, \
          # resumptions after a safepoint, # exits; optimizer: # requests, \
          # bodies optimized (# customized copies, # optimized twins) in # ms, \
-         # optimized exits (# forced, # traps), # abandoned, \
+         # optimized exits (# forced, # traps, # for a full eden), # abandoned, \
          # made not entrant, # refused for good, # invalidated copies, \
          # dispatched calls; inlining: # sites inlined, # scopes inlined, \
          # type-case arms, \
@@ -589,8 +589,8 @@ const AN_ELIMINATED_BLOCK_MADE_AT_A_TRAP: &str = indoc! {"
 /// the recompilee above, and answers the interpreter's sums; a loop whose
 /// inlined callees allocate through a leaf counts the polls it went back
 /// into its code at, after each scavenge; and a loop whose copy allocates
-/// inline leaves it at each full eden by an exit that is no trap, its
-/// copy never retired.
+/// inline leaves it at each full eden by an exit that is no trap, counted
+/// as an exit for a full eden, its copy never retired.
 #[test]
 fn jit_statistics_count_what_inlining_did() {
     let directory = ScratchDirectory::new("jit-statistics-inlining");
@@ -632,11 +632,20 @@ fn jit_statistics_count_what_inlining_did() {
 40
 8200040
 ",
-        &["traps)", "made not entrant", "inlined frames materialized"],
+        &[
+            "traps,",
+            "made not entrant",
+            "inlined frames materialized",
+            "for a full eden)",
+        ],
     )
     .expect("a target with a JIT");
     assert_eq!(inline[..2], [0, 0], "{inline:?}");
     assert!(inline[2] > 0, "{inline:?}");
+    assert!(
+        inline[3] > 0,
+        "the copy left for each full eden: {inline:?}"
+    );
 }
 
 /// Four optimizer goldens reach in a plain run the path they are written
