@@ -28,3 +28,31 @@ other argument.
 ### Where
 
 - `builtins::text`
+
+### Resolution
+
+Fixed on the branch feature/allocating-row-stubs (pull request #22,
+merged as `766e7bc8`; the work in `0b9e1d1f`), as proposed. The row
+stub `StringConcatenate` concatenates two strings, each of either
+width, whose result holds at most 253 words. It allocates the result in
+eden and copies the receiver's code points, then the argument's
+(`MacroAssembler::concatenate_strings`). Any other argument or a longer
+result goes on to the leaf `string:concatenate:ifFail:`
+(`builtins::text`), which answers as before.
+
+The Splay driver's 5,631,992 leaf calls an iteration fell to 74, and
+Splay ran 39.4% faster, measured by the final protocol
+([execution.md](../design/execution.md), "What the profile's findings
+moved"). Issue 237, Splay and the parser combinators against Primordial
+Soup, stays open for the rest of its gap.
+
+### Rationale
+
+As proposed: a row stub that does the leaf's work for the common case
+and gives up to the leaf for every other, so that the leaf stays the one
+place that decides `,`. The bound of 253 words is the largest result
+whose header holds its count inline, the same bound as `Array new:`'s
+stub on the same branch, so that the stub writes one header form and the
+movers see an object of the ordinary layout. Every width combination is
+taken, since the driver's strings are of either width and a stub that
+took one would still send the others through the leaf.

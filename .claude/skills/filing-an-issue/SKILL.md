@@ -16,9 +16,11 @@ the tracker (decided with the user 2026-12-06): a fresh clone holds every
 open piece of work and its history, and every change to one is reviewed
 in a pull request. GitHub's issue tracker is not used.
 
-`docs/issues/README.md` describes the file -- the header's fields in
-their order, the values each takes, the body's headings by kind -- and
-holds the index of the open issues, which `cargo xtask issues` writes.
+`docs/issues/TEMPLATE.md` describes the file -- the header's fields in
+their order, the values each takes, the body's headings by kind, the
+`### Resolution` and `### Rationale` a closed issue ends with -- and
+holds a new issue to copy. `docs/issues/README.md` holds the index of
+the open issues, which `cargo xtask issues` writes.
 `docs/OPEN-WORK.md` says only what comes next and `docs/ROADMAP.md` the
 order of the large steps; both name issues.
 
@@ -77,7 +79,7 @@ order of the large steps; both name issues.
   measurement or design discussion, its date, the branch, the user's
   decision that sent it here. **`related`** the numbers of the issues it
   depends on or touches.
-- **Body:** the headings of its kind (`docs/issues/README.md`), each
+- **Body:** the headings of its kind (`docs/issues/TEMPLATE.md`), each
   `###`, in their order and none twice, one left out only where it
   would say nothing. Everything known
   goes in: a Newspeak program in a fenced block, small enough to read; a
@@ -104,7 +106,9 @@ order of the large steps; both name issues.
   number twice, a link or a path in a file git does not ignore to an
   issue file that is not there, an
   `Open:` line that begins no paragraph, an `Open:` paragraph naming a
-  closed issue and an open issue nothing beside the issues names.
+  closed issue, an open issue nothing beside the issues names, and a
+  closed issue without its `### Resolution` and `### Rationale` at the
+  end of its body.
 
 ## Working on and closing an issue
 
@@ -112,13 +116,28 @@ order of the large steps; both name issues.
   issue's body in the commit that learns it; what was there stays,
   corrected where it was wrong, never erased to hide it.
 - The commit that finishes the work closes the issue: `status: closed`,
-  `closed:` the date, `resolution:` what closed it -- the branch and, once
-  known, the pull request -- or why it is not done ("won't fix: …",
-  "duplicate of issue 12"). The body stays as written. The issue's clause
-  leaves the `Open:` paragraph, and the design section describes what is
-  built.
+  `closed:` the date, `resolution:` what closed it in one line -- the
+  branch and, once known, the pull request -- or why it is not done
+  ("won't fix: …", "duplicate of issue 12"). The body stays as written,
+  and two sections are added at its end (`docs/issues/TEMPLATE.md`, "The
+  resolution and its rationale"). `### Resolution` is the solution as it
+  stood that day, in full: what was built, fixed or decided and how,
+  with its functions, files and rules; the measurements with their
+  numbers and protocol, or the tests that pin it; the branch, the pull
+  request and the commits; what it leaves open, as the issues filed for
+  it. `### Rationale` is why it is that solution: the options weighed
+  and what decided against each, the prior art; where it departs from
+  the proposal and why; the user's decisions with their dates and
+  reasons. Both are written for a reader who meets the code later,
+  changed: what was true then, not a pointer to what is true now. The issue's clause leaves the
+  `Open:` paragraph, and the design section describes what is built.
+- An issue whose work closes on one branch but changes afterwards --
+  the branch's own later fixes, a re-review's -- has both sections brought
+  up to date before the merge, so that it says what was merged.
 - A `design-question` closes with the user's decision as its
-  `resolution`, the decision described in its design document.
+  `resolution` and in its `### Resolution`, and in its `### Rationale`
+  why that option won against the criteria its "What decides it" named;
+  the decision is described in its design document.
 - The pull request lists the issues it closes and the issues it files
   (`finishing-a-batch`, step 8).
 
@@ -135,5 +154,8 @@ order of the large steps; both name issues.
   replace what was learned about the issue.
 - **A closed issue deleted.** Its file stays; its decisions are history
   the tree keeps.
+- **A resolution only in the header.** The one line is the summary; the
+  `### Resolution` says what was done and the `### Rationale` why, and
+  the gate refuses a closed issue without either.
 - **Local detail in a public file.** Paths of this machine, `.temp/`
   reports, personal details.

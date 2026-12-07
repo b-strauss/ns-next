@@ -68,3 +68,48 @@ Among the road's last machine-level experiments: **Loop heads aligned** to 32 or
 - [execution.md](../design/execution.md), "Measurements"
 - [execution.md](../design/execution.md), "The code zone"
 - `crates/ns-runtime/src/jit/zone.rs`, `crates/ns-runtime/src/jit/stubs.rs`
+
+### Resolution
+
+Closed on 2026-12-06 without code. Its open question -- whether a
+placement policy measures better than the lottery of where the bytes
+before a body end -- became the policy decided with the user that day
+in four decisions:
+
+1. alignment at 64 bytes on every processor;
+2. alignment of every body's start, every loop head in both tiers and
+   every stub;
+3. alignment of every loop head unconditionally;
+4. acceptance by a sweep of zone paddings whose spread must be far
+   smaller than `master`'s.
+
+[execution.md](../design/execution.md), "Where machine code lands",
+describes the policy, and issue 409 holds the work to build and measure
+it. That work is unscheduled. The measurements above stay this issue's.
+The measurement protocol's three zone paddings
+([execution.md](../design/execution.md), "Measurements") already sample
+the placement in every comparison.
+
+### Rationale
+
+The issue was an investigation, and its question was answered by a
+decision, not by code: the measurements above showed that no single
+alignment is level everywhere -- every body at 64 bytes made CD level
+but `bench_while.ns` 9.6% and Richards 1.9% slower -- so the question
+became which placement to build and how to accept it. The user decided
+on 2026-12-06:
+
+- 64 bytes on every processor, since the mechanism -- fetch windows,
+  cache lines, micro-op cache windows -- holds on every core while its
+  best parameters differ by microarchitecture, and one machine cannot
+  justify a parameter tuned to it;
+- bodies, loop heads and stubs, as V8 aligns code objects and loop
+  headers and HotSpot every stub;
+- every loop head unconditionally, as TurboFan and Maglev do, since
+  neither tier here has the back-edge frequency C2's condition reads;
+- accepted by its spread over a sweep of zone paddings, which must be
+  far smaller than `master`'s.
+
+Building it is work of its own, so it was filed as issue 409 and this
+issue closed with its question answered. The user left it unscheduled
+the same day.

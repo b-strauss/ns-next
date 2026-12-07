@@ -60,3 +60,42 @@ the `B` copy is retired at its first.
 - `jit/optimizing/build.rs`'s `Laying::expressed`, the trap's count in
   `jit/mod.rs` and `jit/optimizing/`
 - [execution.md](../design/execution.md), "Speculation"
+
+### Resolution
+
+Fixed on the branch feature/copies-across-reclamation (pull request #23,
+merged as `1ba6e578`; the work in `a61f45f3`). Each installed copy of
+optimized code keeps the sites it trapped at, by feedback base and
+index (`InstalledBody::trapped_sites`, empty for baseline code), which
+no slide moves while the copy lives. `count_trap` in `jit/mod.rs` counts
+a trap as a repeat only at a site in the copy's own record, adding the
+site otherwise; it still sets the site's shared trapped bit, which every
+later compile reads. A copy is retired at its own second trap at one
+site or at its `TRAP_LIMIT`th trap, 5, as before.
+
+`a_copys_first_trap_where_another_trapped_is_no_repeat` (`tests/jit.rs`)
+pins it: two copies of one body, for an `A` and a `B`; after the `A`
+copy's trap, the `B` copy's first trap at the same site leaves it
+entrant and its second retires it. Run once each with
+`--jit-statistics` against `master`, CD takes 21 traps against 20 with
+the same 10 retirements, and Havlak 5 traps and 2 retirements against 3
+and 1, its copies living longer with issue 414's change. The timing of
+both changes together is issue 414's.
+[execution.md](../design/execution.md), "Guards and traps", describes
+the rule.
+
+### Rationale
+
+The proposal's first half -- a record of the trapped bits each copy was
+compiled against -- would never name a site the copy traps at: a copy
+lays a trap only where the bit was clear when it was compiled
+(`Laying::expressed`, the type-case's never-ran guards). So the copy's
+own traps are the whole of what can count as a repeat, and the record
+is only those. The shared bit stays, since it is what keeps a later
+compile from expressing a check that already failed; it cannot say
+whose trap set it, which is why it no longer decides the repeat. A
+second trap of the copy's own at one site is the same speculation
+failing again in the same code, the case Strongtalk's
+`UncommonRecompileLimit` retires on, and the reading in this issue's
+measurement -- a `Plan` copy retired for a `Vector` copy's trap -- is
+the case it must not.

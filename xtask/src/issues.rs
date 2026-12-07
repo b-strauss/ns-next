@@ -2,8 +2,9 @@
 //! `docs/issues/`, its header the facts a tracker would hold -- kind,
 //! areas, priority, status -- and the index `docs/issues/README.md` lists
 //! the open ones. This module reads the headers, checks them and every link
-//! to an issue, and writes the index (`docs/issues/README.md`; the skill
-//! `filing-an-issue`).
+//! to an issue, and writes the index (`docs/issues/README.md`; the file's
+//! form is `docs/issues/TEMPLATE.md`'s, the skill `filing-an-issue` says
+//! how one is filed and closed).
 
 use std::path::{Path, PathBuf};
 
@@ -97,7 +98,8 @@ named!(Kind {
 
 impl Kind {
     /// The `###` headings an issue of this kind's body may have, in their
-    /// order: the table of `docs/issues/README.md`.
+    /// order, before a closed issue's `CLOSING` sections: the table of
+    /// `docs/issues/TEMPLATE.md`.
     pub fn headings(self) -> &'static [&'static str] {
         match self {
             Kind::Bug => &[
@@ -193,6 +195,10 @@ pub struct IssueLink {
 
 /// The directory the issues live in, relative to the repository.
 pub const DIRECTORY: &str = "docs/issues";
+
+/// The files of the directory that are no issue: the index and the
+/// description of an issue's file.
+const NOT_ISSUES: [&str; 2] = ["README.md", "TEMPLATE.md"];
 
 /// The line before and the line after the index in the directory's
 /// `README.md`.
@@ -333,16 +339,34 @@ fn is_date(value: &str) -> bool {
     (1..=days).contains(&day)
 }
 
-/// Checks an issue's body: its prose wrapped at [`WIDTH`] and its `###`
+/// The sections a closed issue ends with, in this order, each saying
+/// something: what solved it, as it stood when it closed, beside the
+/// header's one-line `resolution`; then why it was solved or decided so.
+pub const CLOSING: [&str; 2] = ["Resolution", "Rationale"];
+
+/// Checks an issue's body: its prose wrapped at [`WIDTH`], its `###`
 /// headings its kind's, in their order, none twice -- one that would say
-/// nothing left out. Fenced blocks are samples, whatever their fence.
+/// nothing left out -- and, for a closed issue only, the `CLOSING`
+/// sections after them. Fenced blocks are samples, whatever their fence.
 /// Answers the body's 1-based line and the refusal.
-fn check_body(kind: Kind, body: &str) -> Result<(), (usize, String)> {
+fn check_body(kind: Kind, status: Status, body: &str) -> Result<(), (usize, String)> {
     let headings = kind.headings();
     let mut next_heading = 0;
     let mut refusal = None;
+    // Each closing section's heading's line, and whether text followed it.
+    let mut closing: Vec<(usize, bool)> = Vec::new();
     let unclosed = walk_markdown(body, |line, content, place| {
-        if refusal.is_some() || !place.is_outside() {
+        if refusal.is_some() {
+            return;
+        }
+        // The next section's heading is no text of this one.
+        if let Some((_, written)) = closing.last_mut()
+            && !content.trim().is_empty()
+            && !(place.is_outside() && content.starts_with("### "))
+        {
+            *written = true;
+        }
+        if !place.is_outside() {
             return;
         }
         if could_be_wrapped(content) {
@@ -356,6 +380,38 @@ fn check_body(kind: Kind, body: &str) -> Result<(), (usize, String)> {
             return;
         };
         let heading = heading.trim();
+        if CLOSING.contains(&heading) {
+            refusal = if status == Status::Open {
+                Some((
+                    line,
+                    format!("only a closed issue has a `### {heading}` section"),
+                ))
+            } else if CLOSING.get(closing.len()) != Some(&heading) {
+                Some((
+                    line,
+                    format!(
+                        "a closed issue ends with {}, each once and in this order",
+                        closing_sections()
+                    ),
+                ))
+            } else {
+                closing.push((line, false));
+                next_heading = headings.len();
+                None
+            };
+            return;
+        }
+        if !closing.is_empty() {
+            refusal = Some((
+                line,
+                format!(
+                    "the heading `{heading}` stands after the closing sections, {}, which end \
+                     the body",
+                    closing_sections()
+                ),
+            ));
+            return;
+        }
         match headings[next_heading..]
             .iter()
             .position(|expected| *expected == heading)
@@ -366,9 +422,10 @@ fn check_body(kind: Kind, body: &str) -> Result<(), (usize, String)> {
                     line,
                     format!(
                         "the heading `{heading}` is not the next of a {} issue's, which are, \
-                         in this order and none twice: {}",
+                         in this order and none twice: {}, then for a closed issue {}",
                         kind.name(),
-                        headings.join(" · ")
+                        headings.join(" · "),
+                        closing_sections()
                     ),
                 ));
             }
@@ -379,7 +436,32 @@ fn check_body(kind: Kind, body: &str) -> Result<(), (usize, String)> {
     {
         refusal = Some((line, UNCLOSED_FENCE.to_string()));
     }
+    if refusal.is_none() && status == Status::Closed {
+        if closing.len() < CLOSING.len() {
+            refusal = Some((
+                body.lines().count().max(1),
+                format!(
+                    "a closed issue ends with {}: what solved it, as it stood when it \
+                     closed, then why it was solved or decided so",
+                    closing_sections()
+                ),
+            ));
+        } else if let Some(((line, _), heading)) = closing
+            .iter()
+            .zip(CLOSING)
+            .find(|((_, written), _)| !written)
+        {
+            refusal = Some((*line, format!("the `### {heading}` section is empty")));
+        }
+    }
     refusal.map_or(Ok(()), Err)
+}
+
+/// The closing sections as a refusal names them.
+fn closing_sections() -> String {
+    CLOSING
+        .map(|heading| format!("`### {heading}`"))
+        .join(" then ")
 }
 
 /// Where a message about a line of an issue's file points.
@@ -652,7 +734,7 @@ pub fn parse_issue(file_name: &str, text: &str) -> Result<Issue, String> {
             .filter(|numbers| !numbers.is_empty())
             .ok_or_else(|| malformed("related", line, "a list of one or more issue numbers"))?,
     };
-    check_body(kind, &lines[header_end + 1..].join("\n")).map_err(|(line, refusal)| {
+    check_body(kind, status, &lines[header_end + 1..].join("\n")).map_err(|(line, refusal)| {
         format!("{}: {refusal}", place(file_name, header_end + line + 1))
     })?;
 
@@ -673,7 +755,7 @@ pub fn parse_issue(file_name: &str, text: &str) -> Result<Issue, String> {
     })
 }
 
-/// Every issue of `directory` -- each Markdown file but its `README.md` --
+/// Every issue of `directory` -- each Markdown file but `NOT_ISSUES` --
 /// sorted by number, or every refusal.
 pub fn issues_in(directory: &Path) -> Result<Vec<Issue>, String> {
     let mut issues = Vec::new();
@@ -684,7 +766,7 @@ pub fn issues_in(directory: &Path) -> Result<Vec<Issue>, String> {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
             .to_string();
-        if file_name == "README.md" {
+        if NOT_ISSUES.contains(&file_name.as_str()) {
             continue;
         }
         let text = std::fs::read_to_string(&path)
@@ -944,7 +1026,7 @@ fn issue_targets(document: &Path, line: &str) -> Vec<String> {
             && let [docs, issues, file_name] = components.as_slice()
             && docs == "docs"
             && issues == "issues"
-            && file_name != "README.md"
+            && !NOT_ISSUES.contains(&file_name.as_str())
             && file_name.ends_with(".md")
         {
             targets.push(file_name.clone());
@@ -1328,7 +1410,7 @@ mod tests {
         let closed = FLOAT_REMAINDER.replace(
             "status: open\nopened: 2026-10-11\n",
             "status: closed\nopened: 2026-10-11\nclosed: 2027-01-15\nresolution: \"Fixed on feature/float-remainder\"\n",
-        );
+        ) + "\n### Resolution\n\nFixed.\n\n### Rationale\n\nBecause.\n";
         let issue = parse_issue(FILE_NAME, &closed).expect("the closed one parses");
         assert_eq!(issue.status, Status::Closed);
         assert_eq!(issue.closed.as_deref(), Some("2027-01-15"));
@@ -1553,14 +1635,14 @@ mod tests {
                 &format!(
                     "status: closed\nopened: 2026-10-11\nclosed: {date}\nresolution: \"Fixed\"\n"
                 ),
-            )
+            ) + "\n### Resolution\n\nFixed.\n\n### Rationale\n\nBecause.\n"
         };
         parse_issue(FILE_NAME, &closed("2026-10-11")).expect("closed the day it was opened");
         let error = refusal(FILE_NAME, &closed("2026-10-10"));
         assert!(error.contains("`closed`"), "{error}");
     }
 
-    // The body's `###` headings are its kind's, in the README's order,
+    // The body's `###` headings are its kind's, in the template's order,
     // none twice; one that would say nothing is left out.
     #[test]
     fn the_body_headings_follow_the_kind() {
@@ -1600,14 +1682,64 @@ mod tests {
         parse_issue(FILE_NAME, &deeper).expect("a deeper heading is the section's own");
     }
 
-    // The sample header the README shows is one the parser takes, so that
-    // it never drifts from the rules again.
+    // A closed issue ends with what solved it as it stood then, in more
+    // than the header's line, and why; an open one has nothing solved to
+    // say.
     #[test]
-    fn the_readme_sample_header_parses() {
+    fn a_closed_issue_ends_with_its_resolution_and_rationale() {
+        let closed = FLOAT_REMAINDER.replace(
+            "status: open\nopened: 2026-10-11\n",
+            "status: closed\nopened: 2026-10-11\nclosed: 2027-01-15\nresolution: \"Fixed\"\n",
+        );
+        let resolved = format!(
+            "{closed}\n### Where\n\nText.\n\n### Resolution\n\nFixed.\n\n### Rationale\n\nBecause.\n"
+        );
+        parse_issue(FILE_NAME, &resolved).expect("a closed issue with both sections");
+        for (text, expected) in [
+            (closed.clone(), "ends with"),
+            (format!("{closed}\n### Resolution\n\nFixed.\n"), "ends with"),
+            (
+                format!("{closed}\n### Resolution\n\n### Rationale\n\nBecause.\n"),
+                "`### Resolution` section is empty",
+            ),
+            (
+                format!("{closed}\n### Resolution\n\nFixed.\n\n### Rationale\n\n"),
+                "`### Rationale` section is empty",
+            ),
+            (
+                format!("{closed}\n### Rationale\n\nBecause.\n\n### Resolution\n\nFixed.\n"),
+                "in this order",
+            ),
+            (
+                format!("{closed}\n### Resolution\n\nFixed.\n\n### Resolution\n\nAgain.\n"),
+                "in this order",
+            ),
+            (
+                format!(
+                    "{closed}\n### Resolution\n\nFixed.\n\n### Rationale\n\nBecause.\n\n\
+                     ### Where\n\nText.\n"
+                ),
+                "after the closing sections",
+            ),
+        ] {
+            let error = refusal(FILE_NAME, &text);
+            assert!(error.contains(expected), "{expected}: {error}");
+        }
+        for heading in CLOSING {
+            let open = format!("{FLOAT_REMAINDER}\n### {heading}\n\nText.\n");
+            let error = refusal(FILE_NAME, &open);
+            assert!(error.contains("only a closed issue"), "{heading}: {error}");
+        }
+    }
+
+    // The sample header the template shows is one the parser takes, so
+    // that it never drifts from the rules again.
+    #[test]
+    fn the_template_sample_header_parses() {
         let readme = std::fs::read_to_string(
-            crate::spec::tests::repository_root().join("docs/issues/README.md"),
+            crate::spec::tests::repository_root().join("docs/issues/TEMPLATE.md"),
         )
-        .expect("the README is there");
+        .expect("the template is there");
         let mut sample = Vec::new();
         let mut in_sample = false;
         walk_markdown(&readme, |_, line, place| match place {
@@ -1618,7 +1750,7 @@ mod tests {
         });
         assert!(
             sample.first() == Some(&"---"),
-            "the sample is the README's first block"
+            "the sample is the template's first block"
         );
         let text = sample.join("\n") + "\n";
         let issue = parse_issue("0042-sample.md", &text).expect("the sample parses");
@@ -1628,14 +1760,14 @@ mod tests {
         );
     }
 
-    // The headings the checker holds a body to are the table the README
+    // The headings the checker holds a body to are the table the template
     // shows a writer.
     #[test]
-    fn the_headings_are_the_readme_table() {
+    fn the_headings_are_the_template_table() {
         let readme = std::fs::read_to_string(
-            crate::spec::tests::repository_root().join("docs/issues/README.md"),
+            crate::spec::tests::repository_root().join("docs/issues/TEMPLATE.md"),
         )
-        .expect("the README is there");
+        .expect("the template is there");
         let mut covered = Vec::new();
         for row in lines_of(&readme).filter(|line| line.starts_with("| `")) {
             let cells: Vec<&str> = row.split('|').map(str::trim).collect();

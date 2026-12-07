@@ -80,7 +80,10 @@ Create a todo for each item.
    group by hand, `end-of-batch` all of the runtime's at once, for a
    failure to reproduce locally. Report failures with their output.
 3. **Open work.** Every issue the batch closed is closed in its file --
-   `status: closed`, `closed:`, `resolution:` naming the branch -- its line
+   `status: closed`, `closed:`, `resolution:` naming the branch, and a
+   `### Resolution` and `### Rationale` at its body's end that say what
+   was merged and why, brought
+   up to date with every later fix of the branch -- its line
    leaves its mechanism's `Open:` paragraph, and the design section
    describes what is built (`filing-an-issue`). Before filing anything,
    sort what the reviews, measurements and design discussions left open: a
