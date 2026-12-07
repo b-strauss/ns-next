@@ -1057,6 +1057,7 @@ impl MachineCall {
 /// receiver's application (its dispatch id); `Object>>==` and a Symbol's
 /// `=` with an argument that is no future; an Array's size, a String's or
 /// a Symbol's, and a String's code point at an index in range; a
+/// String's `,` with a String or a Symbol of a short enough result; a
 /// `SmallInteger`'s bit operations, `\\` and `abs` of `SmallInteger`s
 /// whose result is one -- in machine code (`jit::targets::assemble_accessor_stubs`). Each row marked
 /// with one has a stub of its own (`row_stub_index`).
@@ -1089,6 +1090,15 @@ pub enum RowStub {
     /// nothing (`MacroAssembler::load_code_point`); every other index is
     /// the leaf's, which raises.
     StringAt,
+    /// A String's or a Symbol's `,` (`builtins::text`'s `Concatenate`
+    /// arm) with an argument of a string's format, whose result -- a
+    /// `String`, wide exactly when either operand is -- needs at most
+    /// `MAX_INLINE_STRING_WORDS` words: bumped in eden and filled with
+    /// the receiver's code points and then the argument's
+    /// (`MacroAssembler::concatenate_strings`); a receiver or an argument
+    /// of any other format, a longer result and an eden with no room under
+    /// its limit are the leaf's, which allocates, raises or declines.
+    StringConcatenate,
     /// A ByteArray's `at:put:` (`bytes::element_at_put`).
     ByteArrayAtPut,
     /// The `Float` operation the row's primitive is
@@ -1651,12 +1661,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
-    // every error write nothing (`builtins::text`).
-    leaf(mirror(
-        "string:concatenate:ifFail:",
-        ",",
-        Primitive::String(StringPrimitive::Concatenate),
-    )),
+    // every error write nothing (`builtins::text`). Its stub concatenates a
+    // String short enough in eden.
+    stubbed(
+        mirror(
+            "string:concatenate:ifFail:",
+            ",",
+            Primitive::String(StringPrimitive::Concatenate),
+        ),
+        RowStub::StringConcatenate,
+    ),
     // Leaf: reads the text and allocates at most what it answers -- a String,
     // an interned Symbol, a ByteArray -- writing no object; a decline and
     // every error write nothing (`builtins::text`).

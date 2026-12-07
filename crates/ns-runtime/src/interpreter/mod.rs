@@ -2028,10 +2028,10 @@ impl<'gc> Mutator<'gc> {
     }
 
     /// Writes the immediates' class objects, every builtin class -- what a
-    /// builtin class's accessor answers in machine code, and the `Array`
-    /// and `Float` classes an allocation there writes -- and the
-    /// `Closure`, `Activation` and `FutureImplementation` classes
-    /// `MakeClosure` and `MakeFuture` write, into their machine words, from
+    /// builtin class's accessor answers in machine code, and the `Array`,
+    /// `Float` and `String` classes and headers an allocation there writes
+    /// -- and the `Closure`, `Activation` and `FutureImplementation`
+    /// classes `MakeClosure` and `MakeFuture` write, into their machine words, from
     /// the builtin classes: at the bootstrap and again after every mover
     /// (`World::scavenge`, `collect`, `move_everything`, `forward_identity`),
     /// since a word a heap object stores is a handle the collector does not

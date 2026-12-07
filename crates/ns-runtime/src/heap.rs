@@ -7638,8 +7638,9 @@ impl<'gc> Heap<'gc> {
     /// Records every builtin class, `classes` indexed by `BuiltinClass as
     /// usize`, as its `BuiltinClassWord` -- what a builtin class's
     /// accessor answers in machine code -- and the headers an allocation
-    /// of an `Array` and of a boxed `Float` in machine code write
-    /// (`set_array_header`, `set_float_header`). A stored word is a
+    /// of an `Array`, of a boxed `Float` and of a `String` in machine code
+    /// write (`set_array_header`, `set_float_header`,
+    /// `set_string_headers`). A stored word is a
     /// handle, so the step state calls this again whenever it rewrites
     /// the immediates' classes (`Mutator::rewrite_machine_classes`).
     pub(crate) fn set_builtin_classes(&self, classes: &[ClassReference<'gc>]) {
@@ -7651,6 +7652,25 @@ impl<'gc> Heap<'gc> {
         }
         self.set_array_header(classes[BuiltinClass::Array as usize]);
         self.set_float_header();
+        self.set_string_headers(classes[BuiltinClass::String as usize]);
+    }
+
+    /// Records the header of a byte and of a wide `String` of no words
+    /// and no unused units, guarding on the application of `class`, the
+    /// kernel's `String` class, as the `ByteStringHeader` and
+    /// `WideStringHeader` words: what a concatenation in machine code
+    /// writes, its word count and unused units added, as
+    /// `allocate_string` writes them, its class word the `String`
+    /// class's `BuiltinClassWord`.
+    fn set_string_headers(&self, class: ClassReference<'gc>) {
+        let guard = self.header_dispatch_id(class);
+        for (format, word) in [
+            (Format::Bytes, MachineWord::ByteStringHeader),
+            (Format::ThirtyTwoBit, MachineWord::WideStringHeader),
+        ] {
+            self.machine_words
+                .set(word, Header::new(guard, format, 0, 0).0);
+        }
     }
 
     /// Records the header of an `Array` of no words, guarding on the

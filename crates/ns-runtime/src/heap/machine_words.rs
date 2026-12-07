@@ -62,14 +62,15 @@ const BUILTIN_CLASSES: usize = 37;
 /// 0 to 3, the immediates' classes 4 to 8 and their guards 9 to 13, the
 /// next generation 14, the callee's receiver and class 15 and 16, the
 /// application id table's address and bound 17 and 18, the objects
-/// machine code allocated 19, an `Array`'s header 21, the callee's kind
-/// 22, a closure's class word and header 23 and 24, a frame object's 25
-/// and 26, the code table's epoch 27, the machine entry table's bound 28,
-/// the callee closure and whether it counts 29 and 30, a future's class
-/// word and header 31 and 32, the unpointed budget 33, the deopt stress
-/// mode's countdown 34, a boxed `Float`'s header 36, and the builtin
-/// classes 37 to 74, in `BuiltinClass::ALL`'s order; 20, 35 and the rest
-/// are free for the later stages.
+/// machine code allocated 19, a byte `String`'s header 20, an `Array`'s
+/// header 21, the callee's kind 22, a closure's class word and header 23
+/// and 24, a frame object's 25 and 26, the code table's epoch 27, the
+/// machine entry table's bound 28, the callee closure and whether it
+/// counts 29 and 30, a future's class word and header 31 and 32, the
+/// unpointed budget 33, the deopt stress mode's countdown 34, a wide
+/// `String`'s header 35, a boxed `Float`'s header 36, and the builtin
+/// classes 37 to 74, in `BuiltinClass::ALL`'s order; the rest are free
+/// for the later stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MachineWord {
     /// Not zero while the run loop's next safepoint must take its slow
@@ -135,6 +136,14 @@ pub(crate) enum MachineWord {
     /// application's dispatch id: an allocation in machine code adds its
     /// word count (`Heap::machine_word_count_bits`).
     ArrayHeader,
+    /// The header word of a byte `String` of no words and no unused
+    /// units (`Format::Bytes`), guarding on `String`'s dispatch id: a
+    /// concatenation in machine code adds its word count and the unused
+    /// units of its last word (`MacroAssembler::concatenate_strings`).
+    ByteStringHeader,
+    /// The header word of a wide `String` of no words and no unused units
+    /// (`Format::ThirtyTwoBit`), as `ByteStringHeader` is a byte one's.
+    WideStringHeader,
     /// The kind tag of the frame the initializer leaf decided, shifted to
     /// where a flags word holds it (`Heap::hand_machine_initializer`):
     /// what the callee's prologue adds to its flags word, since an
@@ -248,6 +257,7 @@ impl MachineWord {
             MachineWord::ApplicationIds => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 3,
             MachineWord::ApplicationIdRows => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 4,
             MachineWord::MachineAllocations => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 5,
+            MachineWord::ByteStringHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 6,
             MachineWord::ArrayHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 7,
             MachineWord::CalleeKind => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 8,
             MachineWord::ClosureClass => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 9,
@@ -262,6 +272,7 @@ impl MachineWord {
             MachineWord::FutureHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 18,
             MachineWord::UnpointedBudget => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 19,
             MachineWord::DeoptCountdown => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 20,
+            MachineWord::WideStringHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 21,
             MachineWord::FloatHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 22,
             MachineWord::BuiltinClassWord(class) => BUILTIN_CLASSES + class as usize,
         }
@@ -393,6 +404,8 @@ mod tests {
         offsets.push(MachineWords::offset(MachineWord::ApplicationIdRows));
         offsets.push(MachineWords::offset(MachineWord::MachineAllocations));
         offsets.push(MachineWords::offset(MachineWord::ArrayHeader));
+        offsets.push(MachineWords::offset(MachineWord::ByteStringHeader));
+        offsets.push(MachineWords::offset(MachineWord::WideStringHeader));
         offsets.push(MachineWords::offset(MachineWord::CalleeKind));
         offsets.push(MachineWords::offset(MachineWord::ClosureClass));
         offsets.push(MachineWords::offset(MachineWord::ClosureHeader));
@@ -414,7 +427,7 @@ mod tests {
         offsets.dedup();
         assert_eq!(
             offsets.len(),
-            25 + 2 * IMMEDIATE_COUNT + BuiltinClass::ALL.len()
+            27 + 2 * IMMEDIATE_COUNT + BuiltinClass::ALL.len()
         );
     }
 

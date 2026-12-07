@@ -2265,6 +2265,49 @@ fn array_new_calls_no_leaf() {
     assert_eq!(run_answer(ARRAY_NEW, true), interpreted);
 }
 
+/// `,` of a byte String and a wide one two thousand turns, each result
+/// read back: Strings the row's stub concatenates inline.
+const STRING_CONCATENATION: &str = indoc! {"
+    class StringConcatenation = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          text ::= nil.
+        |
+        1 to: 2000 do: [:index |
+          text:: 'abc' , 'ΩΣ'.
+          sum:: sum + text size + (text at: 4).
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// `,` sent in a loop run in machine code: the row's stub concatenates
+/// the Strings inline, so that neither the mirror method leaf nor the
+/// leaf stub's `act` is called after the loop's bodies are compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn string_concatenation_calls_no_leaf() {
+    let profile = profile_of(STRING_CONCATENATION, |_| {});
+    let calls = mirror_method_calls(&profile, "string:concatenate:ifFail:");
+    assert!(
+        calls < 50,
+        "the leaf of string:concatenate:ifFail: was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let calls = act_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf stub's act was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(STRING_CONCATENATION, false);
+    // 5 + Ω, two thousand times.
+    assert_eq!(interpreted, 2000 * (5 + 937));
+    assert_eq!(run_answer(STRING_CONCATENATION, true), interpreted);
+}
+
 /// `Array`, `String` and `Float` sent from a program class, two thousand
 /// turns: each is `Object`'s accessor, whose fast path is the builtin
 /// class (`MethodFastPath::BuiltinClass`).

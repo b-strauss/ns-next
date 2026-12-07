@@ -3181,7 +3181,18 @@ since a class side is not inherited
 --, every larger or negative size, every size that is no
 `SmallInteger`, a future size and an eden with no room under its limit
 are the leaf's, which allocates, raises, declines or sees the future
-through.
+through; and `string:concatenate:ifFail:`'s stub only for a receiver
+and an argument of a byte string's or a wide string's format, which is
+all the leaf asks of them -- their classes unread -- and a result of at
+most 253 words, 2,024 byte code points or 506 wide ones, answering a new
+`String` of the receiver's code points followed by the argument's, wide
+exactly when either operand is, every unit past the last zero, its
+class `String` for a Symbol operand too, allocated in eden as
+[`vm.machine.allocation-as-interpreter`](#r-vm.machine.allocation-as-interpreter)
+says, so that every argument of another format, a future among them, a
+receiver of a program's subclass of `String`, a longer result and an
+eden with no room under its limit are the leaf's, which allocates,
+raises, declines or sees the future through.
 
 Protects:
 [`semantics.literal.integer`](language/semantics.md#r-semantics.literal.integer),

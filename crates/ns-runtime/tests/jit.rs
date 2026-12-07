@@ -5442,6 +5442,67 @@ fn array_new_with_eden_full_is_the_leaf_s() {
     }
 }
 
+/// How many Strings `STRINGS_CONCATENATED`' loop makes per run.
+#[cfg(debug_assertions)]
+const STRINGS_CONCATENATED_COUNT: u64 = 4000;
+
+/// A loop that concatenates a byte String and a wide one at every turn
+/// and sums the sizes and a code point of each.
+#[cfg(debug_assertions)]
+const STRINGS_CONCATENATED: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          text ::= nil.
+        |
+        [index < 2000] whileTrue: [
+          text:: 'abc' , 'défg'.
+          sum:: sum + text size + (text at: 4).
+          text:: 'Ω' , 'xy'.
+          sum:: sum + text size + (text at: 1).
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+/// A `,` concatenated by the row's stub with eden past its scavenge
+/// threshold declines to the row's leaf, which allocates where the
+/// interpreter does and asks for the scavenge: with a threshold of a few
+/// dozen Strings, the answers are the interpreter's, some Strings made
+/// inline and some by the leaf. Debug builds only, where a test sets the
+/// scavenge threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.allocation-as-interpreter
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn string_concatenation_with_eden_full_is_the_leaf_s() {
+    let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
+    let (compiled, statistics) =
+        run_thrice_configured(STRINGS_CONCATENATED, Lowering::Optimized, true, small_eden);
+    let (interpreted, _) =
+        run_thrice_configured(STRINGS_CONCATENATED, Lowering::Optimized, false, small_eden);
+    assert_eq!(compiled, interpreted);
+    // 7 + $d and 3 + Ω, two thousand times.
+    assert_eq!(interpreted[0], 2000 * (7 + 100 + 3 + 937));
+    if !a_stress_mode_is_on() {
+        // Every leaf call is a String that found eden full.
+        assert!(
+            statistics.act_leaf_calls > 1,
+            "some Strings found eden full: {}",
+            statistics.act_leaf_calls
+        );
+        assert!(
+            statistics.act_leaf_calls < STRINGS_CONCATENATED_COUNT / 2,
+            "most Strings were made inline: {}",
+            statistics.act_leaf_calls
+        );
+    }
+}
+
 /// `source`'s `run` sent `runs` times to one instance, the JIT on or
 /// off, under the optimize stress mode (`Interpreter::set_optimize_stress`),
 /// which optimizes every body run twice: the answers, what the JIT did
@@ -14154,6 +14215,221 @@ ns_runtime::for_each_lowering! {
         let interpreted = run_compared(ARRAY_SUBCLASS_NEW, lowering, false);
         assert_eq!(interpreted, expected);
         assert_eq!(run_compared(ARRAY_SUBCLASS_NEW, lowering, true), interpreted);
+    }
+}
+
+/// `,` sent from one site after its cell recorded `String>>,` for two
+/// byte strings: every pair of widths -- byte and byte, wide and wide,
+/// byte and wide, wide and byte -- at every length from 0 to 17 on each
+/// side, so that the result's words begin and end at every unit; a
+/// Symbol receiver and a Symbol argument; results of 2,024 and 2,025
+/// byte units and of 506 and 507 wide ones, on both sides of the most
+/// the row's stub allocates inline. Each result is compared with a String
+/// of the same code points made without `,` -- or with the literal of its
+/// text -- by `=`, by `hash` and by its class, read through mirrors, and
+/// answers its size, or -1 when any of the three differs, folded into
+/// one number in order.
+const STRING_CONCATENATION_WIDTHS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        mirrors = platform mirrors.
+      |
+    ) (
+      joined: left with: right = (
+        ^left , right.
+      )
+
+      codePointsOf: left and: right = (
+        |
+          codePoints = Array new: left size + right size.
+        |
+        1 to: left size do: [:index | codePoints at: index put: (left at: index)].
+        1 to: right size do: [:index |
+          codePoints at: left size + index put: (right at: index).
+        ].
+        ^codePoints.
+      )
+
+      textOf: count from: base = (
+        |
+          codePoints = Array new: count.
+        |
+        1 to: count do: [:index |
+          codePoints at: index put: (base at: index - 1 \\\\ base size + 1).
+        ].
+        ^String withAll: codePoints.
+      )
+
+      isString: object = (
+        ^(mirrors ObjectMirror reflecting: object) getClass
+          = (mirrors ClassMirror reflecting: String).
+      )
+
+      check: result is: wanted = (
+        ^(result = wanted and: [result hash = wanted hash and: [isString: result]])
+          ifTrue: [result size]
+          ifFalse: [-1].
+      )
+
+      probe: left with: right = (
+        ^check: (joined: left with: right) is: (String withAll: (codePointsOf: left and: right)).
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          narrow = 'abcdéfghijklmnopÿ'.
+          wide = 'ΩΣΔΠΦΨΛΘΞΓαβγδεζη'.
+          bases = {narrow. wide}.
+          answer ::= 0.
+        |
+        1 to: 100 do: [:index | answer:: fold: (probe: 'ab' with: 'cd') into: answer].
+        bases do: [:leftBase |
+          bases do: [:rightBase |
+            0 to: 17 do: [:leftSize |
+              0 to: 17 do: [:rightSize |
+                answer:: fold: (probe: (leftBase copyFrom: 1 to: leftSize)
+                    with: (rightBase copyFrom: 1 to: rightSize))
+                  into: answer.
+              ].
+            ].
+          ].
+        ].
+        answer:: fold: (check: (joined: 'abc' with: 'ΩΣ') is: 'abcΩΣ') into: answer.
+        answer:: fold: (check: (joined: 'ΩΣ' with: 'abc') is: 'ΩΣabc') into: answer.
+        answer:: fold: (check: (joined: 'ab' with: 'cd') is: 'abcd') into: answer.
+        answer:: fold: (check: (joined: 'ΩΣ' with: 'ΔΠ') is: 'ΩΣΔΠ') into: answer.
+        answer:: fold: (check: (joined: '' with: '') is: '') into: answer.
+        answer:: fold: (check: (joined: 'abcdéfgh' with: 'ÿ') is: 'abcdéfghÿ') into: answer.
+        answer:: fold: (check: (joined: #abc with: 'de') is: 'abcde') into: answer.
+        answer:: fold: (check: (joined: 'ab' with: #cde) is: 'abcde') into: answer.
+        answer:: fold: (check: (joined: #ab with: #cd) is: 'abcd') into: answer.
+        answer:: fold: (check: (joined: #ab with: 'ΩΣ') is: 'abΩΣ') into: answer.
+        answer:: fold: (probe: (textOf: 1000 from: narrow) with: (textOf: 1024 from: narrow))
+          into: answer.
+        answer:: fold: (probe: (textOf: 1000 from: narrow) with: (textOf: 1025 from: narrow))
+          into: answer.
+        answer:: fold: (probe: (textOf: 2024 from: narrow) with: '') into: answer.
+        answer:: fold: (probe: '' with: (textOf: 2025 from: narrow)) into: answer.
+        answer:: fold: (probe: (textOf: 250 from: wide) with: (textOf: 256 from: wide))
+          into: answer.
+        answer:: fold: (probe: (textOf: 250 from: wide) with: (textOf: 257 from: wide))
+          into: answer.
+        answer:: fold: (probe: (textOf: 250 from: narrow) with: (textOf: 256 from: wide))
+          into: answer.
+        answer:: fold: (probe: (textOf: 250 from: wide) with: (textOf: 257 from: narrow))
+          into: answer.
+        answer:: fold: (probe: (textOf: 506 from: wide) with: '') into: answer.
+        answer:: fold: (probe: '' with: (textOf: 507 from: wide)) into: answer.
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `string:concatenate:ifFail:` answers as the row's
+    /// leaf for every pair of widths and every length: a String of the
+    /// receiver's code points and then the argument's, wide exactly when
+    /// either is, equal to the String of those code points and of its
+    /// hash, and of class `String` for a Symbol receiver too; a result
+    /// past the most the stub allocates inline goes on to the leaf, so
+    /// that every answer is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.machine.allocation-as-interpreter
+    fn string_concatenation_answers_as_the_leaf_for_every_width(lowering) {
+        let mut probes = vec![4_i64; 100];
+        for _ in 0..4 {
+            for left in 0..=17 {
+                for right in 0..=17 {
+                    probes.push(left + right);
+                }
+            }
+        }
+        probes.extend([5, 5, 4, 4, 0, 9, 5, 5, 4, 4]);
+        probes.extend([2024, 2025, 2024, 2025, 506, 507, 506, 507, 506, 507]);
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(STRING_CONCATENATION_WIDTHS, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(STRING_CONCATENATION_WIDTHS, lowering, true), interpreted);
+    }
+}
+
+/// `,` sent from one site after its cell recorded `String>>,` for two
+/// byte strings, then with every argument the row's leaf refuses or sees
+/// through -- a `SmallInteger`, `nil`, an Array, a Float, a resolved and
+/// an unresolved future of a String -- and with a receiver and an
+/// argument of a program's subclass of `String`, an instance of no
+/// string's format. Each probe answers the result's size, or the
+/// negated size of the error's description, folded into one number in
+/// order.
+const STRING_CONCATENATION_DECLINES: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      class Text = String () ()
+
+      joined: left with: right = (
+        ^left , right.
+      )
+
+      measure: left with: right = (
+        ^[(joined: left with: right) size] on: Error do: [:error | 0 - error description size].
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          resolved = Future computing: ['cde'].
+          answer ::= 0.
+        |
+        resolved size.
+        1 to: 100 do: [:index | answer:: fold: (measure: 'ab' with: 'cd') into: answer].
+        answer:: fold: (measure: 'ab' with: 1) into: answer.
+        answer:: fold: (measure: 'ab' with: nil) into: answer.
+        answer:: fold: (measure: 'ab' with: {1. 2}) into: answer.
+        answer:: fold: (measure: 'ΩΣ' with: 1.5) into: answer.
+        answer:: fold: (measure: 'ab' with: resolved) into: answer.
+        answer:: fold: (measure: 'ab' with: (Future computing: ['fghi'])) into: answer.
+        answer:: fold: (measure: Text new with: 'cd') into: answer.
+        answer:: fold: (measure: 'ab' with: Text new) into: answer.
+        answer:: fold: (measure: 'ab' with: 'cd') into: answer.
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `string:concatenate:ifFail:` goes on to the row's
+    /// leaf for every argument of no string's format -- a future among
+    /// them, which the leaf sees through -- and for a receiver of a
+    /// program's subclass of `String`, which the leaf declines, so that
+    /// every answer and every error is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn string_concatenation_declines_as_the_leaf(lowering) {
+        // A hundred Strings of 4; the leaf's ArgumentError for `1`, `nil`,
+        // the Array and the Float ('String concatenation (,) requires a
+        // String argument, got …'); 5 and 6 through the futures; the
+        // subclass's receiver not understanding `,` once the leaf
+        // declined, and its argument refused; and a String of 4.
+        let mut probes = vec![4_i64; 100];
+        probes.extend([-58, -60, -70, -60, 5, 6, -32, -76, 4]);
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(STRING_CONCATENATION_DECLINES, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(STRING_CONCATENATION_DECLINES, lowering, true), interpreted);
     }
 }
 

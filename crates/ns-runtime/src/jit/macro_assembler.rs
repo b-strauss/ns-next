@@ -807,6 +807,12 @@ pub(crate) const BODY_WORDS_ALIGNMENT: u32 = 64;
 pub(crate) const MAX_INLINE_ARRAY_ELEMENTS: usize =
     crate::heap::Heap::MACHINE_WORD_COUNT_OVERFLOW - 2;
 
+/// The most field words a `String` machine code concatenates inline may
+/// have (`MacroAssembler::concatenate_strings`), as many as the largest
+/// `Array` allocated inline has elements, for the same reason: 2,024 byte
+/// units or 506 wide ones.
+pub(crate) const MAX_INLINE_STRING_WORDS: usize = MAX_INLINE_ARRAY_ELEMENTS;
+
 impl MacroAssembler {
     pub(crate) fn new(abi: Abi) -> MacroAssembler {
         MacroAssembler {
@@ -3431,6 +3437,241 @@ impl MacroAssembler {
         self.tag_small_integer(code_point);
     }
 
+    /// `result :=` a new `String` of the code points of the String or
+    /// Symbol `receiver` names followed by those of the one `argument`
+    /// names, as `builtins::text`'s `Concatenate` arm answers it with
+    /// `CodePoints::concatenate` and `Heap::allocate_string`: wide exactly
+    /// when either operand is, which keeps the width canonical without a
+    /// scan, since only a string holding a code point past U+00FF is wide;
+    /// bumped in eden through `bump_allocate`, which counts it, its header
+    /// the `ByteStringHeader` or `WideStringHeader` word with its word
+    /// count and the unused units of its last word added, its class word
+    /// the `String` class's (`MachineWord::BuiltinClassWord`), so that a
+    /// Symbol's `,` answers a String as the leaf's does. Every field word
+    /// is written and the last word's unused units are zero, which
+    /// `PackedString::same_text`'s comparison of the words relies on.
+    /// Jumps to `decline`, nothing written but `result`, `scratch` and the
+    /// idiom scratch register, unless both name objects of a string's
+    /// format -- all the leaf asks of them, their classes unread -- and the
+    /// result needs at most `MAX_INLINE_STRING_WORDS` words, a String
+    /// whose header holds its count, and when eden has no room under its
+    /// limit; every other case is the leaf's, which allocates, raises or
+    /// declines. The object is new, so its stores need no barrier.
+    /// `receiver` and `argument` are kept; clobbers the flags, `scratch`
+    /// and the idiom scratch register.
+    pub(crate) fn concatenate_strings(
+        &mut self,
+        (receiver, argument, result): (Register, Register, Register),
+        scratch: [Register; 5],
+        decline: Label,
+    ) {
+        let [receiver_units, argument_units, spare, ..] = scratch;
+        debug_assert!(
+            distinct(&[
+                receiver,
+                argument,
+                result,
+                scratch[0],
+                scratch[1],
+                scratch[2],
+                scratch[3],
+                scratch[4],
+                self.roles.idiom_scratch,
+            ]),
+            "internal: a concatenation's registers are distinct and none is the idiom scratch register"
+        );
+        // A path per pair of widths, so that each copies its units at
+        // widths it knows: the receiver's units counted and its width
+        // branched on, then the argument's.
+        let (receiver_wide, done) = (self.assembler.label(), self.assembler.label());
+        self.load_object_header(receiver, receiver_units, decline);
+        self.branch_on_string_format(receiver_units, spare, receiver_wide, decline);
+        for receiver_width in [StringWidth::Byte, StringWidth::Wide] {
+            if receiver_width == StringWidth::Wide {
+                self.assembler.bind(receiver_wide);
+            }
+            self.count_code_points(receiver, receiver_units, spare, receiver_width.units());
+            let argument_wide = self.assembler.label();
+            self.load_object_header(argument, argument_units, decline);
+            self.branch_on_string_format(argument_units, spare, argument_wide, decline);
+            for argument_width in [StringWidth::Byte, StringWidth::Wide] {
+                if argument_width == StringWidth::Wide {
+                    self.assembler.bind(argument_wide);
+                }
+                self.count_code_points(argument, argument_units, spare, argument_width.units());
+                self.join_strings(
+                    [(receiver, receiver_width), (argument, argument_width)],
+                    result,
+                    scratch,
+                    decline,
+                );
+                self.assembler.jump(done);
+            }
+        }
+        self.assembler.bind(done);
+    }
+
+    /// `concatenate_strings`' path for one pair of widths: `operands` the
+    /// receiver's and the argument's words and widths, the counts of their
+    /// code points in `scratch`'s first two registers. The receiver's words
+    /// are copied word by word when the result has its width, its last
+    /// word's unused units zero; every other unit -- the argument's, and
+    /// each of a byte receiver's widened into a wide result -- unit by
+    /// unit, loaded at its width and stored at the result's; and the
+    /// result's last word is zeroed before either copy, so that whatever
+    /// no unit is stored over in it is zero.
+    fn join_strings(
+        &mut self,
+        operands: [(Register, StringWidth); 2],
+        result: Register,
+        scratch: [Register; 5],
+        decline: Label,
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let [(receiver, receiver_width), (argument, argument_width)] = operands;
+        let [receiver_units, argument_units, bytes, header, class_word] = scratch;
+        let (unit, object_space) = (self.roles.idiom_scratch, self.roles.object_space);
+        let width = if receiver_width == StringWidth::Wide || argument_width == StringWidth::Wide {
+            StringWidth::Wide
+        } else {
+            StringWidth::Byte
+        };
+        let (units_shift, _) = width.units();
+        let last_unit = (1 << units_shift) - 1;
+        let largest = i32::try_from(MAX_INLINE_STRING_WORDS << units_shift)
+            .expect("internal: the inline bound is a small count");
+        let assembler = &mut self.assembler;
+        // The result's code points, at most what the inline bound's words
+        // hold, unsigned.
+        assembler.move_register(bytes, receiver_units);
+        assembler.add(bytes, argument_units);
+        assembler.compare_immediate(bytes, largest);
+        assembler.jump_if(Condition::Above, decline);
+        // Its words, the code points rounded up to a word's; and the units
+        // its last word leaves unused, the last unit's index less the
+        // rounded count's remainder, at the unused units' shift.
+        assembler.add_immediate(bytes, last_unit);
+        assembler.move_register(header, bytes);
+        assembler.and_immediate(header, last_unit);
+        assembler.xor_immediate(header, last_unit);
+        assembler.shift_left(header, layout.unused_bytes_shift);
+        assembler.shift_right_logical(bytes, units_shift);
+        // The header: the width's header word, whose count is 0 and whose
+        // unused units are none, with the unused units and the count of the
+        // words after it, the class word first, added; and the block's
+        // bytes, the header and the class word included.
+        assembler.add_immediate(bytes, 1);
+        assembler.move_register(class_word, bytes);
+        assembler.shift_left(class_word, layout.word_count_shift);
+        assembler.add(header, class_word);
+        assembler.add_immediate(bytes, 1);
+        assembler.shift_left(bytes, WORD_SHIFT);
+        self.load_machine_words(class_word);
+        let assembler = &mut self.assembler;
+        assembler.load(
+            Width::Word64,
+            unit,
+            Self::machine_word(class_word, width.header_word()),
+        );
+        assembler.add(header, unit);
+        assembler.load(
+            Width::Word64,
+            class_word,
+            Self::machine_word(
+                class_word,
+                MachineWord::BuiltinClassWord(BuiltinClass::String),
+            ),
+        );
+        self.bump_allocate(
+            result,
+            ObjectSize::Register(bytes),
+            header,
+            class_word,
+            decline,
+        );
+        // The last word zeroed, unless the result has no words: its block
+        // is then the header and the class word alone.
+        let assembler = &mut self.assembler;
+        let zeroed = assembler.label();
+        assembler.compare_immediate(bytes, 2 * WORD_BYTES);
+        assembler.jump_if(Condition::Equal, zeroed);
+        assembler.move_register(header, result);
+        assembler.add(header, object_space);
+        assembler.add(header, bytes);
+        assembler.add_immediate(header, -WORD_BYTES);
+        assembler.store_immediate32(word_at(header), 0);
+        assembler.bind(zeroed);
+        // The receiver's units from the result's field 0: its words, or
+        // each byte widened.
+        let fields = layout.fields_displacement;
+        let (source, destination, end) = (header, class_word, bytes);
+        for (register, object) in [(source, receiver), (destination, result)] {
+            assembler.move_register(register, object);
+            assembler.add(register, object_space);
+            assembler.add_immediate(register, fields);
+        }
+        assembler.move_register(end, receiver_units);
+        shift_left_by(assembler, end, receiver_width.unit_bytes_shift());
+        let widths = if receiver_width == width {
+            assembler.add_immediate(end, WORD_BYTES - 1);
+            assembler.and_immediate(end, -WORD_BYTES);
+            (Width::Word64, Width::Word64)
+        } else {
+            (receiver_width.unit(), width.unit())
+        };
+        assembler.add(end, source);
+        self.copy_units((source, destination, end), unit, widths);
+        // The argument's units from the result's unit at the receiver's
+        // size, which a copy by words has passed.
+        let assembler = &mut self.assembler;
+        assembler.move_register(destination, receiver_units);
+        shift_left_by(assembler, destination, width.unit_bytes_shift());
+        assembler.add(destination, result);
+        assembler.add(destination, object_space);
+        assembler.add_immediate(destination, fields);
+        assembler.move_register(source, argument);
+        assembler.add(source, object_space);
+        assembler.add_immediate(source, fields);
+        assembler.move_register(end, argument_units);
+        shift_left_by(assembler, end, argument_width.unit_bytes_shift());
+        assembler.add(end, source);
+        self.copy_units(
+            (source, destination, end),
+            unit,
+            (argument_width.unit(), width.unit()),
+        );
+    }
+
+    /// Copies the units from the address in `source` up to the one in
+    /// `end` to the address in `destination` on, one at a time: each
+    /// loaded at `widths.0`, zero-extended, and stored at `widths.1` -- a
+    /// unit or a word as it is, or a byte widened to a wide string's unit.
+    /// Copies nothing when `source` is at `end` or past it. `end` is kept;
+    /// advances `source` and `destination` past what it copied; clobbers
+    /// the flags and `unit`.
+    fn copy_units(
+        &mut self,
+        (source, destination, end): (Register, Register, Register),
+        unit: Register,
+        (load, store): (Width, Width),
+    ) {
+        debug_assert!(
+            distinct(&[source, destination, end, unit]),
+            "internal: a copy's registers are distinct"
+        );
+        let assembler = &mut self.assembler;
+        let (step, done) = (assembler.label(), assembler.label());
+        assembler.bind(step);
+        assembler.compare(source, end);
+        assembler.jump_if(Condition::AboveOrEqual, done);
+        assembler.load(load, unit, word_at(source));
+        assembler.store(store, word_at(destination), unit);
+        assembler.add_immediate(source, width_bytes(load));
+        assembler.add_immediate(destination, width_bytes(store));
+        assembler.jump(step);
+        assembler.bind(done);
+    }
+
     /// `header :=` the header word of the object the word in `object`
     /// names; jumps to `failed`, nothing written, unless `object` holds an
     /// object's word. `object` is kept; clobbers the flags.
@@ -4996,6 +5237,74 @@ const _: () = assert!(crate::mixin::DispatchId::NONE.bits() == 0);
 // `load_element_address` takes a `SmallInteger`'s word, less its tag, for
 // its value's offset in words.
 const _: () = assert!(1 << crate::heap::value_bits::TAG_BITS == WORD_BYTES);
+
+/// The width of a string's units, which its format says: a byte
+/// string's bytes (`Format::Bytes`) or a wide one's 32-bit halves of a
+/// word (`Format::ThirtyTwoBit`), least significant first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StringWidth {
+    Byte,
+    Wide,
+}
+
+impl StringWidth {
+    /// How far 1 is shifted to be the units a word holds, and the mask of
+    /// the unused units' count (`MachineLayout::string_units`).
+    fn units(self) -> (u8, i32) {
+        let [wide_units, byte_units] = crate::heap::Heap::machine_layout().string_units;
+        match self {
+            StringWidth::Byte => byte_units,
+            StringWidth::Wide => wide_units,
+        }
+    }
+
+    /// How far a unit's index is shifted to be its byte offset.
+    fn unit_bytes_shift(self) -> u8 {
+        WORD_SHIFT - self.units().0
+    }
+
+    /// The width a unit is loaded and stored at.
+    fn unit(self) -> Width {
+        match self {
+            StringWidth::Byte => Width::Byte,
+            StringWidth::Wide => Width::Word32,
+        }
+    }
+
+    /// The machine word holding the header of a `String` of this width of
+    /// no words.
+    fn header_word(self) -> MachineWord {
+        match self {
+            StringWidth::Byte => MachineWord::ByteStringHeader,
+            StringWidth::Wide => MachineWord::WideStringHeader,
+        }
+    }
+}
+
+/// The bytes a load or a store of `width` moves.
+fn width_bytes(width: Width) -> i32 {
+    match width {
+        Width::Byte => 1,
+        Width::Half => 2,
+        Width::Word32 => 4,
+        Width::Word64 => WORD_BYTES,
+    }
+}
+
+/// `target <<= count`, nothing emitted for a count of 0.
+fn shift_left_by(assembler: &mut Assembler<Encoding>, target: Register, count: u8) {
+    if count > 0 {
+        assembler.shift_left(target, count);
+    }
+}
+
+/// The word at the address in `address`.
+fn word_at(address: Register) -> Memory {
+    Memory {
+        base: address,
+        displacement: 0,
+    }
+}
 
 /// Whether no two of `registers` are the same, for an idiom's check of
 /// its operands.

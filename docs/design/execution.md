@@ -10166,7 +10166,12 @@ Since then `Array new:` of a size from 0 to 253 calls neither leaf: the
 send of `Array` is answered by its builtin class's stub and `new:` by
 the row stub of `arrayClass:new:ifFail:`, which allocates the `Array`
 inline ("Floats in machine code"); a larger size, and every size with
-eden full, still calls the mirror method leaf.
+eden full, still calls the mirror method leaf. And `String`'s `,` of
+two strings whose result holds at most 253 words -- 2,024 byte code
+points or 506 wide ones -- calls no leaf: the row stub of
+`string:concatenate:ifFail:` concatenates them inline, and a longer
+result, every argument that is no string and every result with eden full
+still calls the mirror method leaf.
 
 **Not covered**: `bench_new`, `bench_new2`, `bench_newarg` and
 `bench_do`, which are not under `benchmarks/micro` (the initializer
@@ -13727,7 +13732,9 @@ the leaf; no program text depends on a `NaN`'s payload. A builtin
 class's accessor is a `Node::BuiltinClass`, a simple node that loads the
 class's machine word (`BuiltinClassWord`, "The machine words" below),
 rewritten after every mover as `act` reads the builtin classes' table.
-Sent, not expressed: `^<parameter> value` and `cull:`. **The accesses need
+Sent, not expressed: `^<parameter> value`, `cull:` and a String's `,`,
+whose send calls the row stub of `string:concatenate:ifFail:` through
+its cell (`MacroAssembler::concatenate_strings`). **The accesses need
 no guard**:
 the field the lookup resolved the accessor to for the arm's receiver
 application -- and an inlined scope's own-slot read, at the plan's base
@@ -15828,7 +15835,10 @@ which the heap folds into its own counts before a scavenge or a compaction
 recounts them and adds when it reports them, so that its counts stay the
 interpreter's); the header of an `Array` of no words (`ArrayHeader`,
 rewritten with the immediates' classes), what `MakeVector`'s allocation
-writes beside the `Array` class's word; and the kind tag
+writes beside the `Array` class's word; the headers of a byte and of a
+wide `String` of no words (`ByteStringHeader`, `WideStringHeader`,
+rewritten with them), what a `,` in a row stub writes beside the
+`String` class's word; and the kind tag
 of the initializer the initializer leaf decided (`CalleeKind`), which the
 callee's prologue adds to its flags word, read only right after it was
 written; the class words and the headers of an empty closure, frame object and
@@ -15851,8 +15861,8 @@ theirs with; the rows of the machine entry table committed
 (`MachineEntryRows`), which a closure stub compares a code id with; and the
 closure and its depth count an interpreter's `value` send hands the closure
 call stub (`CalleeClosure`, `CalleeCounted`), read only right after they were
-written. The area keeps room for the later stages' words (80 words, 73 of them
-taken, words 20 and 35 among the free ones). Eden's top and limit, which machine code bumps in place, are not among
+written. The area keeps room for the later stages' words (80 words, 75 of them
+taken, words 75 to 79 the free ones). Eden's top and limit, which machine code bumps in place, are not among
 them: they are the object space reservation's own cursor, which lies in an
 allocation of `ns-memory`'s for the same reason (`ns_memory::SharedCursor`;
 [memory.md](memory.md), "The memory layer"), and which machine code reaches
@@ -16313,6 +16323,15 @@ or more, and a result to box with eden full. The goldens under
   count -- in eden by `bump_allocate`'s bump against eden's limit and
   fills it with `nil` (`MacroAssembler::allocate_nil_array`), every
   other receiver and size and an eden full going on to the leaf,
+  `string:concatenate:ifFail:`, a String's `,`, which allocates a
+  `String` of at most 253 words in eden the same way -- wide exactly
+  when either operand is, as `CodePoints::concatenate` makes it -- and
+  copies into it the receiver's words, or its bytes widened, and then
+  the argument's units one by one, its last word zeroed first
+  (`MacroAssembler::concatenate_strings`), a receiver or an argument of
+  no string's format, a longer result and an eden full going on to the
+  leaf; optimized code reaches it through its send's cell, as it does
+  every row stub it expresses no node for,
   `value:sameAs:ifFail:`, `object:identicalTo:ifFail:`,
   `symbol:equals:ifFail:`, `collectionSize:ifFail:`,
   `stringSize:ifFail:`, `string:at:ifFail:` and a `SmallInteger`'s
