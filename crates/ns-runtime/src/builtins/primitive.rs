@@ -1050,7 +1050,8 @@ impl MachineCall {
 /// The stub machine code runs a method whose fast path is a leaf-safe
 /// row through (`MachineCall::Stub`): the row's leaf for the case it
 /// answers most -- a receiver of its format and a `SmallInteger` index
-/// in range, and for `at:put:` on a ByteArray a byte to store; a `Float`
+/// in range, and for `at:put:` on a ByteArray a byte to store; `Array
+/// new:` of a few `nil`s; a `Float`
 /// operation's operands it takes; a `nil`, `true` or `false` receiver
 /// of `=` and an argument that is no future and no object of the
 /// receiver's application (its dispatch id); `Object>>==` and a Symbol's
@@ -1066,6 +1067,13 @@ pub enum RowStub {
     /// An Array's `at:put:`, through the write barrier
     /// (`collections::element_at_put`).
     ArrayAtPut,
+    /// `Array new:` sent to the kernel's `Array` itself with a
+    /// `SmallInteger` size from 0 to `MAX_INLINE_ARRAY_ELEMENTS`, an Array
+    /// whose header holds its count (`collections::allocate`): that many
+    /// `nil`s bumped in eden (`MacroAssembler::allocate_nil_array`); every
+    /// other receiver and size, and an eden with no room under its limit,
+    /// are the leaf's, which allocates, raises or declines.
+    ArrayNew,
     /// A ByteArray's `at:` (`bytes::element_at`).
     ByteArrayAt,
     /// An Array's `size` (`collections::size`): its element count, read
@@ -1902,12 +1910,16 @@ pub const MIRROR: &[MirrorEntry] = &[
     ),
     // Leaf: reads or allocates an Array, and stores into one, through the
     // write barrier, only once the index or the range is checked, so that a
-    // decline and every error write nothing (`builtins::collections`).
-    leaf(mirror(
-        "arrayClass:new:ifFail:",
-        "new:",
-        Primitive::Collection(CollectionPrimitive::Allocate),
-    )),
+    // decline and every error write nothing (`builtins::collections`). Its
+    // stub allocates `Array new:`'s Array of a few `nil`s in eden.
+    stubbed(
+        mirror(
+            "arrayClass:new:ifFail:",
+            "new:",
+            Primitive::Collection(CollectionPrimitive::Allocate),
+        ),
+        RowStub::ArrayNew,
+    ),
     mirror(
         "moduleInstanceNamed:ifFail:",
         // Unary: the module's name is the row's subject.

@@ -5384,6 +5384,64 @@ fn a_float_boxed_with_eden_full_is_the_leaf_s() {
     }
 }
 
+/// How many Arrays `ARRAYS_ALLOCATED`' loop makes per run.
+#[cfg(debug_assertions)]
+const ARRAYS_ALLOCATED_COUNT: u64 = 2000;
+
+/// A loop that makes an `Array` of three `nil`s at every turn, stores the
+/// turn into it, and sums what it reads back.
+#[cfg(debug_assertions)]
+const ARRAYS_ALLOCATED: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          array ::= nil.
+        |
+        [index < 2000] whileTrue: [
+          array:: Array new: 3.
+          array at: 2 put: index.
+          (array at: 1) == nil ifTrue: [sum:: sum + (array at: 2) + array size].
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+/// An `Array new:` allocated by the row's stub with eden past its
+/// scavenge threshold declines to the row's leaf, which allocates where
+/// the interpreter does and asks for the scavenge: with a threshold of a
+/// few dozen Arrays, the answers are the interpreter's, some Arrays made
+/// inline and some by the leaf. Debug builds only, where a test sets the
+/// scavenge threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.allocation-as-interpreter
+#[test]
+fn array_new_with_eden_full_is_the_leaf_s() {
+    let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
+    let (compiled, statistics) =
+        run_thrice_configured(ARRAYS_ALLOCATED, Lowering::Optimized, true, small_eden);
+    let (interpreted, _) =
+        run_thrice_configured(ARRAYS_ALLOCATED, Lowering::Optimized, false, small_eden);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(interpreted[0], 1999 * 2000 / 2 + 3 * 2000);
+    if !a_stress_mode_is_on() {
+        // Every leaf call is an Array that found eden full.
+        assert!(
+            statistics.act_leaf_calls > 1,
+            "some Arrays found eden full: {}",
+            statistics.act_leaf_calls
+        );
+        assert!(
+            statistics.act_leaf_calls < ARRAYS_ALLOCATED_COUNT / 2,
+            "most Arrays were made inline: {}",
+            statistics.act_leaf_calls
+        );
+    }
+}
+
 /// `source`'s `run` sent `runs` times to one instance, the JIT on or
 /// off, under the optimize stress mode (`Interpreter::set_optimize_stress`),
 /// which optimizes every body run twice: the answers, what the JIT did
@@ -13861,6 +13919,145 @@ ns_runtime::for_each_lowering! {
         let interpreted = run_compared(STRING_ELEMENTS_AT_THE_BOUNDS, lowering, false);
         assert_eq!(interpreted, expected);
         assert_eq!(run_compared(STRING_ELEMENTS_AT_THE_BOUNDS, lowering, true), interpreted);
+    }
+}
+
+/// `Array new:` probed at every bound after its send's cell recorded
+/// `Array class>>new:` for a small size: 0, 1, the largest size the row's
+/// stub allocates inline (253, an Array whose header holds its count),
+/// one past it, one whose block lies past the large-object threshold, a
+/// negative size, the largest `SmallInteger`, a `LargeInteger`, sizes
+/// that are no Integer -- a Float and `nil` -- and a resolved and an
+/// unresolved future of one. Each probe answers the Array's size when
+/// every element is `nil`, -2 when one is not, or -1 for an error, folded
+/// into one number in order.
+const ARRAY_NEW_AT_THE_BOUNDS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      make: size = (
+        ^Array new: size.
+      )
+
+      measure: array = (
+        1 to: array size do: [:index | (array at: index) == nil ifFalse: [^-2]].
+        ^array size.
+      )
+
+      allocate: size = (
+        ^[measure: (make: size)] on: Error do: [:error | -1].
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          resolved = Future computing: [3].
+          warmed ::= 0.
+          answer ::= 0.
+        |
+        resolved + 0.
+        1 to: 100 do: [:index | warmed:: warmed + (allocate: 2)].
+        answer:: fold: warmed into: answer.
+        {0. 1. 253. 254. 4090. -1. 1152921504606846975. 100000000000000000000000. 1.5. nil}
+          do: [:size | answer:: fold: (allocate: size) into: answer].
+        answer:: fold: (allocate: resolved) into: answer.
+        answer:: fold: (allocate: (Future computing: [5])) into: answer.
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `arrayClass:new:ifFail:` answers as the row's leaf
+    /// at every bound: a `SmallInteger` size from 0 to 253 allocates an
+    /// Array of `nil`s inline, and every other size and argument goes on
+    /// to the leaf, which allocates, raises or sees a future through, so
+    /// that every answer is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn array_new_answers_as_the_leaf_at_every_bound(lowering) {
+        let probes: [i64; 13] = [200, 0, 1, 253, 254, 4090, -1, -1, -1, -1, -1, 3, 5];
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(ARRAY_NEW_AT_THE_BOUNDS, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(ARRAY_NEW_AT_THE_BOUNDS, lowering, true), interpreted);
+    }
+}
+
+/// `new:` sent to `Array` and to a program's subclass of it from one
+/// send, so that the send's cell records both: the subclass's class
+/// object is no `Array`, so the row's leaf declines and `super new:`
+/// signals. Each probe answers 1 for a `MessageNotUnderstood`, 2 for an
+/// `ArgumentError`, 3 for any other error, plus ten times the error's
+/// description's size, or the Array's size, folded into one number.
+const ARRAY_SUBCLASS_NEW: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        MessageNotUnderstood = platform kernel MessageNotUnderstood.
+        ArgumentError = platform kernel ArgumentError.
+      |
+    ) (
+      class Row = Array () ()
+
+      make: size of: class = (
+        ^class new: size.
+      )
+
+      allocate: size of: class = (
+        ^[(make: size of: class) size]
+          on: MessageNotUnderstood
+          do: [:error | 1 + (error description size * 10)].
+      )
+
+      probe: size of: class = (
+        ^[allocate: size of: class]
+          on: ArgumentError
+          do: [:error | 2 + (error description size * 10)].
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          answer ::= 0.
+        |
+        1 to: 100 do: [:index | answer:: fold: (probe: 2 of: Array) into: answer].
+        1 to: 3 do: [:index |
+          answer:: fold: ([probe: 3 of: Row] on: Error do: [:error | 3]) into: answer.
+          answer:: fold: (probe: 4 of: Array) into: answer.
+        ].
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// `new:` sent to a program's subclass of `Array` through the send
+    /// whose cell names the row's stub: the stub declines for a class
+    /// object that is no `Array`, and the row's leaf declines too, so that
+    /// the send signals what the interpreter signals.
+    // spec: vm.machine.row-stub-as-leaf
+    fn array_new_of_a_subclass_is_the_leaf_s(lowering) {
+        // A hundred Arrays of 2, then three times the subclass's
+        // `MessageNotUnderstood`, 'an object does not understand #new:',
+        // and an Array of 4.
+        let mut probes = vec![2_i64; 100];
+        probes.extend([1 + 35 * 10, 4].repeat(3));
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(ARRAY_SUBCLASS_NEW, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(ARRAY_SUBCLASS_NEW, lowering, true), interpreted);
     }
 }
 

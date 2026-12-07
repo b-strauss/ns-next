@@ -1440,7 +1440,9 @@ const _: () = assert!(crate::mixin::DispatchId::NONE.bits() == 0);
 /// `value:sameAs:ifFail:`, whether a `nil`, `true` or `false` receiver
 /// equals the argument in slot 0 (`MacroAssembler::constant_identity`);
 /// for a `SmallInteger` row, its operation on the receiver and, but for
-/// `abs`, the argument in slot 0 (`MacroAssembler::small_integer_operation`).
+/// `abs`, the argument in slot 0 (`MacroAssembler::small_integer_operation`);
+/// for `arrayClass:new:ifFail:`, an `Array` of as many `nil`s as the
+/// size in slot 0 says (`MacroAssembler::allocate_nil_array`).
 /// Every other case continues at `mirror_method` with the row's number
 /// in the field's role, so that the row's leaf decides it. `registers` are three
 /// registers it may clobber: none is the receiver's, the field's or the
@@ -1481,6 +1483,14 @@ fn emit_row_stub(
             macro_assembler
                 .assembler()
                 .load(Width::Word64, answer, argument_slot(roles, 1));
+        }
+        // The receiver is the class object `new:` was sent to and the
+        // size is in the index's register; a decline writes only the
+        // answer's, the element's, the spare's and the idiom scratch
+        // register, none of which `mirror_method` reads before it writes
+        // it.
+        (RowStub::ArrayNew, _) => {
+            macro_assembler.allocate_nil_array(receiver, index, answer, [element, spare], fallback);
         }
         (RowStub::ByteArrayAt, _) => {
             macro_assembler.load_byte_address(receiver, index, element, spare, fallback);

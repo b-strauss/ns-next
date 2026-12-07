@@ -75,7 +75,9 @@ Rust 1.100.0, edition 2024, seven crates:
   and for optimized code's `Node::FloatOperation`, the rows it computes
   classified by `jit/float_operations.rs`, compiled without a JIT too;
   `nil`, `true` and `false`'s `=`, Object's `==`, a Symbol's `=`, an
-  Array's and a String's `size` and a String's `at:`; and the
+  Array's and a String's `size` and a String's `at:`; `Array new:` of
+  a size from 0 to 253, allocated in eden
+  (`MacroAssembler::allocate_nil_array`); and the
   `SmallInteger` rows of `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\`
   and `abs` (`jit/integer_operations.rs`); `execution.md`, "Floats in
   machine code", "Sends, returns and the exit that materializes"); an

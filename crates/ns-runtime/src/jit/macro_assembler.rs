@@ -798,6 +798,15 @@ pub(crate) struct Finished {
 /// word is such a store (Intel SDM Vol. 3A, 11.6 Self-Modifying Code).
 pub(crate) const BODY_WORDS_ALIGNMENT: u32 = 64;
 
+/// The most elements an `Array` machine code allocates inline of a size
+/// known only at run time may have (`MacroAssembler::allocate_nil_array`):
+/// one whose header holds its count -- its elements and its class word,
+/// below the overflow mark -- so that its block has no overflow word and
+/// lies below the large-object threshold, as `ObjectSize::Register`
+/// requires.
+pub(crate) const MAX_INLINE_ARRAY_ELEMENTS: usize =
+    crate::heap::Heap::MACHINE_WORD_COUNT_OVERFLOW - 2;
+
 impl MacroAssembler {
     pub(crate) fn new(abi: Abi) -> MacroAssembler {
         MacroAssembler {
@@ -2513,6 +2522,88 @@ impl MacroAssembler {
         assembler.add_immediate(field, WORD_BYTES);
         assembler.jump(step);
         assembler.bind(done);
+    }
+
+    /// `result :=` a new `Array` of `size` `nil`s, as
+    /// `collections::allocate` answers `Array new: size` with
+    /// `Heap::allocate_nil_array`: bumped in eden through
+    /// `bump_allocate`, which counts it, its header the `ArrayHeader` word
+    /// with the count of its elements and its class word added, its class
+    /// word `class`, and every element `nil`. Jumps to `decline`, nothing
+    /// written but `result` and `scratch`, unless `class` is the kernel's
+    /// `Array` class object (`MachineWord::BuiltinClassWord`) -- the one
+    /// class object of the builtin, so that this is the leaf's test of the
+    /// class object's builtin field -- and `size` a `SmallInteger` from 0
+    /// to `MAX_INLINE_ARRAY_ELEMENTS`, and when eden has no room under its
+    /// limit; every other case is the leaf's. The object is new, so its
+    /// stores need no barrier. `class` and `size` are kept; clobbers the
+    /// flags, `scratch` and the idiom scratch register.
+    pub(crate) fn allocate_nil_array(
+        &mut self,
+        class: Register,
+        size: Register,
+        result: Register,
+        scratch: [Register; 2],
+        decline: Label,
+    ) {
+        let layout = crate::heap::Heap::machine_layout();
+        let [header, bytes] = scratch;
+        debug_assert!(
+            distinct(&[class, size, result, header, bytes, self.roles.idiom_scratch]),
+            "internal: an Array's allocation's registers are distinct and none is the idiom scratch register"
+        );
+        debug_assert!(
+            crate::heap::Heap::machine_block(MAX_INLINE_ARRAY_ELEMENTS + 1).inline
+                && crate::heap::Heap::machine_block(MAX_INLINE_ARRAY_ELEMENTS + 1)
+                    .overflow_word
+                    .is_none(),
+            "internal: the largest Array allocated inline is bumped without an overflow word"
+        );
+        debug_assert_eq!(
+            crate::heap::Heap::machine_word_count_bits(1),
+            1 << layout.word_count_shift,
+            "internal: a header's count lies at the count's shift"
+        );
+        let largest = i32::try_from(MAX_INLINE_ARRAY_ELEMENTS)
+            .expect("internal: the inline bound is a small count");
+        // The machine words' address, read once for the class and the
+        // header.
+        self.load_machine_words(header);
+        let assembler = &mut self.assembler;
+        assembler.load(
+            Width::Word64,
+            result,
+            Self::machine_word(header, MachineWord::BuiltinClassWord(BuiltinClass::Array)),
+        );
+        assembler.compare(class, result);
+        assembler.jump_if(Condition::NotEqual, decline);
+        // A `SmallInteger` from 0 to the bound: tagged, and its word at
+        // most the bound's, unsigned, which a negative one's is not.
+        assembler.test_immediate(size, layout.small_integer_tag);
+        assembler.jump_if(Condition::Equal, decline);
+        assembler.compare_immediate(
+            size,
+            (largest << layout.tag_bits) | layout.small_integer_tag,
+        );
+        assembler.jump_if(Condition::Above, decline);
+        // The header: the `ArrayHeader` word, whose count is 0, with the
+        // count of the words after it, the class word first, added; and
+        // the block's bytes, the header and the class word included.
+        assembler.move_register(bytes, size);
+        assembler.shift_right_logical(bytes, layout.tag_bits);
+        assembler.move_register(result, bytes);
+        assembler.add_immediate(result, 1);
+        assembler.shift_left(result, layout.word_count_shift);
+        assembler.load(
+            Width::Word64,
+            header,
+            Self::machine_word(header, MachineWord::ArrayHeader),
+        );
+        assembler.add(header, result);
+        assembler.add_immediate(bytes, 2);
+        assembler.shift_left(bytes, WORD_SHIFT);
+        self.bump_allocate(result, ObjectSize::Register(bytes), header, class, decline);
+        self.nil_fill_block(result, bytes, header);
     }
 
     /// Jumps to `refused` unless the object `class` names -- an object,

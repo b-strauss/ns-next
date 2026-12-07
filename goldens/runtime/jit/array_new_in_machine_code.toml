@@ -1,0 +1,27 @@
+rules = ["vm.machine.row-stub-as-leaf", "vm.machine.allocation-as-interpreter"]
+stdout = '''
+298500
+0 0 true
+1 0 true
+2 0 true
+253 0 true
+254 0 true
+4090 0 true
+new: requires a size of at least 0, got -1
+new: cannot allocate an Array of 1152921504606846975 elements
+new: cannot allocate an Array of 100000000000000000000000 elements
+new: requires an Integer size, got 1.5
+new: requires an Integer size, got nil
+an object does not understand #new:
+0 0 true
+1 0 true
+2 0 true
+253 0 true
+254 0 true
+4090 0 true
+new: requires a size of at least 0, got -1
+new: cannot allocate an Array of 1152921504606846975 elements
+new: cannot allocate an Array of 100000000000000000000000 elements
+new: requires an Integer size, got 1.5
+new: requires an Integer size, got nil
+'''

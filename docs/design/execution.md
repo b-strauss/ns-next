@@ -10162,6 +10162,11 @@ interpreted 80,213 times. The items are
 [issue 83](../issues/0083-array-new-leaves-machine-code-through-two-leaf.md),
 [issue 84](../issues/0084-string-runs-through-a-leaf.md) and
 [issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md).
+Since then `Array new:` of a size from 0 to 253 calls neither leaf: the
+send of `Array` is answered by its builtin class's stub and `new:` by
+the row stub of `arrayClass:new:ifFail:`, which allocates the `Array`
+inline ("Floats in machine code"); a larger size, and every size with
+eden full, still calls the mirror method leaf.
 
 **Not covered**: `bench_new`, `bench_new2`, `bench_newarg` and
 `bench_do`, which are not under `benchmarks/micro` (the initializer
@@ -16296,6 +16301,11 @@ or more, and a result to box with eden full. The goldens under
   in `MIRROR` (`builtins/primitive.rs`), and its cell names a stub of
   its own, one per marked row in row order (`row_stub_index`; 30 float
   rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:`,
+  `arrayClass:new:ifFail:`, `Array new:`, which allocates an `Array` of
+  a `SmallInteger` size from 0 to 253 -- one whose header holds its
+  count -- in eden by `bump_allocate`'s bump against eden's limit and
+  fills it with `nil` (`MacroAssembler::allocate_nil_array`), every
+  other receiver and size and an eden full going on to the leaf,
   `value:sameAs:ifFail:`, `object:identicalTo:ifFail:`,
   `symbol:equals:ifFail:`, `collectionSize:ifFail:`,
   `stringSize:ifFail:`, `string:at:ifFail:` and a `SmallInteger`'s

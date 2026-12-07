@@ -3167,7 +3167,17 @@ shifting as 63 does, every bit but the sign out; `abs` of every receiver
 but the smallest `SmallInteger` -- so that a `LargeInteger` operand or
 result, a negative count, a zero divisor, every other argument and a
 future argument are the leaf's, which answers, raises or sees the future
-through.
+through; and `arrayClass:new:ifFail:`'s stub only for a receiver that is
+the kernel's `Array` class object itself -- the one class object whose
+builtin is `Array`'s, so that comparing the word is the leaf's test of
+the builtin -- and a `SmallInteger` size from 0 to 253, an Array whose
+header holds its count, answering a new Array of that many `nil`s,
+allocated in eden as
+[`vm.machine.allocation-as-interpreter`](#r-vm.machine.allocation-as-interpreter)
+says, so that a subclass's class object, every larger or negative size,
+every size that is no `SmallInteger`, a future size and an eden with no
+room under its limit are the leaf's, which allocates, raises, declines
+or sees the future through.
 
 Protects:
 [`semantics.literal.integer`](language/semantics.md#r-semantics.literal.integer),

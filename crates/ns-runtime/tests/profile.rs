@@ -2221,6 +2221,50 @@ fn sizes_and_string_elements_call_no_leaf() {
     assert_eq!(run_answer(SIZES_AND_STRING_ELEMENTS, true), interpreted);
 }
 
+/// `Array new: 10` two thousand turns, each Array read back: the size
+/// the row's stub allocates inline.
+const ARRAY_NEW: &str = indoc! {"
+    class ArrayNew = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          array ::= nil.
+        |
+        1 to: 2000 do: [:index |
+          array:: Array new: 10.
+          array at: 3 put: index.
+          sum:: sum + (array at: 3) + array size.
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// `Array new:` sent in a loop run in machine code: the row's stub
+/// allocates the Array inline, so that neither the mirror method leaf
+/// nor the leaf stub's `act` is called after the loop's bodies are
+/// compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn array_new_calls_no_leaf() {
+    let profile = profile_of(ARRAY_NEW, |_| {});
+    let calls = mirror_method_calls(&profile, "arrayClass:new:ifFail:");
+    assert!(
+        calls < 50,
+        "the leaf of arrayClass:new:ifFail: was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let calls = act_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf stub's act was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(ARRAY_NEW, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2 + 2000 * 10);
+    assert_eq!(run_answer(ARRAY_NEW, true), interpreted);
+}
+
 /// `Array`, `String` and `Float` sent from a program class, two thousand
 /// turns: each is `Object`'s accessor, whose fast path is the builtin
 /// class (`MethodFastPath::BuiltinClass`).
