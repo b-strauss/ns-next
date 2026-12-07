@@ -13718,7 +13718,10 @@ in `JitStatistics::invalidated_copies`:
   collections ("What keeping the copies' applications moved"). A copy
   never roots its own key: its entered application holds the mixin
   whose tree holds the copy's body, so a dead module would stay until a
-  compaction of the zone freed the copy. A copy keyed on a class made
+  compaction of the zone freed the copy. A copy whose key lives and
+  whose type-case arm tests a class of a dropped module does keep that
+  module, up to four arms a site, until the copy is freed -- by an
+  install, a bulk forward, its traps or a compaction of the zone. A copy keyed on a class made
   per instance, and a body's uncustomized copy, still go with an
   application that loses its last class object.
 - **A breakpoint set or removed** frees, with the patched body's own

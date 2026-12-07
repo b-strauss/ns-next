@@ -3718,7 +3718,8 @@ pub(crate) struct CopyDependencies {
     /// (`invalidate_applications`). A full collection that frees one
     /// mints it again for another application, which a type-case would
     /// take for the dead one (`forget_freed_copies`); it frees none while
-    /// the copy's key lives without the copy (`copied_applications`), so
+    /// a customized copy's key lives without the copy
+    /// (`copied_applications`), so
     /// that an application that lost its last class object -- a nested
     /// class's, made per enclosing object -- is found again in the
     /// application cache by the next class object made.

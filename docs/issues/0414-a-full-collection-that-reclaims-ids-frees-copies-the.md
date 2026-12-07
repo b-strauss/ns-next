@@ -89,27 +89,27 @@ established" was right in kind: the ids are those of applications made per
 enclosing instance, and the copies keyed by `IdentityDictionary` are freed with
 them through their arms.
 
-Decided with the user 2026-12-07: a live copy keeps the applications it
-names -- its key's receiver and entered application and every application
-it relied on -- as it already keeps the code ids it inlined. The next
-dictionary's `IdentityEntry` then finds the kept application in the
-application cache, keyed by its mixin and its superclass's application,
-under its old id. The branch's final review found that a copy rooting its
-own key keeps the module its body lives in: the entered application holds
-the mixin, whose tree holds the body. Loading, optimizing and dropping a
-one-class module a thousand times left 2,096 mixin rows, 1,096
-applications and 3,000 code ids where `master` keeps 133, 134 and none,
-freed only once the code zone filled. Decided with the user the same day:
-a copy roots what it relied on only once its key lives without it,
-iterated to a fixpoint; a dropped module is reclaimed as on `master`, and
-Havlak's copies, keyed by `IdentityDictionary`, which `Som`'s class object
-keeps, still keep `IdentityEntry`'s application. A copy keyed on a class
-made per instance, and a body's uncustomized copy, still go with an
-application that loses its last class object. Rejected: the application
-cache holding every application while its mixin is current, which would
-undo the weak table of applications and need a rule for obsolete trees;
-and compiling a freed copy again without waiting, which keeps the
-compiles.
+Decided with the user 2026-12-07: a live copy keeps the applications it names --
+its key's receiver and entered application and every application it relied on --
+as it already keeps the code ids it inlined. The next dictionary's
+`IdentityEntry` then finds the kept application in the application cache, keyed
+by its mixin and its superclass's application, under its old id. The branch's
+final review found that a copy rooting its own key keeps the module its body
+lives in: the entered application holds the mixin, whose tree holds the body.
+Loading, optimizing and dropping a one-class module a thousand times left 2,096
+mixin rows, 1,096 applications and 3,000 code ids where `master` keeps 133, 134
+and none, freed only once the code zone filled. Decided with the user the same
+day: a copy roots what it relied on only once its key lives without it, iterated
+to a fixpoint; a dropped module is reclaimed as on `master` unless a copy whose
+key lives tested one of its classes in a type-case, which keeps that
+application, and with it the module, until the copy is freed; and Havlak's
+copies, keyed by `IdentityDictionary`, which `Som`'s class object keeps, still
+keep `IdentityEntry`'s application. A copy keyed on a class made per instance,
+and a body's uncustomized copy, still go with an application that loses its last
+class object. Rejected: the application cache holding every application while
+its mixin is current, which would undo the weak table of applications and need a
+rule for obsolete trees; and compiling a freed copy again without waiting, which
+keeps the compiles.
 
 Measured, three pinned release builds a side, with issue 412's change
 on the same branch: Havlak 289.89 ms on `master` against 264.28 ms, 8.8%

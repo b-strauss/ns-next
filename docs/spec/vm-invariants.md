@@ -374,9 +374,10 @@ module's tree of mixin ids, a superseded mixin version, a code id, a
 cache range -- only between marking and compaction and only once nothing
 names it: no marked object, header, cache entry or recorded guard, no
 running or suspended activation (its entered level counted), no reified
-mixin or host holder, no live optimized copy that relied on the
-application while the copy's key lives without it, no optimized copy
-that inlined the body and no breakpoint that patched it; a superseded version stays while a closure,
+mixin or host holder, no live customized optimized copy that relied on
+the application while the copy's key lives without it, no optimized copy
+that inlined the body and no breakpoint that patched it; a superseded
+version stays while a closure,
 a frame or an activation runs its code, and a class's change of
 application restamps every instance before its old guard can be freed.
 

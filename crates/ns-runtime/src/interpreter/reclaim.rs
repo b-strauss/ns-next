@@ -1717,10 +1717,8 @@ mod tests {
             // on the live `Guards` would keep `A`'s application, whose
             // type-case arm it tests, and with it the guard this reuses
             // (`jit::copied_applications`).
+            // Off, it turns the deopt, invalidate and switch modes off too.
             interpreter.set_optimize_stress(false);
-            interpreter.set_deopt_stress(false);
-            interpreter.set_invalidate_stress(false);
-            interpreter.set_switch_stress(false);
             let instance = expect_ok(interpreter.instantiate(&class, &[]), "a Guards");
             let instance_of_a = send(&mut interpreter, &instance, "newA");
             let guard = interpreter.enter(|mutator| mutator.heap.dispatch_id(mutator.fetch(&instance_of_a)));

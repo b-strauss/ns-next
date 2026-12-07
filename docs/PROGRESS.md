@@ -9783,7 +9783,8 @@ the performance issues the allocating row stubs left.
   each of its full collections and compiled again; the next dictionary
   now finds the application in the application cache under its old id.
   A copy never roots its own key, so a dropped module with optimized
-  code is reclaimed as before.
+  code is reclaimed, unless a copy whose key lives tested one of its
+  classes in a type-case, which keeps it until the copy is freed.
 - **A trap is a repeat only where its own copy trapped before**
   ([execution.md](design/execution.md), "Guards and traps"): each
   installed copy keeps the sites it trapped at
