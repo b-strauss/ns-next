@@ -1,5 +1,5 @@
 ---
-title: "Outer sends of fixed structure, a builtin class's accessor, a block-activating quick method and a checked arm are sent, not expressed"
+title: "Outer sends of fixed structure, a block-activating quick method and a checked arm are sent, not expressed"
 kind: performance
 areas: [jit]
 priority: P3
@@ -11,17 +11,15 @@ related: [61, 402]
 
 ### What is slow or unexplained
 
-*Sent, not expressed*: a builtin class's accessor
-(`MethodFastPath::BuiltinClass`), whose class only the heap's tables name, which
-no simple node reads; `^<parameter> value` and `cull:`, which activate a block,
-whose scope a quick method has no way to lay out, so that the block escapes; and
-every arm with a check in a copy that speculates nothing or at a site that
-trapped (`build::Laying::expressed`).
+*Sent, not expressed*: `^<parameter> value` and `cull:`, which activate a
+block, whose scope a quick method has no way to lay out, so that the block
+escapes; and every arm with a check in a copy that speculates nothing or at a
+site that trapped (`build::Laying::expressed`).
 
 From [execution.md](../design/execution.md), "The optimizing JIT",
-"Inlining", **always inlined, still sent**: outer sends of fixed structure; a
-builtin class's accessor; and `^<parameter> value` and `cull:`, which activate a
-block, so that a block a quick method evaluates escapes and its callee is sent.
+"Inlining", **always inlined, still sent**: outer sends of fixed structure;
+and `^<parameter> value` and `cull:`, which activate a block, so that a block a
+quick method evaluates escapes and its callee is sent.
 Strongtalk inlines its `always_inline` methods and critical selectors regardless
 of size (`compiler/inliner.cpp:132-206`) and its primitives through
 `PrimInliner` (`compiler/primInliner.cpp:823-930`). That `ValueOfParameter` and
@@ -32,6 +30,6 @@ outer walk's structure fixed at compile time is [issue
 
 ### Where
 
-`MethodFastPath::BuiltinClass`; `build::Laying::expressed`
+`build::Laying::expressed`
 (`crates/ns-runtime/src/jit/optimizing/build.rs`);
 [execution.md](../design/execution.md), "Inlining".

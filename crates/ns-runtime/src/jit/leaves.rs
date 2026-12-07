@@ -25,7 +25,8 @@
 //! and every call through the table is counted once
 //! (`JitStatistics::leaf_calls`).
 
-use crate::builtins::primitive::MirrorPrimitive;
+use crate::builtins::collections;
+use crate::builtins::primitive::{CollectionPrimitive, MirrorPrimitive, Primitive, mirror_entry};
 use crate::bytecode::{CompactInstruction, CompiledCode, Instruction};
 use crate::heap::{ActivationReference, ArgumentSlots, Word, register_number};
 use crate::interpreter::inline_cache::{self, MissAnswer};
@@ -981,9 +982,12 @@ fn act_on_a_site_slot(
 /// (`mirror::execute_method_for_machine_code`) and answers its value, or
 /// `Word::NO_VALUE_BITS` for a decline, an error or anything else, having
 /// changed nothing, so that the stub refuses the call and the interpreter
-/// runs the send. Its own leaf rather than the leaf stub's, since the
-/// cell already decided the target: nothing of the send's lookup is made
-/// again.
+/// runs the send -- but for `Array new:` of a case its inlined allocation
+/// does not take, which sets the site's declined bit, writing the sender's
+/// frame header for as long as it records and releasing it after
+/// (`materialize::sender_leaf_frame`). Its own leaf rather than the leaf
+/// stub's, since the cell already decided the target: nothing of the
+/// send's lookup is made again.
 fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [callee_address, row, return_address] = arguments;
     mutator.jit.statistics.act_leaf_calls += 1;
@@ -999,7 +1003,8 @@ fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let row = MirrorPrimitive::from_index(row);
     let receiver = mutator.heap.machine_callee_receiver();
     // A send of a few arguments hands them over as values, read off its
-    // slots, so that no frame is written for the sender.
+    // slots, so that no frame is written for the sender -- but for the
+    // moment an `Array new:`'s decline is recorded at its site, below.
     if usize::from(site.argument_count) <= HANDED_ARGUMENTS {
         let mut values = [Value::nil(); HANDED_ARGUMENTS];
         for (position, value) in (0..u64::from(site.argument_count)).zip(values.iter_mut()) {
@@ -1012,6 +1017,38 @@ fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             *value = read;
         }
         let given: &[Value<'_>] = &values[..usize::from(site.argument_count)];
+        // The row stub's fallback is a cold path that decides an `Array
+        // new:`: a case the inlined allocation does not take is recorded
+        // at the send, in the frame of the scope that makes it.
+        if mirror_entry(row).primitive == Primitive::Collection(CollectionPrimitive::Allocate)
+            && collections::allocation_declines_inline(
+                &mutator.heap,
+                receiver,
+                given.first().copied(),
+            )
+        {
+            let frame = materialize::sender_leaf_frame(
+                mutator,
+                sender_address,
+                return_address,
+                site.program_counter,
+            );
+            inline_cache::note_declined_send(mutator, frame.activation, site.program_counter);
+            materialize::release_leaf_frame(mutator, frame);
+        }
+        // Its own allocation, which records nothing again: the
+        // interpreter's leaf records at the top activation's send.
+        if mirror_entry(row).primitive == Primitive::Collection(CollectionPrimitive::Allocate) {
+            return collections::allocate_for_machine_code(
+                mutator,
+                receiver,
+                site.selector,
+                Arguments::Values(&given),
+            )
+            .map_or(Word::NO_VALUE_BITS, |value| {
+                mutator.heap.machine_word_of(value)
+            });
+        }
         return mirror::execute_method_for_machine_code(
             mutator,
             row,

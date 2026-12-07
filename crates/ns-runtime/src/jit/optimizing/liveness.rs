@@ -193,6 +193,10 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::FloatOperation {
                     destination_register,
                     ..
+                }
+                | Node::NewArray {
+                    destination_register,
+                    ..
                 } => note(*destination_register),
                 Node::Frame { reads, written, .. } => {
                     for (register, _) in reads {
@@ -213,6 +217,7 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::FieldStore { .. }
                 | Node::IdentityCompare { .. }
                 | Node::ClassOf { .. }
+                | Node::BuiltinClass { .. }
                 | Node::IndexedLoad { .. }
                 | Node::IndexedSize { .. }
                 | Node::IndexedStore { .. }
@@ -257,6 +262,11 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
             destination_register,
             value,
             ..
+        }
+        | Node::NewArray {
+            destination_register,
+            value,
+            ..
         } => {
             bindings[usize::from(*destination_register)] = Binding {
                 value: Some(*value),
@@ -282,6 +292,7 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
         | Node::FieldStore { .. }
         | Node::IdentityCompare { .. }
         | Node::ClassOf { .. }
+        | Node::BuiltinClass { .. }
         | Node::IndexedLoad { .. }
         | Node::IndexedSize { .. }
         | Node::IndexedStore { .. }

@@ -63,6 +63,7 @@ use crate::heap::{ApplicationIndex, Immediate};
 use crate::jit::float_operations::{FloatOperation, FloatReceiver};
 use crate::jit::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use crate::mixin::{DispatchId, QuickConstant};
+use crate::types::BuiltinClass;
 
 use super::Speculation;
 use super::graph::{
@@ -810,12 +811,16 @@ enum Expressed {
     ConstantIdentity,
     /// `class`.
     ClassOf,
+    /// A builtin class's accessor: the class.
+    BuiltinClass(BuiltinClass),
     /// `at:`.
     IndexedLoad(LoadKind),
     /// `size`.
     IndexedSize(SizedKind),
     /// `at:put:`.
     IndexedStore(IndexedKind),
+    /// `Array new:`.
+    NewArray,
     /// `SmallInteger` arithmetic or comparison.
     Integer(IntegerOperation),
     /// A `SmallInteger` row's bit operation, `\\` or `abs`.
@@ -1526,9 +1531,9 @@ impl Laying<'_, '_> {
     /// leave to the interpreter -- is expressed only in a copy that
     /// speculates, at a site that never trapped: a copy that speculates
     /// nothing never traps, and a check that failed at the site once would
-    /// fail again. A builtin class's accessor answers what the heap's
-    /// tables name, which no simple node reads, and `^<parameter> value`
-    /// and `cull:` activate a block, a scope of its own: both are sent.
+    /// fail again. `^<parameter> value` and `cull:` activate a block, a
+    /// scope of its own, and are sent; a builtin class's accessor is its
+    /// class's machine word, which a simple node reads.
     /// `SmallInteger` arithmetic is not expressed at a fast path's
     /// fallback send, where the same test already failed: there a row
     /// that also takes a `Float` argument is its mixed operation alone.
@@ -1566,6 +1571,7 @@ impl Laying<'_, '_> {
                 QuickConstant::Nil => Immediate::NIL.bits(),
             }),
             AlwaysInlined::Receiver => Expressed::Receiver,
+            AlwaysInlined::BuiltinClass(class) => Expressed::BuiltinClass(class),
             AlwaysInlined::Parameter(position) if usize::from(position) < argument_count => {
                 Expressed::Parameter(usize::from(position))
             }
@@ -1584,7 +1590,6 @@ impl Laying<'_, '_> {
             | AlwaysInlined::SlotStore { .. }
             | AlwaysInlined::LazyGetter { .. }
             | AlwaysInlined::Parameter(_)
-            | AlwaysInlined::BuiltinClass(_)
             | AlwaysInlined::ValueOfParameter(_)
             | AlwaysInlined::CullParameter(_) => return None,
         };
@@ -1936,6 +1941,7 @@ fn expressed_primitive(
         (Primitive::String(StringPrimitive::ElementAt), 1) => {
             Expressed::IndexedLoad(LoadKind::CodePoint)
         }
+        (Primitive::Collection(CollectionPrimitive::Allocate), 1) => Expressed::NewArray,
         _ if let Some(operation) = row => Expressed::IntegerRow(operation),
         (Primitive::Integer(integer), 1) => Expressed::Integer(match integer {
             IntegerPrimitive::Add => IntegerOperation::Add,
@@ -3546,6 +3552,19 @@ impl<'flat> Builder<'flat> {
                 });
                 value
             }
+            Expressed::BuiltinClass(class) => {
+                // No program names the mirror's class or `Top`, so no
+                // accessor of theirs is recognized, nor its node laid.
+                debug_assert!(
+                    !matches!(class, BuiltinClass::VmMirror | BuiltinClass::Top),
+                    "internal: no accessor answers the mirror's class or Top"
+                );
+                let value = self.new_value(None);
+                self.blocks[block]
+                    .nodes
+                    .push(Node::BuiltinClass { value, class });
+                value
+            }
             Expressed::IndexedLoad(kind) => {
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::IndexedLoad {
@@ -3576,6 +3595,17 @@ impl<'flat> Builder<'flat> {
                     program_counter,
                 });
                 argument(1)
+            }
+            Expressed::NewArray => {
+                let value = self.new_value(None);
+                self.blocks[block].nodes.push(Node::NewArray {
+                    program_counter,
+                    destination_register: always.destination,
+                    value,
+                    class: receiver,
+                    size: argument(0),
+                });
+                value
             }
             Expressed::Integer(operation) => {
                 let value = self.new_value(None);
@@ -3628,7 +3658,6 @@ impl<'flat> Builder<'flat> {
                     value,
                     receiver,
                     argument: (operation.argument_count() == 1).then(|| argument(0)),
-                    fallback: None,
                 });
                 value
             }
@@ -5081,6 +5110,7 @@ mod tests {
                     site: 0,
                     executed,
                     trapped,
+                    declined: false,
                 });
             }
             let graph = build(&snapshot);
@@ -5146,6 +5176,7 @@ mod tests {
             site: 0,
             executed: true,
             trapped: false,
+            declined: false,
         });
         let graph = build(&snapshot);
         assert_eq!(verify(&graph), Ok(()));
@@ -6513,7 +6544,8 @@ pub(crate) mod inlining_tests {
         let [node] = float_operations(&graph)[..] else {
             panic!("one float operation: {graph:#?}");
         };
-        assert!(matches!(node, Node::FloatOperation { fallback: None, .. }));
+        assert!(matches!(node, Node::FloatOperation { .. }));
+        assert_eq!(node.fallback(), None);
         assert_eq!(node.trap(), Some(send));
         tree.root.sites[send as usize]
             .as_mut()

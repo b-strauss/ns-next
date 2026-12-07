@@ -20,7 +20,8 @@ and `multiply_checked`, none of these experiments' forms.
 
 **`rep stosq` to initialize a large object**: an `Array new:` of about 1-2 KB
 and more filled with `nil` in one instruction, unrolled stores below. `Array
-new:` itself still leaves machine code ([issue
+new:` allocates in machine code only up to 253 elements, about 2 KB, and leaves
+it through the mirror method leaf past that (2026-12-07; [issue
 83](0083-array-new-leaves-machine-code-through-two-leaf.md)).
 
 ### Where

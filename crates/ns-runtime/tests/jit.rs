@@ -172,6 +172,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         forced_exits: after.forced_exits - before.forced_exits,
         deepest_forced_exit: after.deepest_forced_exit,
         traps: after.traps - before.traps,
+        eden_full_exits: after.eden_full_exits - before.eden_full_exits,
         made_not_entrant: after.made_not_entrant - before.made_not_entrant,
         refused_for_good: after.refused_for_good - before.refused_for_good,
         invalidated_copies: after.invalidated_copies - before.invalidated_copies,
@@ -5384,6 +5385,133 @@ fn a_float_boxed_with_eden_full_is_the_leaf_s() {
     }
 }
 
+/// How many Arrays `ARRAYS_ALLOCATED`' loop makes per run.
+#[cfg(debug_assertions)]
+const ARRAYS_ALLOCATED_COUNT: u64 = 2000;
+
+/// A loop that makes an `Array` of three `nil`s at every turn, stores the
+/// turn into it, and sums what it reads back.
+#[cfg(debug_assertions)]
+const ARRAYS_ALLOCATED: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          array ::= nil.
+        |
+        [index < 2000] whileTrue: [
+          array:: Array new: 3.
+          array at: 2 put: index.
+          (array at: 1) == nil ifTrue: [sum:: sum + (array at: 2) + array size].
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+/// An `Array new:` allocated by the row's stub with eden past its
+/// scavenge threshold declines to the row's leaf, which allocates where
+/// the interpreter does and asks for the scavenge: with a threshold of a
+/// few dozen Arrays, the answers are the interpreter's, some Arrays made
+/// inline and some by the leaf. Debug builds only, where a test sets the
+/// scavenge threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.allocation-as-interpreter
+#[test]
+fn array_new_with_eden_full_is_the_leaf_s() {
+    let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
+    let (compiled, statistics) =
+        run_thrice_configured(ARRAYS_ALLOCATED, Lowering::Optimized, true, small_eden);
+    let (interpreted, _) =
+        run_thrice_configured(ARRAYS_ALLOCATED, Lowering::Optimized, false, small_eden);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(interpreted[0], 1999 * 2000 / 2 + 3 * 2000);
+    if !a_stress_mode_is_on() {
+        // Every leaf call is an Array that found eden full.
+        assert!(
+            statistics.act_leaf_calls > 1,
+            "some Arrays found eden full: {}",
+            statistics.act_leaf_calls
+        );
+        assert!(
+            statistics.act_leaf_calls < ARRAYS_ALLOCATED_COUNT / 2,
+            "most Arrays were made inline: {}",
+            statistics.act_leaf_calls
+        );
+    }
+}
+
+/// How many Strings `STRINGS_CONCATENATED`' loop makes per run.
+#[cfg(debug_assertions)]
+const STRINGS_CONCATENATED_COUNT: u64 = 8000;
+
+/// A loop that concatenates Strings of every pair of widths at every
+/// turn -- byte and byte, wide and byte, byte and wide, wide and wide --
+/// and sums the sizes and a code point of each.
+#[cfg(debug_assertions)]
+const STRINGS_CONCATENATED: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+          text ::= nil.
+        |
+        [index < 2000] whileTrue: [
+          text:: 'abc' , 'défg'.
+          sum:: sum + text size + (text at: 4).
+          text:: 'Ω' , 'xy'.
+          sum:: sum + text size + (text at: 1).
+          text:: 'xy' , 'Ω'.
+          sum:: sum + text size + (text at: 3).
+          text:: 'Ω' , 'Σ'.
+          sum:: sum + text size + (text at: 2).
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+/// A `,` concatenated by the row's stub with eden past its scavenge
+/// threshold declines to the row's leaf, which allocates where the
+/// interpreter does and asks for the scavenge: with a threshold of a few
+/// dozen Strings, the answers are the interpreter's, some Strings made
+/// inline and some by the leaf. Debug builds only, where a test sets the
+/// scavenge threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.allocation-as-interpreter
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn string_concatenation_with_eden_full_is_the_leaf_s() {
+    let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
+    let (compiled, statistics) =
+        run_thrice_configured(STRINGS_CONCATENATED, Lowering::Optimized, true, small_eden);
+    let (interpreted, _) =
+        run_thrice_configured(STRINGS_CONCATENATED, Lowering::Optimized, false, small_eden);
+    assert_eq!(compiled, interpreted);
+    // 7 + $d, 3 + Ω, 3 + Ω and 2 + Σ, two thousand times.
+    assert_eq!(
+        interpreted[0],
+        2000 * (7 + 100 + 3 + 937 + 3 + 937 + 2 + 931)
+    );
+    if !a_stress_mode_is_on() {
+        // Every leaf call is a String that found eden full.
+        assert!(
+            statistics.act_leaf_calls > 1,
+            "some Strings found eden full: {}",
+            statistics.act_leaf_calls
+        );
+        assert!(
+            statistics.act_leaf_calls < STRINGS_CONCATENATED_COUNT / 2,
+            "most Strings were made inline: {}",
+            statistics.act_leaf_calls
+        );
+    }
+}
+
 /// `source`'s `run` sent `runs` times to one instance, the JIT on or
 /// off, under the optimize stress mode (`Interpreter::set_optimize_stress`),
 /// which optimizes every body run twice: the answers, what the JIT did
@@ -5394,7 +5522,20 @@ fn run_optimize_stressed(
     jit: bool,
     runs: usize,
 ) -> (Vec<i64>, JitStatistics, JitStatistics) {
+    run_optimize_stressed_configured(source, lowering, jit, runs, |_| {})
+}
+
+/// `run_optimize_stressed`, the interpreter set up by `configure` once
+/// the module is loaded.
+fn run_optimize_stressed_configured(
+    source: &str,
+    lowering: Lowering,
+    jit: bool,
+    runs: usize,
+    configure: impl FnOnce(&mut Interpreter),
+) -> (Vec<i64>, JitStatistics, JitStatistics) {
     let (mut interpreter, class) = load_with(source, lowering);
+    configure(&mut interpreter);
     interpreter.set_jit_enabled(jit);
     interpreter.set_jit_stress(jit);
     interpreter.set_jit_counting(jit);
@@ -5510,6 +5651,249 @@ ns_runtime::for_each_lowering! {
         assert!(interpreted[0] > 2000, "{interpreted:?}");
         if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
             assert!(statistics.traps >= 1, "a float operation trapped: {statistics:?}");
+        }
+    }
+}
+
+/// A loop that makes an Array of 10 through `make:` until its 1500th
+/// turn, and then asks for one of `turned` -- one past the sizes machine
+/// code allocates, or a negative one, whose `ArgumentError` the loop
+/// counts with its description's size. The size is computed, never
+/// branched on, so that no conditional's trap stands in for the
+/// allocation's.
+fn array_sizes_turning_into(turned: i64) -> String {
+    let step = turned - 10;
+    formatdoc! {"
+        class Subject = Object new () (
+          make: size = (
+            ^(Array new: size) size.
+          )
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 2000] whileTrue: [
+              | size = 10 + (index // 1500 * {step}). |
+              sum:: sum + ([make: size] on: Error do: [:error | 1000 + error description size]).
+              index:: index + 1.
+            ].
+            ^sum.
+          )
+        ) : ()
+    "}
+}
+
+ns_runtime::for_each_lowering! {
+    /// An Array allocation whose size turns past the bound machine code
+    /// allocates, or negative, after its copy was installed traps,
+    /// running `new:` again in the interpreter, whose leaf allocates the
+    /// Array or raises the error: every run answers what the
+    /// interpreter's does. The size past the bound raises nothing, so
+    /// that its trap is the allocation's alone.
+    // spec: vm.machine.row-stub-as-leaf
+    fn an_array_new_node_s_trap_deoptimizes_exactly(lowering) {
+        for (turned, least) in [(300, 1500 * 10 + 500 * 300), (-1, 1500 * 10 + 500 * 1000)] {
+            let source = array_sizes_turning_into(turned);
+            let (compiled, statistics, _) = run_optimize_stressed(&source, lowering, true, 3);
+            let (interpreted, _, _) = run_optimize_stressed(&source, lowering, false, 3);
+            assert_eq!(compiled, interpreted, "turned into {turned}");
+            assert!(interpreted[0] >= least, "turned into {turned}: {interpreted:?}");
+            if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+                assert!(
+                    statistics.traps >= 1,
+                    "turned into {turned}, an Array allocation trapped: {statistics:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A loop whose `make:` makes Arrays of 300 and of 10 by turns, 300 first:
+/// its `Array new:` takes a size past the ones machine code allocates
+/// inline from its first send on.
+const ARRAY_SIZES_PAST_THE_INLINE_ONES: &str = indoc! {"
+    class Subject = Object new () (
+      make: size = (
+        ^(Array new: size) size.
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 2000] whileTrue: [
+          sum:: sum + (make: 300 - (index \\\\ 2 * 290)).
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A site whose `Array new:` took a size past the ones machine code
+    /// allocates inline before any copy inlining it was compiled -- the
+    /// row stub's fallback records the decline -- is sent `new:` in every
+    /// copy: no copy traps there, none is retired, and every run answers
+    /// what the interpreter's does.
+    // spec: vm.machine.feedback-decides-layout
+    // spec: vm.machine.row-stub-as-leaf
+    fn a_site_that_declined_the_inline_allocation_takes_no_trap(lowering) {
+        let (compiled, statistics, _) =
+            run_optimize_stressed(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, true, 3);
+        let (interpreted, _, _) =
+            run_optimize_stressed(ARRAY_SIZES_PAST_THE_INLINE_ONES, lowering, false, 3);
+        assert_eq!(compiled, interpreted);
+        assert_eq!(interpreted[0], 1000 * 300 + 1000 * 10);
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
+            assert_eq!(
+                (statistics.traps, statistics.made_not_entrant),
+                (0, 0),
+                "no copy trapped at the allocation: {statistics:?}"
+            );
+        }
+    }
+}
+
+/// `source`'s `run` sent six times under the optimize stress mode, with
+/// eden's scavenge threshold a few dozen objects, and again with eden as
+/// it is: asserts that the answers are the interpreter's, and that the
+/// full edens -- one every few dozen allocations of the loop -- left the
+/// copies by an exit that is no trap: they trapped no more often and
+/// retired no copy more than the roomy eden's runs did, which trap only
+/// where a site had never run, and the last run, every site run before
+/// it, exited for eden in the copy again and again without a trap.
+/// Answers the first run's answer.
+#[cfg(debug_assertions)]
+fn assert_eden_full_exits_trap_nothing(source: &str) -> i64 {
+    let small_eden = |interpreter: &mut Interpreter| interpreter.set_scavenge_threshold(4096);
+    let (compiled, statistics, last) =
+        run_optimize_stressed_configured(source, Lowering::Optimized, true, 6, small_eden);
+    let (interpreted, _, _) =
+        run_optimize_stressed_configured(source, Lowering::Optimized, false, 6, small_eden);
+    assert_eq!(compiled, interpreted);
+    if !a_stress_mode_is_on() {
+        let (_, roomy, _) = run_optimize_stressed(source, Lowering::Optimized, true, 6);
+        assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
+        assert_eq!(roomy.eden_full_exits, 0, "{roomy:?}");
+        assert_eq!(
+            (statistics.traps, statistics.made_not_entrant),
+            (roomy.traps, roomy.made_not_entrant),
+            "a full eden trapped nothing: {statistics:?}"
+        );
+        assert_eq!(statistics.abandoned_optimized_bodies, 0, "{statistics:?}");
+        assert_eq!(last.traps, 0, "{last:?}");
+        assert!(
+            last.eden_full_exits > 1,
+            "the copy still allocates and finds eden full: {last:?}"
+        );
+    }
+    interpreted[0]
+}
+
+/// An optimized `Array new:` whose eden is past its scavenge threshold
+/// leaves its copy by an exit that is no trap: the interpreter runs the
+/// send again, whose leaf allocates and asks for the scavenge, the site's
+/// trapped bit stays clear and the copy is neither made not entrant nor
+/// abandoned, however often eden fills; and the answers are the
+/// interpreter's. Debug builds only, where a test sets the scavenge
+/// threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.row-stub-as-leaf
+// spec: vm.machine.allocation-as-interpreter
+#[test]
+fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
+    let answer = assert_eden_full_exits_trap_nothing(ARRAYS_ALLOCATED);
+    assert_eq!(answer, 1999 * 2000 / 2 + 3 * 2000);
+}
+
+/// An optimized `Float` operation whose result is boxed with eden past
+/// its scavenge threshold leaves its copy by an exit that is no trap, as
+/// `Array new:`'s node does: no site trapped for it, no copy retired, and
+/// the answers are the interpreter's. Debug builds only, where a test
+/// sets the scavenge threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.float-rows-as-leaf
+// spec: vm.machine.allocation-as-interpreter
+#[test]
+fn an_optimized_float_box_with_eden_full_exits_without_a_trap() {
+    let answer = assert_eden_full_exits_trap_nothing(FLOAT_BOXES);
+    assert!(answer > 10_000_000_000, "{answer}");
+}
+
+/// A loop whose every product of a `SmallInteger` and a `Float` lies
+/// outside the `SmallFloat64` range, boxed in eden by the integer
+/// operation's mixed path: the product is a cascade's message, a send
+/// rather than an `IntegerBinary` instruction, whose inlined row is the
+/// integer fast path with its mixed operation.
+#[cfg(debug_assertions)]
+const MIXED_BOXES: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          value ::= 0.0.
+          index ::= 1.
+        |
+        [index <= 2000] whileTrue: [
+          value:: value + (index yourself; * 1.0e290).
+          index:: index + 1.
+        ].
+        ^(value / 1.0e290) asInteger.
+      )
+    ) : ()
+"};
+
+/// A `SmallInteger`'s operation whose mixed path boxes a `Float` with
+/// eden past its scavenge threshold leaves its copy by an exit that is no
+/// trap, as a `Float` operation's node does. Debug builds only, where a
+/// test sets the scavenge threshold.
+#[cfg(debug_assertions)]
+// spec: vm.machine.float-rows-as-leaf
+// spec: vm.machine.allocation-as-interpreter
+#[test]
+fn an_optimized_mixed_box_with_eden_full_exits_without_a_trap() {
+    let answer = assert_eden_full_exits_trap_nothing(MIXED_BOXES);
+    assert!((2_000_000..=2_002_000).contains(&answer), "{answer}");
+}
+
+/// `make:` sends `new:` to the class it is given with the same class as
+/// the size, which the loop gives `Array`, counting each error the leaf
+/// raises: the allocation's class and size are one value.
+const ARRAY_NEW_OF_ITSELF: &str = indoc! {"
+    class Subject = Object new () (
+      make: class = (
+        ^(class new: class) size.
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 2000] whileTrue: [
+          sum:: sum + ([make: Array] on: Error do: [:error | 1 + error description size]).
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// An optimized `Array new:` whose class and size are the same value
+    /// -- both in one register -- goes to the send, since a class object
+    /// is no `SmallInteger`, and the leaf raises what the interpreter
+    /// raises: every run answers the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    fn an_array_new_node_of_its_own_class_goes_to_the_leaf(lowering) {
+        let (compiled, statistics, _) =
+            run_optimize_stressed(ARRAY_NEW_OF_ITSELF, lowering, true, 3);
+        let (interpreted, _, _) = run_optimize_stressed(ARRAY_NEW_OF_ITSELF, lowering, false, 3);
+        assert_eq!(compiled, interpreted);
+        assert!(interpreted[0] > 2000, "{interpreted:?}");
+        if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+            assert!(statistics.optimized_bodies >= 1, "{statistics:?}");
         }
     }
 }
@@ -13861,6 +14245,365 @@ ns_runtime::for_each_lowering! {
         let interpreted = run_compared(STRING_ELEMENTS_AT_THE_BOUNDS, lowering, false);
         assert_eq!(interpreted, expected);
         assert_eq!(run_compared(STRING_ELEMENTS_AT_THE_BOUNDS, lowering, true), interpreted);
+    }
+}
+
+/// `Array new:` probed at every bound after its send's cell recorded
+/// `Array class>>new:` for a small size: 0, 1, the largest size the row's
+/// stub allocates inline (253, an Array whose header holds its count),
+/// one past it, one whose block lies past the large-object threshold, a
+/// negative size, the largest `SmallInteger`, a `LargeInteger`, sizes
+/// that are no Integer -- a Float and `nil` -- and a resolved and an
+/// unresolved future of one. Each probe answers the Array's size when
+/// every element is `nil`, -2 when one is not, or -1 for an error, folded
+/// into one number in order.
+const ARRAY_NEW_AT_THE_BOUNDS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      make: size = (
+        ^Array new: size.
+      )
+
+      measure: array = (
+        1 to: array size do: [:index | (array at: index) == nil ifFalse: [^-2]].
+        ^array size.
+      )
+
+      allocate: size = (
+        ^[measure: (make: size)] on: Error do: [:error | -1].
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          resolved = Future computing: [3].
+          warmed ::= 0.
+          answer ::= 0.
+        |
+        resolved + 0.
+        1 to: 100 do: [:index | warmed:: warmed + (allocate: 2)].
+        answer:: fold: warmed into: answer.
+        {0. 1. 253. 254. 4090. -1. 1152921504606846975. 100000000000000000000000. 1.5. nil}
+          do: [:size | answer:: fold: (allocate: size) into: answer].
+        answer:: fold: (allocate: resolved) into: answer.
+        answer:: fold: (allocate: (Future computing: [5])) into: answer.
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `arrayClass:new:ifFail:` answers as the row's leaf
+    /// at every bound: a `SmallInteger` size from 0 to 253 allocates an
+    /// Array of `nil`s inline, and every other size and argument goes on
+    /// to the leaf, which allocates, raises or sees a future through, so
+    /// that every answer is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn array_new_answers_as_the_leaf_at_every_bound(lowering) {
+        let probes: [i64; 13] = [200, 0, 1, 253, 254, 4090, -1, -1, -1, -1, -1, 3, 5];
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(ARRAY_NEW_AT_THE_BOUNDS, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(ARRAY_NEW_AT_THE_BOUNDS, lowering, true), interpreted);
+    }
+}
+
+/// `new:` sent to `Array` and to a program's subclass of it from one
+/// send, whose cell serves `Array` through the row's stub: a subclass
+/// inherits no class-side method, so the subclass's `new:` is not
+/// understood, and neither the stub nor the leaf is reached. Each probe answers 1 for a `MessageNotUnderstood`, 2 for an
+/// `ArgumentError`, 3 for any other error, plus ten times the error's
+/// description's size, or the Array's size, folded into one number.
+const ARRAY_SUBCLASS_NEW: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        MessageNotUnderstood = platform kernel MessageNotUnderstood.
+        ArgumentError = platform kernel ArgumentError.
+      |
+    ) (
+      class Row = Array () ()
+
+      make: size of: class = (
+        ^class new: size.
+      )
+
+      allocate: size of: class = (
+        ^[(make: size of: class) size]
+          on: MessageNotUnderstood
+          do: [:error | 1 + (error description size * 10)].
+      )
+
+      probe: size of: class = (
+        ^[allocate: size of: class]
+          on: ArgumentError
+          do: [:error | 2 + (error description size * 10)].
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          answer ::= 0.
+        |
+        1 to: 100 do: [:index | answer:: fold: (probe: 2 of: Array) into: answer].
+        1 to: 3 do: [:index |
+          answer:: fold: ([probe: 3 of: Row] on: Error do: [:error | 3]) into: answer.
+          answer:: fold: (probe: 4 of: Array) into: answer.
+        ].
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// `new:` sent to a program's subclass of `Array` at a send whose
+    /// cell also serves `Array` through the row's stub: the class side is
+    /// not inherited, so the subclass's send is not understood under the
+    /// JIT as in the interpreter, and `Array`'s sends at the same site
+    /// still answer their Arrays.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: semantics.class-side
+    fn array_new_of_a_subclass_is_not_understood(lowering) {
+        // A hundred Arrays of 2, then three times the subclass's
+        // `MessageNotUnderstood`, 'an object does not understand #new:',
+        // and an Array of 4.
+        let mut probes = vec![2_i64; 100];
+        probes.extend([1 + 35 * 10, 4].repeat(3));
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(ARRAY_SUBCLASS_NEW, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(ARRAY_SUBCLASS_NEW, lowering, true), interpreted);
+    }
+}
+
+/// `,` sent from one site after its cell recorded `String>>,` for two
+/// byte strings: every pair of widths -- byte and byte, wide and wide,
+/// byte and wide, wide and byte -- at every length from 0 to 17 on each
+/// side, so that the result's words begin and end at every unit; a
+/// Symbol receiver and a Symbol argument; results of 2,024 and 2,025
+/// byte units and of 506 and 507 wide ones, on both sides of the most
+/// the row's stub allocates inline, and receivers past it, whose counts
+/// lie in overflow words. Each result is compared with a String
+/// of the same code points made without `,` -- or with the literal of its
+/// text -- by `=`, by `hash` and by its class, read through mirrors, and
+/// answers its size, or -1 when any of the three differs, folded into
+/// one number in order.
+const STRING_CONCATENATION_WIDTHS: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        mirrors = platform mirrors.
+      |
+    ) (
+      joined: left with: right = (
+        ^left , right.
+      )
+
+      codePointsOf: left and: right = (
+        |
+          codePoints = Array new: left size + right size.
+        |
+        1 to: left size do: [:index | codePoints at: index put: (left at: index)].
+        1 to: right size do: [:index |
+          codePoints at: left size + index put: (right at: index).
+        ].
+        ^codePoints.
+      )
+
+      textOf: count from: base = (
+        |
+          codePoints = Array new: count.
+        |
+        1 to: count do: [:index |
+          codePoints at: index put: (base at: index - 1 \\\\ base size + 1).
+        ].
+        ^String withAll: codePoints.
+      )
+
+      isString: object = (
+        ^(mirrors ObjectMirror reflecting: object) getClass
+          = (mirrors ClassMirror reflecting: String).
+      )
+
+      check: result is: wanted = (
+        ^(result = wanted and: [result hash = wanted hash and: [isString: result]])
+          ifTrue: [result size]
+          ifFalse: [-1].
+      )
+
+      probe: left with: right = (
+        ^check: (joined: left with: right) is: (String withAll: (codePointsOf: left and: right)).
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          narrow = 'abcdéfghijklmnopÿ'.
+          wide = 'ΩΣΔΠΦΨΛΘΞΓαβγδεζη'.
+          bases = {narrow. wide}.
+          answer ::= 0.
+        |
+        1 to: 100 do: [:index | answer:: fold: (probe: 'ab' with: 'cd') into: answer].
+        bases do: [:leftBase |
+          bases do: [:rightBase |
+            0 to: 17 do: [:leftSize |
+              0 to: 17 do: [:rightSize |
+                answer:: fold: (probe: (leftBase copyFrom: 1 to: leftSize)
+                    with: (rightBase copyFrom: 1 to: rightSize))
+                  into: answer.
+              ].
+            ].
+          ].
+        ].
+        answer:: fold: (check: (joined: 'abc' with: 'ΩΣ') is: 'abcΩΣ') into: answer.
+        answer:: fold: (check: (joined: 'ΩΣ' with: 'abc') is: 'ΩΣabc') into: answer.
+        answer:: fold: (check: (joined: 'ab' with: 'cd') is: 'abcd') into: answer.
+        answer:: fold: (check: (joined: 'ΩΣ' with: 'ΔΠ') is: 'ΩΣΔΠ') into: answer.
+        answer:: fold: (check: (joined: '' with: '') is: '') into: answer.
+        answer:: fold: (check: (joined: 'abcdéfgh' with: 'ÿ') is: 'abcdéfghÿ') into: answer.
+        answer:: fold: (check: (joined: #abc with: 'de') is: 'abcde') into: answer.
+        answer:: fold: (check: (joined: 'ab' with: #cde) is: 'abcde') into: answer.
+        answer:: fold: (check: (joined: #ab with: #cd) is: 'abcd') into: answer.
+        answer:: fold: (check: (joined: #ab with: 'ΩΣ') is: 'abΩΣ') into: answer.
+        answer:: fold: (probe: (textOf: 1000 from: narrow) with: (textOf: 1024 from: narrow))
+          into: answer.
+        answer:: fold: (probe: (textOf: 1000 from: narrow) with: (textOf: 1025 from: narrow))
+          into: answer.
+        answer:: fold: (probe: (textOf: 2024 from: narrow) with: '') into: answer.
+        answer:: fold: (probe: '' with: (textOf: 2025 from: narrow)) into: answer.
+        answer:: fold: (probe: (textOf: 250 from: wide) with: (textOf: 256 from: wide))
+          into: answer.
+        answer:: fold: (probe: (textOf: 250 from: wide) with: (textOf: 257 from: wide))
+          into: answer.
+        answer:: fold: (probe: (textOf: 250 from: narrow) with: (textOf: 256 from: wide))
+          into: answer.
+        answer:: fold: (probe: (textOf: 250 from: wide) with: (textOf: 257 from: narrow))
+          into: answer.
+        answer:: fold: (probe: (textOf: 506 from: wide) with: '') into: answer.
+        answer:: fold: (probe: '' with: (textOf: 507 from: wide)) into: answer.
+        answer:: fold: (probe: (textOf: 2025 from: narrow) with: '') into: answer.
+        answer:: fold: (probe: (textOf: 507 from: wide) with: '') into: answer.
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `string:concatenate:ifFail:` answers as the row's
+    /// leaf for every pair of widths and every length: a String of the
+    /// receiver's code points and then the argument's, wide exactly when
+    /// either is, equal to the String of those code points and of its
+    /// hash, and of class `String` for a Symbol receiver too; a result
+    /// past the most the stub allocates inline goes on to the leaf, so
+    /// that every answer is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.machine.allocation-as-interpreter
+    fn string_concatenation_answers_as_the_leaf_for_every_width(lowering) {
+        let mut probes = vec![4_i64; 100];
+        for _ in 0..4 {
+            for left in 0..=17 {
+                for right in 0..=17 {
+                    probes.push(left + right);
+                }
+            }
+        }
+        probes.extend([5, 5, 4, 4, 0, 9, 5, 5, 4, 4]);
+        probes.extend([2024, 2025, 2024, 2025, 506, 507, 506, 507, 506, 507, 2025, 507]);
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(STRING_CONCATENATION_WIDTHS, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(STRING_CONCATENATION_WIDTHS, lowering, true), interpreted);
+    }
+}
+
+/// `,` sent from one site after its cell recorded `String>>,` for two
+/// byte strings, then with every argument the row's leaf refuses or sees
+/// through -- a `SmallInteger`, `nil`, an Array, a Float, a resolved and
+/// an unresolved future of a String -- and with a receiver and an
+/// argument of a program's subclass of `String`, an instance of no
+/// string's format. Each probe answers the result's size, or the
+/// negated size of the error's description, folded into one number in
+/// order.
+const STRING_CONCATENATION_DECLINES: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new (
+      |
+        Future = platform kernel Future.
+      |
+    ) (
+      class Text = String () ()
+
+      joined: left with: right = (
+        ^left , right.
+      )
+
+      measure: left with: right = (
+        ^[(joined: left with: right) size] on: Error do: [:error | 0 - error description size].
+      )
+
+      fold: probe into: answer = (
+        ^answer * 31 + probe \\\\ 1000000007.
+      )
+
+      public run = (
+        |
+          resolved = Future computing: ['cde'].
+          answer ::= 0.
+        |
+        resolved size.
+        1 to: 100 do: [:index | answer:: fold: (measure: 'ab' with: 'cd') into: answer].
+        answer:: fold: (measure: 'ab' with: 1) into: answer.
+        answer:: fold: (measure: 'ab' with: nil) into: answer.
+        answer:: fold: (measure: 'ab' with: {1. 2}) into: answer.
+        answer:: fold: (measure: 'ΩΣ' with: 1.5) into: answer.
+        answer:: fold: (measure: 'ab' with: resolved) into: answer.
+        answer:: fold: (measure: 'ab' with: (Future computing: ['fghi'])) into: answer.
+        answer:: fold: (measure: Text new with: 'cd') into: answer.
+        answer:: fold: (measure: 'ab' with: Text new) into: answer.
+        answer:: fold: (measure: 'ab' with: 'cd') into: answer.
+        ^answer.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// The row stub of `string:concatenate:ifFail:` goes on to the row's
+    /// leaf for every argument of no string's format -- a future among
+    /// them, which the leaf sees through -- and for a receiver of a
+    /// program's subclass of `String`, which the leaf declines, so that
+    /// every answer and every error is the interpreter's.
+    // spec: vm.machine.row-stub-as-leaf
+    // spec: vm.dispatch.future-seen-through
+    fn string_concatenation_declines_as_the_leaf(lowering) {
+        // A hundred Strings of 4; the leaf's ArgumentError for `1`, `nil`,
+        // the Array and the Float ('String concatenation (,) requires a
+        // String argument, got …'); 5 and 6 through the futures; the
+        // subclass's receiver not understanding `,` once the leaf
+        // declined, and its argument refused; and a String of 4.
+        let mut probes = vec![4_i64; 100];
+        probes.extend([-58, -60, -70, -60, 5, 6, -32, -76, 4]);
+        let expected = probes
+            .iter()
+            .fold(0_i64, |answer, probe| (answer * 31 + probe).rem_euclid(1_000_000_007));
+        let interpreted = run_compared(STRING_CONCATENATION_DECLINES, lowering, false);
+        assert_eq!(interpreted, expected);
+        assert_eq!(run_compared(STRING_CONCATENATION_DECLINES, lowering, true), interpreted);
     }
 }
 

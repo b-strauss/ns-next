@@ -18,6 +18,7 @@ use crate::heap::{ApplicationIndex, CodeId, Immediate};
 use crate::jit::float_operations::FloatOperation;
 use crate::jit::integer_operations::SmallIntegerOperation;
 use crate::mixin::DispatchId;
+use crate::types::BuiltinClass;
 
 pub(crate) use super::plan::{EliminatedId, ScopeId};
 use super::snapshot::SnapshotInstruction;
@@ -352,10 +353,12 @@ pub(crate) enum Node {
     /// one, of `receiver` and, for a binary operation, `argument`, tagged
     /// in and out, a result outside the `SmallFloat64` range boxed in
     /// eden. It runs no Newspeak code and calls nothing. Its decline -- an
-    /// operand the operation does not take, a box with eden full, every
-    /// case the row's leaf decides -- goes to `fallback`, the block of the
-    /// send, or, for `None`, a trap that runs the send again, by
-    /// `IntegerBinary`'s rule.
+    /// operand the operation does not take, every case the row's leaf
+    /// decides -- is a trap that runs the send again: it is only ever an
+    /// always-inlined arm's, as `NewArray` is. A box that finds eden
+    /// without room under its limit is no failed speculation: it takes
+    /// the exit for a full eden, which runs the send again as the trap
+    /// does but counts nothing against the copy (`ExitKind::EdenFull`).
     FloatOperation {
         operation: FloatOperation,
         program_counter: u32,
@@ -363,7 +366,27 @@ pub(crate) enum Node {
         value: ValueId,
         receiver: ValueId,
         argument: Option<ValueId>,
-        fallback: Option<BlockId>,
+    },
+    /// `Array new:` inlined, at the send at `program_counter`: a new Array
+    /// of as many `nil`s as `size` says, bumped in eden as the row's stub
+    /// allocates it (`MacroAssembler::allocate_nil_array`), when `class`
+    /// is the kernel's `Array` and `size` a `SmallInteger` from 0 to
+    /// `MAX_INLINE_ARRAY_ELEMENTS`. It runs no Newspeak code and calls
+    /// nothing. Its decline -- any other class object or size, every case
+    /// the row's leaf decides -- is a trap that runs the send again: it is
+    /// only ever an always-inlined arm's, whose checks the builder lays
+    /// before the arm's bindings with no block of the send to go to,
+    /// unlike the `IntegerBinary` instruction's fast path, whose fallback
+    /// send is a block of its own. An eden with no room under its limit is
+    /// no failed speculation: it takes the exit for a full eden, which
+    /// runs the send again as the trap does but counts nothing against
+    /// the copy (`ExitKind::EdenFull`).
+    NewArray {
+        program_counter: u32,
+        destination_register: u16,
+        value: ValueId,
+        class: ValueId,
+        size: ValueId,
     },
     /// A customized copy's read of the receiver's field at
     /// `absolute_index` (`LoadOwnSlot`, `ReturnSlotIfFilled`): the
@@ -484,6 +507,11 @@ pub(crate) enum Node {
     /// immediate's class from the machine words -- which never needs the
     /// heap's tables, so it is a simple node.
     ClassOf { value: ValueId, object: ValueId },
+    /// A builtin class's accessor inlined: the class object of `class`,
+    /// read from its machine word (`MachineWord::BuiltinClassWord`), which
+    /// the step state rewrites after every mover, as `act` reads it from
+    /// the builtin classes' table -- so it is a simple node.
+    BuiltinClass { value: ValueId, class: BuiltinClass },
     /// `at:` of an `Array`, a `ByteArray` or a String inlined: the element
     /// the one-based `index` names of the object `object` names, a
     /// String's its code point. Every check
@@ -654,11 +682,13 @@ impl Node {
             | Node::Receiver { value }
             | Node::IntegerBinary { value, .. }
             | Node::FloatOperation { value, .. }
+            | Node::NewArray { value, .. }
             | Node::OwnSlotLoad { value, .. }
             | Node::CurrentClass { value, .. }
             | Node::FieldLoad { value, .. }
             | Node::IdentityCompare { value, .. }
             | Node::ClassOf { value, .. }
+            | Node::BuiltinClass { value, .. }
             | Node::IndexedLoad { value, .. }
             | Node::IndexedSize { value, .. }
             | Node::EliminatedBlock { value, .. } => Some(*value),
@@ -704,6 +734,8 @@ impl Node {
             | Node::FieldLoad { .. }
             | Node::FieldStore { .. }
             | Node::ClassOf { .. }
+            | Node::BuiltinClass { .. }
+            | Node::NewArray { .. }
             | Node::IndexedLoad {
                 kind: LoadKind::Element(IndexedKind::Array),
                 ..
@@ -717,7 +749,8 @@ impl Node {
     /// The program counter of the trap the node takes when its fast path
     /// fails, if it takes one: an integer fast path with no fallback, and
     /// every check of a callee always inlined, each of which runs the send
-    /// again.
+    /// again. An allocation's exit for a full eden runs the send again
+    /// from the same interrupt point, its write-back the trap's.
     pub(crate) fn trap(&self) -> Option<u32> {
         match self {
             Node::IntegerBinary {
@@ -726,9 +759,10 @@ impl Node {
                 ..
             }
             | Node::FloatOperation {
-                program_counter,
-                fallback: None,
-                ..
+                program_counter, ..
+            }
+            | Node::NewArray {
+                program_counter, ..
             }
             | Node::IdentityCompare {
                 program_counter, ..
@@ -768,6 +802,7 @@ impl Node {
             | Node::Copy { .. }
             | Node::IntegerBinary { .. }
             | Node::FloatOperation { .. }
+            | Node::NewArray { .. }
             | Node::OwnSlotLoad { .. }
             | Node::Frame { .. }
             | Node::CurrentClass { .. }
@@ -777,6 +812,7 @@ impl Node {
             | Node::FieldLoad { .. }
             | Node::IdentityCompare { .. }
             | Node::ClassOf { .. }
+            | Node::BuiltinClass { .. }
             | Node::IndexedLoad { .. }
             | Node::IndexedSize { .. }
             | Node::IndexedStore {
@@ -797,6 +833,7 @@ impl Node {
             | Node::Overlay { .. }
             | Node::ResetOwnSlotGuard
             | Node::StoreProgramCounter { .. }
+            | Node::BuiltinClass { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
             | Node::CurrentClass { from: source, .. }
@@ -809,6 +846,7 @@ impl Node {
                 [Some(*left), *right].into_iter().flatten().collect()
             }
             Node::IdentityCompare { left, right, .. } => vec![*left, *right],
+            Node::NewArray { class, size, .. } => vec![*class, *size],
             Node::FloatOperation {
                 receiver, argument, ..
             } => [Some(*receiver), *argument].into_iter().flatten().collect(),
@@ -825,13 +863,10 @@ impl Node {
     }
 
     /// The block the node's failure goes to, if it goes to one rather
-    /// than to a trap or nowhere: an integer fast path's fallback, or a
-    /// float operation's.
+    /// than to a trap or nowhere: an integer fast path's fallback.
     pub(crate) fn fallback(&self) -> Option<BlockId> {
         match self {
-            Node::IntegerBinary { fallback, .. } | Node::FloatOperation { fallback, .. } => {
-                *fallback
-            }
+            Node::IntegerBinary { fallback, .. } => *fallback,
             _ => None,
         }
     }

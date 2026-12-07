@@ -1,0 +1,94 @@
+/// Every builtin class a program names through `Object`'s accessors, sent
+/// from a compiled method: `classes` runs a thousand times, so that it is
+/// compiled at its second entry and each accessor is answered by machine
+/// code. Each class answered is named, and compared through mirrors with
+/// the class of one of its instances -- for a class with no instance of
+/// its own, a superclass of that class. The arrays allocated next
+/// scavenge eden over and over, and `garbageCollect` runs a full
+/// collection, after which every accessor still answers the class an
+/// instance's class word names.
+class BuiltinClassesInMachineCode = Object new () (
+  /// The builtin classes `Object`'s accessors answer.
+  classes = (
+    ^{
+      Object.
+      Value.
+      Boolean.
+      True.
+      False.
+      Number.
+      Integer.
+      Float.
+      Fraction.
+      String.
+      Symbol.
+      UndefinedObject.
+      Array.
+      ByteArray.
+      Closure.
+      Exception.
+      Error.
+    }.
+  )
+
+  /// `classes` answered after a thousand turns.
+  warmed = (
+    |
+      answer ::= nil.
+    |
+    1 to: 1000 do: [:turn | answer:: classes].
+    ^answer.
+  )
+
+  /// Shows each class of `answered`, by its name, and whether it is the
+  /// class of the instance `classes` pairs it with, as many superclass
+  /// steps up as the pairing says.
+  show: answered through: mirrors on: transcript = (
+    |
+      ObjectMirror = mirrors ObjectMirror.
+      ClassMirror = mirrors ClassMirror.
+      instances = {
+        Object new.
+        3.
+        true.
+        true.
+        false.
+        3.
+        3.
+        1.5.
+        1 / 2.
+        'text'.
+        #text.
+        nil.
+        Array new: 0.
+        ByteArray new: 0.
+        [3].
+        Exception new.
+        Error new.
+      }.
+      steps = {0. 2. 1. 0. 0. 1. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0. 0}.
+    |
+    1 to: answered size do: [:index |
+      |
+        expected = ClassMirror reflecting: (answered at: index).
+        found ::= (ObjectMirror reflecting: (instances at: index)) getClass.
+      |
+      1 to: (steps at: index) do: [:step | found:: found superclass].
+      transcript
+          show: expected name;
+          show: ' ';
+          show: (found = expected) printString;
+          newLine.
+    ].
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    show: warmed through: platform mirrors on: transcript.
+    1 to: 3000 do: [:index | Array new: 1000].
+    platform kernel garbageCollect.
+    show: warmed through: platform mirrors on: transcript.
+  )
+)

@@ -437,7 +437,7 @@ impl BuiltinGuards {
 const FLOAT_DISPATCH_INDEX: usize = 4;
 
 /// The words after a boxed `Float`'s header: its class word and its one
-/// field, the double's bits (`allocate_float`, `set_float_class`).
+/// field, the double's bits (`allocate_float`, `set_float_header`).
 const BOXED_FLOAT_WORDS: usize = 2;
 
 /// The bit of `MachineWord::SafepointRequested` the VM's own request sets:
@@ -907,7 +907,7 @@ pub(crate) struct MachineLayout {
     /// the tag, and its decoding adds back (`Value::small_float`).
     pub(crate) small_float_exponent_offset: u64,
     /// The words after a boxed `Float`'s header: its class word and its
-    /// one field, the double's bits (`allocate_float`, `set_float_class`,
+    /// one field, the double's bits (`allocate_float`, `set_float_header`,
     /// `MacroAssembler::box_float`).
     pub(crate) boxed_float_words: usize,
     /// The header word's format bits of a `LargeInteger` and a boxed
@@ -7635,15 +7635,50 @@ impl<'gc> Heap<'gc> {
         }
     }
 
-    /// Records the kernel's `Array` class as the `ArrayClass` word, and
-    /// the header of an `Array` of no words, guarding on its application,
-    /// as the `ArrayHeader` word: what an allocation of an indirection
-    /// vector in machine code writes. A stored word is a handle, so the
-    /// step state calls this again whenever it rewrites the immediates'
-    /// classes (`Mutator::rewrite_machine_classes`).
-    pub(crate) fn set_array_class(&self, class: ClassReference<'gc>) {
-        let word = self.store(Value::object(class));
-        self.machine_words.set(MachineWord::ArrayClass, word.bits());
+    /// Records every builtin class, `classes` indexed by `BuiltinClass as
+    /// usize`, as its `BuiltinClassWord` -- what a builtin class's
+    /// accessor answers in machine code -- and the headers an allocation
+    /// of an `Array`, of a boxed `Float` and of a `String` in machine code
+    /// write (`set_array_header`, `set_float_header`,
+    /// `set_string_headers`). A stored word is a
+    /// handle, so the step state calls this again whenever it rewrites
+    /// the immediates' classes (`Mutator::rewrite_machine_classes`).
+    pub(crate) fn set_builtin_classes(&self, classes: &[ClassReference<'gc>]) {
+        debug_assert_eq!(classes.len(), BuiltinClass::ALL.len());
+        for (kind, class) in BuiltinClass::ALL.into_iter().zip(classes) {
+            let word = self.store(Value::object(*class));
+            self.machine_words
+                .set(MachineWord::BuiltinClassWord(kind), word.bits());
+        }
+        self.set_array_header(classes[BuiltinClass::Array as usize]);
+        self.set_float_header();
+        self.set_string_headers(classes[BuiltinClass::String as usize]);
+    }
+
+    /// Records the header of a byte and of a wide `String` of no words
+    /// and no unused units, guarding on the application of `class`, the
+    /// kernel's `String` class, as the `ByteStringHeader` and
+    /// `WideStringHeader` words: what a concatenation in machine code
+    /// writes, its word count and unused units added, as
+    /// `allocate_string` writes them, its class word the `String`
+    /// class's `BuiltinClassWord`.
+    fn set_string_headers(&self, class: ClassReference<'gc>) {
+        let guard = self.header_dispatch_id(class);
+        for (format, word) in [
+            (Format::Bytes, MachineWord::ByteStringHeader),
+            (Format::ThirtyTwoBit, MachineWord::WideStringHeader),
+        ] {
+            self.machine_words
+                .set(word, Header::new(guard, format, 0, 0).0);
+        }
+    }
+
+    /// Records the header of an `Array` of no words, guarding on the
+    /// application of `class`, the kernel's `Array` class, as the
+    /// `ArrayHeader` word: what an allocation of an indirection vector in
+    /// machine code writes, its class word the `Array` class's
+    /// `BuiltinClassWord`.
+    fn set_array_header(&self, class: ClassReference<'gc>) {
         let header = Header::new(
             self.header_dispatch_id(class),
             Format::IndexablePointers,
@@ -7653,16 +7688,13 @@ impl<'gc> Heap<'gc> {
         self.machine_words.set(MachineWord::ArrayHeader, header.0);
     }
 
-    /// Records the kernel's `Float` class as the `FloatClass` word, and
-    /// the header of a boxed `Float` as the `FloatHeader` word -- the
-    /// whole header, its count included, guarding on the immediates'
+    /// Records the header of a boxed `Float` as the `FloatHeader` word --
+    /// the whole header, its count included, guarding on the immediates'
     /// float id as `allocate_float` writes it: what machine code's box of
     /// a result outside the `SmallFloat64` range writes
-    /// (`MacroAssembler::box_float`). Called with `set_array_class`, for
-    /// the same reason.
-    pub(crate) fn set_float_class(&self, class: ClassReference<'gc>) {
-        let word = self.store(Value::object(class));
-        self.machine_words.set(MachineWord::FloatClass, word.bits());
+    /// (`MacroAssembler::box_float`), its class word the `Float` class's
+    /// `BuiltinClassWord`.
+    fn set_float_header(&self) {
         let header = Header::new(
             self.immediate_dispatch_ids[FLOAT_DISPATCH_INDEX],
             Format::SixtyFourBit,
@@ -7678,7 +7710,7 @@ impl<'gc> Heap<'gc> {
     /// object of no words of each, guarding on its application, as the
     /// `ClosureHeader` and `FrameHeader` words: what `MakeClosure` writes
     /// in machine code, as `allocate_closure` and `allocate_frame` write
-    /// them. Called with `set_array_class`, for the same reason; nothing
+    /// them. Called with `set_builtin_classes`, for the same reason; nothing
     /// is recorded for a class the bootstrap has not built yet.
     pub(crate) fn set_reification_classes(&self, closure: ClassReference<'gc>) {
         let classes = [
@@ -7715,7 +7747,7 @@ impl<'gc> Heap<'gc> {
     /// `Mutator::new_future` writes them. The header stays 0 until then
     /// so that machine code never makes the first future, which must set
     /// the flag every check for a future reads. Called with
-    /// `set_array_class`, for the same reason, and once the first future
+    /// `set_builtin_classes`, for the same reason, and once the first future
     /// is made (`Mutator::note_futures_made`).
     pub(crate) fn set_future_class(&self, class: ClassReference<'gc>, made: bool) {
         let word = self.store(Value::object(class));
@@ -11231,6 +11263,17 @@ impl<'gc> Heap<'gc> {
     pub(crate) fn machine_word_count_bits(word_count: usize) -> u64 {
         Header::new(DispatchId::NONE, Format::FixedPointers, 0, word_count).0
     }
+
+    /// The most elements an `Array` machine code allocates inline of a
+    /// size known only at run time may have
+    /// (`jit::macro_assembler::MAX_INLINE_ARRAY_ELEMENTS`): one whose
+    /// header holds its count -- its elements and its class word, below
+    /// the count a header word holds for an object whose true count lies
+    /// in an overflow word, which an allocation of a size known only at
+    /// run time does not bump inline. Defined here, outside the JIT, because every
+    /// build's interpreter records an `Array new:` past it at its site
+    /// (`builtins::collections::allocation_declines_inline`).
+    pub(crate) const MAX_INLINE_ARRAY_ELEMENTS: usize = WORD_COUNT_OVERFLOW - 2;
 
     /// The object space's base address, every handle's origin
     /// (`jit::stubs::BlockWord::ObjectSpaceBase`).
@@ -19363,12 +19406,51 @@ mod tests {
         let class = builtin_named_class(&mut heap, "Float", Some(BuiltinClass::Float));
         let activation = heap.activation_class.expect("frame_heap records one");
         set_guards_from(&mut heap, class, activation);
-        heap.set_float_class(class);
+        heap.set_float_header();
         let float = heap.allocate_float(class, 1e300);
         assert_eq!(
             heap.header(float).0,
             heap.machine_word(MachineWord::FloatHeader)
         );
+    }
+
+    /// The `ByteStringHeader` and `WideStringHeader` words, with the count
+    /// of the words after the header -- the class word and the data words
+    /// -- and the last word's unused units added as a concatenation in
+    /// machine code adds them (`MacroAssembler::concatenate_strings`), are
+    /// the header words `allocate_string` writes, for a byte and a wide
+    /// `String` of several words whose last word has units unused: a drift
+    /// between `set_string_headers` and `allocate_string` would pass every
+    /// test that builds its header from the machine layout the way the
+    /// production code does.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.allocation-as-interpreter
+    #[test]
+    fn the_string_header_words_are_the_headers_of_allocated_strings() {
+        let mut heap = frame_heap();
+        let class = builtin_named_class(&mut heap, "String", Some(BuiltinClass::String));
+        heap.set_string_headers(class);
+        let layout = Heap::machine_layout();
+        for (text, word, format) in [
+            ("abcdefghijk", MachineWord::ByteStringHeader, Format::Bytes),
+            ("Ωmega", MachineWord::WideStringHeader, Format::ThirtyTwoBit),
+        ] {
+            let code_points = crate::CodePoints::from(text);
+            let (shape_format, unused, word_count) = object::string_shape(&code_points);
+            assert_eq!(shape_format, format, "{text}");
+            assert!(
+                word_count > 1 && unused > 0,
+                "{text}: {word_count} words, {unused} unused"
+            );
+            let string = heap.allocate_string(class, code_points);
+            assert_eq!(
+                heap.header(string).0,
+                heap.machine_word(word)
+                    + Heap::machine_word_count_bits(word_count + 1)
+                    + (u64::from(unused) << layout.unused_bytes_shift),
+                "{text}"
+            );
+        }
     }
 
     #[test]

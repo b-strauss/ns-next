@@ -2027,9 +2027,11 @@ impl<'gc> Mutator<'gc> {
         self.heap.set_builtin_guards(guards);
     }
 
-    /// Writes the immediates' class objects, and the `Array`, `Float`,
-    /// `Closure`, `Activation` and `FutureImplementation` classes an allocation in
-    /// machine code writes, into their machine words, from
+    /// Writes the immediates' class objects, every builtin class -- what a
+    /// builtin class's accessor answers in machine code, and the `Array`,
+    /// `Float` and `String` classes and headers an allocation there writes
+    /// -- and the `Closure`, `Activation` and `FutureImplementation`
+    /// classes `MakeClosure` and `MakeFuture` write, into their machine words, from
     /// the builtin classes: at the bootstrap and again after every mover
     /// (`World::scavenge`, `collect`, `move_everything`, `forward_identity`),
     /// since a word a heap object stores is a handle the collector does not
@@ -2043,10 +2045,7 @@ impl<'gc> Mutator<'gc> {
             self.builtin_class(BuiltinClass::Float),
         ];
         self.heap.set_immediate_classes(classes);
-        self.heap
-            .set_array_class(self.builtin_class(BuiltinClass::Array));
-        self.heap
-            .set_float_class(self.builtin_class(BuiltinClass::Float));
+        self.heap.set_builtin_classes(&self.builtin_classes);
         self.heap
             .set_reification_classes(self.builtin_class(BuiltinClass::Closure));
         self.heap.set_future_class(

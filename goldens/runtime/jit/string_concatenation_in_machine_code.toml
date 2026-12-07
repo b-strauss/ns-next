@@ -1,0 +1,42 @@
+rules = ["vm.machine.row-stub-as-leaf", "vm.machine.allocation-as-interpreter"]
+stdout = '''
+16893
+4 true true true
+0 true true true
+9 true true true
+5 true true true
+5 true true true
+4 true true true
+5 true true true
+5 true true true
+4 true true true
+2024 true true true
+2025 true true true
+506 true true true
+507 true true true
+String concatenation (,) requires a String argument, got 1
+String concatenation (,) requires a String argument, got nil
+String concatenation (,) requires a String argument, got an Array of 2
+String concatenation (,) requires a String argument, got 1.5
+an object does not understand #,
+String concatenation (,) requires a String argument, got an instance of Text
+4 true true true
+0 true true true
+9 true true true
+5 true true true
+5 true true true
+4 true true true
+5 true true true
+5 true true true
+4 true true true
+2024 true true true
+2025 true true true
+506 true true true
+507 true true true
+String concatenation (,) requires a String argument, got 1
+String concatenation (,) requires a String argument, got nil
+String concatenation (,) requires a String argument, got an Array of 2
+String concatenation (,) requires a String argument, got 1.5
+an object does not understand #,
+String concatenation (,) requires a String argument, got an instance of Text
+'''

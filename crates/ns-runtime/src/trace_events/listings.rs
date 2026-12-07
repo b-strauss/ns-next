@@ -287,7 +287,7 @@ pub enum ArmKind {
     /// `value-of-parameter`, `cull-parameter`, and for a leaf `integer`,
     /// `identity`, `constant-identity` (`Value>>=` of `nil`, `true` or
     /// `false`), `class`, `indexed` (`at:` and `at:put:`), `size`,
-    /// `float` or `primitive`.
+    /// `new-array` (`Array new:`), `float` or `primitive`.
     Always(&'static str),
 }
 

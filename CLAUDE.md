@@ -61,8 +61,10 @@ Rust 1.100.0, edition 2024, seven crates:
   callee's machine code or a stub the cell names (`jit/sends.rs`,
   `jit/targets.rs`: polymorphic, megamorphic, accessor, a nested class's
   accessor -- on a private or `super` chain the guarded one, comparing
-  the receiver's guard with the one its entry recorded --, mirror method,
-  leaf, refusing, and the closure stubs, which enter a block's machine
+  the receiver's guard with the one its entry recorded --, a builtin
+  class's accessor, which loads the class's machine word
+  (`MachineWord::BuiltinClassWord`), mirror method, leaf, refusing, and
+  the closure stubs, which enter a block's machine
   code through the machine entry table, `heap/machine_entries.rs`; and
   the row stubs, each answering what its row's leaf answers for the cases
   it takes and continuing at the mirror method stub for every other
@@ -73,7 +75,12 @@ Rust 1.100.0, edition 2024, seven crates:
   and for optimized code's `Node::FloatOperation`, the rows it computes
   classified by `jit/float_operations.rs`, compiled without a JIT too;
   `nil`, `true` and `false`'s `=`, Object's `==`, a Symbol's `=`, an
-  Array's and a String's `size` and a String's `at:`; and the
+  Array's and a String's `size` and a String's `at:`; `Array new:` of
+  a size from 0 to 253, allocated in eden
+  (`MacroAssembler::allocate_nil_array`); a String's `,` of a result of
+  at most 253 words, allocated in eden and filled with the receiver's
+  code points and then the argument's
+  (`MacroAssembler::concatenate_strings`); and the
   `SmallInteger` rows of `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\`
   and `abs` (`jit/integer_operations.rs`); `execution.md`, "Floats in
   machine code", "Sends, returns and the exit that materializes"); an
@@ -147,9 +154,10 @@ Rust 1.100.0, edition 2024, seven crates:
   `Float` an `IntegerBinary` with its `mixed` operation), and the row
   stubs' rows as nodes through their idioms -- `nil`, `true` and
   `false`'s `=` an `IdentityCompare` of a constant receiver, the sizes,
-  a String's `at:`, the `SmallInteger` bit operations, `\\` and `abs`
-  --, factories, initializers and nested classes' accessors never
-  inlined (`tree.rs`'s `CalleeFacts::Other`), each
+  a String's `at:`, the `SmallInteger` bit operations, `\\` and `abs`,
+  and `Array new:` a `NewArray` allocating in eden --, factories,
+  initializers and nested classes' accessors never inlined
+  (`tree.rs`'s `CalleeFacts::Other`), each
   inlined scope laid out where the interpreter would push its
   activation, a block compiled with its home and eliminated where
   nothing lets it escape, the exit writing every scope's header and

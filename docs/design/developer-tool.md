@@ -1128,7 +1128,7 @@ values, and the host formats it.
   case (`AlwaysInlined::name`: `getter`, `setter`, `lazy-getter`,
   `quick`, `builtin-class`, `value-of-parameter`, `cull-parameter`, and
   for a leaf `identity`, `constant-identity`, `class`, `indexed`,
-  `size`, `integer`, `float`, `primitive`) -- and
+  `size`, `new-array`, `integer`, `float`, `primitive`) -- and
   each callee sent instead, with stage 1's reason. An arm or a decline
   in a scope the code does not lay out, and an arm whose inlined scope
   is not laid out, are left out: they have no number, and the graph
@@ -1347,6 +1347,9 @@ A test of machine code asserts the lines that must occur,
 never a whole listing but that one, and the CLI's and the MCP server's
 tests strip every stress mode from the child; without a JIT the MCP
 server's assert what the answer says there, the CLI's nothing.
+
+Open: [issue 413](../issues/0413-print-inlining-lists-a-checked-arm-at-a.md),
+`--print-inlining` lists a checked arm at a trapped site as `always`.
 
 ## Stage 3: the developer tool in the IDE
 
@@ -2208,10 +2211,10 @@ there is no profiler measuring time per method and per send site.
   `refused-no-machine-entry`, `refused-unhandled`,
   `refused-no-stub-entry` (`MissOutcome`); `mirror:<row>` and
   `mirror-method:<row>`, a mirror row's leaf by its selector;
-  `exit:<kind>`, `reexecute`, `safepoint`, `dead-register`, `trap` or
-  `budget-spent`; `push-refused:<stub>`, the stub or prologue that
-  refused a push -- `accessor`, `leaf`, `closure`, `row`, `float`,
-  `refusing`, `dispatching`, `miss`, `prologue` or `unknown`
+  `exit:<kind>`, `reexecute`, `safepoint`, `dead-register`, `trap`,
+  `budget-spent` or `eden-full`; `push-refused:<stub>`, the stub or
+  prologue that refused a push -- `accessor`, `leaf`, `closure`, `row`,
+  `float`, `refusing`, `dispatching`, `miss`, `prologue` or `unknown`
   (`DeclinedStub`); `interpreted-send:<outcome>`, what decided a send
   the interpreter made -- `hit`, `polymorphic-hit`, `global-hit`,
   `miss`, `uncached`, `primitive`, `mirror-leaf` or `machine-code`

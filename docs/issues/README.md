@@ -129,8 +129,6 @@ and that the index is current.
 | [58](0058-about-one-nbody-run-in-thirty-five-is.md) | About one NBody run in thirty-five is slow since its `do:` block is eliminated | investigation | jit | P2 |
 | [68](0068-no-gate-runs-the-stress-modes-in-pairs.md) | No gate runs the stress modes in pairs | missing-test | tooling, jit | P2 |
 | [82](0082-call-from-machine-code-into-callee-without-machine.md) | A call from machine code into a callee without machine code is a full exit | performance | jit, interpreter, memory | P2 |
-| [83](0083-array-new-leaves-machine-code-through-two-leaf.md) | `Array new:` leaves machine code through two leaf calls | performance | jit, library | P2 |
-| [84](0084-string-runs-through-a-leaf.md) | `String`'s `,` runs through a leaf | performance | jit, library | P2 |
 | [95](0095-vm-run-reloads-mutator-pointer-from-its-frame.md) | `vm::run` reloads the `Mutator` pointer from its frame | investigation | interpreter | P2 |
 | [96](0096-builtins-execute-result-comes-back-through-store-forwarding.md) | `builtins::execute`'s result comes back through a store-forwarding stall | performance | interpreter | P2 |
 | [99](0099-bench-megamorphic-ns-is-1-3-to-3.md) | `bench_megamorphic.ns` is 1.3 to 3.1% slower since road step 5b1, undiagnosed | investigation | interpreter | P2 |
@@ -261,6 +259,7 @@ and that the index is current.
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
+| [414](0414-a-full-collection-that-reclaims-ids-frees-copies-the.md) | A full collection that reclaims ids frees copies the program compiles again at once | performance | jit, memory | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
@@ -308,7 +307,7 @@ and that the index is current.
 | [65](0065-a-bodys-budget-and-a-sites-trapped-bit.md) | A body's budget and a site's trapped bit are shared by every key of the body | performance | jit | P3 |
 | [66](0066-a-method-bodys-keyed-copies-are-searched-linearly.md) | A method body's keyed copies are searched linearly | performance | jit, memory | P3 |
 | [67](0067-speculations-tests-run-long-under-stress-pairs-skip.md) | Speculation's tests run long under stress pairs, skip a pin, or cannot fail on their own | missing-test | jit, tooling | P3 |
-| [69](0069-a-builtin-classs-accessor-a-block-activating-quick.md) | Outer sends of fixed structure, a builtin class's accessor, a block-activating quick method and a checked arm are sent, not expressed | performance | jit | P3 |
+| [69](0069-a-builtin-classs-accessor-a-block-activating-quick.md) | Outer sends of fixed structure, a block-activating quick method and a checked arm are sent, not expressed | performance | jit | P3 |
 | [70](0070-a-lazy-slots-getter-and-with-a-future.md) | A lazy slot's getter and `==` with a future trap again at every such instance | performance | jit | P3 |
 | [71](0071-the-barrier-of-an-inlined-setter-or-atput.md) | The barrier of an inlined setter or `at:put:` calls its leaf out of line and spills every live value | performance | jit, memory | P3 |
 | [72](0072-an-optimized-caller-is-never-recompiled-to-inline.md) | An optimized caller is never recompiled to inline a callee that became hot later | performance | jit | P3 |
@@ -501,4 +500,6 @@ and that the index is current.
 | [408](0408-ctrl-c-does-not-pause-a-run-through.md) | Ctrl-C does not pause a run through the poll words | enhancement | debugger, interpreter | P3 |
 | [410](0410-code-placement-takes-no-account-of-the-processor.md) | Code placement takes no account of the processor it runs on | research | jit | P3 |
 | [411](0411-a-loop-head-is-aligned-however-rarely-it.md) | A loop head is aligned however rarely its loop runs a second time | enhancement | jit | P3 |
+| [412](0412-a-copys-first-trap-at-a-site-another-copy.md) | A copy's first trap at a site another copy trapped at counts as a repeat | performance | jit | P3 |
+| [413](0413-print-inlining-lists-a-checked-arm-at-a.md) | `--print-inlining` lists a checked arm at a trapped site as `always` | code-quality | devtool, jit | P3 |
 <!-- end index -->

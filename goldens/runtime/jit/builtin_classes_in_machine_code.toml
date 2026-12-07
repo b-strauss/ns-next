@@ -1,0 +1,37 @@
+rules = ["vm.machine.class-words-rewritten"]
+stdout = '''
+Object true
+Value true
+Boolean true
+True true
+False true
+Number true
+Integer true
+Float true
+Fraction true
+String true
+Symbol true
+UndefinedObject true
+Array true
+ByteArray true
+Closure true
+Exception true
+Error true
+Object true
+Value true
+Boolean true
+True true
+False true
+Number true
+Integer true
+Float true
+Fraction true
+String true
+Symbol true
+UndefinedObject true
+Array true
+ByteArray true
+Closure true
+Exception true
+Error true
+'''

@@ -35,7 +35,13 @@ million calls that leave machine code: 1.71 million each of the leaf stub at the
 send of `Array` and of `Array new:`'s mirror method leaf, in `Som`'s
 `Vector>>append:` and `growTo:` ([issue
 83](0083-array-new-leaves-machine-code-through-two-leaf.md)), and 0.4 million
-each of `Float`'s `sin` and `cos` through their mirror method leaves.
+each of `Float`'s `sin` and `cos` through their mirror method leaves. Since
+the allocating row stubs (2026-12-07; [issue
+83](0083-array-new-leaves-machine-code-through-two-leaf.md)) the same reading
+counts 15 leaf stub calls and 10,651 of `Array new:`'s mirror method leaf, each
+in `Vector>>growTo:` past 253 elements, beside 0.52 million each of `sin` and
+`cos`, and CD runs 6.3% faster, 304.1 ms a run against 324.3 ms
+([execution.md](../design/execution.md), "What the profile's findings moved").
 
 ### Proposal or hypotheses
 

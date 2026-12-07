@@ -977,12 +977,16 @@ fn convert(
 /// to `doesNotUnderstand:` fills no cache -- a non-Boolean's conditional
 /// fallback, `nil + 1` -- so a site that ran so reads as never executed,
 /// and only its trapped bit, which the trap sets, says it ran. A site
-/// speculates only when neither is set (`build::build`).
+/// speculates only when neither is set (`build::build`). Its declined bit
+/// says whether a cold path saw its send take a case `Array new:`'s
+/// inlined allocation does not take (`InlineCaches::site_declined`): the
+/// plan sends `new:` there (`plan::Planner::classify_at`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SiteFacts {
     pub(crate) site: u32,
     pub(crate) executed: bool,
     pub(crate) trapped: bool,
+    pub(crate) declined: bool,
 }
 
 /// The level a customized copy is entered at, whose word and display
@@ -1205,7 +1209,8 @@ impl Snapshot {
 
     /// The site each instruction's speculation rests on, with what the
     /// caches recorded of it (`sites`). A site past the family, which runs
-    /// uncached and so leaves no record, reads as executed and trapped,
+    /// uncached and so leaves no record, reads as executed, trapped and
+    /// declined,
     /// as one of a family without a range does, so that nothing is
     /// speculated on it.
     fn sites_of(
@@ -1232,6 +1237,7 @@ impl Snapshot {
                         && !(super_sends_read_as_never_run()
                             && matches!(instruction, Instruction::SendSuper { .. })),
                     trapped: !recorded || caches.site_trapped(feedback_base, site),
+                    declined: !recorded || caches.site_declined(feedback_base, site),
                 })
             })
             .collect()

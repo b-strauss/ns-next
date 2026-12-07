@@ -230,6 +230,14 @@ pub(crate) enum ExitKind {
     /// other activation. Counted against no exit budget: it says the body
     /// ran long, not that its code exits where it must.
     BudgetSpent = 6,
+    /// An allocation of optimized code found eden without room under its
+    /// limit (`Node::NewArray`, a `Float` result's box): the interpreter
+    /// re-executes the instruction at the exit's program counter, as for
+    /// `Reexecute`, and its leaf allocates where the interpreter does and
+    /// requests the scavenge. No speculation failed, so the run loop
+    /// counts no trap, sets no site's trapped bit and counts it against no
+    /// exit budget: the copy is entered again as it was.
+    EdenFull = 7,
 }
 
 impl ExitKind {
@@ -244,6 +252,7 @@ impl ExitKind {
             ExitKind::Returned => "returned",
             ExitKind::Trap => "trap",
             ExitKind::BudgetSpent => "budget-spent",
+            ExitKind::EdenFull => "eden-full",
         }
     }
 }
@@ -278,6 +287,9 @@ pub(crate) enum MachineExit {
         site: u32,
     },
     BudgetSpent {
+        program_counter: u32,
+    },
+    EdenFull {
         program_counter: u32,
     },
 }
@@ -333,6 +345,8 @@ pub(crate) fn decode_exit(block: &EntryBlock, kind: u64) -> MachineExit {
         MachineExit::Safepoint { program_counter }
     } else if kind == ExitKind::BudgetSpent as u64 {
         MachineExit::BudgetSpent { program_counter }
+    } else if kind == ExitKind::EdenFull as u64 {
+        MachineExit::EdenFull { program_counter }
     } else if kind == ExitKind::DeadRegister as u64 {
         let word = block.get(BlockWord::ExitRegister.index());
         let Ok(register) = u16::try_from(word) else {

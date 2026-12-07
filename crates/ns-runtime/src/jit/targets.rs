@@ -37,7 +37,7 @@ use ns_assembler::{Assembled, Condition, Label, Memory, Register, Width};
 
 use super::SHIFTED_SLOTS;
 use super::float_operations::FloatOperation;
-use super::floats::{self, FloatRegisters};
+use super::floats::{self, Declines, FloatRegisters};
 use super::integer_operations::{IntegerRowOperation, SmallIntegerOperation};
 use super::leaves::Leaf;
 use super::macro_assembler::{
@@ -54,6 +54,7 @@ use crate::interpreter::inline_cache::cells::{
 use crate::interpreter::inline_cache::{RULE_TAG_BITS, RULE_TAG_LEXICAL, RULE_TAG_MASK};
 use crate::mixin::AccessorKind;
 use crate::trace_events::Annotation;
+use crate::types::BuiltinClass;
 
 /// The bytes of a word.
 const WORD_BYTES: i32 = 8;
@@ -568,6 +569,8 @@ pub(crate) struct AccessorEntries {
     /// The closure stub of `^<parameter> cull: self`, by
     /// `parameter_stub_index`.
     pub(crate) culls: Vec<u32>,
+    /// The accessor of each builtin class, by `BuiltinClass as usize`.
+    pub(crate) builtin_classes: Vec<u32>,
 }
 
 /// The stubs a cell names for a target that is no method with code
@@ -589,6 +592,9 @@ pub(crate) struct AccessorEntries {
 ///   (`MacroAssembler::store_with_barrier_at`), and the receiver;
 /// - a quick method's constant, its receiver or its parameter
 ///   (`MethodFastPath::Constant`, `Receiver`, `Parameter`);
+/// - a builtin class's accessor (`MethodFastPath::BuiltinClass`): the
+///   class's `BuiltinClassWord`, which the step state rewrites after
+///   every mover, as `act` answers the class from its table;
 /// - a method whose fast path is a leaf-safe mirror row
 ///   (`MethodFastPath::Mirror`): the mirror method leaf
 ///   (`Leaf::MirrorMethod`) runs the row's leaf on the receiver, handed
@@ -625,10 +631,10 @@ pub(crate) struct AccessorEntries {
 ///   a private or `super` slot accessor or nested class accessor whose
 ///   guard differs from the recorded one, one whose field is past the
 ///   stubs' and any nested class accessor whose slot is, a setter past
-///   `SETTER_STUBS`, a primitive that is a mirror send of a leaf-safe row,
-///   a builtin class's accessor: the leaf runs `act`'s arm through the
-///   shim (`Leaf::Act`) and answers its value, or the word no value is
-///   when the arm would answer anything else, before it changed anything.
+///   `SETTER_STUBS`, a primitive that is a mirror send of a leaf-safe row:
+///   the leaf runs `act`'s arm through the shim (`Leaf::Act`) and answers
+///   its value, or the word no value is when the arm would answer
+///   anything else, before it changed anything.
 ///
 /// Every decline -- a receiver the getter's or the setter's check
 /// refuses, the word no value is from the mirror method leaf or the leaf
@@ -642,8 +648,9 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     let receiver = roles.callee_receiver();
     let assembler = macro_assembler.assembler();
     // Beside the getter's, the registers the setter and the row stubs
-    // hold an index, an element's address and a scratch word in: none
-    // the receiver, the field or the answer is in.
+    // hold an index, an element's address and a scratch word in, and the
+    // two more a concatenation's stub takes: none the receiver, the
+    // field, the answer or the send's cells are in.
     let free: Vec<Register> = roles
         .scratch
         .iter()
@@ -754,6 +761,18 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
     assembler.enter_called();
     assembler.move_register(answer, receiver);
     assembler.return_();
+    let builtin_classes: Vec<Label> = BuiltinClass::ALL
+        .into_iter()
+        .map(|class| {
+            let assembler = macro_assembler.assembler();
+            let entry = assembler.label();
+            assembler.bind(entry);
+            assembler.enter_called();
+            macro_assembler.load_builtin_class(answer, class);
+            macro_assembler.assembler().return_();
+            entry
+        })
+        .collect();
     // The getter: `instance_field`'s checks, then the load; and a nested
     // class's accessor: the getter's, then whether the slot holds the
     // class, an object -- not nil, and not the `SmallInteger` of a
@@ -890,7 +909,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
             MachineCall::Stub(stub) => Some(emit_row_stub(
                 &mut macro_assembler,
                 (row, stub),
-                [index, element, spare],
+                [index, element, spare, free[3], free[4]],
                 mirror_method,
             )),
             MachineCall::Leaf | MachineCall::Exit => None,
@@ -980,6 +999,7 @@ pub(crate) fn assemble_accessor_stubs(abi: Abi) -> (Assembled, AccessorEntries) 
         closure_values: closure_values.into_iter().map(offset).collect(),
         values_of_parameters: values_of_parameters.into_iter().map(offset).collect(),
         culls: culls.into_iter().map(offset).collect(),
+        builtin_classes: builtin_classes.into_iter().map(offset).collect(),
     };
     (assembled, entries)
 }
@@ -1421,20 +1441,25 @@ const _: () = assert!(crate::mixin::DispatchId::NONE.bits() == 0);
 /// `value:sameAs:ifFail:`, whether a `nil`, `true` or `false` receiver
 /// equals the argument in slot 0 (`MacroAssembler::constant_identity`);
 /// for a `SmallInteger` row, its operation on the receiver and, but for
-/// `abs`, the argument in slot 0 (`MacroAssembler::small_integer_operation`).
+/// `abs`, the argument in slot 0 (`MacroAssembler::small_integer_operation`);
+/// for `arrayClass:new:ifFail:`, an `Array` of as many `nil`s as the
+/// size in slot 0 says (`MacroAssembler::allocate_nil_array`); for
+/// `string:concatenate:ifFail:`, a `String` of the receiver's code points
+/// and then those of the argument in slot 0
+/// (`MacroAssembler::concatenate_strings`).
 /// Every other case continues at `mirror_method` with the row's number
-/// in the field's role, so that the row's leaf decides it. `registers` are three
-/// registers it may clobber: none is the receiver's, the field's or the
-/// answer's.
+/// in the field's role, so that the row's leaf decides it. `registers` are five
+/// registers it may clobber: none is the receiver's, the field's, the
+/// answer's or the send's cells'.
 fn emit_row_stub(
     macro_assembler: &mut MacroAssembler,
     (row, stub): (usize, RowStub),
-    registers: [Register; 3],
+    registers: [Register; 5],
     mirror_method: Label,
 ) -> Label {
     let roles = macro_assembler.roles();
     let layout = crate::heap::Heap::machine_layout();
-    let [index, element, spare] = registers;
+    let [index, element, spare, fourth, fifth] = registers;
     let (receiver, answer) = (roles.callee_receiver(), roles.leaf_result);
     let assembler = macro_assembler.assembler();
     let (entry, fallback) = (assembler.label(), assembler.label());
@@ -1462,6 +1487,32 @@ fn emit_row_stub(
             macro_assembler
                 .assembler()
                 .load(Width::Word64, answer, argument_slot(roles, 1));
+        }
+        // The receiver is the class object `new:` was sent to and the
+        // size is in the index's register; a decline writes only the
+        // answer's, the element's, the spare's and the idiom scratch
+        // register, none of which `mirror_method` reads before it writes
+        // it.
+        (RowStub::ArrayNew, _) => {
+            macro_assembler.allocate_nil_array(
+                receiver,
+                index,
+                answer,
+                [element, spare],
+                (fallback, fallback),
+            );
+        }
+        // The argument is in the index's register. A decline writes only
+        // the answer's, the element's, the spare's, the other two given,
+        // the field's and the idiom scratch register, none of which
+        // `mirror_method` reads before it writes it: the field's it is
+        // handed the row in.
+        (RowStub::StringConcatenate, _) => {
+            macro_assembler.concatenate_strings(
+                (receiver, index, answer),
+                [element, spare, fourth, fifth, roles.accessor_field],
+                fallback,
+            );
         }
         (RowStub::ByteArrayAt, _) => {
             macro_assembler.load_byte_address(receiver, index, element, spare, fallback);
@@ -1507,7 +1558,12 @@ fn emit_row_stub(
                 result: answer,
                 spare: element,
             };
-            floats::emit(macro_assembler, operation, registers, fallback);
+            floats::emit(
+                macro_assembler,
+                operation,
+                registers,
+                Declines::all_to(fallback),
+            );
         }
         // In the three comparisons the argument is in the index's
         // register; a decline writes only the answer's, the element's and

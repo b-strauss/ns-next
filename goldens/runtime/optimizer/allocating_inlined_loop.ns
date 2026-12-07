@@ -1,9 +1,12 @@
 /// A hot loop whose inlined callees allocate, enough that the nursery is
 /// scavenged again and again while the optimized code runs: every turn
 /// `pairAt:` makes a `Pair` and `Pair`'s `spread` a 32-element Array,
-/// both inlined into `sum:from:keeping:`, whose loop's poll leaves for
-/// each scavenge and goes back into the same code after it, the values it
-/// holds in registers restored from the frame the scavenge updated. The
+/// both inlined into `sum:from:keeping:`, whose copy allocates the Array
+/// inline: once a scavenge is due the allocation finds eden full and
+/// leaves the copy by its exit for a full eden, which is no trap and
+/// writes the inlined frames, the interpreter allocates and scavenges, and
+/// the loop switches back into the same copy at its head, the values it
+/// holds in registers taken from the frame the scavenge updated. The
 /// loop is sent a hundred times, 2000 indices each, so that its copy is
 /// entered once it is compiled. Every 5000th index keeps its Array in a
 /// list, so that the kept ones survive the scavenges and are tenured

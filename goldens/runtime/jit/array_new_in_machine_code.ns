@@ -1,0 +1,71 @@
+/// `Array new:` sent from a compiled method: `make:` runs thousands of
+/// times, so that it is compiled and its send's cell names the row's
+/// stub, which allocates an Array of up to 253 `nil`s inline. Each Array
+/// is shown by its size, whether every element is `nil` and whether its
+/// class, read through mirrors, is `Array`; the sizes past the inline
+/// bound, the errors and the subclass go on to the row's leaf. Between
+/// the two rounds `garbageCollect` runs a full collection, after which
+/// the Arrays are made in an emptied eden; an eden full is the debug
+/// build's tests', which can lower its threshold.
+class ArrayNewInMachineCode = Object new () (
+  /// A program's subclass of `Array`, whose class side understands no
+  /// `new:`.
+  class Row = Array () ()
+
+  /// An Array of `size` elements made by `class`.
+  make: size of: class = (
+    ^class new: size.
+  )
+
+  /// How many of `array`'s elements are not `nil`.
+  occupied: array = (
+    |
+      count ::= 0.
+    |
+    1 to: array size do: [:index | (array at: index) == nil ifFalse: [count:: count + 1]].
+    ^count.
+  )
+
+  /// Shows the Array `make:of:` answers for `size`, or the error it
+  /// signals.
+  show: size of: class through: mirrors on: transcript = (
+    |
+      array = [make: size of: class] on: Error do: [:error |
+        transcript
+            show: error description;
+            newLine.
+        ^self.
+      ].
+    |
+    transcript
+        show: array size printString;
+        show: ' ';
+        show: (occupied: array) printString;
+        show: ' ';
+        show: ((mirrors ObjectMirror reflecting: array) getClass
+            = (mirrors ClassMirror reflecting: Array))
+            printString;
+        newLine.
+  )
+
+  /// The sizes shown, each at the bounds of the row's stub.
+  sizes = (
+    ^{0. 1. 2. 253. 254. 4090. -1. 1152921504606846975. 100000000000000000000000. 1.5. nil}.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      mirrors = platform mirrors.
+      sum ::= 0.
+    |
+    1 to: 3000 do: [:index | sum:: sum + (make: index \\ 200 of: Array) size].
+    transcript
+        show: sum printString;
+        newLine.
+    sizes do: [:size | show: size of: Array through: mirrors on: transcript].
+    show: 3 of: Row through: mirrors on: transcript.
+    platform kernel garbageCollect.
+    sizes do: [:size | show: size of: Array through: mirrors on: transcript].
+  )
+)

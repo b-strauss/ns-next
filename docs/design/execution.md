@@ -10162,6 +10162,16 @@ interpreted 80,213 times. The items are
 [issue 83](../issues/0083-array-new-leaves-machine-code-through-two-leaf.md),
 [issue 84](../issues/0084-string-runs-through-a-leaf.md) and
 [issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md).
+Since then `Array new:` of a size from 0 to 253 calls neither leaf: the
+send of `Array` is answered by its builtin class's stub and `new:` by
+the row stub of `arrayClass:new:ifFail:`, which allocates the `Array`
+inline ("Floats in machine code"); a larger size, and every size with
+eden full, still calls the mirror method leaf. And `String`'s `,` of
+two strings whose result holds at most 253 words -- 2,024 byte code
+points or 506 wide ones -- calls no leaf: the row stub of
+`string:concatenate:ifFail:` concatenates them inline, and a longer
+result, every argument that is no string and every result with eden full
+still calls the mirror method leaf.
 
 **Not covered**: `bench_new`, `bench_new2`, `bench_newarg` and
 `bench_do`, which are not under `benchmarks/micro` (the initializer
@@ -10170,11 +10180,84 @@ materializes" time instantiation); each task's share of a program's
 change, which only the tasks' interim measurements, one build a side,
 give; Linux x64 and AArch64; and Java and CPython measured again.
 
-Open: [issue 83](../issues/0083-array-new-leaves-machine-code-through-two-leaf.md),
-`Array new:` leaves machine code through two leaf calls;
-[issue 84](../issues/0084-string-runs-through-a-leaf.md), `String`'s `,`
-runs through a leaf;
-[issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md),
+**What the allocating row stubs moved.** Measured 2026-12-07,
+`0bbefcf8` -- a full eden in optimized code an exit that is no trap,
+and a decline of `Array new:` recorded at its site ("Speculation") --
+against `master` (`cc4ccc9b`), by the same final protocol: three pinned
+release builds a side with debug information, a, b and c and the code
+zones' paddings as there; `vm::run` spans 45.0, 48.2 and 52.1 KB with
+459 calls on both sides, and no build has a `run_stretch` or a
+`vm::run` closure of its own. Three rounds in one sitting, the order of
+the six binaries rotated each round, every process held to the eight
+performance cores (`0xC03C03`); `bench --iterations 3` for CD, Havlak,
+DeltaBlue and the Splay driver (a driver project beside Splay's
+unmodified source that instantiates it once and sends its `bench` 1,000
+times a run;
+[issue 237](../issues/0237-parsercombinators-and-splay-run-slower-than-primordial-soup.md)),
+`--iterations 8` for Storage and the allocating loop -- the golden
+`goldens/runtime/optimizer/allocating_inlined_loop.ns` with its loop
+sent 2,500 times instead of 100, five million turns that each make a
+`Pair` and a 32-element `Array` in the loop's optimized copy. Each cell
+is a side's medians per build pooled by geometric mean, in
+milliseconds; every round of the branch's builds lies below every round
+of `master`'s.
+
+| Program | master (ms) | master's builds | branch (ms) | builds | vs master | separated |
+|---|---|---|---|---|---|---|
+| `Storage` | 0.427 | 0.426–0.428 | 0.143 | 0.135–0.148 | -66.6% | faster |
+| `DeltaBlue` | 42.616 | 42.488–42.792 | 37.103 | 36.605–38.092 | -12.9% | faster |
+| `CD` | 324.339 | 323.851–324.759 | 304.051 | 303.602–304.294 | -6.3% | faster |
+| `Havlak` | 334.797 | 334.538–334.937 | 289.850 | 289.784–289.932 | -13.4% | faster |
+| Splay driver | 1585.448 | 1576.623–1596.035 | 960.080 | 952.429–965.488 | -39.4% | faster |
+| allocating loop | 422.829 | 418.711–429.348 | 105.598 | 105.435–105.812 | -75.0% | faster |
+
+The allocating loop leaves its copy at every full eden: one run takes
+193 exits for a full eden, each materializing the inlined frames and
+switching back into the same copy at the loop's head, no trap and no
+retirement, where `master` makes each of its five million Arrays
+through the leaf stub and the mirror method leaf; the exits' own cost
+lies in the 105.6 ms and is not separated from it.
+
+What left machine code, from `--trace=profile` readings of build a on
+each side, one iteration of each program: Storage made 5,460 leaf stub
+calls and 5,459 calls of `arrayClass:new:ifFail:` and makes none, with
+no trap and no exit for a full eden; DeltaBlue 108,219 of the mirror
+method leaf and 108,022 leaf stub calls at `Som`'s `Vector`
+initializer, now 99 and none; CD 106,950 and 106,965, now 508 --
+`Vector>>growTo:` past 253 elements -- and 15, with two exits for a
+full eden; and Havlak 737,276 and 751,026, now 1,336 -- `growTo:` and
+`Dictionary>>resize` past 253 -- and 13,750, the leaf stub's calls that
+were never `Array`'s (`Som`'s `Set>>forEach:` and its neighbours on an
+`IdentitySet`), with six exits for a full eden and three traps, as
+`master`'s. In the timed readings (`--timed --warm-up 1000 --measure
+5000`), the 38.2 million of each in Storage are none, its 3,136 full
+edens exits; DeltaBlue's 13.1 million of each 17,698 and 155,652; CD's
+1.93 million 10,651 and 15; Havlak's 9.6 million 24,048 and 20,835,
+its copies retired for exits as `master`'s are, none of them for a full
+eden. The Splay driver's 5,631,992 calls of
+`string:concatenate:ifFail:` are 74. DeltaBlue's leaf stub
+calls in one iteration are `master`'s
+139,462 exactly: `Som`'s `Vector` methods reading their slots on a
+`Plan` -- `append:` 9,825 at each of seven sites, `growTo:` 15,355 and
+15,345, `forEach:` 19,985 and 19,980 -- beside 99 calls of the mirror
+method leaf at `new:`, 95 of them `growTo:`'s sizes past 253. Without
+the declined bit ("Speculation", "A decline seen at a site is
+feedback") they were 232,266: the node at `growTo:`'s `new:`, inlined
+into the `append:` copies for `Vector` and for `Plan`, trapped on the
+first growth past 253, the trapped bit the first copy's trap set made
+the `Plan` copy's own first trap there count as a repeat
+([issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md)),
+and its retirement left the plan's growth to baseline code, whose
+`Vector` slot reads on a `Plan` go through the leaf stub, 92,804 calls
+more. The site now records its decline before any copy inlining it is
+compiled, and no copy traps there: the iteration takes
+37 traps, none at `growTo:`, and `append:` is retired only for `Vector`,
+at its `==` and its `storage` send.
+Not covered: the other Are We Fast Yet programs and the micro sources,
+which neither stub was aimed at; the cost of one exit for a full eden
+apart from the loop around it; Linux x64 and AArch64.
+
+Open: [issue 86](../issues/0086-several-sends-still-leave-machine-code-after-profile.md),
 several sends still leave machine code after the profile's findings,
 none looked into;
 [issue 240](../issues/0240-cd-runs-20-6-times-behind-java.md), CD runs
@@ -13426,6 +13509,56 @@ trapped before -- the same speculation failed again -- or at its
 `TRAP_LIMIT`th trap, 5, Strongtalk's `UncommonRecompileLimit`
 (`runtime/uncommonBranch.cpp:121-221`).
 
+**A full eden is an exit, not a trap** (decided with the user on
+2026-12-07). An optimized node that allocates -- `Node::NewArray`, and
+a `Float` result's box in `Node::FloatOperation` or an
+`IntegerBinary`'s mixed operation -- finds eden without room under its
+limit once every few scavenges' worth of allocations however right its
+speculation is. It leaves by `ExitKind::EdenFull`, from the same
+interrupt point and through the same cold write-back as its trap, and
+the interpreter runs the send again, whose leaf allocates and requests
+the scavenge; but `resumption_after_exit` counts nothing against the
+copy -- no trapped bit, no trap, no exit budget -- so the next entry,
+or the switch at the loop's head, finds the copy as it was. Counted as
+a trap, a loop that allocates retired its copy after a few scavenges and
+its recompile sent `new:` for good: Storage's `buildTreeDepth:with:`
+trapped three times and then made its 38 million Arrays through the row
+stub. Its operand declines -- another class, another size, an
+operand the operation does not take -- stay traps. The node calls no
+leaf, so that no value it keeps in a register need survive a call: the
+exit costs the hot path nothing.
+
+**A decline seen at a site is feedback** (decided with the user on
+2026-12-07). `Node::NewArray` speculates on a size from 0 to 253, which
+no cache entry records: the entry holds the target, `Array class>>new:`,
+and not the sizes it was sent. So the cold path that decides an `Array
+new:` -- the interpreter's send (the row's leaf, `collections::execute`,
+reading the send at the top activation) and the row stub's fallback to
+the mirror method leaf (`jit::leaves`'s `mirror_method`, which finds its
+site from the call's return address and the sending scope's frame and
+allocates through `collections::allocate_for_machine_code`) -- sets the
+site's declined bit for every case the node would trap on, a class other
+than the kernel's `Array` or a size that is no `SmallInteger` from 0 to
+253 (`collections::allocation_declines_inline`,
+`InlineCaches::note_decline`), one store beside the leaf's own work; a
+full eden sets nothing, being no failed speculation. The bit is kept,
+cleared and slid as the trapped bit is, read into the snapshot's
+`SiteFacts::declined`, and the plan declines the row at a site whose bit
+is set as not expressed (`plan::Planner::classify_at`), so that the site
+is sent `new:` and `--print-inlining` says so. The row stub's fast path,
+the node and the interpreter's mirror fast path are unchanged, the test
+standing in the row's own arm. No cell names the leaf stub for the row
+-- `jit::stub_entry` names its stub -- and `inline_cache::act_at`
+asserts it in a debug build, since the leaf stub would not record. A
+size past 253 that the program gives a site only after a copy inlining
+it was compiled still traps once there, and the copy's recompile sends
+`new:`. Without the bit, DeltaBlue's `Vector>>growTo:` -- inlined into
+the `append:` copies for `Som`'s `Vector` and for `DeltaBlue`'s `Plan`
+-- trapped on its first growth past 253, the shared trapped bit made the
+`Plan` copy's first trap count as a repeat, and its retirement sent
+every `Vector` slot read on a `Plan` through the leaf stub until the
+copy came back.
+
 Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
 an inlined loop condition's non-Boolean path keeps its exit;
 [issue 65](../issues/0065-a-bodys-budget-and-a-sites-trapped-bit.md), a
@@ -13433,7 +13566,10 @@ body's budget and a site's trapped bit are shared by every key of the
 body;
 [issue 70](../issues/0070-a-lazy-slots-getter-and-with-a-future.md), a
 lazy slot's getter and `==` with a future trap again at every such
-instance.
+instance;
+[issue 412](../issues/0412-a-copys-first-trap-at-a-site-another-copy.md),
+a copy's first trap at a site another copy trapped at counts as a
+repeat.
 
 ### Versions and the refusal for good
 
@@ -13518,6 +13654,10 @@ Each copy an invalidation frees is traced in the category `deoptimize`
 with its cause -- an edit, a bulk forward, a reclaimed id, a moved
 feedback base, a breakpoint or the invalidate stress mode's round
 ([developer-tool.md](developer-tool.md), "Stage 1: tracing").
+
+Open: [issue 414](../issues/0414-a-full-collection-that-reclaims-ids-frees-copies-the.md),
+a full collection that reclaims ids frees copies the program compiles again
+at once.
 
 ### Verification
 
@@ -13704,16 +13844,31 @@ on 2026-12-03, the profile's findings, Task 6); and a `SmallInteger`'s
 a `SmallInteger`'s arm (`plan::expressed`), since `>>`'s row is a
 `LargeInteger`'s too, emitted by the idiom the row stubs and the
 `IntegerBinary` instruction run (`MacroAssembler::small_integer_operation`),
-every case the stub leaves to the leaf a trap (Task 7). A node with a check is
+every case the stub leaves to the leaf a trap (Task 7); and `Array new:`
+(`Node::NewArray`), its class the `Array` accessor's `Node::BuiltinClass`
+where that is inlined too, allocated in eden by the idiom the row stub of
+`arrayClass:new:ifFail:` runs (`MacroAssembler::allocate_nil_array`):
+`nil`s of a `SmallInteger` size from 0 to 253 for the kernel's `Array`,
+every other class object and size a trap that runs `new:` again in the
+interpreter, whose leaf allocates the Array or raises its error, and an
+eden without room the exit for a full eden, which runs `new:` again the
+same way but is no trap ("Speculation", "Guards and traps"), and
+expressed only at a site whose declined bit is clear, where no cold
+path saw the send take a case the node traps on ("Speculation", "A
+decline seen at a site is feedback"). A node with a check is
 laid out only in a copy that speculates, at a site that never trapped
 (`build::Laying::expressed`);
 each trap runs the send again, whose error the interpreter raises.
 At an `IntegerBinary`'s fallback send, where its test already failed,
 a `SmallInteger` row is its mixed operation alone. Two `NaN`s' sum
 carries the left operand's payload in machine code and LLVM's choice in
-the leaf; no program text depends on a `NaN`'s payload. Sent, not
-expressed: a builtin class's accessor, whose class only the heap's
-tables name; and `^<parameter> value` and `cull:`. **The accesses need
+the leaf; no program text depends on a `NaN`'s payload. A builtin
+class's accessor is a `Node::BuiltinClass`, a simple node that loads the
+class's machine word (`BuiltinClassWord`, "The machine words" below),
+rewritten after every mover as `act` reads the builtin classes' table.
+Sent, not expressed: `^<parameter> value`, `cull:` and a String's `,`,
+whose send calls the row stub of `string:concatenate:ifFail:` through
+its cell (`MacroAssembler::concatenate_strings`). **The accesses need
 no guard**:
 the field the lookup resolved the accessor to for the arm's receiver
 application -- and an inlined scope's own-slot read, at the plan's base
@@ -13756,8 +13911,8 @@ a block handed on through a local loses its inlining bonus;
 `ValueOfParameter` and `CullParameter` stay sends and weigh as cheap as
 an accessor;
 [issue 69](../issues/0069-a-builtin-classs-accessor-a-block-activating-quick.md),
-outer sends of fixed structure, a builtin class's accessor, a
-block-activating quick method and a checked arm are sent, not expressed.
+outer sends of fixed structure, a block-activating quick method and a
+checked arm are sent, not expressed.
 
 ### Inlined scopes in the frame
 
@@ -14737,7 +14892,8 @@ the baseline JIT's foundation moved" that of the first two.
   inline (`r[vm.machine.allocation-as-interpreter]`; block word `EdenCursor`,
   22; `MacroAssembler::bump_allocate`) against the limit the interpreter's
   fast path bumps against, writes the header and the class word from the
-  machine words `ArrayHeader` and `ArrayClass`, counts the object in
+  machine words `ArrayHeader` and the `Array` class's `BuiltinClassWord`,
+  counts the object in
   `MachineAllocations` and fills its fields with nil (`nil_fill`); past the
   limit, or for a block at or past the large-object threshold, it calls
   `Leaf::Allocate`, which places the object as the interpreter's cold path
@@ -15183,8 +15339,10 @@ sends and the inline caches in machine code.
   came from the miss leaf, whose guard check runs as `act` runs it,
   straight from the site's entry when the send hit its site's own cell
   directly, answering a nested class already made and declining one to
-  make (`nested::made_class`), a primitive that is a leaf-safe mirror send,
-  a builtin class's accessor; and the refusing stub, which exits so that the interpreter runs
+  make (`nested::made_class`), and a primitive that is a leaf-safe mirror
+  send; a builtin class's accessor, whose stub loads the class's machine
+  word (`BuiltinClassWord`, "The machine words" below); and the refusing
+  stub, which exits so that the interpreter runs
   the send. Every decline refuses the call before anything is written
   (`r[vm.machine.decline-before-write]`). A stub stores into no frame
   (`r[vm.machine.stub-acts-as-interpreter]`). A send enters its callee with its
@@ -15809,26 +15967,36 @@ application id table"); the objects machine code's inline bump placed since
 the heap last counted them (`MachineAllocations`: one add per allocation,
 which the heap folds into its own counts before a scavenge or a compaction
 recounts them and adds when it reports them, so that its counts stay the
-interpreter's); and the kernel's `Array` class as a stored word and the header
-of an `Array` of no words (`ArrayClass`, `ArrayHeader`, rewritten with the
-immediates' classes), what `MakeVector`'s allocation writes; and the kind tag
+interpreter's); the header of an `Array` of no words (`ArrayHeader`,
+rewritten with the immediates' classes), what `MakeVector`'s allocation
+writes beside the `Array` class's word; the headers of a byte and of a
+wide `String` of no words (`ByteStringHeader`, `WideStringHeader`,
+rewritten with them), what a `,` in a row stub writes beside the
+`String` class's word; and the kind tag
 of the initializer the initializer leaf decided (`CalleeKind`), which the
 callee's prologue adds to its flags word, read only right after it was
 written; the class words and the headers of an empty closure, frame object and
 future (`ClosureClass`, `ClosureHeader`, `FrameClass`, `FrameHeader`,
 `FutureClass`, `FutureHeader`), what `MakeClosure`, its reification of the
 frame and `MakeFuture` write, the future's header 0 until the heap has made a
-future, which only Rust records; the kernel's `Float` class as a stored word
-and the whole header of a boxed `Float` (`FloatClass`, `FloatHeader`,
-rewritten with the immediates' classes), what machine code's box of a result
-outside the `SmallFloat64` range writes; the code table's epoch
+future, which only Rust records; the whole header of a boxed `Float`
+(`FloatHeader`, rewritten with the immediates' classes), what machine code's
+box of a result outside the `SmallFloat64` range writes beside the `Float`
+class's word; every builtin class as a stored word (`BuiltinClassWord(class)`,
+one a class in `BuiltinClass::ALL`'s order, written by
+`Heap::set_builtin_classes` and rewritten with the immediates' classes), what
+a builtin class's accessor answers in machine code -- its stub's load and
+optimized code's `Node::BuiltinClass` -- and the class words an `Array`'s and
+a boxed `Float`'s allocation writes, while the closure's, the frame object's
+and the future's class words stay apart, since what their setters record
+decides more than the class; the code table's epoch
 (`CodeTableEpoch`), which a closure site and an outer-local site compare
 theirs with; the rows of the machine entry table committed
 (`MachineEntryRows`), which a closure stub compares a code id with; and the
 closure and its depth count an interpreter's `value` send hands the closure
 call stub (`CalleeClosure`, `CalleeCounted`), read only right after they were
-written. The area keeps room for the later stages' words (40 words, 37 of them
-taken). Eden's top and limit, which machine code bumps in place, are not among
+written. The area keeps room for the later stages' words (80 words, 75 of them
+taken, words 75 to 79 the free ones). Eden's top and limit, which machine code bumps in place, are not among
 them: they are the object space reservation's own cursor, which lies in an
 allocation of `ns-memory`'s for the same reason (`ns_memory::SharedCursor`;
 [memory.md](memory.md), "The memory layer"), and which machine code reaches
@@ -16284,6 +16452,20 @@ or more, and a result to box with eden full. The goldens under
   in `MIRROR` (`builtins/primitive.rs`), and its cell names a stub of
   its own, one per marked row in row order (`row_stub_index`; 30 float
   rows beside `Array`'s and `ByteArray`'s `at:` and `at:put:`,
+  `arrayClass:new:ifFail:`, `Array new:`, which allocates an `Array` of
+  a `SmallInteger` size from 0 to 253 -- one whose header holds its
+  count -- in eden by `bump_allocate`'s bump against eden's limit and
+  fills it with `nil` (`MacroAssembler::allocate_nil_array`), every
+  other receiver and size and an eden full going on to the leaf,
+  `string:concatenate:ifFail:`, a String's `,`, which allocates a
+  `String` of at most 253 words in eden the same way -- wide exactly
+  when either operand is, as `CodePoints::concatenate` makes it -- and
+  copies into it the receiver's words, or its bytes widened, and then
+  the argument's units one by one, its last word zeroed first
+  (`MacroAssembler::concatenate_strings`), a receiver or an argument of
+  no string's format, a longer result and an eden full going on to the
+  leaf; optimized code reaches it through its send's cell, as it does
+  every row stub it expresses no node for,
   `value:sameAs:ifFail:`, `object:identicalTo:ifFail:`,
   `symbol:equals:ifFail:`, `collectionSize:ifFail:`,
   `stringSize:ifFail:`, `string:at:ifFail:` and a `SmallInteger`'s
@@ -16306,12 +16488,15 @@ or more, and a result to box with eden full. The goldens under
   type-case arm on a `Float` receiver whose callee is a float row is a
   `Node::FloatOperation` (`jit/optimizing/graph.rs`), emitted by the very
   `floats::emit` the stub runs: tagged in and out, no interrupt point
-  and no call on its fast path, its decline going to the send's block
-  or, at a site that never trapped, to a trap that runs the send again,
-  by `IntegerBinary`'s rule ("Speculation"). A `SmallInteger` arm whose
+  and no call on its fast path, its decline a trap that runs the send
+  again ("Speculation"), since the arm is laid only at a site that never
+  trapped, and a site that trapped sends; a result to box with eden
+  full takes the exit for a full eden instead, which is no trap (below).
+  A `SmallInteger` arm whose
   row also takes a `Float` argument is an `IntegerBinary` whose `mixed`
   operation is tried out of line where the fast path's test fails, so
-  that two `SmallInteger`s run what they ran before; its value is then
+  that two `SmallInteger`s run what they ran before, its box with eden
+  full going to the fast path's fallback or the same exit; its value is then
   of no known kind, since it may be a `Float`, and a later node tests
   its tag again, which measured level ("What floats in machine code
   moved"). `asFloat` and `Number`'s `/` are float operations taken only
@@ -16327,13 +16512,19 @@ or more, and a result to box with eden full. The goldens under
   `is_small_float_bits` states -- Cog's
   `genJumpNotSmallFloatValueBits:scratch:` (`:16055-16091`) -- and
   boxes any other through eden's bump (`box_float`), writing the
-  `FloatHeader` and `FloatClass` machine words as `Heap::allocate_float`
+  `FloatHeader` and the `Float` class's `BuiltinClassWord` machine words
+  as `Heap::allocate_float`
   writes them, a new object's stores needing no barrier: Cog's
   `genInstantiateFloatValue:into:scratchReg:scratchReg:mayFail:`
   (`:15911-15985`) and Maglev's `Float64ToTagged`, which allocates its
   heap number inline (`prior-art/v8/src/maglev/maglev-ir.cc:5982-5997`).
-  With eden full the operation declines and the leaf allocates, and
-  collects if it must.
+  With eden full a row stub declines and the leaf allocates, and
+  collects if it must; optimized code's node leaves by its exit for a
+  full eden (`ExitKind::EdenFull`), after which the interpreter runs the
+  send again and its leaf does the same. That exit is no failed
+  speculation: it sets no trapped bit, counts no trap and counts
+  against no exit budget, so the next entry finds the copy as it was
+  ("Speculation", "Guards and traps").
 - **Four groups of rows.** Binary, a `Float` receiver's `+ - * /` and
   `< > <= >= =` with a `Float` or a `SmallInteger` argument; unary in
   an instruction or a few, `sqrt`, `negated` and `abs` (the sign bit

@@ -1,0 +1,107 @@
+/// `,` sent from a compiled method: `join:with:` runs thousands of times,
+/// so that it is compiled and its send's cell names the row's stub, which
+/// concatenates a String of up to 253 words -- 2,024 byte code points or
+/// 506 wide ones -- inline. Each String is shown by its size, whether it
+/// equals the String of the same code points made without `,`, whether
+/// its hash does and whether its class, read through mirrors, is
+/// `String`; the results past the inline bound, the errors and the
+/// subclass go on to the row's leaf. Between the two rounds
+/// `garbageCollect` runs a full collection, after which the Strings are
+/// made in an emptied eden; an eden full is the debug build's tests',
+/// which can lower its threshold.
+class StringConcatenationInMachineCode = Value new () (
+  /// A program's subclass of `String`, whose instances are of no string's
+  /// format.
+  class Text = String () ()
+
+  /// `left` followed by `right`.
+  join: left with: right = (
+    ^left , right.
+  )
+
+  /// The code points of `left` followed by those of `right`, read one by
+  /// one.
+  codePointsOf: left and: right = (
+    |
+      codePoints = Array new: left size + right size.
+    |
+    1 to: left size do: [:index | codePoints at: index put: (left at: index)].
+    1 to: right size do: [:index | codePoints at: left size + index put: (right at: index)].
+    ^codePoints.
+  )
+
+  /// A String of `count` code points, `base`'s over and over, made
+  /// without `,`.
+  textOf: count from: base = (
+    |
+      codePoints = Array new: count.
+    |
+    1 to: count do: [:index | codePoints at: index put: (base at: index - 1 \\ base size + 1)].
+    ^String withAll: codePoints.
+  )
+
+  /// Shows the String `join:with:` answers for `left` and `right`, or the
+  /// error it signals.
+  show: left with: right through: mirrors on: transcript = (
+    |
+      result = [join: left with: right] on: Error do: [:error |
+        transcript
+            show: error description;
+            newLine.
+        ^self.
+      ].
+      wanted = String withAll: (codePointsOf: left and: right).
+    |
+    transcript
+        show: result size printString;
+        show: ' ';
+        show: (result = wanted) printString;
+        show: ' ';
+        show: (result hash = wanted hash) printString;
+        show: ' ';
+        show: ((mirrors ObjectMirror reflecting: result) getClass
+            = (mirrors ClassMirror reflecting: String))
+            printString;
+        newLine.
+  )
+
+  /// The operands shown, each pair at the bounds of the row's stub.
+  pairs = (
+    ^{
+      {'ab'. 'cd'}.
+      {''. ''}.
+      {'abcdéfgh'. 'ÿ'}.
+      {'abc'. 'ΩΣ'}.
+      {'ΩΣ'. 'abc'}.
+      {'ΩΣ'. 'ΔΠ'}.
+      {#abc. 'de'}.
+      {'ab'. #cde}.
+      {#ab. #cd}.
+      {textOf: 1000 from: 'abc'. textOf: 1024 from: 'xyz'}.
+      {textOf: 1000 from: 'abc'. textOf: 1025 from: 'xyz'}.
+      {textOf: 250 from: 'ΩΣ'. textOf: 256 from: 'é'}.
+      {textOf: 250 from: 'ΩΣ'. textOf: 257 from: 'ΔΠ'}.
+      {'ab'. 1}.
+      {'ab'. nil}.
+      {'ab'. {1. 2}}.
+      {'ΩΣ'. 1.5}.
+      {Text new. 'cd'}.
+      {'ab'. Text new}.
+    }.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      mirrors = platform mirrors.
+      sum ::= 0.
+    |
+    1 to: 3000 do: [:index | sum:: sum + (join: index printString with: 'ΩΣ') size].
+    transcript
+        show: sum printString;
+        newLine.
+    pairs do: [:pair | show: pair first with: pair last through: mirrors on: transcript].
+    platform kernel garbageCollect.
+    pairs do: [:pair | show: pair first with: pair last through: mirrors on: transcript].
+  )
+)

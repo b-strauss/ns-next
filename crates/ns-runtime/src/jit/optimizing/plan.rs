@@ -323,7 +323,7 @@ pub(crate) enum AlwaysInlined {
     Receiver,
     /// `^` the argument at this position.
     Parameter(u8),
-    /// A builtin class's accessor.
+    /// A builtin class's accessor: the class, read from its machine word.
     BuiltinClass(BuiltinClass),
     /// `^<parameter> value`: a closure argument at this position
     /// activated, anything else the method sent (`MethodFastPath`).
@@ -335,8 +335,8 @@ pub(crate) enum AlwaysInlined {
     LazyGetter { field: u32 },
     /// A leaf the graph expresses: `SmallInteger` arithmetic and
     /// comparison, `==`, `class`, `Array`'s and `ByteArray`'s `at:`
-    /// and `at:put:`, the float rows, and `Value>>=` for `nil`, `true` and
-    /// `false` (`expressed`).
+    /// and `at:put:`, `Array new:`, the float rows, and `Value>>=` for
+    /// `nil`, `true` and `false` (`expressed`).
     Primitive(Primitive),
 }
 
@@ -365,6 +365,7 @@ impl AlwaysInlined {
                 | Primitive::String(StringPrimitive::ElementAt) => "indexed",
                 Primitive::Collection(CollectionPrimitive::Size)
                 | Primitive::String(StringPrimitive::Size) => "size",
+                Primitive::Collection(CollectionPrimitive::Allocate) => "new-array",
                 Primitive::Integer(_) | Primitive::AnyInteger(AnyIntegerPrimitive::ShiftRight) => {
                     "integer"
                 }
@@ -937,7 +938,9 @@ fn returns_otherwise(snapshot: &Snapshot) -> bool {
 
 /// Whether the graph expresses the leaf `primitive` inline for a
 /// receiver of `receiver`: a `SmallInteger` fast path, `==`, `class`, an
-/// indexed access, or a row machine code computes a float operation of
+/// indexed access, `Array new:` -- whose row only the kernel's `Array`
+/// reaches, a class side being inherited by no subclass -- or a row
+/// machine code computes a float operation of
 /// (`FloatOperation::of_primitive`) -- a `SmallInteger` receiver's mixed one only
 /// for a `SmallInteger`, since `Number`'s `/` is every number's whose
 /// class does not override it, whose operation would always decline --
@@ -972,7 +975,7 @@ fn expressed(primitive: Primitive, receiver: &ReceiverFacts) -> bool {
             )
             | Primitive::Bytes(BytePrimitive::ElementAt | BytePrimitive::ElementAtPut)
             | Primitive::String(StringPrimitive::Size | StringPrimitive::ElementAt)
-            | Primitive::Collection(CollectionPrimitive::Size)
+            | Primitive::Collection(CollectionPrimitive::Size | CollectionPrimitive::Allocate)
     );
     integer_or_other
         || match FloatOperation::of_primitive(primitive) {
@@ -1376,26 +1379,28 @@ impl<'tree> Planner<'tree> {
         };
         let mut arms = Vec::with_capacity(candidates.arms.len());
         for (position, (receiver, callee)) in candidates.arms.iter().enumerate() {
-            arms.push(match classify(receiver, callee) {
-                Callee::Always(always) => Some((
-                    receiver.dispatch_id,
-                    receiver.application,
-                    ArmPlan::Always(always),
-                )),
-                Callee::Method { snapshot, .. } => {
-                    self.push(
-                        scope,
-                        program_counter,
-                        snapshot.code_id,
-                        CandidateKind::Arm(position),
-                    );
-                    None
-                }
-                Callee::Not(reason) => {
-                    self.decline(scope, program_counter, callee_code(callee), reason);
-                    None
-                }
-            });
+            arms.push(
+                match self.classify_at((scope, program_counter), receiver, callee) {
+                    Callee::Always(always) => Some((
+                        receiver.dispatch_id,
+                        receiver.application,
+                        ArmPlan::Always(always),
+                    )),
+                    Callee::Method { snapshot, .. } => {
+                        self.push(
+                            scope,
+                            program_counter,
+                            snapshot.code_id,
+                            CandidateKind::Arm(position),
+                        );
+                        None
+                    }
+                    Callee::Not(reason) => {
+                        self.decline(scope, program_counter, callee_code(callee), reason);
+                        None
+                    }
+                },
+            );
         }
         SiteDecision::TypeCase {
             arms,
@@ -1429,7 +1434,7 @@ impl<'tree> Planner<'tree> {
         else {
             return SiteDecision::Unguarded(None);
         };
-        match classify(receiver, callee) {
+        match self.classify_at((scope, program_counter), receiver, callee) {
             Callee::Always(always) => SiteDecision::Unguarded(Some((
                 receiver.dispatch_id,
                 receiver.application,
@@ -1988,6 +1993,34 @@ impl<'tree> Planner<'tree> {
                 *complete && !arms.is_empty() && arms.iter().all(inline) && !self.trapped(key)
             }
             None => false,
+        }
+    }
+
+    /// `classify` at the site `key`: `Array new:`'s row is not expressed
+    /// at a site whose declined bit is set, where a cold path saw the send
+    /// take a case the inlined allocation does not take (`SiteFacts`) --
+    /// the node would trap on what the program already did there -- so
+    /// that the site is sent, and the plan says so.
+    fn classify_at(
+        &self,
+        (scope, program_counter): (ScopeId, u32),
+        receiver: &ReceiverFacts,
+        callee: &'tree CalleeFacts,
+    ) -> Callee<'tree> {
+        match classify(receiver, callee) {
+            Callee::Always(AlwaysInlined::Primitive(Primitive::Collection(
+                CollectionPrimitive::Allocate,
+            ))) if self.scopes[scope.index()]
+                .snapshot
+                .sites
+                .get(program_counter as usize)
+                .copied()
+                .flatten()
+                .is_none_or(|facts| facts.declined) =>
+            {
+                Callee::Not(InlineDecline::NotExpressed)
+            }
+            classified => classified,
         }
     }
 

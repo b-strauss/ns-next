@@ -393,6 +393,10 @@ pub struct JitStatistics {
     /// (`stubs::ExitKind::Trap`): of `optimized_exits`, counted against no
     /// exit budget.
     pub traps: u64,
+    /// Exits of optimized code at an allocation that found eden without
+    /// room under its limit (`stubs::ExitKind::EdenFull`): of
+    /// `optimized_exits`, no trap, counted against no exit budget.
+    pub eden_full_exits: u64,
     /// Optimized copies made not entrant for their traps (`count_trap`):
     /// a second trap at a site, or `TRAP_LIMIT` traps of one copy.
     pub made_not_entrant: u64,
@@ -1363,6 +1367,8 @@ struct AccessorStubs {
     /// The closure stub of `^<parameter> cull: self`, by
     /// `targets::parameter_stub_index` (`targets::ClosureStub::CullParameter`).
     culls: Vec<CodeOffset>,
+    /// The accessor of each builtin class, by `BuiltinClass as usize`.
+    builtin_classes: Vec<CodeOffset>,
 }
 
 /// Why a body was not compiled. It stays interpreted for good, but for a
@@ -3007,6 +3013,7 @@ impl JitState {
             || among(&accessors.parameters)
             || among(&accessors.nested_classes)
             || among(&accessors.guarded_nested_classes)
+            || among(&accessors.builtin_classes)
         {
             DeclinedStub::Accessor
         } else if among(&accessors.closure_values)
@@ -3948,6 +3955,7 @@ fn zone_with_paddings(
             closure_values: Vec::new(),
             values_of_parameters: Vec::new(),
             culls: Vec::new(),
+            builtin_classes: Vec::new(),
         },
     };
     zone.entry_stub = install(&mut zone, &stubs::assemble_entry_stub(Abi::host()).bytes).ok()?;
@@ -4047,6 +4055,11 @@ fn zone_with_paddings(
             .map(|offset| placed(*offset))
             .collect(),
         culls: entries.culls.iter().map(|offset| placed(*offset)).collect(),
+        builtin_classes: entries
+            .builtin_classes
+            .iter()
+            .map(|offset| placed(*offset))
+            .collect(),
     };
     zone.bodies_start = zone
         .next_offset
@@ -4427,7 +4440,9 @@ pub(crate) enum Stubbed<'method> {
 /// fast path activates a block -- a row that activates its receiver
 /// (`BlockPrimitive::Value`), `^<parameter> value` and `^<parameter>
 /// cull: self` of at most `SHIFTED_SLOTS` arguments -- through
-/// its closure stub (`targets::ClosureStub`); a private or
+/// its closure stub (`targets::ClosureStub`); a builtin class's accessor
+/// through its class's stub, which loads the class from the machine
+/// words; a private or
 /// `super` slot accessor through its field's guarded stub, which makes
 /// the guard check's first compare inline and goes on to the leaf stub
 /// for the rest; a nested class's accessor on a public or protected
@@ -4435,8 +4450,8 @@ pub(crate) enum Stubbed<'method> {
 /// chain through its hidden slot's guarded stub, which compares the guard
 /// the entry recorded as a guarded getter does; a getter or setter past
 /// the stubs' fields, a nested class accessor past them or with no slot
-/// recorded, a builtin class's accessor and a primitive that is a mirror
-/// send of a leaf-safe row through the leaf stub. `None` for every other
+/// recorded and a primitive that is a mirror send of a leaf-safe row
+/// through the leaf stub. `None` for every other
 /// -- a row that is not leaf-safe, a quick method activating a block at a
 /// send of more arguments than a closure stub shifts past, a
 /// `doesNotUnderstand:` handler -- and where there is no zone: the
@@ -4482,7 +4497,19 @@ pub(crate) fn stub_entry(state: &JitState, stubbed: &Stubbed<'_>) -> Option<u64>
                         .map_or(act, |entry| address(*entry)),
                 )
             }
-            Some(MethodFastPath::BuiltinClass(_)) => Some(act),
+            Some(MethodFastPath::BuiltinClass(class)) => {
+                // The mirror's class and `Top` have stubs only so that the
+                // table is indexed by every class: no program names them,
+                // so no accessor of theirs is ever recognized.
+                debug_assert!(
+                    !matches!(
+                        class,
+                        crate::types::BuiltinClass::VmMirror | crate::types::BuiltinClass::Top
+                    ),
+                    "internal: no accessor answers the mirror's class or Top"
+                );
+                Some(address(zone.accessors.builtin_classes[class as usize]))
+            }
             // A row that activates its receiver, a closure, with the send's
             // arguments.
             Some(MethodFastPath::Mirror(row))
@@ -9914,6 +9941,19 @@ fn resumption_after_exit(
                 program_counter,
             }
         }
+        // An allocation found eden full: the instruction runs again, its
+        // leaf allocating as the interpreter does. No speculation failed,
+        // so nothing is counted against the copy, which the next entry
+        // enters as it was; counted, a loop that allocates would retire
+        // its copy for every few scavenges.
+        MachineExit::EdenFull { program_counter } => {
+            debug_assert!(optimized, "internal: only optimized code exits for eden");
+            mutator.jit.statistics.eden_full_exits += 1;
+            Resumption::Interpreted {
+                activation: innermost,
+                program_counter,
+            }
+        }
         // The innermost frame is the caller, stopped at the send the walk
         // wrote as its program counter: it runs the send again.
         MachineExit::PushRefused { .. } => {
@@ -10023,7 +10063,8 @@ fn profile_exit(
         | MachineExit::Trap {
             program_counter, ..
         }
-        | MachineExit::BudgetSpent { program_counter } => program_counter,
+        | MachineExit::BudgetSpent { program_counter }
+        | MachineExit::EdenFull { program_counter } => program_counter,
         MachineExit::PushRefused { .. } => {
             u32::try_from(mutator.heap.activation_program_counter(innermost))
                 .expect("internal: a program counter fits 32 bits")
@@ -10057,6 +10098,7 @@ fn profile_exit(
         MachineExit::DeadRegister { .. } => (ProfileKind::Exit(ProfileExit::DeadRegister), None),
         MachineExit::Trap { .. } => (ProfileKind::Exit(ProfileExit::Trap), None),
         MachineExit::BudgetSpent { .. } => (ProfileKind::Exit(ProfileExit::BudgetSpent), None),
+        MachineExit::EdenFull { .. } => (ProfileKind::Exit(ProfileExit::EdenFull), None),
         MachineExit::Returned { .. } => {
             unreachable!("internal: a return is answered before the exit is decoded")
         }
@@ -10154,7 +10196,8 @@ struct ExitCircumstances {
 /// Whether `exit` counts against its body's exit budget (`count_exit`):
 /// an exit at an instruction and a refused push do, unless what refused
 /// it says nothing of the code; no other exit -- a poll, a trap, a
-/// return, a budget's run-out -- does.
+/// return, a budget's run-out, an allocation that found eden full --
+/// does.
 #[cfg(ns_jit)]
 fn exit_counts(exit: stubs::MachineExit, circumstances: ExitCircumstances) -> bool {
     use stubs::MachineExit;
@@ -14330,6 +14373,7 @@ mod cross_assembly_tests {
             closure_values,
             values_of_parameters,
             culls,
+            builtin_classes,
         } = entries;
         let offsets = [
             getters,
@@ -14344,6 +14388,7 @@ mod cross_assembly_tests {
             closure_values,
             values_of_parameters,
             culls,
+            builtin_classes,
         ]
         .into_iter()
         .flatten()

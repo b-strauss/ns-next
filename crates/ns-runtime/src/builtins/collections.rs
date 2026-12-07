@@ -364,6 +364,41 @@ fn element_at_put<'gc>(
     Some(Ok(value))
 }
 
+/// Whether `Array new:` sent to `receiver` with the size `size` takes a
+/// case its inlined allocation does not take (`Node::NewArray`, the row's
+/// stub): a receiver other than the kernel's `Array`, or a size that is
+/// no `SmallInteger` from 0 to `MAX_INLINE_ARRAY_ELEMENTS`. A cold path
+/// that decides the send records it at the send's site
+/// (`InlineCaches::note_decline`), so that no copy speculates there on
+/// the case the program already left; a full eden is no such case.
+pub(crate) fn allocation_declines_inline<'gc>(
+    heap: &Heap<'gc>,
+    receiver: Value<'gc>,
+    size: Option<Value<'gc>>,
+) -> bool {
+    let array = receiver
+        .as_object()
+        .is_some_and(|class| heap.class_builtin(class) == Some(BuiltinClass::Array));
+    let inline_size = size
+        .and_then(|size| size.as_small_integer())
+        .and_then(|size| usize::try_from(size).ok())
+        .is_some_and(|size| size <= crate::heap::Heap::MAX_INLINE_ARRAY_ELEMENTS);
+    !(array && inline_size)
+}
+
+/// `allocate`'s value for machine code's mirror method leaf, which has
+/// recorded a decline at its own send already: `None` for a decline or
+/// an error, which the interpreter runs again.
+#[cfg(ns_jit)]
+pub(crate) fn allocate_for_machine_code<'gc>(
+    mutator: &mut Mutator<'gc>,
+    receiver: Value<'gc>,
+    selector: Symbol,
+    arguments: Arguments<'_, 'gc>,
+) -> Option<Value<'gc>> {
+    allocate(mutator, receiver, selector, arguments)?.ok()
+}
+
 /// `Array new: size`: an array of `size` `nil`s. Its subject is the class
 /// the forwarder runs in, which is only ever `Array` itself -- §3.2's
 /// metaclasses are flat, so no subclass inherits `new:` -- and anything
@@ -458,6 +493,24 @@ pub(crate) fn execute<'gc>(
             leaf_step(element_at_put(mutator, receiver, selector, arguments))
         }
         CollectionPrimitive::Allocate => {
+            // The interpreter's send is a cold path that decides an `Array
+            // new:`: a case the inlined allocation does not take is
+            // recorded at the send. Machine code's mirror method leaf
+            // records at its own send and calls `allocate_for_machine_code`.
+            // A mirror send of the row -- `execute_sent`, `send_inlined`,
+            // their twins for machine code, a future seen through -- comes
+            // here too with the reported selector `new:`; the only one, in
+            // `Array class>>new:`, stands before that method's one cached
+            // `new:` send, the `super new:` of its failure block, in
+            // straight-line code, so the stored program counter never names
+            // that send, and a wrong bit would only send `new:`.
+            if allocation_declines_inline(
+                &mutator.heap,
+                receiver,
+                arguments.try_get(&mutator.heap, 0),
+            ) {
+                crate::interpreter::inline_cache::note_declined_interpreted_send(mutator, selector);
+            }
             leaf_step(allocate(mutator, receiver, selector, arguments))
         }
         CollectionPrimitive::CopyRange => {

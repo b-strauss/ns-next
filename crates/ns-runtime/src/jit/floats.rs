@@ -40,10 +40,33 @@ pub(crate) struct FloatRegisters {
     pub(crate) spare: Register,
 }
 
+/// Where `emit` goes for the cases the row's leaf decides instead.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Declines {
+    /// Every case but a full eden: an operand the operation does not
+    /// take, or an answer it does not compute.
+    pub(crate) operand: Label,
+    /// A result to box with eden without room under its limit: the
+    /// operand's decline again for a row's stub, the exit that is no
+    /// trap for optimized code's node (`stubs::ExitKind::EdenFull`).
+    pub(crate) eden_full: Label,
+}
+
+impl Declines {
+    /// Every case to `label`, as a row's stub declines every case to its
+    /// leaf.
+    pub(crate) fn all_to(label: Label) -> Self {
+        Declines {
+            operand: label,
+            eden_full: label,
+        }
+    }
+}
+
 /// Emits `operation`: reads `registers.receiver` and, for a binary
 /// operation, `registers.argument`, both kept, and leaves the answer in
-/// `registers.result`; or jumps to `decline` for every case the row's
-/// leaf decides instead, having written nothing -- eden's top
+/// `registers.result`; or jumps to one of `declines` for every case the
+/// row's leaf decides instead, having written nothing -- eden's top
 /// included -- but `registers.result` and `registers.spare`. Clobbers
 /// `registers.spare`, the float scratch registers
 /// (`Roles::float_scratch`), the idiom scratch register and the flags.
@@ -51,8 +74,9 @@ pub(crate) fn emit(
     macro_assembler: &mut MacroAssembler,
     operation: FloatOperation,
     registers: FloatRegisters,
-    decline: Label,
+    declines: Declines,
 ) {
+    let decline = declines.operand;
     let roles = macro_assembler.roles();
     let spare = macro_assembler.temporary(registers.spare);
     let registers = FloatRegisters { spare, ..registers };
@@ -75,13 +99,13 @@ pub(crate) fn emit(
         FloatOperation::Arithmetic {
             operation,
             receiver,
-        } => arithmetic(macro_assembler, operation, receiver, registers, decline),
+        } => arithmetic(macro_assembler, operation, receiver, registers, declines),
         FloatOperation::Compare {
             comparison,
             receiver,
         } => compare(macro_assembler, comparison, receiver, registers, decline),
         FloatOperation::SquareRoot => {
-            unary(macro_assembler, registers, decline, |assembler, value| {
+            unary(macro_assembler, registers, declines, |assembler, value| {
                 assembler.float_square_root(value, value);
             })
         }
@@ -89,22 +113,22 @@ pub(crate) fn emit(
             macro_assembler,
             Rounding::TowardNegative,
             registers,
-            decline,
+            declines,
         ),
         FloatOperation::Ceiling => {
             round(
                 macro_assembler,
                 Rounding::TowardPositive,
                 registers,
-                decline,
+                declines,
             );
         }
         FloatOperation::Truncated => {
-            round(macro_assembler, Rounding::TowardZero, registers, decline)
+            round(macro_assembler, Rounding::TowardZero, registers, declines)
         }
-        FloatOperation::Rounded => rounded(macro_assembler, registers, decline),
-        FloatOperation::Negated => sign(macro_assembler, Sign::Flip, registers, decline),
-        FloatOperation::Absolute => sign(macro_assembler, Sign::Clear, registers, decline),
+        FloatOperation::Rounded => rounded(macro_assembler, registers, declines),
+        FloatOperation::Negated => sign(macro_assembler, Sign::Flip, registers, declines),
+        FloatOperation::Absolute => sign(macro_assembler, Sign::Clear, registers, declines),
         FloatOperation::IsNaN => classify(macro_assembler, Class::NaN, registers, decline),
         FloatOperation::IsFinite => classify(macro_assembler, Class::Finite, registers, decline),
         FloatOperation::IsInfinite => {
@@ -114,7 +138,7 @@ pub(crate) fn emit(
         FloatOperation::IntegerAsFloat => {
             let [value, ..] = roles.float_scratch;
             small_integer_to_float(macro_assembler, registers.receiver, value, spare, decline);
-            macro_assembler.float_result(value, registers.result, spare, decline);
+            macro_assembler.float_result(value, registers.result, spare, declines.eden_full);
         }
     }
 }
@@ -148,8 +172,9 @@ fn arithmetic(
     operation: FloatArithmetic,
     receiver: FloatReceiver,
     registers: FloatRegisters,
-    decline: Label,
+    declines: Declines,
 ) {
+    let decline = declines.operand;
     let [left, right, _] = macro_assembler.roles().float_scratch;
     let spare = registers.spare;
     match receiver {
@@ -183,7 +208,7 @@ fn arithmetic(
     macro_assembler
         .assembler()
         .float_arithmetic(operation, left, right);
-    macro_assembler.float_result(left, registers.result, spare, decline);
+    macro_assembler.float_result(left, registers.result, spare, declines.eden_full);
 }
 
 /// The orderings and `=`. Two `Float`s compare as IEEE 754 doubles, the
@@ -379,7 +404,7 @@ fn compare_mixed(
 fn unary(
     macro_assembler: &mut MacroAssembler,
     registers: FloatRegisters,
-    decline: Label,
+    declines: Declines,
     operation: impl FnOnce(
         &mut ns_assembler::Assembler<super::macro_assembler::Encoding>,
         FloatRegister,
@@ -391,10 +416,10 @@ fn unary(
         value,
         registers.spare,
         FloatOperand::Float,
-        decline,
+        declines.operand,
     );
     operation(macro_assembler.assembler(), value);
-    macro_assembler.float_result(value, registers.result, registers.spare, decline);
+    macro_assembler.float_result(value, registers.result, registers.spare, declines.eden_full);
 }
 
 /// `floor`, `ceiling` and `truncated`: the receiver rounded to an
@@ -404,9 +429,9 @@ fn round(
     macro_assembler: &mut MacroAssembler,
     rounding: Rounding,
     registers: FloatRegisters,
-    decline: Label,
+    declines: Declines,
 ) {
-    unary(macro_assembler, registers, decline, |assembler, value| {
+    unary(macro_assembler, registers, declines, |assembler, value| {
         assembler.float_round(rounding, value, value);
     });
 }
@@ -417,7 +442,7 @@ fn round(
 /// receiver less its truncation is its fraction, and `t + 1` and `t - 1`
 /// arise only below 2^52, where they are doubles. `-0.4` answers `-0.0`,
 /// `t`'s sign, as `f64::round` does.
-fn rounded(macro_assembler: &mut MacroAssembler, registers: FloatRegisters, decline: Label) {
+fn rounded(macro_assembler: &mut MacroAssembler, registers: FloatRegisters, declines: Declines) {
     let [value, truncated, constant] = macro_assembler.roles().float_scratch;
     let spare = registers.spare;
     macro_assembler.load_float(
@@ -425,7 +450,7 @@ fn rounded(macro_assembler: &mut MacroAssembler, registers: FloatRegisters, decl
         value,
         spare,
         FloatOperand::Float,
-        decline,
+        declines.operand,
     );
     let assembler = macro_assembler.assembler();
     let (round_up, round_down, result) = (assembler.label(), assembler.label(), assembler.label());
@@ -451,7 +476,7 @@ fn rounded(macro_assembler: &mut MacroAssembler, registers: FloatRegisters, decl
     load_constant(assembler, 1.0);
     assembler.float_arithmetic(FloatArithmetic::Subtract, truncated, constant);
     assembler.bind(result);
-    macro_assembler.float_result(truncated, registers.result, spare, decline);
+    macro_assembler.float_result(truncated, registers.result, spare, declines.eden_full);
 }
 
 /// What `negated` and `abs` do to the sign bit.
@@ -472,7 +497,7 @@ fn sign(
     macro_assembler: &mut MacroAssembler,
     change: Sign,
     registers: FloatRegisters,
-    decline: Label,
+    declines: Declines,
 ) {
     let layout = Heap::machine_layout();
     let [value, ..] = macro_assembler.roles().float_scratch;
@@ -487,7 +512,7 @@ fn sign(
         value,
         spare,
         FloatOperand::Float,
-        decline,
+        declines.operand,
     );
     let assembler = macro_assembler.assembler();
     assembler.move_from_float(spare, value);
@@ -498,7 +523,7 @@ fn sign(
     }
     assembler.rotate_right(spare, 1);
     assembler.move_to_float(value, spare);
-    macro_assembler.box_float(value, registers.result, spare, decline);
+    macro_assembler.box_float(value, registers.result, spare, declines.eden_full);
     let assembler = macro_assembler.assembler();
     assembler.jump(done);
     assembler.bind(small);
@@ -613,7 +638,7 @@ mod tests {
 
     use ns_assembler::FloatArithmetic;
 
-    use super::{FloatRegisters, emit};
+    use super::{Declines, FloatRegisters, emit};
     use crate::builtins::numbers::tower::{self, Operand};
     use crate::heap::machine_words::MachineWord;
     use crate::heap::{Heap, Immediate, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, is_small_float_bits};
@@ -630,7 +655,7 @@ mod tests {
     /// words it wrote.
     const UNWRITTEN: u64 = 0xDEAD_BEEF;
 
-    /// A boxed `Float`'s header, as `Heap::set_float_class` makes it.
+    /// A boxed `Float`'s header, as `Heap::set_float_header` makes it.
     fn float_header() -> u64 {
         let layout = Heap::machine_layout();
         FLOAT_GUARD
@@ -926,7 +951,7 @@ mod tests {
     /// One operation's body, run on operand after operand: the receiver
     /// in frame register 0, the argument in 1, the answer stored into 2,
     /// the operands' registers into 3 and 4, and an exit at 1, or an exit
-    /// at 2 for the decline; eden a few
+    /// at 2 for an operand's decline and at 3 for a full eden's; eden a few
     /// words, its limit `limit_words` past its start.
     struct Harness {
         machine: Machine,
@@ -938,6 +963,7 @@ mod tests {
 
     const ANSWERED: MachineExit = MachineExit::Reexecute { program_counter: 1 };
     const DECLINED: MachineExit = MachineExit::Reexecute { program_counter: 2 };
+    const EDEN_FULL: MachineExit = MachineExit::Reexecute { program_counter: 3 };
 
     impl Harness {
         fn new(operation: FloatOperation, limit_words: u64) -> Harness {
@@ -955,9 +981,15 @@ mod tests {
             let guard_index = usize::try_from(layout.small_float_index).expect("small");
             machine.set_machine_word(MachineWord::ImmediateGuard(guard_index), FLOAT_GUARD);
             machine.set_machine_word(MachineWord::FloatHeader, float_header());
-            machine.set_machine_word(MachineWord::FloatClass, FLOAT_CLASS);
+            machine.set_machine_word(
+                MachineWord::BuiltinClassWord(crate::types::BuiltinClass::Float),
+                FLOAT_CLASS,
+            );
             let body = machine.body(|macro_assembler| {
-                let decline = macro_assembler.assembler().label();
+                let declines = Declines {
+                    operand: macro_assembler.assembler().label(),
+                    eden_full: macro_assembler.assembler().label(),
+                };
                 macro_assembler.load_frame_register(receiver, 0);
                 macro_assembler.load_frame_register(argument, 1);
                 let registers = FloatRegisters {
@@ -966,13 +998,15 @@ mod tests {
                     result,
                     spare,
                 };
-                emit(macro_assembler, operation, registers, decline);
+                emit(macro_assembler, operation, registers, declines);
                 macro_assembler.store_frame_register(2, result);
                 macro_assembler.store_frame_register(3, receiver);
                 macro_assembler.store_frame_register(4, argument);
                 macro_assembler.exit(ExitKind::Reexecute, 1);
-                macro_assembler.assembler().bind(decline);
+                macro_assembler.assembler().bind(declines.operand);
                 macro_assembler.exit(ExitKind::Reexecute, 2);
+                macro_assembler.assembler().bind(declines.eden_full);
+                macro_assembler.exit(ExitKind::Reexecute, 3);
             });
             Harness {
                 machine,
@@ -1007,8 +1041,8 @@ mod tests {
 
         /// Whether `word`, an answer, is the value of `double`: its
         /// `SmallFloat64` word in the range, else a boxed `Float` just
-        /// placed at eden's start with `FloatHeader`, `FloatClass` and its
-        /// bits, eden's top moved past it.
+        /// placed at eden's start with `FloatHeader`, the `Float` class's
+        /// word and its bits, eden's top moved past it.
         fn holds_double(&self, word: u64, double: f64) -> bool {
             match Immediate::small_float(double) {
                 Some(immediate) => word == immediate.bits() && self.cursor[0] == self.start(),
@@ -1123,9 +1157,10 @@ mod tests {
         }
     }
 
-    /// A result outside the `SmallFloat64` range with eden full declines,
-    /// eden's top and its words untouched, so that the leaf allocates; one
-    /// inside it needs no room.
+    /// A result outside the `SmallFloat64` range with eden full declines
+    /// to the full eden's label, not the operands', eden's top and its
+    /// words untouched, so that the leaf allocates; one inside it needs no
+    /// room.
     #[test]
     fn a_float_boxed_with_eden_full_declines_having_written_nothing() {
         let mut objects = Objects {
@@ -1142,7 +1177,7 @@ mod tests {
             let huge = objects.word(Number::Float(1e300));
             let small = objects.word(Number::Float(1.5));
             let (exit, _) = harness.run(huge, small);
-            assert_eq!(exit, DECLINED, "{operation:?}");
+            assert_eq!(exit, EDEN_FULL, "{operation:?}");
             assert_eq!(harness.cursor[0], harness.start());
             assert!(harness.eden.iter().all(|word| *word == UNWRITTEN));
             let (exit, answer) = harness.run(small, small);

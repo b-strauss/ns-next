@@ -43,6 +43,8 @@
 use ns_memory::SharedWords;
 use std::sync::atomic::Ordering;
 
+use crate::types::BuiltinClass;
+
 /// How many immediates there are: `nil`, `false`, `true`, a `SmallInteger`
 /// and a `Float`, the indexes `Value::immediate_index` answers.
 pub(crate) const IMMEDIATE_COUNT: usize = 5;
@@ -53,17 +55,22 @@ const IMMEDIATE_CLASSES: usize = 4;
 /// Where the first `ImmediateGuard` word lies.
 const IMMEDIATE_GUARDS: usize = IMMEDIATE_CLASSES + IMMEDIATE_COUNT;
 
+/// Where the first `BuiltinClassWord` lies: past every word before it.
+const BUILTIN_CLASSES: usize = 37;
+
 /// The words of the area. Every word's index is fixed: the fieldless words
 /// 0 to 3, the immediates' classes 4 to 8 and their guards 9 to 13, the
 /// next generation 14, the callee's receiver and class 15 and 16, the
 /// application id table's address and bound 17 and 18, the objects
-/// machine code allocated 19, an `Array`'s class word and header 20 and
-/// 21, the callee's kind 22, a closure's class word and header 23 and 24,
-/// a frame object's 25 and 26, the code table's epoch 27, the machine
-/// entry table's bound 28, the callee closure and whether it counts 29
-/// and 30, a future's class word and header 31 and 32, the unpointed
-/// budget 33, the deopt stress mode's countdown 34, a boxed `Float`'s
-/// class word and header 35 and 36, the rest free for the later stages.
+/// machine code allocated 19, a byte `String`'s header 20, an `Array`'s
+/// header 21, the callee's kind 22, a closure's class word and header 23
+/// and 24, a frame object's 25 and 26, the code table's epoch 27, the
+/// machine entry table's bound 28, the callee closure and whether it
+/// counts 29 and 30, a future's class word and header 31 and 32, the
+/// unpointed budget 33, the deopt stress mode's countdown 34, a wide
+/// `String`'s header 35, a boxed `Float`'s header 36, and the builtin
+/// classes 37 to 74, in `BuiltinClass::ALL`'s order; the rest are free
+/// for the later stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MachineWord {
     /// Not zero while the run loop's next safepoint must take its slow
@@ -125,14 +132,18 @@ pub(crate) enum MachineWord {
     /// rather than a call, so that the heap's counts stay the
     /// interpreter's.
     MachineAllocations,
-    /// The kernel's `Array` class object, as the class word of an object
-    /// stores it: rewritten after every scavenge, compaction and move, as
-    /// `ImmediateClass` is.
-    ArrayClass,
     /// The header word of an `Array` of no words, guarding on its
     /// application's dispatch id: an allocation in machine code adds its
     /// word count (`Heap::machine_word_count_bits`).
     ArrayHeader,
+    /// The header word of a byte `String` of no words and no unused
+    /// units (`Format::Bytes`), guarding on `String`'s dispatch id: a
+    /// concatenation in machine code adds its word count and the unused
+    /// units of its last word (`MacroAssembler::concatenate_strings`).
+    ByteStringHeader,
+    /// The header word of a wide `String` of no words and no unused units
+    /// (`Format::ThirtyTwoBit`), as `ByteStringHeader` is a byte one's.
+    WideStringHeader,
     /// The kind tag of the frame the initializer leaf decided, shifted to
     /// where a flags word holds it (`Heap::hand_machine_initializer`):
     /// what the callee's prologue adds to its flags word, since an
@@ -140,8 +151,8 @@ pub(crate) enum MachineWord {
     /// as (`jit::sends::prologue`). Read only right after it was written,
     /// as `CalleeReceiver` is.
     CalleeKind,
-    /// The kernel's `Closure` class object, as `ArrayClass` holds the
-    /// `Array` class: the class word of a closure `MakeClosure` makes in
+    /// The kernel's `Closure` class object, as `BuiltinClassWord` holds
+    /// a builtin class: the class word of a closure `MakeClosure` makes in
     /// machine code (`jit::closures`).
     ClosureClass,
     /// The header word of a closure of no words, as `ArrayHeader` is an
@@ -172,7 +183,7 @@ pub(crate) enum MachineWord {
     /// (`Roles::callee_counted`), handed over as `CalleeClosure` is.
     CalleeCounted,
     /// The kernel-private `FutureImplementation` class object, as
-    /// `ArrayClass` holds the `Array` class: what `ResolveFuture` in
+    /// `BuiltinClassWord` holds a builtin class: what `ResolveFuture` in
     /// machine code compares a value's class word with, and the class word
     /// of a future `MakeFuture` makes there (`jit::closures`).
     FutureClass,
@@ -201,16 +212,21 @@ pub(crate) enum MachineWord {
     /// the next (`JitState::invalidation_due_for_stress`).
     /// Unread outside the two modes.
     DeoptCountdown,
-    /// The kernel's `Float` class object, as `ArrayClass` holds the
-    /// `Array` class: the class word of a boxed `Float` machine code
-    /// makes for a result outside the `SmallFloat64` range
-    /// (`MacroAssembler::box_float`).
-    FloatClass,
     /// The whole header word of a boxed `Float` -- guarding on `Float`'s
     /// application, of format `SixtyFourBit`, its class word and one
     /// field after it -- as `Heap::allocate_float` writes it: a boxed
     /// `Float`'s size never varies, so no count is added to it.
     FloatHeader,
+    /// The builtin class object of that kind, as the class word of an
+    /// object stores it: rewritten after every scavenge, compaction and
+    /// move, as `ImmediateClass` is (`Heap::set_builtin_classes`). What a
+    /// builtin class's accessor answers in machine code
+    /// (`MacroAssembler::load_builtin_class`), the `Array` class an
+    /// allocation of an `Array` writes, and the `Float` class a boxed
+    /// `Float`'s. The closure's, the frame object's and the future's class
+    /// words stay apart, since what their setters record decides more than
+    /// the class (`set_reification_classes`, `set_future_class`).
+    BuiltinClassWord(BuiltinClass),
 }
 
 /// What `MachineWord::UnpointedBudget` holds: negative, and far enough
@@ -241,7 +257,7 @@ impl MachineWord {
             MachineWord::ApplicationIds => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 3,
             MachineWord::ApplicationIdRows => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 4,
             MachineWord::MachineAllocations => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 5,
-            MachineWord::ArrayClass => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 6,
+            MachineWord::ByteStringHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 6,
             MachineWord::ArrayHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 7,
             MachineWord::CalleeKind => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 8,
             MachineWord::ClosureClass => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 9,
@@ -256,17 +272,19 @@ impl MachineWord {
             MachineWord::FutureHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 18,
             MachineWord::UnpointedBudget => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 19,
             MachineWord::DeoptCountdown => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 20,
-            MachineWord::FloatClass => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 21,
+            MachineWord::WideStringHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 21,
             MachineWord::FloatHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 22,
+            MachineWord::BuiltinClassWord(class) => BUILTIN_CLASSES + class as usize,
         }
     }
 }
 
 /// The words the area holds: `MachineWord`'s, and room for the words the
 /// later stages put here, so that adding one moves none.
-pub(super) const WORD_COUNT: usize = 40;
+pub(super) const WORD_COUNT: usize = 80;
 
-const _: () = assert!(MachineWord::FloatHeader.index() < WORD_COUNT);
+const _: () = assert!(MachineWord::FloatHeader.index() < BUILTIN_CLASSES);
+const _: () = assert!(BUILTIN_CLASSES + BuiltinClass::ALL.len() <= WORD_COUNT);
 
 /// The area. One per heap, created with it and never replaced; a clone
 /// is another handle to the same words, which the activation stack keeps
@@ -351,7 +369,7 @@ impl MachineWords {
     #[cfg(any(ns_jit, test))]
     #[expect(
         clippy::cast_possible_truncation,
-        reason = "an index lies below `WORD_COUNT`, 40"
+        reason = "an index lies below `WORD_COUNT`, 80"
     )]
     pub(crate) fn offset(word: MachineWord) -> i32 {
         const BYTES_PER_WORD: i32 = 8;
@@ -385,8 +403,9 @@ mod tests {
         offsets.push(MachineWords::offset(MachineWord::ApplicationIds));
         offsets.push(MachineWords::offset(MachineWord::ApplicationIdRows));
         offsets.push(MachineWords::offset(MachineWord::MachineAllocations));
-        offsets.push(MachineWords::offset(MachineWord::ArrayClass));
         offsets.push(MachineWords::offset(MachineWord::ArrayHeader));
+        offsets.push(MachineWords::offset(MachineWord::ByteStringHeader));
+        offsets.push(MachineWords::offset(MachineWord::WideStringHeader));
         offsets.push(MachineWords::offset(MachineWord::CalleeKind));
         offsets.push(MachineWords::offset(MachineWord::ClosureClass));
         offsets.push(MachineWords::offset(MachineWord::ClosureHeader));
@@ -400,11 +419,16 @@ mod tests {
         offsets.push(MachineWords::offset(MachineWord::FutureHeader));
         offsets.push(MachineWords::offset(MachineWord::UnpointedBudget));
         offsets.push(MachineWords::offset(MachineWord::DeoptCountdown));
-        offsets.push(MachineWords::offset(MachineWord::FloatClass));
         offsets.push(MachineWords::offset(MachineWord::FloatHeader));
+        for class in BuiltinClass::ALL {
+            offsets.push(MachineWords::offset(MachineWord::BuiltinClassWord(class)));
+        }
         offsets.sort_unstable();
         offsets.dedup();
-        assert_eq!(offsets.len(), 27 + 2 * IMMEDIATE_COUNT);
+        assert_eq!(
+            offsets.len(),
+            27 + 2 * IMMEDIATE_COUNT + BuiltinClass::ALL.len()
+        );
     }
 
     #[test]

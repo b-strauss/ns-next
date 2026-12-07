@@ -2221,6 +2221,133 @@ fn sizes_and_string_elements_call_no_leaf() {
     assert_eq!(run_answer(SIZES_AND_STRING_ELEMENTS, true), interpreted);
 }
 
+/// `Array new: 10` two thousand turns, each Array read back: the size
+/// the row's stub allocates inline.
+const ARRAY_NEW: &str = indoc! {"
+    class ArrayNew = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          array ::= nil.
+        |
+        1 to: 2000 do: [:index |
+          array:: Array new: 10.
+          array at: 3 put: index.
+          sum:: sum + (array at: 3) + array size.
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// `Array new:` sent in a loop run in machine code: the row's stub
+/// allocates the Array inline, so that neither the mirror method leaf
+/// nor the leaf stub's `act` is called after the loop's bodies are
+/// compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn array_new_calls_no_leaf() {
+    let profile = profile_of(ARRAY_NEW, |_| {});
+    let calls = mirror_method_calls(&profile, "arrayClass:new:ifFail:");
+    assert!(
+        calls < 50,
+        "the leaf of arrayClass:new:ifFail: was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let calls = act_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf stub's act was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(ARRAY_NEW, false);
+    assert_eq!(interpreted, 2000 * 2001 / 2 + 2000 * 10);
+    assert_eq!(run_answer(ARRAY_NEW, true), interpreted);
+}
+
+/// `,` of a byte String and a wide one two thousand turns, each result
+/// read back: Strings the row's stub concatenates inline.
+const STRING_CONCATENATION: &str = indoc! {"
+    class StringConcatenation = Object new () (
+      public run = (
+        |
+          sum ::= 0.
+          text ::= nil.
+        |
+        1 to: 2000 do: [:index |
+          text:: 'abc' , 'ΩΣ'.
+          sum:: sum + text size + (text at: 4).
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// `,` sent in a loop run in machine code: the row's stub concatenates
+/// the Strings inline, so that neither the mirror method leaf nor the
+/// leaf stub's `act` is called after the loop's bodies are compiled.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn string_concatenation_calls_no_leaf() {
+    let profile = profile_of(STRING_CONCATENATION, |_| {});
+    let calls = mirror_method_calls(&profile, "string:concatenate:ifFail:");
+    assert!(
+        calls < 50,
+        "the leaf of string:concatenate:ifFail: was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let calls = act_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf stub's act was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(STRING_CONCATENATION, false);
+    // 5 + Ω, two thousand times.
+    assert_eq!(interpreted, 2000 * (5 + 937));
+    assert_eq!(run_answer(STRING_CONCATENATION, true), interpreted);
+}
+
+/// `Array`, `String` and `Float` sent from a program class, two thousand
+/// turns: each is `Object`'s accessor, whose fast path is the builtin
+/// class (`MethodFastPath::BuiltinClass`).
+const BUILTIN_CLASSES: &str = indoc! {"
+    class BuiltinClasses = Object new () (
+      same: left as: right = (
+        ^left == right ifTrue: [1] ifFalse: [0].
+      )
+
+      public run = (
+        |
+          sum ::= 0.
+        |
+        1 to: 2000 do: [:index |
+          sum:: sum + (Array new: 1) size + (same: String as: Float) + (same: Float as: Float)
+              + (same: Array as: Array).
+        ].
+        ^sum.
+      )
+    )
+"};
+
+/// A builtin class's accessor sent in a loop run in machine code: its
+/// stub loads the class from the machine words, so that the leaf stub's
+/// `act` is called only before the loop's bodies are compiled.
+// spec: vm.machine.stub-acts-as-interpreter
+#[test]
+fn builtin_class_accessors_call_no_leaf() {
+    let profile = profile_of(BUILTIN_CLASSES, |_| {});
+    let calls = act_calls(&profile);
+    assert!(
+        calls < 50,
+        "the leaf stub's act was called {calls} times: {:?}",
+        counted(&profile.events)
+    );
+    let interpreted = run_answer(BUILTIN_CLASSES, false);
+    assert_eq!(interpreted, 2000 * 3);
+    assert_eq!(run_answer(BUILTIN_CLASSES, true), interpreted);
+}
+
 /// The `SmallInteger` bit operations, `\\` and `abs`, two thousand turns:
 /// `Integer`'s `bitAnd:`, `bitOr:`, `bitXor:`, `<<`, `>>`, `\\` and
 /// `abs` each have a mirror row for their fast path, and each call here
