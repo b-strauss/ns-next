@@ -984,10 +984,10 @@ fn act_on_a_site_slot(
 /// changed nothing, so that the stub refuses the call and the interpreter
 /// runs the send -- but for `Array new:` of a case its inlined allocation
 /// does not take, which sets the site's declined bit, writing the sender's
-/// frame header for the while it records and releasing it after
-/// (`materialize::sender_leaf_frame`). Its own leaf rather than the leaf stub's, since the
-/// cell already decided the target: nothing of the send's lookup is made
-/// again.
+/// frame header for as long as it records and releasing it after
+/// (`materialize::sender_leaf_frame`). Its own leaf rather than the leaf
+/// stub's, since the cell already decided the target: nothing of the
+/// send's lookup is made again.
 fn mirror_method(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     let [callee_address, row, return_address] = arguments;
     mutator.jit.statistics.act_leaf_calls += 1;

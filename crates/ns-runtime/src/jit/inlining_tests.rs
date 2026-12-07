@@ -2270,11 +2270,11 @@ fn allocations_and_sends_of(
 /// interpreter's first send, before the body is compiled; the mirror
 /// method leaf's recording is `tests/jit.rs`'s
 /// `a_site_that_declined_the_inline_allocation_takes_no_trap`, whose
-/// optimized run fails without it -- and a copy that speculates sends `new:` there rather than
-/// allocating in a node that would trap on the size the program already
-/// gave it, its plan declining the row as not expressed, as
-/// `--print-inlining` lists it; a site that never declined is still
-/// allocated inline.
+/// optimized run fails without it -- and a copy that speculates sends
+/// `new:` there rather than allocating in a node that would trap on the
+/// size the program already gave it, its plan declining the row as not
+/// expressed, as `--print-inlining` lists it; a site that never declined
+/// is still allocated inline.
 // spec: vm.machine.feedback-decides-layout
 // spec: vm.machine.row-stub-as-leaf
 #[test]

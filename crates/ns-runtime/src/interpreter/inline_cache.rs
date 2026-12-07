@@ -3520,7 +3520,11 @@ pub(crate) fn note_declined_send(
 /// making: the innermost activation's, at the program counter `vm::invoke`
 /// stored before it decided the send. A leaf reached any other way -- a
 /// host's send, a mirror's `sendTo:` -- finds no send of `selector` there
-/// and records nothing.
+/// and records nothing; a mirror send of the row, whose reported selector
+/// is `new:`, does too, since the one in `Array class>>new:` stands before
+/// its method's only cached `new:` send in straight-line code
+/// (`collections::execute`'s `Allocate` arm), and a wrong bit would only
+/// send `new:`.
 #[cold]
 #[inline(never)]
 pub(crate) fn note_declined_interpreted_send(mutator: &mut Mutator<'_>, selector: Symbol) {

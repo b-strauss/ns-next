@@ -497,6 +497,13 @@ pub(crate) fn execute<'gc>(
             // new:`: a case the inlined allocation does not take is
             // recorded at the send. Machine code's mirror method leaf
             // records at its own send and calls `allocate_for_machine_code`.
+            // A mirror send of the row -- `execute_sent`, `send_inlined`,
+            // their twins for machine code, a future seen through -- comes
+            // here too with the reported selector `new:`; the only one, in
+            // `Array class>>new:`, stands before that method's one cached
+            // `new:` send, the `super new:` of its failure block, in
+            // straight-line code, so the stored program counter never names
+            // that send, and a wrong bit would only send `new:`.
             if allocation_declines_inline(
                 &mutator.heap,
                 receiver,

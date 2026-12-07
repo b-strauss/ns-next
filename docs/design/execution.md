@@ -13519,9 +13519,10 @@ new:` -- the interpreter's send (the row's leaf, `collections::execute`,
 reading the send at the top activation) and the row stub's fallback to
 the mirror method leaf (`jit::leaves`'s `mirror_method`, which finds its
 site from the call's return address and the sending scope's frame and
-allocates through `collections::allocate_for_machine_code`) -- sets the site's declined bit for every case the node would trap on,
-a class other than the kernel's `Array` or a size that is no
-`SmallInteger` from 0 to 253 (`collections::allocation_declines_inline`,
+allocates through `collections::allocate_for_machine_code`) -- sets the
+site's declined bit for every case the node would trap on, a class other
+than the kernel's `Array` or a size that is no `SmallInteger` from 0 to
+253 (`collections::allocation_declines_inline`,
 `InlineCaches::note_decline`), one store beside the leaf's own work; a
 full eden sets nothing, being no failed speculation. The bit is kept,
 cleared and slid as the trapped bit is, read into the snapshot's
@@ -13531,14 +13532,15 @@ is sent `new:` and `--print-inlining` says so. The row stub's fast path,
 the node and the interpreter's mirror fast path are unchanged, the test
 standing in the row's own arm. No cell names the leaf stub for the row
 -- `jit::stub_entry` names its stub -- and `inline_cache::act_at`
-asserts it in a debug build, since the leaf stub would not record. A size past 253 that the program gives a site only after a
-copy inlining it was compiled still traps once there, and the copy's
-recompile sends `new:`. Without the bit, DeltaBlue's `Vector>>growTo:`
--- inlined into the `append:` copies for `Som`'s `Vector` and for
-`DeltaBlue`'s `Plan` -- trapped on its first growth past 253, the shared
-trapped bit made the `Plan` copy's first trap count as a repeat, and its
-retirement sent every `Vector` slot read on a `Plan` through the leaf
-stub until the copy came back.
+asserts it in a debug build, since the leaf stub would not record. A
+size past 253 that the program gives a site only after a copy inlining
+it was compiled still traps once there, and the copy's recompile sends
+`new:`. Without the bit, DeltaBlue's `Vector>>growTo:` -- inlined into
+the `append:` copies for `Som`'s `Vector` and for `DeltaBlue`'s `Plan`
+-- trapped on its first growth past 253, the shared trapped bit made the
+`Plan` copy's first trap count as a repeat, and its retirement sent
+every `Vector` slot read on a `Plan` through the leaf stub until the
+copy came back.
 
 Open: [issue 64](../issues/0064-an-inlined-loop-conditions-non-boolean-path-keeps.md),
 an inlined loop condition's non-Boolean path keeps its exit;
