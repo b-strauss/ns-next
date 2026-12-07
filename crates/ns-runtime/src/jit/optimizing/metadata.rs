@@ -510,6 +510,11 @@ fn replay(
                     destination_register,
                     value,
                     ..
+                }
+                | Node::NewArray {
+                    destination_register,
+                    value,
+                    ..
                 } => replay.interpreter[usize::from(*destination_register)] = Some(*value),
                 // An inlined callee's frame is laid over the registers, or
                 // left there: neither frame's value is one the replay

@@ -366,6 +366,23 @@ pub(crate) enum Node {
         argument: Option<ValueId>,
         fallback: Option<BlockId>,
     },
+    /// `Array new:` inlined, at the send at `program_counter`: a new Array
+    /// of as many `nil`s as `size` says, bumped in eden as the row's stub
+    /// allocates it (`MacroAssembler::allocate_nil_array`), when `class`
+    /// is the kernel's `Array` and `size` a `SmallInteger` from 0 to
+    /// `MAX_INLINE_ARRAY_ELEMENTS`. It runs no Newspeak code and calls
+    /// nothing. Its decline -- any other class object or size, an eden
+    /// with no room under its limit, every case the row's leaf decides --
+    /// goes to `fallback`, the block of the send, or, for `None`, a trap
+    /// that runs the send again, by `IntegerBinary`'s rule.
+    NewArray {
+        program_counter: u32,
+        destination_register: u16,
+        value: ValueId,
+        class: ValueId,
+        size: ValueId,
+        fallback: Option<BlockId>,
+    },
     /// A customized copy's read of the receiver's field at
     /// `absolute_index` (`LoadOwnSlot`, `ReturnSlotIfFilled`): the
     /// `own_index` offset by the entered application's own slot base,
@@ -660,6 +677,7 @@ impl Node {
             | Node::Receiver { value }
             | Node::IntegerBinary { value, .. }
             | Node::FloatOperation { value, .. }
+            | Node::NewArray { value, .. }
             | Node::OwnSlotLoad { value, .. }
             | Node::CurrentClass { value, .. }
             | Node::FieldLoad { value, .. }
@@ -712,6 +730,7 @@ impl Node {
             | Node::FieldStore { .. }
             | Node::ClassOf { .. }
             | Node::BuiltinClass { .. }
+            | Node::NewArray { .. }
             | Node::IndexedLoad {
                 kind: LoadKind::Element(IndexedKind::Array),
                 ..
@@ -734,6 +753,11 @@ impl Node {
                 ..
             }
             | Node::FloatOperation {
+                program_counter,
+                fallback: None,
+                ..
+            }
+            | Node::NewArray {
                 program_counter,
                 fallback: None,
                 ..
@@ -776,6 +800,7 @@ impl Node {
             | Node::Copy { .. }
             | Node::IntegerBinary { .. }
             | Node::FloatOperation { .. }
+            | Node::NewArray { .. }
             | Node::OwnSlotLoad { .. }
             | Node::Frame { .. }
             | Node::CurrentClass { .. }
@@ -819,6 +844,7 @@ impl Node {
                 [Some(*left), *right].into_iter().flatten().collect()
             }
             Node::IdentityCompare { left, right, .. } => vec![*left, *right],
+            Node::NewArray { class, size, .. } => vec![*class, *size],
             Node::FloatOperation {
                 receiver, argument, ..
             } => [Some(*receiver), *argument].into_iter().flatten().collect(),
@@ -835,13 +861,13 @@ impl Node {
     }
 
     /// The block the node's failure goes to, if it goes to one rather
-    /// than to a trap or nowhere: an integer fast path's fallback, or a
-    /// float operation's.
+    /// than to a trap or nowhere: an integer fast path's fallback, a
+    /// float operation's or an Array allocation's.
     pub(crate) fn fallback(&self) -> Option<BlockId> {
         match self {
-            Node::IntegerBinary { fallback, .. } | Node::FloatOperation { fallback, .. } => {
-                *fallback
-            }
+            Node::IntegerBinary { fallback, .. }
+            | Node::FloatOperation { fallback, .. }
+            | Node::NewArray { fallback, .. } => *fallback,
             _ => None,
         }
     }

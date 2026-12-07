@@ -385,6 +385,9 @@ fn node_position(node: &Node, scope: ScopeId) -> Option<(ScopeId, u32)> {
         | Node::FloatOperation {
             program_counter, ..
         }
+        | Node::NewArray {
+            program_counter, ..
+        }
         | Node::IdentityCompare {
             program_counter, ..
         }
@@ -916,6 +919,31 @@ impl Emitter<'_> {
                 let target = defined_in(*value);
                 Self::float_operation(body, *operation, receiver, argument, target, declined);
             }
+            Node::NewArray {
+                program_counter,
+                value,
+                class,
+                size,
+                fallback,
+                ..
+            } => {
+                let (class, size) = (
+                    self.register_of(*class, use_position),
+                    self.register_of(*size, use_position),
+                );
+                // The decline goes where a float operation's goes.
+                let declined = match fallback {
+                    Some(fallback) => {
+                        Self::shift_to(body, 0);
+                        self.labels[fallback.index()]
+                    }
+                    None => {
+                        let scope = self.graph.block(block_id).scope;
+                        self.trap_out_of_line(body, use_position, *program_counter, scope, None)
+                    }
+                };
+                Self::new_array(body, class, size, defined_in(*value), declined);
+            }
             // Its registers are the callee's: what the sender held there
             // is never stored.
             Node::Overlay { .. } => {}
@@ -1221,6 +1249,33 @@ impl Emitter<'_> {
         floats::emit(macro_assembler, operation, registers, declined);
         if let Some(target) = target {
             macro_assembler.move_register(target, registers.result);
+        }
+    }
+
+    /// A new Array of as many `nil`s as `size` says, if `class` is the
+    /// kernel's `Array` (`Node::NewArray`), into `target`, if any, or a
+    /// jump to `declined` having written nothing a value is held in: it
+    /// allocates in the integer temporaries no value is allocated to, the
+    /// operands read where they are, since `allocate_nil_array` keeps
+    /// both. The Array is made whether or not its value is read, since a
+    /// decline is the leaf's to decide.
+    fn new_array(
+        body: &mut BodyAssembler,
+        class: Register,
+        size: Register,
+        target: Option<Register>,
+        declined: Label,
+    ) {
+        let macro_assembler = &mut body.macro_assembler;
+        let temporaries = macro_assembler.roles().integer_temporaries();
+        let result = macro_assembler.temporary(temporaries.left);
+        let scratch = [
+            macro_assembler.temporary(temporaries.right),
+            macro_assembler.temporary(temporaries.remainder),
+        ];
+        macro_assembler.allocate_nil_array(class, size, result, scratch, declined);
+        if let Some(target) = target {
+            macro_assembler.move_register(target, result);
         }
     }
 

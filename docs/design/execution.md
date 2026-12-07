@@ -13709,7 +13709,14 @@ on 2026-12-03, the profile's findings, Task 6); and a `SmallInteger`'s
 a `SmallInteger`'s arm (`plan::expressed`), since `>>`'s row is a
 `LargeInteger`'s too, emitted by the idiom the row stubs and the
 `IntegerBinary` instruction run (`MacroAssembler::small_integer_operation`),
-every case the stub leaves to the leaf a trap (Task 7). A node with a check is
+every case the stub leaves to the leaf a trap (Task 7); and `Array new:`
+(`Node::NewArray`), its class the `Array` accessor's `Node::BuiltinClass`
+where that is inlined too, allocated in eden by the idiom the row stub of
+`arrayClass:new:ifFail:` runs (`MacroAssembler::allocate_nil_array`):
+`nil`s of a `SmallInteger` size from 0 to 253 for the kernel's `Array`,
+every other class object and size and an eden without room a trap that
+runs `new:` again in the interpreter, whose leaf allocates the Array or
+raises its error. A node with a check is
 laid out only in a copy that speculates, at a site that never trapped
 (`build::Laying::expressed`);
 each trap runs the send again, whose error the interpreter raises.

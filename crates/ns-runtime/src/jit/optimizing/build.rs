@@ -819,6 +819,8 @@ enum Expressed {
     IndexedSize(SizedKind),
     /// `at:put:`.
     IndexedStore(IndexedKind),
+    /// `Array new:`.
+    NewArray,
     /// `SmallInteger` arithmetic or comparison.
     Integer(IntegerOperation),
     /// A `SmallInteger` row's bit operation, `\\` or `abs`.
@@ -1939,6 +1941,7 @@ fn expressed_primitive(
         (Primitive::String(StringPrimitive::ElementAt), 1) => {
             Expressed::IndexedLoad(LoadKind::CodePoint)
         }
+        (Primitive::Collection(CollectionPrimitive::Allocate), 1) => Expressed::NewArray,
         _ if let Some(operation) = row => Expressed::IntegerRow(operation),
         (Primitive::Integer(integer), 1) => Expressed::Integer(match integer {
             IntegerPrimitive::Add => IntegerOperation::Add,
@@ -3586,6 +3589,18 @@ impl<'flat> Builder<'flat> {
                     program_counter,
                 });
                 argument(1)
+            }
+            Expressed::NewArray => {
+                let value = self.new_value(None);
+                self.blocks[block].nodes.push(Node::NewArray {
+                    program_counter,
+                    destination_register: always.destination,
+                    value,
+                    class: receiver,
+                    size: argument(0),
+                    fallback: None,
+                });
+                value
             }
             Expressed::Integer(operation) => {
                 let value = self.new_value(None);

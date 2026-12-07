@@ -5572,6 +5572,60 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A loop that makes an Array of 10 through `make:` until its 1500th
+/// turn, and then asks for one of `turned` -- one past the sizes machine
+/// code allocates, or a negative one, whose `ArgumentError` the loop
+/// counts with its description's size. The size is computed, never
+/// branched on, so that no conditional's trap stands in for the
+/// allocation's.
+fn array_sizes_turning_into(turned: i64) -> String {
+    let step = turned - 10;
+    formatdoc! {"
+        class Subject = Object new () (
+          make: size = (
+            ^(Array new: size) size.
+          )
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 0.
+            |
+            [index < 2000] whileTrue: [
+              | size = 10 + (index // 1500 * {step}). |
+              sum:: sum + ([make: size] on: Error do: [:error | 1000 + error description size]).
+              index:: index + 1.
+            ].
+            ^sum.
+          )
+        ) : ()
+    "}
+}
+
+ns_runtime::for_each_lowering! {
+    /// An Array allocation whose size turns past the bound machine code
+    /// allocates, or negative, after its copy was installed traps,
+    /// running `new:` again in the interpreter, whose leaf allocates the
+    /// Array or raises the error: every run answers what the
+    /// interpreter's does. The size past the bound raises nothing, so
+    /// that its trap is the allocation's alone.
+    // spec: vm.machine.row-stub-as-leaf
+    fn an_array_new_node_s_trap_deoptimizes_exactly(lowering) {
+        for (turned, least) in [(300, 1500 * 10 + 500 * 300), (-1, 1500 * 10 + 500 * 1000)] {
+            let source = array_sizes_turning_into(turned);
+            let (compiled, statistics, _) = run_optimize_stressed(&source, lowering, true, 3);
+            let (interpreted, _, _) = run_optimize_stressed(&source, lowering, false, 3);
+            assert_eq!(compiled, interpreted, "turned into {turned}");
+            assert!(interpreted[0] >= least, "turned into {turned}: {interpreted:?}");
+            if lowering == Lowering::Optimized && !a_stress_mode_is_on() {
+                assert!(
+                    statistics.traps >= 1,
+                    "turned into {turned}, an Array allocation trapped: {statistics:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A public setter sent a thousand times from a compiled loop, of field
 /// 0 and of a field holding Arrays: its cell names the setter stub, which
 /// stores through the inline barrier.

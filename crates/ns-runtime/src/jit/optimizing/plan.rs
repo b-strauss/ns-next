@@ -335,8 +335,8 @@ pub(crate) enum AlwaysInlined {
     LazyGetter { field: u32 },
     /// A leaf the graph expresses: `SmallInteger` arithmetic and
     /// comparison, `==`, `class`, `Array`'s and `ByteArray`'s `at:`
-    /// and `at:put:`, the float rows, and `Value>>=` for `nil`, `true` and
-    /// `false` (`expressed`).
+    /// and `at:put:`, `Array new:`, the float rows, and `Value>>=` for
+    /// `nil`, `true` and `false` (`expressed`).
     Primitive(Primitive),
 }
 
@@ -365,6 +365,7 @@ impl AlwaysInlined {
                 | Primitive::String(StringPrimitive::ElementAt) => "indexed",
                 Primitive::Collection(CollectionPrimitive::Size)
                 | Primitive::String(StringPrimitive::Size) => "size",
+                Primitive::Collection(CollectionPrimitive::Allocate) => "new-array",
                 Primitive::Integer(_) | Primitive::AnyInteger(AnyIntegerPrimitive::ShiftRight) => {
                     "integer"
                 }
@@ -937,7 +938,9 @@ fn returns_otherwise(snapshot: &Snapshot) -> bool {
 
 /// Whether the graph expresses the leaf `primitive` inline for a
 /// receiver of `receiver`: a `SmallInteger` fast path, `==`, `class`, an
-/// indexed access, or a row machine code computes a float operation of
+/// indexed access, `Array new:` -- whose row only the kernel's `Array`
+/// reaches, a class side being inherited by no subclass -- or a row
+/// machine code computes a float operation of
 /// (`FloatOperation::of_primitive`) -- a `SmallInteger` receiver's mixed one only
 /// for a `SmallInteger`, since `Number`'s `/` is every number's whose
 /// class does not override it, whose operation would always decline --
@@ -972,7 +975,7 @@ fn expressed(primitive: Primitive, receiver: &ReceiverFacts) -> bool {
             )
             | Primitive::Bytes(BytePrimitive::ElementAt | BytePrimitive::ElementAtPut)
             | Primitive::String(StringPrimitive::Size | StringPrimitive::ElementAt)
-            | Primitive::Collection(CollectionPrimitive::Size)
+            | Primitive::Collection(CollectionPrimitive::Size | CollectionPrimitive::Allocate)
     );
     integer_or_other
         || match FloatOperation::of_primitive(primitive) {

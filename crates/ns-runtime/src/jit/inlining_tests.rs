@@ -2063,6 +2063,120 @@ fn a_builtin_class_accessor_is_expressed() {
     assert_eq!(sends, 0, "nothing is sent");
 }
 
+/// `make` answers `Array new: 10`, and `run` sums the sizes of the
+/// Arrays it makes in a loop.
+const ARRAY_NEW: &str = indoc! {"
+    class Subject usingPlatform: platform = Value new () (
+      make = (
+        ^Array new: 10
+      )
+      public run = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < 3000] whileTrue: [
+          sum:: sum + make size.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+    )
+"};
+
+/// `Array new:` is expressed in a copy that speculates: the graph of
+/// `make` allocates the Array in a node fed by the class's load, and
+/// sends nothing; a copy that speculates nothing, which never traps,
+/// sends it. The optimized code answers as the interpreter.
+// spec: vm.machine.row-stub-as-leaf
+#[test]
+fn array_new_is_expressed() {
+    use crate::jit::optimizing::Speculation;
+    use crate::jit::optimizing::graph::Node;
+    use crate::jit::optimizing::plan::{Limits, plan};
+    use crate::jit::optimizing::tree::SnapshotTree;
+    use crate::types::BuiltinClass;
+
+    let (mut interpreted, _, subject) = subject_of(ARRAY_NEW, false);
+    assert_eq!(send_for_integer(&mut interpreted, &subject, "run"), 30000);
+    let (mut interpreter, class, instance) = subject_of(ARRAY_NEW, true);
+    assert_eq!(send_for_integer(&mut interpreter, &instance, "run"), 30000);
+    let mut counts = |speculation: Speculation| {
+        interpreter.enter(|mutator| {
+            let code = crate::interpreter::method_code(
+                mutator,
+                &class,
+                MethodSide::Instance,
+                Symbol::intern("make"),
+            )
+            .expect("the method");
+            let base = mutator.caches.known_base(&code).expect("it ran");
+            let tree = SnapshotTree::take(
+                &code,
+                &mut mutator.heap,
+                &mutator.caches,
+                base,
+                None,
+                &Limits::STANDARD,
+            );
+            let planned = plan(&tree, speculation);
+            let graph = crate::jit::optimizing::build::build_inlined(&tree, &planned, speculation);
+            let nodes = || graph.blocks.iter().flat_map(|block| &block.nodes);
+            let classes: Vec<_> = nodes()
+                .filter_map(|node| match node {
+                    Node::BuiltinClass {
+                        value,
+                        class: BuiltinClass::Array,
+                    } => Some(*value),
+                    _ => None,
+                })
+                .collect();
+            // The program counters of `make`'s own sends each node
+            // stands for.
+            let allocations: Vec<u32> = nodes()
+                .filter_map(|node| match node {
+                    Node::NewArray {
+                        class,
+                        program_counter,
+                        ..
+                    } if classes.contains(class) => Some(*program_counter),
+                    _ => None,
+                })
+                .collect();
+            let sends: Vec<u32> = nodes()
+                .filter_map(|node| match node {
+                    Node::Frame {
+                        instruction,
+                        program_counter,
+                        ..
+                    } if instruction.argument_slots().is_some() => Some(*program_counter),
+                    _ => None,
+                })
+                .collect();
+            (allocations, sends)
+        })
+    };
+    let (allocations, sends) = counts(Speculation::Traps);
+    assert_eq!(
+        allocations.len(),
+        1,
+        "a speculating copy allocates the Array from the class's load"
+    );
+    assert!(
+        sends.is_empty(),
+        "a speculating copy sends nothing: {sends:?}"
+    );
+    let (cautious_allocations, cautious_sends) = counts(Speculation::None);
+    assert!(
+        cautious_allocations.is_empty(),
+        "a copy that speculates nothing allocates nothing itself"
+    );
+    assert!(
+        cautious_sends.contains(&allocations[0]),
+        "a copy that speculates nothing sends `new:`: {cautious_sends:?}"
+    );
+}
+
 /// `store:` stores a young `Array` into the `item` slot of `holder`
 /// through the setter its optimized copy inlines, which `run` compiles;
 /// `storeLast` stores one more, and `check` reads it back.

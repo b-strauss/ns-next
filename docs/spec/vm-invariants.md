@@ -3167,7 +3167,8 @@ shifting as 63 does, every bit but the sign out; `abs` of every receiver
 but the smallest `SmallInteger` -- so that a `LargeInteger` operand or
 result, a negative count, a zero divisor, every other argument and a
 future argument are the leaf's, which answers, raises or sees the future
-through; and `arrayClass:new:ifFail:`'s stub only for a receiver that is
+through; and `arrayClass:new:ifFail:`'s stub, and the inlined
+allocation that expresses it, only for a receiver that is
 the kernel's `Array` class object itself -- the one class object whose
 builtin is `Array`'s, so that comparing the word is the leaf's test of
 the builtin -- and a `SmallInteger` size from 0 to 253, an Array whose
