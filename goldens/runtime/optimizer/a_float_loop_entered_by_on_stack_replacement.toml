@@ -1,4 +1,4 @@
-rules = ["vm.machine.switch-into-optimized-code", "vm.machine.back-into-optimized-code", "vm.machine.raw-area"]
+rules = ["vm.machine.switch-into-optimized-code", "vm.machine.raw-area"]
 stdout = '''
 150000.0
 1.0000000000446106e+300

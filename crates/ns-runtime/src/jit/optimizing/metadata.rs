@@ -1055,6 +1055,12 @@ pub(crate) fn entry_facts(
         ) {
             refused = true;
         }
+        // A `Float64` the code holds nowhere past the poll is restored by
+        // no one, and its words, never clean, are read by no one: a frame
+        // need hold nothing of it.
+        if graph.is_float(polled.value) && polled.float.is_none() && polled.slot.is_none() {
+            continue;
+        }
         let mut registers: Vec<u16> = polled
             .bound
             .iter()
