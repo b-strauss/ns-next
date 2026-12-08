@@ -19,7 +19,10 @@ builder builds the steps after such a merge once per way in, up to the
 next frame node, an outside merge, a loop head or a fixed budget, where a
 way knows something a later node tests. It needs its design questions
 -- the budget, what counts as a benefit, loop-carried values -- and a plan
-of its own.
+of its own. It is planned together with keeping a value and its kind
+across a send where no send and no block can write its register -- stage
+5's repair for raw floats widened to tagged values -- since both recover
+what one cause loses, at a merge and at a frame node (issue 75's body).
 
 **Hot swap in the debugger, the second of hot swap's three batches** (batch B,
 [issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md), split with

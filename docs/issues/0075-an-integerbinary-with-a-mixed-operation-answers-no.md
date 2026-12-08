@@ -84,6 +84,29 @@ needs a count per way, which [issue
 47](0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md)
 does not plan yet; a fixed budget does without it.
 
+Widened with the user on 2026-12-08: the same planning takes a second
+shape of the cause, the loss at a frame node. After every send the graph
+does not inline, the builder reads every register back from its frame
+word as a new value of unknown kind (`State::unbind_all`), because the
+send may write the register -- by reference from a block, in its
+argument window, through the debugger. For a register no send and no
+block can write, that is a loss without a reason: the frame word is
+already a slot the collector traces and rewrites, so after the send it
+holds the same value, moved at most. Stage 5's repair (execution.md,
+"Numbers", decision 5) proves exactly that for a raw `Float64`
+(`represent::keeps`); widened to tagged values, the graph keeps one SSA
+value with its kind and facts across the send and only reloads its word.
+It keeps no handle across the node, needs no stack map and changes
+neither the collector nor the debugger -- a frame the debugger writes
+goes on interpreted (`r[vm.machine.written-frame-goes-on-interpreted]`),
+and a bulk forward's effect on a value's class and identity is the
+question to settle; a fact read from the heap, a field's value, stays
+invalid past the send. It would let kinds survive sends, take part of
+[issue 53](0053-a-fast-paths-merge-writes-back-and-reloads.md)'s
+write-backs away and let a loop with a send hoist what the send cannot
+touch. The splitting stage designs both shapes together: splitting
+recovers what a merge loses, the widened repair what a frame node loses.
+
 ### Where
 
 `IntegerBinary`'s `mixed` operation; `build.rs`'s `merge`, `edge_state`,
