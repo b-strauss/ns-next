@@ -713,11 +713,11 @@ fn fold_float_type_cases(graph: &mut Graph) -> bool {
 /// -- the copy's dependencies would name the guards of its type-cases and
 /// the scopes of its instructions -- and renumbers the rest in their
 /// order, so that a back edge stays one; a head whose back edges were all
-/// removed heads no loop; a block left one way in loses its phis, each
-/// use reading the value the way brings -- but a `Float64` phi whose input
-/// is tagged, defined instead by the checked conversion of that input --
-/// and each frame read past it of a register the way binds to a value its
-/// frame word does not hold reads that value instead
+/// removed heads no loop, its ways in converting what a `Float64` phi of
+/// it takes tagged as a loop's entry would; a block left one way in loses
+/// its phis, each use reading the value the way brings, and each frame
+/// read past it of a register the way binds to a value its frame word
+/// does not hold reads that value instead
 /// (`forward_unwritten_frame_reads`). The values the removed blocks
 /// defined stay in the value table, read by nothing, their block
 /// `BlockId::REMOVED`, so that a lookup of one fails and `verify` refuses
@@ -753,62 +753,6 @@ fn remove_unreachable_blocks(graph: &mut Graph) {
             remove_predecessor(graph, BlockId::of_index(index), predecessor);
         }
     }
-    // A block left one way in -- not its own -- needs no phi: each phi
-    // is the value that way brings, which every use reads instead, as a
-    // block of one way in is allocated. But a `Float64` phi of a loop
-    // whose back edges went, which took its tagged input from before the
-    // loop to its entry's conversion: the repair may have given its value
-    // to reads past a frame node that keeps it, where the tagged input no
-    // longer holds, so the value stays, defined by that conversion at the
-    // block's top, which traps at the head's instruction as the entry's
-    // would (`convert_loop_entries`).
-    let mut joined_no_more: HashMap<ValueId, ValueId> = HashMap::new();
-    let mut converted: Vec<(usize, Vec<Node>)> = Vec::new();
-    for (index, block) in graph.blocks.iter_mut().enumerate() {
-        if !reachable[index]
-            || block.predecessors.len() != 1
-            || block.predecessors[0].index() == index
-        {
-            continue;
-        }
-        let mut conversions = Vec::new();
-        for phi in block.phis.drain(..) {
-            let float = |value: ValueId| {
-                graph.values[value.index()].representation == Representation::Float64
-            };
-            if float(phi.value) && !float(phi.inputs[0]) {
-                conversions.push(Node::TaggedToFloat {
-                    program_counter: block.program_counter,
-                    value: phi.value,
-                    input: phi.inputs[0],
-                });
-                conversions.push(Node::Copy {
-                    destination_register: phi.register,
-                    source: phi.value,
-                });
-            } else {
-                joined_no_more.insert(phi.value, phi.inputs[0]);
-            }
-        }
-        if !conversions.is_empty() {
-            converted.push((index, conversions));
-        }
-    }
-    for (index, conversions) in converted {
-        let block = &mut graph.blocks[index];
-        let count = conversions.len();
-        // The conversions belong to the block's first step, whose
-        // instruction their trap runs again.
-        for (start, _) in &mut block.step_starts {
-            if *start > 0 {
-                *start += count;
-            }
-        }
-        block.nodes.splice(0..0, conversions);
-    }
-    if !joined_no_more.is_empty() {
-        remove_replaced_reads(graph, &joined_no_more);
-    }
     let mut renumbered = Vec::with_capacity(graph.blocks.len());
     let mut next = 0;
     for reached in &reachable {
@@ -842,11 +786,45 @@ fn remove_unreachable_blocks(graph: &mut Graph) {
             block
         })
         .collect();
+    let mut former_heads = Vec::new();
     for (index, block) in graph.blocks.iter_mut().enumerate() {
+        let was_head = block.loop_head;
         block.loop_head = block
             .predecessors
             .iter()
             .any(|predecessor| predecessor.index() >= index);
+        if was_head && !block.loop_head {
+            former_heads.push(index);
+        }
+    }
+    place_values(graph);
+    // A `Float64` phi of a loop whose back edges went took its tagged
+    // inputs from before the loop to the entry's conversion, which
+    // `convert_loop_entries` makes only at a loop's head; and the repair
+    // may have given its value to reads past a frame node that keeps it,
+    // where a tagged word does not hold. So its ways in convert those
+    // inputs now, as they would have into the loop, however many ways
+    // there are -- a conditional's arms both may lead to the head -- each
+    // trapping at the head's instruction as the entry's would. From the
+    // last back, so that a split moves only heads already converted.
+    for &head in former_heads.iter().rev() {
+        convert_entries_of(graph, head);
+    }
+    place_values(graph);
+    // A block left one way in -- not its own -- needs no phi: each phi
+    // is the value that way brings, which every use reads instead, as a
+    // block of one way in is allocated.
+    let mut joined_no_more: HashMap<ValueId, ValueId> = HashMap::new();
+    for (index, block) in graph.blocks.iter_mut().enumerate() {
+        if block.predecessors.len() != 1 || block.predecessors[0].index() == index {
+            continue;
+        }
+        for phi in block.phis.drain(..) {
+            joined_no_more.insert(phi.value, phi.inputs[0]);
+        }
+    }
+    if !joined_no_more.is_empty() {
+        remove_replaced_reads(graph, &joined_no_more);
     }
     place_values(graph);
     forward_unwritten_frame_reads(graph);
@@ -971,92 +949,98 @@ fn convert_loop_entries(graph: &mut Graph) {
     // From the last head back, so that the blocks a split inserts move
     // only heads already converted.
     for &head in heads.iter().rev() {
-        let head_id = BlockId::of_index(head);
-        let mut splits: Vec<(usize, BlockId, Vec<Node>)> = Vec::new();
-        let predecessors = graph.blocks[head].predecessors.clone();
-        for (position, predecessor) in predecessors.iter().enumerate() {
-            if predecessor.index() >= head {
-                continue;
-            }
-            let conversions: Vec<(usize, u16, ValueId)> = graph.blocks[head]
-                .phis
-                .iter()
-                .enumerate()
-                .filter(|(_, phi)| {
-                    graph.is_float(phi.value) && !graph.is_float(phi.inputs[position])
-                })
-                .map(|(index, phi)| (index, phi.register, phi.inputs[position]))
-                .collect();
-            if conversions.is_empty() {
-                continue;
-            }
-            let program_counter = graph.blocks[head].program_counter;
-            let mut nodes = Vec::with_capacity(conversions.len());
-            for (phi_index, register, input) in conversions {
-                let value = new_value(graph, Representation::Float64);
-                graph.blocks[head].phis[phi_index].inputs[position] = value;
-                nodes.push(Node::TaggedToFloat {
-                    program_counter,
-                    value,
-                    input,
-                });
-                // The phi's register goes into the loop bound to the input
-                // the phi takes, as the head assumes.
-                nodes.push(Node::Copy {
-                    destination_register: register,
-                    source: value,
-                });
-            }
-            // In place only where the way's block ends in a jump to the
-            // head alone -- a jump step, or the fall past a step that is
-            // done -- so that an exit there runs the head's first
-            // instruction with nothing of the block left undone: a lazy
-            // slot's return or a fast path's fallback to the head would
-            // leave before the conversion, or run on past a test not made.
-            let source = &graph.blocks[predecessor.index()];
-            if source.scope == graph.blocks[head].scope
-                && source.end == End::Jump(head_id)
-                && source.nodes.iter().all(|node| node.fallback().is_none())
-            {
-                graph.blocks[predecessor.index()].nodes.extend(nodes);
-            } else {
-                splits.push((position, *predecessor, nodes));
-            }
-        }
-        if splits.is_empty() {
+        convert_entries_of(graph, head);
+    }
+}
+
+/// `convert_loop_entries`'s work for the head at `head`: every way in
+/// from before it, a block laid out earlier, converts the tagged inputs
+/// its `Float64` phis take, the blocks a split inserts laid out right
+/// before it.
+fn convert_entries_of(graph: &mut Graph, head: usize) {
+    let head_id = BlockId::of_index(head);
+    let mut splits: Vec<(usize, BlockId, Vec<Node>)> = Vec::new();
+    let predecessors = graph.blocks[head].predecessors.clone();
+    for (position, predecessor) in predecessors.iter().enumerate() {
+        if predecessor.index() >= head {
             continue;
         }
-        let count = splits.len();
-        shift_blocks(graph, head, count);
-        let moved_head = BlockId::of_index(head + count);
-        let (scope, program_counter, taint_point) = {
-            let block = &graph.blocks[head];
-            (block.scope, block.program_counter, block.taint_point)
-        };
-        let mut inserted = Vec::with_capacity(count);
-        for (offset, (position, predecessor, nodes)) in splits.into_iter().enumerate() {
-            let split = BlockId::of_index(head + offset);
-            retarget(&mut graph.blocks[predecessor.index()], moved_head, split);
-            inserted.push((position, split));
-            graph.blocks.insert(
-                head + offset,
-                Block {
-                    scope,
-                    program_counter,
-                    taint_point,
-                    phis: Vec::new(),
-                    nodes,
-                    end: End::Jump(moved_head),
-                    predecessors: vec![predecessor],
-                    loop_head: false,
-                    step_starts: Vec::new(),
-                    end_is_step: false,
-                },
-            );
+        let conversions: Vec<(usize, u16, ValueId)> = graph.blocks[head]
+            .phis
+            .iter()
+            .enumerate()
+            .filter(|(_, phi)| graph.is_float(phi.value) && !graph.is_float(phi.inputs[position]))
+            .map(|(index, phi)| (index, phi.register, phi.inputs[position]))
+            .collect();
+        if conversions.is_empty() {
+            continue;
         }
-        for (position, split) in inserted {
-            graph.blocks[moved_head.index()].predecessors[position] = split;
+        let program_counter = graph.blocks[head].program_counter;
+        let mut nodes = Vec::with_capacity(conversions.len());
+        for (phi_index, register, input) in conversions {
+            let value = new_value(graph, Representation::Float64);
+            graph.blocks[head].phis[phi_index].inputs[position] = value;
+            nodes.push(Node::TaggedToFloat {
+                program_counter,
+                value,
+                input,
+            });
+            // The phi's register goes into the loop bound to the input
+            // the phi takes, as the head assumes.
+            nodes.push(Node::Copy {
+                destination_register: register,
+                source: value,
+            });
         }
+        // In place only where the way's block ends in a jump to the
+        // head alone -- a jump step, or the fall past a step that is
+        // done -- so that an exit there runs the head's first
+        // instruction with nothing of the block left undone: a lazy
+        // slot's return or a fast path's fallback to the head would
+        // leave before the conversion, or run on past a test not made.
+        let source = &graph.blocks[predecessor.index()];
+        if source.scope == graph.blocks[head].scope
+            && source.end == End::Jump(head_id)
+            && source.nodes.iter().all(|node| node.fallback().is_none())
+        {
+            graph.blocks[predecessor.index()].nodes.extend(nodes);
+        } else {
+            splits.push((position, *predecessor, nodes));
+        }
+    }
+    if splits.is_empty() {
+        return;
+    }
+    let count = splits.len();
+    shift_blocks(graph, head, count);
+    let moved_head = BlockId::of_index(head + count);
+    let (scope, program_counter, taint_point) = {
+        let block = &graph.blocks[head];
+        (block.scope, block.program_counter, block.taint_point)
+    };
+    let mut inserted = Vec::with_capacity(count);
+    for (offset, (position, predecessor, nodes)) in splits.into_iter().enumerate() {
+        let split = BlockId::of_index(head + offset);
+        retarget(&mut graph.blocks[predecessor.index()], moved_head, split);
+        inserted.push((position, split));
+        graph.blocks.insert(
+            head + offset,
+            Block {
+                scope,
+                program_counter,
+                taint_point,
+                phis: Vec::new(),
+                nodes,
+                end: End::Jump(moved_head),
+                predecessors: vec![predecessor],
+                loop_head: false,
+                step_starts: Vec::new(),
+                end_is_step: false,
+            },
+        );
+    }
+    for (position, split) in inserted {
+        graph.blocks[moved_head.index()].predecessors[position] = split;
     }
 }
 

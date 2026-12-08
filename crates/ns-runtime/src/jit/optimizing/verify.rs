@@ -99,11 +99,14 @@ pub(crate) enum Stage {
     /// The float operations and the `Float` constants are `Float64`s, the
     /// phis not chosen yet, or no longer: a fold or the repair changed
     /// their inputs, and they are chosen again next. A use may still read
-    /// a `Float64` that needs it tagged.
+    /// a `Float64` that needs it tagged, and a frame node's `kept` may be
+    /// stale: a fold changes what a register is bound to, and only the
+    /// repair decides every `kept` afresh.
     PhisPending,
     /// As `PhisPending`, the phis chosen: a `Float64` phi's every input is
     /// one, but on a way into a loop from before it, which its entry
     /// converts, and a tagged phi may take one, tagged on its way later.
+    /// A `kept` a fold made stale stays so until the repair runs again.
     PhisChosen,
     /// Every way into a `Float64` phi brings a `Float64`; a use may still
     /// read one that needs it tagged.
@@ -233,7 +236,11 @@ pub(crate) fn verify_at(graph: &Graph, stage: Stage) -> Result<(), VerifyError> 
     check_kinds(graph, &reachable)?;
     check_representations(graph, &reachable, stage)?;
     check_scopes(graph, &reachable)?;
-    let kept = check_kept(graph, &reachable, stage == Stage::PhisPending)?;
+    let kept = check_kept(
+        graph,
+        &reachable,
+        matches!(stage, Stage::PhisPending | Stage::PhisChosen),
+    )?;
     check_frame_lifetimes(graph, &reachable, &kept)
 }
 
@@ -276,11 +283,12 @@ pub(crate) fn kept_float(
 type KeptValues = HashMap<(usize, usize), ValueSet>;
 
 /// The values each frame node keeps, each register of its `kept` bound to
-/// a `Float64` the node may keep. Where `stale` says -- after a fold or
-/// the repair, before the repair decides every node's `kept` afresh -- a
-/// register a node keeps that is no longer bound to a `Float64` it may
-/// keep is no error but keeps nothing, so that a use reading past the
-/// node what it no longer keeps is refused as one read across it.
+/// a `Float64` the node may keep. Where `stale` says -- while the phis
+/// are chosen, folded and repaired, before the last repair decided every
+/// node's `kept` afresh -- a register a node keeps that is no longer bound
+/// to a `Float64` it may keep is no error but keeps nothing, so that a use
+/// reading past the node what it no longer keeps is refused as one read
+/// across it.
 fn check_kept(
     graph: &Graph,
     reachable: &dyn Fn(usize) -> bool,

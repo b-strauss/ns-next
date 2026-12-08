@@ -390,11 +390,20 @@ fn expect_ok(result: HostResult, what: &str) -> Root {
     }
 }
 
-/// The lines `source`'s `run` writes, and how many bodies the optimizing
-/// tier compiled meanwhile: optimized under the optimize stress mode where
-/// `optimized` says -- each body optimized at its first spend -- and
-/// otherwise interpreted.
-fn run(source: &str, optimized: bool) -> (Vec<String>, u64) {
+/// What the JIT did in a run that a test holds it to.
+struct Done {
+    optimized_bodies: u64,
+    eden_full_exits: u64,
+}
+
+/// The lines `source`'s `run` writes, and what the optimizing tier did
+/// meanwhile: optimized under the optimize stress mode where `optimized`
+/// says -- each body optimized at its first spend -- and otherwise
+/// interpreted. In a debug build eden asks for a scavenge past a few
+/// kilobytes, so that optimized code finds it full often and leaves by
+/// its exit for a full eden, a `Float`'s box (`Node::FloatToTagged`)
+/// among the allocations that do.
+fn run(source: &str, optimized: bool) -> (Vec<String>, Done) {
     let module = ns_syntax::parse(source).expect("the program parses");
     let resolved = ns_runtime::resolve(
         module,
@@ -415,6 +424,8 @@ fn run(source: &str, optimized: bool) -> (Vec<String>, u64) {
         #[cfg(debug_assertions)]
         interpreter.set_stress_step(false);
     }
+    #[cfg(debug_assertions)]
+    interpreter.set_scavenge_threshold(SMALL_EDEN);
     let class = interpreter.load_module(&resolved);
     let platform = interpreter.platform();
     let instance = expect_ok(
@@ -436,7 +447,25 @@ fn run(source: &str, optimized: bool) -> (Vec<String>, u64) {
         }
     });
     let lines = text.lines().map(str::to_owned).collect();
-    (lines, interpreter.jit_statistics().optimized_bodies)
+    let statistics = interpreter.jit_statistics();
+    let done = Done {
+        optimized_bodies: statistics.optimized_bodies,
+        eden_full_exits: statistics.eden_full_exits,
+    };
+    (lines, done)
+}
+
+/// The bytes eden holds before an allocation asks for a scavenge, in a
+/// debug build's runs.
+#[cfg(debug_assertions)]
+const SMALL_EDEN: usize = 4096;
+
+/// Whether the environment turns a stress mode on: several empty eden at
+/// every safepoint, or keep code from running long enough to fill it.
+fn a_stress_mode_is_on() -> bool {
+    std::env::vars_os().any(|(name, value)| {
+        name.to_string_lossy().starts_with("NS_NEXT_STRESS_") && !value.is_empty() && value != "0"
+    })
 }
 
 /// The source of the method a line of `lines` before `position` names,
@@ -458,7 +487,7 @@ fn method_at(lines: &[String], position: usize, sources: &[String]) -> String {
 fn generated_arithmetic_prints_alike_optimized_and_interpreted() {
     let (source, sources) = program();
     let (interpreted, _) = run(&source, false);
-    let (optimized, optimized_bodies) = run(&source, true);
+    let (optimized, done) = run(&source, true);
     if let Some(position) = (0..interpreted.len().max(optimized.len()))
         .find(|position| interpreted.get(*position) != optimized.get(*position))
     {
@@ -477,9 +506,17 @@ fn generated_arithmetic_prints_alike_optimized_and_interpreted() {
         .count();
     assert!(answered >= METHOD_COUNT, "{answered} answers");
     assert!(
-        optimized_bodies >= u64::try_from(METHOD_COUNT).expect("fits"),
-        "{optimized_bodies} bodies optimized"
+        done.optimized_bodies >= u64::try_from(METHOD_COUNT).expect("fits"),
+        "{} bodies optimized",
+        done.optimized_bodies
     );
+    // The exit for a full eden ran, the boxes of the stored floats among
+    // the allocations that take it (`jit.rs`'s
+    // `an_optimized_float_box_with_eden_full_exits_without_a_trap` pins the
+    // box's alone).
+    if cfg!(debug_assertions) && !a_stress_mode_is_on() {
+        assert!(done.eden_full_exits >= 1, "no exit for a full eden");
+    }
 }
 
 /// `body`, the body of `m: a with: b with: c`, sent twenty times with
@@ -554,7 +591,7 @@ fn a_read_past_a_merge_a_fold_left_one_way_in_takes_its_binding() {
     );
 }
 
-// spec: vm.machine.leaf-contract
+// spec: vm.machine.leaf-call-survivors
 // spec: vm.machine.float-rows-as-leaf
 #[test]
 fn a_float_stored_into_an_array_is_tagged_again_past_the_store() {

@@ -2879,6 +2879,22 @@ Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order)
 
+r[vm.machine.leaf-call-survivors]
+A value optimized code holds live across a leaf call -- a store's
+barrier -- is held, during the call, in a register the call preserves
+or, bound to a frame register, in that register's frame word, which the
+code stores it into before the call; a `Float64` in a float register the
+call preserves or in its raw slot. A value bound to no frame register,
+the tagging of a `Float64`, therefore never lives across a leaf call:
+the representations pass makes a tagging again past the call rather
+than reuse one made before it. The allocation refuses a value it can
+hold neither way, its assertion in `keep_across_leaf_call` stopping the
+compile, so that no value is read after the call from a register the
+call clobbered.
+
+Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
+[`runtime.slot.write`](runtime.md#r-runtime.slot.write)
+
 r[vm.machine.own-slot-access-guarded]
 Machine code's own-slot access compares the receiver's guard with the
 one its frame recorded, calls the cold check otherwise, and accesses a

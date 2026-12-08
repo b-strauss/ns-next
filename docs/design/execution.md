@@ -14798,18 +14798,18 @@ Oil's citations are to
    going back in at a poll, holds the phi's value tagged in its frame
    word: the entry's facts gain "a `Float`", checked as every fact is,
    a refusal retried a budget later, and the restore decodes it
-   (`metadata::entry_facts`, `poll_restores`). Built in the graph, not
-   yet in compiles: every value's `Representation`, the conversions
+   (`metadata::entry_facts`, `poll_restores`). Built, in every optimizing
+   compile (`optimizing::compile_planned`): every value's `Representation`, the conversions
    `Node::FloatToTagged` and `Node::TaggedToFloat` and the constant
    `Node::FloatConstant` (`graph.rs`), and the pass that chooses them
    (`represent::choose_representations`): the `Float64`s marked, the
    phis found optimistically, each type-case on a `Float64` folded to
    the arm of a `Float`'s guard (`Graph::float_guard`), its fall-through
    or its trap and the blocks no longer reached removed, their values
-   marked as no block's (`BlockId::REMOVED`) -- a loop head the removal
-   leaves one way in keeps a `Float64` phi whose input is tagged as the
-   checked conversion of that input at its top, since a read past a frame
-   node may have taken the phi's value, and a frame read past a merge
+   marked as no block's (`BlockId::REMOVED`) -- a head whose back edges
+   the removal took converts, on each of its ways in, the tagged inputs
+   its `Float64` phis take, as a loop's entry would, since a read past a
+   frame node may have taken a phi's value, and a frame read past a merge
    left one way in takes the value that way binds the register to,
    whose write-back on the way in the merge no longer makes
    (`forward_unwritten_frame_reads`) --, a loop's entry
@@ -14836,8 +14836,8 @@ Oil's citations are to
    `verify::check_representations` holds every graph to it, in a debug
    build after each step of the pass at the stage the step leaves the
    graph in (`verify::Stage`), so that the step that breaks a rule is
-   the one refused. Only the
-   tests run the pass until emission reads representations.
+   the one refused. Emission reads the representations: a `Float64`
+   lives in a float register or its raw slot (decisions 4 and 5).
 4. **Floats get a register class, every float register caller-saved in
    machine code.** The linear scan allocates `Float64` values in float
    registers beside the general ones, as Maglev's allocator
@@ -14862,8 +14862,9 @@ Oil's citations are to
    (`MacroAssembler::save_host_preserved_floats`) and their return and
    the exit stub restore them
    (`r[vm.machine.host-float-registers-preserved]`), measured in "What
-   saving the host's float registers moved"; nothing allocates a float
-   register yet.
+   saving the host's float registers moved"; the linear scan allocates
+   each `Float64` one of `Roles::float_allocatable`, or its raw slot
+   where none is free.
 5. **Across a send a `Float64` lives raw in the raw area, and the exit
    writes it.** A send the code did not inline stores a live `Float64`
    raw into its code's raw area and loads it after: its frame word is
