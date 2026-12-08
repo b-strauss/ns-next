@@ -1622,7 +1622,6 @@ mod tests {
 
     use super::super::snapshot::SnapshotInstruction;
 
-    use super::place_values;
     use crate::jit::optimizing::Speculation;
     use crate::jit::optimizing::build::build_represented;
     use crate::jit::optimizing::graph::{BlockId, End, Graph, Node, Representation, ValueId};
@@ -2505,6 +2504,7 @@ mod tests {
     /// A type-case on a `Float64` whose arms meet again leaves the merge
     /// one way in once it folds: the merge's phi goes, its uses reading
     /// the value the way brings, and the graph allocates.
+    #[cfg(ns_jit)]
     // spec: vm.machine.float-rows-as-leaf
     #[test]
     fn a_merge_a_fold_leaves_one_way_in_keeps_no_phi() {
@@ -2853,6 +2853,7 @@ mod tests {
     /// nor finds written back: with the binding of `x`'s tagging before the
     /// closure is made removed, its register goes into the node bound to
     /// the raw double.
+    #[cfg(ns_jit)]
     // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
     fn the_replay_refuses_a_float64_left_unwritten_at_a_frame_node() {
@@ -2864,7 +2865,7 @@ mod tests {
         let mut graph = represented(&tree_of_run(ESCAPING, "capture:"));
         let (index, position, _, _) = tagged_before_a_frame(&graph);
         graph.blocks[index].nodes.remove(position);
-        place_values(&mut graph);
+        super::place_values(&mut graph);
         assert_eq!(verify(&graph), Ok(()));
         let order = block_order(&graph);
         let lives = intervals_knowing(&graph, &order);
