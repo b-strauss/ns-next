@@ -146,7 +146,7 @@ pub(crate) fn build_represented(
     speculation: Speculation,
 ) -> Graph {
     let mut graph = build_inlined(tree, plan, speculation);
-    super::represent::choose_representations(&mut graph);
+    super::represent::choose_representations(&mut graph, speculation);
     debug_assert!(
         super::verify::verify(&graph).is_ok(),
         "internal: the represented graph is refused: {:?}",
@@ -2721,6 +2721,8 @@ impl<'flat> Builder<'flat> {
                 end: End::Frame,
                 predecessors,
                 loop_head,
+                step_starts: Vec::new(),
+                end_is_step: false,
             });
         }
     }
@@ -3211,9 +3213,18 @@ impl<'flat> Builder<'flat> {
         let target = shape.target.map(BlockId::of_index);
         let instructions = shape.instructions.clone();
         let mut end = None;
+        let scope = self.blocks[block].scope;
         for index in instructions {
+            let (step_scope, program_counter) = self.flat.taint_point(index);
+            if step_scope == scope {
+                let start = self.blocks[block].nodes.len();
+                self.blocks[block]
+                    .step_starts
+                    .push((start, program_counter));
+            }
             end = self.lower(block, index, &mut state, next, target);
         }
+        self.blocks[block].end_is_step = end.is_some();
         self.blocks[block].end = end.unwrap_or_else(|| {
             End::Jump(next.expect("internal: a block that does not stop goes on"))
         });

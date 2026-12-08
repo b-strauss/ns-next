@@ -14777,7 +14777,9 @@ Oil's citations are to
    speculating on its back edge only in a peeled loop (`:252-262`) and
    on an on-stack replacement's entry value by default (`:264-275`); Oil
    checks a float loop's variables once at its entry (`genFloatLoopEntry`,
-   `:42384-42412`). A frame switched into the copy at a loop's head, or
+   `:42384-42412`). An entry input known to be no `Float` -- a
+   constant `SmallInteger` or Boolean -- leaves the phi tagged, since its
+   check could never pass. A frame switched into the copy at a loop's head, or
    going back in at a poll, holds the phi's value tagged in its frame
    word: the entry's facts gain "a `Float`", checked as every fact is,
    a refusal retried a budget later, and the restore decodes it
@@ -14787,16 +14789,22 @@ Oil's citations are to
    `Node::FloatConstant` (`graph.rs`), and the pass that chooses them
    (`represent::choose_representations`): the `Float64`s marked, the
    phis found optimistically, each type-case on a `Float64` folded to
-   the arm of a `Float`'s guard (`Graph::float_guard`) or its
-   fall-through, a loop's entry input converted at the end of the way's
-   block where that block goes only to the loop's head in the head's
-   scope, otherwise in a block of its own laid out right before the
-   head, and a `Float64` tagged before the first use that needs a word,
-   the tagging reused wherever it dominates -- a frame node's read and a
-   return's register bound to the tagged word, a binding (`Node::Copy`)
-   taking either representation; `verify::check_representations` holds
-   every graph to it. Only the tests run the pass until emission reads
-   representations.
+   the arm of a `Float`'s guard (`Graph::float_guard`), its fall-through
+   or its trap and the blocks no longer reached removed, a loop's entry
+   input converted at the end of the way's block where that block goes
+   only to the loop's head in the head's scope, otherwise in a block of
+   its own laid out right before the head -- none under
+   `Speculation::None`, whose copy can never trap, so its phi stays
+   tagged -- and a `Float64` tagged before the first use that needs a
+   word, the tagging reused wherever it dominates -- a frame node's read
+   and a return's register bound to the tagged word, a binding
+   (`Node::Copy`) taking either representation. A tagging is placed at
+   the start of its use's step and its exit for a full eden runs that
+   step's instruction again, before which the step's leftover analysis
+   holds (`Block::step_starts`), never an instruction already done;
+   that exit is no trap, as a float operation's box is not.
+   `verify::check_representations` holds every graph to it. Only the
+   tests run the pass until emission reads representations.
 4. **Floats get a register class, every float register caller-saved in
    machine code.** The linear scan allocates `Float64` values in float
    registers beside the general ones, as Maglev's allocator

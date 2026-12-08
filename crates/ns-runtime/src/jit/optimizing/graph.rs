@@ -72,6 +72,9 @@ pub(crate) struct Graph {
     /// `None` for a graph made by hand, whose type-cases fold to their
     /// fall-through.
     pub(crate) float_guard: Option<DispatchId>,
+    /// Whether `represent::choose_representations` ran on the graph: until
+    /// it does, every value is tagged, a float operation's result too.
+    pub(crate) representations_chosen: bool,
 }
 
 /// One scope of a graph, where it lies in the physical frame
@@ -310,6 +313,18 @@ pub(crate) struct Block {
     /// head of a loop, whose phis were made before their back edges were
     /// seen.
     pub(crate) loop_head: bool,
+    /// Each step of the block's own scope the builder lowered into it: the
+    /// index of the step's first node, and the instruction before which
+    /// the step's leftover analysis holds (`Block::taint_point`'s rule) --
+    /// the instruction an exit taken anywhere inside the step runs again,
+    /// since nothing of the step is done before its last node. In order;
+    /// empty for a block made by hand or by a pass, whose exits run its
+    /// first instruction again.
+    pub(crate) step_starts: Vec<(usize, u32)>,
+    /// Whether the end is the last step's own -- a jump, a branch, a
+    /// return, a trap, a type-case -- rather than the fall into the next
+    /// block past a step that is done.
+    pub(crate) end_is_step: bool,
 }
 
 /// The value a register holds where control from several blocks meets:
@@ -829,8 +844,11 @@ impl Node {
     /// The program counter of the trap the node takes when its fast path
     /// fails, if it takes one: an integer fast path with no fallback, and
     /// every check of a callee always inlined, each of which runs the send
-    /// again. An allocation's exit for a full eden runs the send again
-    /// from the same interrupt point, its write-back the trap's.
+    /// again, and the checked conversion at a loop's entry. An
+    /// allocation's exit for a full eden -- a float operation's box, a new
+    /// Array's, a tagging's (`FloatToTagged`) -- runs its instruction again
+    /// from the same interrupt point, its write-back the trap's, but is no
+    /// trap: it counts nothing against the copy (`ExitKind::EdenFull`).
     pub(crate) fn trap(&self) -> Option<u32> {
         match self {
             Node::IntegerBinary {
@@ -1162,6 +1180,7 @@ impl Graph {
             arm_applications: Vec::new(),
             inlined_sites: 0,
             float_guard: None,
+            representations_chosen: false,
         };
         graph.find_phi_kinds();
         graph

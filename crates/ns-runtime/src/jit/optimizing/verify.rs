@@ -275,8 +275,10 @@ fn check_kinds(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), V
 }
 
 /// Every value is held as its definition makes it and as each of its uses
-/// takes it (`docs/design/execution.md`, "Numbers"): a `Float64` is defined
-/// by a float operation that answers a `Float`, a `Float` constant, the
+/// takes it (`docs/design/execution.md`, "Numbers"): before the
+/// representations are chosen every value is tagged; after, a float
+/// operation's result is a `Float64` exactly where it answers a `Float`.
+/// A `Float64` is defined by such an operation, a `Float` constant, the
 /// checked conversion at a loop's entry or a phi whose every input is one,
 /// and is of no known kind; it is read only by a float operation, which
 /// takes either representation, a binding, which emits nothing, the
@@ -311,7 +313,11 @@ fn check_representations(
             if let Some(value) = node.defined() {
                 let founded = match node {
                     Node::FloatOperation { operation, .. } => {
-                        operation.answers_float() || !float(value)
+                        if graph.representations_chosen {
+                            operation.answers_float() == float(value)
+                        } else {
+                            !float(value)
+                        }
                     }
                     Node::FloatConstant { .. } | Node::TaggedToFloat { .. } => float(value),
                     _ => !float(value),
@@ -688,6 +694,8 @@ mod tests {
             end,
             predecessors: predecessors.into_iter().map(BlockId).collect(),
             loop_head: false,
+            step_starts: Vec::new(),
+            end_is_step: false,
         }
     }
 

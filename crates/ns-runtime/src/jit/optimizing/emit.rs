@@ -1254,7 +1254,8 @@ impl Emitter<'_> {
             | Node::TaggedToFloat { .. }
             | Node::FloatConstant { .. } => {
                 unreachable!(
-                    "internal: no compile makes a representation's node until the                      representations pass runs in compiles"
+                    "internal: no compile makes a representation's node until the \
+                     representations pass runs in compiles"
                 )
             }
             Node::Frame {
