@@ -34,7 +34,18 @@ pub type Leaf<C> = fn(&mut C, [u64; 3]) -> u64;
 /// context's address, word 1 the shim's, word 2 the leaf table's, word 3
 /// the number of leaves; `CodeZone::enter` writes these four on every
 /// entry. Words 4 to 33 belong to the caller (`jit::stubs` defines them).
-pub const ENTRY_BLOCK_WORDS: usize = 34;
+/// Word 34 is the running leaf call's marker (`LEAF_MARKER_WORD`), which
+/// only the shim and `enter` write.
+pub const ENTRY_BLOCK_WORDS: usize = 35;
+
+/// The block word holding the address of a local of the running leaf
+/// shim, 0 before the entry's first leaf call: the frames machine code
+/// pushed lie above it and the leaf's own Rust frames below it, which
+/// bounds what `native_stack::machine_word` reads. A word of the block
+/// rather than a thread-local, so that the shim marks each leaf call with
+/// one store into a block it already reads; `EntryBlock::set` refuses it,
+/// so that no safe code can move the bound.
+pub(crate) const LEAF_MARKER_WORD: usize = ENTRY_BLOCK_WORDS - 1;
 
 /// The block machine code is entered with (`ENTRY_BLOCK_WORDS`), kept from
 /// one entry to the next, so that its caller writes a word only when what
@@ -73,10 +84,20 @@ impl EntryBlock {
     }
 
     /// Writes `word` at `index`. Panics on an index at or past
-    /// `ENTRY_BLOCK_WORDS`.
+    /// `ENTRY_BLOCK_WORDS`, and on `LEAF_MARKER_WORD`, which bounds what a
+    /// leaf may read of the native stack and so is the shim's alone.
     #[inline(always)]
     pub fn set(&self, index: usize, word: u64) {
+        assert!(
+            index != LEAF_MARKER_WORD,
+            "the leaf marker word is the shim's"
+        );
         self.words.get()[index].set(word);
+    }
+
+    /// Writes `word` at `index`, `LEAF_MARKER_WORD` included.
+    pub(crate) fn set_marker(&self, word: u64) {
+        self.words.get()[LEAF_MARKER_WORD].set(word);
     }
 
     /// The first word's address, its provenance exposed.
@@ -283,6 +304,7 @@ impl CodeZone {
         block.set(1, (leaf_shim::<C> as *const ()).expose_provenance() as u64);
         block.set(2, leaves.as_ptr().expose_provenance() as u64);
         block.set(3, leaves.len() as u64);
+        let entry_block = block;
         let block = block.as_mut_ptr();
         // The view's provenance, which `executable_address` exposed.
         let code = std::ptr::with_exposed_provenance::<()>(address);
@@ -293,11 +315,18 @@ impl CodeZone {
             unsafe { std::mem::transmute::<*const (), extern "C" fn(*mut u64) -> u64>(code) };
         // Every frame the code pushes lies below this local, which bounds
         // what a leaf may read of them (`native_stack::machine_word`).
+        // The block's leaf marker is put back when the code returns, for
+        // an entry this one runs inside of, from a leaf, with this block.
         let marker = 0u8;
-        let previous =
-            crate::native_stack::enter_at(std::ptr::from_ref(std::hint::black_box(&marker)).addr());
+        let previous_leaf = entry_block.get(LEAF_MARKER_WORD);
+        entry_block.set_marker(0);
+        let previous = crate::native_stack::enter_at(
+            std::ptr::from_ref(std::hint::black_box(&marker)).addr(),
+            entry_block.address(),
+        );
         let answer = code(block);
         crate::native_stack::leave_to(previous);
+        entry_block.set_marker(previous_leaf);
         std::hint::black_box(&marker);
         answer
     }
@@ -352,15 +381,20 @@ extern "C" fn leaf_shim<C>(block: *mut u64, leaf: u64, first: u64, second: u64, 
     let context = std::ptr::with_exposed_provenance_mut::<C>(word_as_address(context));
     // The frames machine code pushed lie above this local, the leaf's own
     // below it: `native_stack::machine_word` reads only between it and the
-    // entry's marker.
+    // entry's marker (`LEAF_MARKER_WORD`).
     let marker = 0u8;
-    let previous = crate::native_stack::leaf_called_at(
-        std::ptr::from_ref(std::hint::black_box(&marker)).addr(),
-    );
+    // SAFETY: the block's words, as above; the marker word is written by
+    // this shim and `enter` alone, which runs no Rust between its writes
+    // and the code.
+    unsafe {
+        block
+            .add(LEAF_MARKER_WORD)
+            .write(std::ptr::from_ref(std::hint::black_box(&marker)).addr() as u64);
+    }
     // SAFETY: the context pointer `enter` derived once from its `&mut C`,
     // which nothing else uses until the code returns (the argument above).
     let answer = function(unsafe { &mut *context }, [first, second, third]);
-    crate::native_stack::leaf_returned_to(previous);
+    std::hint::black_box(&marker);
     answer
 }
 

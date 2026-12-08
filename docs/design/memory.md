@@ -2957,7 +2957,12 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   them reads through `machine_word`: only between a marker of the
   running leaf shim and one of the innermost `CodeZone::enter`, so that
   no word of a Rust frame -- the leaf's own lie below the shim's marker
-  -- is ever read, whoever calls it.
+  -- is ever read, whoever calls it. The shim's marker is a word of the
+  entry block (`LEAF_MARKER_WORD`), one store into a block it already
+  reads at every leaf call, where two thread-local writes measured about
+  1% on the programs that call leaves most; `EntryBlock::set` refuses
+  that word, so that no safe code moves the bound, and `enter` puts it
+  back for an entry it runs inside of.
 
 Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
 `map_code` is an `unsafe fn` its safety section does not need, and two
