@@ -205,9 +205,12 @@ fn record_raw_floats(
     let Some(inlined) = inlined else {
         // A frame of optimized code whose point no site describes may hold
         // a mark in a register no description names
-        // (`Heap::clear_shadow_marks`); one of baseline code holds none,
-        // and an exit walks every compiled frame of its stretch, so its
-        // registers are not read through.
+        // (`Heap::clear_shadow_marks`). One of baseline code holds none in
+        // a register it reads before writing it; a mark a popped optimized
+        // callee left in its dead registers is nilled by the collector's
+        // pre-pass and by a divorce's copy. An exit walks every compiled
+        // frame of its stretch, so a baseline frame's registers are not
+        // read through.
         if optimized && !mutator.jit.raw_walk.scopes.contains(&offset) {
             mutator.jit.raw_walk.scopes.push(offset);
         }

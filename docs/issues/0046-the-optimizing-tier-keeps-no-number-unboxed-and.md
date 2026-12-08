@@ -174,8 +174,8 @@ Pinned by `verify::check_representations` after every step of the pass,
 the allocation's replay of raw slots, shadows and marks
 (`metadata::verify_allocation`), the representations' and the
 allocator's unit tests, the passes held to the plain ones they replaced
-(`the_passes_are_the_reference_passes_s`), the loop-entry goldens and
-`tests/number_differential.rs`, 240 generated methods over
+(`the_passes_are_the_reference_passes_step_by_step`), the loop-entry
+goldens and `tests/number_differential.rs`, 240 generated methods over
 `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed `Float` at the
 representations' bounds, optimized and interpreted.
 
@@ -186,15 +186,20 @@ geometric mean over twenty-five sources 8.64% faster;
 `bench_running_maximum` 2.1% faster; `bench_signal` 2.9%, Bounce and
 Richards 2.1%, Towers 1.0% and `bench_send` 0.7% slower with their
 builds apart. `bench_signal`'s was the exit's walk, which looked each
-frame up twice and cleared baseline frames of marks they never hold,
+frame up twice and cleared baseline frames of marks, which they hold
+in no register they read before writing it (a mark a popped frame left
+is dead, nilled by the collector's pre-pass and by a divorce's copy),
 fixed in `3149ee22`. Measured again at `3149ee22`, Richards, Bounce,
 Towers and `bench_send` are within noise of `master`; `bench_signal` and
 Havlak, separated in that sitting, are not slower once the executable's
 path varies, which alone moves `master`'s `bench_signal` between 17.5
 and 18.6 ms: over 24 builds a side, three layouts at eight path
 lengths, `bench_signal` is 0.44% faster (-0.9 to +0.4%) and Havlak
-0.07% slower (-1.5 to +2.2%), and neither `master`'s exit walk nor
-dropping the entry stubs' float saves moves either. CD's
+0.07% slower (-1.5 to +2.2%). Pooled over the path sweep, neither
+`master`'s exit walk nor dropping the entry stubs' float saves moves
+either; in layout a alone `master`'s walk took 0.55% off the branch's
+`bench_signal` (-1.0 to -0.1%) and the float saves nothing (+0.07%).
+CD's
 representations pass, 17.8 ms at `a9c97356` in a sitting of its own,
 took 7.8 ms at `70a3e425` and 5.5 ms at `1a8bf036` against the graph's
 build of 8.5 and 8.6 ms in one sitting

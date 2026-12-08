@@ -10077,7 +10077,9 @@ build a unless said otherwise:
   the walk runs in Rust (`materialize::walk_exit`). It looked up and
   upgraded every compiled frame's body, which the frame's
   materialization then did again. It also cleared every materialized
-  frame of shadow marks, baseline frames included, which hold none. A
+  frame of shadow marks, baseline frames included, which hold none in
+  a register they read before writing it -- a mark a popped frame left
+  is dead, nilled by the collector's pre-pass and by a divorce's copy. A
   run that signals exits through many baseline frames: about 3,800
   walks over 57,000 frames per run. The walk now finds each frame's
   call once and hands it on (`JitState::return_call`), and clears only
@@ -10197,8 +10199,8 @@ unwritten register (`represent::may_read_unwritten`), and each block's
 top is read from the leftover analysis once for every fixed point of
 the pass (`liveness::TopsCache`). A debug build holds the carried fixed
 point and the may analysis to the fresh computations, and
-`the_passes_are_the_reference_passes_s` holds the fold, the repair and
-both taggings to the plain passes they replaced.
+`the_passes_are_the_reference_passes_step_by_step` holds the fold, the
+repair and both taggings to the plain passes they replaced.
 
 CD's pass by step, both heads built in the profile `release-checks`
 with a timer around each step, alternated nine times in one sitting,

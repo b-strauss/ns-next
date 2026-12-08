@@ -2881,7 +2881,7 @@ mod tests {
     /// walk of every tracked and untracked register in every round, every
     /// use tagged as it walks, every fixed point of the bindings found
     /// afresh by the plain join -- the oracle the passes in use are held
-    /// to (`the_passes_are_the_reference_passes_s`).
+    /// to (`the_passes_are_the_reference_passes_step_by_step`).
     mod reference {
         use std::collections::HashMap;
 
@@ -3921,7 +3921,7 @@ mod tests {
     // spec: vm.machine.registers-held-between-frame-nodes
     // spec: vm.machine.float-shadow
     #[test]
-    fn the_passes_are_the_reference_passes_s() {
+    fn the_passes_are_the_reference_passes_step_by_step() {
         let normalized = |graph: &Graph| {
             let mut graph = graph.clone();
             for block in &mut graph.blocks {

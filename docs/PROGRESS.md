@@ -9851,8 +9851,11 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   varies, which alone moves `master`'s `bench_signal` between 17.5 and
   18.6 ms: over 24 builds a side, three layouts at eight path lengths,
   `bench_signal` is 0.44% faster (-0.9 to +0.4%) and Havlak 0.07%
-  slower (-1.5 to +2.2%), and neither `master`'s exit walk nor dropping
-  the entry stubs' float saves moves either. The
+  slower (-1.5 to +2.2%). Pooled over the path sweep, neither `master`'s
+  exit walk nor dropping the entry stubs' float saves moves either; in
+  layout a alone `master`'s walk took 0.55% off the branch's
+  `bench_signal` (-1.0 to -0.1%) and the float saves nothing (+0.07%).
+  The
   representations pass's own compile cost was cut in two commits
   (`16df53d1`, `1a8bf036`): no float bookkeeping in a float-free graph's
   liveness and allocation, the repair walking a block again only where

@@ -2916,7 +2916,9 @@ a value only where no frame word described among its registers holds
 its shadow, once for every register its raw slot stands for, and writes
 `nil` over every mark left in a register no description names, in every
 frame of optimized code it walks, a point no site describes among them;
-a frame of baseline code holds no mark. A
+a frame of baseline code holds none in a register it reads before it
+writes it, a mark a popped frame left in a dead register being nilled
+by the collector's pre-pass and by a divorce's copy. A
 register the collector's pre-pass may nil -- one no instruction reads
 before it writes it -- holds nothing of its value from there on, and
 every other register keeps its shadow: since the code reads a value
