@@ -694,6 +694,13 @@ pub(crate) struct JitSlot {
     /// The traps the body's one uncustomized copy took, as a copy's row
     /// counts its key's (`CustomizedCopy::traps`).
     optimized_traps: Cell<u8>,
+    /// The program counters of the body's loop heads whose entry check
+    /// (`Node::TaggedToFloat`) trapped in some copy, which rests on no
+    /// site (`NO_SITE`) and so sets no cache's trapped bit: every later
+    /// compile reads them (`Snapshot::entries_trapped`) and leaves those
+    /// loops' phis tagged, as a trapped site's bit makes it speculate
+    /// less there.
+    entries_trapped: RefCell<Vec<u32>>,
     /// Whether the optimizing compiler refused the body for a reason no
     /// compaction removes -- too large for the zone, or unassembled -- or
     /// its uncustomized copy failed past `LAST_VERSION`
@@ -837,6 +844,20 @@ impl JitSlot {
             ..arming
         });
     }
+
+    /// Records that the entry check of the loop whose head is at
+    /// `program_counter` trapped (`entries_trapped`).
+    pub(crate) fn note_entry_trap(&self, program_counter: u32) {
+        let mut trapped = self.entries_trapped.borrow_mut();
+        if !trapped.contains(&program_counter) {
+            trapped.push(program_counter);
+        }
+    }
+
+    /// The program counters of the loop heads whose entry check trapped.
+    pub(crate) fn entries_trapped(&self) -> Vec<u32> {
+        self.entries_trapped.borrow().clone()
+    }
 }
 
 impl Default for JitSlot {
@@ -856,6 +877,7 @@ impl Default for JitSlot {
             optimized_version: Cell::new(0),
             budget_arming: Cell::new(BudgetArming::default()),
             optimized_traps: Cell::new(0),
+            entries_trapped: RefCell::new(Vec::new()),
             optimized_refused: Cell::new(false),
             armed_for_switch: Cell::new(false),
             copies: RefCell::new(Vec::new()),
@@ -10013,7 +10035,7 @@ fn resumption_after_exit(
             site,
         } => {
             debug_assert!(optimized, "internal: only optimized code traps");
-            count_trap(mutator, innermost, physical, site);
+            count_trap(mutator, innermost, physical, (site, program_counter));
             Resumption::Interpreted {
                 activation: innermost,
                 program_counter,
@@ -10475,11 +10497,11 @@ fn abandon_optimized(
 /// `Float64` accumulator (`Node::TaggedToFloat`) -- whose trapped bit is
 /// no cache's. `count_trap` records it among the copy's trapped sites as
 /// any other, so a copy whose loop entry traps twice is made not entrant:
-/// the check failed again, in code that will go on failing it. Its
-/// recompile converts the entry again, since no feedback says otherwise,
-/// but every retirement raises the version, and past `LAST_VERSION` the
-/// copy compiles without a trap (`Speculation::None`), its phi tagged, so
-/// the retirements end.
+/// the check failed again, in code that will go on failing it. Since no
+/// cache records it, `count_trap` records the loop's head on the body of
+/// the scope that trapped (`JitSlot::entries_trapped`), and every later
+/// compile leaves that loop's phis tagged, so the body is retired for it
+/// once, not at every version.
 #[cfg(ns_jit)]
 pub(crate) const NO_SITE: u32 = u32::MAX;
 
@@ -10498,9 +10520,19 @@ fn count_trap(
     mutator: &mut Mutator<'_>,
     innermost: ActivationReference,
     physical: Option<ActivationReference>,
-    site: u32,
+    (site, program_counter): (u32, u32),
 ) {
     mutator.jit.statistics.traps += 1;
+    // A loop's entry check rests on no site: its head is recorded on the
+    // body of the scope that trapped, whose next compile leaves the
+    // loop's phis tagged.
+    if site == NO_SITE {
+        mutator
+            .heap
+            .activation_code(innermost)
+            .jit
+            .note_entry_trap(program_counter);
+    }
     // A trap inside an inlined scope counts against the physical frame's
     // copy, at the site of the scope that trapped, whose bit every compile
     // inlining its body reads.

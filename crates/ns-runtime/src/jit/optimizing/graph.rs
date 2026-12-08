@@ -113,6 +113,10 @@ pub(crate) struct GraphScope {
     /// The stretches of the body's inlined blocks' registers
     /// (`Snapshot::inlined_lifetimes`).
     pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
+    /// The program counters of the scope's loop heads whose entry check
+    /// trapped in an earlier copy (`Snapshot::entries_trapped`), whose
+    /// phis stay tagged.
+    pub(crate) entries_trapped: Vec<u32>,
     /// For a block's scope, the eliminated block whose `value` it runs:
     /// its activation's closure is that block, made by the exit.
     pub(crate) block: Option<EliminatedId>,

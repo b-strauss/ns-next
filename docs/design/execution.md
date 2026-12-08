@@ -14772,9 +14772,14 @@ Oil's citations are to
    checked, trapping before the loop for anything but a `Float`, a
    `SmallInteger` included; a back edge that brings a tagged value leaves
    the phi tagged. So a loop over floats tags nothing, and the only
-   speculation runs once a loop's entry: a copy that keeps trapping
-   there is retired by its version as every trap's is ("Speculation",
-   "Versions and the refusal for good"). Maglev untags a phi by a pass
+   speculation runs once a loop's entry: a copy whose entry traps twice
+   is retired, and the trap is recorded on the body by the loop head's
+   program counter (`JitSlot::entries_trapped`), which every later
+   compile reads (`Snapshot::entries_trapped`) and leaves that loop's
+   phis tagged, as a trapped site's bit makes it speculate less there
+   ("Speculation", "Guards and traps"): a loop entered with a `Float`
+   and then with a `SmallInteger` retires its copy once, not at every
+   version. Maglev untags a phi by a pass
    after the graph is built (`maglev-phi-representation-selector.cc:150-483`),
    speculating on its back edge only in a peeled loop (`:252-262`) and
    on an on-stack replacement's entry value by default (`:264-275`); Oil
@@ -14863,10 +14868,9 @@ Oil's citations are to
    loop's head goes in. A loop's entry check (`Node::TaggedToFloat`)
    rests on no site (`jit::NO_SITE`): no cache's trapped bit is set,
    but the copy records it among its trapped sites as any other, so a
-   copy whose loop entry traps twice is made not entrant; its recompile
-   converts the entry again, no feedback saying otherwise, and the
-   retirements end past `LAST_VERSION`, whose copy lays no trap and
-   leaves the phi tagged. Rejected: tagging every live float into its frame word
+   copy whose loop entry traps twice is made not entrant, and the body
+   records the loop's head (`JitSlot::entries_trapped`), so that its
+   recompile leaves the loop's phis tagged (decision 3). Rejected: tagging every live float into its frame word
    at every send, Oil's way (`spillLiveAt`, `:49047`), about 13
    instructions a float a send and a box a send outside the range.
 

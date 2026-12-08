@@ -498,7 +498,11 @@ fn successors_of(graph: &Graph) -> Vec<Vec<usize>> {
 /// -- bringing a value that may be a `Float`. A value known to be a
 /// `SmallInteger` or a Boolean would trap at every entry, so its phi
 /// stays tagged, and an eliminated block is no value machine code reads.
-/// None under `Speculation::None`, whose copy has no trap.
+/// None under `Speculation::None`, whose copy has no trap, nor into a
+/// loop whose entry check trapped in an earlier copy
+/// (`GraphScope::entries_trapped`): its entry brings what is no `Float`
+/// at times, so its phis stay tagged and the copy is not retired again
+/// for it.
 fn converted_at_entry(
     graph: &Graph,
     speculation: Speculation,
@@ -506,8 +510,14 @@ fn converted_at_entry(
     predecessor: BlockId,
     input: ValueId,
 ) -> bool {
+    let block = &graph.blocks[head];
+    let trapped_before = graph
+        .scopes
+        .get(block.scope.0 as usize)
+        .is_some_and(|scope| scope.entries_trapped.contains(&block.program_counter));
     speculation == Speculation::Traps
-        && graph.blocks[head].loop_head
+        && block.loop_head
+        && !trapped_before
         && predecessor.index() < head
         && graph.kind(input) == ValueKind::Unknown
         && !matches!(
@@ -2059,6 +2069,31 @@ mod tests {
     #[test]
     fn a_copy_that_speculates_nothing_converts_no_loop_entry() {
         let graph = represented_under(&tree_of_run(SLOT_STARTED, "run"), Speculation::None);
+        let (head, _) = the_loop(&graph);
+        assert!(!graph.is_float(returned_phi(&graph, head)), "{graph:#?}");
+        assert!(tagged_to_float(&graph).is_empty(), "{graph:#?}");
+    }
+
+    /// A loop whose entry check trapped in an earlier copy, which the
+    /// body records (`JitSlot::entries_trapped`), is entered tagged: its
+    /// phi stays tagged and nothing converts at its entry, so the next
+    /// copy is not retired for it again.
+    // spec: vm.machine.float-rows-as-leaf
+    #[test]
+    fn a_loop_whose_entry_trapped_keeps_its_phi_tagged() {
+        let mut tree = tree_of_run(SLOT_STARTED, "run");
+        let speculating = represented(&tree);
+        let program_counters: Vec<u32> = nodes(&speculating)
+            .filter_map(|(_, node)| match node {
+                Node::TaggedToFloat {
+                    program_counter, ..
+                } => Some(*program_counter),
+                _ => None,
+            })
+            .collect();
+        assert!(!program_counters.is_empty(), "{speculating:#?}");
+        tree.root.entries_trapped = program_counters;
+        let graph = represented(&tree);
         let (head, _) = the_loop(&graph);
         assert!(!graph.is_float(returned_phi(&graph, head)), "{graph:#?}");
         assert!(tagged_to_float(&graph).is_empty(), "{graph:#?}");

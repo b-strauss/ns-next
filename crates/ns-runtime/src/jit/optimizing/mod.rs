@@ -731,6 +731,7 @@ pub(crate) fn test_snapshot_with_arguments(
             .collect(),
         tainted_before: snapshot::tainted_before_each(&code),
         inlined_lifetimes: code.inlined_lifetimes.clone(),
+        entries_trapped: Vec::new(),
         fallback_taken: vec![false; code.instructions().len()],
         sites: vec![None; code.instructions().len()],
         customization: None,

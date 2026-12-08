@@ -12277,10 +12277,12 @@ ns_runtime::for_each_lowering! {
     }
 }
 
-/// `add:`, whose sum starts at its argument and adds `0.5` twenty times,
-/// run with a `Float` start while its copy is compiled: the sum's loop
-/// phi is a `Float64`, its entry checked (`Node::TaggedToFloat`), which a
-/// `SmallInteger` start fails.
+/// `add:`, whose sum starts at its argument and is added to `0.5` twenty
+/// times, run with a `Float` start while its copy is compiled: the sum's
+/// loop phi is a `Float64`, its entry checked (`Node::TaggedToFloat`),
+/// which a `SmallInteger` start fails. The addition's receiver is always
+/// the `Float`, so its site never sees another and a later compile would
+/// speculate on the entry again, but for the trap's record.
 const LOOP_ENTRY_TRAPS: &str = indoc! {"
     class Subject = Object new () (
       add: start = (
@@ -12289,7 +12291,7 @@ const LOOP_ENTRY_TRAPS: &str = indoc! {"
           index ::= 1.
         |
         [index <= 20] whileTrue: [
-          sum:: sum + 0.5.
+          sum:: 0.5 + sum.
           index:: index + 1.
         ].
         ^sum
@@ -12332,6 +12334,37 @@ ns_runtime::for_each_lowering! {
         if pins_the_tiers(lowering) {
             assert_eq!((first.traps, first.made_not_entrant), (1, 0), "{first:?}");
             assert_eq!((second.traps, second.made_not_entrant), (2, 1), "{second:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A loop whose entry brings a `Float` and then, again and again, a
+    /// `SmallInteger` retires its copy once: the trap is recorded on the
+    /// body (`JitSlot::entries_trapped`), so the copy compiled next leaves
+    /// the loop's phi tagged, converts nothing at its entry and traps
+    /// there no more.
+    // spec: vm.machine.raw-area
+    fn a_loop_entry_that_traps_retires_its_copy_at_most_once(lowering) {
+        let (mut interpreter, class) = load_spending_with(LOOP_ENTRY_TRAPS, lowering);
+        interpreter.set_optimized_switch(false);
+        interpreter.set_optimization_budget(100);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let start = interpreter.jit_statistics();
+        let mut halfway = start;
+        for round in 0..40 {
+            if round == 20 {
+                halfway = interpreter.jit_statistics();
+            }
+            assert_eq!(send_number(&mut interpreter, &subject, "run:", 200), 200 * 11);
+            assert_eq!(send_number(&mut interpreter, &subject, "probe:", 1), 11);
+        }
+        let all = since(interpreter.jit_statistics(), start);
+        let late = since(interpreter.jit_statistics(), halfway);
+        if pins_the_tiers(lowering) {
+            assert_eq!(all.made_not_entrant, 1, "{all:?}");
+            assert!(all.optimized_bodies >= 2, "a copy was compiled again: {all:?}");
+            assert_eq!(late.traps, 0, "{late:?}");
         }
     }
 }
