@@ -2918,12 +2918,15 @@ Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.ex
 [`runtime.slot.write`](runtime.md#r-runtime.slot.write)
 
 r[vm.machine.internal-failure-refuses]
-An optimizing compile that finds a check of its own failed -- the
-allocator finding no register and no value to put aside, a value it
-cannot keep across a leaf call, the metadata's replay, any other
-assertion of the pipeline -- stops a build with debug assertions where
-the check fails, and in a build without them refuses the copy as any
-other refusal does: no code of the compile is installed, the body runs
+An optimizing compile that finds a check of its own failed stops a
+build with debug assertions where the check fails. A build without them
+makes the checks that are no debug assertion -- the allocator finding no
+register and no value to put aside, a value it cannot keep across a
+leaf call, every other `assert!` and `expect` of the pipeline -- but
+not the debug assertions, the graph's verification after each pass and
+the allocation's replay (`metadata::verify_allocation`) among them, and
+where one of its checks fails it refuses the copy as any other refusal
+does: no code of the compile is installed, the body runs
 on in its baseline code, its budget parked, and the refusal is counted
 (`JitStatistics::internal_refusals`) and traced in the `optimize`
 category with the reason `internal` and the check's source file and

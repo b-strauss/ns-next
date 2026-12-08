@@ -548,6 +548,11 @@ pub(crate) fn stored_shadow(
     destination: u16,
     source: ValueId,
 ) -> Option<ValueId> {
+    // Asked of every copy: a tagged source, every one of a graph without
+    // a `Float64`, is answered first.
+    if !graph.is_float(source) {
+        return None;
+    }
     let held = *bindings.get(usize::from(destination))?;
     if held.value == Some(source) || copied_shadow(graph, bindings, destination, source).is_some() {
         return None;

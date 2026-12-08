@@ -327,8 +327,12 @@ impl CodeZone {
             unsafe { std::mem::transmute::<*const (), extern "C" fn(*mut u64) -> u64>(code) };
         // Every frame the code pushes lies below this local, which bounds
         // what a leaf may read of them (`native_stack::machine_word`).
-        // The block's leaf marker is put back when the code returns, for
-        // an entry this one runs inside of, from a leaf, with this block.
+        // The block's leaf marker is cleared, so that no marker an earlier
+        // entry's leaf call left bounds this entry's reads before its own
+        // first leaf call, and put back when the code returns, leaving
+        // the word as the entry found it; since a block serves one entry
+        // at a time (above), no entry runs inside this one with this
+        // block to read it meanwhile.
         let marker = 0u8;
         let previous_leaf = entry_block.get(LEAF_MARKER_WORD);
         entry_block.set_own(LEAF_MARKER_WORD, 0);

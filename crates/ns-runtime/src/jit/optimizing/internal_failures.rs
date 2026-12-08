@@ -4,9 +4,12 @@
 //! register and no victim, a refused leaf-call survivor, an assertion of
 //! the passes -- stops a debug build where it fails, as every other
 //! assertion does, and refuses the copy in a build without debug
-//! assertions, whose program then runs on in the copy's baseline code as
-//! after any other refusal, rather than ending because its JIT found a
-//! fault of its own. HotSpot's C2 records such a failure and leaves the
+//! assertions where that build makes the check -- every one that is no
+//! debug assertion, but not the graph's verification after each pass or
+//! the allocation's replay (`metadata::verify_allocation`), a debug
+//! build's alone for their cost --, whose program then runs on in the
+//! copy's baseline code as after any other refusal, rather than ending
+//! because its JIT found a fault of its own. HotSpot's C2 records such a failure and leaves the
 //! method interpreted (`Compile::record_failure`), asserting first in a
 //! debug build where it can (`opto/gcm.cpp:258-274`), and V8's Maglev and
 //! Turbofan answer a `BailoutReason` for a code generation that failed.

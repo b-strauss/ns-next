@@ -13617,7 +13617,13 @@ the user on 2026-12-08). A check the optimizing pipeline makes of itself
 it cannot keep across a leaf call, the metadata's replay, any assertion
 of the passes -- stops a debug build where it fails, as every assertion
 does; a build without debug assertions refuses the copy instead
-(`Refusal::Internal`), so that its program runs on in the baseline code
+(`Refusal::Internal`) where it makes the check -- every check that is
+no debug assertion, but neither the graph's verification after each
+pass nor the allocation's replay (`metadata::verify_allocation`), which
+took 15 to 19% of the optimizer's time in a build without them
+(DeltaBlueTon80 6.25 against 5.31 ms over a run's sixteen iterations,
+CD 34.7 against 29.2 ms), the price HotSpot and V8 leave to their debug
+builds too --, so that its program runs on in the baseline code
 rather than end for a fault of the JIT's. The compile and the metadata
 it is described by run under a guard (`optimizing::internal_failures`)
 that catches the panic and keeps its report, the check's file and line,
