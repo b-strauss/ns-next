@@ -112,6 +112,10 @@ order of the large steps; both name issues.
 
 ## Working on and closing an issue
 
+- Work on one issue starts with a search for the others with the same
+  cause: those are fixed and closed with it, those it only refines get
+  what it learned (`solving-at-the-cause`, "The issues the cause
+  touches").
 - What work learns -- a measurement, a cause, a shape -- is added to the
   issue's body in the commit that learns it; what was there stays,
   corrected where it was wrong, never erased to hide it.

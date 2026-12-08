@@ -46,7 +46,11 @@ principles that decide between options are in `docs/design/README.md`,
    says which.
 4. **The cost of each option**: the hot-path cost, the memory, and what it
    forecloses later (the JIT, edit-and-continue, images). Compare by the
-   finished system, not by the next step's gain.
+   finished system, not by the next step's gain. Judge the reach of each
+   option by the programs that will exist, not by the tests, corpus and
+   benchmarks: an option that fixes only the shape a finding showed, or
+   that leaves a case out because "it does not occur here", is a symptom
+   fix (`solving-at-the-cause`).
 5. **One recommendation**, stated once, with the reasoning above behind it.
 
 ## Quick reference
@@ -57,7 +61,7 @@ principles that decide between options are in `docs/design/README.md`,
 | An option keeps a specification deviation | Mark it as a defect that option leaves in place, not as "smaller scope" |
 | "How do we stop a program from doing X" | First try arranging the shipped Newspeak classes (nesting, access control, facets); a runtime check only where the language cannot express it |
 | An option needs `unsafe` | Not an argument by itself; name the guarantee it gives up or the complexity it adds |
-| A construct is rare | Irrelevant; valid syntax behaves consistently |
+| A construct or shape is rare, or absent from the tests and benchmarks | Absence from the repository is irrelevant; rarity counts only as an argument about real applications, and only for priority or a slower path, never for wrong behaviour; judge the option at the cause, for every shape of it (`solving-at-the-cause`) |
 | Asked "did you miss anything?" before finalizing | Go section by section through the documents being extended or replaced, not an impressionistic pass |
 
 ## Common mistakes
