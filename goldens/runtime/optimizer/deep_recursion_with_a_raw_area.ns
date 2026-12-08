@@ -1,0 +1,43 @@
+/// A recursive method holding a `Float` across its self-send, whose
+/// optimized frames each keep a raw area on the native stack: first a
+/// shallow recursion run many times, then one that meets the depth limit,
+/// caught, and once more uncaught, which ends the run with the
+/// interpreter's error.
+class DeepRecursionWithARawArea = Object new () (
+  down: depth from: value = (
+    |
+      scaled = value * 0.5.
+    |
+    depth = 0 ifTrue: [^scaled].
+    ^scaled + (self down: depth - 1 from: scaled + 1.0).
+  )
+
+  unbounded: value = (
+    |
+      scaled = value * 1.0.
+    |
+    ^scaled + (self unbounded: scaled + 1.0).
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      total ::= 0.0.
+      overflows ::= 0.
+    |
+    1 to: 2000 do: [:index | total:: total + (self down: 10 from: 1.0)].
+    transcript
+        show: total printString;
+        newLine.
+    1 to: 3 do: [:index |
+      overflows:: overflows + ([self unbounded: 0.5] on: Error do: [:error | 1]).
+    ].
+    transcript
+        show: overflows printString;
+        newLine.
+    self unbounded: 0.5.
+    transcript
+        show: 'unreachable';
+        newLine.
+  )
+)

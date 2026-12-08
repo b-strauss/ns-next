@@ -243,6 +243,10 @@ pub(super) struct BodyAssembler {
     /// room to (`sends::prologue`); 0 for a body that inlines nothing.
     pub(super) deepest_chain: u16,
     pub(super) deepest_extent: u32,
+    /// For optimized code, the words of its raw area, which its prologue
+    /// reserves below its return address (`sends::prologue`,
+    /// `r[vm.machine.raw-area]`); 0 for every other body.
+    pub(super) raw_words: u16,
     /// The row of the literal table the `LoadLiteral` being lowered reads
     /// its literal's one object from (`heap/literal_rows.rs`), when its
     /// body has a range; `None` for any other instruction, and for a
@@ -391,6 +395,7 @@ impl BodyAssembler {
             inlined_depth: 0,
             deepest_chain: 0,
             deepest_extent: 0,
+            raw_words: 0,
             literal_row: None,
         })
     }
@@ -1336,6 +1341,7 @@ pub(crate) fn compile(
         inlined_depth: 0,
         deepest_chain: 0,
         deepest_extent: 0,
+        raw_words: 0,
         literal_row: None,
     };
     // A method's lean body is entered by a `super` or private lexical
@@ -2011,6 +2017,7 @@ mod tests {
             inlined_depth: 0,
             deepest_chain: 0,
             deepest_extent: 0,
+            raw_words: 0,
             literal_row: None,
         };
         // Each call is followed by more code of its instruction, so that a

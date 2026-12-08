@@ -1068,7 +1068,10 @@ fn registers_held_at(allocation: &super::Allocation, position: u32) -> Vec<ns_as
             );
             match allocation.location_of(value, position) {
                 Location::Register(register) => Some(register),
-                Location::FrameWord | Location::EliminatedBlock(_) => None,
+                Location::FrameWord
+                | Location::EliminatedBlock(_)
+                | Location::FloatRegister(_)
+                | Location::RawSlot(_) => None,
             }
         })
         .collect()

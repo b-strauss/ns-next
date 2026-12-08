@@ -2441,7 +2441,10 @@ word is stored, its receiver and current class written back like
 registers, where control meets a binding that does not carry on is
 stored on its way in unless the register is dead there, and the point's
 metadata names, for every register the leftover analysis does not taint,
-its frame word or an eliminated block, a tainted register becoming nil.
+its frame word, an eliminated block or a raw slot -- a `Float64` the
+point stored into its frame's raw area (`vm.machine.raw-area`), which an
+exit writes into its frame word, boxed where it is no `SmallFloat64`,
+before anything reads the frame -- a tainted register becoming nil.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -2562,10 +2565,33 @@ Every entry into machine code compares the room left on the thread's
 native stack with what the depth limit and its reserve need -- a
 return-address slot per counted activation and a margin for the deepest
 leaf -- and a thread with less runs the body interpreted, so machine
-code reaches the depth limit before the native stack ends.
+code reaches the depth limit before the native stack ends; an entry
+into optimized code with a raw area asks for the area's room besides,
+and the prologue of such code refuses the push whose area would reach
+below that room (`vm.machine.raw-area`).
 
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`semantics.depth-limit`](language/semantics.md#r-semantics.depth-limit)
+
+r[vm.machine.raw-area]
+Optimized code whose `Float64` values live across an interrupt point
+reserves a raw area of that many words on the native stack, directly
+below its frame's return address: its prologue -- after refusing a push
+whose area would reach below the native stack's limit -- and its entry
+at a push or at a poll reserve it, and every way out of the frame gives
+it back before it leaves: a return, the transfer into the reifying twin,
+the exit, whose stub resets the stack pointer, and the cut, which pops
+each frame with its area as its return would. Each such value is stored
+raw into its slot before the interrupt point, and nothing but the
+exit's walk reads the area: it finds every compiled frame's return
+address past the areas below it, and writes each value into its frame
+word through the heap's store, boxed where it is no `SmallFloat64`,
+before any block the exit makes copies a register or anything else
+reads the frame.
+
+Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
+[`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
+[`runtime.unwind`](runtime.md#r-runtime.unwind)
 
 r[vm.machine.entered-only-at-entries]
 Optimized code is entered only at its prologue, just past it at a push,
@@ -3142,9 +3168,8 @@ A float operation machine code computes, in a row stub or an optimized
 node, answers bit for bit what its row's leaf answers, or declines to
 the leaf -- an optimized node by a trap, or, for a result to box with
 eden full, by its exit for a full eden, both running the send again; a
-double lives in machine code only in registers every
-convention lets a callee clobber, never across a leaf call, an exit or a
-node's end.
+double lives only in a float register or a raw slot
+(`vm.machine.raw-area`), never in a frame word or an object's field.
 
 Protects:
 [`semantics.literal.float`](language/semantics.md#r-semantics.literal.float),
@@ -3556,7 +3581,7 @@ rules whose breach it finds.
 | EXIT | stress | Makes every poll in machine code -- every backward jump it takes -- take its exit as if a safepoint were requested, so machine code hands its frames to the interpreter far more often than a run does. | `vm.activation.program-counter-before-observation`, `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.dispatch.declining-leaf-changes-nothing`, `vm.machine.observers-after-exit`, `vm.machine.baseline-frame-current`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.decline-before-write`, `vm.machine.switch-is-safepoint`, `vm.machine.frame-records-kind`, `vm.machine.safepoint-request-bits` |
 | ZONE | stress | Compacts the code zone at the safepoints its schedule picks, freeing every body no activation runs, so every program runs with its bodies freed, compiled again and moved. | `vm.machine.back-into-optimized-code`, `vm.machine.reify-only-in-twin`, `vm.machine.dispatching-rows`, `vm.machine.code-ids-kept-with-code`, `vm.machine.cells-follow-entries`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.zone-compacted-at-safepoint`, `vm.machine.compaction-remaps-every-holder`, `vm.machine.frame-names-body-by-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.bounds-lowered-before-decommit`, `vm.machine.code-holds-no-handle` |
 | OPTIMIZE | stress | Arms every body's optimization budget at 0, so its first spend requests an optimized copy the next safepoint compiles and installs. | `vm.compiler.mixin-relative-slot-index`, `vm.machine.depth-count-agrees`, `vm.machine.entered-only-at-entries`, `vm.machine.feedback-decides-layout`, `vm.machine.copy-per-receiver-and-level`, `vm.machine.code-ids-kept-with-code`, `vm.machine.observed-never-inlined`, `vm.machine.budget-words-name-own-row`, `vm.machine.float-rows-as-leaf`, `vm.machine.row-stub-as-leaf` |
-| DEOPT | stress | Implies OPTIMIZE; optimized code leaves at every n-th interrupt point it passes, n drawn afresh at every safepoint from a fixed rotation, so every interrupt point's metadata and write-back are used. | `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.machine.observers-after-exit`, `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-scope-current-class`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.exit-writes-every-scope`, `vm.machine.eliminated-block-made-once`, `vm.machine.entered-only-at-entries`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.feedback-decides-layout` |
+| DEOPT | stress | Implies OPTIMIZE; optimized code leaves at every n-th interrupt point it passes, n drawn afresh at every safepoint from a fixed rotation, so every interrupt point's metadata and write-back are used. | `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.machine.observers-after-exit`, `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-scope-current-class`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.exit-writes-every-scope`, `vm.machine.eliminated-block-made-once`, `vm.machine.entered-only-at-entries`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.feedback-decides-layout`, `vm.machine.raw-area` |
 | INVALIDATE | stress | Implies OPTIMIZE; after a fixed number of interrupt points optimized code leaves for a safepoint that frees every copy, so copies are freed while frames still run them and bodies are optimized afresh. | `vm.compiler.mixin-relative-slot-index`, `vm.machine.copy-per-receiver-and-level`, `vm.machine.unguarded-slot-reads-verified`, `vm.machine.stale-copies-freed`, `vm.machine.own-slot-access-guarded` |
 | PAUSE | stress | Stops the run as for a debugger's pause at the safepoints its schedule picks, reads the whole stack and every value one level deep, evaluates in the top frame, and continues. | `vm.heap.stop-runs-no-code`, `vm.handle.debugger-holds-no-bare-handle`, `vm.activation.debugger-reads-no-dead-register`, `vm.activation.evaluation-above-every-window`, `vm.compiler.debug-tables-describe-their-body`, `vm.machine.observers-after-exit`, `vm.machine.written-frame-goes-on-interpreted`, `vm.machine.safepoint-request-bits`, `vm.machine.no-return-address-at-safepoint` |
 | BREAKPOINTS | stress | At every safepoint patches every statement start of each running body not yet patched with a breakpoint that never stops, so every golden runs through the breakpoint arm and patched bodies. | `vm.compiler.patched-slot-runs-original-once`, `vm.compiler.patch-kept-with-its-body`, `vm.compiler.slot-readers-see-original`, `vm.dispatch.method-never-changed-in-place` |
@@ -3595,7 +3620,7 @@ rules whose breach it finds.
 | leaf view check | debug | As a leaf's view of the run's state is released, it is asserted that no leaf reified a frame running lean code. | `vm.machine.reify-only-in-twin`, `vm.machine.leaf-contract` |
 | machine return check | debug | At every return of machine code to the run loop, and of a body an interpreter's send called through the call stub or the closure call stub, it is asserted that the frame it returned from is not reified: its code divorced it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
-| optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary` |
+| optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
 | held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, and the SSA graph is verified. | `vm.machine.registers-held-between-frame-nodes` |
 | eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused. | `vm.machine.eliminated-block-made-once` |
 | scope order check | debug | The exit's walk asserts that each scope's current class is computed before its header is written. | `vm.machine.inlined-scope-current-class` |

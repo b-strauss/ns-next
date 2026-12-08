@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use super::allocate::{Allocation, Location, Move, PointKind, Spot, allocate};
-use ns_assembler::Register;
+use ns_assembler::{FloatRegister, Register};
 
 use super::graph::{BlockId, Graph, GraphScope, Node, ScopeId, ValueId, ValueKind};
 use super::liveness::{Intervals, Positions, block_order, intervals_knowing, poll_target};
@@ -71,6 +71,28 @@ pub(crate) struct InterruptPoint {
 }
 
 impl InterruptPoint {
+    /// Whether a register of a scope the point stops in is a `Float64`,
+    /// in a float register or its raw slot.
+    #[cfg(test)]
+    pub(crate) fn holds_floats(&self) -> bool {
+        self.scopes.iter().any(|scope| {
+            scope.locations.iter().any(|(_, location)| {
+                matches!(location, Location::RawSlot(_) | Location::FloatRegister(_))
+            })
+        })
+    }
+
+    /// Whether a register of a scope the point stops in is a `Float64` in
+    /// its raw slot, which an exit there boxes into its frame word.
+    pub(crate) fn holds_raw_slots(&self) -> bool {
+        self.scopes.iter().any(|scope| {
+            scope
+                .locations
+                .iter()
+                .any(|(_, location)| matches!(location, Location::RawSlot(_)))
+        })
+    }
+
     /// Whether a register of a scope the point stops in holds a block the
     /// compile eliminated, which an exit there makes.
     pub(crate) fn holds_eliminated_blocks(&self) -> bool {
@@ -206,6 +228,7 @@ fn chain_at(
     graph: &Graph,
     (scope, program_counter, resumes): (ScopeId, u32, Resumes),
     callee_from: Option<u16>,
+    raw: &[(u16, ValueId, u16)],
 ) -> Vec<ScopeAtPoint> {
     let tainted_here = graph.tainted_at(scope, program_counter);
     let mut chain = Vec::new();
@@ -227,7 +250,14 @@ fn chain_at(
                 .filter(|register| !tainted(&tainted_here, *register))
                 .map(|register| {
                     let own = register - owner.offset;
-                    (own, location_of(owner, program_counter, own, callee_from))
+                    let location = raw
+                        .iter()
+                        .find(|(physical, _, _)| *physical == register)
+                        .map_or_else(
+                            || location_of(owner, program_counter, own, callee_from),
+                            |(_, _, slot)| Location::RawSlot(*slot),
+                        );
+                    (own, location)
                 })
                 .collect(),
         });
@@ -249,7 +279,12 @@ pub(crate) fn metadata(graph: &Graph, allocation: &Allocation) -> Metadata {
             .map(|point| {
                 let stopped = point_of(graph, point.block, point.kind);
                 InterruptPoint {
-                    scopes: chain_at(graph, stopped, callee_from(graph, point.block, point.kind)),
+                    scopes: chain_at(
+                        graph,
+                        stopped,
+                        callee_from(graph, point.block, point.kind),
+                        &point.raw_registers,
+                    ),
                 }
             })
             .collect(),
@@ -272,6 +307,10 @@ enum Word {
 #[derive(Debug, Clone)]
 struct Replay {
     machine: HashMap<Spot, ValueId>,
+    /// The `Float64`s in float registers.
+    floats: HashMap<FloatRegister, ValueId>,
+    /// The `Float64`s in raw slots, which a frame node keeps.
+    raw: HashMap<u16, ValueId>,
     interpreter: Vec<Option<ValueId>>,
     words: Vec<Word>,
 }
@@ -285,10 +324,41 @@ impl Replay {
         }
     }
 
-    fn reset(&mut self) {
+    /// Forgets the registers and the frame, as a frame node does, but for
+    /// the raw slots and the registers in `kept`, which the node's
+    /// instruction leaves (`Node::Frame::kept`).
+    fn reset_keeping(&mut self, kept: &[u16]) {
+        let held: Vec<(usize, Option<ValueId>, Word)> = kept
+            .iter()
+            .map(|register| usize::from(*register))
+            .map(|register| (register, self.interpreter[register], self.words[register]))
+            .collect();
         self.machine.clear();
+        self.floats.clear();
         self.interpreter.fill(None);
         self.words.fill(Word::Original);
+        for (register, value, word) in held {
+            self.interpreter[register] = value;
+            self.words[register] = word;
+        }
+    }
+
+    /// Replays the raw stores of a point.
+    fn store_raw(
+        &mut self,
+        raw_stores: &[(ValueId, FloatRegister, u16)],
+        position: u32,
+    ) -> Result<(), VerifyError> {
+        for (value, from, slot) in raw_stores {
+            if self.floats.get(from) != Some(value) {
+                return Err(VerifyError::Misplaced {
+                    value: *value,
+                    position,
+                });
+            }
+            self.raw.insert(*slot, *value);
+        }
+        Ok(())
     }
 }
 
@@ -343,8 +413,12 @@ fn replay(
     let register_count = named_registers.max(lives.register_count);
     let survivors = &allocation.allocatable[..allocation.survive_leaf_calls];
     let mut points = allocation.dirty_at.iter().zip(&metadata.points);
+    let float_survivors = &allocation.float_allocatable
+        [allocation.float_allocatable.len() - allocation.float_survive_leaf_calls..];
     let mut replay = Replay {
         machine: HashMap::new(),
+        floats: HashMap::new(),
+        raw: HashMap::new(),
         interpreter: vec![None; register_count],
         words: vec![Word::Original; register_count],
     };
@@ -354,6 +428,8 @@ fn replay(
         };
         if block.index() == 0
             && (!entry.machine.is_empty()
+                || !entry.floats.is_empty()
+                || !entry.in_slot.is_empty()
                 || entry
                     .bindings
                     .iter()
@@ -364,9 +440,22 @@ fn replay(
                 successor: *block,
             });
         }
-        replay.reset();
+        replay.reset_keeping(&[]);
+        replay.raw.clear();
         for (register, value) in &entry.machine {
             replay.machine.insert(Spot::Machine(*register), *value);
+        }
+        for (register, value) in &entry.floats {
+            replay.floats.insert(*register, *value);
+        }
+        for value in &entry.in_slot {
+            let Some(slot) = allocation.raw_slot_of[value.index()] else {
+                return Err(VerifyError::Misplaced {
+                    value: *value,
+                    position: positions.entry(*block),
+                });
+            };
+            replay.raw.insert(slot, *value);
         }
         // A register the leftover analysis taints at the block's top that
         // holds the interpreter's word holds what no one may read: a word
@@ -392,7 +481,7 @@ fn replay(
             let use_position = positions.node_use(*block, index);
             let definition = use_position + 1;
             apply(&mut replay, allocation, use_position)?;
-            if let Node::Frame { reads, .. } = node {
+            if let Node::Frame { reads, kept, .. } = node {
                 let Some((point, described)) = points.next() else {
                     return Err(VerifyError::Unaligned);
                 };
@@ -401,6 +490,8 @@ fn replay(
                 {
                     return Err(VerifyError::Unaligned);
                 }
+                // A frame node's raw stores precede it, and last.
+                replay.store_raw(&point.raw_stores, use_position)?;
                 let mut stopped = replay.clone();
                 write_back(&mut stopped, &point.stores, use_position)?;
                 interrupt(&stopped, graph, *block, point.kind, described)?;
@@ -414,7 +505,7 @@ fn replay(
                         });
                     }
                 }
-                replay.reset();
+                replay.reset_keeping(kept);
                 apply(&mut replay, allocation, definition)?;
                 continue;
             }
@@ -445,6 +536,7 @@ fn replay(
                     return Err(VerifyError::Unaligned);
                 }
                 let mut stopped = replay.clone();
+                stopped.store_raw(&point.raw_stores, use_position)?;
                 write_back(&mut stopped, &point.stores, use_position)?;
                 interrupt(&stopped, graph, *block, point.kind, described)?;
             }
@@ -471,6 +563,25 @@ fn replay(
                         });
                     }
                 }
+                let clobbered: Vec<(FloatRegister, ValueId)> = replay
+                    .floats
+                    .iter()
+                    .filter(|(register, _)| !float_survivors.contains(register))
+                    .map(|(register, value)| (*register, *value))
+                    .collect();
+                for (register, value) in clobbered {
+                    replay.floats.remove(&register);
+                    let kept = matches!(
+                        allocation.location_of(value, definition),
+                        Location::FloatRegister(held) if held == register
+                    );
+                    if lives.live_at(value, definition) && kept {
+                        return Err(VerifyError::LeafClobbered {
+                            value,
+                            position: use_position,
+                        });
+                    }
+                }
             }
             if let Some(value) = node.defined() {
                 match allocation.location_of(value, definition) {
@@ -482,8 +593,16 @@ fn replay(
                         }
                         replay.machine.insert(Spot::Machine(register), value);
                     }
+                    Location::FloatRegister(register) => {
+                        if !allocation.float_allocatable.contains(&register) {
+                            return Err(VerifyError::NotAllocatable {
+                                position: definition,
+                            });
+                        }
+                        replay.floats.insert(register, value);
+                    }
                     Location::FrameWord if matches!(node, Node::FrameRead { .. }) => {}
-                    Location::FrameWord | Location::EliminatedBlock(_) => {
+                    Location::FrameWord | Location::EliminatedBlock(_) | Location::RawSlot(_) => {
                         return Err(VerifyError::Misplaced {
                             value,
                             position: definition,
@@ -564,6 +683,7 @@ fn replay(
                 return Err(VerifyError::Unaligned);
             }
             let mut stopped = replay.clone();
+            stopped.store_raw(&point.raw_stores, end_use)?;
             write_back(&mut stopped, &point.stores, end_use)?;
             interrupt(&stopped, graph, *block, point.kind, described)?;
             // A frame that goes back into the code at the poll.
@@ -594,6 +714,7 @@ fn replay(
                 return Err(VerifyError::Unaligned);
             }
             let mut stopped = replay.clone();
+            stopped.store_raw(&point.raw_stores, end_use)?;
             write_back(&mut stopped, &point.stores, end_use)?;
             interrupt(&stopped, graph, *block, point.kind, described)?;
         }
@@ -684,6 +805,11 @@ pub(crate) fn poll_restores(
     let kept = kept_at(graph, described);
     let mut restores = Vec::new();
     for polled in allocation.poll_values.get(&position)? {
+        // A `Float64` lies in a raw area no entry at a poll reserves
+        // again: no frame goes back in there.
+        if graph.is_float(polled.value) {
+            return None;
+        }
         // A value read on: every clean binding the code may read it back
         // from; one read by nothing but the stores of its dirty bindings:
         // none, its machine register alone.
@@ -987,6 +1113,7 @@ fn in_register(
         {
             Ok(())
         }
+        Location::FloatRegister(register) if replay.floats.get(&register) == Some(&value) => Ok(()),
         _ => Err(VerifyError::Misplaced { value, position }),
     }
 }
@@ -1046,6 +1173,36 @@ fn apply_move(
             }
             replay.machine.insert(into, value);
         }
+        Move::StoreRaw { value, from, slot } => {
+            if replay.floats.get(&from) != Some(&value) {
+                return Err(VerifyError::Misplaced { value, position });
+            }
+            replay.raw.insert(slot, value);
+        }
+        Move::LoadRaw { value, slot, into } => {
+            if !allocation.float_allocatable.contains(&into) {
+                return Err(VerifyError::NotAllocatable { position });
+            }
+            if replay.raw.get(&slot) != Some(&value) {
+                return Err(VerifyError::Misplaced { value, position });
+            }
+            replay.floats.insert(into, value);
+        }
+        Move::CopyRaw { value, from, into } => {
+            if replay.raw.get(&from) != Some(&value) {
+                return Err(VerifyError::Misplaced { value, position });
+            }
+            replay.raw.insert(into, value);
+        }
+        Move::TransferFloat { value, from, into } => {
+            if !allocation.float_allocatable.contains(&into) {
+                return Err(VerifyError::NotAllocatable { position });
+            }
+            if replay.floats.get(&from) != Some(&value) {
+                return Err(VerifyError::Misplaced { value, position });
+            }
+            replay.floats.insert(into, value);
+        }
     }
     Ok(())
 }
@@ -1094,7 +1251,7 @@ fn interrupt(
         return Err(VerifyError::Unaligned);
     }
     let tainted_here = graph.tainted_at(scope, program_counter);
-    described_chain(
+    let raw = described_chain(
         graph,
         described,
         (scope, program_counter, resumes),
@@ -1103,6 +1260,20 @@ fn interrupt(
     for register in 0..stopped.words.len() {
         let number = u16::try_from(register).expect("internal: a register number fits a u16");
         if tainted(&tainted_here, number) {
+            continue;
+        }
+        // A `Float64` the metadata places in its raw slot is the
+        // interpreter's value there, and never in the frame word.
+        if let Some((_, slot)) = raw.iter().find(|(physical, _)| *physical == number) {
+            let value = stopped.interpreter[register];
+            if value.is_none_or(|value| !graph.is_float(value))
+                || stopped.raw.get(slot) != value.as_ref()
+            {
+                return Err(VerifyError::NotWrittenBack {
+                    register: number,
+                    program_counter,
+                });
+            }
             continue;
         }
         if !stopped.in_sync(register) {
@@ -1190,8 +1361,9 @@ fn described_chain(
     described: &InterruptPoint,
     stopped: (ScopeId, u32, Resumes),
     (tainted_here, mut callee_from): (&[Range<u16>], Option<u16>),
-) -> Result<(), VerifyError> {
+) -> Result<Vec<(u16, u16)>, VerifyError> {
     let (_, program_counter, _) = stopped;
+    let mut raw = Vec::new();
     let disagrees = VerifyError::MetadataDisagrees { program_counter };
     let mut expected = Some(stopped);
     let mut end = graph.scope(stopped.0).top();
@@ -1214,8 +1386,17 @@ fn described_chain(
                 continue;
             }
             let own = register - owner.offset;
-            if listed.next() != Some(&(own, location_of(owner, counter, own, callee_from))) {
-                return Err(disagrees);
+            let expected = location_of(owner, counter, own, callee_from);
+            match listed.next() {
+                Some((listed_own, location)) if *listed_own == own && *location == expected => {}
+                // A register the replay finds is the interpreter's
+                // `Float64` there (`interrupt`).
+                Some((listed_own, Location::RawSlot(slot)))
+                    if *listed_own == own && expected == Location::FrameWord =>
+                {
+                    raw.push((register, *slot));
+                }
+                _ => return Err(disagrees),
             }
         }
         if listed.next().is_some() {
@@ -1230,7 +1411,7 @@ fn described_chain(
     if expected.is_some() {
         return Err(disagrees);
     }
-    Ok(())
+    Ok(raw)
 }
 
 /// Checks that control leaving `predecessor` in `replay`'s state brings
@@ -1271,6 +1452,19 @@ fn enters(
     };
     for (register, value) in &entry.machine {
         if replay.machine.get(&Spot::Machine(*register)) != Some(&brought(*value)) {
+            return Err(disagrees);
+        }
+    }
+    for (register, value) in &entry.floats {
+        if replay.floats.get(register) != Some(&brought(*value)) {
+            return Err(disagrees);
+        }
+    }
+    for value in &entry.in_slot {
+        let Some(slot) = allocation.raw_slot_of[value.index()] else {
+            return Err(disagrees);
+        };
+        if replay.raw.get(&slot) != Some(&brought(*value)) {
             return Err(disagrees);
         }
     }

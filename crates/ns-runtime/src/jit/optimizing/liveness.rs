@@ -233,7 +233,8 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
 }
 
 /// What `node` does to the bindings, past its code: the frame node's
-/// write-back and its leaving every register to its frame word, a frame
+/// write-back and its leaving every register but those it keeps to its
+/// frame word, a frame
 /// read's clean binding, a `Copy`'s and a fast path's dirty one, and an
 /// overlay's ending its registers' bindings unwritten (`Binding::STALE`).
 pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
@@ -276,7 +277,15 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
                 clean: false,
             };
         }
-        Node::Frame { .. } => bindings.fill(Binding::FRAME_WORD),
+        // A register the node keeps is one its instruction leaves alone:
+        // its binding, and its frame word, stay as they are.
+        Node::Frame { kept, .. } => {
+            for (register, binding) in bindings.iter_mut().enumerate() {
+                if !kept.iter().any(|each| usize::from(*each) == register) {
+                    *binding = Binding::FRAME_WORD;
+                }
+            }
+        }
         Node::Overlay { ranges } => {
             for range in ranges {
                 let end = usize::from(range.end).min(bindings.len());

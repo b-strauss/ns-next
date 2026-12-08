@@ -213,12 +213,14 @@ fn check_scopes(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), 
                 instruction,
                 reads,
                 written,
+                kept,
                 ..
             } = node
             else {
                 continue;
             };
-            if *scope != block.scope {
+            // A register the node keeps is none it writes.
+            if *scope != block.scope || written.is_some_and(|written| kept.contains(&written)) {
                 return Err(out_of_scope);
             }
             let owner = graph.scope(*scope);
@@ -360,16 +362,25 @@ fn insert(set: &mut ValueSet, value: ValueId) {
 }
 
 /// A value lives in a machine register only between two frame nodes
-/// (`graph.rs`): every use, a phi's input included, is reached from its
-/// definition on every way through no frame node. The values that are so
-/// at each block's top are found as a must-set, met over the ways in; a
-/// frame node empties the set, a definition adds to it. The uses are known
+/// (`graph.rs`), but a `Float64`, which the frame's raw area keeps across
+/// one (`r[vm.machine.raw-area]`): every other use, a phi's input
+/// included, is reached from its definition on every way through no
+/// frame node. The values that are so at each block's top are found as a
+/// must-set, met over the ways in; a frame node empties the set of all
+/// but the `Float64`s, a definition adds to it. The uses are known
 /// to be dominated by their definitions when this runs.
 fn check_frame_lifetimes(
     graph: &Graph,
     reachable: &dyn Fn(usize) -> bool,
 ) -> Result<(), VerifyError> {
     let words = graph.values.len().div_ceil(64);
+    let mut floats: ValueSet = vec![0; words];
+    for index in 0..graph.values.len() {
+        let value = ValueId(u32::try_from(index).expect("internal: a value id fits a u32"));
+        if graph.is_float(value) {
+            insert(&mut floats, value);
+        }
+    }
     let count = graph.blocks.len();
     // `None` for a block no way into has been met yet.
     let mut tops: Vec<Option<ValueSet>> = vec![None; count];
@@ -384,7 +395,7 @@ fn check_frame_lifetimes(
             let Some(top) = tops[index].clone() else {
                 continue;
             };
-            for (successor, out) in leaving_sets(&graph.blocks[index], top) {
+            for (successor, out) in leaving_sets(&graph.blocks[index], top, &floats) {
                 let successor = successor.index();
                 match &mut tops[successor] {
                     None => {
@@ -446,7 +457,7 @@ fn check_frame_lifetimes(
                     return Err(across(value));
                 }
             }
-            apply(node, &mut set);
+            apply(node, &mut set, &floats);
         }
         if let Some(value) = block.end.uses()
             && !contains(&set, value)
@@ -461,10 +472,12 @@ fn check_frame_lifetimes(
 }
 
 /// What a node does to the set of values that hold: a frame node ends
-/// them all, a definition adds its value.
-fn apply(node: &Node, set: &mut ValueSet) {
+/// them all but `floats`, the `Float64`s, a definition adds its value.
+fn apply(node: &Node, set: &mut ValueSet, floats: &ValueSet) {
     if matches!(node, Node::Frame { .. }) {
-        set.fill(0);
+        for (word, float) in set.iter_mut().zip(floats) {
+            *word &= float;
+        }
     } else if let Some(value) = node.defined() {
         insert(set, value);
     }
@@ -473,7 +486,7 @@ fn apply(node: &Node, set: &mut ValueSet) {
 /// The set of values that hold on each way out of `block`, from `top`,
 /// the set at its top: an integer fast path's fallback is left before the
 /// fast path.
-fn leaving_sets(block: &Block, top: ValueSet) -> Vec<(BlockId, ValueSet)> {
+fn leaving_sets(block: &Block, top: ValueSet, floats: &ValueSet) -> Vec<(BlockId, ValueSet)> {
     let mut set = top;
     for phi in &block.phis {
         insert(&mut set, phi.value);
@@ -486,7 +499,7 @@ fn leaving_sets(block: &Block, top: ValueSet) -> Vec<(BlockId, ValueSet)> {
         {
             leaving.push((fallback, set.clone()));
         }
-        apply(node, &mut set);
+        apply(node, &mut set, floats);
     }
     for successor in ends {
         leaving.push((successor, set.clone()));
@@ -943,6 +956,7 @@ mod tests {
                     },
                     reads: vec![],
                     written: Some(3),
+                    kept: vec![],
                 },
             ],
             End::Return {

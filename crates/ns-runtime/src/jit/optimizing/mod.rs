@@ -324,7 +324,11 @@ fn compile_planned(
     let plan = &*plan;
     body.deepest_chain = plan.deepest_chain;
     body.deepest_extent = plan.deepest_extent;
-    let graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin);
+    let mut graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin);
+    // A twin's frame is reified, and a closure it makes reads every
+    // register of it from its frame word, so it keeps no `Float64` across
+    // a frame node (`represent::repair_across_frames`).
+    represent::choose_representations(&mut graph, speculation, copy != BodyCopy::Twin);
     // The one answer to which scopes the copy inlined: what it keeps of
     // them, what it names in a collection, what it depends on and what
     // the trace reports are all read off it, so that none of them can
@@ -348,6 +352,7 @@ fn compile_planned(
         numbers: numbers.clone(),
     });
     let (allocation, metadata) = metadata::allocate_and_describe(&graph, &roles);
+    body.raw_words = allocation.raw_slots;
     // Each scope's facts, as its own baseline code would read them: an
     // inlined scope is a method's, as many scopes deep as its chain.
     let scopes: Vec<emit::EmittedScope<'_>> = graph
@@ -481,6 +486,7 @@ fn compile_planned(
             .collect(),
         deepest_chain: plan.deepest_chain,
         deepest_extent: plan.deepest_extent,
+        raw_words: allocation.raw_slots,
         relied_on: relied_on(plan, &graph, &scopes, &laid_out, &eliminated, tree),
         eliminated,
         push_entry,
@@ -1403,7 +1409,11 @@ mod tests {
                         !floats.contains(register) || *position == before_the_loop,
                         "a float local is stored on a way in at {position}: {each:?}"
                     ),
-                    Move::Transfer { .. } => {}
+                    Move::Transfer { .. }
+                    | Move::StoreRaw { .. }
+                    | Move::LoadRaw { .. }
+                    | Move::CopyRaw { .. }
+                    | Move::TransferFloat { .. } => {}
                 }
             }
         }
@@ -1539,7 +1549,33 @@ mod tests {
                     })
                     .collect()
             };
-            assert_eq!(stands(&twin), stands(&copy));
+            // Every poll of the copy's stands in the twin too; one the
+            // copy lacks is a poll where the copy holds a `Float64`, which
+            // no frame goes back in at (`metadata::poll_restores`), while
+            // the twin, whose registers a block may reach by reference,
+            // tags every `Float64` before each frame node.
+            let (twin_stands, copy_stands) = (stands(&twin), stands(&copy));
+            assert!(
+                copy_stands.iter().all(|stand| twin_stands.contains(stand)),
+                "{copy_stands:?} in {twin_stands:?}"
+            );
+            for stand in twin_stands
+                .iter()
+                .filter(|stand| !copy_stands.contains(stand))
+            {
+                assert!(
+                    copy.metadata.points.iter().any(|point| {
+                        point
+                            .scopes
+                            .iter()
+                            .map(|scope| (scope.scope.0, scope.program_counter))
+                            .collect::<Vec<_>>()
+                            == *stand
+                            && point.holds_floats()
+                    }),
+                    "the copy holds a Float64 at {stand:?}"
+                );
+            }
             assert_eq!(twin.scopes, copy.scopes);
             assert_eq!(twin.eliminated, copy.eliminated);
             assert_eq!(twin.relied_on, copy.relied_on);

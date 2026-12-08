@@ -55,11 +55,10 @@ pub(crate) enum FloatInput {
     /// A `Float`'s double, raw, in one of `Roles::float_allocatable`:
     /// known a `Float`, so nothing is checked.
     #[cfg_attr(
-        not(test),
+        not(any(ns_jit, test)),
         expect(
             dead_code,
-            reason = "only tests hand an operation a raw double until optimized code holds \
-                      Float64 values in float registers"
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
     Raw(FloatRegister),
@@ -76,11 +75,10 @@ pub(crate) enum FloatAnswer {
     /// `Roles::float_allocatable`; never boxed, so a full eden never
     /// declines it.
     #[cfg_attr(
-        not(test),
+        not(any(ns_jit, test)),
         expect(
             dead_code,
-            reason = "only tests take a raw double from an operation until optimized code \
-                      holds Float64 values in float registers"
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
     Raw(FloatRegister),

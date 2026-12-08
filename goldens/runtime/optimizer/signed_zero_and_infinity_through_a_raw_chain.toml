@@ -1,0 +1,8 @@
+rules = ["runtime.send", "vm.machine.optimized-frame-is-interpreters", "vm.machine.raw-area"]
+stdout = '''
+-0.0 Infinity -Infinity
+-0.0 Infinity -Infinity
+-0.0 Infinity -Infinity
+-0.0 Infinity -Infinity
+-0.0 Infinity -Infinity
+'''

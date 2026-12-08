@@ -291,7 +291,15 @@ impl CodeZone {
         // this signature is the JIT's contract stated above.
         let code =
             unsafe { std::mem::transmute::<*const (), extern "C" fn(*mut u64) -> u64>(code) };
-        code(block)
+        // Every frame the code pushes lies below this local, which bounds
+        // what a leaf may read of them (`native_stack::machine_word`).
+        let marker = 0u8;
+        let previous =
+            crate::native_stack::enter_at(std::ptr::from_ref(std::hint::black_box(&marker)).addr());
+        let answer = code(block);
+        crate::native_stack::leave_to(previous);
+        std::hint::black_box(&marker);
+        answer
     }
 }
 

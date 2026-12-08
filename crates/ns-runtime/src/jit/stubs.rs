@@ -12,7 +12,7 @@ use ns_assembler::{Assembled, Condition, Memory, Width};
 use ns_memory::{ENTRY_BLOCK_WORDS, EntryBlock};
 
 use super::leaves::Leaf;
-use super::macro_assembler::{Abi, MacroAssembler, Operand};
+use super::macro_assembler::{Abi, MacroAssembler, Operand, RAW_WORDS_MASK};
 use crate::heap::machine_words::MachineWord;
 
 /// The words of the entry block, by index. `CodeZone::enter` writes the
@@ -539,9 +539,11 @@ pub(super) fn finish_stub(macro_assembler: MacroAssembler) -> Assembled {
 /// counter and an address inside it in the roles' `exit_kind`,
 /// `exit_program_counter` and `exit_code_address`: it writes the three
 /// into the block; when compiled frames lie above the frame the entry stub
-/// called -- the stack pointer below the entry's return address -- it
-/// walks their return addresses, outermost first, materializing each
-/// frame (`Leaf::MaterializeFrame`), then the innermost
+/// called -- the stack pointer below the entry's return address -- or the
+/// exiting frame has a raw area, it has their return addresses found from
+/// the innermost frame's down (`Leaf::WalkExit`), stepping over each
+/// frame's raw area, then materializes each frame, outermost first
+/// (`Leaf::MaterializeFrame`), then the innermost
 /// (`Leaf::MaterializeInnermost`), so that every frame reads as an
 /// interpreted one before the run loop or any observer runs. The callee
 /// the call stub called is a compiled frame too, whose walk `jit::called`
@@ -560,22 +562,29 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     let saved_stack_pointer = macro_assembler.block_word(BlockWord::SavedStackPointer);
     let cursor = macro_assembler.block_word(BlockWord::WalkCursor);
     let scratch = roles.idiom_scratch;
-    let slot_bytes = abi.stack_slot_bytes();
     // Jumped to, never called: no return address of its own to save.
     let assembler = macro_assembler.assembler();
-    assembler.store(Width::Word64, exit_kind, roles.exit_kind());
-    assembler.store(
-        Width::Word64,
-        exit_program_counter,
-        roles.exit_program_counter(),
-    );
-    assembler.store(Width::Word64, exit_code_address, roles.exit_code_address());
     let (walk, next, innermost, done) = (
         assembler.label(),
         assembler.label(),
         assembler.label(),
         assembler.label(),
     );
+    // The kind alone goes into the block; the raw area's words above it
+    // only say whether the exiting frame has one, whose frames are walked
+    // in Rust, which steps over the areas and copies the innermost's while
+    // it is still there (`r[vm.machine.raw-area]`).
+    assembler.move_register(scratch, roles.exit_kind());
+    assembler.and_immediate(scratch, !RAW_WORDS_MASK);
+    assembler.store(Width::Word64, exit_kind, scratch);
+    assembler.store(
+        Width::Word64,
+        exit_program_counter,
+        roles.exit_program_counter(),
+    );
+    assembler.store(Width::Word64, exit_code_address, roles.exit_code_address());
+    assembler.test_immediate(roles.exit_kind(), RAW_WORDS_MASK);
+    assembler.jump_if(Condition::NotEqual, walk);
     // Nothing above the body the stub called: the entry stub's is the
     // frame the run loop entered, interpreted already, while the call
     // stub's is a callee no frame stands for yet, which is the innermost.
@@ -583,34 +592,40 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
     let assembler = macro_assembler.assembler();
     assembler.jump(innermost);
     assembler.bind(walk);
-    // The outermost compiled return address, the entry's body's call, lies
-    // two slots below the saved stack pointer.
-    assembler.load(Width::Word64, scratch, saved_stack_pointer);
-    assembler.add_immediate(scratch, -2 * slot_bytes);
+    // The walk, handed the kind word with the raw area's words above the
+    // kind, finds the return addresses from the innermost frame's down
+    // and answers how many frames it materializes, one past it, or 0 when
+    // nothing is: the entry stub's body exited with nothing above it.
+    assembler.move_register(scratch, roles.stack_pointer);
     assembler.store(Width::Word64, cursor, scratch);
+    macro_assembler.call_leaf(
+        Leaf::WalkExit.index(),
+        [
+            Operand::Block(BlockWord::WalkCursor),
+            Operand::Register(roles.exit_kind()),
+            Operand::Immediate(0),
+        ],
+    );
+    let assembler = macro_assembler.assembler();
+    assembler.compare_immediate(roles.leaf_result, 0);
+    assembler.jump_if(Condition::Equal, done);
+    assembler.store(Width::Word64, cursor, roles.leaf_result);
     assembler.bind(next);
     assembler.load(Width::Word64, scratch, cursor);
-    assembler.compare(scratch, roles.stack_pointer);
-    assembler.jump_if(Condition::Below, innermost);
-    assembler.load(
-        Width::Word64,
-        roles.return_address,
-        Memory {
-            base: scratch,
-            displacement: 0,
-        },
-    );
+    assembler.compare_immediate(scratch, 1);
+    assembler.jump_if(Condition::Equal, innermost);
+    // Each frame the walk found, outermost first.
     macro_assembler.call_leaf(
         Leaf::MaterializeFrame.index(),
         [
-            Operand::Register(roles.return_address),
+            Operand::Immediate(0),
             Operand::Immediate(0),
             Operand::Immediate(0),
         ],
     );
     let assembler = macro_assembler.assembler();
     assembler.load(Width::Word64, scratch, cursor);
-    assembler.add_immediate(scratch, -slot_bytes);
+    assembler.add_immediate(scratch, -1);
     assembler.store(Width::Word64, cursor, scratch);
     assembler.jump(next);
     assembler.bind(innermost);
@@ -639,10 +654,11 @@ pub(crate) fn assemble_exit_stub(abi: Abi) -> Assembled {
 /// program counter in the leaf result's register, the block's register 0
 /// in the frame register, and its own return address on top of the native
 /// stack, which names the block's body (`jit::cut`). It hands the cut the
-/// three (`Leaf::Cut`), then each return address down the native stack in
-/// turn, from the block's own -- the word above the stub's -- with the
-/// word it lies in and the word above that, the next one down
-/// (`Leaf::CutFrame`), until the cut answers. On `cut::EXIT` it returns,
+/// three (`Leaf::Cut`), then, frame by frame from the block's own, the
+/// native stack's word the frame's raw area begins at -- the word above
+/// the stub's return address for the block -- whose leaf reads the
+/// frame's return address above the area and steps the walk on to the
+/// caller's (`Leaf::CutFrame`), until the cut answers. On `cut::EXIT` it returns,
 /// nothing changed, and the template exits at the `NonLocalReturn`; on an
 /// address -- the home's own return address, the frames above the home
 /// and the home popped -- it never returns, but resets the native stack
@@ -659,8 +675,8 @@ pub(crate) fn assemble_cut_stub(abi: Abi) -> Assembled {
     let value = macro_assembler.block_word(BlockWord::CutValue);
     let answer = roles.leaf_result;
     // Two scratch registers, neither the idiom scratch register a leaf
-    // call's sequence uses: the word the walk stands at, and the next
-    // return address down.
+    // call's sequence uses: the word the walk stands at, and the address
+    // the cut resumes at.
     let (slot, next) = (roles.send_cells, roles.send_entry);
     let word_at = |base, displacement| Memory { base, displacement };
     let slot_bytes = abi.stack_slot_bytes();
@@ -688,22 +704,19 @@ pub(crate) fn assemble_cut_stub(abi: Abi) -> Assembled {
     assembler.store(Width::Word64, cursor, slot);
     assembler.bind(walk);
     assembler.load(Width::Word64, slot, cursor);
-    assembler.load(Width::Word64, roles.return_address, word_at(slot, 0));
-    assembler.load(Width::Word64, next, word_at(slot, slot_bytes));
+    // The leaf reads the frame's return address past its raw area, and
+    // sets the cursor at its caller's (`r[vm.machine.raw-area]`).
     macro_assembler.call_leaf(
         Leaf::CutFrame.index(),
         [
-            Operand::Register(roles.return_address),
             Operand::Register(slot),
-            Operand::Register(next),
+            Operand::Immediate(0),
+            Operand::Immediate(0),
         ],
     );
     let assembler = macro_assembler.assembler();
     assembler.compare_immediate(answer, i32::from(super::cut::CONTINUE));
     assembler.jump_if(Condition::NotEqual, decided);
-    assembler.load(Width::Word64, slot, cursor);
-    assembler.add_immediate(slot, slot_bytes);
-    assembler.store(Width::Word64, cursor, slot);
     assembler.jump(walk);
     assembler.bind(decided);
     assembler.compare_immediate(answer, i32::from(super::cut::EXIT));

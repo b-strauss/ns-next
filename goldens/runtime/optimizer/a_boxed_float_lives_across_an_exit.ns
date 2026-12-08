@@ -1,0 +1,37 @@
+/// Two `Float`s outside the range an immediate holds, `1.0e300` and
+/// `1.0e-300`, live across a send whose callee signals and handles an
+/// exception, which forces the exit of the optimized frames below the
+/// handler: the exit boxes each, and the values print as the
+/// interpreter's.
+class ABoxedFloatLivesAcrossAnExit = Object new () (
+  guarded: value = (
+    ^[(Error signal: 'raised') + value] on: Error do: [:error | value].
+  )
+
+  run: count = (
+    |
+      big ::= 1.0e300.
+      small ::= 1.0e-300.
+      total ::= 0.
+    |
+    1 to: count do: [:index |
+      big:: big * 1.0.
+      small:: small * 1.0.
+      total:: total + (index \\ 100 = 0 ifTrue: [self guarded: index] ifFalse: [index]).
+      big:: big + small.
+      small:: small * 1.0.
+    ].
+    ^big printString , ' ' , small printString , ' ' , total printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 5 do: [:round |
+      transcript
+          show: (self run: 3000);
+          newLine.
+    ].
+  )
+)

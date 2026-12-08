@@ -5928,23 +5928,93 @@ fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
 // spec: vm.machine.allocation-as-interpreter
 #[test]
 fn an_optimized_float_box_with_eden_full_exits_without_a_trap() {
-    let answer = assert_eden_full_exits_trap_nothing(FLOAT_BOXES);
+    let answer = assert_eden_full_exits_trap_nothing(FLOAT_BOXES_STORED);
     assert!(answer > 10_000_000_000, "{answer}");
 }
+
+/// A loop whose `Float` power runs through one arm of a conditional while
+/// the copy is compiled -- the other arm's send never ran, so the copy
+/// traps there -- and through the other later: the trap at the end of
+/// the arm's block stores the power and the arm's `2.0` raw before it
+/// leaves.
+const POWER_THROUGH_A_TRAPPED_ARM: &str = indoc! {"
+    class Subject = Object new () (
+      twoRaisedTo: exponent = (
+        |
+          power ::= 1.0.
+          count ::= 0.
+        |
+        [count < exponent abs] whileTrue: [
+          power:: exponent < 0 ifTrue: [power / 2.0] ifFalse: [power * 2.0].
+          count:: count + 1.
+        ].
+        ^power.
+      )
+      public run = (
+        ^(((twoRaisedTo: 5) + (twoRaisedTo: -3)) * 8.0) asInteger.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Optimized code that traps at the end of a block whose `Float64`
+    /// registers are dirty writes them into the raw area first, which the
+    /// exit boxes into their frame words: every run answers the
+    /// interpreter's.
+    // spec: vm.machine.raw-area
+    fn a_trap_at_a_block_s_end_stores_its_floats_raw(lowering) {
+        let (compiled, _, _) =
+            run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, true, 4);
+        let (interpreted, _, _) =
+            run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, false, 4);
+        assert_eq!(compiled, interpreted);
+        assert_eq!(interpreted, vec![257; 4]);
+    }
+}
+
+/// `FLOAT_BOXES` with its sum in a slot, which every iteration stores and
+/// so boxes: optimized code keeps a local `Float` sum unboxed across the
+/// loop, allocating nothing.
+#[cfg(debug_assertions)]
+const FLOAT_BOXES_STORED: &str = indoc! {"
+    class Subject = Object new (
+      |
+        value ::= 1.0e300.
+      |
+    ) (
+      public run = (
+        |
+          index ::= 0.
+        |
+        value:: 1.0e300.
+        [index < 2000] whileTrue: [
+          value:: value + 1.0e290.
+          index:: index + 1.
+        ].
+        ^(value / 1.0e290) asInteger.
+      )
+    ) : ()
+"};
 
 /// A loop whose every product of a `SmallInteger` and a `Float` lies
 /// outside the `SmallFloat64` range, boxed in eden by the integer
 /// operation's mixed path: the product is a cascade's message, a send
 /// rather than an `IntegerBinary` instruction, whose inlined row is the
-/// integer fast path with its mixed operation.
+/// integer fast path with its mixed operation. The sum lies in a slot,
+/// which every iteration stores and so boxes too: optimized code keeps a
+/// local `Float` sum unboxed across the loop.
 #[cfg(debug_assertions)]
 const MIXED_BOXES: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      |
+        value ::= 0.0.
+      |
+    ) (
       public run = (
         |
-          value ::= 0.0.
           index ::= 1.
         |
+        value:: 0.0.
         [index <= 2000] whileTrue: [
           value:: value + (index yourself; * 1.0e290).
           index:: index + 1.

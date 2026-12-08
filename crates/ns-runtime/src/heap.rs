@@ -17351,6 +17351,7 @@ mod tests {
             reifies: false,
             optimized: false,
             described: None,
+            raw_words: 0,
         };
         let frame = crate::jit::materialize::machine_frame(
             &mut heap,

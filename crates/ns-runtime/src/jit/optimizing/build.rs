@@ -136,9 +136,8 @@ pub(crate) fn build_inlined(
 /// (`represent::choose_representations`): a `Float` constant a
 /// `Node::FloatConstant`, a float operation's result and the phis every
 /// input of which is one -- a loop's checked at its entry -- `Float64`,
-/// and a conversion before every use that needs a tagged word. Only the
-/// tests build it until emission reads representations
-/// (`docs/design/execution.md`, "Numbers").
+/// and a conversion before every use that needs a tagged word, as every
+/// compile chooses them (`docs/design/execution.md`, "Numbers").
 #[cfg(test)]
 pub(crate) fn build_represented(
     tree: &SnapshotTree,
@@ -146,7 +145,7 @@ pub(crate) fn build_represented(
     speculation: Speculation,
 ) -> Graph {
     let mut graph = build_inlined(tree, plan, speculation);
-    super::represent::choose_representations(&mut graph, speculation);
+    super::represent::choose_representations(&mut graph, speculation, true);
     debug_assert!(
         super::verify::verify(&graph).is_ok(),
         "internal: the represented graph is refused: {:?}",
@@ -3406,6 +3405,7 @@ impl<'flat> Builder<'flat> {
                     instruction: original.clone(),
                     reads,
                     written: self.written[index].first().copied(),
+                    kept: Vec::new(),
                 });
                 // What the instruction ran may have written any of the
                 // frame's registers by reference, or moved what a value
@@ -5865,6 +5865,7 @@ pub(crate) mod inlining_tests {
                     instruction,
                     reads,
                     written,
+                    ..
                 } => Some((block, scope, program_counter, instruction, reads, written)),
                 _ => None,
             })

@@ -56,7 +56,7 @@ const IMMEDIATE_CLASSES: usize = 4;
 const IMMEDIATE_GUARDS: usize = IMMEDIATE_CLASSES + IMMEDIATE_COUNT;
 
 /// Where the first `BuiltinClassWord` lies: past every word before it.
-const BUILTIN_CLASSES: usize = 37;
+const BUILTIN_CLASSES: usize = 38;
 
 /// The words of the area. Every word's index is fixed: the fieldless words
 /// 0 to 3, the immediates' classes 4 to 8 and their guards 9 to 13, the
@@ -68,9 +68,9 @@ const BUILTIN_CLASSES: usize = 37;
 /// machine entry table's bound 28, the callee closure and whether it
 /// counts 29 and 30, a future's class word and header 31 and 32, the
 /// unpointed budget 33, the deopt stress mode's countdown 34, a wide
-/// `String`'s header 35, a boxed `Float`'s header 36, and the builtin
-/// classes 37 to 74, in `BuiltinClass::ALL`'s order; the rest are free
-/// for the later stages.
+/// `String`'s header 35, a boxed `Float`'s header 36, the native stack's
+/// limit 37, and the builtin classes 38 to 75, in `BuiltinClass::ALL`'s
+/// order; the rest are free for the later stages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MachineWord {
     /// Not zero while the run loop's next safepoint must take its slow
@@ -217,6 +217,13 @@ pub(crate) enum MachineWord {
     /// field after it -- as `Heap::allocate_float` writes it: a boxed
     /// `Float`'s size never varies, so no count is added to it.
     FloatHeader,
+    /// The lowest native stack address a frame of optimized code may
+    /// reserve its raw area down to: the running thread's lowest usable
+    /// address and `jit::NATIVE_STACK_NEED` above it, written at every
+    /// entry into machine code, so that every activation the depth limit
+    /// allows still finds its return address's room below it
+    /// (`jit::sends::prologue`, `r[vm.machine.native-stack-room]`).
+    NativeStackLimit,
     /// The builtin class object of that kind, as the class word of an
     /// object stores it: rewritten after every scavenge, compaction and
     /// move, as `ImmediateClass` is (`Heap::set_builtin_classes`). What a
@@ -274,6 +281,7 @@ impl MachineWord {
             MachineWord::DeoptCountdown => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 20,
             MachineWord::WideStringHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 21,
             MachineWord::FloatHeader => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 22,
+            MachineWord::NativeStackLimit => IMMEDIATE_GUARDS + IMMEDIATE_COUNT + 23,
             MachineWord::BuiltinClassWord(class) => BUILTIN_CLASSES + class as usize,
         }
     }
@@ -283,7 +291,7 @@ impl MachineWord {
 /// later stages put here, so that adding one moves none.
 pub(super) const WORD_COUNT: usize = 80;
 
-const _: () = assert!(MachineWord::FloatHeader.index() < BUILTIN_CLASSES);
+const _: () = assert!(MachineWord::NativeStackLimit.index() < BUILTIN_CLASSES);
 const _: () = assert!(BUILTIN_CLASSES + BuiltinClass::ALL.len() <= WORD_COUNT);
 
 /// The area. One per heap, created with it and never replaced; a clone
@@ -420,6 +428,7 @@ mod tests {
         offsets.push(MachineWords::offset(MachineWord::UnpointedBudget));
         offsets.push(MachineWords::offset(MachineWord::DeoptCountdown));
         offsets.push(MachineWords::offset(MachineWord::FloatHeader));
+        offsets.push(MachineWords::offset(MachineWord::NativeStackLimit));
         for class in BuiltinClass::ALL {
             offsets.push(MachineWords::offset(MachineWord::BuiltinClassWord(class)));
         }
@@ -427,7 +436,7 @@ mod tests {
         offsets.dedup();
         assert_eq!(
             offsets.len(),
-            27 + 2 * IMMEDIATE_COUNT + BuiltinClass::ALL.len()
+            28 + 2 * IMMEDIATE_COUNT + BuiltinClass::ALL.len()
         );
     }
 

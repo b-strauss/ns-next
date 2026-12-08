@@ -14842,16 +14842,25 @@ Oil's citations are to
    not written, and the send's metadata describe the register as a raw
    value in a raw slot. A trap, a poll and an exit describe a `Float64`
    in a register or a raw slot alike. The exit's walk, while the native
-   stack stands, reads each optimized frame's raw values and writes into
-   their frame words those in the `SmallFloat64` range, and records the
-   rest, which Rust boxes once every frame is the stack's, as it makes
-   the blocks the compile eliminated (`materialize_blocks`), and V8
-   materializes its heap numbers after writing the frames
-   (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing reads a frame
-   before an exit, so every observer reads it as the interpreter's. A
-   poll's cold path stores its `Float64`s raw and leaves by the exit; a
-   frame going back in at the poll decodes them from its frame words
-   (decision 3). Rejected: tagging every live float into its frame word
+   stack stands, finds every compiled frame's return address past the
+   raw areas below it and copies the exiting frame's area
+   (`Leaf::WalkExit`, `materialize::walk_exit`, handed the kind word
+   with the area's words above the kind); materializing each frame
+   records the values of its raw slots, and once every frame is the
+   stack's Rust writes each into its frame word through the heap's
+   store, boxed where it is no `SmallFloat64`, before it makes the
+   blocks the compile eliminated (`materialize_floats`,
+   `materialize_blocks`), as V8 materializes its heap numbers after
+   writing the frames (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing
+   reads a frame before an exit, so every observer reads it as the
+   interpreter's. A poll's cold path stores its `Float64`s raw and
+   leaves by the exit; a frame going back in at the poll is to decode
+   them from its frame words (decision 3), which is not built yet: a
+   poll holding a `Float64` has no entry (`metadata::poll_restores`),
+   so neither a frame that left there nor one switching in at the
+   loop's head goes in. A loop's entry check (`Node::TaggedToFloat`)
+   rests on no site (`jit::NO_SITE`), its traps counted against the
+   copy by the trap limit alone. Rejected: tagging every live float into its frame word
    at every send, Oil's way (`spillLiveAt`, `:49047`), about 13
    instructions a float a send and a box a send outside the range.
 
@@ -14874,13 +14883,20 @@ Oil's citations are to
    never its frame word.
 6. **The raw area lies on the native stack, its room checked in the
    prologue.** Below its return address, reserved by the prologue and
-   given back by the epilogue of a code that declares one, so that no
-   walker of the activation stack changes ("Where a compiled frame
-   lives", under "The deoptimization contract"). An entry into machine
+   given back on every way out of the frame -- the return, the transfer
+   into the reifying twin, the exit stub's reset of the stack pointer
+   and the cut, which steps over each area to the next return address
+   (`cut::cut_frame`) -- so that no walker of the activation stack
+   changes ("Where a compiled frame lives", under "The deoptimization
+   contract"). The exit kind word carries the area's words above the
+   kind (`macro_assembler::exit_kind_word`), which the exit stub strips
+   before it writes the kind into the block. An entry into machine
    code checks room for the depth limit's return addresses, not for raw
    areas, so a prologue that reserves one compares the stack pointer
    with a limit among the machine words and refuses the push where the
-   room is gone (`ExitKind::PushRefused`). Rejected: a cap on a raw
+   room is gone (`ExitKind::PushRefused`); an entry at a push, a poll
+   or a loop's head asks for the area's room besides
+   (`jit::native_stack_has_room_for`). Rejected: a cap on a raw
    area's size, which would raise the room every entry needs to about
    4 MiB for four slots and tag every float past it; and the activation
    stack, where a callee covers every word above its sender's argument

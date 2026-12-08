@@ -231,6 +231,12 @@ pub(super) fn transfer_to_twin(body: &mut BodyAssembler) -> Lowering {
         program_counter,
         reload,
     );
+    // The twin runs without the raw area, which goes with the transfer: a
+    // value only a raw slot held is in no register the twin reads
+    // (`represent::keeps`), and the test of the stretch's entry below
+    // reads the stack pointer at the frame's return address
+    // (`r[vm.machine.raw-area]`).
+    macro_assembler.release_raw_area();
     let frame = roles.frame;
     let nil = Heap::machine_layout().nil_word;
     // A debug build, whose lean prologue writes the reified word nil,

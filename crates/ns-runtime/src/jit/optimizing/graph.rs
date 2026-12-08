@@ -463,13 +463,22 @@ pub(crate) enum Node {
     /// collector traces the frame as the interpreter left it. After it, no
     /// value is read again: every register is its frame word. `reads`
     /// pairs each register `registers_read` names with the value it holds;
-    /// `written` is the register `register_written` names.
+    /// `written` is the register `register_written` names. `kept` names
+    /// the registers whose bindings the node leaves as they are, which the
+    /// representations pass decides (`represent::repair_across_frames`):
+    /// each bound to a `Float64` the code goes on reading after the node,
+    /// a register no instruction run there can write -- not the node's
+    /// own, not on or past its callee's argument slots, and none a closure
+    /// over the frame reaches, since a copy that makes one is no lean
+    /// copy's -- whose frame word the node leaves untouched, the value kept
+    /// in the frame's raw area across it (`r[vm.machine.raw-area]`).
     Frame {
         scope: ScopeId,
         program_counter: u32,
         instruction: SnapshotInstruction,
         reads: Vec<(u16, ValueId)>,
         written: Option<u16>,
+        kept: Vec<u16>,
     },
     /// The current class of an inlined scope, as a compiled call computes
     /// its callee's (`sends::send_public`): `steps` superclass steps up
@@ -609,11 +618,10 @@ pub(crate) enum Node {
     /// instruction at `program_counter` -- the use's -- again, as a float
     /// operation's does (`ExitKind::EdenFull`). It runs no Newspeak code.
     #[cfg_attr(
-        not(test),
+        not(any(ns_jit, test)),
         expect(
             dead_code,
-            reason = "only the representations pass makes one, which only tests run until \
-                      emission reads representations"
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
     FloatToTagged {
@@ -628,11 +636,10 @@ pub(crate) enum Node {
     /// a `SmallInteger` included, since `1` and `1.0` are two objects of
     /// two classes.
     #[cfg_attr(
-        not(test),
+        not(any(ns_jit, test)),
         expect(
             dead_code,
-            reason = "only the representations pass makes one, which only tests run until \
-                      emission reads representations"
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
     TaggedToFloat {
@@ -644,11 +651,10 @@ pub(crate) enum Node {
     /// `bits` of its double: a `Float64`. A boxed literal stays a load of
     /// its body's literal row.
     #[cfg_attr(
-        not(test),
+        not(any(ns_jit, test)),
         expect(
             dead_code,
-            reason = "only the representations pass makes one, which only tests run until \
-                      emission reads representations"
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
     FloatConstant { value: ValueId, bits: u64 },

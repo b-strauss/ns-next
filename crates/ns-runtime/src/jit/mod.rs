@@ -147,6 +147,22 @@ fn native_stack_has_room() -> bool {
         .is_some_and(|remaining| remaining >= NATIVE_STACK_NEED)
 }
 
+/// The native stack an entry stub's own frame takes at most: its return
+/// address, the registers the host convention has it preserve and the
+/// room it saves the preserved float registers in.
+const ENTRY_STUB_BYTES: usize = 1024;
+
+/// `native_stack_has_room` for an entry into optimized code that reserves
+/// a raw area of `raw_words` words at once, past its prologue: the area
+/// and the entry stub's frame still leave `NATIVE_STACK_NEED` below it,
+/// as its prologue's check leaves it for a compiled call
+/// (`sends::prologue`, `r[vm.machine.native-stack-room]`).
+fn native_stack_has_room_for(raw_words: u16) -> bool {
+    let raw_bytes = usize::from(raw_words) * 8;
+    ns_memory::native_stack::remaining_bytes()
+        .is_some_and(|remaining| remaining >= NATIVE_STACK_NEED + ENTRY_STUB_BYTES + raw_bytes)
+}
+
 /// Whether this build can compile bodies to machine code.
 pub(crate) fn available() -> bool {
     crate::reach::record(crate::reach::Reach::Platform);
@@ -1558,6 +1574,10 @@ struct InstalledBody {
     /// that inlines nothing.
     deepest_chain: u16,
     deepest_extent: u32,
+    /// The words of optimized code's raw area, which every entry into it
+    /// reserves below the frame's return address and the exit's walk
+    /// steps over (`r[vm.machine.raw-area]`); 0 for baseline code.
+    raw_words: u16,
     /// What optimized code relied on beyond its own body and its key,
     /// whose change frees it at once; nothing for baseline code.
     dependencies: CopyDependencies,
@@ -1740,6 +1760,11 @@ pub(crate) struct JitState {
     /// the exit stub makes it (`materialize`).
     #[cfg(ns_jit)]
     pub(crate) walk: materialize::Walk,
+    /// What the exit's walk found on the native stack, while the exit
+    /// stub makes it: each frame's return address and raw area, and the
+    /// `Float64`s their raw slots hold (`materialize::walk_exit`).
+    #[cfg(ns_jit)]
+    pub(crate) raw_walk: materialize::RawWalk,
     /// The cut's walk over the compiled frames' return addresses, while
     /// the cut stub makes it (`cut`).
     #[cfg(ns_jit)]
@@ -2251,6 +2276,8 @@ impl JitState {
             },
             #[cfg(ns_jit)]
             walk: materialize::Walk::default(),
+            #[cfg(ns_jit)]
+            raw_walk: materialize::RawWalk::default(),
             #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
             walked: None,
@@ -3526,6 +3553,8 @@ impl JitState {
             #[cfg(ns_jit)]
             walk: materialize::Walk::default(),
             #[cfg(ns_jit)]
+            raw_walk: materialize::RawWalk::default(),
+            #[cfg(ns_jit)]
             cut: cut::CutWalk::default(),
             walked: None,
             walked_optimized: false,
@@ -3609,6 +3638,8 @@ pub(crate) struct Installed {
     /// with the body, so that every other leaf call pays nothing for it and
     /// this one one probe of the metadata's table.
     pub(crate) described: Option<u32>,
+    /// The words of the code's raw area (`InstalledBody::raw_words`).
+    pub(crate) raw_words: u16,
 }
 
 /// An address inside an inlined scope of an installed copy of optimized
@@ -3853,6 +3884,7 @@ fn upgraded(body: &InstalledBody, index: u32) -> Option<Installed> {
         reifies: body.reifies,
         optimized: body.tier == Tier::Optimized,
         described: body.metadata.is_some().then_some(index),
+        raw_words: body.raw_words,
     })
 }
 
@@ -4886,7 +4918,9 @@ impl JitState {
         key: Option<CustomizationKey>,
     ) -> Option<(CodeOffset, u16, u32)> {
         let body = self.optimized_for(code, key)?;
-        (body.feedback_base == feedback_base).then_some((
+        (body.feedback_base == feedback_base
+            && (body.raw_words == 0 || native_stack_has_room_for(body.raw_words)))
+        .then_some((
             CodeOffset(body.start + body.push_entry),
             body.deepest_chain,
             body.deepest_extent,
@@ -5831,6 +5865,9 @@ fn install_body(
         deepest_extent: optimized
             .as_ref()
             .map_or(0, |optimized| optimized.deepest_extent),
+        raw_words: optimized
+            .as_ref()
+            .map_or(0, |optimized| optimized.raw_words),
         polls: optimized
             .as_ref()
             .map_or_else(Vec::new, |optimized| optimized.polls.clone()),
@@ -7773,6 +7810,7 @@ fn install_optimized(
         push_entry,
         deepest_chain,
         deepest_extent,
+        raw_words,
         polls,
         annotations,
         positions,
@@ -7821,6 +7859,7 @@ fn install_optimized(
             metadata,
             deepest_chain,
             deepest_extent,
+            raw_words,
             dependencies,
             polls,
         }),
@@ -8001,6 +8040,7 @@ struct OptimizedInstall {
     metadata: Option<Rc<OptimizedMetadata>>,
     deepest_chain: u16,
     deepest_extent: u32,
+    raw_words: u16,
     dependencies: CopyDependencies,
     polls: Vec<optimizing::emit::PollEntry>,
 }
@@ -9056,7 +9096,7 @@ fn switch_refusal<'gc>(
             return Some(OptimizedSwitchRefusal::ReceiverClass);
         }
     }
-    if !native_stack_has_room()
+    if !native_stack_has_room_for(body.raw_words)
         || !heap.machine_frame_fits_without(
             physical_words,
             (body.deepest_chain, body.deepest_extent),
@@ -9293,7 +9333,7 @@ fn poll_reentry(
     let register_base = Heap::register_base_words(heap.activation_register_base(stopped.physical));
     let enters = body.installation == stopped.installation
         && body.feedback_base == heap.activation_feedback_base(stopped.physical)
-        && native_stack_has_room()
+        && native_stack_has_room_for(body.raw_words)
         && heap.machine_frame_fits_without(
             register_base,
             (body.deepest_chain, body.deepest_extent),
@@ -9828,6 +9868,16 @@ fn enter_block(
     } else {
         leaves::table()
     };
+    // How far down a frame of optimized code may reserve its raw area on
+    // this thread (`sends::prologue`); the entry's own check of the room
+    // has found the thread's lowest address known.
+    let limit = ns_memory::native_stack::lowest_usable_address()
+        .and_then(|lowest| lowest.checked_add(NATIVE_STACK_NEED))
+        .map_or(u64::MAX, |limit| limit as u64);
+    mutator.jit.machine_words.set(
+        crate::heap::machine_words::MachineWord::NativeStackLimit,
+        limit,
+    );
     let kind = zone.enter(stub, block, mutator, leaves);
     #[cfg(debug_assertions)]
     {
@@ -10419,6 +10469,11 @@ fn abandon_optimized(
 /// not that the code exits where it must. Between entries only, as every
 /// retirement is.
 #[cfg(ns_jit)]
+/// The site of a trap that rests on none -- a loop's entry check of a
+/// `Float64` accumulator (`Node::TaggedToFloat`) -- counted against the
+/// copy only by `TRAP_LIMIT`, its trapped bit no cache's.
+pub(crate) const NO_SITE: u32 = u32::MAX;
+
 fn count_trap(
     mutator: &mut Mutator<'_>,
     innermost: ActivationReference,
@@ -10450,7 +10505,7 @@ fn count_trap(
     // repeat only where this copy trapped before: a copy lays a trap only
     // at a site whose bit was clear when it was compiled, so another copy's
     // trap since says nothing of this copy's check.
-    let trapped_before = site >= family_size || {
+    let trapped_before = site != NO_SITE && site >= family_size || {
         let mut trapped_sites = body.trapped_sites.borrow_mut();
         let known = trapped_sites.contains(&(feedback_base, site));
         if !known {

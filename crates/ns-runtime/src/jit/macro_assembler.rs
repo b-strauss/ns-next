@@ -729,6 +729,26 @@ enum ColdPath {
     },
 }
 
+/// Where an exit's kind word holds the words of the raw area the exiting
+/// frame runs with, above the kind itself (`exit_kind_word`).
+pub(crate) const RAW_WORDS_SHIFT: u32 = 8;
+
+/// The bits of an exit's kind word that hold the raw area's words, as the
+/// exit stub tests them.
+pub(crate) const RAW_WORDS_MASK: i32 = -(1 << RAW_WORDS_SHIFT);
+
+/// The word an exit hands the exit stub: `kind`, and above it the words
+/// of the raw area the exiting frame runs with, which the stub's walk
+/// takes off (`materialize::materialize_stack`).
+pub(crate) fn exit_kind_word(kind: ExitKind, raw_words: u16) -> u64 {
+    kind as u64 | u64::from(raw_words) << RAW_WORDS_SHIFT
+}
+
+/// The bytes of a raw area of `words` words.
+fn raw_area_bytes(words: u16) -> i32 {
+    i32::from(words) * WORD_BYTES
+}
+
 /// The assembler of one piece of machine code, speaking in the VM's idioms.
 ///
 /// A template reaches the frame's registers, the entry block, a leaf, the
@@ -789,6 +809,15 @@ pub(crate) struct MacroAssembler {
     /// For each cold path, by its index, the site it was queued in, which
     /// `finish` emits it in.
     cold_path_sites: Vec<Option<u32>>,
+    /// The words of the raw area the code being emitted runs with
+    /// reserved below its frame's return address (`reserve_raw_area`):
+    /// what each exit hands the exit stub with its kind, so that the walk
+    /// finds the frame's return address above it
+    /// (`r[vm.machine.raw-area]`).
+    raw_words: u16,
+    /// For each cold path, by its index, the raw area's words where it was
+    /// queued, which `finish` emits it with.
+    cold_path_raw_words: Vec<u16>,
     /// How many words the frame register stands above the physical
     /// frame's register 0 (`shift_frame`): optimized code moves it to an
     /// inlined scope's register 0 around that scope's frame nodes.
@@ -873,6 +902,8 @@ impl MacroAssembler {
             site: None,
             site_addresses: Vec::new(),
             cold_path_sites: Vec::new(),
+            raw_words: 0,
+            cold_path_raw_words: Vec::new(),
             frame_shift: 0,
             #[cfg(test)]
             small_integer_tag_tests: 0,
@@ -1031,6 +1062,7 @@ impl MacroAssembler {
         #[cfg(debug_assertions)]
         self.cold_path_holds.push(self.values_held.clone());
         self.cold_path_sites.push(self.site);
+        self.cold_path_raw_words.push(self.raw_words);
         self.cold_paths.push(cold_path);
     }
 
@@ -1252,6 +1284,31 @@ impl MacroAssembler {
         assembler.load(Width::Word64, scratch, entered_by_call);
         assembler.compare_immediate(scratch, 0);
         assembler.jump_if(Condition::Equal, entered_at_push);
+    }
+
+    /// Reserves the raw area of `words` words below the stack pointer, the
+    /// frame's raw slots (`store_float`), which every exit from here on
+    /// hands the exit stub (`exit_kind_word`). Keeps the flags.
+    pub(crate) fn reserve_raw_area(&mut self, words: u16) {
+        if words > 0 {
+            self.assembler.add_stack(-raw_area_bytes(words));
+        }
+        self.raw_words = words;
+    }
+
+    /// Gives back the raw area `reserve_raw_area` reserved, on a way that
+    /// leaves the frame -- its return, a transfer into its body's twin --
+    /// whose code after this point the raw area still holds for every
+    /// other way. Keeps the flags.
+    pub(crate) fn release_raw_area(&mut self) {
+        if self.raw_words > 0 {
+            self.assembler.add_stack(raw_area_bytes(self.raw_words));
+        }
+    }
+
+    /// The words of the raw area the code being emitted runs with.
+    pub(crate) fn raw_words(&self) -> u16 {
+        self.raw_words
     }
 
     /// Saves the float registers the host convention has its callee
@@ -2012,7 +2069,7 @@ impl MacroAssembler {
     fn jump_to_the_exit_stub(&mut self, kind: ExitKind, program_counter: u32) {
         let roles = self.roles;
         self.assembler
-            .move_immediate(roles.exit_kind(), kind as u64);
+            .move_immediate(roles.exit_kind(), exit_kind_word(kind, self.raw_words));
         self.assembler
             .move_immediate(roles.exit_program_counter(), u64::from(program_counter));
         let stub = self.block_word(BlockWord::ExitStub);
@@ -2566,11 +2623,10 @@ impl MacroAssembler {
     /// in memory the collector never reads, across code that needs its
     /// register. `source` is kept; keeps the flags.
     #[cfg_attr(
-        not(test),
+        not(any(ns_jit, test)),
         expect(
             dead_code,
-            reason = "only tests keep a raw double on the native stack until optimized code \
-                      holds Float64 values across interrupt points"
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
     pub(crate) fn store_float(&mut self, slot: u16, source: FloatRegister) {
@@ -2582,11 +2638,10 @@ impl MacroAssembler {
     /// word `slot` words above the stack pointer, its 64 bits unchanged.
     /// Keeps the flags.
     #[cfg_attr(
-        not(test),
+        not(any(ns_jit, test)),
         expect(
             dead_code,
-            reason = "only tests keep a raw double on the native stack until optimized code \
-                      holds Float64 values across interrupt points"
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
     pub(crate) fn load_float_raw(&mut self, target: FloatRegister, slot: u16) {
@@ -2596,11 +2651,10 @@ impl MacroAssembler {
 
     /// The native stack's word `slot` words above the stack pointer.
     #[cfg_attr(
-        not(test),
+        not(any(ns_jit, test)),
         expect(
             dead_code,
-            reason = "only tests keep a raw double on the native stack until optimized code \
-                      holds Float64 values across interrupt points"
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
         )
     )]
     fn native_stack_slot(&self, slot: u16) -> Memory {
@@ -5200,12 +5254,16 @@ impl MacroAssembler {
         #[cfg(debug_assertions)]
         let mut holds = std::mem::take(&mut self.cold_path_holds).into_iter();
         let mut sites = std::mem::take(&mut self.cold_path_sites).into_iter();
+        let mut raw_words = std::mem::take(&mut self.cold_path_raw_words).into_iter();
         for cold_path in std::mem::take(&mut self.cold_paths) {
             // A cold path's addresses are those of the site it was queued
-            // in.
+            // in, and its exits leave the raw area reserved there.
             self.site = sites
                 .next()
                 .expect("internal: every cold path records its site");
+            self.raw_words = raw_words
+                .next()
+                .expect("internal: every cold path records its raw area");
             // A cold path runs where the straight line branched off to it,
             // so it is checked against the values held there.
             #[cfg(debug_assertions)]

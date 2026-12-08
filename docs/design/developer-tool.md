@@ -2205,7 +2205,8 @@ there is no profiler measuring time per method and per send site.
   every leaf by its name -- `step`, `act`, `allocate`, `remember`,
   `own-slots`, `initializer`, `divorce`, `closure-site`,
   `outer-local-site`, `forcing`, `cut`, `cut-frame`, `grow-stack`,
-  `twin`, `budget`, `materialize-frame`, `materialize-innermost`;
+  `twin`, `budget`, `materialize-frame`, `materialize-innermost`,
+  `walk-exit`;
   `miss:<outcome>`, the miss leaf's answer -- `entered`,
   `entered-stub`, `refused-uncached-site`, `refused-factory-arguments`,
   `refused-no-machine-entry`, `refused-unhandled`,

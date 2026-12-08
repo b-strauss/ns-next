@@ -62,6 +62,9 @@ pub enum ProfileKind {
     /// The exit stub materialized the frame it left
     /// (`materialize-innermost`).
     MaterializeInnermost,
+    /// The exit stub had the compiled frames an exit leaves found, past
+    /// their raw areas (`walk-exit`).
+    WalkExit,
     /// The leaf stub ran a target that is no method with code (`act`).
     Act,
     /// A `SendMirror` of a leaf-safe row ran its row's leaf
@@ -126,6 +129,7 @@ impl ProfileKind {
             ProfileKind::Miss(_) => "miss",
             ProfileKind::MaterializeFrame => "materialize-frame",
             ProfileKind::MaterializeInnermost => "materialize-innermost",
+            ProfileKind::WalkExit => "walk-exit",
             ProfileKind::Act => "act",
             ProfileKind::Mirror(_) => "mirror",
             ProfileKind::MirrorMethod(_) => "mirror-method",
@@ -168,6 +172,7 @@ impl ProfileKind {
             ProfileKind::Step
             | ProfileKind::MaterializeFrame
             | ProfileKind::MaterializeInnermost
+            | ProfileKind::WalkExit
             | ProfileKind::Act
             | ProfileKind::Allocate
             | ProfileKind::Remember

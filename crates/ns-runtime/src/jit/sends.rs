@@ -115,6 +115,7 @@ pub(super) fn prologue(
     .max(register_number(body.deepest_extent as usize))
         * REGISTER_BYTES;
     let deepest_chain = i32::from(body.deepest_chain);
+    let raw_words = body.raw_words;
     let stack_base = macro_assembler.block_word(BlockWord::StackBase);
     // The machine entry is what a compiled call, a stub's tail jump and
     // the call stubs reach.
@@ -143,6 +144,17 @@ pub(super) fn prologue(
             ExitKind::PushRefused,
             super::stubs::REFUSED_WITHIN_THE_INLINED_DEPTH,
         );
+    }
+    // A raw area that would reach below the native stack's limit is
+    // refused before anything is reserved or written: the room every
+    // activation the depth limit allows takes for its return address
+    // stays free below it (`r[vm.machine.native-stack-room]`).
+    if raw_words > 0 {
+        let assembler = macro_assembler.assembler();
+        assembler.move_register(scratch, roles.stack_pointer);
+        assembler.add_immediate(scratch, -(i32::from(raw_words) * REGISTER_BYTES));
+        assembler.compare_memory(scratch, word(MachineWord::NativeStackLimit));
+        macro_assembler.exit_if(Condition::Below, ExitKind::PushRefused, 0);
     }
     let assembler = macro_assembler.assembler();
     assembler.move_register(scratch, roles.frame);
@@ -231,6 +243,9 @@ pub(super) fn prologue(
         0,
         super::macro_assembler::Spend::Entry,
     );
+    // The raw area, once nothing before it can exit: every exit from here
+    // on hands its size to the exit stub (`r[vm.machine.raw-area]`).
+    body.macro_assembler.reserve_raw_area(raw_words);
     // An initializer whose cell's record verified the checks its body
     // opens with -- or whose leaf did -- goes on past them: the kind word
     // the call handed over says so (`Heap::CLAUSES_VERIFIED`), read after
@@ -754,7 +769,9 @@ pub(super) fn return_value(macro_assembler: &mut MacroAssembler) {
     assembler.load(Width::Word64, count, depth);
     assembler.add_immediate(count, -1);
     assembler.store(Width::Word64, depth, count);
-    assembler.return_();
+    // The raw area goes with the frame (`r[vm.machine.raw-area]`).
+    macro_assembler.release_raw_area();
+    macro_assembler.assembler().return_();
 }
 
 /// The argument placement of a send whose sources are not all its slots:

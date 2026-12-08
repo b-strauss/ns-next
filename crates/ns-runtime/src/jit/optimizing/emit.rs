@@ -41,7 +41,7 @@
 
 use std::collections::HashMap;
 
-use ns_assembler::{Condition, Label, Memory, Register, Width};
+use ns_assembler::{Condition, FloatRegister, Label, Memory, Register, Width};
 
 use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, Spot};
 use super::graph::{
@@ -55,7 +55,7 @@ use crate::heap::{CodeId, Heap, Immediate};
 use crate::interpreter::inline_cache::FeedbackBase;
 use crate::jit::baseline::{BodyAssembler, Lowering, ScopeFacts, TwinTransfer, lower};
 use crate::jit::float_operations::FloatOperation;
-use crate::jit::floats::{self, Declines, FloatRegisters};
+use crate::jit::floats::{self, Declines, FloatAnswer, FloatInput, FloatRegisters};
 use crate::jit::macro_assembler::KnownSmallIntegers;
 use crate::jit::stubs::ExitKind;
 use crate::jit::{Refusal, closures, sends};
@@ -99,6 +99,9 @@ pub(crate) struct OptimizedBody {
     /// (`plan::InliningPlan`).
     pub(crate) deepest_chain: u16,
     pub(crate) deepest_extent: u32,
+    /// The words of the raw area the code reserves below its frame's
+    /// return address (`r[vm.machine.raw-area]`).
+    pub(crate) raw_words: u16,
     /// What the code relied on beyond its own body, which the install
     /// records as the copy's dependencies (`jit::CopyDependencies`).
     pub(crate) relied_on: ReliedOn,
@@ -297,8 +300,17 @@ pub(in crate::jit) fn emit(
     // before the first block, whose own label a back edge may jump to with
     // values in registers: the entry's countdown, if any, sees the frame
     // as the interpreter left it.
+    // The prologue reserved the raw area; the push, which enters at the
+    // frame's return address, reserves it itself (`r[vm.machine.raw-area]`).
+    let raw_words = body.raw_words;
+    let reserved = body.macro_assembler.assembler().label();
+    if raw_words > 0 {
+        body.macro_assembler.assembler().jump(reserved);
+    }
     let push_entry = body.macro_assembler.assembler().label();
     body.macro_assembler.assembler().bind(push_entry);
+    body.macro_assembler.reserve_raw_area(raw_words);
+    body.macro_assembler.assembler().bind(reserved);
     body.program_counter = first_program_counter;
     body.macro_assembler
         .set_program_counter(first_program_counter);
@@ -357,10 +369,10 @@ fn clause_checks_end(
                 )
             });
     let unmoved = positions.entry(entry)..=positions.node_use(entry, count - 1) + 1;
-    let written_back = allocation
-        .dirty_at
-        .iter()
-        .any(|point| unmoved.contains(&point.position) && !point.stores.is_empty());
+    let written_back = allocation.dirty_at.iter().any(|point| {
+        unmoved.contains(&point.position)
+            && !(point.stores.is_empty() && point.raw_stores.is_empty())
+    });
     (opens_with_the_run
         && !written_back
         && unmoved
@@ -496,6 +508,7 @@ pub(crate) type EmittedPosition = Option<(ScopeId, u32)>;
 struct Poll {
     label: Label,
     stores: Vec<(u16, Register)>,
+    raw_stores: Vec<(FloatRegister, u16)>,
     point: usize,
     position: u32,
     resume: Label,
@@ -528,6 +541,7 @@ struct Trap {
     label: Label,
     shift: i32,
     stores: Vec<(u16, Register)>,
+    raw_stores: Vec<(FloatRegister, u16)>,
     point: usize,
     scope: ScopeId,
     program_counter: u32,
@@ -590,9 +604,31 @@ impl Emitter<'_> {
     fn register_of(&self, value: ValueId, position: u32) -> Register {
         match self.allocation.location_of(value, position) {
             Location::Register(register) => register,
-            Location::FrameWord | Location::EliminatedBlock(_) => {
+            Location::FrameWord
+            | Location::EliminatedBlock(_)
+            | Location::FloatRegister(_)
+            | Location::RawSlot(_) => {
                 panic!("internal: {value:?} is read in a register at {position}")
             }
+        }
+    }
+
+    /// The float register the `Float64` `value` is in at `position`, which
+    /// the allocation placed it in because the code there reads it there.
+    fn float_register_of(&self, value: ValueId, position: u32) -> FloatRegister {
+        match self.allocation.location_of(value, position) {
+            Location::FloatRegister(register) => register,
+            _ => panic!("internal: {value:?} is read in a float register at {position}"),
+        }
+    }
+
+    /// A float operation's operand at `position`: a `Float64`'s double in
+    /// its float register, any other value's word in its register.
+    fn float_input(&self, value: ValueId, position: u32) -> FloatInput {
+        if self.graph.is_float(value) {
+            FloatInput::Raw(self.float_register_of(value, position))
+        } else {
+            FloatInput::Tagged(self.register_of(value, position))
         }
     }
 
@@ -680,9 +716,10 @@ impl Emitter<'_> {
     /// addresses name the body.
     fn site_of(&self, point: usize) -> Option<u32> {
         let described = &self.metadata.points[point];
-        (described.scopes.len() > 1 || described.holds_eliminated_blocks()).then(|| {
-            u32::try_from(point).expect("internal: a body's points are numbered in 32 bits")
-        })
+        (described.scopes.len() > 1
+            || described.holds_eliminated_blocks()
+            || described.holds_raw_slots())
+        .then(|| u32::try_from(point).expect("internal: a body's points are numbered in 32 bits"))
     }
 
     /// Moves the frame register to the physical register `offset`.
@@ -761,6 +798,16 @@ impl Emitter<'_> {
                     };
                     macro_assembler.move_register(target, spot(from));
                 }
+                Move::StoreRaw { from, slot, .. } => macro_assembler.store_float(slot, from),
+                Move::LoadRaw { slot, into, .. } => macro_assembler.load_float_raw(into, slot),
+                Move::CopyRaw { from, into, .. } => {
+                    let scratch = macro_assembler.roles().float_scratch[0];
+                    macro_assembler.load_float_raw(scratch, from);
+                    macro_assembler.store_float(into, scratch);
+                }
+                Move::TransferFloat { from, into, .. } => {
+                    macro_assembler.move_float(into, from);
+                }
             }
         }
     }
@@ -776,7 +823,10 @@ impl Emitter<'_> {
         let definition = use_position + 1;
         let defined_in = |value: ValueId| match self.allocation.location_of(value, definition) {
             Location::Register(register) => Some(register),
-            Location::FrameWord | Location::EliminatedBlock(_) => None,
+            Location::FrameWord
+            | Location::EliminatedBlock(_)
+            | Location::FloatRegister(_)
+            | Location::RawSlot(_) => None,
         };
         match node {
             // A read only a frame node takes is not loaded: the frame
@@ -938,11 +988,11 @@ impl Emitter<'_> {
                 argument,
                 ..
             } => {
-                let receiver = self.register_of(*receiver, use_position);
-                // A unary operation reads no argument: its register is
-                // the receiver's, which `floats::emit` never reads twice.
+                let receiver = self.float_input(*receiver, use_position);
+                // A unary operation reads no argument: its operand is the
+                // receiver's, which `floats::emit_with` never reads twice.
                 let argument = argument.map_or(receiver, |argument| {
-                    self.register_of(argument, use_position)
+                    self.float_input(argument, use_position)
                 });
                 // An operand's decline goes to the trap, a box with eden
                 // full to the exit that is no trap, whose write-backs lie
@@ -958,8 +1008,23 @@ impl Emitter<'_> {
                     operand: trap,
                     eden_full,
                 };
-                let target = defined_in(*value);
-                Self::float_operation(body, *operation, receiver, argument, target, declines);
+                // A `Float` answer is a `Float64`, left raw in its float
+                // register (`represent::choose_representations`).
+                let answer = if self.graph.is_float(*value) {
+                    match self.allocation.location_of(*value, definition) {
+                        Location::FloatRegister(register) => Some(FloatAnswer::Raw(register)),
+                        _ => None,
+                    }
+                } else {
+                    defined_in(*value).map(FloatAnswer::Tagged)
+                };
+                Self::float_operation_with(
+                    body,
+                    *operation,
+                    (receiver, argument),
+                    answer,
+                    declines,
+                );
             }
             Node::NewArray {
                 program_counter,
@@ -1250,13 +1315,73 @@ impl Emitter<'_> {
                 assembler.compare_immediate(value, Heap::machine_layout().nil_word);
                 assembler.jump_if(Condition::Equal, unfilled);
             }
-            Node::FloatToTagged { .. }
-            | Node::TaggedToFloat { .. }
-            | Node::FloatConstant { .. } => {
-                unreachable!(
-                    "internal: no compile makes a representation's node until the \
-                     representations pass runs in compiles"
-                )
+            Node::FloatConstant { value, bits } => {
+                if let Location::FloatRegister(target) =
+                    self.allocation.location_of(*value, definition)
+                {
+                    let macro_assembler = &mut body.macro_assembler;
+                    let word = macro_assembler
+                        .temporary(macro_assembler.roles().integer_temporaries().left);
+                    macro_assembler.assembler().move_immediate(word, *bits);
+                    macro_assembler.assembler().move_to_float(target, word);
+                }
+            }
+            // A `Float` alone: anything else traps, running the instruction
+            // the conversion was placed for again.
+            Node::TaggedToFloat {
+                program_counter,
+                value,
+                input,
+            } => {
+                let input = self.register_of(*input, use_position);
+                let scope = self.graph.block(block_id).scope;
+                // A loop's entry rests on no site: the speculation is the
+                // phi's representation, which no cache records.
+                let declined = self.trap_out_of_line(
+                    body,
+                    use_position,
+                    *program_counter,
+                    scope,
+                    Some(super::super::NO_SITE),
+                );
+                let target = match self.allocation.location_of(*value, definition) {
+                    Location::FloatRegister(register) => register,
+                    // Never read: checked all the same, as a guard.
+                    _ => body.macro_assembler.roles().float_scratch[0],
+                };
+                let macro_assembler = &mut body.macro_assembler;
+                let scratch =
+                    macro_assembler.temporary(macro_assembler.roles().integer_temporaries().left);
+                macro_assembler.load_float(
+                    input,
+                    target,
+                    scratch,
+                    crate::jit::macro_assembler::FloatOperand::Float,
+                    declined,
+                );
+            }
+            // Tagged, or boxed in eden; a full eden exits, running the
+            // instruction the conversion was placed for again, nothing
+            // counted against the copy.
+            Node::FloatToTagged {
+                program_counter,
+                value,
+                input,
+            } => {
+                let source = self.float_register_of(*input, use_position);
+                let scope = self.graph.block(block_id).scope;
+                let eden_full =
+                    self.eden_full_out_of_line(body, use_position, *program_counter, scope);
+                let macro_assembler = &mut body.macro_assembler;
+                let temporaries = macro_assembler.roles().integer_temporaries();
+                let (result, scratch) = (
+                    macro_assembler.temporary(temporaries.left),
+                    macro_assembler.temporary(temporaries.right),
+                );
+                macro_assembler.float_result(source, result, scratch, eden_full);
+                if let Some(target) = defined_in(*value) {
+                    macro_assembler.move_register(target, result);
+                }
             }
             Node::Frame {
                 scope,
@@ -1302,6 +1427,42 @@ impl Emitter<'_> {
         floats::emit(macro_assembler, operation, registers, declines);
         if let Some(target) = target {
             macro_assembler.move_register(target, registers.result);
+        }
+    }
+
+    /// `operation` of `operands`, each a `Float64`'s double or a word, its
+    /// answer into `answer`, if any -- a `Float` raw -- or a jump to one
+    /// of `declines` having written nothing a value is held in
+    /// (`floats::emit_with`). An answer read by nothing is computed into
+    /// a temporary all the same, since a decline is the leaf's to decide.
+    fn float_operation_with(
+        body: &mut BodyAssembler,
+        operation: FloatOperation,
+        (receiver, argument): (FloatInput, FloatInput),
+        answer: Option<FloatAnswer>,
+        declines: Declines,
+    ) {
+        let macro_assembler = &mut body.macro_assembler;
+        let temporaries = macro_assembler.roles().integer_temporaries();
+        let spare = macro_assembler.temporary(temporaries.right);
+        // A word answer is computed into a temporary and moved, since its
+        // register may be an operand's, which a decline must find intact.
+        let result = macro_assembler.temporary(temporaries.left);
+        let computed = match answer {
+            Some(FloatAnswer::Raw(register)) => FloatAnswer::Raw(register),
+            Some(FloatAnswer::Tagged(_)) | None => FloatAnswer::Tagged(result),
+        };
+        floats::emit_with(
+            macro_assembler,
+            operation,
+            receiver,
+            argument,
+            computed,
+            spare,
+            declines,
+        );
+        if let Some(FloatAnswer::Tagged(target)) = answer {
+            macro_assembler.move_register(target, result);
         }
     }
 
@@ -1481,6 +1642,9 @@ impl Emitter<'_> {
         // The write-back belongs to the instruction: it is what the frame
         // owes the template.
         self.record_position(body, Some((scope, program_counter)));
+        for (_, from, slot) in &point.raw_stores {
+            body.macro_assembler.store_float(*slot, *from);
+        }
         for (register, _, location) in &point.stores {
             let Location::Register(from) = location else {
                 panic!("internal: a value not in its frame word is in a register");
@@ -1678,6 +1842,11 @@ impl Emitter<'_> {
                 site,
             } => {
                 let (point, _) = self.points[&end_use];
+                // Every `Float64` the point names raw into its slot, and
+                // every other dirty value into its frame word.
+                for (from, slot) in self.trap_raw_stores(end_use) {
+                    body.macro_assembler.store_float(slot, from);
+                }
                 let stores = self.trap_stores(end_use);
                 for (register, from) in stores {
                     body.macro_assembler.store_physical_register(register, from);
@@ -1816,10 +1985,18 @@ impl Emitter<'_> {
             .iter()
             .map(|(register, _, location)| match location {
                 Location::Register(from) => (*register, *from),
-                Location::FrameWord | Location::EliminatedBlock(_) => {
+                Location::FrameWord
+                | Location::EliminatedBlock(_)
+                | Location::FloatRegister(_)
+                | Location::RawSlot(_) => {
                     panic!("internal: a value not in its frame word is in a register")
                 }
             })
+            .collect();
+        let raw_stores = point
+            .raw_stores
+            .iter()
+            .map(|(_, from, slot)| (*from, *slot))
             .collect();
         let label = body.macro_assembler.assembler().label();
         body.macro_assembler.count_back_edge();
@@ -1832,6 +2009,7 @@ impl Emitter<'_> {
         self.polls.push(Poll {
             label,
             stores,
+            raw_stores,
             point: point_index,
             position: end_use,
             resume,
@@ -1851,10 +2029,24 @@ impl Emitter<'_> {
             .iter()
             .map(|(register, _, location)| match location {
                 Location::Register(from) => (*register, *from),
-                Location::FrameWord | Location::EliminatedBlock(_) => {
+                Location::FrameWord
+                | Location::EliminatedBlock(_)
+                | Location::FloatRegister(_)
+                | Location::RawSlot(_) => {
                     panic!("internal: a value not in its frame word is in a register")
                 }
             })
+            .collect()
+    }
+
+    /// The raw stores the trap at `position` owes its description, each
+    /// from the float register its value is in.
+    fn trap_raw_stores(&self, position: u32) -> Vec<(FloatRegister, u16)> {
+        let (_, point) = self.points[&position];
+        point
+            .raw_stores
+            .iter()
+            .map(|(_, from, slot)| (*from, *slot))
             .collect()
     }
 
@@ -1917,6 +2109,7 @@ impl Emitter<'_> {
             label,
             shift: body.macro_assembler.frame_shift(),
             stores: self.trap_stores(position),
+            raw_stores: self.trap_raw_stores(position),
             point,
             scope,
             program_counter,
@@ -1939,6 +2132,9 @@ impl Emitter<'_> {
             );
             self.record_position(body, Some((trap.scope, trap.program_counter)));
             body.macro_assembler.assume_frame_shift(trap.shift);
+            for (from, slot) in trap.raw_stores {
+                body.macro_assembler.store_float(slot, from);
+            }
             for (register, from) in trap.stores {
                 body.macro_assembler.store_physical_register(register, from);
             }
@@ -1969,6 +2165,9 @@ impl Emitter<'_> {
             let position = Some((innermost.scope, innermost.program_counter));
             self.record_position(body, position);
             body.macro_assembler.assume_frame_shift(0);
+            for (from, slot) in poll.raw_stores {
+                body.macro_assembler.store_float(slot, from);
+            }
             for (register, from) in poll.stores {
                 body.macro_assembler.store_physical_register(register, from);
             }
@@ -1995,8 +2194,11 @@ impl Emitter<'_> {
             let entry = body.macro_assembler.assembler().label();
             body.macro_assembler.assembler().bind(entry);
             // The run loop enters the physical frame at its register 0,
-            // where the frame register stood at the poll.
+            // where the frame register stood at the poll, and at its
+            // return address, below which the frame's raw area goes again.
             body.macro_assembler.assume_frame_shift(0);
+            let raw_words = body.macro_assembler.raw_words();
+            body.macro_assembler.reserve_raw_area(raw_words);
             self.hold(body, poll.position);
             #[cfg(test)]
             let rewrites_lost_words = restores.iter().any(|restore| !restore.lost.is_empty());
@@ -2567,7 +2769,11 @@ mod tests {
             for (offset, point) in &optimized.sites {
                 assert!(*offset <= length);
                 let described = &optimized.metadata.points[*point as usize];
-                assert!(described.scopes.len() > 1 || described.holds_eliminated_blocks());
+                assert!(
+                    described.scopes.len() > 1
+                        || described.holds_eliminated_blocks()
+                        || described.holds_raw_slots()
+                );
             }
             optimized
         };
@@ -2941,7 +3147,31 @@ mod tests {
         let mut frame = [0u64; 64];
         frame[0] = first;
         frame[1] = second;
-        machine.run(entry, &mut frame, 0, false, &mut (), &[]).0
+        machine
+            .run(entry, &mut frame, 0, false, &mut (), &walking_leaves())
+            .0
+    }
+
+    /// A table of leaves for a body the run loop entered that calls none
+    /// but the exit's walk, which finds nothing to materialize: the frame
+    /// is the run loop's.
+    fn walking_leaves() -> Vec<ns_memory::Leaf<()>> {
+        fn unexpected(_context: &mut (), _arguments: [u64; 3]) -> u64 {
+            panic!("no leaf but the exit's walk is called");
+        }
+        fn nothing_to_materialize(_context: &mut (), _arguments: [u64; 3]) -> u64 {
+            0
+        }
+        let walk = crate::jit::leaves::Leaf::WalkExit.index().0 as usize;
+        (0..=walk)
+            .map(|index| {
+                if index == walk {
+                    nothing_to_materialize as ns_memory::Leaf<()>
+                } else {
+                    unexpected
+                }
+            })
+            .collect()
     }
 
     /// A `SmallInteger`'s `+` always inlined at a send that is no fast

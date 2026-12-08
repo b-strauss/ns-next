@@ -1,0 +1,32 @@
+/// A `Float` computed before a send and read after it: in optimized code
+/// `x` stays one unboxed value across the `sin` send, in a float register
+/// or the frame's raw area, and the sums print as the interpreter's.
+class AFloatLivesAcrossASend = Object new () (
+  run: count = (
+    |
+      total ::= 0.0.
+      sines ::= 0.0.
+    |
+    1 to: count do: [:index |
+      |
+        x ::= index asFloat * 0.5.
+        sine ::= 0.0.
+      |
+      sine:: x sin.
+      total:: total + (x * x).
+      sines:: sines + sine.
+    ].
+    ^total printString , ' ' , sines printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 5 do: [:round |
+      transcript
+          show: (self run: 2000);
+          newLine.
+    ].
+  )
+)

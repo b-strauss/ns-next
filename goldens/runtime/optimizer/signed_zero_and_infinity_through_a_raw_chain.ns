@@ -1,0 +1,37 @@
+/// `-0.0` and an infinity computed as `1.0e308 * 10` taken through three
+/// operations and a send in optimized code: their bits survive the
+/// registers and the raw area, and they print as the interpreter's.
+class SignedZeroAndInfinityThroughARawChain = Object new () (
+  identity: value = (
+    ^value.
+  )
+
+  run: count = (
+    |
+      zero ::= 0.0.
+      infinite ::= 0.0.
+      text ::= ''.
+    |
+    1 to: count do: [:index |
+      zero:: 0.0 negated * 1.0.
+      infinite:: 1.0e308 * 10.
+      zero:: zero * 2.0.
+      infinite:: infinite + 1.0.
+      self identity: index.
+      zero:: zero / 1.0.
+      infinite:: infinite * 0.5.
+    ].
+    ^zero printString , ' ' , infinite printString , ' ' , (1.0 / zero) printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 5 do: [:round |
+      transcript
+          show: (self run: 2000);
+          newLine.
+    ].
+  )
+)

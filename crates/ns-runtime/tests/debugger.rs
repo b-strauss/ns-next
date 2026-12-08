@@ -19516,4 +19516,79 @@ mod memory_view {
     }
 }
 
+/// `loop:` keeps `scaled`, a `Float` its optimized copy holds unboxed,
+/// across its send of `helper:`, whose breakpoint stands on a statement
+/// only the 900th call runs.
+const FLOATING: &str = indoc! {"
+    class Floating = Object new () (
+      public helper: value = (
+        | answer |
+        answer:: value + 1.
+        value = 900 ifTrue: [
+          answer:: answer + 0].
+        ^answer
+      )
+      public loop: turns = (
+        |
+          total ::= 0.5.
+          scaled ::= 0.0.
+          index ::= 0.
+        |
+        [index < turns] whileTrue: [
+          scaled:: index asFloat * 0.5 + total.
+          index:: self helper: index.
+          total:: scaled * 1.0].
+        ^index
+      )
+      public noop = (
+        ^0
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop in a callee of an optimized frame reads the caller's
+    /// `Float`, which its code held unboxed across the send -- in a float
+    /// register or its raw area -- as the interpreter would hold it.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    // spec: vm.machine.raw-area
+    fn a_float64_below_a_stop_reads_as_its_value(lowering) {
+        let (mut interpreter, class) = load(FLOATING, lowering);
+        interpreter.set_jit_stress(true);
+        interpreter.set_optimize_stress(true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let remote = interpreter.attach_debugger();
+        set_breakpoints(&remote, "Floating", vec![line_start(FLOATING, "answer:: answer + 0]")]);
+        assert_eq!(send_answered(&mut interpreter, &instance, "noop"), 0);
+        let (id, _) = resolved(&expect_breakpoints(&remote, "Floating"));
+        let (label, result, _) = debugged_by(
+            remote,
+            move |remote| {
+                assert_eq!(expect_breakpoint_stop(remote), [id]);
+                let (_, variables) = frame_and_variables(remote, "Floating>>loop:");
+                let label = value_of(&variables, "scaled").label.clone();
+                continue_stopped(remote);
+                label
+            },
+            || send_loop(&mut interpreter, &instance, 1000),
+        );
+        assert_eq!(answered(&mut interpreter, result), 1000);
+        // `scaled` at the 900th call, as the interpreter computes it.
+        let mut total = 0.5_f64;
+        let mut scaled = 0.0_f64;
+        for index in 0..=900_u32 {
+            scaled = f64::from(index) * 0.5 + total;
+            total = scaled * 1.0;
+        }
+        assert_eq!(label, format!("{scaled:?}"));
+        if runs_in_machine_code(lowering) {
+            assert!(
+                interpreter.jit_customized_copies(&class, MethodSide::Instance, Symbol::intern("loop:"))
+                    >= 1,
+                "`loop:` runs as an optimized copy"
+            );
+        }
+    }
+}
+
 mod support;
