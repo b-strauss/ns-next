@@ -3,6 +3,8 @@
 //! value only where it is defined, and a phi has an input for each way in.
 //! The rules apply to the blocks reachable from block 0; an unreachable
 //! block never runs.
+use std::collections::HashMap;
+
 use super::graph::{Block, BlockId, End, Graph, Node, Place, Representation, ValueId, ValueKind};
 
 /// What `verify` refuses in a graph.
@@ -71,6 +73,16 @@ pub(crate) enum VerifyError {
     /// with the frame register at the scope's register 0, would read
     /// another frame word than the graph bound.
     OutOfScope { block: BlockId },
+    /// A frame node of `block` keeps `register` where it may not: the
+    /// graph is a twin's (`Graph::reifying`), the node may write the
+    /// register's frame word (`represent::keeps`), or the register is
+    /// bound to no `Float64` there.
+    KeptAmiss { register: u16, block: BlockId },
+    /// At the frame node at `position`, `register` is bound to a
+    /// `Float64` its frame word does not hold, and the node does not keep
+    /// it: the instruction would read, or leave behind, a word the value
+    /// never reached (`represent::tag_write_backs`).
+    FloatNotWrittenBack { register: u16, position: u32 },
     /// The allocation's positions, blocks or interrupt points are not the
     /// graph's, or not the metadata's.
     Unaligned,
@@ -186,7 +198,97 @@ pub(crate) fn verify(graph: &Graph) -> Result<(), VerifyError> {
     check_kinds(graph, &reachable)?;
     check_representations(graph, &reachable)?;
     check_scopes(graph, &reachable)?;
-    check_frame_lifetimes(graph, &reachable)
+    let kept = check_kept(graph, &reachable)?;
+    check_frame_lifetimes(graph, &reachable, &kept)
+}
+
+/// The `Float64` the frame node at `position` of `block` keeps in
+/// `register`, which is bound to `bound` at the node: the value itself, or,
+/// for a register the node reads, bound to the value's tagging before it
+/// (`represent::tag_float_uses`), the `Float64` the register is bound to
+/// again right after the node. `None` where the register keeps no
+/// `Float64`.
+pub(crate) fn kept_float(
+    graph: &Graph,
+    block: &Block,
+    position: usize,
+    register: u16,
+    bound: Option<ValueId>,
+) -> Option<ValueId> {
+    if let Some(value) = bound
+        && graph.is_float(value)
+    {
+        return Some(value);
+    }
+    block.nodes[position + 1..]
+        .iter()
+        .map_while(|node| match node {
+            Node::Copy {
+                destination_register,
+                source,
+            } => Some((*destination_register, *source)),
+            _ => None,
+        })
+        .find(|(destination, _)| *destination == register)
+        .map(|(_, source)| source)
+        .filter(|source| graph.is_float(*source))
+}
+
+/// The values each frame node keeps, by block and node: the `Float64`s
+/// bound to the registers of its `kept` (`Node::Frame::kept`), each one
+/// the node keeps by the very rule the representations pass decided it by
+/// (`represent::keeps`), in a graph that is no twin's.
+type KeptValues = HashMap<(usize, usize), ValueSet>;
+
+fn check_kept(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<KeptValues, VerifyError> {
+    let mut kept_values = KeptValues::new();
+    let keeps_any = graph.blocks.iter().enumerate().any(|(index, block)| {
+        reachable(index)
+            && block
+                .nodes
+                .iter()
+                .any(|node| matches!(node, Node::Frame { kept, .. } if !kept.is_empty()))
+    });
+    if !keeps_any {
+        return Ok(kept_values);
+    }
+    let order = super::liveness::block_order(graph);
+    let positions = super::liveness::Positions::of_graph(graph, &order);
+    let register_count = super::liveness::named_registers(graph);
+    let entries = super::liveness::entry_bindings(graph, &positions, register_count, true);
+    let words = graph.values.len().div_ceil(64);
+    for block_id in &order {
+        let index = block_id.index();
+        let Some(mut bindings) = entries[index].clone() else {
+            continue;
+        };
+        for (position, node) in graph.blocks[index].nodes.iter().enumerate() {
+            if let Node::Frame { kept, .. } = node
+                && !kept.is_empty()
+            {
+                let mut values: ValueSet = vec![0; words];
+                for register in kept {
+                    let amiss = VerifyError::KeptAmiss {
+                        register: *register,
+                        block: *block_id,
+                    };
+                    if graph.reifying || !super::represent::keeps(graph, node, *register) {
+                        return Err(amiss);
+                    }
+                    let bound = bindings
+                        .get(usize::from(*register))
+                        .and_then(|binding| binding.value);
+                    match kept_float(graph, &graph.blocks[index], position, *register, bound) {
+                        Some(value) => insert(&mut values, value),
+                        None => return Err(amiss),
+                    }
+                }
+                kept_values.insert((index, position), values);
+            }
+            super::liveness::bind(&mut bindings, node);
+        }
+    }
+    Ok(kept_values)
 }
 
 /// Every frame node of a graph that knows its scopes belongs to its
@@ -362,25 +464,20 @@ fn insert(set: &mut ValueSet, value: ValueId) {
 }
 
 /// A value lives in a machine register only between two frame nodes
-/// (`graph.rs`), but a `Float64`, which the frame's raw area keeps across
-/// one (`r[vm.machine.raw-area]`): every other use, a phi's input
-/// included, is reached from its definition on every way through no
-/// frame node. The values that are so at each block's top are found as a
-/// must-set, met over the ways in; a frame node empties the set of all
-/// but the `Float64`s, a definition adds to it. The uses are known
-/// to be dominated by their definitions when this runs.
+/// (`graph.rs`), but a `Float64` the node keeps, which the frame's raw
+/// area holds across it (`r[vm.machine.raw-area]`): every other use, a
+/// phi's input included, is reached from its definition on every way
+/// through no frame node. The values that are so at each block's top are
+/// found as a must-set, met over the ways in; a frame node empties the
+/// set of all but the values it keeps (`kept`), a definition adds to it.
+/// The uses are known to be dominated by their definitions when this
+/// runs.
 fn check_frame_lifetimes(
     graph: &Graph,
     reachable: &dyn Fn(usize) -> bool,
+    kept: &KeptValues,
 ) -> Result<(), VerifyError> {
     let words = graph.values.len().div_ceil(64);
-    let mut floats: ValueSet = vec![0; words];
-    for index in 0..graph.values.len() {
-        let value = ValueId(u32::try_from(index).expect("internal: a value id fits a u32"));
-        if graph.is_float(value) {
-            insert(&mut floats, value);
-        }
-    }
     let count = graph.blocks.len();
     // `None` for a block no way into has been met yet.
     let mut tops: Vec<Option<ValueSet>> = vec![None; count];
@@ -395,7 +492,7 @@ fn check_frame_lifetimes(
             let Some(top) = tops[index].clone() else {
                 continue;
             };
-            for (successor, out) in leaving_sets(&graph.blocks[index], top, &floats) {
+            for (successor, out) in leaving_sets(&graph.blocks[index], index, top, kept) {
                 let successor = successor.index();
                 match &mut tops[successor] {
                     None => {
@@ -446,7 +543,7 @@ fn check_frame_lifetimes(
             Ok(())
         };
         let ends = block.end.successors();
-        for node in &block.nodes {
+        for (position, node) in block.nodes.iter().enumerate() {
             if let Some(fallback) = node.fallback()
                 && !ends.contains(&fallback)
             {
@@ -457,7 +554,7 @@ fn check_frame_lifetimes(
                     return Err(across(value));
                 }
             }
-            apply(node, &mut set, &floats);
+            apply(node, &mut set, kept.get(&(index, position)));
         }
         if let Some(value) = block.end.uses()
             && !contains(&set, value)
@@ -472,34 +569,44 @@ fn check_frame_lifetimes(
 }
 
 /// What a node does to the set of values that hold: a frame node ends
-/// them all but `floats`, the `Float64`s, a definition adds its value.
-fn apply(node: &Node, set: &mut ValueSet, floats: &ValueSet) {
+/// them all but `kept`, the values it keeps, a definition adds its value.
+fn apply(node: &Node, set: &mut ValueSet, kept: Option<&ValueSet>) {
     if matches!(node, Node::Frame { .. }) {
-        for (word, float) in set.iter_mut().zip(floats) {
-            *word &= float;
+        match kept {
+            Some(kept) => {
+                for (word, held) in set.iter_mut().zip(kept) {
+                    *word &= held;
+                }
+            }
+            None => set.fill(0),
         }
     } else if let Some(value) = node.defined() {
         insert(set, value);
     }
 }
 
-/// The set of values that hold on each way out of `block`, from `top`,
-/// the set at its top: an integer fast path's fallback is left before the
-/// fast path.
-fn leaving_sets(block: &Block, top: ValueSet, floats: &ValueSet) -> Vec<(BlockId, ValueSet)> {
+/// The set of values that hold on each way out of `block`, the block at
+/// `index`, from `top`, the set at its top: an integer fast path's
+/// fallback is left before the fast path.
+fn leaving_sets(
+    block: &Block,
+    index: usize,
+    top: ValueSet,
+    kept: &KeptValues,
+) -> Vec<(BlockId, ValueSet)> {
     let mut set = top;
     for phi in &block.phis {
         insert(&mut set, phi.value);
     }
     let ends = block.end.successors();
     let mut leaving = Vec::new();
-    for node in &block.nodes {
+    for (position, node) in block.nodes.iter().enumerate() {
         if let Some(fallback) = node.fallback()
             && !ends.contains(&fallback)
         {
             leaving.push((fallback, set.clone()));
         }
-        apply(node, &mut set, floats);
+        apply(node, &mut set, kept.get(&(index, position)));
     }
     for successor in ends {
         leaving.push((successor, set.clone()));

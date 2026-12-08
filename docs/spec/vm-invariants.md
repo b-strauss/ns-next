@@ -2458,7 +2458,16 @@ frame nodes, since a frame node may run code that writes the frame's
 registers by reference, moves every object or reifies the frame; after
 one every register is read again from its frame word, a phi is made only
 for a register some path still reads, and between two frame nodes
-nothing writes a register a value is held in but that value's own.
+nothing writes a register a value is held in but that value's own. The
+one exception is a `Float64` a frame node keeps: a raw double, which no
+object move reaches, bound to a register the node cannot write -- not
+its destination, not on or past its callee's argument slots, not one
+the leftover analysis taints after it, at a node that falls through and
+is no `MakeClosure`, whose frame goes on in the reifying twin -- in a
+graph that is no twin's, whose frame is reified; it lives across the node in its raw slot
+(`vm.machine.raw-area`), the reads of the register after the node read
+the value, and the node's metadata name the raw slot. Every other
+`Float64` bound at a frame node is tagged and written back before it.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -3621,7 +3630,7 @@ rules whose breach it finds.
 | machine return check | debug | At every return of machine code to the run loop, and of a body an interpreter's send called through the call stub or the closure call stub, it is asserted that the frame it returned from is not reified: its code divorced it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
 | optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
-| held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, and the SSA graph is verified. | `vm.machine.registers-held-between-frame-nodes` |
+| held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a graph that is no twin's, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes` |
 | eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused. | `vm.machine.eliminated-block-made-once` |
 | scope order check | debug | The exit's walk asserts that each scope's current class is computed before its header is written. | `vm.machine.inlined-scope-current-class` |
 | zone entry check | debug | A compaction of the code zone asserts that no entry into machine code is in progress. | `vm.machine.zone-compacted-at-safepoint` |

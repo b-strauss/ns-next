@@ -247,6 +247,10 @@ pub(crate) struct HeldRegisters {
     /// the last position's end.
     starts: Vec<usize>,
     registers: Vec<Register>,
+    /// Where each position's float registers begin in `floats`, and one
+    /// past the last position's end.
+    float_starts: Vec<usize>,
+    floats: Vec<FloatRegister>,
     /// At each position, the first value live there that no record
     /// places yet, which `Allocation::location_of` refuses.
     unplaced: Vec<Option<ValueId>>,
@@ -265,6 +269,16 @@ impl HeldRegisters {
             panic!("internal: {value:?} is not placed at {position}");
         }
         &self.registers[self.starts[index]..self.starts[index + 1]]
+    }
+
+    /// The float registers holding a `Float64` live at `position`; none
+    /// past every value's last range.
+    pub(crate) fn floats_held_at(&self, position: u32) -> &[FloatRegister] {
+        let index = usize::try_from(position).expect("internal: a position fits a usize");
+        if index + 1 >= self.float_starts.len() {
+            return &[];
+        }
+        &self.floats[self.float_starts[index]..self.float_starts[index + 1]]
     }
 }
 
@@ -369,10 +383,13 @@ impl Allocation {
         // The live values in a register, and those placed nowhere yet,
         // by their ids, so that each position answers in the values' order.
         let mut in_register: BTreeMap<ValueId, Register> = BTreeMap::new();
+        let mut in_float_register: BTreeMap<ValueId, FloatRegister> = BTreeMap::new();
         let mut unplaced: std::collections::BTreeSet<ValueId> = std::collections::BTreeSet::new();
         let mut held = HeldRegisters {
             starts: Vec::with_capacity(span + 1),
             registers: Vec::new(),
+            float_starts: Vec::with_capacity(span + 1),
+            floats: Vec::new(),
             unplaced: Vec::with_capacity(span),
         };
         let mut touched: Vec<ValueId> = Vec::new();
@@ -391,16 +408,19 @@ impl Allocation {
             }
             for value in touched.drain(..) {
                 in_register.remove(&value);
+                in_float_register.remove(&value);
                 unplaced.remove(&value);
                 if live[value.index()] > 0 {
                     match place[value.index()] {
                         Some(Location::Register(register)) => {
                             in_register.insert(value, register);
                         }
+                        Some(Location::FloatRegister(register)) => {
+                            in_float_register.insert(value, register);
+                        }
                         Some(
                             Location::FrameWord
                             | Location::EliminatedBlock(_)
-                            | Location::FloatRegister(_)
                             | Location::RawSlot(_),
                         ) => {}
                         None => {
@@ -411,9 +431,12 @@ impl Allocation {
             }
             held.starts.push(held.registers.len());
             held.registers.extend(in_register.values().copied());
+            held.float_starts.push(held.floats.len());
+            held.floats.extend(in_float_register.values().copied());
             held.unplaced.push(unplaced.first().copied());
         }
         held.starts.push(held.registers.len());
+        held.float_starts.push(held.floats.len());
         held
     }
 

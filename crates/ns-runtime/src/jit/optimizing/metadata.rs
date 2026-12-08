@@ -505,6 +505,35 @@ fn replay(
                         });
                     }
                 }
+                // A `Float64` the node does not keep was written back
+                // tagged before it; one it keeps goes on in its raw slot,
+                // and no other raw slot outlives the node.
+                for (register, value) in stopped.interpreter.iter().enumerate() {
+                    let number =
+                        u16::try_from(register).expect("internal: a register number fits a u16");
+                    if value.is_some_and(|value| graph.is_float(value))
+                        && !kept.contains(&number)
+                        && !stopped.in_sync(register)
+                    {
+                        return Err(VerifyError::FloatNotWrittenBack {
+                            register: number,
+                            position: use_position,
+                        });
+                    }
+                }
+                let kept_values: Vec<ValueId> = kept
+                    .iter()
+                    .filter_map(|register| {
+                        super::verify::kept_float(
+                            graph,
+                            graph.block(*block),
+                            index,
+                            *register,
+                            replay.interpreter[usize::from(*register)],
+                        )
+                    })
+                    .collect();
+                replay.raw.retain(|_, value| kept_values.contains(value));
                 replay.reset_keeping(kept);
                 apply(&mut replay, allocation, definition)?;
                 continue;

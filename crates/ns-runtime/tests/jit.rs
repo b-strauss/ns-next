@@ -5918,11 +5918,13 @@ fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
     assert_eq!(answer, 1999 * 2000 / 2 + 3 * 2000);
 }
 
-/// An optimized `Float` operation whose result is boxed with eden past
-/// its scavenge threshold leaves its copy by an exit that is no trap, as
-/// `Array new:`'s node does: no site trapped for it, no copy retired, and
-/// the answers are the interpreter's. Debug builds only, where a test
-/// sets the scavenge threshold.
+/// An optimized `Float` sum stored into a slot -- the addition answers a
+/// raw `Float64`, which boxes nothing, and the tagging before the store
+/// (`Node::FloatToTagged`) boxes it -- with eden past its scavenge
+/// threshold leaves its copy by an exit that is no trap, as `Array new:`'s
+/// node does: no site trapped for it, no copy retired, and the answers
+/// are the interpreter's. Debug builds only, where a test sets the
+/// scavenge threshold.
 #[cfg(debug_assertions)]
 // spec: vm.machine.float-rows-as-leaf
 // spec: vm.machine.allocation-as-interpreter
@@ -5969,6 +5971,65 @@ ns_runtime::for_each_lowering! {
             run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, false, 4);
         assert_eq!(compiled, interpreted);
         assert_eq!(interpreted, vec![257; 4]);
+    }
+}
+
+/// A loop whose inlined `scaled:` holds its `y`, a `Float64`, across a
+/// conditional whose arm never ran while the copy was compiled: from the
+/// fourth run on the copy traps there, inside the inlined scope, with `y`
+/// live, which the trap stores raw and the exit writes into the inlined
+/// frame's word.
+const RAW_FLOAT_IN_AN_INLINED_SCOPE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        calls ::= 0.
+      |
+    ) (
+      scaled: x = (
+        |
+          y ::= x * 2.0.
+        |
+        calls > 40 ifTrue: [y:: y + 0.25].
+        ^y + 1.0
+      )
+      public run = (
+        |
+          sum ::= 0.0.
+          index ::= 0.
+        |
+        calls:: calls + 1.
+        [index < 100] whileTrue: [
+          sum:: sum + (scaled: index * 0.5).
+          index:: index + 1.
+        ].
+        ^sum asInteger
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A trap inside an inlined scope while a `Float64` of the scope is
+    /// live stores it raw, and the exit writes it into the frame word the
+    /// scope's own register names, past the inlined frame's header and
+    /// arguments: every run answers the interpreter's.
+    // spec: vm.machine.raw-area
+    fn a_trap_in_an_inlined_scope_writes_its_raw_float_into_the_scope_s_frame(lowering) {
+        let (mut interpreter, class) = load_spending_with(RAW_FLOAT_IN_AN_INLINED_SCOPE, lowering);
+        interpreter.set_optimization_budget(100);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let start = interpreter.jit_statistics();
+        let answers: Vec<i64> = (0..80)
+            .map(|_| send_unary(&mut interpreter, &subject, "run"))
+            .collect();
+        let statistics = since(interpreter.jit_statistics(), start);
+        let expected: Vec<i64> = (1..=80)
+            .map(|calls| if calls > 40 { 5075 } else { 5050 })
+            .collect();
+        assert_eq!(answers, expected);
+        if pins_the_tiers(lowering) {
+            assert!(statistics.traps >= 1, "{statistics:?}");
+            assert!(statistics.inlined_frames_materialized >= 1, "{statistics:?}");
+        }
     }
 }
 
@@ -12212,6 +12273,65 @@ ns_runtime::for_each_lowering! {
                 (3, 1),
                 "{after_repeat:?}"
             );
+        }
+    }
+}
+
+/// `add:`, whose sum starts at its argument and adds `0.5` twenty times,
+/// run with a `Float` start while its copy is compiled: the sum's loop
+/// phi is a `Float64`, its entry checked (`Node::TaggedToFloat`), which a
+/// `SmallInteger` start fails.
+const LOOP_ENTRY_TRAPS: &str = indoc! {"
+    class Subject = Object new () (
+      add: start = (
+        |
+          sum ::= start.
+          index ::= 1.
+        |
+        [index <= 20] whileTrue: [
+          sum:: sum + 0.5.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public run: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (add: 1.5) asInteger.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public probe: start = (
+        ^(add: start) asInteger
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A loop's entry check rests on no site, yet the copy counts it as
+    /// one (`jit::NO_SITE`): its first trap leaves the copy entrant, its
+    /// second, the check failing again, makes it not entrant.
+    // spec: vm.machine.raw-area
+    fn a_copy_whose_loop_entry_traps_twice_is_retired(lowering) {
+        let (mut interpreter, class) = load_spending_with(LOOP_ENTRY_TRAPS, lowering);
+        // The driver's frame never switches into its copy, which would
+        // inline `add:`: only `add:`'s copy is entered, once a call.
+        interpreter.set_optimized_switch(false);
+        interpreter.set_optimization_budget(100);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        assert_eq!(send_number(&mut interpreter, &subject, "run:", 2_000), 2_000 * 11);
+        let start = interpreter.jit_statistics();
+        assert_eq!(send_number(&mut interpreter, &subject, "probe:", 1), 11);
+        let first = since(interpreter.jit_statistics(), start);
+        assert_eq!(send_number(&mut interpreter, &subject, "probe:", 1), 11);
+        let second = since(interpreter.jit_statistics(), start);
+        if pins_the_tiers(lowering) {
+            assert_eq!((first.traps, first.made_not_entrant), (1, 0), "{first:?}");
+            assert_eq!((second.traps, second.made_not_entrant), (2, 1), "{second:?}");
         }
     }
 }

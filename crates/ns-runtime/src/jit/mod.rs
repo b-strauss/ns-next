@@ -147,10 +147,23 @@ fn native_stack_has_room() -> bool {
         .is_some_and(|remaining| remaining >= NATIVE_STACK_NEED)
 }
 
-/// The native stack an entry stub's own frame takes at most: its return
-/// address, the registers the host convention has it preserve and the
-/// room it saves the preserved float registers in.
-const ENTRY_STUB_BYTES: usize = 1024;
+/// The native stack an entry stub's own frame takes at most, under the
+/// widest convention in each part: its return address, the registers the
+/// host convention has it preserve (`Abi::callee_saved`, AAPCS64's eleven
+/// the most) and the return address of its call into the body, each in a
+/// stack slot (`Abi::stack_slot_bytes`, AAPCS64's 16 bytes the widest);
+/// the room it saves the preserved float registers in
+/// (`Roles::host_preserved_floats`, Win64's ten `xmm` registers of 16
+/// bytes the most); and the padding that aligns that room to 16 bytes.
+/// `MacroAssembler`'s tests hold every convention's frame to it.
+pub(crate) const ENTRY_STUB_BYTES: usize = {
+    const WIDEST_SLOT: usize = 16;
+    const MOST_CALLEE_SAVED: usize = 11;
+    const WIDEST_FLOAT: usize = 16;
+    const MOST_PRESERVED_FLOATS: usize = 10;
+    const ALIGNMENT: usize = 16;
+    WIDEST_SLOT * (1 + MOST_CALLEE_SAVED + 1) + WIDEST_FLOAT * MOST_PRESERVED_FLOATS + ALIGNMENT
+};
 
 /// `native_stack_has_room` for an entry into optimized code that reserves
 /// a raw area of `raw_words` words at once, past its prologue: the area
@@ -10458,6 +10471,18 @@ fn abandon_optimized(
     }
 }
 
+/// The site of a trap that rests on none -- a loop's entry check of a
+/// `Float64` accumulator (`Node::TaggedToFloat`) -- whose trapped bit is
+/// no cache's. `count_trap` records it among the copy's trapped sites as
+/// any other, so a copy whose loop entry traps twice is made not entrant:
+/// the check failed again, in code that will go on failing it. Its
+/// recompile converts the entry again, since no feedback says otherwise,
+/// but every retirement raises the version, and past `LAST_VERSION` the
+/// copy compiles without a trap (`Speculation::None`), its phi tagged, so
+/// the retirements end.
+#[cfg(ns_jit)]
+pub(crate) const NO_SITE: u32 = u32::MAX;
+
 /// Counts a trap of the optimized code the innermost frame of an exit,
 /// `innermost`, ran, at a speculation resting on `site`: the site's
 /// trapped bit is set, so that the next compile gives it its slow path,
@@ -10469,11 +10494,6 @@ fn abandon_optimized(
 /// not that the code exits where it must. Between entries only, as every
 /// retirement is.
 #[cfg(ns_jit)]
-/// The site of a trap that rests on none -- a loop's entry check of a
-/// `Float64` accumulator (`Node::TaggedToFloat`) -- counted against the
-/// copy only by `TRAP_LIMIT`, its trapped bit no cache's.
-pub(crate) const NO_SITE: u32 = u32::MAX;
-
 fn count_trap(
     mutator: &mut Mutator<'_>,
     innermost: ActivationReference,

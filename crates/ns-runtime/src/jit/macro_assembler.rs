@@ -792,11 +792,17 @@ pub(crate) struct MacroAssembler {
     /// refuses as a temporary and across a leaf call that clobbers them.
     #[cfg(debug_assertions)]
     values_held: Vec<Register>,
-    /// For each cold path, by its index, the registers values were held
-    /// in where the straight line branches off to it, which its code is
-    /// checked against when `finish` emits it after the straight line.
+    /// The float registers optimized code holds `Float64`s in where the
+    /// code being emitted runs (`hold_values`), which a debug build
+    /// refuses across a leaf call that clobbers them.
     #[cfg(debug_assertions)]
-    cold_path_holds: Vec<Vec<Register>>,
+    floats_held: Vec<FloatRegister>,
+    /// For each cold path, by its index, the registers and float registers
+    /// values were held in where the straight line branches off to it,
+    /// which its code is checked against when `finish` emits it after the
+    /// straight line.
+    #[cfg(debug_assertions)]
+    cold_path_holds: Vec<(Vec<Register>, Vec<FloatRegister>)>,
     /// The interrupt point of optimized code the code being emitted
     /// belongs to, where it lies in an inlined scope (`set_site`): every
     /// address inside the code it hands a leaf or an exit, and every
@@ -897,6 +903,8 @@ impl MacroAssembler {
             body_words_label: None,
             #[cfg(debug_assertions)]
             values_held: Vec::new(),
+            #[cfg(debug_assertions)]
+            floats_held: Vec::new(),
             #[cfg(debug_assertions)]
             cold_path_holds: Vec::new(),
             site: None,
@@ -1060,16 +1068,18 @@ impl MacroAssembler {
     /// held in here, where the straight line branches off to it.
     fn push_cold_path(&mut self, cold_path: ColdPath) {
         #[cfg(debug_assertions)]
-        self.cold_path_holds.push(self.values_held.clone());
+        self.cold_path_holds
+            .push((self.values_held.clone(), self.floats_held.clone()));
         self.cold_path_sites.push(self.site);
         self.cold_path_raw_words.push(self.raw_words);
         self.cold_paths.push(cold_path);
     }
 
     /// Records that optimized code holds values in `registers`, all of
-    /// them `Roles::allocatable`, where the code emitted next runs, until
+    /// them `Roles::allocatable`, and `Float64`s in `floats`, all of them
+    /// `Roles::float_allocatable`, where the code emitted next runs, until
     /// the next `hold_values`; the baseline holds none, and a frame node's
-    /// template is emitted after `hold_values(&[])`, since every value is
+    /// template is emitted after `hold_values(&[], &[])`, since every value is
     /// written back before it. A cold path queued meanwhile keeps the set
     /// held where it was queued. Only a debug build keeps it, to refuse
     /// what would clobber one of them -- and only at the entry points that
@@ -1081,16 +1091,20 @@ impl MacroAssembler {
     /// emits between two frame nodes takes each register it writes,
     /// other than the one its own value is allocated to, through
     /// `temporary`.
-    pub(crate) fn hold_values(&mut self, registers: &[Register]) {
+    pub(crate) fn hold_values(&mut self, registers: &[Register], floats: &[FloatRegister]) {
         debug_assert!(
             registers
                 .iter()
-                .all(|register| self.roles.allocatable.contains(register)),
+                .all(|register| self.roles.allocatable.contains(register))
+                && floats
+                    .iter()
+                    .all(|register| self.roles.float_allocatable.contains(register)),
             "internal: values are held only in allocatable registers"
         );
         #[cfg(debug_assertions)]
         {
             self.values_held = registers.to_vec();
+            self.floats_held = floats.to_vec();
         }
     }
 
@@ -1902,6 +1916,16 @@ impl MacroAssembler {
             .iter()
             .find(|register| !roles.allocatable[..roles.survive_leaf_calls].contains(register))
         {
+            panic!("internal: a leaf call clobbers {register:?}, which holds a value");
+        }
+        // The float registers a leaf call keeps are the last of the
+        // allocatable ones: the convention's callee-saved ones.
+        #[cfg(debug_assertions)]
+        if let Some(register) = self.floats_held.iter().find(|register| {
+            !roles.float_allocatable
+                [roles.float_allocatable.len() - roles.float_survive_leaf_calls..]
+                .contains(register)
+        }) {
             panic!("internal: a leaf call clobbers {register:?}, which holds a value");
         }
         let stack_pointer = roles.stack_pointer;
@@ -5268,7 +5292,7 @@ impl MacroAssembler {
             // so it is checked against the values held there.
             #[cfg(debug_assertions)]
             {
-                self.values_held = holds
+                (self.values_held, self.floats_held) = holds
                     .next()
                     .expect("internal: every cold path records what was held");
             }
@@ -5962,13 +5986,33 @@ mod encoding_tests {
         }
     }
 
+    /// Every convention's entry stub frame -- its return address, the
+    /// registers it pushes, the float registers' room and its call's
+    /// return address -- fits the room an entry asks for it
+    /// (`jit::ENTRY_STUB_BYTES`).
+    #[test]
+    fn every_entry_stub_frame_fits_its_room() {
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            let macro_assembler = super::MacroAssembler::new(abi);
+            let slots = 1 + abi.callee_saved().len() + 1;
+            let slot = usize::try_from(abi.stack_slot_bytes()).expect("a slot's size is positive");
+            let (_, room) = macro_assembler.host_preserved_floats_room();
+            let room = usize::try_from(room).expect("a room's size is positive");
+            assert!(
+                slots * slot + room <= crate::jit::ENTRY_STUB_BYTES,
+                "{abi:?}: {}",
+                slots * slot + room
+            );
+        }
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "cannot be a temporary")]
     fn a_debug_build_refuses_a_held_register_as_a_temporary() {
         let mut macro_assembler = super::MacroAssembler::new(Abi::Windows64);
         let held = Roles::of_abi(Abi::Windows64).allocatable[3];
-        macro_assembler.hold_values(&[held]);
+        macro_assembler.hold_values(&[held], &[]);
         macro_assembler.temporary(held);
     }
 
@@ -5978,7 +6022,28 @@ mod encoding_tests {
     fn a_debug_build_refuses_a_leaf_call_over_a_value_past_the_survivors() {
         let roles = Roles::of_abi(Abi::SystemV);
         let mut macro_assembler = super::MacroAssembler::new(Abi::SystemV);
-        macro_assembler.hold_values(&roles.allocatable[..=roles.survive_leaf_calls]);
+        macro_assembler.hold_values(&roles.allocatable[..=roles.survive_leaf_calls], &[]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "clobbers")]
+    fn a_debug_build_refuses_a_leaf_call_over_a_float_past_the_survivors() {
+        // System V keeps no float register across a call.
+        let roles = Roles::of_abi(Abi::SystemV);
+        let mut macro_assembler = super::MacroAssembler::new(Abi::SystemV);
+        macro_assembler.hold_values(&[], &roles.float_allocatable[..1]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_lets_a_float_live_across_a_leaf_call_in_a_survivor() {
+        let roles = Roles::of_abi(Abi::Windows64);
+        let mut macro_assembler = super::MacroAssembler::new(Abi::Windows64);
+        let survivors = roles.float_allocatable.len() - roles.float_survive_leaf_calls;
+        macro_assembler.hold_values(&[], &roles.float_allocatable[survivors..]);
         macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
     }
 
@@ -5992,7 +6057,7 @@ mod encoding_tests {
         let rejoin = macro_assembler.assembler().label();
         // r8, not a survivor, holds a value where the slow path branches
         // off; nothing is held by the time `finish` emits it.
-        macro_assembler.hold_values(&[roles.allocatable[roles.survive_leaf_calls]]);
+        macro_assembler.hold_values(&[roles.allocatable[roles.survive_leaf_calls]], &[]);
         macro_assembler.call_leaf_out_of_line(
             label,
             super::LeafIndex(0),
@@ -6000,7 +6065,7 @@ mod encoding_tests {
             roles.leaf_result,
             rejoin,
         );
-        macro_assembler.hold_values(&[]);
+        macro_assembler.hold_values(&[], &[]);
         macro_assembler.assembler().bind(rejoin);
         let _ = macro_assembler.finish();
     }
@@ -6014,7 +6079,7 @@ mod encoding_tests {
         let label = macro_assembler.assembler().label();
         let rejoin = macro_assembler.assembler().label();
         let held = roles.allocatable[0];
-        macro_assembler.hold_values(&[held]);
+        macro_assembler.hold_values(&[held], &[]);
         macro_assembler.call_leaf_out_of_line(
             label,
             super::LeafIndex(0),
@@ -6022,7 +6087,7 @@ mod encoding_tests {
             held,
             rejoin,
         );
-        macro_assembler.hold_values(&[]);
+        macro_assembler.hold_values(&[], &[]);
         macro_assembler.assembler().bind(rejoin);
         let _ = macro_assembler.finish();
     }
@@ -6034,7 +6099,7 @@ mod encoding_tests {
             let mut macro_assembler = super::MacroAssembler::new(abi);
             let label = macro_assembler.assembler().label();
             let rejoin = macro_assembler.assembler().label();
-            macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls]);
+            macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls], &[]);
             macro_assembler.call_leaf_out_of_line(
                 label,
                 super::LeafIndex(0),
@@ -6052,7 +6117,7 @@ mod encoding_tests {
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             let roles = Roles::of_abi(abi);
             let mut macro_assembler = super::MacroAssembler::new(abi);
-            macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls]);
+            macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls], &[]);
             macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
             let unheld = roles.allocatable[roles.survive_leaf_calls];
             assert_eq!(macro_assembler.temporary(unheld), unheld);

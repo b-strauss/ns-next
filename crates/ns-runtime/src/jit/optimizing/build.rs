@@ -145,7 +145,7 @@ pub(crate) fn build_represented(
     speculation: Speculation,
 ) -> Graph {
     let mut graph = build_inlined(tree, plan, speculation);
-    super::represent::choose_representations(&mut graph, speculation, true);
+    super::represent::choose_representations(&mut graph, speculation);
     debug_assert!(
         super::verify::verify(&graph).is_ok(),
         "internal: the represented graph is refused: {:?}",
@@ -189,6 +189,7 @@ pub(crate) fn build_inlined_copy(
     flat.reifying = reifying;
     let mut graph = build_flat(&flat, speculation);
     graph.float_guard = tree.float_guard();
+    graph.reifying = reifying;
     graph
 }
 

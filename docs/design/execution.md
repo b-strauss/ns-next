@@ -13204,7 +13204,9 @@ run Newspeak code, which can write this frame's registers by reference, move
 every object a value names or reify the frame, so a value lives in a machine
 register only between two frame nodes
 (`r[vm.machine.registers-held-between-frame-nodes]`), and after one every
-register is read again from its frame word (`Node::FrameRead`).
+register is read again from its frame word (`Node::FrameRead`) -- but for
+a raw `Float64` the node keeps in its raw slot, which no object move
+reaches ("Numbers", decision 5).
 
 **A loop's head leaves a register its frame word** where every way in
 from before the loop brings a value that frame word holds, or the loop
@@ -14859,8 +14861,12 @@ Oil's citations are to
    poll holding a `Float64` has no entry (`metadata::poll_restores`),
    so neither a frame that left there nor one switching in at the
    loop's head goes in. A loop's entry check (`Node::TaggedToFloat`)
-   rests on no site (`jit::NO_SITE`), its traps counted against the
-   copy by the trap limit alone. Rejected: tagging every live float into its frame word
+   rests on no site (`jit::NO_SITE`): no cache's trapped bit is set,
+   but the copy records it among its trapped sites as any other, so a
+   copy whose loop entry traps twice is made not entrant; its recompile
+   converts the entry again, no feedback saying otherwise, and the
+   retirements end past `LAST_VERSION`, whose copy lays no trap and
+   leaves the phi tagged. Rejected: tagging every live float into its frame word
    at every send, Oil's way (`spillLiveAt`, `:49047`), about 13
    instructions a float a send and a box a send outside the range.
 
@@ -14881,6 +14887,21 @@ Oil's citations are to
    nothing changes. Such a value is the one kind that lives across a
    frame node, in its raw slot; at a merge its place is its raw slot,
    never its frame word.
+
+   Where the graph still leaves for the frame word, a `Float64` is
+   written back tagged (`tag_write_backs`): at a frame node that does
+   not keep it -- one that may write its register, or any frame node of
+   a twin, whose frame is reified -- its register is bound to the
+   value's tagging right before the node; and on a way into a merge that
+   does not carry it on -- no phi takes it, the other ways leaving the
+   register to its frame word or bringing another value, as at a
+   loop's exit or the end of a conditional's arm whose other arm sent
+   -- a `Node::FloatToTagged` at the end of the way's block, whose
+   tagging the merge's write-back stores. No phi repairs the merge: the
+   builder read the register from its frame word past it because a way
+   in brings no binding of it, and a phi would need a value from every
+   way; the repair's phis join only the uses of a value kept across a
+   frame node, where every way brings it.
 6. **The raw area lies on the native stack, its room checked in the
    prologue.** Below its return address, reserved by the prologue and
    given back on every way out of the frame -- the return, the transfer

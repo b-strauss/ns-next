@@ -7,7 +7,9 @@
 //! frame node may run Newspeak code, which can write this frame's
 //! registers by reference, move every object a value names, or reify the
 //! frame, so after one every register is read again from its frame word
-//! (`Node::FrameRead`). Every node but a frame node is register
+//! (`Node::FrameRead`) -- but for a raw `Float64` the representations
+//! pass lets the node keep in its raw slot (`represent::keeps`), which no
+//! object move reaches. Every node but a frame node is register
 //! arithmetic that runs no Newspeak code: none emits a call but a store's
 //! out of line, through the write barrier into its remembering leaf
 //! (`Node::calls_leaf`).
@@ -80,6 +82,10 @@ pub(crate) struct Graph {
     /// Whether `represent::choose_representations` ran on the graph: until
     /// it does, every value is tagged, a float operation's result too.
     pub(crate) representations_chosen: bool,
+    /// Whether the graph is an optimized twin's, whose frame is reified
+    /// and read by its closures from its frame words: a frame node of it
+    /// keeps no register (`Node::Frame::kept`).
+    pub(crate) reifying: bool,
 }
 
 /// One scope of a graph, where it lies in the physical frame
@@ -1194,6 +1200,7 @@ impl Graph {
             inlined_sites: 0,
             float_guard: None,
             representations_chosen: false,
+            reifying: false,
         };
         graph.find_phi_kinds();
         graph

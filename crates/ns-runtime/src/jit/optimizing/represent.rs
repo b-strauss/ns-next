@@ -40,19 +40,15 @@ use super::verify::{SegmentDominators, immediate_dominators};
 /// needs a tagged word. Under `Speculation::None`, for a copy that can
 /// never trap, no loop entry is converted: such a phi stays tagged.
 ///
-/// Where `across_frames` allows -- a lean copy's compile, whose frame no
-/// closure reaches -- a `Float64` bound to a register a frame node cannot
+/// Where the graph is no twin's (`Graph::reifying`) -- a lean copy's
+/// compile, whose frame no closure reaches -- a `Float64` bound to a register a frame node cannot
 /// write is kept across the node, the reads of the register's frame word
 /// after it replaced by the value (`repair_across_frames`), and the
 /// representations chosen again until nothing changes. Every binding of
 /// a `Float64` the frame must hold as a word -- at a frame node that does
 /// not keep it, or on a way into a merge that does not carry it on -- is
 /// converted where it leaves (`tag_write_backs`).
-pub(crate) fn choose_representations(
-    graph: &mut Graph,
-    speculation: Speculation,
-    across_frames: bool,
-) {
+pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation) {
     represent_floats(graph);
     loop {
         loop {
@@ -65,7 +61,7 @@ pub(crate) fn choose_representations(
         }
         // A read replaced by a `Float64` may make a phi one, or a
         // type-case foldable.
-        if !(across_frames && repair_across_frames(graph)) {
+        if graph.reifying || !repair_across_frames(graph) {
             break;
         }
     }
@@ -76,6 +72,13 @@ pub(crate) fn choose_representations(
     tag_write_backs(graph);
     place_values(graph);
     graph.representations_chosen = true;
+    // What the repair kept, and where it left a `Float64` for a frame
+    // word, the verifier holds to `keeps` and the frame lifetimes.
+    debug_assert_eq!(
+        super::verify::verify(graph),
+        Ok(()),
+        "internal: the represented graph is refused"
+    );
 }
 
 /// What a register holds as the repair sees it: nothing yet, on a way
@@ -370,7 +373,7 @@ fn walk_held(
 /// lean copy goes on in the body's twin, which reads every register from
 /// its frame word. A register the node reads is bound to the value's
 /// tagging before it (`tag_float_uses`), which its frame word then holds.
-fn keeps(graph: &Graph, node: &Node, register: u16) -> bool {
+pub(crate) fn keeps(graph: &Graph, node: &Node, register: u16) -> bool {
     let Node::Frame {
         scope,
         program_counter,
@@ -1619,12 +1622,13 @@ mod tests {
 
     use super::super::snapshot::SnapshotInstruction;
 
+    use super::place_values;
     use crate::jit::optimizing::Speculation;
     use crate::jit::optimizing::build::build_represented;
     use crate::jit::optimizing::graph::{BlockId, End, Graph, Node, Representation, ValueId};
     use crate::jit::optimizing::plan::plan;
     use crate::jit::optimizing::tree::SnapshotTree;
-    use crate::jit::optimizing::verify::verify;
+    use crate::jit::optimizing::verify::{VerifyError, verify};
     use crate::jit::optimizing::{inlining_corpus, tree_of_run};
 
     /// The graph of `tree`'s root, speculating, with its representations
@@ -1995,7 +1999,7 @@ mod tests {
             ),
         ]);
         assert_eq!(verify(&graph), Ok(()));
-        super::choose_representations(&mut graph, Speculation::Traps, true);
+        super::choose_representations(&mut graph, Speculation::Traps);
         assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
         assert!(graph.is_float(ValueId(2)), "{graph:#?}");
         let split = &graph.blocks[1];
@@ -2263,7 +2267,7 @@ mod tests {
             vec![],
             vec![(0, 0), (1, 1), (4, 2), (7, 3)],
         )]);
-        super::choose_representations(&mut graph, Speculation::Traps, true);
+        super::choose_representations(&mut graph, Speculation::Traps);
         assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
         let (_, position, program_counter) = the_tagging(&graph);
         assert_eq!((position, program_counter), (7, 3), "{graph:#?}");
@@ -2376,7 +2380,7 @@ mod tests {
     #[test]
     fn a_tagging_past_a_fast_path_is_not_reused_where_its_fallback_goes() {
         let mut graph = tagged_past_a_fast_path();
-        super::choose_representations(&mut graph, Speculation::Traps, true);
+        super::choose_representations(&mut graph, Speculation::Traps);
         assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
         let taggings = |block: usize| {
             graph.blocks[block]
@@ -2474,7 +2478,7 @@ mod tests {
             ),
         ] {
             let mut graph = float_type_case(float_guard, fall_through);
-            super::choose_representations(&mut graph, Speculation::Traps, true);
+            super::choose_representations(&mut graph, Speculation::Traps);
             assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
             assert_eq!(graph.blocks[0].end, expected, "{graph:#?}");
             let kept = if matches!(expected, End::Trap { .. }) {
@@ -2564,7 +2568,7 @@ mod tests {
         ]);
         graph.float_guard = Some(float);
         assert_eq!(verify(&graph), Ok(()));
-        super::choose_representations(&mut graph, Speculation::Traps, true);
+        super::choose_representations(&mut graph, Speculation::Traps);
         assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
         assert_eq!(graph.blocks.len(), 3, "{graph:#?}");
         assert!(graph.blocks[2].phis.is_empty(), "{graph:#?}");
@@ -2624,7 +2628,7 @@ mod tests {
         ]);
         graph.float_guard = Some(float);
         assert_eq!(verify(&graph), Ok(()));
-        super::choose_representations(&mut graph, Speculation::Traps, true);
+        super::choose_representations(&mut graph, Speculation::Traps);
         assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
         let End::TypeCase { receiver, .. } = graph.blocks[1].end else {
             panic!("the type-case stays: {graph:#?}");
@@ -2736,40 +2740,200 @@ mod tests {
         }
     }
 
-    const CAPTURED: &str = indoc! {"
-        class Floats = () (
+    /// The frame node that keeps a register in `graph`, the first, where
+    /// it lies.
+    fn first_keeping(graph: &Graph) -> (usize, usize) {
+        let (index, position, _) = keeping(graph)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("a send keeps a Float64: {graph:#?}"));
+        (index, position)
+    }
+
+    /// The registers the frame node at `position` of block `index` keeps.
+    fn kept_at(graph: &mut Graph, (index, position): (usize, usize)) -> &mut Vec<u16> {
+        match &mut graph.blocks[index].nodes[position] {
+            Node::Frame { kept, .. } => kept,
+            other => panic!("not a frame node: {other:?}"),
+        }
+    }
+
+    /// A twin's frame is reified and read by its closures from its frame
+    /// words, so the verifier refuses a frame node of a twin's graph that
+    /// keeps a register.
+    // spec: vm.machine.registers-held-between-frame-nodes
+    #[test]
+    fn the_verifier_refuses_a_kept_register_in_a_twin() {
+        let mut graph = represented(&tree_of_run(ACROSS_A_SEND, "accumulate:"));
+        first_keeping(&graph);
+        graph.reifying = true;
+        assert!(
+            matches!(verify(&graph), Err(VerifyError::KeptAmiss { .. })),
+            "{:?}",
+            verify(&graph)
+        );
+    }
+
+    /// The verifier holds every kept register to the rule the
+    /// representations pass kept it by (`keeps`): `x`'s at the making of
+    /// a closure, whose frame goes on in the twin, is refused.
+    // spec: vm.machine.registers-held-between-frame-nodes
+    #[test]
+    fn the_verifier_refuses_a_register_the_node_cannot_keep() {
+        let mut graph = represented(&tree_of_run(ESCAPING, "capture:"));
+        let (index, _, frame, register) = tagged_before_a_frame(&graph);
+        kept_at(&mut graph, (index, frame)).push(register);
+        assert_eq!(
+            verify(&graph),
+            Err(VerifyError::KeptAmiss {
+                register,
+                block: BlockId::of_index(index),
+            })
+        );
+    }
+
+    /// A `Float64` lives across a frame node only in a register the node
+    /// keeps: the verifier refuses the graph once the node keeps it no
+    /// longer.
+    // spec: vm.machine.registers-held-between-frame-nodes
+    #[test]
+    fn the_verifier_refuses_a_float64_across_a_frame_node_that_keeps_it_not() {
+        let mut graph = represented(&tree_of_run(ACROSS_A_SEND, "accumulate:"));
+        let node = first_keeping(&graph);
+        kept_at(&mut graph, node).clear();
+        assert!(
+            matches!(verify(&graph), Err(VerifyError::AcrossFrame { .. })),
+            "{:?}",
+            verify(&graph)
+        );
+    }
+
+    /// Where a register the frame node does not read is bound to a
+    /// `Float64`'s tagging right before the node (`tag_write_backs`): the
+    /// block, the binding's position, the node's and the register.
+    fn tagged_before_a_frame(graph: &Graph) -> (usize, usize, usize, u16) {
+        graph
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(index, block)| {
+                block.nodes.iter().enumerate().find_map(|(position, node)| {
+                    let Node::Copy {
+                        destination_register,
+                        source,
+                    } = node
+                    else {
+                        return None;
+                    };
+                    if !matches!(
+                        graph.defining_node(*source),
+                        Some(Node::FloatToTagged { .. })
+                    ) {
+                        return None;
+                    }
+                    let frame = position
+                        + 1
+                        + block.nodes[position + 1..]
+                            .iter()
+                            .position(|node| !matches!(node, Node::Copy { .. }))?;
+                    match &block.nodes[frame] {
+                        Node::Frame { reads, .. }
+                            if reads.iter().all(|(read, _)| read != destination_register) =>
+                        {
+                            Some((index, position, frame, *destination_register))
+                        }
+                        _ => None,
+                    }
+                })
+            })
+            .unwrap_or_else(|| panic!("`x` is tagged before the closure is made: {graph:#?}"))
+    }
+
+    /// The replay refuses a `Float64` binding a frame node neither keeps
+    /// nor finds written back: with the binding of `x`'s tagging before the
+    /// closure is made removed, its register goes into the node bound to
+    /// the raw double.
+    // spec: vm.machine.registers-held-between-frame-nodes
+    #[test]
+    fn the_replay_refuses_a_float64_left_unwritten_at_a_frame_node() {
+        use crate::jit::macro_assembler::{Abi, Roles};
+        use crate::jit::optimizing::allocate::allocate;
+        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::metadata::{metadata, verify_allocation};
+
+        let mut graph = represented(&tree_of_run(ESCAPING, "capture:"));
+        let (index, position, _, _) = tagged_before_a_frame(&graph);
+        graph.blocks[index].nodes.remove(position);
+        place_values(&mut graph);
+        assert_eq!(verify(&graph), Ok(()));
+        let order = block_order(&graph);
+        let lives = intervals_knowing(&graph, &order);
+        let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
+        let described = metadata(&graph, &allocation);
+        assert!(
+            matches!(
+                verify_allocation(&graph, &allocation, &described, &lives),
+                Err(VerifyError::FloatNotWrittenBack { .. })
+            ),
+            "{:?}",
+            verify_allocation(&graph, &allocation, &described, &lives)
+        );
+    }
+
+    /// A `Float64` local live across the making of a block that escapes
+    /// into a slot, and so is made, and that reaches no local.
+    const ESCAPING: &str = indoc! {"
+        class Floats = (
+          |
+            public saved
+          |
+        ) (
           public run = (
             ^self capture: 1.5
           )
           public capture: start = (
-            | x block |
+            | x |
             x:: start * 2.0.
-            block:: [x].
-            x:: x + 1.0.
-            ^block value + x
+            saved:: [self].
+            ^x + 1.0
           )
         )
     "};
 
     /// A `MakeClosure` keeps no register: its lean copy goes on in the
-    /// twin, which reads the block's variable from its frame word, so the
-    /// read after it stays.
+    /// twin, which reads every register from its frame word, so the read
+    /// of `x` after it stays.
     // spec: vm.machine.raw-area
     #[test]
     fn a_register_a_block_reaches_keeps_its_frame_read() {
-        let graph = represented(&tree_of_run(CAPTURED, "capture:"));
-        for block in &graph.blocks {
-            for node in &block.nodes {
-                if let Node::Frame {
-                    instruction: SnapshotInstruction::MakeClosure { .. },
-                    kept,
-                    ..
-                } = node
-                {
-                    assert!(kept.is_empty(), "{graph:#?}");
-                }
+        let graph = represented(&tree_of_run(ESCAPING, "capture:"));
+        let mut closures = 0;
+        for (_, node) in nodes(&graph) {
+            if let Node::Frame {
+                instruction: SnapshotInstruction::MakeClosure { .. },
+                kept,
+                ..
+            } = node
+            {
+                closures += 1;
+                assert!(kept.is_empty(), "{graph:#?}");
             }
         }
+        assert_eq!(closures, 1, "the block escapes, so it is made: {graph:#?}");
+        // `x + 1.0` adds what `x`'s frame word holds after the closure was
+        // made, read there, never the product `start * 2.0` bound before.
+        let operations: Vec<(ValueId, Vec<ValueId>)> = nodes(&graph)
+            .filter_map(|(_, node)| match node {
+                Node::FloatOperation { value, .. } => Some((*value, node.uses())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(operations.len(), 2, "{graph:#?}");
+        let (product, _) = operations[0];
+        assert!(
+            operations.iter().all(|(_, uses)| !uses.contains(&product)),
+            "{graph:#?}"
+        );
         assert_eq!(verify(&graph), Ok(()));
     }
 }

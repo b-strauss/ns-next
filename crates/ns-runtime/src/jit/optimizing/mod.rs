@@ -327,8 +327,8 @@ fn compile_planned(
     let mut graph = build::build_inlined_copy(tree, plan, speculation, copy == BodyCopy::Twin);
     // A twin's frame is reified, and a closure it makes reads every
     // register of it from its frame word, so it keeps no `Float64` across
-    // a frame node (`represent::repair_across_frames`).
-    represent::choose_representations(&mut graph, speculation, copy != BodyCopy::Twin);
+    // a frame node (`Graph::reifying`, `represent::repair_across_frames`).
+    represent::choose_representations(&mut graph, speculation);
     // The one answer to which scopes the copy inlined: what it keeps of
     // them, what it names in a collection, what it depends on and what
     // the trace reports are all read off it, so that none of them can

@@ -324,7 +324,7 @@ pub(in crate::jit) fn emit(
     emitter.emit_traps(body);
     emitter.emit_trampolines(body);
     body.macro_assembler.set_site(None);
-    body.macro_assembler.hold_values(&[]);
+    body.macro_assembler.hold_values(&[], &[]);
     Ok(Emitted {
         push_entry,
         polls: emitter.poll_entries,
@@ -636,8 +636,10 @@ impl Emitter<'_> {
     /// emitted next runs, at `position`.
     fn hold(&self, body: &mut BodyAssembler, position: u32) {
         #[cfg(debug_assertions)]
-        body.macro_assembler
-            .hold_values(self.held.held_at(position));
+        body.macro_assembler.hold_values(
+            self.held.held_at(position),
+            self.held.floats_held_at(position),
+        );
         #[cfg(not(debug_assertions))]
         let _ = (body, position);
     }
@@ -994,20 +996,6 @@ impl Emitter<'_> {
                 let argument = argument.map_or(receiver, |argument| {
                     self.float_input(argument, use_position)
                 });
-                // An operand's decline goes to the trap, a box with eden
-                // full to the exit that is no trap, whose write-backs lie
-                // on those ways alone.
-                let scope = self.graph.block(block_id).scope;
-                let trap = self.trap_out_of_line(body, use_position, *program_counter, scope, None);
-                let eden_full = if operation.answers_float() {
-                    self.eden_full_out_of_line(body, use_position, *program_counter, scope)
-                } else {
-                    trap
-                };
-                let declines = Declines {
-                    operand: trap,
-                    eden_full,
-                };
                 // A `Float` answer is a `Float64`, left raw in its float
                 // register (`represent::choose_representations`).
                 let answer = if self.graph.is_float(*value) {
@@ -1017,6 +1005,23 @@ impl Emitter<'_> {
                     }
                 } else {
                     defined_in(*value).map(FloatAnswer::Tagged)
+                };
+                // An operand's decline goes to the trap, a box with eden
+                // full to the exit that is no trap, whose write-backs lie
+                // on those ways alone. A raw answer is boxed nowhere, so
+                // no exit for a full eden is laid out for it.
+                let scope = self.graph.block(block_id).scope;
+                let trap = self.trap_out_of_line(body, use_position, *program_counter, scope, None);
+                let boxes =
+                    operation.answers_float() && !matches!(answer, Some(FloatAnswer::Raw(_)));
+                let eden_full = if boxes {
+                    self.eden_full_out_of_line(body, use_position, *program_counter, scope)
+                } else {
+                    trap
+                };
+                let declines = Declines {
+                    operand: trap,
+                    eden_full,
                 };
                 Self::float_operation_with(
                     body,
@@ -1608,7 +1613,7 @@ impl Emitter<'_> {
     fn return_divorced(body: &mut BodyAssembler, value: Register, register: u16) {
         body.macro_assembler
             .store_physical_register(register, value);
-        body.macro_assembler.hold_values(&[]);
+        body.macro_assembler.hold_values(&[], &[]);
         sends::divorce_at_return(body);
         let leaf_result = body.macro_assembler.roles().leaf_result;
         body.macro_assembler
@@ -1652,7 +1657,7 @@ impl Emitter<'_> {
             body.macro_assembler
                 .store_physical_register(*register, *from);
         }
-        body.macro_assembler.hold_values(&[]);
+        body.macro_assembler.hold_values(&[], &[]);
         let emitted = self.scope(scope);
         let (offset, facts, inlined) = (emitted.offset, emitted.facts, scope != ScopeId::ROOT);
         Self::shift_to(body, offset);
@@ -1882,7 +1887,7 @@ impl Emitter<'_> {
                     .assembler()
                     .jump_if(Condition::Equal, unfilled);
                 // No value lives on the way that returns.
-                macro_assembler.hold_values(&[]);
+                macro_assembler.hold_values(&[], &[]);
                 let leaf_result = macro_assembler.temporary(macro_assembler.roles().leaf_result);
                 macro_assembler.move_register(leaf_result, value);
                 sends::return_loaded(body);
