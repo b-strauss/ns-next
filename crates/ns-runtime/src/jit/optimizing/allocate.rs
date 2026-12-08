@@ -517,18 +517,32 @@ impl Allocation {
 /// The allocation of `graph`'s values to `roles.allocatable` over
 /// `intervals`. Every value is placed; none fails to be.
 ///
-/// A graph without a `Float64` is allocated over no float register, so
-/// that each position's walk of the float registers, the leaf calls'
-/// and the copies of the state at every way out pass over none: a copy
-/// computing no `Float` pays nothing for the float register class
-/// (`docs/design/execution.md`, "What unboxed floats moved").
+/// A graph without a `Float64` is allocated over no float register, by
+/// an allocator instantiated without the float register class
+/// (`Allocator`'s `FLOATS`), so that no position asks after a `Float64`,
+/// a raw slot or a shadow: a copy computing no `Float` pays nothing for
+/// them (`docs/design/execution.md`, "What unboxed floats moved").
 pub(crate) fn allocate(graph: &Graph, intervals: &Intervals, roles: &Roles) -> Allocation {
-    let (float_allocatable, float_survivors) = if graph.holds_float64() {
+    if graph.holds_float64() {
+        allocate_with::<true>(graph, intervals, roles)
+    } else {
+        allocate_with::<false>(graph, intervals, roles)
+    }
+}
+
+/// `allocate` by an allocator that knows the float register class, or
+/// knows that the graph holds no `Float64` (`FLOATS`).
+fn allocate_with<const FLOATS: bool>(
+    graph: &Graph,
+    intervals: &Intervals,
+    roles: &Roles,
+) -> Allocation {
+    let (float_allocatable, float_survivors) = if FLOATS {
         (roles.float_allocatable, roles.float_survive_leaf_calls)
     } else {
         (&[][..], 0)
     };
-    let mut allocator = Allocator {
+    let mut allocator = Allocator::<FLOATS> {
         graph,
         intervals,
         allocatable: roles.allocatable,
@@ -570,6 +584,17 @@ pub(crate) fn allocate(graph: &Graph, intervals: &Intervals, roles: &Roles) -> A
         .expect("internal: a raw area's slots are counted in 16 bits");
     allocator.allocation.raw_slots = used.next_multiple_of(2);
     allocator.allocation
+}
+
+/// Empties each of `slots` whose value is dead at `position`: a loop of
+/// its own for each register class, so that the general registers' loop
+/// stays as tight as it is where a graph has no float register.
+fn free_dead_slots(slots: &mut [Option<ValueId>], intervals: &Intervals, position: u32) {
+    for slot in slots {
+        if slot.is_some_and(|value| !intervals.live_at(value, position)) {
+            *slot = None;
+        }
+    }
 }
 
 /// What the code holds at a position.
@@ -619,7 +644,11 @@ impl State {
     }
 }
 
-struct Allocator<'graph> {
+/// The linear scan's state. `FLOATS` says whether the graph holds a
+/// `Float64`: instantiated without, the allocator never asks a value's
+/// representation and runs no float register's, raw slot's or shadow's
+/// bookkeeping.
+struct Allocator<'graph, const FLOATS: bool> {
     graph: &'graph Graph,
     intervals: &'graph Intervals,
     allocatable: &'static [Register],
@@ -627,8 +656,9 @@ struct Allocator<'graph> {
     float_allocatable: &'static [FloatRegister],
     /// How many of `float_allocatable`'s last registers a leaf call keeps.
     float_survivors: usize,
-    /// The values each raw slot was given to, by the slot.
-    slot_users: Vec<Vec<ValueId>>,
+    /// The positions over which each raw slot is taken, by the slot: the
+    /// `interference` of every value given it, found once a value.
+    slot_users: Vec<Vec<(u32, u32)>>,
     state: State,
     /// The state each way into a block not yet entered leaves with, by
     /// the way's block and the block entered.
@@ -636,9 +666,15 @@ struct Allocator<'graph> {
     allocation: Allocation,
 }
 
-impl Allocator<'_> {
+impl<const FLOATS: bool> Allocator<'_, FLOATS> {
     fn positions(&self) -> &Positions {
         &self.intervals.positions
+    }
+
+    /// Whether `value` is a `Float64`, answered without a look where the
+    /// graph holds none.
+    fn is_float(&self, value: ValueId) -> bool {
+        FLOATS && self.graph.is_float(value)
     }
 
     fn record(&mut self, value: ValueId, position: u32, location: Location) {
@@ -683,11 +719,8 @@ impl Allocator<'_> {
                 .remove(&(predecessors[0], block))
                 .expect("internal: a block's one way in comes before it");
             let intervals = self.intervals;
-            for slot in state.machine.iter_mut().chain(&mut state.floats) {
-                if slot.is_some_and(|value| !intervals.live_at(value, entry)) {
-                    *slot = None;
-                }
-            }
+            free_dead_slots(&mut state.machine, intervals, entry);
+            free_dead_slots(&mut state.floats, intervals, entry);
             state
                 .placed
                 .retain(|value, _| intervals.live_at(*value, entry));
@@ -744,7 +777,7 @@ impl Allocator<'_> {
                     .filter(|value| intervals.live_at(**value, entry))
                     .map(|value| (*value, *value)),
             )
-            .partition(|(value, _)| graph.is_float(*value));
+            .partition(|(value, _)| self.is_float(*value));
         live.sort_by_key(|(value, _)| intervals.next_register_use(*value, entry));
         let capacity = self.allocatable.len();
         let mut machine: Vec<Option<ValueId>> = vec![None; capacity];
@@ -855,7 +888,7 @@ impl Allocator<'_> {
             // shadow stores the mark where the merge takes the word for
             // the shadow or the mark (`liveness::join`).
             if let Some(merged) = assumed.value
-                && self.graph.is_float(merged)
+                && self.is_float(merged)
             {
                 let way_holds = brought_shadow(self.graph, *held, brought(merged));
                 if assumed.clean {
@@ -886,7 +919,7 @@ impl Allocator<'_> {
                     .value
                     .expect("internal: a binding not in its frame word has a value");
                 assert!(
-                    !self.graph.is_float(value),
+                    !self.is_float(value),
                     "internal: a merge carries on every binding of a Float64 its way in brings"
                 );
                 let Some(Location::Register(from)) = exit.placed.get(&value) else {
@@ -933,7 +966,7 @@ impl Allocator<'_> {
         // of a value live where its ways leave (`slot_for`), so no store
         // overwrites what another reads.
         // Allocated over no float register, the graph holds no `Float64`.
-        let floats: Vec<ValueId> = if self.float_allocatable.is_empty() {
+        let floats: Vec<ValueId> = if !FLOATS {
             Vec::new()
         } else {
             entry_floats(self.graph, self.intervals, merge)
@@ -970,11 +1003,8 @@ impl Allocator<'_> {
     /// Frees every register whose value is dead at `position`.
     fn free_dead(&mut self, position: u32) {
         let intervals = self.intervals;
-        for slot in self.state.machine.iter_mut().chain(&mut self.state.floats) {
-            if slot.is_some_and(|value| !intervals.live_at(value, position)) {
-                *slot = None;
-            }
-        }
+        free_dead_slots(&mut self.state.machine, intervals, position);
+        free_dead_slots(&mut self.state.floats, intervals, position);
         self.state
             .placed
             .retain(|value, _| intervals.live_at(*value, position));
@@ -1097,10 +1127,7 @@ impl Allocator<'_> {
             .iter()
             .enumerate()
             .filter(|(_, binding)| {
-                !binding.clean
-                    && binding
-                        .value
-                        .is_some_and(|value| !self.graph.is_float(value))
+                !binding.clean && binding.value.is_some_and(|value| !self.is_float(value))
             })
             .map(|(register, binding)| {
                 let value = binding
@@ -1186,7 +1213,7 @@ impl Allocator<'_> {
                         .collect(),
                     shadowed: bound()
                         .filter(|(_, binding)| {
-                            graph.is_float(*value) && binding.holds_shadow_or_mark()
+                            self.is_float(*value) && binding.holds_shadow_or_mark()
                         })
                         .map(|(register, _)| number(register))
                         .collect(),
@@ -1204,21 +1231,18 @@ impl Allocator<'_> {
             return slot;
         }
         let mine = interference(self.graph, self.intervals, value);
-        let free = self.slot_users.iter().position(|users| {
-            users.iter().all(|user| {
-                let theirs = interference(self.graph, self.intervals, *user);
-                !mine.iter().any(|(start, end)| {
-                    theirs
-                        .iter()
-                        .any(|(other_start, other_end)| start < other_end && other_start < end)
-                })
+        let free = self.slot_users.iter().position(|taken| {
+            !mine.iter().any(|(start, end)| {
+                taken
+                    .iter()
+                    .any(|(other_start, other_end)| start < other_end && other_start < end)
             })
         });
         let slot = free.unwrap_or_else(|| {
             self.slot_users.push(Vec::new());
             self.slot_users.len() - 1
         });
-        self.slot_users[slot].push(value);
+        self.slot_users[slot].extend(mine);
         let slot = u16::try_from(slot).expect("internal: a raw slot's number fits a u16");
         self.allocation.raw_slot_of[value.index()] = Some(slot);
         slot
@@ -1246,6 +1270,9 @@ impl Allocator<'_> {
         inline: bool,
         lives_past: impl Fn(ValueId) -> bool,
     ) -> Vec<(ValueId, FloatRegister, u16)> {
+        if !FLOATS {
+            return Vec::new();
+        }
         let held: Vec<(ValueId, FloatRegister)> = self
             .state
             .floats
@@ -1308,17 +1335,23 @@ impl Allocator<'_> {
     /// (`materialize_floats`; `r[vm.machine.float-shadow]`).
     fn raw_registers(&mut self) -> Vec<(u16, ValueId, u16, bool)> {
         // Allocated over no float register: no binding is a `Float64`'s.
-        if self.float_allocatable.is_empty() {
+        if !FLOATS {
             return Vec::new();
         }
-        let unshadowed: Vec<ValueId> = self
+        let mut unshadowed: Vec<ValueId> = self
             .state
             .bindings
             .iter()
             .filter(|binding| !binding.clean)
             .filter_map(|binding| binding.value)
-            .filter(|value| self.graph.is_float(*value))
+            .filter(|value| self.is_float(*value))
             .collect();
+        // Where every `Float64`'s frame word holds its shadow, no register
+        // is described: the common point is answered without a second walk.
+        if unshadowed.is_empty() {
+            return Vec::new();
+        }
+        unshadowed.sort_unstable();
         let bound: Vec<(u16, ValueId, bool)> = self
             .state
             .bindings
@@ -1328,12 +1361,12 @@ impl Allocator<'_> {
                 !binding.clean
                     || binding
                         .value
-                        .is_some_and(|value| unshadowed.contains(&value))
+                        .is_some_and(|value| unshadowed.binary_search(&value).is_ok())
             })
             .filter_map(|(register, binding)| {
                 binding
                     .value
-                    .filter(|value| self.graph.is_float(*value))
+                    .filter(|value| self.is_float(*value))
                     .map(|value| {
                         (
                             u16::try_from(register)
@@ -1381,7 +1414,7 @@ impl Allocator<'_> {
             let Some(merged) = assumed.value else {
                 continue;
             };
-            if !graph.is_float(merged) || !assumed.shadow_or_mark {
+            if !self.is_float(merged) || !assumed.shadow_or_mark {
                 continue;
             }
             let brought = head_block
@@ -1561,7 +1594,7 @@ impl Allocator<'_> {
             _ => node.uses(),
         };
         for operand in &operands {
-            if graph.is_float(*operand) {
+            if self.is_float(*operand) {
                 self.ensure_float(*operand, use_position, &operands, &mut moves);
             } else {
                 self.ensure_register(*operand, use_position, &operands, &mut moves);
@@ -1572,7 +1605,12 @@ impl Allocator<'_> {
             // `Float64` is marked before the node, so that the collector,
             // which may run under it, reads no word the interpreter's
             // frame no longer holds (`r[vm.machine.float-shadow]`).
-            for register in marked_at_frame(graph, &self.state.bindings, node) {
+            let marked = if FLOATS {
+                marked_at_frame(graph, &self.state.bindings, node)
+            } else {
+                Vec::new()
+            };
+            for register in marked {
                 moves.push(Move::Mark { register });
                 let binding = &mut self.state.bindings[usize::from(register)];
                 *binding = Binding {
@@ -1599,14 +1637,14 @@ impl Allocator<'_> {
                 self.state
                     .placed
                     .keys()
-                    .all(|value| graph.is_float(*value) || !intervals.live_at(*value, definition)),
+                    .all(|value| self.is_float(*value) || !intervals.live_at(*value, definition)),
                 "internal: no value but a Float64 lives across a frame node"
             );
             self.state.machine.fill(None);
             self.state.floats.fill(None);
             // Only a `Float64` lives across the node, and none where the
             // graph is allocated over no float register.
-            let living: Vec<ValueId> = if self.float_allocatable.is_empty() {
+            let living: Vec<ValueId> = if !FLOATS {
                 Vec::new()
             } else {
                 self.state
@@ -1644,12 +1682,12 @@ impl Allocator<'_> {
         }
         let defined = node.defined();
         let float_target = defined
-            .filter(|value| graph.is_float(*value))
+            .filter(|value| self.is_float(*value))
             .map(|_| self.take_float_register(definition, use_position, &operands, &mut moves));
         // A frame read only a frame node reads, or no node, is never
         // loaded: the frame word it reads holds it.
         let target = defined
-            .filter(|value| !graph.is_float(*value))
+            .filter(|value| !self.is_float(*value))
             .and_then(|value| {
                 let loaded = !matches!(node, Node::FrameRead { .. })
                     || !intervals.register_uses[value.index()].is_empty();
@@ -1711,8 +1749,9 @@ impl Allocator<'_> {
                 destination_register,
                 source,
             } => {
-                if let Some(from) =
-                    copied_shadow(graph, &self.state.bindings, *destination_register, *source)
+                if FLOATS
+                    && let Some(from) =
+                        copied_shadow(graph, &self.state.bindings, *destination_register, *source)
                 {
                     self.push_moves(
                         definition,

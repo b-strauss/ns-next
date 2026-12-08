@@ -82,6 +82,13 @@ pub(crate) struct Graph {
     /// Whether `represent::choose_representations` ran on the graph: until
     /// it does, every value is tagged, a float operation's result too.
     pub(crate) representations_chosen: bool,
+    /// Whether the representations were chosen and none is a `Float64`:
+    /// set once by `represent::choose_representations`, after which no
+    /// pass changes a representation, so that the liveness and the
+    /// allocation, which ask at every join and copy, never walk the
+    /// values to find what the choice already found
+    /// (`Graph::holds_float64`).
+    pub(crate) float_free: bool,
     /// Whether the graph is an optimized twin's, whose frame is reified
     /// and read by its closures from its frame words: a frame node of it
     /// keeps no register (`Node::Frame::kept`).
@@ -1208,6 +1215,7 @@ impl Graph {
             inlined_sites: 0,
             float_guard: None,
             representations_chosen: false,
+            float_free: false,
             reifying: false,
         };
         graph.find_phi_kinds();
@@ -1340,14 +1348,18 @@ impl Graph {
     /// Whether any value is a `Float64`: the passes and the allocation
     /// spend nothing on the float representation where none is.
     pub(crate) fn holds_float64(&self) -> bool {
-        self.values
-            .iter()
-            .any(|value| value.representation == Representation::Float64)
+        !self.float_free
+            && self
+                .values
+                .iter()
+                .any(|value| value.representation == Representation::Float64)
     }
 
     /// Whether `value` is a `Float64`, whose class is `Float`.
     pub(crate) fn is_float(&self, value: ValueId) -> bool {
-        self.representation(value) == Representation::Float64
+        // A float-free graph answers without reading the value's
+        // definition: the liveness and the allocation ask at every operand.
+        !self.float_free && self.representation(value) == Representation::Float64
     }
 
     /// The program counter of the trap `block`'s end takes, if it takes
