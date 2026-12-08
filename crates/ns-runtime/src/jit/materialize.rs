@@ -281,7 +281,7 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
         if !cleared.contains(&float.offset) {
             cleared.push(float.offset);
         }
-        let base = base_of(mutator, float);
+        let activation = mutator.heap.machine_activation_at(float.offset);
         let value = match words
             .iter()
             .find(|(raw_slot, _)| *raw_slot == float.raw_slot)
@@ -289,9 +289,10 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
             Some((_, holder)) if *holder == index => continue,
             Some((_, holder)) => {
                 let holder = &floats[*holder];
+                let holder_activation = mutator.heap.machine_activation_at(holder.offset);
                 mutator
                     .heap
-                    .walked_register(base_of(mutator, holder), holder.register)
+                    .walked_register(holder_activation, holder.register)
             }
             None => {
                 words.push((float.raw_slot, index));
@@ -300,7 +301,7 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
         };
         mutator
             .heap
-            .set_walked_register(base, float.register, value);
+            .set_walked_register(activation, float.register, value);
     }
     for offset in mutator.jit.raw_walk.scopes.drain(..).chain(cleared) {
         let activation = mutator.heap.machine_activation_at(offset);
