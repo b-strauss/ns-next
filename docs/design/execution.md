@@ -10081,9 +10081,9 @@ build a unless said otherwise:
   run that signals exits through many baseline frames: about 3,800
   walks over 57,000 frames per run. The walk now finds each frame's
   call once and hands it on (`JitState::return_call`), and clears only
-  frames of optimized code (`3149ee22`). The entry stubs' saving of the
-  host's float registers is not the cause: a build without it moved
-  `bench_signal` by 0.3%.
+  frames of optimized code (`3149ee22`). The branch's three builds, at
+  the same paths, took 18.138 ms in this sitting and 17.594 ms in the
+  next, 3.0% less.
 - **Bounce and Towers, the layout.** Over five code-zone paddings a
   side, stub padding 0, 16, 32 and 48 bytes and body padding 16, the
   two sides' builds overlap.
@@ -10115,11 +10115,42 @@ by the same protocol and in one sitting, ten rounds:
 | `bench_signal` | 17.461 | 17.418–17.533 | 17.594 | 17.578–17.606 | +0.8% | +0.2 to +1.5% | slower |
 
 Richards, Bounce, Towers and `bench_send` are within noise of `master`.
-`bench_signal` is 0.8% slower and Havlak 0.5%, their builds apart.
-Of `bench_signal`'s remainder, the entry stubs' float saves measured
-about 0.3%. The rest is not established. Its candidate is the walk
-itself: `master` walked the frames in the exit stub, while the branch
-calls a leaf to walk them, since only Rust finds each frame's raw area.
+`bench_signal` (+0.8%) and Havlak (+0.5%) are separated in this
+sitting, and neither is slower once the executable's path varies: the
+protocol's target directories `base-<layout>` and `branch-<layout>`
+give each side's binaries a fixed path, two characters apart, and the
+path alone moves a binary. `master`'s build a, its disassembly
+identical to a rebuild's, runs `bench_signal` at 17.5 or 18.6 ms by
+the length of the directory it is copied to.
+
+The two were measured over that factor at `3149ee22`: every build of
+both sides copied to eight directories, 1 to 15 characters long, 24
+builds a side over the layouts a, b and c, four rotated rounds in
+layout a and three in b and c, by the protocol otherwise. Two
+experiments ran beside them, neither kept: the exit stub walking the
+frames as `master`'s did, one slot a frame, wherever the exiting frame
+has no raw area (correct only while no frame beneath has one; CD
+fails with it), and the entry stubs saving no host float register. The
+geometric means of the per-build medians, against `master`, with the
+bootstrap 95% interval:
+
+| Program | `master` (ms) | unboxed | `master`'s walk | no float saves | both |
+|---|---|---|---|---|---|
+| `bench_signal` | 17.769 | -0.44% (-0.9 to +0.4%) | -0.20% (-1.0 to +0.6%) | +0.00% (-0.6 to +0.9%) | -0.11% (-0.8 to +0.5%) |
+| `Havlak` | 268.679 | +0.07% (-1.5 to +2.2%) | +0.09% (-1.4 to +1.7%) | +0.59% (-1.3 to +1.9%) | +0.06% (-1.5 to +1.8%) |
+
+Neither program is slower than `master`, and neither the float saves
+nor `master`'s walk moves either. In layout a alone, the cleanest of
+the three, `master`'s build is bimodal over the paths -- 17.52 to 17.64
+ms at four, 18.45 to 18.58 ms at the other four -- and the branch's
+17.54 to 17.71 ms at every one, 0.2% above `master`'s fast mode;
+`master`'s walk takes 0.55% (-1.0 to -0.1%) off the branch there, and
+the float saves nothing (+0.07%), while in b and c neither experiment
+is faster than the branch. Havlak's counts are `master`'s but the
+branch's 7,585 calls of the walk's leaf a run, its machine code
+`master`'s but the builtin class word's offset, and the walk leaves it
+where it is (-0.07%). The exit walk stays in Rust: every compiled frame
+it steps over may have a raw area of its own.
 
 **The compile time, found and fixed.** The first sitting, at
 `7211296f`, had every integer program that compiles through most of its
@@ -15101,7 +15132,7 @@ solves for every node after such a merge (below, and
    and handing it on to the frame's materialization
    (`JitState::return_call`), since an exit walks every compiled frame
    of its stretch -- a run that signals walks many of baseline code at
-   every exit, whose second look-up of each made `bench_signal` 2%
+   every exit, whose second look-up of each made `bench_signal` 3%
    slower ("What unboxed floats moved"); materializing each frame
    records the values of its raw slots, and once every frame is the
    stack's Rust writes each into its frame word through the heap's

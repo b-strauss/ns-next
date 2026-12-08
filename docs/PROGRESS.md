@@ -9846,8 +9846,13 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   `bench_send` 0.7% slower with their builds apart. `bench_signal`'s was
   the exit's walk looking each frame up twice, fixed in `3149ee22`.
   Measured again at `3149ee22`, Richards, Bounce, Towers and
-  `bench_send` are within noise of `master`, and `bench_signal` is 0.8%
-  slower and Havlak 0.5%. The
+  `bench_send` are within noise of `master`; `bench_signal` and Havlak,
+  separated in that sitting, are not slower once the executable's path
+  varies, which alone moves `master`'s `bench_signal` between 17.5 and
+  18.6 ms: over 24 builds a side, three layouts at eight path lengths,
+  `bench_signal` is 0.44% faster (-0.9 to +0.4%) and Havlak 0.07%
+  slower (-1.5 to +2.2%), and neither `master`'s exit walk nor dropping
+  the entry stubs' float saves moves either. The
   representations pass's own compile cost was cut in two commits
   (`16df53d1`, `1a8bf036`): no float bookkeeping in a float-free graph's
   liveness and allocation, the repair walking a block again only where
