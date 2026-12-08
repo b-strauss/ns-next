@@ -291,14 +291,16 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
                 let holder = &floats[*holder];
                 mutator
                     .heap
-                    .register(base_of(mutator, holder), holder.register)
+                    .walked_register(base_of(mutator, holder), holder.register)
             }
             None => {
                 words.push((float.raw_slot, index));
                 mutator.new_float(f64::from_bits(float.bits))
             }
         };
-        mutator.heap.set_register(base, float.register, value);
+        mutator
+            .heap
+            .set_walked_register(base, float.register, value);
     }
     for offset in mutator.jit.raw_walk.scopes.drain(..).chain(cleared) {
         let activation = mutator.heap.machine_activation_at(offset);
@@ -553,7 +555,12 @@ fn materialize_scopes(
         // frame's write records for a scope addressing its own slots, are
         // the current class's.
         headers[stopped.scope.0 as usize] = Some(scope_offset);
-        let class = scope_class(mutator, scope_offset, scope.class, &headers);
+        let class = scope_class(
+            mutator,
+            (scope_offset, scope.code.argument_count),
+            scope.class,
+            &headers,
+        );
         mutator.heap.set_walked_current_class(scope_offset, class);
         let frame = scope_frame(
             &mut mutator.heap,
@@ -589,17 +596,33 @@ fn materialize_scopes(
 }
 
 /// The current class of the inlined scope whose header the walk wrote at
-/// `offset`, as `recipe` finds it -- as optimized code computes it before
-/// the scope's frame nodes -- from its receiver or from the current class
-/// of a scope further out, whose header `headers` holds by its `ScopeId`,
-/// written already.
+/// `offset`, below which its `argument_count` arguments lie, as `recipe`
+/// finds it -- as optimized code computes it before the scope's frame
+/// nodes -- from its receiver or from the current class of a scope further
+/// out, whose header `headers` holds by its `ScopeId`, written already.
+///
+/// A receiver that is a `Float64` the walk found in a raw slot is a
+/// `Float`, whose box `materialize_floats` writes only once every frame is
+/// the stack's: until then its word holds the mark or a word of no value
+/// (`r[vm.machine.float-shadow]`), which no class is read from.
 fn scope_class<'gc>(
     mutator: &Mutator<'gc>,
-    offset: u32,
+    (offset, argument_count): (u32, u16),
     recipe: ClassRecipe,
     headers: &[Option<u32>],
 ) -> ClassReference<'gc> {
+    let receiver = Heap::receiver_register(argument_count);
     let start = match recipe.from {
+        None if mutator
+            .jit
+            .raw_walk
+            .floats
+            .iter()
+            .any(|float| float.offset == offset && float.register == receiver) =>
+        {
+            // Any `Float` has the class it has.
+            Value::small_float(0.0)
+        }
         None => mutator.heap.walked_receiver_and_current_class(offset).0,
         Some(source) => {
             let Some(source) = headers[source.0 as usize] else {

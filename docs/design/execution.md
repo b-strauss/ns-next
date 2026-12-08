@@ -13460,14 +13460,24 @@ bytecode register is bound to which value where; `allocate.rs` runs a
 linear scan in the order values are defined, Maglev's straight-forward
 allocator's kind: each block entered with the state its way in leaves,
 a merge's state decided where it is first reached, and every way into it
-given the moves that bring its state there, a cycle through the idioms'
-scratch register. A value is in one of `Roles::allocatable` -- x64
+given the moves that bring its state there, made as one parallel move:
+each reads what its place held before any of them wrote, the copies
+between raw slots that a loop's `Float64` phis make on a back edge among
+them, ordered by what each reads and a cycle broken through the idioms'
+scratch register or a float scratch register (`allocate::parallel`). A
+value is in one of `Roles::allocatable` -- x64
 `r13, rbp, r12, rsi, rdi, r8, r9, r10`, AAPCS64 `x22` to `x28` and `x3`
 to `x8`, those that survive a leaf call first (`survive_leaf_calls`:
 five under Windows x64, three under System V, seven under AAPCS64) --
 or in its frame word; no value has a frame slot of its own. When no
 register is free the value whose next use is farthest goes to its frame
-word.
+word -- or, bound to no register, as a tagging, a `Float` constant's
+tagged word, a constant or the receiver on its way to its `Copy` is, to
+a raw slot of its own, in a graph that holds a `Float64` and so has a raw
+area: such a value lives across no frame node, so no collection runs
+while it waits there, and no interrupt point's description names it. A
+graph without a `Float64` holds none of them past its very next use, and
+any number of live taggings and `Float64`s compiles.
 
 A binding is **dirty** from the node that makes it until its value is
 stored into the register's frame word, and **no store is left out**:
@@ -15067,7 +15077,9 @@ solves for every node after such a merge (below, and
    frame node may have taken a phi's value, and a frame read past a merge
    left one way in takes the value that way binds the register to,
    whose write-back on the way in the merge no longer makes
-   (`forward_unwritten_frame_reads`) --, a loop's entry
+   (`forward_unwritten_frame_reads`), and a conversion whose tagged
+   input the repair then replaces by a `Float64` removed, its uses given
+   that value, which needs none (`remove_replaced_reads`) --, a loop's entry
    input converted at the end of the way's block where that block ends
    in a jump to the loop's head alone in the head's scope, otherwise in
    a block of its own laid out right before the head -- none under
@@ -15138,7 +15150,9 @@ solves for every node after such a merge (below, and
    slower ("What unboxed floats moved"); materializing each frame
    records the values of its raw slots, and once every frame is the
    stack's Rust writes each into its frame word through the heap's
-   store, boxed where it is no `SmallFloat64`, before it makes the
+   store -- an inlined scope's receiver among them, whose current class
+   the walk computes before that as a `Float`'s (`materialize::scope_class`)
+   -- boxed where it is no `SmallFloat64`, before it makes the
    blocks the compile eliminated (`materialize_floats`,
    `materialize_blocks`), as V8 materializes its heap numbers after
    writing the frames (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing

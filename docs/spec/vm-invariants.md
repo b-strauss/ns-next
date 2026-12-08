@@ -2515,7 +2515,10 @@ first -- its code, program counter, caller and top, flags, feedback
 base, continuation, guard and entered level, register count and an empty
 reified word -- from metadata kept by offset within the body so a
 compaction moves it with the code, and the depth count then holds every
-scope.
+scope. A scope's current class is computed from its receiver, or from a
+scope further out, before the `Float`s the walk found in raw slots are
+written: a receiver that is one of them is a `Float`, whose word no
+class is read from.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -2596,7 +2599,14 @@ exit's walk reads the area: it finds every compiled frame's return
 address past the areas below it, and writes each value into its frame
 word through the heap's store, boxed where it is no `SmallFloat64`,
 before any block the exit makes copies a register or anything else
-reads the frame.
+reads the frame. A value bound to no frame register that no machine
+register is free for between two frame nodes waits in a raw slot of its
+own as its tagged word, which no interrupt point's description names
+and no collection reads, since none runs before the next frame node.
+The moves on a way into a merge are one parallel move: each reads what
+its place -- a register, a frame word or a raw slot -- held before any
+of them wrote, so that a loop's phis that take one another's values on
+its back edge each take the value of the turn before.
 
 Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -2884,10 +2894,12 @@ A value optimized code holds live across a leaf call -- a store's
 barrier -- is held, during the call, in a register the call preserves
 or, bound to a frame register, in that register's frame word, which the
 code stores it into before the call; a `Float64` in a float register the
-call preserves or in its raw slot. A value bound to no frame register,
-the tagging of a `Float64`, therefore never lives across a leaf call:
-the representations pass makes a tagging again past the call rather
-than reuse one made before it, which takes the value's shadow from the
+call preserves or in its raw slot; and a value bound to no frame
+register, a constant or the receiver on its way to its `Copy`, in a
+register the call preserves or, in a graph that holds a `Float64`, in a
+raw slot of its own. A tagging never lives across a leaf call: the
+representations pass makes a tagging again past the call rather than
+reuse one made before it, which takes the value's shadow from the
 frame word the first stored it into
 ([`vm.machine.float-shadow`](#r-vm.machine.float-shadow)). The
 allocation refuses a value it can

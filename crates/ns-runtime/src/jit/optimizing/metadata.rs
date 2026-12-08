@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use super::allocate::{Allocation, Location, Move, PointKind, Spot, allocate};
+use super::allocate::{Allocation, Location, Move, PointKind, RawSpot, Spot, allocate};
 use ns_assembler::{FloatRegister, Register};
 
 use super::graph::{BlockId, Graph, GraphScope, Node, ScopeId, ValueId, ValueKind};
@@ -316,8 +316,12 @@ struct Replay<'graph> {
     machine: HashMap<Spot, ValueId>,
     /// The `Float64`s in float registers.
     floats: HashMap<FloatRegister, ValueId>,
-    /// The `Float64`s in raw slots, which a frame node keeps.
+    /// The `Float64`s in raw slots, which a frame node keeps, and the
+    /// values bound to no register put there.
     raw: HashMap<u16, ValueId>,
+    /// The raw slot's word a cycle of an edge's raw copies saved
+    /// (`RawSpot::Scratch`).
+    raw_scratch: Option<ValueId>,
     interpreter: Vec<Option<ValueId>>,
     words: Vec<Word>,
 }
@@ -456,6 +460,7 @@ fn replay(
         machine: HashMap::new(),
         floats: HashMap::new(),
         raw: HashMap::new(),
+        raw_scratch: None,
         interpreter: vec![None; register_count],
         words: vec![Word::Original; register_count],
     };
@@ -1009,6 +1014,15 @@ pub(crate) fn poll_restores(
             });
             continue;
         }
+        // A value bound to no register that the code holds in its raw
+        // slot alone, which the entry reserves afresh: no word gives it
+        // back, so a frame goes back in only where nothing reads it on.
+        if polled.machine.is_none() && polled.bound.is_empty() && polled.slot.is_some() {
+            if polled.read_on {
+                return None;
+            }
+            continue;
+        }
         // A value read on: every clean binding the code may read it back
         // from; one read by nothing but the stores of its dirty bindings:
         // none, its machine register alone.
@@ -1493,10 +1507,37 @@ fn apply_move(
             replay.floats.insert(into, value);
         }
         Move::CopyRaw { value, from, into } => {
-            if replay.raw.get(&from) != Some(&value) {
+            let held = match from {
+                RawSpot::Slot(slot) => replay.raw.get(&slot).copied(),
+                RawSpot::Scratch => replay.raw_scratch,
+            };
+            if held != Some(value) {
                 return Err(VerifyError::Misplaced { value, position });
             }
-            replay.raw.insert(into, value);
+            match into {
+                RawSpot::Slot(slot) => {
+                    replay.raw.insert(slot, value);
+                }
+                RawSpot::Scratch => replay.raw_scratch = Some(value),
+            }
+        }
+        Move::StoreWordRaw { value, from, slot } => {
+            if !allocatable(Spot::Machine(from)) {
+                return Err(VerifyError::NotAllocatable { position });
+            }
+            if replay.machine.get(&Spot::Machine(from)) != Some(&value) {
+                return Err(VerifyError::Misplaced { value, position });
+            }
+            replay.raw.insert(slot, value);
+        }
+        Move::LoadWordRaw { value, slot, into } => {
+            if !allocatable(Spot::Machine(into)) {
+                return Err(VerifyError::NotAllocatable { position });
+            }
+            if replay.raw.get(&slot) != Some(&value) {
+                return Err(VerifyError::Misplaced { value, position });
+            }
+            replay.machine.insert(Spot::Machine(into), value);
         }
         Move::TransferFloat { value, from, into } => {
             if !allocation.float_allocatable.contains(&into) {

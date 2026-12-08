@@ -1,0 +1,78 @@
+/// More `Float` accumulators than a loop has general registers for their
+/// taggings: each is tagged for the `Array` the method answers, all of
+/// them before the array is made, so that the taggings, bound to no
+/// register, outnumber the registers and some wait in raw slots.
+class MoreFloatAccumulatorsThanRegisters = Object new () (
+  run: limit = (
+    |
+      first ::= 0.5.
+      second ::= 1.5.
+      third ::= 2.5.
+      fourth ::= 3.5.
+      fifth ::= 4.5.
+      sixth ::= 5.5.
+      seventh ::= 6.5.
+      eighth ::= 7.5.
+      ninth ::= 8.5.
+      tenth ::= 9.5.
+      eleventh ::= 10.5.
+      twelfth ::= 11.5.
+      thirteenth ::= 12.5.
+      fourteenth ::= 13.5.
+      fifteenth ::= 14.5.
+      sixteenth ::= 15.5.
+      index ::= 0.
+    |
+    [index < limit] whileTrue: [
+      first:: first + 0.5.
+      second:: second + 0.5.
+      third:: third + 0.5.
+      fourth:: fourth + 0.5.
+      fifth:: fifth + 0.5.
+      sixth:: sixth + 0.5.
+      seventh:: seventh + 0.5.
+      eighth:: eighth + 0.5.
+      ninth:: ninth + 0.5.
+      tenth:: tenth + 0.5.
+      eleventh:: eleventh + 0.5.
+      twelfth:: twelfth + 0.5.
+      thirteenth:: thirteenth + 0.5.
+      fourteenth:: fourteenth + 0.5.
+      fifteenth:: fifteenth + 0.5.
+      sixteenth:: sixteenth + 0.5.
+      index:: index + 1.
+    ].
+    ^{
+      first.
+      second.
+      third.
+      fourth.
+      fifth.
+      sixth.
+      seventh.
+      eighth.
+      ninth.
+      tenth.
+      eleventh.
+      twelfth.
+      thirteenth.
+      fourteenth.
+      fifteenth.
+      sixteenth.
+    }.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 3 do: [:round |
+      (self run: 6000) do: [:each |
+        transcript
+            show: each printString;
+            show: ' '.
+      ].
+      transcript newLine.
+    ].
+  )
+)

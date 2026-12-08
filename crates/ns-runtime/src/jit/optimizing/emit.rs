@@ -43,7 +43,7 @@ use std::collections::HashMap;
 
 use ns_assembler::{Condition, FloatRegister, Label, Memory, Register, Width};
 
-use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, Spot};
+use super::allocate::{Allocation, DirtyPoint, Location, Move, PointKind, RawSpot, Spot};
 use super::graph::{
     BlockId, ClassStart, End, Graph, IndexedKind, LoadKind, Node, ScopeId, SizedKind, ValueId,
     ValueKind,
@@ -811,11 +811,29 @@ impl Emitter<'_> {
                 }
                 Move::StoreRaw { from, slot, .. } => macro_assembler.store_float(slot, from),
                 Move::LoadRaw { slot, into, .. } => macro_assembler.load_float_raw(into, slot),
+                // A slot's word goes through the first float scratch
+                // register; the second holds a cycle's saved slot
+                // (`RawSpot::Scratch`) while the cycle's copies are made.
                 Move::CopyRaw { from, into, .. } => {
-                    let scratch = macro_assembler.roles().float_scratch[0];
-                    macro_assembler.load_float_raw(scratch, from);
-                    macro_assembler.store_float(into, scratch);
+                    let [copied, saved, _] = macro_assembler.roles().float_scratch;
+                    match (from, into) {
+                        (RawSpot::Slot(from), RawSpot::Slot(into)) => {
+                            macro_assembler.load_float_raw(copied, from);
+                            macro_assembler.store_float(into, copied);
+                        }
+                        (RawSpot::Slot(from), RawSpot::Scratch) => {
+                            macro_assembler.load_float_raw(saved, from);
+                        }
+                        (RawSpot::Scratch, RawSpot::Slot(into)) => {
+                            macro_assembler.store_float(into, saved);
+                        }
+                        (RawSpot::Scratch, RawSpot::Scratch) => {
+                            unreachable!("internal: a raw copy reads another place than it writes")
+                        }
+                    }
                 }
+                Move::StoreWordRaw { from, slot, .. } => macro_assembler.store_raw_word(slot, from),
+                Move::LoadWordRaw { slot, into, .. } => macro_assembler.load_raw_word(into, slot),
                 Move::TransferFloat { from, into, .. } => {
                     macro_assembler.move_float(into, from);
                 }

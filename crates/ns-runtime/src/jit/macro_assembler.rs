@@ -2684,6 +2684,38 @@ impl MacroAssembler {
         self.assembler.load_float(target, slot);
     }
 
+    /// The native stack's word `slot` words above the stack pointer :=
+    /// the word in `source`: a value bound to no frame register, kept in
+    /// memory the collector never reads while no register is free for it
+    /// -- which it may be only because no collection runs before it is
+    /// loaded back (`allocate`'s "Where a value is"). `source` is kept;
+    /// keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn store_raw_word(&mut self, slot: u16, source: Register) {
+        let slot = self.native_stack_slot(slot);
+        self.assembler.store(Width::Word64, slot, source);
+    }
+
+    /// `target :=` the word `store_raw_word` stored in the native stack's
+    /// word `slot` words above the stack pointer. Keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn load_raw_word(&mut self, target: Register, slot: u16) {
+        let slot = self.native_stack_slot(slot);
+        self.assembler.load(Width::Word64, target, slot);
+    }
+
     /// The native stack's word `slot` words above the stack pointer.
     #[cfg_attr(
         not(any(ns_jit, test)),

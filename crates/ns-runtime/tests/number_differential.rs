@@ -16,7 +16,9 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use ns_runtime::{HostResult, HostSignal, Interpreter, Root, SourceOrigin, Symbol, ValueKind};
+use ns_runtime::{
+    HostResult, HostSignal, Interpreter, Lowering, Root, SourceOrigin, Symbol, ValueKind,
+};
 
 /// How many methods the program holds.
 const METHOD_COUNT: usize = 200;
@@ -33,6 +35,16 @@ const WEAK_METHOD_COUNT: usize = 40;
 
 /// The seed the methods that store into a `WeakArray` are drawn from.
 const WEAK_SEED: u64 = 0x5EED_F10A_7000_0010;
+
+/// How many methods the program of loop-carried floats holds
+/// (`carried_body`).
+const CARRIED_METHOD_COUNT: usize = 60;
+
+/// How many times each of those is sent, over all its arguments.
+const CARRIED_SENDS_PER_METHOD: usize = 600;
+
+/// The seed the methods of loop-carried floats are drawn from.
+const CARRIED_SEED: u64 = 0x5EED_F10A_7000_0011;
 
 /// SplitMix64: a small generator whose sequence a seed fixes, so that the
 /// program is the same in every run and on every platform.
@@ -232,6 +244,141 @@ impl Generator {
         )
     }
 
+    /// A `Float` a loop-carried local starts with: mostly a float, at
+    /// times an argument, which may be anything.
+    fn carried_start(&mut self) -> String {
+        (*self
+            .random
+            .pick(&["1.5", "-2.25", "0.5", "0.0", "3.0e300", "b", "1.0e-300"]))
+        .to_owned()
+    }
+
+    /// The body of a method whose loop carries `Float`s from one turn to
+    /// the next, a send of a factory -- a frame node, across which they
+    /// live in their raw slots -- in the loop or not: a rotation of two to
+    /// six locals, the swap among them, each turn taking the one after it
+    /// and the last the first's old value; a previous and a current value;
+    /// or more accumulators than registers of either class, tagged
+    /// together for the `Array` the method answers and compared with `==`
+    /// before it, each tagging read again after all are made.
+    fn carried_body(&mut self) -> String {
+        let send = if self.random.chance(50) {
+            "      Opaque new.\n"
+        } else {
+            ""
+        };
+        let turns = self.random.between(2, 6);
+        let mut body = String::new();
+        match self.random.below(3) {
+            0 => {
+                let count = self.random.between(2, 6);
+                let names: Vec<String> = (1..=count).map(|number| format!("v{number}")).collect();
+                let declared: Vec<String> = names
+                    .iter()
+                    .map(|name| format!("{name} ::= {}.", self.carried_start()))
+                    .collect();
+                let changed = self.random.pick(&names).clone();
+                let all: Vec<&str> = names.iter().map(String::as_str).collect();
+                let operations = self.random.between(0, 2);
+                let operand = self.expression(operations, &all);
+                let binary = self.random.pick(BINARY);
+                let (first, last) = (&names[0], &names[count - 1]);
+                writeln!(
+                    body,
+                    "    | {} held sum ::= 0.0. turn ::= 0. |",
+                    declared.join(" ")
+                )
+                .expect("a String takes the text");
+                writeln!(body, "    [turn < {turns}] whileTrue: [")
+                    .expect("a String takes the text");
+                writeln!(body, "      held:: {first}.").expect("a String takes the text");
+                for pair in names.windows(2) {
+                    writeln!(body, "      {}:: {}.", pair[0], pair[1])
+                        .expect("a String takes the text");
+                }
+                writeln!(body, "      {last}:: held.").expect("a String takes the text");
+                writeln!(body, "      {changed}:: {changed} {binary} {operand}.")
+                    .expect("a String takes the text");
+                writeln!(body, "      sum:: sum + {first} + {first} + {last}.")
+                    .expect("a String takes the text");
+                body.push_str(send);
+                writeln!(body, "      turn:: turn + 1.\n    ].").expect("a String takes the text");
+                writeln!(
+                    body,
+                    "    ^{}",
+                    printed(std::iter::once("sum").chain(names.iter().map(String::as_str)))
+                )
+                .expect("a String takes the text");
+            }
+            1 => {
+                let start = self.carried_start();
+                let other = self.carried_start();
+                let operations = self.random.between(1, 3);
+                let next = self.expression(
+                    operations,
+                    &["previous", "current", "previous", "current", "a"],
+                );
+                writeln!(
+                    body,
+                    "    | previous ::= {start}. current ::= {other}. turn ::= 0. |"
+                )
+                .expect("a String takes the text");
+                writeln!(body, "    [turn < {turns}] whileTrue: [")
+                    .expect("a String takes the text");
+                writeln!(body, "      previous:: current.").expect("a String takes the text");
+                writeln!(body, "      current:: {next}.").expect("a String takes the text");
+                body.push_str(send);
+                writeln!(body, "      turn:: turn + 1.\n    ].").expect("a String takes the text");
+                writeln!(body, "    ^{}", printed(["previous", "current"]))
+                    .expect("a String takes the text");
+            }
+            _ => {
+                let count = self.random.between(9, 18);
+                let names: Vec<String> = (1..=count).map(|number| format!("v{number}")).collect();
+                let declared: Vec<String> = names
+                    .iter()
+                    .map(|name| format!("{name} ::= {}.", self.carried_start()))
+                    .collect();
+                writeln!(body, "    | {} turn ::= 0. |", declared.join(" "))
+                    .expect("a String takes the text");
+                writeln!(body, "    [turn < {turns}] whileTrue: [")
+                    .expect("a String takes the text");
+                for name in &names {
+                    let binary = self.random.pick(BINARY);
+                    let literal = self.random.pick(SMALL_LITERALS);
+                    writeln!(body, "      {name}:: {name} {binary} {literal}.")
+                        .expect("a String takes the text");
+                }
+                body.push_str(send);
+                writeln!(body, "      turn:: turn + 1.\n    ].").expect("a String takes the text");
+                // Each tagging made for the first comparisons is read again
+                // by the second, so that all of them live at once.
+                let mut compared: Vec<String> = names
+                    .iter()
+                    .map(|name| format!("{name} == {name}"))
+                    .collect();
+                compared.extend(
+                    names
+                        .iter()
+                        .zip(names.iter().rev())
+                        .map(|(left, right)| format!("{left} == {right}")),
+                );
+                writeln!(
+                    body,
+                    "    ^{}",
+                    printed(
+                        compared
+                            .iter()
+                            .map(|comparison| format!("({comparison})"))
+                            .chain(names.iter().cloned())
+                    )
+                )
+                .expect("a String takes the text");
+            }
+        }
+        body
+    }
+
     /// The body of method `index`, which takes `a`, `b` and `c`.
     fn body(&mut self, index: usize) -> String {
         const PARAMETERS: &[&str] = &["a", "b", "c"];
@@ -334,32 +481,80 @@ fn program() -> (String, Vec<String>) {
         random: Random(WEAK_SEED),
         operands: operands(),
     };
-    let operand_count = main.operands.len();
-    let mut methods = String::new();
-    let mut sources = Vec::with_capacity(METHOD_COUNT + WEAK_METHOD_COUNT);
-    let mut slots = String::new();
-    let mut run = String::new();
-    for index in 0..METHOD_COUNT + WEAK_METHOD_COUNT {
-        let (generator, body) = if index < METHOD_COUNT {
-            let body = main.body(index);
-            (&mut main, body)
-        } else {
-            let body = weak.weak_body();
-            (&mut weak, body)
-        };
-        let method = format!("  m{index}: a with: b with: c = (\n{body}  )\n");
-        sources.push(method.clone());
-        let variant_count = generator.random.between(2, 4);
-        let variants: Vec<String> = (0..variant_count)
+    assemble(
+        METHOD_COUNT + WEAK_METHOD_COUNT,
+        SENDS_PER_METHOD,
+        |index| {
+            if index < METHOD_COUNT {
+                let body = main.body(index);
+                (body, main.variants())
+            } else {
+                let body = weak.weak_body();
+                (body, weak.variants())
+            }
+        },
+    )
+}
+
+/// The module of `CARRIED_METHOD_COUNT` methods of loop-carried floats
+/// (`Generator::carried_body`), made as `program` makes its own.
+fn carried_program() -> (String, Vec<String>) {
+    let mut carried = Generator {
+        random: Random(CARRIED_SEED),
+        operands: operands(),
+    };
+    assemble(CARRIED_METHOD_COUNT, CARRIED_SENDS_PER_METHOD, |_| {
+        let body = carried.carried_body();
+        (body, carried.variants())
+    })
+}
+
+/// The expression that prints each of `expressions` and joins them with a
+/// space, which an `Array`'s `printString` would not: it answers the
+/// class's article only.
+fn printed<Text: AsRef<str>>(expressions: impl IntoIterator<Item = Text>) -> String {
+    expressions
+        .into_iter()
+        .map(|expression| format!("{} printString", expression.as_ref()))
+        .collect::<Vec<_>>()
+        .join(" , ' ' , ")
+}
+
+impl Generator {
+    /// The arguments a method is run on: two to four lists of three
+    /// operands of the module's pool.
+    fn variants(&mut self) -> Vec<String> {
+        let operand_count = self.operands.len();
+        let variant_count = self.random.between(2, 4);
+        (0..variant_count)
             .map(|_| {
-                let [first, second, third] =
-                    [(); 3].map(|()| generator.random.below(operand_count) + 1);
+                let [first, second, third] = [(); 3].map(|()| self.random.below(operand_count) + 1);
                 format!("(pool at: {first}) with: (pool at: {second}) with: (pool at: {third})")
             })
-            .collect();
-        let first_turn = SENDS_PER_METHOD / 2;
-        let last_turn = SENDS_PER_METHOD / 6;
-        let others = SENDS_PER_METHOD - first_turn - last_turn;
+            .collect()
+    }
+}
+
+/// The module of `count` methods, each one's body and arguments drawn by
+/// `draw` in turn, each sent `sends` times (`program`).
+fn assemble(
+    count: usize,
+    sends: usize,
+    mut draw: impl FnMut(usize) -> (String, Vec<String>),
+) -> (String, Vec<String>) {
+    let operands = operands();
+    let mut methods = String::new();
+    let mut sources = Vec::with_capacity(count);
+    let mut slots = String::new();
+    let mut run = String::new();
+    for index in 0..count {
+        let (body, variants) = draw(index);
+        let variant_count = variants.len();
+        let method = format!("  m{index}: a with: b with: c = (\n{body}  )\n");
+        sources.push(method.clone());
+        let first_turn = sends / 2;
+        let last_turn = sends / 6;
+        let others = sends - first_turn - last_turn;
         let other_turn = others / (variant_count - 1);
         let mut turns = vec![(0, first_turn)];
         for variant in 1..variant_count {
@@ -371,10 +566,7 @@ fn program() -> (String, Vec<String>) {
             turns.push((variant, count));
         }
         turns.push((0, last_turn));
-        assert_eq!(
-            turns.iter().map(|(_, count)| count).sum::<usize>(),
-            SENDS_PER_METHOD
-        );
+        assert_eq!(turns.iter().map(|(_, count)| count).sum::<usize>(), sends);
         let mut driver = String::new();
         for (turn, (variant, count)) in turns.iter().enumerate() {
             let arguments = &variants[*variant];
@@ -407,7 +599,7 @@ fn program() -> (String, Vec<String>) {
         .expect("a String takes the text");
         writeln!(run, "    self d{index}.").expect("a String takes the text");
     }
-    let pool = main.operands.join(".\n      ");
+    let pool = operands.join(".\n      ");
     let source = format!(
         "class NumberDifferential usingPlatform: platform = (\n  \
          |\n    \
@@ -449,6 +641,11 @@ struct Done {
 /// its exit for a full eden, a `Float`'s box (`Node::FloatToTagged`)
 /// among the allocations that do.
 fn run(source: &str, optimized: bool) -> (Vec<String>, Done) {
+    run_under(source, optimized, Lowering::Optimized)
+}
+
+/// `run` with the program's bodies compiled by `lowering`.
+fn run_under(source: &str, optimized: bool, lowering: Lowering) -> (Vec<String>, Done) {
     let module = ns_syntax::parse(source).expect("the program parses");
     let resolved = ns_runtime::resolve(
         module,
@@ -456,7 +653,7 @@ fn run(source: &str, optimized: bool) -> (Vec<String>, Done) {
         SourceOrigin::File(PathBuf::from("number_differential.ns")),
     )
     .expect("the program resolves");
-    let mut interpreter = Interpreter::bootstrap();
+    let mut interpreter = Interpreter::bootstrap_with(lowering);
     // Whatever the environment says: the stress gate runs the suite once
     // with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(optimized);
@@ -566,10 +763,73 @@ fn generated_arithmetic_prints_alike_optimized_and_interpreted() {
     }
 }
 
+/// Generated loops that carry `Float`s from one turn to the next --
+/// rotations and swaps of two to six locals, a previous and a current
+/// value, more accumulators than registers of either class -- with and
+/// without a send in the loop, run optimized and interpreted under both
+/// lowerings, the printed lines compared: a loop phi's old value, which its
+/// raw slot holds on the back edge, is read before the edge's moves write
+/// another phi's there, and any number of taggings and floats live at once
+/// is held.
+// spec: vm.machine.raw-area
+// spec: vm.machine.float-shadow
+// spec: semantics.number.exact
+#[test]
+fn generated_loop_carried_floats_print_alike_optimized_and_interpreted() {
+    let (source, sources) = carried_program();
+    for lowering in [Lowering::Optimized, Lowering::Reference] {
+        let (interpreted, _) = run_under(&source, false, lowering);
+        let (optimized, done) = run_under(&source, true, lowering);
+        if let Some(position) = (0..interpreted.len().max(optimized.len()))
+            .find(|position| interpreted.get(*position) != optimized.get(*position))
+        {
+            panic!(
+                "under {lowering:?}, line {position} differs: interpreted {:?}, optimized {:?}\nin\n{}",
+                interpreted.get(position),
+                optimized.get(position),
+                method_at(&interpreted, position, &sources)
+            );
+        }
+        let answered = interpreted
+            .iter()
+            .filter(|line| line.starts_with('m'))
+            .count();
+        assert!(answered >= CARRIED_METHOD_COUNT, "{answered} answers");
+        // The reference lowering runs every send uncached, so that its
+        // copies have little feedback to be compiled from: its half holds
+        // the baseline code and the interpreter to the same lines.
+        assert!(
+            lowering == Lowering::Reference
+                || done.optimized_bodies >= u64::try_from(CARRIED_METHOD_COUNT).expect("fits"),
+            "{} bodies optimized",
+            done.optimized_bodies
+        );
+    }
+}
+
 /// `body`, the body of `m: a with: b with: c`, sent twenty times with
 /// `arguments`, the lines it prints optimized and interpreted compared:
-/// the programs the generated test found wrong once, each kept here.
+/// the programs the generated tests found wrong once, each kept here.
 fn prints_alike(body: &str, arguments: &str) {
+    prints_alike_in_turn(body, &[(arguments, 20)]);
+}
+
+/// `prints_alike` with each of `turns`' arguments sent its number of
+/// times in turn, so that a copy compiled for the first meets the others.
+fn prints_alike_in_turn(body: &str, turns: &[(&str, usize)]) {
+    let sends: String = turns
+        .iter()
+        .map(|(arguments, count)| {
+            formatdoc! {"
+                    turn:: 0.
+                    [turn < {count}] whileTrue: [
+                      builder
+                          writeln: ([(self m: {arguments}) printString] on: Error do: [:error | error description]).
+                      turn:: turn + 1.
+                    ].
+                "}
+        })
+        .collect();
     let source = formatdoc! {"
         class Regression usingPlatform: platform = (
           |
@@ -584,12 +844,7 @@ fn prints_alike(body: &str, arguments: &str) {
 
           public run = (
             | turn ::= 0. |
-            [turn < 20] whileTrue: [
-              builder
-                  writeln: ([(self m: {arguments}) printString] on: Error do: [:error | error description]).
-              turn:: turn + 1.
-            ].
-            ^builder asString
+        {sends}    ^builder asString
           )
         )
     "};
@@ -663,3 +918,54 @@ fn a_float_stored_into_an_array_is_tagged_again_past_the_store() {
 }
 
 mod support;
+
+// spec: vm.machine.float-shadow
+// spec: vm.machine.exit-writes-every-scope
+#[test]
+fn an_inlined_scope_whose_receiver_is_a_float_in_a_raw_slot_is_a_float_s_at_an_exit() {
+    // The caller's copy inlines `==` on the accumulator, a `Float64`; an
+    // exit inside the inlined scope computes the scope's class from its
+    // receiver while the receiver's word holds no value yet, its box
+    // written only once every frame is the stack's.
+    prints_alike_in_turn(
+        indoc! {"
+            | accumulator ::= b. turn ::= 0. |
+            [turn < 6] whileTrue: [
+              accumulator:: accumulator + 0.5.
+              turn:: turn + 1.
+            ].
+            ^(accumulator == accumulator) printString
+        "},
+        &[
+            ("1 with: 1.5 with: 1", 300),
+            ("1 with: Float nan with: 1", 66),
+        ],
+    );
+}
+
+// spec: vm.machine.float-rows-as-leaf
+// spec: vm.machine.registers-held-between-frame-nodes
+#[test]
+fn a_loop_entry_s_conversion_the_repair_gives_a_float_is_removed() {
+    // The tagged accumulator's type-case folds to its trap, which removes
+    // the back edge; the former head converts the `Float64` phi's start,
+    // which the repair across the literal's load then replaces by the
+    // `Float` constant itself: the conversion of a `Float64` is removed,
+    // its uses given the constant.
+    prints_alike_in_turn(
+        indoc! {"
+            | tagged ::= b. halved ::= 0.5. large ::= 3.0e300. answered ::= b. turn ::= 0. |
+            [turn < 5] whileTrue: [
+              tagged:: tagged / 0.5.
+              halved:: halved / 2.
+              turn:: turn + 1.
+            ].
+            ^answered printString
+        "},
+        &[
+            ("-1 with: -1152921504606846975 with: 1", 300),
+            ("-1 with: Float nan with: 1", 200),
+            ("-1 with: -1152921504606846975 with: 1", 100),
+        ],
+    );
+}

@@ -1,0 +1,42 @@
+/// Two `Float` locals swapped at every turn of a loop that also sends a
+/// message the copy does not inline: on the back edge each loop phi's raw
+/// slot holds the value the other phi takes, so the edge's moves into the
+/// phis' slots are one parallel move, or the second reads a slot the first
+/// already overwrote.
+class ALoopThatSwapsTwoFloats = Object new () (
+  guarded: value = (
+    ^[value + 1] on: Error do: [:error | 0].
+  )
+
+  swap: limit = (
+    |
+      first ::= 1.5.
+      second ::= 2.5.
+      held ::= 0.0.
+      sum ::= 0.0.
+      index ::= 0.
+    |
+    [index < limit] whileTrue: [
+      held:: first.
+      first:: second.
+      second:: held.
+      sum:: sum + first + first + second.
+      self guarded: index.
+      index:: index + 1.
+    ].
+    ^sum printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: (self swap: 30001);
+        newLine.
+    1 to: 3000 do: [:round | self swap: 11].
+    transcript
+        show: (self swap: 11);
+        newLine.
+  )
+)

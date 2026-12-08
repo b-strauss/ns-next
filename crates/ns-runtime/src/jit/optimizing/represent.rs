@@ -669,17 +669,50 @@ fn keeps_given(graph: &Graph, node: &Node, register: u16, after: &[Range<u16>]) 
 
 /// Removes every frame read `replaced` names, giving each of its uses the
 /// value that replaces it -- followed through a chain of replacements --
-/// and moving each block's step starts with the nodes. Answers, by
-/// block, whether it changed the block.
+/// and moving each block's step starts with the nodes. A conversion into
+/// a `Float64` (`Node::TaggedToFloat`) whose input a replacement made a
+/// `Float64` -- a loop entry's, converted where a fold took the loop's
+/// back edges, whose tagged input the repair then replaced by the value it
+/// read -- is removed the same way, its uses given its input: the input is
+/// a `Float` already, and a conversion reads only a tagged word. Answers,
+/// by block, whether it changed the block.
 fn remove_replaced_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>) -> Vec<bool> {
+    let mut replaced = replaced.clone();
+    let mut changed = vec![false; graph.blocks.len()];
+    loop {
+        replace_reads(graph, &replaced, &mut changed);
+        let redundant: Vec<(ValueId, ValueId)> = graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.nodes)
+            .filter_map(|node| match node {
+                Node::TaggedToFloat { value, input, .. } if graph.is_float(*input) => {
+                    Some((*value, *input))
+                }
+                _ => None,
+            })
+            .collect();
+        if redundant.is_empty() {
+            break;
+        }
+        replaced.extend(redundant);
+    }
+    for value in replaced.keys() {
+        graph.values[value.index()].block = BlockId::REMOVED;
+    }
+    changed
+}
+
+/// `remove_replaced_reads`'s pass over every block, which records in
+/// `changed` the blocks it changed.
+fn replace_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>, changed: &mut [bool]) {
     let resolved = |mut value: ValueId| {
         while let Some(next) = replaced.get(&value) {
             value = *next;
         }
         value
     };
-    let mut changed = vec![false; graph.blocks.len()];
-    for (block, changed) in graph.blocks.iter_mut().zip(&mut changed) {
+    for (block, changed) in graph.blocks.iter_mut().zip(changed) {
         let mut resolve = |operand: &mut ValueId| {
             let value = resolved(*operand);
             if value != *operand {
@@ -697,7 +730,7 @@ fn remove_replaced_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>
         let mut kept_nodes = Vec::with_capacity(length);
         for (position, node) in std::mem::take(&mut block.nodes).into_iter().enumerate() {
             moved[position] = kept_nodes.len();
-            if let Node::FrameRead { value, .. } = node
+            if let Node::FrameRead { value, .. } | Node::TaggedToFloat { value, .. } = node
                 && replaced.contains_key(&value)
             {
                 continue;
@@ -719,10 +752,6 @@ fn remove_replaced_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>
         }
         *changed |= removed_any;
     }
-    for value in replaced.keys() {
-        graph.values[value.index()].block = BlockId::REMOVED;
-    }
-    changed
 }
 
 /// Marks the values float operations and `Float` constants define

@@ -10246,6 +10246,54 @@ impl<'gc> Heap<'gc> {
             .committed_word(base.index as usize + index as usize)
     }
 
+    /// The value of physical register `index` of the frame whose registers
+    /// start at `base`, or, past its arguments, of its header's receiver
+    /// word: the words an exit's walk boxes a `Float64` into
+    /// (`jit::materialize`'s `materialize_floats`), an inlined scope's
+    /// receiver among them, which the scope's description names as a
+    /// register of its own.
+    #[cfg(ns_jit)]
+    pub(crate) fn walked_register(&self, base: RegisterBase, index: u16) -> Value<'gc> {
+        self.load(Word::from_bits(self.walked_register_slot(
+            base,
+            index,
+            |slot| self.stack.frames.committed_word(slot),
+        )))
+    }
+
+    /// Writes `value` into the word `walked_register` reads.
+    #[cfg(ns_jit)]
+    pub(crate) fn set_walked_register(
+        &mut self,
+        base: RegisterBase,
+        index: u16,
+        value: Value<'gc>,
+    ) {
+        let word = self.store(value).bits();
+        let slot = self.walked_register_slot(base, index, |slot| slot);
+        self.stack.frames.set_committed_word(slot, word);
+    }
+
+    /// The stack word of `walked_register`'s register, handed to `read`:
+    /// a register `register_slot` takes, or the receiver word, never
+    /// another of the header's.
+    #[cfg(ns_jit)]
+    fn walked_register_slot<T>(
+        &self,
+        base: RegisterBase,
+        index: u16,
+        read: impl Fn(usize) -> T,
+    ) -> T {
+        let argument_count = self.stack.flags(base.activation.offset).argument_count;
+        if index == Self::receiver_register(argument_count) {
+            read(base.activation.offset as usize + frame_header::RECEIVER)
+        } else {
+            #[cfg(debug_assertions)]
+            self.check_register(base, index);
+            read(base.index as usize + index as usize)
+        }
+    }
+
     /// Writes `nil` over every mark (`Word::NO_SHADOW_BITS`) in the
     /// registers of `activation`, a frame an exit of optimized code just
     /// materialized: a mark the exit did not box in its place lies in a

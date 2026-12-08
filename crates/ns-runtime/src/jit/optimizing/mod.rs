@@ -1416,6 +1416,8 @@ mod tests {
                     | Move::StoreRaw { .. }
                     | Move::LoadRaw { .. }
                     | Move::CopyRaw { .. }
+                    | Move::StoreWordRaw { .. }
+                    | Move::LoadWordRaw { .. }
                     | Move::TransferFloat { .. } => {}
                 }
             }

@@ -1,4 +1,4 @@
-use super::{Location, Move, PointKind, Spot, allocate, sequence};
+use super::{Location, Move, PointKind, RawSpot, Spot, allocate, parallel};
 use crate::bytecode::{Instruction, IntegerOperation, Literal};
 use crate::jit::macro_assembler::{Abi, Roles};
 use crate::jit::optimizing::build::build_speculating as build;
@@ -390,46 +390,219 @@ fn a_binding_the_leftover_analysis_taints_at_a_merge_is_not_stored() {
     assert_eq!(verified(&graph, &unknowing), Ok(()));
 }
 
-#[test]
-fn a_cycle_of_moves_goes_through_the_scratch_register() {
-    use ns_assembler::Register;
+/// The places a move reads and writes, as `parallel_moves_hold` follows
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Held {
+    Machine(Spot),
+    Word(u16),
+    Float(ns_assembler::FloatRegister),
+    Raw(RawSpot),
+}
+
+/// Makes `moves`, sequenced by `parallel`, over `start`, checking that
+/// each reads the value its place held at the start -- as made at once --
+/// and answers what each place holds after them.
+fn parallel_moves_hold(
+    moves: Vec<Move>,
+    start: &[(Held, crate::jit::optimizing::graph::ValueId)],
+) -> (
+    std::collections::HashMap<Held, crate::jit::optimizing::graph::ValueId>,
+    usize,
+) {
     use std::collections::HashMap;
 
-    let first = Spot::Machine(Register(1));
-    let second = Spot::Machine(Register(2));
-    let third = Spot::Machine(Register(3));
-    let values = [
-        crate::jit::optimizing::graph::ValueId(0),
-        crate::jit::optimizing::graph::ValueId(1),
-        crate::jit::optimizing::graph::ValueId(2),
-    ];
-    let moves = sequence(vec![
-        (first, second, values[0]),
-        (second, third, values[1]),
-        (third, first, values[2]),
-        (first, Spot::Machine(Register(4)), values[0]),
-    ]);
-    let mut held: HashMap<Spot, _> =
-        HashMap::from([(first, values[0]), (second, values[1]), (third, values[2])]);
-    for each in &moves {
-        let Move::Transfer { value, from, into } = *each else {
-            panic!("only transfers");
+    let mut held: HashMap<Held, _> = start.iter().copied().collect();
+    let sequenced = parallel(moves);
+    let count = sequenced.len();
+    for each in sequenced {
+        let (value, read, written) = match each {
+            Move::Store {
+                value,
+                from,
+                register,
+            } => (
+                value,
+                Some(Held::Machine(Spot::Machine(from))),
+                Held::Word(register),
+            ),
+            Move::Load {
+                value,
+                register,
+                into,
+            } => (
+                value,
+                Some(Held::Word(register)),
+                Held::Machine(Spot::Machine(into)),
+            ),
+            Move::Transfer { value, from, into } => {
+                (value, Some(Held::Machine(from)), Held::Machine(into))
+            }
+            Move::StoreRaw { value, from, slot } => (
+                value,
+                Some(Held::Float(from)),
+                Held::Raw(RawSpot::Slot(slot)),
+            ),
+            Move::CopyRaw { value, from, into } => (value, Some(Held::Raw(from)), Held::Raw(into)),
+            Move::StoreWordRaw { value, from, slot } => (
+                value,
+                Some(Held::Machine(Spot::Machine(from))),
+                Held::Raw(RawSpot::Slot(slot)),
+            ),
+            Move::LoadWordRaw { value, slot, into } => (
+                value,
+                Some(Held::Raw(RawSpot::Slot(slot))),
+                Held::Machine(Spot::Machine(into)),
+            ),
+            other => panic!("no edge makes {other:?}"),
         };
-        assert_eq!(
-            held[&from], value,
-            "a source is read before it is overwritten"
-        );
-        held.insert(into, value);
+        if let Some(read) = read {
+            assert_eq!(
+                held.get(&read),
+                Some(&value),
+                "{each:?} reads its place before it is overwritten"
+            );
+        }
+        held.insert(written, value);
     }
-    assert_eq!(held[&second], values[0]);
-    assert_eq!(held[&third], values[1]);
-    assert_eq!(held[&first], values[2]);
-    assert_eq!(held[&Spot::Machine(Register(4))], values[0]);
+    (held, count)
+}
+
+#[test]
+fn a_cycle_of_moves_goes_through_the_scratch_register() {
+    use crate::jit::optimizing::graph::ValueId;
+    use ns_assembler::Register;
+
+    let [first, second, third, fourth] = [1, 2, 3, 4].map(|number| Spot::Machine(Register(number)));
+    let values = [ValueId(0), ValueId(1), ValueId(2)];
+    let transfer = |value, from, into| Move::Transfer { value, from, into };
+    let (held, count) = parallel_moves_hold(
+        vec![
+            transfer(values[0], first, second),
+            transfer(values[1], second, third),
+            transfer(values[2], third, first),
+            transfer(values[0], first, fourth),
+        ],
+        &[
+            (Held::Machine(first), values[0]),
+            (Held::Machine(second), values[1]),
+            (Held::Machine(third), values[2]),
+        ],
+    );
+    assert_eq!(held[&Held::Machine(second)], values[0]);
+    assert_eq!(held[&Held::Machine(third)], values[1]);
+    assert_eq!(held[&Held::Machine(first)], values[2]);
+    assert_eq!(held[&Held::Machine(fourth)], values[0]);
     assert_eq!(
-        moves.len(),
-        5,
+        count, 5,
         "one move more than the transfers, through the scratch"
     );
+}
+
+/// A loop's back edge that swaps two `Float64`s and rotates three, their
+/// phis' slots holding the old values the other phis take: the raw
+/// copies made at once, each cycle through the raw copies' scratch, and a
+/// float register's store into a slot another copy reads made after it.
+// spec: vm.machine.raw-area
+#[test]
+fn a_back_edge_s_raw_copies_are_made_at_once() {
+    use crate::jit::optimizing::graph::ValueId;
+
+    let slot = |number| Held::Raw(RawSpot::Slot(number));
+    let copy = |value, from, into| Move::CopyRaw {
+        value,
+        from: RawSpot::Slot(from),
+        into: RawSpot::Slot(into),
+    };
+    let values: Vec<ValueId> = (0..7).map(ValueId).collect();
+    let float = ns_assembler::FloatRegister(3);
+    let (held, count) = parallel_moves_hold(
+        vec![
+            // A swap of the slots 0 and 1.
+            copy(values[1], 1, 0),
+            copy(values[0], 0, 1),
+            // A rotation of the slots 2, 3 and 4.
+            copy(values[3], 3, 2),
+            copy(values[4], 4, 3),
+            copy(values[2], 2, 4),
+            // The slot 6 takes the old value of 5, which a float
+            // register's new value then overwrites.
+            Move::StoreRaw {
+                value: values[6],
+                from: float,
+                slot: 5,
+            },
+            copy(values[5], 5, 6),
+        ],
+        &[
+            (slot(0), values[0]),
+            (slot(1), values[1]),
+            (slot(2), values[2]),
+            (slot(3), values[3]),
+            (slot(4), values[4]),
+            (slot(5), values[5]),
+            (Held::Float(float), values[6]),
+        ],
+    );
+    let expected = [(0, 1), (1, 0), (2, 3), (3, 4), (4, 2), (5, 6), (6, 5)];
+    for (number, value) in expected {
+        assert_eq!(held[&slot(number)], values[value], "slot {number}");
+    }
+    assert_eq!(count, 9, "one save through the scratch for each cycle");
+}
+
+/// An edge's moves of every kind made at once: a store reads a register
+/// before a transfer overwrites it, a load writes a register only after
+/// the transfer that reads it, and a value bound to no register goes into
+/// its raw slot before a register it was in is overwritten.
+// spec: vm.machine.raw-area
+#[test]
+fn an_edge_s_moves_of_every_kind_are_made_at_once() {
+    use crate::jit::optimizing::graph::ValueId;
+    use ns_assembler::Register;
+
+    let [first, second, third] = [1, 2, 3].map(Register);
+    let values: Vec<ValueId> = (0..4).map(ValueId).collect();
+    let (held, _) = parallel_moves_hold(
+        vec![
+            Move::Load {
+                value: values[3],
+                register: 7,
+                into: first,
+            },
+            Move::Transfer {
+                value: values[0],
+                from: Spot::Machine(first),
+                into: Spot::Machine(second),
+            },
+            Move::StoreWordRaw {
+                value: values[1],
+                from: second,
+                slot: 2,
+            },
+            Move::Store {
+                value: values[2],
+                from: third,
+                register: 5,
+            },
+            Move::Transfer {
+                value: values[2],
+                from: Spot::Machine(third),
+                into: Spot::Machine(Register(4)),
+            },
+        ],
+        &[
+            (Held::Machine(Spot::Machine(first)), values[0]),
+            (Held::Machine(Spot::Machine(second)), values[1]),
+            (Held::Machine(Spot::Machine(third)), values[2]),
+            (Held::Word(7), values[3]),
+        ],
+    );
+    assert_eq!(held[&Held::Machine(Spot::Machine(first))], values[3]);
+    assert_eq!(held[&Held::Machine(Spot::Machine(second))], values[0]);
+    assert_eq!(held[&Held::Raw(RawSpot::Slot(2))], values[1]);
+    assert_eq!(held[&Held::Word(5)], values[2]);
+    assert_eq!(held[&Held::Machine(Spot::Machine(Register(4)))], values[2]);
 }
 
 #[test]
