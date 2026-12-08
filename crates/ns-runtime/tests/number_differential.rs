@@ -283,15 +283,35 @@ impl Generator {
                 let operand = self.expression(operations, &all);
                 let binary = self.random.pick(BINARY);
                 let (first, last) = (&names[0], &names[count - 1]);
+                // One local copied into another before the loop, which
+                // changes one of them: the loop's entry converts the word
+                // both hold, which the frame keeps as the one `Float`.
+                let copied = self.random.chance(50).then(|| {
+                    (
+                        self.random.pick(&names).clone(),
+                        self.random.pick(&names).clone(),
+                    )
+                });
+                // `==` on a `Float` the loop holds raw, inlined with its
+                // megamorphic `self = other`, a frame node that reads the
+                // inlined scope's receiver from its frame's header.
+                let compared = self.random.chance(50);
                 writeln!(
                     body,
                     "    | {} held sum ::= 0.0. turn ::= 0. |",
                     declared.join(" ")
                 )
                 .expect("a String takes the text");
+                if let Some((into, from)) = copied {
+                    writeln!(body, "    {into}:: {from}.").expect("a String takes the text");
+                }
                 writeln!(body, "    [turn < {turns}] whileTrue: [")
                     .expect("a String takes the text");
                 writeln!(body, "      held:: {first}.").expect("a String takes the text");
+                if compared {
+                    writeln!(body, "      ({first} == {last}) ifTrue: [sum:: sum + 1.0].")
+                        .expect("a String takes the text");
+                }
                 for pair in names.windows(2) {
                     writeln!(body, "      {}:: {}.", pair[0], pair[1])
                         .expect("a String takes the text");
@@ -600,6 +620,10 @@ fn assemble(
         writeln!(run, "    self d{index}.").expect("a String takes the text");
     }
     let pool = operands.join(".\n      ");
+    // `warm`, which the run sends first, sends `==` to values of nine
+    // classes, so that `Value`'s `==`, which sends `self = other`, finds
+    // that send megamorphic: a `Float`'s `==` inlined keeps it a send, a
+    // frame node of the inlined scope.
     let source = format!(
         "class NumberDifferential usingPlatform: platform = (\n  \
          |\n    \
@@ -611,7 +635,11 @@ fn assemble(
          ) (\n  \
          class Opaque = () ()\n\n\
          {methods}  \
-         public run = (\n{run}    ^builder asString\n  )\n\
+         warm = (\n    \
+         | values = {{'text'. #text. 7. 18446744073709551616. 2.5. 1 / 2. true. false. nil}}. |\n    \
+         1 to: 50 do: [:round | values do: [:each | each == each]].\n  \
+         )\n\n  \
+         public run = (\n    self warm.\n{run}    ^builder asString\n  )\n\
          )\n"
     );
     (source, sources)

@@ -1,0 +1,53 @@
+/// A `Float` a loop holds raw, the receiver of an `==` the caller's copy
+/// inlines: `Value`'s `==` sends `self = other`, a send the values of nine
+/// classes made megamorphic, so it stays a send of the inlined scope,
+/// whose template reads the receiver from the scope's header. The header
+/// holds the tagged `Float` there, not the mark the raw value's word holds
+/// elsewhere, so `==` answers `true` in every round.
+class AFloatReceiverOfAnInlinedSelfSend = Object new () (
+  run: limit = (
+    |
+      value ::= 1.5.
+      same ::= 0.
+      index ::= 0.
+    |
+    [index < limit] whileTrue: [
+      (value == value) ifTrue: [same:: same + 1] ifFalse: [same:: same - 1].
+      index:: index + 1.
+    ].
+    ^same.
+  )
+
+  warm = (
+    |
+      values = {'text'. #text. 7. 18446744073709551616. 2.5. 1 / 2. true. false. nil. 'other'. 3}.
+      count ::= 0.
+    |
+    1 to: 50 do: [:round | values do: [:each | (each == each) ifTrue: [count:: count + 1]]].
+    ^count.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      last ::= 0.
+    |
+    transcript
+        show: self warm printString;
+        newLine.
+    1 to: 3000 do: [:round |
+      |
+        result = self run: 37.
+      |
+      result = last ifFalse: [
+        transcript
+            show: round printString , ': ' , result printString;
+            newLine.
+        last:: result.
+      ].
+    ].
+    transcript
+        show: (self run: 100000) printString;
+        newLine.
+  )
+)

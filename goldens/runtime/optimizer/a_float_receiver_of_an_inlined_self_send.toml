@@ -1,0 +1,6 @@
+rules = ["semantics.number.exact", "vm.machine.registers-held-between-frame-nodes", "vm.machine.inlined-scope-current-class"]
+stdout = '''
+550
+1: 37
+100000
+'''

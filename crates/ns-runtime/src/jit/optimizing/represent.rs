@@ -26,7 +26,8 @@ use crate::heap::Immediate;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, End, Graph, Node, Place, Representation, ValueDefinition, ValueId, ValueKind,
+    Block, BlockId, End, Graph, HeaderBinding, Node, Place, Representation, ValueDefinition,
+    ValueId, ValueKind,
 };
 use super::liveness::{Binding, FixedPoint, TopsCache, block_order};
 use super::snapshot::SnapshotInstruction;
@@ -619,8 +620,14 @@ fn walk_held(
 /// argument slots, none the leftover analysis taints after it, where the
 /// frame may hold what a callee left, and none at a `MakeClosure`, whose
 /// lean copy goes on in the body's twin, which reads every register from
-/// its frame word. A register the node reads is bound to the value's
-/// tagging before it (`tag_float_uses`), which its frame word then holds.
+/// its frame word -- nor reads it unnamed: no header binding of the node's
+/// inlined scope, its receiver or its current class, which a template
+/// reads from its frame's header without naming it among its operands --
+/// a send to `self`, a lexical, `super` or outer send, an own slot's
+/// access -- so that the header holds the tagged word the interpreter's
+/// activation would. A register the node reads by name is bound to the
+/// value's tagging before it (`tag_float_uses`), which its frame word then
+/// holds.
 pub(crate) fn keeps(graph: &Graph, node: &Node, register: u16) -> bool {
     keeps_given(graph, node, register, &tainted_after(graph, node))
 }
@@ -655,10 +662,16 @@ fn keeps_given(graph: &Graph, node: &Node, register: u16, after: &[Range<u16>]) 
     {
         return false;
     }
-    let offset = graph
-        .scopes
-        .get(scope.0 as usize)
-        .map_or(0, |scope| scope.offset);
+    let graph_scope = graph.scopes.get(scope.0 as usize);
+    if let Some(graph_scope) = graph_scope
+        && graph_scope.parent.is_some()
+        && [HeaderBinding::Receiver, HeaderBinding::CurrentClass]
+            .into_iter()
+            .any(|binding| graph_scope.header_register(binding) == register)
+    {
+        return false;
+    }
+    let offset = graph_scope.map_or(0, |scope| scope.offset);
     if let Some((argument_base, _)) = instruction.argument_slots()
         && register >= offset.saturating_add(argument_base)
     {

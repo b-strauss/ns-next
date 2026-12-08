@@ -506,8 +506,10 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
 /// where it held another value: `source`, clean where the register's word
 /// already holds `source`'s word -- the word of the `Float64` it tags or
 /// untags (`word_of`) -- and otherwise dirty, holding the shadow a sibling
-/// register's word holds (`copied_shadow`). Kept out of `bind`, which
-/// every pass over the nodes runs, so that its common arms stay small.
+/// register's word holds (`copied_shadow`), or clean where the copy
+/// stores the word the register is bound to as the shadow
+/// (`stored_shadow`). Kept out of `bind`, which every pass over the nodes
+/// runs, so that its common arms stay small.
 #[inline(never)]
 fn copied(graph: &Graph, bindings: &[Binding], destination: u16, source: ValueId) -> Binding {
     let held = bindings[usize::from(destination)];
@@ -522,8 +524,46 @@ fn copied(graph: &Graph, bindings: &[Binding], destination: u16, source: ValueId
         Some(sibling) => {
             Binding::dirty(source).with_shadow(bindings[usize::from(sibling)].shadow())
         }
+        None if unwritten_shadow(graph, held, source).is_some() => Binding::clean(source),
         None => Binding::dirty(source),
     }
+}
+
+/// The tagged value a `Copy` of the `Float64` `source` into `destination`
+/// stores into the destination's frame word, under `bindings` before the
+/// copy, where no sibling's word holds the shadow (`copied_shadow`): the
+/// value the destination is bound to and has not written back, where its
+/// word is `source`'s -- the word `source` was decoded from
+/// (`Node::TaggedToFloat`), as a loop's entry converts the value a
+/// register brings, or the box a tagging of it answered. So a `Float64`
+/// bound to a register keeps the word the program has seen in the
+/// register's frame word, and an exit takes that `Float` rather than make
+/// a second one (`r[vm.machine.float-shadow]`). The copy reads the value,
+/// which lives until it (`intervals_knowing`) in a machine register (a
+/// frame node, past which no tagged value lives, would have bound the
+/// register to its frame word). `None` otherwise.
+pub(crate) fn stored_shadow(
+    graph: &Graph,
+    bindings: &[Binding],
+    destination: u16,
+    source: ValueId,
+) -> Option<ValueId> {
+    let held = *bindings.get(usize::from(destination))?;
+    if held.value == Some(source) || copied_shadow(graph, bindings, destination, source).is_some() {
+        return None;
+    }
+    unwritten_shadow(graph, held, source)
+}
+
+/// `stored_shadow`'s value, `held` the destination's binding, before
+/// the siblings are asked.
+fn unwritten_shadow(graph: &Graph, held: Binding, source: ValueId) -> Option<ValueId> {
+    let value = held.value?;
+    (!held.clean
+        && graph.is_float(source)
+        && !graph.is_float(value)
+        && word_of(graph, value) == word_of(graph, source))
+    .then_some(value)
 }
 
 /// `bind` at a frame node that keeps registers: a register the node
@@ -1342,6 +1382,17 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
             } else {
                 for operand in node.uses() {
                     reads.push((position, operand, Need::Register));
+                }
+                // A copy that stores its register's word as the shadow
+                // reads it (`stored_shadow`).
+                if let Node::Copy {
+                    destination_register,
+                    source,
+                } = node
+                    && let Some(shadow) =
+                        stored_shadow(graph, &bindings, *destination_register, *source)
+                {
+                    reads.push((position, shadow, Need::Register));
                 }
             }
             // A trap leaves the frame as the interpreter's, as a frame

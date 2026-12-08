@@ -80,7 +80,7 @@ use ns_assembler::{FloatRegister, Register};
 use super::graph::{BlockId, Graph, Node, Representation, ValueId};
 use super::liveness::{
     Binding, Intervals, Positions, Shadow, bind, brought_shadow, copied_shadow, marked_at_frame,
-    poll_target, word_of,
+    poll_target, stored_shadow, word_of,
 };
 use super::plan::EliminatedId;
 use crate::jit::macro_assembler::Roles;
@@ -1694,6 +1694,21 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
         // A frame node's reads are its frame words, written back before it.
         let operands = match node {
             Node::Frame { .. } => Vec::new(),
+            // A copy that stores its register's word as the shadow reads
+            // it in a machine register (`stored_shadow`).
+            Node::Copy {
+                destination_register,
+                source,
+            } if FLOATS => {
+                let mut operands = node.uses();
+                operands.extend(stored_shadow(
+                    graph,
+                    &self.state.bindings,
+                    *destination_register,
+                    *source,
+                ));
+                operands
+            }
             _ => node.uses(),
         };
         for operand in &operands {
@@ -1862,6 +1877,22 @@ impl<const FLOATS: bool> Allocator<'_, FLOATS> {
                             value: *source,
                             from,
                             into: *destination_register,
+                        }],
+                    );
+                } else if FLOATS
+                    && let Some(shadow) =
+                        stored_shadow(graph, &self.state.bindings, *destination_register, *source)
+                {
+                    let Some(Location::Register(from)) = self.state.placed.get(&shadow).copied()
+                    else {
+                        panic!("internal: a copy's stored shadow {shadow:?} is in a register");
+                    };
+                    self.push_moves(
+                        definition,
+                        vec![Move::Store {
+                            value: shadow,
+                            from,
+                            register: *destination_register,
                         }],
                     );
                 }

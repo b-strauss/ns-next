@@ -15293,7 +15293,13 @@ solves for every node after such a merge (below, and
    such bindings, which cannot know a loop phi's representation yet):
    for each `Float64` bound at a frame node to a register the node cannot
    write -- not its destination, not in its argument window or above,
-   not one a block reads or writes by reference -- it replaces the frame
+   not one a block reads or writes by reference -- nor reads without
+   naming it, which an inlined scope's header bindings are: a template
+   reads the scope's receiver and current class from its frame's header
+   for a send to `self`, a lexical, `super` or outer send and an own
+   slot's access, so that a frame node of the scope never keeps them
+   raw, and its header holds the tagged receiver as the interpreter's
+   would (`represent::keeps`) -- it replaces the frame
    reads of that register after the node with the value, placing phis
    where ways meet, Braun et al.'s construction, and chooses again until
    nothing changes. Such a value is the one kind that lives across a
@@ -15366,7 +15372,12 @@ solves for every node after such a merge (below, and
    (`r[vm.machine.registers-held-between-frame-nodes]`): the tagging
    stores what it answers into each of them, takes it from one where one
    holds it, and a `Copy` copies the word (`allocate::Tagging`,
-   `Move::CopyWord`). Where ways that bring the shadow meet ways that
+   `Move::CopyWord`) -- or, where the register it copies into is bound
+   to the very word not yet written back, as at a loop's entry, which
+   decodes the word a register brings, stores that word
+   (`liveness::stored_shadow`), so that an exit at the entry's next
+   conversion finds the `Float` the register held rather than box a
+   second. Where ways that bring the shadow meet ways that
    bring none, and where a frame node keeps a register that holds nothing
    of its value, the word holds the shadow or the mark, a word no value
    is (`Word::NO_SHADOW_BITS`), stored by the way or before the node

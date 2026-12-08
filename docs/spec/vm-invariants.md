@@ -2463,8 +2463,13 @@ one exception is a `Float64` a frame node keeps: a raw double, which no
 object move reaches, bound to a register the node cannot write -- not
 its destination, not on or past its callee's argument slots, not one
 the leftover analysis taints after it, at a node that falls through and
-is no `MakeClosure`, whose frame goes on in the reifying twin -- in a
-graph that is no twin's, whose frame is reified; it lives across the node in its raw slot
+is no `MakeClosure`, whose frame goes on in the reifying twin, nor one
+the node reads without naming it: no header binding of the node's
+inlined scope, its receiver or its current class, which a template
+reads from the scope's header -- a send to `self`, a lexical, `super`
+or outer send, an own slot's access -- so that the header holds the
+tagged word the interpreter's would -- in a graph that is no twin's,
+whose frame is reified; it lives across the node in its raw slot
 (`vm.machine.raw-area`), the reads of the register after the node read
 the value, and the node's metadata name the raw slot. Every other
 `Float64` bound at a frame node is tagged and written back before it.
@@ -2937,7 +2942,10 @@ it was decoded from, or the one its first tagging answered -- keeps that
 word, its shadow, in the frame words of the registers bound to it, and
 every later tagging answers the shadow, so that optimized code makes no
 second `Float` of a value the program has seen one of. Every tagging
-takes the shadow from a frame word or leaves the word it answers in one.
+takes the shadow from a frame word or leaves the word it answers in one,
+and a copy of a `Float64` into a register bound to its shadow not yet
+written back -- the word a loop's entry decodes -- writes that word
+into the register's frame word first.
 A frame word of a register bound to a `Float64` holds the shadow, the
 shadow or the mark -- a word no value is, stored where ways with and
 without the shadow meet, on a back edge before its poll and before a
