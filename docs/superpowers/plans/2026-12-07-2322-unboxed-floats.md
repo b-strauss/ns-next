@@ -404,6 +404,24 @@ compile.
   everything being tagged -- confirm they run the optimized copy (trace
   `--trace=optimize`) -- and keep them as the oracle; then switch the
   pass on in `mod.rs` and watch them fail until Steps 4-8 are done.
+- [ ] **Step 3a: SSA repair in the representations pass (decision of
+  2026-12-08, `execution.md` "Numbers", decision 5's second paragraph).**
+  After choosing, for each `Float64` value bound at a frame node to a
+  register the node cannot write -- not its destination, not at or above
+  its argument window, not one any block of the compile reads or writes
+  by reference (`bytecode::outer_reach_of`, the twin's closures) --
+  replace the `FrameRead`s of that register after the node (until it is
+  written) with the value, inserting phis where ways meet (Braun et
+  al.'s on-demand SSA construction), and choose representations again
+  until nothing changes. `verify::check_frame_lifetimes` and
+  `r[vm.machine.registers-held-between-frame-nodes]` allow exactly that
+  kind of value across a frame node; tests in `represent.rs`: an
+  accumulator live across a `sin` send keeps one `Float64` value across
+  it; a register a block reaches by reference keeps its `FrameRead`; a
+  register in the send's argument window keeps its `FrameRead`.
+- [ ] **Step 3b: Emit `TaggedToFloat`** (moved here from Task 6, since
+  the pass makes it from this task on): `load_float` accepting `Float`
+  only, its decline a trap at the node's program counter.
 - [ ] **Step 4: Allocator.** The float class in `liveness.rs`'s
   intervals and `allocate.rs`'s linear scan, its spill target the raw
   slot (never a frame word), `DirtyPoint` storing live `Float64` values

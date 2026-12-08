@@ -14854,6 +14854,24 @@ Oil's citations are to
    (decision 3). Rejected: tagging every live float into its frame word
    at every send, Oil's way (`spillLiveAt`, `:49047`), about 13
    instructions a float a send and a box a send outside the range.
+
+   The graph lets no value live across a frame node: the builder
+   unbinds every register there and reads it back from its frame word
+   (`State::unbind_all`; `r[vm.machine.registers-held-between-frame-nodes]`),
+   since a send may run code that writes the frame's registers by
+   reference, moves every object a value names or reifies the frame.
+   None of that reaches a raw double in a register no block reaches, so
+   the representations pass, after choosing, repairs the graph for it
+   (decided with the user on 2026-12-08, against having the builder keep
+   such bindings, which cannot know a loop phi's representation yet):
+   for each `Float64` bound at a frame node to a register the node cannot
+   write -- not its destination, not in its argument window or above,
+   not one a block reads or writes by reference -- it replaces the frame
+   reads of that register after the node with the value, placing phis
+   where ways meet, Braun et al.'s construction, and chooses again until
+   nothing changes. Such a value is the one kind that lives across a
+   frame node, in its raw slot; at a merge its place is its raw slot,
+   never its frame word.
 6. **The raw area lies on the native stack, its room checked in the
    prologue.** Below its return address, reserved by the prologue and
    given back by the epilogue of a code that declares one, so that no
