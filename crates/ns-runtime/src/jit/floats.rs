@@ -1348,7 +1348,8 @@ mod tests {
     /// words, its limit `limit_words` past its start. A raw operand's
     /// double is moved into its float register from frame register 5 or
     /// 6, its bits, before the operation, and stored back into 7 or 8 at
-    /// every exit unless it is the answer's register; a raw answer's bits
+    /// every decline, and where it answered unless it is the answer's
+    /// register; a raw answer's bits
     /// are stored into 2. `Shape::TAGGED` emits `emit`, every other
     /// `emit_with`.
     struct Harness {
@@ -1383,15 +1384,21 @@ mod tests {
                 MachineWord::BuiltinClassWord(crate::types::BuiltinClass::Float),
                 FLOAT_CLASS,
             );
-            // The raw operands not overwritten by the answer, and the
-            // frame registers each is stored back into.
+            // The raw operands, and the frame registers each is stored
+            // back into.
             let kept: Vec<(FloatRegister, u16)> = [(shape.receiver, 7), (shape.argument, 8)]
                 .into_iter()
                 .filter_map(|(raw, index)| raw.map(|register| (register, index)))
-                .filter(|(register, _)| shape.answer != Some(*register))
                 .collect();
-            let store_kept = |macro_assembler: &mut MacroAssembler| {
+            // On a decline every raw operand holds its double, the
+            // answer's register included: nothing declines after the
+            // answer is written. Once answered, an operand sharing the
+            // answer's register holds the answer instead.
+            let store_kept = |macro_assembler: &mut MacroAssembler, answered: bool| {
                 for (register, index) in &kept {
+                    if answered && shape.answer == Some(*register) {
+                        continue;
+                    }
                     macro_assembler
                         .assembler()
                         .move_from_float(result, *register);
@@ -1443,13 +1450,13 @@ mod tests {
                 macro_assembler.store_frame_register(2, result);
                 macro_assembler.store_frame_register(3, receiver);
                 macro_assembler.store_frame_register(4, argument);
-                store_kept(macro_assembler);
+                store_kept(macro_assembler, true);
                 macro_assembler.exit(ExitKind::Reexecute, 1);
                 macro_assembler.assembler().bind(declines.operand);
-                store_kept(macro_assembler);
+                store_kept(macro_assembler, false);
                 macro_assembler.exit(ExitKind::Reexecute, 2);
                 macro_assembler.assembler().bind(declines.eden_full);
-                store_kept(macro_assembler);
+                store_kept(macro_assembler, false);
                 macro_assembler.exit(ExitKind::Reexecute, 3);
             });
             Harness {
