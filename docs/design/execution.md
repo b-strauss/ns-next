@@ -13275,7 +13275,9 @@ optimized code does not fuse a `SmallInteger` comparison with the branch
 that tests it;
 [issue 53](../issues/0053-a-fast-paths-merge-writes-back-and-reloads.md),
 a fast path's merge writes back and reloads every dirty binding on its
-fallback way.
+fallback way;
+[issue 416](../issues/0416-the-emitter-and-the-metadata-take-untyped-words-and-program-counters.md),
+the emitter and the metadata take untyped words and program counters.
 
 ### The code
 
@@ -15017,8 +15019,9 @@ Oil's citations are to
    second box of the same double) and keeping the shadow in a machine
    register, which a frame node's collection would leave stale.
 
-With the stage, the `mixed` `IntegerBinary` keeps its two ways apart up
-to their merge, the fast way's value a known `SmallInteger`
+A mixed `IntegerBinary` answers no known kind past its merge, as every
+fast path's merge with its taken fallback does; that is not the stage's
+to change but splitting's, a stage of its own after it
 ([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md));
 `r[vm.machine.float-rows-as-leaf]`, which keeps a double inside a node,
 becomes the rule of where a `Float64` lives; and the verification the
@@ -17084,7 +17087,8 @@ Open: [issue 74](../issues/0074-a-sites-trapped-bit-conflates-a-never-run.md),
 a site's trapped bit conflates a never-run site's trap with a failed
 check;
 [issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
-an `IntegerBinary` with a mixed operation answers no known kind;
+a value's kind is lost where a fast path meets its taken fallback, to be
+split;
 [issue 81](../issues/0081-the-runtimes-hash-tables-do-not-hash-with.md),
 the runtime's hash tables do not hash with `crc32`;
 [issue 88](../issues/0088-whether-target-cpu-x86-64-v2-pays-on.md),

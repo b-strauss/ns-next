@@ -6,7 +6,7 @@ priority: P2
 status: open
 opened: 2026-11-05
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
-related: [53]
+related: [53, 75]
 ---
 
 ### Motivation
@@ -61,6 +61,14 @@ Strongtalk derives them from callee counts (`compiler/rscope.cpp:337-346`;
 From "Speculation and its failure": not built is that **a trap arms its site's
 counting window**, so that the type-case compiled after it orders its arms by
 the sends counted since.
+
+Added on 2026-12-08: splitting at a fast path's merge ([issue
+75](0075-an-integerbinary-with-a-mixed-operation-answers-no.md)) is built
+with a fixed budget, since nothing counts how often each way in runs.
+This stage's design is to count that too -- how often an
+`IntegerBinary` instruction's fallback and each type-case arm runs, in
+the same windows -- so that the budget can weigh a way by its frequency,
+as Graal's duplication weighs benefit by probability.
 
 ### Prior art
 

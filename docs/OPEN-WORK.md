@@ -8,6 +8,19 @@ piece of work.
 
 ## Next
 
+**Splitting at a fast path's merge** (decided with the user on 2026-12-08,
+after road step 9's stage 5; [issue
+75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
+which takes [issue
+53](issues/0053-a-fast-paths-merge-writes-back-and-reloads.md)
+with it): wherever a fast path meets its taken fallback, or a type-case's
+arms meet, every node after the merge tests again what one way knew. The
+builder builds the steps after such a merge once per way in, up to the
+next frame node, an outside merge, a loop head or a fixed budget, where a
+way knows something a later node tests. It needs its design questions
+-- the budget, what counts as a benefit, loop-carried values -- and a plan
+of its own.
+
 **Hot swap in the debugger, the second of hot swap's three batches** (batch B,
 [issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md), split with
 the user on 2026-11-22;

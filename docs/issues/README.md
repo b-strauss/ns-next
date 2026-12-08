@@ -430,4 +430,5 @@ copy.
 | [411](0411-a-loop-head-is-aligned-however-rarely-it.md) | A loop head is aligned however rarely its loop runs a second time | enhancement | jit | P3 |
 | [413](0413-print-inlining-lists-a-checked-arm-at-a.md) | `--print-inlining` lists a checked arm at a trapped site as `always` | code-quality | devtool, jit | P3 |
 | [415](0415-optimized-code-computes-every-smallinteger-chain-tagged.md) | Optimized code computes every `SmallInteger` chain tagged | performance | jit | P3 |
+| [416](0416-the-emitter-and-the-metadata-take-untyped-words-and-program-counters.md) | The emitter and the metadata take untyped words and program counters | code-quality | jit | P3 |
 <!-- end index -->

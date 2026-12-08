@@ -507,6 +507,12 @@ compile.
 
 ### Task 7: The mixed `IntegerBinary`'s two ways (issue 75)
 
+> **Dropped on 2026-12-08, with the user.** The implementer found that a
+> merge at the instruction after the send removes no tag test and that
+> the mixed node is one shape of a general cause -- a value's kind lost
+> where a fast path meets its taken fallback. That cause is solved by
+> splitting, a stage of its own after this one (issue 75's body).
+
 **Files:**
 - Modify: `jit/optimizing/build.rs` (the `IntegerOrMixedFloat` arm),
   `graph.rs`, `represent.rs`, `emit.rs` (`emit_mixed_paths`)
