@@ -107,6 +107,50 @@ write-backs away and let a loop with a send hoist what the send cannot
 touch. The splitting stage designs both shapes together: splitting
 recovers what a merge loses, the widened repair what a frame node loses.
 
+The splitting stage decides with it, as a design question of its own and
+judged by the finished system alone -- the observable semantics and the
+performance, never which is simpler (with the user on 2026-12-08): the
+frame-bound graph with the widened repair, against a graph whose values
+live freely across a send in spill slots described by a map at each
+interrupt point, as C2's, Graal's, TurboFan's and Maglev's do. What is
+known so far:
+
+- **Across a send** both cost the same under the convention machine code
+  has today, which keeps no value in a callee-saved register: a store
+  before the send and a load after it, into a frame word or a spill slot,
+  and with the widened repair the value keeps its kind and facts in both.
+  The semantics bound both alike: a register a block may write by
+  reference stays in its frame word in either.
+- **Write-backs** are where they differ. The graph writes every dirty
+  binding back before every interrupt point, a dead one included
+  (execution.md, "The optimizing tier's foundation", "no store is left
+  out"; `r[vm.machine.optimized-frame-is-interpreters]`), so that the
+  frame is the interpreter's word for word: a store left out would leave
+  the register's old object in its word, alive to the collector where
+  the interpreter's frame lets a `WeakArray` see it gone, and the
+  debugger would read that old value. A graph with spill slots stores
+  only what lives past the send. The same saving is open to the
+  frame-bound graph: an interrupt point's metadata naming the registers
+  dead there, the collector's pre-pass nilling them as it nils what the
+  leftover analysis taints, and the exit describing a dead register's
+  value for the debugger as it describes a value in a machine register
+  -- to be weighed against what a debugger promises to show of a local
+  the code no longer reads.
+- **Observation** favours the frame-bound graph: its exit reconstructs
+  little, where a graph of spill slots rebuilds every frame from its
+  description at each exit, which programs that unwind or reify often,
+  and a running debugger, pay for.
+- **Callee-saved registers** in machine code's convention would let a
+  value live across a send in a register with no store and no load, in
+  either graph; whether they pay -- a callee saves what it uses, an exit
+  must find each saved value -- is measured as a question of its own.
+
+The prior art to read for it: C2's `JVMState` and oop maps
+(`prior-art/jdk/src/hotspot/share/opto/`), V8's safepoint tables and
+deoptimization data (`prior-art/v8/src/codegen/safepoint-table.h`,
+`prior-art/v8/src/deoptimizer/`), and Strongtalk's and Cog's stack slots
+(execution.md, "The optimizing tier's foundation").
+
 ### Where
 
 `IntegerBinary`'s `mixed` operation; `build.rs`'s `merge`, `edge_state`,
