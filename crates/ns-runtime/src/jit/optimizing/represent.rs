@@ -694,9 +694,14 @@ fn fold_float_type_cases(graph: &mut Graph) -> bool {
 /// the scopes of its instructions -- and renumbers the rest in their
 /// order, so that a back edge stays one; a head whose back edges were all
 /// removed heads no loop; a block left one way in loses its phis, each
-/// use reading the value the way brings. The values the removed blocks defined stay in the
-/// value table, read by nothing, their block `BlockId::REMOVED`, so that a
-/// lookup of one fails and `verify` refuses a use of one.
+/// use reading the value the way brings -- but a `Float64` phi whose input
+/// is tagged, defined instead by the checked conversion of that input --
+/// and each frame read past it of a register the way binds to a value its
+/// frame word does not hold reads that value instead
+/// (`forward_unwritten_frame_reads`). The values the removed blocks
+/// defined stay in the value table, read by nothing, their block
+/// `BlockId::REMOVED`, so that a lookup of one fails and `verify` refuses
+/// a use of one.
 fn remove_unreachable_blocks(graph: &mut Graph) {
     let reachable = reachable_blocks(graph);
     for (block, _) in graph
@@ -730,8 +735,15 @@ fn remove_unreachable_blocks(graph: &mut Graph) {
     }
     // A block left one way in -- not its own -- needs no phi: each phi
     // is the value that way brings, which every use reads instead, as a
-    // block of one way in is allocated.
+    // block of one way in is allocated. But a `Float64` phi of a loop
+    // whose back edges went, which took its tagged input from before the
+    // loop to its entry's conversion: the repair may have given its value
+    // to reads past a frame node that keeps it, where the tagged input no
+    // longer holds, so the value stays, defined by that conversion at the
+    // block's top, which traps at the head's instruction as the entry's
+    // would (`convert_loop_entries`).
     let mut joined_no_more: HashMap<ValueId, ValueId> = HashMap::new();
+    let mut converted: Vec<(usize, Vec<Node>)> = Vec::new();
     for (index, block) in graph.blocks.iter_mut().enumerate() {
         if !reachable[index]
             || block.predecessors.len() != 1
@@ -739,9 +751,40 @@ fn remove_unreachable_blocks(graph: &mut Graph) {
         {
             continue;
         }
+        let mut conversions = Vec::new();
         for phi in block.phis.drain(..) {
-            joined_no_more.insert(phi.value, phi.inputs[0]);
+            let float = |value: ValueId| {
+                graph.values[value.index()].representation == Representation::Float64
+            };
+            if float(phi.value) && !float(phi.inputs[0]) {
+                conversions.push(Node::TaggedToFloat {
+                    program_counter: block.program_counter,
+                    value: phi.value,
+                    input: phi.inputs[0],
+                });
+                conversions.push(Node::Copy {
+                    destination_register: phi.register,
+                    source: phi.value,
+                });
+            } else {
+                joined_no_more.insert(phi.value, phi.inputs[0]);
+            }
         }
+        if !conversions.is_empty() {
+            converted.push((index, conversions));
+        }
+    }
+    for (index, conversions) in converted {
+        let block = &mut graph.blocks[index];
+        let count = conversions.len();
+        // The conversions belong to the block's first step, whose
+        // instruction their trap runs again.
+        for (start, _) in &mut block.step_starts {
+            if *start > 0 {
+                *start += count;
+            }
+        }
+        block.nodes.splice(0..0, conversions);
     }
     if !joined_no_more.is_empty() {
         remove_replaced_reads(graph, &joined_no_more);
@@ -786,6 +829,49 @@ fn remove_unreachable_blocks(graph: &mut Graph) {
             .any(|predecessor| predecessor.index() >= index);
     }
     place_values(graph);
+    forward_unwritten_frame_reads(graph);
+}
+
+/// Gives each frame read of a register bound to a value its frame word
+/// does not hold the value instead, the read removed. A merge that a
+/// removal left one way in joins that way's binding rather than the frame
+/// word its ways disagreed on, so the write-back the way made on its way
+/// in is made no more, and a read the build placed after the merge would
+/// read the word the frame held before (`liveness::join`). A binding holds
+/// across no frame node that does not keep it, so the value lives where it
+/// is read.
+fn forward_unwritten_frame_reads(graph: &mut Graph) {
+    loop {
+        let order = block_order(graph);
+        let positions = super::liveness::Positions::of_graph(graph, &order);
+        let register_count = super::liveness::named_registers(graph);
+        let entries = super::liveness::entry_bindings(graph, &positions, register_count, true);
+        let mut replaced: HashMap<ValueId, ValueId> = HashMap::new();
+        for block_id in &order {
+            let Some(mut bindings) = entries[block_id.index()].clone() else {
+                continue;
+            };
+            for node in &graph.block(*block_id).nodes {
+                if let Node::FrameRead { register, value } = node
+                    && let Some(Binding {
+                        value: Some(bound),
+                        clean: false,
+                    }) = bindings.get(usize::from(*register))
+                {
+                    replaced.insert(*value, *bound);
+                    // The read is removed: the register stays bound to
+                    // the value.
+                    continue;
+                }
+                super::liveness::bind(&mut bindings, node);
+            }
+        }
+        if replaced.is_empty() {
+            return;
+        }
+        remove_replaced_reads(graph, &replaced);
+        place_values(graph);
+    }
 }
 
 /// Drops `predecessor` from `block`'s ways in, and each phi's input from

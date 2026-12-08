@@ -14806,7 +14806,13 @@ Oil's citations are to
    phis found optimistically, each type-case on a `Float64` folded to
    the arm of a `Float`'s guard (`Graph::float_guard`), its fall-through
    or its trap and the blocks no longer reached removed, their values
-   marked as no block's (`BlockId::REMOVED`), a loop's entry
+   marked as no block's (`BlockId::REMOVED`) -- a loop head the removal
+   leaves one way in keeps a `Float64` phi whose input is tagged as the
+   checked conversion of that input at its top, since a read past a frame
+   node may have taken the phi's value, and a frame read past a merge
+   left one way in takes the value that way binds the register to,
+   whose write-back on the way in the merge no longer makes
+   (`forward_unwritten_frame_reads`) --, a loop's entry
    input converted at the end of the way's block where that block ends
    in a jump to the loop's head alone in the head's scope, otherwise in
    a block of its own laid out right before the head -- none under

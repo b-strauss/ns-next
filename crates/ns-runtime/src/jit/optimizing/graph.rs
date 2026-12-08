@@ -641,10 +641,11 @@ pub(crate) enum Node {
     },
     /// The double of the tagged value `input`, on the edge into a loop
     /// whose phi it enters as a `Float64` (`docs/design/execution.md`,
-    /// "Numbers", decision 3): checked, a trap that runs the loop head's
-    /// instruction at `program_counter` again for anything but a `Float`,
-    /// a `SmallInteger` included, since `1` and `1.0` are two objects of
-    /// two classes.
+    /// "Numbers", decision 3), or at the top of a head whose back edges a
+    /// fold removed, in place of such a phi: checked, a trap that runs
+    /// the loop head's instruction at `program_counter` again for anything
+    /// but a `Float`, a `SmallInteger` included, since `1` and `1.0` are
+    /// two objects of two classes.
     #[cfg_attr(
         not(any(ns_jit, test)),
         expect(
