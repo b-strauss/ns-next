@@ -187,6 +187,8 @@ copy.
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
+| [417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md) | The grammar and the semantics are checked by no formal model | enhancement | syntax, tooling | P2 |
+| [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |

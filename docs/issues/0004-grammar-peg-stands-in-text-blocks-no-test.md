@@ -18,6 +18,12 @@ stands in `text` blocks nothing reads, so a production and the parser can drift
 apart unnoticed. What a test would check against it -- the parser's productions,
 or a parser generated from it run over the corpus -- is undecided.
 
+Taken up by [issue
+417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)
+(with the user on 2026-12-08): the grammar as a relation in Lean, proved
+unambiguous, and a reference parser proved for it that `ns-syntax`'s parser
+is tested against; the work that builds it closes this issue.
+
 ### Where
 
 - [specification.md](../design/specification.md)

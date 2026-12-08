@@ -482,12 +482,14 @@ there are no actors: an asynchronous send signals the gap.
 
 ## Open
 
-- Whether an executable oracle checks the specification later -- a naive
-  reference interpreter in Rust, or a mechanized model -- decided once the
-  prose stands and shows where it was ambiguous.
+- Whether an executable oracle checks the specification later: decided
+  with the user on 2026-12-08 for a mechanized model in Lean 4, the
+  grammar first, its design questions open (issue 417, below).
 
 Open: [issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md),
 the grammar's PEG stands in `text` blocks no test holds to the parser;
+[issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+the grammar and the semantics are checked by no formal model;
 [issue 5](../issues/0005-libtest-mimic-trial-cannot-name-rule-of-book.md),
 a `libtest-mimic` trial cannot name a rule of the book;
 [issue 7](../issues/0007-book-has-no-chapter-on-core-library.md), the

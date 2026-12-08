@@ -8,6 +8,16 @@ piece of work.
 
 ## Next
 
+**The grammar checked by a formal model** (decided with the user on
+2026-12-08; [issue
+417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)):
+the lexical structure and the grammar of the specification book as a
+relation in Lean 4, proved unambiguous, and a reference parser proved
+sound and complete that `ns-syntax`'s parser is tested against on the
+corpus, the goldens and generated programs -- the first layer of
+verification-guided development, each later one on it. It needs its
+design questions and a plan of its own.
+
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue
 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),

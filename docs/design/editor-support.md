@@ -2155,7 +2155,9 @@ plugin").
 
 Open: [issue 317](../issues/0317-project-plugin-once-took-for-newspeak-project-keeps.md),
 a project the plugin once took for a Newspeak project keeps its core
-library.
+library; [issue
+418](../issues/0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md),
+a test of it fails when Windows still locks its temporary directory.
 
 ## Build and packaging
 
