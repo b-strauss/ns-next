@@ -16,6 +16,12 @@
 //! past the `SmallInteger` range or not finite, and a result to box with
 //! eden full. The libm functions, `hash` and printing stay leaves.
 //!
+//! Each operation loads its operands and then computes: `emit_with` takes
+//! an operand as a value's word, loaded and checked, or as a `Float`'s
+//! double already in a float register, which it takes as it is, and
+//! leaves a `Float` answer tagged or as the raw double; `emit` is the
+//! case of words in and a word out, which the row stubs emit.
+//!
 //! Which rows these are, and what each computes, is
 //! `float_operations`', which compiles without a JIT too, since
 //! optimized code's graph and plan name it.
@@ -38,6 +44,46 @@ pub(crate) struct FloatRegisters {
     pub(crate) result: Register,
     /// A register the operation clobbers.
     pub(crate) spare: Register,
+}
+
+/// An operand of `emit_with`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FloatInput {
+    /// A value's word, in a general register: whatever the row's leaf
+    /// may be sent, checked and loaded as `emit` checks and loads it.
+    Tagged(Register),
+    /// A `Float`'s double, raw, in one of `Roles::float_allocatable`:
+    /// known a `Float`, so nothing is checked.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only tests hand an operation a raw double until optimized code holds \
+                      Float64 values in float registers"
+        )
+    )]
+    Raw(FloatRegister),
+}
+
+/// Where `emit_with` leaves its answer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FloatAnswer {
+    /// The answer's word, in a general register: a `Float` as
+    /// `MacroAssembler::float_result` makes it -- tagged, else boxed in
+    /// eden --, a Boolean or a `SmallInteger` as it is.
+    Tagged(Register),
+    /// A `Float` answer's double, raw, in one of
+    /// `Roles::float_allocatable`; never boxed, so a full eden never
+    /// declines it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only tests take a raw double from an operation until optimized code \
+                      holds Float64 values in float registers"
+        )
+    )]
+    Raw(FloatRegister),
 }
 
 /// Where `emit` goes for the cases the row's leaf decides instead.
@@ -70,75 +116,266 @@ impl Declines {
 /// included -- but `registers.result` and `registers.spare`. Clobbers
 /// `registers.spare`, the float scratch registers
 /// (`Roles::float_scratch`), the idiom scratch register and the flags.
+/// It is `emit_with` with both operands and the answer words.
 pub(crate) fn emit(
     macro_assembler: &mut MacroAssembler,
     operation: FloatOperation,
     registers: FloatRegisters,
     declines: Declines,
 ) {
+    emit_with(
+        macro_assembler,
+        operation,
+        FloatInput::Tagged(registers.receiver),
+        FloatInput::Tagged(registers.argument),
+        FloatAnswer::Tagged(registers.result),
+        registers.spare,
+        declines,
+    );
+}
+
+/// Emits `operation` of `receiver` and, for a binary operation,
+/// `argument` -- ignored for a unary one --, leaving the answer in
+/// `answer`; or jumps to one of `declines` for every case the row's leaf
+/// decides instead, having written nothing -- eden's top included -- but
+/// a `FloatAnswer::Tagged` register and `spare`.
+///
+/// A `FloatInput::Tagged` operand is checked and loaded as `emit` does:
+/// a `Float`, or a `SmallInteger` where the row takes one, converted
+/// exactly as the leaf converts it. A `FloatInput::Raw` one is a `Float`'s
+/// double, taken as it is, never written; it is the `Float` side of an
+/// operation only -- a `SmallInteger` receiver and `asFloat`'s are
+/// words. Every case the leaf decides of two `Float`s declines with raw
+/// operands as with words: an `=` of two that compare unordered, an
+/// `asInteger` past the `SmallInteger` range or not finite.
+///
+/// A `Float` answer is left tagged or boxed in a `FloatAnswer::Tagged`
+/// register, declining to `declines.eden_full` when eden has no room, or
+/// raw in a `FloatAnswer::Raw` register, never boxed, so that it never
+/// declines for a full eden. Every other answer -- a Boolean, a
+/// `SmallInteger` -- is `FloatAnswer::Tagged`. A raw answer's register
+/// may be a raw operand's: every operand is read before the answer is
+/// written, and nothing declines after it. Raw operands and a raw answer
+/// lie in `Roles::float_allocatable`, never in a float scratch register
+/// the operation computes in.
+///
+/// Clobbers `spare`, the float scratch registers (`Roles::float_scratch`),
+/// the idiom scratch register and the flags.
+pub(crate) fn emit_with(
+    macro_assembler: &mut MacroAssembler,
+    operation: FloatOperation,
+    receiver: FloatInput,
+    argument: FloatInput,
+    answer: FloatAnswer,
+    spare: Register,
+    declines: Declines,
+) {
     let decline = declines.operand;
     let roles = macro_assembler.roles();
-    let spare = macro_assembler.temporary(registers.spare);
-    let registers = FloatRegisters { spare, ..registers };
+    let spare = macro_assembler.temporary(spare);
     debug_assert!(
         {
-            let written = [registers.result, registers.spare, roles.idiom_scratch];
-            let read = if operation.argument_count() == 0 {
-                vec![registers.receiver]
-            } else {
-                vec![registers.receiver, registers.argument]
-            };
-            written[0] != written[1]
-                && written[0] != written[2]
-                && written[1] != written[2]
-                && read.iter().all(|register| !written.contains(register))
+            let mut written = vec![spare, roles.idiom_scratch];
+            if let FloatAnswer::Tagged(result) = answer {
+                written.push(result);
+            }
+            let mut inputs = vec![receiver];
+            if operation.argument_count() != 0 {
+                inputs.push(argument);
+            }
+            let read: Vec<Register> = inputs
+                .iter()
+                .filter_map(|input| match input {
+                    FloatInput::Tagged(register) => Some(*register),
+                    FloatInput::Raw(_) => None,
+                })
+                .collect();
+            let distinct = written
+                .iter()
+                .enumerate()
+                .all(|(position, register)| !written[position + 1..].contains(register));
+            distinct && read.iter().all(|register| !written.contains(register))
         },
         "internal: a float operation writes registers of its own, which hold none of its operands"
+    );
+    debug_assert!(
+        {
+            let mut raw = Vec::new();
+            for input in [receiver, argument] {
+                if let FloatInput::Raw(register) = input {
+                    raw.push(register);
+                }
+            }
+            if let FloatAnswer::Raw(register) = answer {
+                raw.push(register);
+            }
+            raw.iter()
+                .all(|register| roles.float_allocatable.contains(register))
+        },
+        "internal: a raw double lies in an allocatable float register, which no operation computes in"
+    );
+    debug_assert!(
+        matches!(answer, FloatAnswer::Tagged(_)) || operation.answers_float(),
+        "internal: only a Float answer is left raw"
     );
     match operation {
         FloatOperation::Arithmetic {
             operation,
-            receiver,
-        } => arithmetic(macro_assembler, operation, receiver, registers, declines),
+            receiver: receiver_class,
+        } => arithmetic(
+            macro_assembler,
+            (operation, receiver_class),
+            (receiver, argument),
+            answer,
+            spare,
+            declines,
+        ),
         FloatOperation::Compare {
             comparison,
+            receiver: receiver_class,
+        } => compare(
+            macro_assembler,
+            (comparison, receiver_class),
+            (receiver, argument),
+            tagged(answer),
+            spare,
+            decline,
+        ),
+        FloatOperation::SquareRoot => unary(
+            macro_assembler,
             receiver,
-        } => compare(macro_assembler, comparison, receiver, registers, decline),
-        FloatOperation::SquareRoot => {
-            unary(macro_assembler, registers, declines, |assembler, value| {
-                assembler.float_square_root(value, value);
-            })
-        }
+            answer,
+            spare,
+            declines,
+            |assembler, target, value| {
+                assembler.float_square_root(target, value);
+            },
+        ),
         FloatOperation::Floor => round(
             macro_assembler,
             Rounding::TowardNegative,
-            registers,
+            (receiver, answer, spare),
             declines,
         ),
-        FloatOperation::Ceiling => {
-            round(
-                macro_assembler,
-                Rounding::TowardPositive,
-                registers,
-                declines,
-            );
+        FloatOperation::Ceiling => round(
+            macro_assembler,
+            Rounding::TowardPositive,
+            (receiver, answer, spare),
+            declines,
+        ),
+        FloatOperation::Truncated => round(
+            macro_assembler,
+            Rounding::TowardZero,
+            (receiver, answer, spare),
+            declines,
+        ),
+        FloatOperation::Rounded => rounded(macro_assembler, receiver, answer, spare, declines),
+        FloatOperation::Negated => sign(
+            macro_assembler,
+            Sign::Flip,
+            (receiver, answer, spare),
+            declines,
+        ),
+        FloatOperation::Absolute => sign(
+            macro_assembler,
+            Sign::Clear,
+            (receiver, answer, spare),
+            declines,
+        ),
+        FloatOperation::IsNaN => classify(
+            macro_assembler,
+            Class::NaN,
+            (receiver, tagged(answer), spare),
+            decline,
+        ),
+        FloatOperation::IsFinite => classify(
+            macro_assembler,
+            Class::Finite,
+            (receiver, tagged(answer), spare),
+            decline,
+        ),
+        FloatOperation::IsInfinite => classify(
+            macro_assembler,
+            Class::Infinite,
+            (receiver, tagged(answer), spare),
+            decline,
+        ),
+        FloatOperation::AsInteger => {
+            as_integer(macro_assembler, receiver, tagged(answer), spare, decline)
         }
-        FloatOperation::Truncated => {
-            round(macro_assembler, Rounding::TowardZero, registers, declines)
-        }
-        FloatOperation::Rounded => rounded(macro_assembler, registers, declines),
-        FloatOperation::Negated => sign(macro_assembler, Sign::Flip, registers, declines),
-        FloatOperation::Absolute => sign(macro_assembler, Sign::Clear, registers, declines),
-        FloatOperation::IsNaN => classify(macro_assembler, Class::NaN, registers, decline),
-        FloatOperation::IsFinite => classify(macro_assembler, Class::Finite, registers, decline),
-        FloatOperation::IsInfinite => {
-            classify(macro_assembler, Class::Infinite, registers, decline)
-        }
-        FloatOperation::AsInteger => as_integer(macro_assembler, registers, decline),
         FloatOperation::IntegerAsFloat => {
-            let [value, ..] = roles.float_scratch;
-            small_integer_to_float(macro_assembler, registers.receiver, value, spare, decline);
-            macro_assembler.float_result(value, registers.result, spare, declines.eden_full);
+            let [scratch, ..] = roles.float_scratch;
+            let target = match answer {
+                FloatAnswer::Raw(target) => target,
+                FloatAnswer::Tagged(_) => scratch,
+            };
+            small_integer_to_float(macro_assembler, word(receiver), target, spare, decline);
+            if let FloatAnswer::Tagged(result) = answer {
+                macro_assembler.float_result(scratch, result, spare, declines.eden_full);
+            }
+        }
+    }
+}
+
+/// The register of an answer that is a word: a Boolean's or a
+/// `SmallInteger`'s, never raw.
+fn tagged(answer: FloatAnswer) -> Register {
+    match answer {
+        FloatAnswer::Tagged(result) => result,
+        FloatAnswer::Raw(_) => {
+            unreachable!("internal: a Boolean or SmallInteger answer is a word, never raw")
+        }
+    }
+}
+
+/// The register of an operand that is a word: a `SmallInteger`
+/// receiver's, never raw.
+fn word(input: FloatInput) -> Register {
+    match input {
+        FloatInput::Tagged(register) => register,
+        FloatInput::Raw(_) => {
+            unreachable!("internal: a SmallInteger operand is a word, never a raw double")
+        }
+    }
+}
+
+/// The float register `input`'s double is in: a raw one's own, or
+/// `scratch` with a word loaded into it as `accepted` says
+/// (`MacroAssembler::load_float`), declining to `decline` for anything
+/// else. Clobbers, for a word, `spare`, the idiom scratch register and the
+/// flags.
+fn double_of(
+    macro_assembler: &mut MacroAssembler,
+    input: FloatInput,
+    scratch: FloatRegister,
+    spare: Register,
+    accepted: FloatOperand,
+    decline: Label,
+) -> FloatRegister {
+    match input {
+        FloatInput::Raw(register) => register,
+        FloatInput::Tagged(value) => {
+            macro_assembler.load_float(value, scratch, spare, accepted, decline);
+            scratch
+        }
+    }
+}
+
+/// Leaves the `Float` answer `source` holds in `answer`: moved into a raw
+/// answer's register, or tagged or boxed into a word's by
+/// `MacroAssembler::float_result`, declining to `eden_full` when eden has
+/// no room.
+fn float_answer(
+    macro_assembler: &mut MacroAssembler,
+    source: FloatRegister,
+    answer: FloatAnswer,
+    spare: Register,
+    eden_full: Label,
+) {
+    match answer {
+        FloatAnswer::Raw(target) => macro_assembler.move_float(target, source),
+        FloatAnswer::Tagged(result) => {
+            macro_assembler.float_result(source, result, spare, eden_full);
         }
     }
 }
@@ -167,48 +404,67 @@ fn small_integer_to_float(
 /// receiver's argument a `Float` or a `SmallInteger`, a `SmallInteger`
 /// receiver's a `Float` -- in IEEE 754's arithmetic, the receiver on the
 /// left, as `float::arithmetic` and `tower::float_compute` compute it.
+/// Both operands are loaded before anything is computed; the arithmetic
+/// writes its left side, so it runs in a raw answer's register unless
+/// that holds the right side, else in the first float scratch register.
 fn arithmetic(
     macro_assembler: &mut MacroAssembler,
-    operation: FloatArithmetic,
-    receiver: FloatReceiver,
-    registers: FloatRegisters,
+    (operation, receiver_class): (FloatArithmetic, FloatReceiver),
+    (receiver, argument): (FloatInput, FloatInput),
+    answer: FloatAnswer,
+    spare: Register,
     declines: Declines,
 ) {
     let decline = declines.operand;
-    let [left, right, _] = macro_assembler.roles().float_scratch;
-    let spare = registers.spare;
-    match receiver {
+    let [left_scratch, right_scratch, _] = macro_assembler.roles().float_scratch;
+    let (left, right) = match receiver_class {
         FloatReceiver::Float => {
-            macro_assembler.load_float(
-                registers.receiver,
-                left,
+            let left = double_of(
+                macro_assembler,
+                receiver,
+                left_scratch,
                 spare,
                 FloatOperand::Float,
                 decline,
             );
-            macro_assembler.load_float(
-                registers.argument,
-                right,
+            let right = double_of(
+                macro_assembler,
+                argument,
+                right_scratch,
                 spare,
                 FloatOperand::FloatOrSmallInteger,
                 decline,
             );
+            (left, right)
         }
         FloatReceiver::SmallInteger => {
-            small_integer_to_float(macro_assembler, registers.receiver, left, spare, decline);
-            macro_assembler.load_float(
-                registers.argument,
-                right,
+            small_integer_to_float(
+                macro_assembler,
+                word(receiver),
+                left_scratch,
+                spare,
+                decline,
+            );
+            let right = double_of(
+                macro_assembler,
+                argument,
+                right_scratch,
                 spare,
                 FloatOperand::Float,
                 decline,
             );
+            (left_scratch, right)
         }
-    }
+    };
+    let working = match answer {
+        FloatAnswer::Raw(target) if target != right => target,
+        FloatAnswer::Raw(_) | FloatAnswer::Tagged(_) => left_scratch,
+    };
+    macro_assembler.move_float(working, left);
     macro_assembler
         .assembler()
-        .float_arithmetic(operation, left, right);
-    macro_assembler.float_result(left, registers.result, spare, declines.eden_full);
+        .float_arithmetic(operation, working, right);
+    float_answer(macro_assembler, working, answer, spare, declines.eden_full);
 }
 
 /// The orderings and `=`. Two `Float`s compare as IEEE 754 doubles, the
@@ -216,61 +472,80 @@ fn arithmetic(
 /// swapped for `<` and `<=`, so that a NaN answers `false`; an `=` of two
 /// that compare unordered declines, since the leaf's NaN equals a NaN. A
 /// `Float` and a `SmallInteger` compare exactly, as `tower::float_order`
-/// does, by `compare_mixed`.
+/// does, by `compare_mixed`. The Boolean is left in `result`.
 fn compare(
     macro_assembler: &mut MacroAssembler,
-    comparison: FloatComparison,
-    receiver: FloatReceiver,
-    registers: FloatRegisters,
+    (comparison, receiver_class): (FloatComparison, FloatReceiver),
+    (receiver, argument): (FloatInput, FloatInput),
+    result: Register,
+    spare: Register,
     decline: Label,
 ) {
     let layout = Heap::machine_layout();
-    let [float, other, _] = macro_assembler.roles().float_scratch;
-    let spare = registers.spare;
-    match receiver {
+    let [float_scratch, other_scratch, _] = macro_assembler.roles().float_scratch;
+    match receiver_class {
         FloatReceiver::Float => {
-            macro_assembler.load_float(
-                registers.receiver,
-                float,
-                spare,
-                FloatOperand::Float,
-                decline,
-            );
-            let assembler = macro_assembler.assembler();
-            let (mixed, done) = (assembler.label(), assembler.label());
-            assembler.test_immediate(registers.argument, layout.small_integer_tag);
-            assembler.jump_if(Condition::NotEqual, mixed);
-            macro_assembler.load_float(
-                registers.argument,
-                other,
-                spare,
-                FloatOperand::Float,
-                decline,
-            );
-            let assembler = macro_assembler.assembler();
-            let condition = float_compare(assembler, comparison, float, other);
-            if comparison == FloatComparison::Equal {
-                assembler.jump_if(Condition::Unordered, decline);
-            }
-            answer(macro_assembler, condition, registers);
-            macro_assembler.assembler().jump(done);
-            macro_assembler.assembler().bind(mixed);
-            compare_mixed(
+            let float = double_of(
                 macro_assembler,
-                comparison,
-                (float, registers.argument),
-                true,
-                registers,
+                receiver,
+                float_scratch,
+                spare,
+                FloatOperand::Float,
+                decline,
             );
-            macro_assembler.assembler().bind(done);
+            match argument {
+                FloatInput::Raw(other) => {
+                    compare_floats(
+                        macro_assembler,
+                        comparison,
+                        (float, other),
+                        result,
+                        spare,
+                        decline,
+                    );
+                }
+                FloatInput::Tagged(argument) => {
+                    let assembler = macro_assembler.assembler();
+                    let (mixed, done) = (assembler.label(), assembler.label());
+                    assembler.test_immediate(argument, layout.small_integer_tag);
+                    assembler.jump_if(Condition::NotEqual, mixed);
+                    macro_assembler.load_float(
+                        argument,
+                        other_scratch,
+                        spare,
+                        FloatOperand::Float,
+                        decline,
+                    );
+                    compare_floats(
+                        macro_assembler,
+                        comparison,
+                        (float, other_scratch),
+                        result,
+                        spare,
+                        decline,
+                    );
+                    macro_assembler.assembler().jump(done);
+                    macro_assembler.assembler().bind(mixed);
+                    compare_mixed(
+                        macro_assembler,
+                        comparison,
+                        (float, argument),
+                        true,
+                        (result, spare),
+                    );
+                    macro_assembler.assembler().bind(done);
+                }
+            }
         }
         FloatReceiver::SmallInteger => {
+            let receiver = word(receiver);
             let assembler = macro_assembler.assembler();
-            assembler.test_immediate(registers.receiver, layout.small_integer_tag);
+            assembler.test_immediate(receiver, layout.small_integer_tag);
             assembler.jump_if(Condition::Equal, decline);
-            macro_assembler.load_float(
-                registers.argument,
-                float,
+            let float = double_of(
+                macro_assembler,
+                argument,
+                float_scratch,
                 spare,
                 FloatOperand::Float,
                 decline,
@@ -278,12 +553,31 @@ fn compare(
             compare_mixed(
                 macro_assembler,
                 comparison,
-                (float, registers.receiver),
+                (float, receiver),
                 false,
-                registers,
+                (result, spare),
             );
         }
     }
+}
+
+/// Two `Float`s' doubles in `left` and `right` compared by `comparison`,
+/// the Boolean left in `result`; an `=` of two that compare unordered
+/// declines to `decline`. Clobbers `spare` and the flags.
+fn compare_floats(
+    macro_assembler: &mut MacroAssembler,
+    comparison: FloatComparison,
+    (left, right): (FloatRegister, FloatRegister),
+    result: Register,
+    spare: Register,
+    decline: Label,
+) {
+    let assembler = macro_assembler.assembler();
+    let condition = float_compare(assembler, comparison, left, right);
+    if comparison == FloatComparison::Equal {
+        assembler.jump_if(Condition::Unordered, decline);
+    }
+    answer(macro_assembler, condition, result, spare);
 }
 
 /// Sets the float conditions to compare `left` with `right` by
@@ -332,13 +626,18 @@ fn integer_condition(comparison: FloatComparison) -> Condition {
     }
 }
 
-/// `registers.result :=` the Boolean of `condition` on the flags as they
-/// are. Keeps the flags; clobbers `registers.spare`.
-fn answer(macro_assembler: &mut MacroAssembler, condition: Condition, registers: FloatRegisters) {
+/// `result :=` the Boolean of `condition` on the flags as they are. Keeps
+/// the flags; clobbers `spare`.
+fn answer(
+    macro_assembler: &mut MacroAssembler,
+    condition: Condition,
+    result: Register,
+    spare: Register,
+) {
     let assembler = macro_assembler.assembler();
-    assembler.move_immediate(registers.result, Immediate::boolean(false).bits());
-    assembler.move_immediate(registers.spare, Immediate::boolean(true).bits());
-    assembler.move_if(condition, registers.result, registers.spare);
+    assembler.move_immediate(result, Immediate::boolean(false).bits());
+    assembler.move_immediate(spare, Immediate::boolean(true).bits());
+    assembler.move_if(condition, result, spare);
 }
 
 /// A `Float` and a `SmallInteger` compared exactly, as
@@ -350,17 +649,18 @@ fn answer(macro_assembler: &mut MacroAssembler, condition: Condition, registers:
 /// below the integer, and one that equals the integer converts to itself.
 /// Equal, the `Float` is integral and within the `SmallInteger` range, so
 /// its truncation is exactly it, and the integers decide. `float_is_left`
-/// says which side of the comparison the `Float` is on.
+/// says which side of the comparison the `Float` is on. The Boolean is
+/// left in `result`; `float` is kept, `spare` clobbered.
 fn compare_mixed(
     macro_assembler: &mut MacroAssembler,
     comparison: FloatComparison,
     (float, integer): (FloatRegister, Register),
     float_is_left: bool,
-    registers: FloatRegisters,
+    (result, spare): (Register, Register),
 ) {
     let roles = macro_assembler.roles();
     let [_, _, converted] = roles.float_scratch;
-    let (untagged, truncated) = (registers.spare, roles.idiom_scratch);
+    let (untagged, truncated) = (spare, roles.idiom_scratch);
     let (false_word, true_word) = (
         Immediate::boolean(false).bits(),
         Immediate::boolean(true).bits(),
@@ -377,13 +677,13 @@ fn compare_mixed(
         (converted, float)
     };
     let condition = float_compare(assembler, comparison, left, right);
-    assembler.move_immediate(registers.result, false_word);
+    assembler.move_immediate(result, false_word);
     assembler.jump_if(Condition::Unordered, done);
     assembler.jump_if(Condition::Equal, exact);
     // Unequal doubles: they decide, and an `=` is false.
     if comparison != FloatComparison::Equal {
         assembler.move_immediate(truncated, true_word);
-        assembler.move_if(condition, registers.result, truncated);
+        assembler.move_if(condition, result, truncated);
     }
     assembler.jump(done);
     assembler.bind(exact);
@@ -394,32 +694,41 @@ fn compare_mixed(
         assembler.compare(untagged, truncated);
     }
     assembler.move_immediate(untagged, true_word);
-    assembler.move_if(integer_condition(comparison), registers.result, untagged);
+    assembler.move_if(integer_condition(comparison), result, untagged);
     assembler.bind(done);
 }
 
-/// A unary operation on a `Float` receiver answering a `Float`: the
-/// receiver's double in the first float scratch register, `operation`
-/// emitted on it there, and the double left there the answer.
+/// A unary operation on a `Float` receiver answering a `Float`:
+/// `operation` emitted with its target -- a raw answer's register, else
+/// the first float scratch register -- and the receiver's double, which
+/// it reads and does not write but as its target.
 fn unary(
     macro_assembler: &mut MacroAssembler,
-    registers: FloatRegisters,
+    receiver: FloatInput,
+    answer: FloatAnswer,
+    spare: Register,
     declines: Declines,
     operation: impl FnOnce(
         &mut ns_assembler::Assembler<super::macro_assembler::Encoding>,
         FloatRegister,
+        FloatRegister,
     ),
 ) {
-    let [value, ..] = macro_assembler.roles().float_scratch;
-    macro_assembler.load_float(
-        registers.receiver,
-        value,
-        registers.spare,
+    let [scratch, ..] = macro_assembler.roles().float_scratch;
+    let value = double_of(
+        macro_assembler,
+        receiver,
+        scratch,
+        spare,
         FloatOperand::Float,
         declines.operand,
     );
-    operation(macro_assembler.assembler(), value);
-    macro_assembler.float_result(value, registers.result, registers.spare, declines.eden_full);
+    let target = match answer {
+        FloatAnswer::Raw(target) => target,
+        FloatAnswer::Tagged(_) => scratch,
+    };
+    operation(macro_assembler.assembler(), target, value);
+    float_answer(macro_assembler, target, answer, spare, declines.eden_full);
 }
 
 /// `floor`, `ceiling` and `truncated`: the receiver rounded to an
@@ -428,12 +737,19 @@ fn unary(
 fn round(
     macro_assembler: &mut MacroAssembler,
     rounding: Rounding,
-    registers: FloatRegisters,
+    (receiver, answer, spare): (FloatInput, FloatAnswer, Register),
     declines: Declines,
 ) {
-    unary(macro_assembler, registers, declines, |assembler, value| {
-        assembler.float_round(rounding, value, value);
-    });
+    unary(
+        macro_assembler,
+        receiver,
+        answer,
+        spare,
+        declines,
+        |assembler, target, value| {
+            assembler.float_round(rounding, target, value);
+        },
+    );
 }
 
 /// `rounded`, half away from zero as `f64::round`: `t` the receiver
@@ -441,17 +757,30 @@ fn round(
 /// `t`, `t - 1` where half or more below, else `t` -- exact, since the
 /// receiver less its truncation is its fraction, and `t + 1` and `t - 1`
 /// arise only below 2^52, where they are doubles. `-0.4` answers `-0.0`,
-/// `t`'s sign, as `f64::round` does.
-fn rounded(macro_assembler: &mut MacroAssembler, registers: FloatRegisters, declines: Declines) {
-    let [value, truncated, constant] = macro_assembler.roles().float_scratch;
-    let spare = registers.spare;
-    macro_assembler.load_float(
-        registers.receiver,
+/// `t`'s sign, as `f64::round` does. The fraction is computed in the
+/// first float scratch register, a raw receiver copied there first; `t`
+/// in a raw answer's register, else in the second.
+fn rounded(
+    macro_assembler: &mut MacroAssembler,
+    receiver: FloatInput,
+    answer: FloatAnswer,
+    spare: Register,
+    declines: Declines,
+) {
+    let [value, truncated_scratch, constant] = macro_assembler.roles().float_scratch;
+    let loaded = double_of(
+        macro_assembler,
+        receiver,
         value,
         spare,
         FloatOperand::Float,
         declines.operand,
     );
+    macro_assembler.move_float(value, loaded);
+    let truncated = match answer {
+        FloatAnswer::Raw(target) => target,
+        FloatAnswer::Tagged(_) => truncated_scratch,
+    };
     let assembler = macro_assembler.assembler();
     let (round_up, round_down, result) = (assembler.label(), assembler.label(), assembler.label());
     let load_constant = |assembler: &mut ns_assembler::Assembler<_>, double: f64| {
@@ -476,7 +805,13 @@ fn rounded(macro_assembler: &mut MacroAssembler, registers: FloatRegisters, decl
     load_constant(assembler, 1.0);
     assembler.float_arithmetic(FloatArithmetic::Subtract, truncated, constant);
     assembler.bind(result);
-    macro_assembler.float_result(truncated, registers.result, spare, declines.eden_full);
+    float_answer(
+        macro_assembler,
+        truncated,
+        answer,
+        spare,
+        declines.eden_full,
+    );
 }
 
 /// What `negated` and `abs` do to the sign bit.
@@ -487,28 +822,56 @@ enum Sign {
 }
 
 /// `negated` and `abs`: the sign bit flipped or cleared, nothing else
-/// changed, a NaN's payload kept, as `-x` and `f64::abs` do. A
-/// `SmallFloat64` keeps its sign in the word's lowest bit above the tag,
-/// so its word changes there and stays a `SmallFloat64`, the range being
-/// symmetric; a boxed `Float`'s bits, rotated left by one to bring the
-/// sign to bit 0, change there, and stay outside the range, so the answer
-/// is boxed.
+/// changed, a NaN's payload kept, as `-x` and `f64::abs` do. A word in, a
+/// word out: a `SmallFloat64` keeps its sign in the word's lowest bit
+/// above the tag, so its word changes there and stays a `SmallFloat64`,
+/// the range being symmetric; a boxed `Float`'s bits, rotated left by one
+/// to bring the sign to bit 0, change there, and stay outside the range,
+/// so the answer is boxed. A raw double in or out: its bits change so,
+/// and a word answer is tagged or boxed as its double says.
 fn sign(
     macro_assembler: &mut MacroAssembler,
     change: Sign,
-    registers: FloatRegisters,
+    (receiver, answer, spare): (FloatInput, FloatAnswer, Register),
     declines: Declines,
 ) {
     let layout = Heap::machine_layout();
     let [value, ..] = macro_assembler.roles().float_scratch;
-    let spare = registers.spare;
+    let flip_sign = |assembler: &mut ns_assembler::Assembler<_>, bits: Register| {
+        assembler.rotate_left(bits, 1);
+        match change {
+            Sign::Flip => assembler.xor_immediate(bits, 1),
+            Sign::Clear => assembler.and_immediate(bits, !1),
+        }
+        assembler.rotate_right(bits, 1);
+    };
+    let (FloatInput::Tagged(receiver), FloatAnswer::Tagged(result)) = (receiver, answer) else {
+        let double = double_of(
+            macro_assembler,
+            receiver,
+            value,
+            spare,
+            FloatOperand::Float,
+            declines.operand,
+        );
+        let target = match answer {
+            FloatAnswer::Raw(target) => target,
+            FloatAnswer::Tagged(_) => value,
+        };
+        let assembler = macro_assembler.assembler();
+        assembler.move_from_float(spare, double);
+        flip_sign(assembler, spare);
+        assembler.move_to_float(target, spare);
+        float_answer(macro_assembler, target, answer, spare, declines.eden_full);
+        return;
+    };
     let sign_bit = 1_i32 << layout.tag_bits;
     let assembler = macro_assembler.assembler();
     let (small, done) = (assembler.label(), assembler.label());
-    assembler.test_immediate(registers.receiver, layout.small_float_tag);
+    assembler.test_immediate(receiver, layout.small_float_tag);
     assembler.jump_if(Condition::NotEqual, small);
     macro_assembler.load_float(
-        registers.receiver,
+        receiver,
         value,
         spare,
         FloatOperand::Float,
@@ -516,21 +879,16 @@ fn sign(
     );
     let assembler = macro_assembler.assembler();
     assembler.move_from_float(spare, value);
-    assembler.rotate_left(spare, 1);
-    match change {
-        Sign::Flip => assembler.xor_immediate(spare, 1),
-        Sign::Clear => assembler.and_immediate(spare, !1),
-    }
-    assembler.rotate_right(spare, 1);
+    flip_sign(assembler, spare);
     assembler.move_to_float(value, spare);
-    macro_assembler.box_float(value, registers.result, spare, declines.eden_full);
+    macro_assembler.box_float(value, result, spare, declines.eden_full);
     let assembler = macro_assembler.assembler();
     assembler.jump(done);
     assembler.bind(small);
-    assembler.move_register(registers.result, registers.receiver);
+    assembler.move_register(result, receiver);
     match change {
-        Sign::Flip => assembler.xor_immediate(registers.result, sign_bit),
-        Sign::Clear => assembler.and_immediate(registers.result, !sign_bit),
+        Sign::Flip => assembler.xor_immediate(result, sign_bit),
+        Sign::Clear => assembler.and_immediate(result, !sign_bit),
     }
     assembler.bind(done);
 }
@@ -548,45 +906,50 @@ enum Class {
 /// lie below it when it is finite, above it when it is a NaN.
 const INFINITY_SHIFTED: u64 = f64::INFINITY.to_bits() << 1;
 
-/// `isNaN`, `isFinite` and `isInfinite`. A `SmallFloat64` is finite and no
-/// NaN: its answer is a constant. A boxed `Float`'s bits, the sign
-/// shifted out, compared with an infinity's (`INFINITY_SHIFTED`).
+/// `isNaN`, `isFinite` and `isInfinite`, the Boolean left in `result`. A
+/// `SmallFloat64` word is finite and no NaN: its answer is a constant. A
+/// boxed `Float`'s bits, and a raw double's, the sign shifted out,
+/// compared with an infinity's (`INFINITY_SHIFTED`).
 fn classify(
     macro_assembler: &mut MacroAssembler,
     class: Class,
-    registers: FloatRegisters,
+    (receiver, result, spare): (FloatInput, Register, Register),
     decline: Label,
 ) {
     let layout = Heap::machine_layout();
     let roles = macro_assembler.roles();
     let [value, ..] = roles.float_scratch;
-    let (spare, infinity) = (registers.spare, roles.idiom_scratch);
+    let infinity = roles.idiom_scratch;
     let (condition, small_answer) = match class {
         Class::NaN => (Condition::Above, false),
         Class::Finite => (Condition::Below, true),
         Class::Infinite => (Condition::Equal, false),
     };
+    let classify_bits = |macro_assembler: &mut MacroAssembler, double: FloatRegister| {
+        let assembler = macro_assembler.assembler();
+        assembler.move_from_float(spare, double);
+        assembler.shift_left(spare, 1);
+        assembler.move_immediate(infinity, INFINITY_SHIFTED);
+        assembler.compare(spare, infinity);
+        answer(macro_assembler, condition, result, spare);
+    };
+    let receiver = match receiver {
+        FloatInput::Raw(double) => {
+            classify_bits(macro_assembler, double);
+            return;
+        }
+        FloatInput::Tagged(receiver) => receiver,
+    };
     let assembler = macro_assembler.assembler();
     let (small, done) = (assembler.label(), assembler.label());
-    assembler.test_immediate(registers.receiver, layout.small_float_tag);
+    assembler.test_immediate(receiver, layout.small_float_tag);
     assembler.jump_if(Condition::NotEqual, small);
-    macro_assembler.load_float(
-        registers.receiver,
-        value,
-        spare,
-        FloatOperand::Float,
-        decline,
-    );
-    let assembler = macro_assembler.assembler();
-    assembler.move_from_float(spare, value);
-    assembler.shift_left(spare, 1);
-    assembler.move_immediate(infinity, INFINITY_SHIFTED);
-    assembler.compare(spare, infinity);
-    answer(macro_assembler, condition, registers);
+    macro_assembler.load_float(receiver, value, spare, FloatOperand::Float, decline);
+    classify_bits(macro_assembler, value);
     let assembler = macro_assembler.assembler();
     assembler.jump(done);
     assembler.bind(small);
-    assembler.move_immediate(registers.result, Immediate::boolean(small_answer).bits());
+    assembler.move_immediate(result, Immediate::boolean(small_answer).bits());
     assembler.bind(done);
 }
 
@@ -604,19 +967,26 @@ const SMALL_INTEGER_BOUND_SHIFTED: u64 = {
     bound.to_bits() << 1
 };
 
-/// `asInteger`: the receiver truncated toward zero, a `SmallInteger`, as
-/// `ArbitraryInteger::from_f64_truncated` and `Mutator::new_integer`
-/// answer it; declining for a receiver not finite, whose error the leaf
-/// raises, or of a magnitude of 2^60 or more, whose integer may be a
-/// `LargeInteger` the leaf makes.
-fn as_integer(macro_assembler: &mut MacroAssembler, registers: FloatRegisters, decline: Label) {
+/// `asInteger`: the receiver truncated toward zero, a `SmallInteger` left
+/// in `result`, as `ArbitraryInteger::from_f64_truncated` and
+/// `Mutator::new_integer` answer it; declining for a receiver not finite,
+/// whose error the leaf raises, or of a magnitude of 2^60 or more, whose
+/// integer may be a `LargeInteger` the leaf makes.
+fn as_integer(
+    macro_assembler: &mut MacroAssembler,
+    receiver: FloatInput,
+    result: Register,
+    spare: Register,
+    decline: Label,
+) {
     let layout = Heap::machine_layout();
     let roles = macro_assembler.roles();
-    let [value, ..] = roles.float_scratch;
-    let (spare, bound) = (registers.spare, roles.idiom_scratch);
-    macro_assembler.load_float(
-        registers.receiver,
-        value,
+    let [scratch, ..] = roles.float_scratch;
+    let bound = roles.idiom_scratch;
+    let value = double_of(
+        macro_assembler,
+        receiver,
+        scratch,
         spare,
         FloatOperand::Float,
         decline,
@@ -627,9 +997,9 @@ fn as_integer(macro_assembler: &mut MacroAssembler, registers: FloatRegisters, d
     assembler.move_immediate(bound, SMALL_INTEGER_BOUND_SHIFTED);
     assembler.compare(spare, bound);
     assembler.jump_if(Condition::AboveOrEqual, decline);
-    assembler.float_to_integer_truncated(registers.result, value);
-    assembler.shift_left(registers.result, layout.tag_bits);
-    assembler.or_immediate(registers.result, layout.small_integer_tag);
+    assembler.float_to_integer_truncated(result, value);
+    assembler.shift_left(result, layout.tag_bits);
+    assembler.or_immediate(result, layout.small_integer_tag);
 }
 
 #[cfg(test)]
@@ -638,7 +1008,9 @@ mod tests {
 
     use ns_assembler::FloatArithmetic;
 
-    use super::{Declines, FloatRegisters, emit};
+    use ns_assembler::{FloatRegister, Register};
+
+    use super::{Declines, FloatAnswer, FloatInput, FloatRegisters, emit, emit_with};
     use crate::builtins::numbers::tower::{self, Operand};
     use crate::heap::machine_words::MachineWord;
     use crate::heap::{
@@ -646,7 +1018,7 @@ mod tests {
         is_small_float_bits,
     };
     use crate::jit::float_operations::{FloatComparison, FloatOperation, FloatReceiver};
-    use crate::jit::macro_assembler::{Abi, Roles};
+    use crate::jit::macro_assembler::{Abi, MacroAssembler, Roles};
     use crate::jit::stubs::testing::Machine;
     use crate::jit::stubs::{BlockWord, ExitKind, MachineExit};
 
@@ -951,11 +1323,34 @@ mod tests {
         value.trunc() as i64
     }
 
+    /// Which of an operation's operands and answer are raw doubles, and
+    /// in which float registers; `None` a word.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct Shape {
+        receiver: Option<FloatRegister>,
+        argument: Option<FloatRegister>,
+        answer: Option<FloatRegister>,
+    }
+
+    impl Shape {
+        /// Words in and a word out: `emit`'s.
+        const TAGGED: Shape = Shape {
+            receiver: None,
+            argument: None,
+            answer: None,
+        };
+    }
+
     /// One operation's body, run on operand after operand: the receiver
     /// in frame register 0, the argument in 1, the answer stored into 2,
     /// the operands' registers into 3 and 4, and an exit at 1, or an exit
     /// at 2 for an operand's decline and at 3 for a full eden's; eden a few
-    /// words, its limit `limit_words` past its start.
+    /// words, its limit `limit_words` past its start. A raw operand's
+    /// double is moved into its float register from frame register 5 or
+    /// 6, its bits, before the operation, and stored back into 7 or 8 at
+    /// every exit unless it is the answer's register; a raw answer's bits
+    /// are stored into 2. `Shape::TAGGED` emits `emit`, every other
+    /// `emit_with`.
     struct Harness {
         machine: Machine,
         body: ns_memory::CodeOffset,
@@ -969,7 +1364,7 @@ mod tests {
     const EDEN_FULL: MachineExit = MachineExit::Reexecute { program_counter: 3 };
 
     impl Harness {
-        fn new(operation: FloatOperation, limit_words: u64) -> Harness {
+        fn new(operation: FloatOperation, limit_words: u64, shape: Shape) -> Harness {
             let roles = Roles::of_abi(Abi::host());
             let [receiver, argument, result, spare] =
                 std::array::from_fn(|index| roles.scratch[index]);
@@ -988,6 +1383,21 @@ mod tests {
                 MachineWord::BuiltinClassWord(crate::types::BuiltinClass::Float),
                 FLOAT_CLASS,
             );
+            // The raw operands not overwritten by the answer, and the
+            // frame registers each is stored back into.
+            let kept: Vec<(FloatRegister, u16)> = [(shape.receiver, 7), (shape.argument, 8)]
+                .into_iter()
+                .filter_map(|(raw, index)| raw.map(|register| (register, index)))
+                .filter(|(register, _)| shape.answer != Some(*register))
+                .collect();
+            let store_kept = |macro_assembler: &mut MacroAssembler| {
+                for (register, index) in &kept {
+                    macro_assembler
+                        .assembler()
+                        .move_from_float(result, *register);
+                    macro_assembler.store_frame_register(*index, result);
+                }
+            };
             let body = machine.body(|macro_assembler| {
                 let declines = Declines {
                     operand: macro_assembler.assembler().label(),
@@ -995,20 +1405,51 @@ mod tests {
                 };
                 macro_assembler.load_frame_register(receiver, 0);
                 macro_assembler.load_frame_register(argument, 1);
-                let registers = FloatRegisters {
-                    receiver,
-                    argument,
-                    result,
-                    spare,
-                };
-                emit(macro_assembler, operation, registers, declines);
+                for (raw, index) in [(shape.receiver, 5), (shape.argument, 6)] {
+                    if let Some(register) = raw {
+                        macro_assembler.load_frame_register(spare, index);
+                        macro_assembler.assembler().move_to_float(register, spare);
+                    }
+                }
+                if shape == Shape::TAGGED {
+                    let registers = FloatRegisters {
+                        receiver,
+                        argument,
+                        result,
+                        spare,
+                    };
+                    emit(macro_assembler, operation, registers, declines);
+                } else {
+                    let input = |raw: Option<FloatRegister>, word: Register| {
+                        raw.map_or(FloatInput::Tagged(word), FloatInput::Raw)
+                    };
+                    emit_with(
+                        macro_assembler,
+                        operation,
+                        input(shape.receiver, receiver),
+                        input(shape.argument, argument),
+                        shape
+                            .answer
+                            .map_or(FloatAnswer::Tagged(result), FloatAnswer::Raw),
+                        spare,
+                        declines,
+                    );
+                }
+                if let Some(register) = shape.answer {
+                    macro_assembler
+                        .assembler()
+                        .move_from_float(result, register);
+                }
                 macro_assembler.store_frame_register(2, result);
                 macro_assembler.store_frame_register(3, receiver);
                 macro_assembler.store_frame_register(4, argument);
+                store_kept(macro_assembler);
                 macro_assembler.exit(ExitKind::Reexecute, 1);
                 macro_assembler.assembler().bind(declines.operand);
+                store_kept(macro_assembler);
                 macro_assembler.exit(ExitKind::Reexecute, 2);
                 macro_assembler.assembler().bind(declines.eden_full);
+                store_kept(macro_assembler);
                 macro_assembler.exit(ExitKind::Reexecute, 3);
             });
             Harness {
@@ -1027,10 +1468,34 @@ mod tests {
         /// Runs the body on `receiver` and `argument`, answering the exit
         /// and the answer's word.
         fn run(&mut self, receiver: u64, argument: u64) -> (MachineExit, u64) {
+            self.run_raw(receiver, argument, (0, 0))
+        }
+
+        /// Runs the body on `receiver` and `argument`, words, and the
+        /// bits of the raw operands' doubles, answering the exit and the
+        /// answer's word or a raw answer's bits; the raw operands' doubles
+        /// are kept but where the answer is left in their register.
+        fn run_raw(
+            &mut self,
+            receiver: u64,
+            argument: u64,
+            (receiver_bits, argument_bits): (u64, u64),
+        ) -> (MachineExit, u64) {
             self.eden.fill(UNWRITTEN);
             let start = self.start();
             *self.cursor = [start, start + 8 * self.limit_words];
-            let mut frame = [receiver, argument, UNWRITTEN, receiver, argument, 0];
+            let mut frame = [
+                receiver,
+                argument,
+                UNWRITTEN,
+                receiver,
+                argument,
+                receiver_bits,
+                argument_bits,
+                receiver_bits,
+                argument_bits,
+                0,
+            ];
             let (exit, _) = self
                 .machine
                 .run(self.body, &mut frame, 0, false, &mut (), &[]);
@@ -1038,6 +1503,11 @@ mod tests {
                 frame[3..5],
                 [receiver, argument],
                 "the operands' registers are kept"
+            );
+            assert_eq!(
+                frame[7..9],
+                [receiver_bits, argument_bits],
+                "the raw operands' registers are kept"
             );
             (exit, frame[2])
         }
@@ -1065,20 +1535,8 @@ mod tests {
         }
     }
 
-    /// Every operation, binary ones on every pair of operands, answers
-    /// what its leaf answers bit for bit -- the `SmallFloat64` word, or a
-    /// boxed `Float` in eden -- or declines exactly where the leaf
-    /// decides, writing nothing.
-    #[test]
-    fn every_float_operation_answers_its_leaf_s_value_or_declines() {
-        let mut objects = Objects {
-            objects: Vec::new(),
-        };
-        let operands = operands(&mut objects);
-        let words: Vec<u64> = operands
-            .iter()
-            .map(|operand| objects.word(*operand))
-            .collect();
+    /// Every float operation.
+    fn every_operation() -> Vec<FloatOperation> {
         let mut operations = Vec::new();
         for receiver in [FloatReceiver::Float, FloatReceiver::SmallInteger] {
             for operation in [
@@ -1119,9 +1577,26 @@ mod tests {
             FloatOperation::AsInteger,
             FloatOperation::IntegerAsFloat,
         ]);
+        operations
+    }
+
+    /// Every operation, binary ones on every pair of operands, answers
+    /// what its leaf answers bit for bit -- the `SmallFloat64` word, or a
+    /// boxed `Float` in eden -- or declines exactly where the leaf
+    /// decides, writing nothing.
+    #[test]
+    fn every_float_operation_answers_its_leaf_s_value_or_declines() {
+        let mut objects = Objects {
+            objects: Vec::new(),
+        };
+        let operands = operands(&mut objects);
+        let words: Vec<u64> = operands
+            .iter()
+            .map(|operand| objects.word(*operand))
+            .collect();
         let nil = Immediate::NIL.bits();
-        for operation in operations {
-            let mut harness = Harness::new(operation, 8);
+        for operation in every_operation() {
+            let mut harness = Harness::new(operation, 8, Shape::TAGGED);
             let arguments: Vec<(Number, u64)> = if operation.argument_count() == 0 {
                 vec![(Number::Other(nil), nil)]
             } else {
@@ -1165,6 +1640,206 @@ mod tests {
         }
     }
 
+    /// The shapes `operation` takes raw doubles in: every operand on its
+    /// `Float` side raw or a word, its `Float` answer raw or a word, and
+    /// a raw answer in a register of its own, in a raw operand's, and,
+    /// with both operands in one register, in theirs -- words everywhere
+    /// left out, which the leaf test covers.
+    fn raw_shapes(operation: FloatOperation) -> Vec<Shape> {
+        let floats = Roles::of_abi(Abi::host()).float_allocatable;
+        let (first, second, third) = (Some(floats[0]), Some(floats[1]), Some(floats[2]));
+        let receiver_raw = !matches!(
+            operation,
+            FloatOperation::Arithmetic {
+                receiver: FloatReceiver::SmallInteger,
+                ..
+            } | FloatOperation::Compare {
+                receiver: FloatReceiver::SmallInteger,
+                ..
+            } | FloatOperation::IntegerAsFloat
+        );
+        let argument_raw = operation.argument_count() != 0;
+        let answer_raw = operation.answers_float();
+        let mut shapes = Vec::new();
+        for receiver in [None, first] {
+            for argument in [None, second, first] {
+                for answer in [None, third, first, second] {
+                    let shape = Shape {
+                        receiver,
+                        argument,
+                        answer,
+                    };
+                    let allowed = (receiver.is_none() || receiver_raw)
+                        && (argument.is_none() || argument_raw)
+                        && (answer.is_none() || answer_raw)
+                        // One register holds both operands only when both
+                        // are raw.
+                        && (argument != first || receiver == first)
+                        // A raw answer shares a register only with a raw
+                        // operand.
+                        && (answer.is_none()
+                            || answer == third
+                            || answer == receiver
+                            || answer == argument);
+                    if allowed && shape != Shape::TAGGED && !shapes.contains(&shape) {
+                        shapes.push(shape);
+                    }
+                }
+            }
+        }
+        shapes
+    }
+
+    /// `emit_with` on raw doubles answers what `emit` answers on the
+    /// words of the same `Float`s, for every operation, every shape of
+    /// raw operands and answer and every operand of the leaf test: the
+    /// same decline, the same Boolean or `SmallInteger`, the same `Float`
+    /// -- bit for bit as a raw double, a NaN for a NaN, whose word `emit`
+    /// boxes as the canonical NaN, or as the same word, tagged or boxed --,
+    /// a raw answer never boxed, and the raw operands kept.
+    // spec: vm.machine.float-rows-as-leaf
+    #[test]
+    fn a_float_operation_on_raw_doubles_answers_what_it_answers_on_words() {
+        let mut objects = Objects {
+            objects: Vec::new(),
+        };
+        let operands = operands(&mut objects);
+        let words: Vec<u64> = operands
+            .iter()
+            .map(|operand| objects.word(*operand))
+            .collect();
+        let bits = |operand: Number| match operand {
+            Number::Float(double) => Some(double.to_bits()),
+            Number::Integer(_) | Number::Other(_) => None,
+        };
+        let nil = Immediate::NIL.bits();
+        for operation in every_operation() {
+            let arguments: Vec<usize> = if operation.argument_count() == 0 {
+                vec![usize::MAX]
+            } else {
+                (0..operands.len()).collect()
+            };
+            let argument_of = |index: usize| {
+                if index == usize::MAX {
+                    (Number::Other(nil), nil)
+                } else {
+                    (operands[index], words[index])
+                }
+            };
+            // What `emit` answers on the words, a Float as its double.
+            let mut tagged = Harness::new(operation, 8, Shape::TAGGED);
+            let mut on_words = std::collections::HashMap::new();
+            for (receiver_index, receiver_word) in words.iter().enumerate() {
+                for argument_index in &arguments {
+                    let (_, argument_word) = argument_of(*argument_index);
+                    let (exit, answer) = tagged.run(*receiver_word, argument_word);
+                    let double = (exit == ANSWERED && operation.answers_float()).then(|| {
+                        Immediate::small_float_bits(answer).unwrap_or_else(|| {
+                            assert_eq!(answer, tagged.start(), "{operation:?}");
+                            tagged.eden[2]
+                        })
+                    });
+                    on_words.insert((receiver_index, *argument_index), (exit, answer, double));
+                }
+            }
+            for shape in raw_shapes(operation) {
+                let mut harness = Harness::new(operation, 8, shape);
+                for (receiver_index, receiver) in operands.iter().enumerate() {
+                    for argument_index in &arguments {
+                        let (argument, argument_word) = argument_of(*argument_index);
+                        let receiver_bits = match (shape.receiver, bits(*receiver)) {
+                            (None, _) => 0,
+                            (Some(_), Some(bits)) => bits,
+                            (Some(_), None) => continue,
+                        };
+                        let argument_bits = match (shape.argument, bits(argument)) {
+                            (None, _) => 0,
+                            (Some(_), Some(bits)) => bits,
+                            (Some(_), None) => continue,
+                        };
+                        if shape.argument.is_some()
+                            && shape.argument == shape.receiver
+                            && receiver_bits != argument_bits
+                        {
+                            continue;
+                        }
+                        let (exit, answer) = harness.run_raw(
+                            words[receiver_index],
+                            argument_word,
+                            (receiver_bits, argument_bits),
+                        );
+                        let case = format!("{operation:?} {shape:?} {receiver:?} {argument:?}");
+                        let (word_exit, word_answer, word_double) =
+                            on_words[&(receiver_index, *argument_index)];
+                        assert_eq!(exit, word_exit, "{case}");
+                        if exit != ANSWERED {
+                            assert_eq!(harness.cursor[0], harness.start(), "{case}");
+                            continue;
+                        }
+                        match (word_double, shape.answer) {
+                            (None, _) => assert_eq!(answer, word_answer, "{case}"),
+                            (Some(double_bits), Some(_)) => {
+                                let double = f64::from_bits(double_bits);
+                                let raw = f64::from_bits(answer);
+                                assert!(
+                                    if double.is_nan() {
+                                        raw.is_nan()
+                                    } else {
+                                        answer == double_bits
+                                    },
+                                    "{case}: {answer:#x} for {double_bits:#x}"
+                                );
+                                assert!(
+                                    harness.cursor[0] == harness.start()
+                                        && harness.eden.iter().all(|word| *word == UNWRITTEN),
+                                    "{case}: a raw answer is never boxed"
+                                );
+                            }
+                            (Some(double_bits), None) => assert!(
+                                harness.holds_double(answer, f64::from_bits(double_bits)),
+                                "{case}: {answer:#x} for {double_bits:#x}"
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A raw answer is never boxed, so a full eden never declines it: the
+    /// operations that box with eden full on words answer on raw doubles.
+    // spec: vm.machine.float-rows-as-leaf
+    #[test]
+    fn a_raw_float_answer_never_declines_for_a_full_eden() {
+        let floats = Roles::of_abi(Abi::host()).float_allocatable;
+        let mut objects = Objects {
+            objects: Vec::new(),
+        };
+        let huge = objects.word(Number::Float(1e300));
+        let small = objects.word(Number::Float(1.5));
+        for (operation, expected) in [
+            (
+                FloatOperation::Arithmetic {
+                    operation: FloatArithmetic::Multiply,
+                    receiver: FloatReceiver::Float,
+                },
+                std::hint::black_box(1e300) * 1.5,
+            ),
+            (FloatOperation::Negated, -1e300),
+        ] {
+            let shape = Shape {
+                receiver: None,
+                argument: None,
+                answer: Some(floats[0]),
+            };
+            let mut harness = Harness::new(operation, 0, shape);
+            let (exit, answer) = harness.run(huge, small);
+            assert_eq!(exit, ANSWERED, "{operation:?}");
+            assert_eq!(answer, f64::to_bits(expected), "{operation:?}");
+            assert_eq!(harness.cursor[0], harness.start());
+        }
+    }
+
     /// A result outside the `SmallFloat64` range with eden full declines
     /// to the full eden's label, not the operands', eden's top and its
     /// words untouched, so that the leaf allocates; one inside it needs no
@@ -1181,7 +1856,7 @@ mod tests {
             },
             FloatOperation::Negated,
         ] {
-            let mut harness = Harness::new(operation, 2);
+            let mut harness = Harness::new(operation, 2, Shape::TAGGED);
             let huge = objects.word(Number::Float(1e300));
             let small = objects.word(Number::Float(1.5));
             let (exit, _) = harness.run(huge, small);
@@ -1215,6 +1890,7 @@ mod tests {
                 receiver: FloatReceiver::Float,
             },
             8,
+            Shape::TAGGED,
         );
         let zero = objects.word(Number::Float(-0.0));
         let mut state: u64 = 0x9E37_79B9_7F4A_7C15;

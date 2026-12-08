@@ -16791,7 +16791,18 @@ bit for bit what its row's leaf answers (`builtins/numbers/float.rs`,
 result and spare registers, and the leaf decides the case: a receiver
 or an argument the operation does not take, an `=` of two `Float`s that
 compare unordered, an `asInteger` not finite or of a magnitude of 2^60
-or more, and a result to box with eden full. The goldens under
+or more, and a result to box with eden full. Each operation loads its
+operands and then computes (`floats::emit_with`): an operand is a
+value's word, checked and loaded, a `SmallInteger` converted where the
+row takes one, or a `Float`'s double already in an allocatable float
+register (`Roles::float_allocatable`), taken as it is and never
+written; a `Float` answer is left as a word, tagged or boxed, or as the
+raw double in an allocatable float register, never boxed and so never
+declining for a full eden, which may be a raw operand's register; every
+other decline stays possible on raw operands. `floats::emit` is the case
+of words in and a word out, which the row stubs and
+`Node::FloatOperation` emit, its code unchanged by the split. The
+goldens under
 `goldens/library/number/float/` -- signed zeros, the edges of the
 `SmallFloat64` range, a `SmallInteger` and a `Float` at 2^53 and 2^59
 -- hold machine code to the interpreter's answers.

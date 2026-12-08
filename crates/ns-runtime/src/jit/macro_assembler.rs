@@ -2552,6 +2552,64 @@ impl MacroAssembler {
         self.assembler.bind(done);
     }
 
+    /// `target :=` the double in `source`; nothing where the two are one
+    /// register, so that an operation may name its working register
+    /// whether or not the double is already there. Keeps the flags.
+    pub(crate) fn move_float(&mut self, target: FloatRegister, source: FloatRegister) {
+        if target != source {
+            self.assembler.move_float(target, source);
+        }
+    }
+
+    /// The native stack's word `slot` words above the stack pointer :=
+    /// the double in `source`, its 64 bits unchanged: a raw double kept
+    /// in memory the collector never reads, across code that needs its
+    /// register. `source` is kept; keeps the flags.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only tests keep a raw double on the native stack until optimized code \
+                      holds Float64 values across interrupt points"
+        )
+    )]
+    pub(crate) fn store_float(&mut self, slot: u16, source: FloatRegister) {
+        let slot = self.native_stack_slot(slot);
+        self.assembler.store_float(slot, source);
+    }
+
+    /// `target :=` the double `store_float` stored in the native stack's
+    /// word `slot` words above the stack pointer, its 64 bits unchanged.
+    /// Keeps the flags.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only tests keep a raw double on the native stack until optimized code \
+                      holds Float64 values across interrupt points"
+        )
+    )]
+    pub(crate) fn load_float_raw(&mut self, target: FloatRegister, slot: u16) {
+        let slot = self.native_stack_slot(slot);
+        self.assembler.load_float(target, slot);
+    }
+
+    /// The native stack's word `slot` words above the stack pointer.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only tests keep a raw double on the native stack until optimized code \
+                      holds Float64 values across interrupt points"
+        )
+    )]
+    fn native_stack_slot(&self, slot: u16) -> Memory {
+        Memory {
+            base: self.roles.stack_pointer,
+            displacement: i32::from(slot) * WORD_BYTES,
+        }
+    }
+
     /// Writes `nil` into `count` fields of the object whose word is in
     /// `object`, from field `from` on, as `allocate_object` fills a new
     /// object's: a straight line of stores for a few, a loop for more.
@@ -5975,6 +6033,46 @@ mod tests {
         let (exit, _) = machine.run(body, &mut frame, 0, false, &mut (), &[]);
         assert_eq!(exit, MachineExit::Reexecute { program_counter: 1 });
         assert_eq!(frame, [10, 11, 12, 13, 14, 12, 16, 17]);
+    }
+
+    /// A double stored into a native stack slot loads back bit for bit,
+    /// a NaN's payload and a negative zero's sign included, and moves
+    /// between float registers unchanged.
+    #[test]
+    fn a_raw_double_round_trips_through_a_native_stack_slot() {
+        let [word] = scratch();
+        let floats = Roles::of_abi(Abi::host()).float_allocatable;
+        let (first, second, third) = (floats[0], floats[1], floats[2]);
+        let mut machine = Machine::new();
+        let body = machine.body(|macro_assembler| {
+            macro_assembler.load_frame_register(word, 0);
+            macro_assembler.assembler().move_to_float(first, word);
+            macro_assembler.assembler().add_stack(-16);
+            macro_assembler.store_float(1, first);
+            macro_assembler.assembler().move_immediate(word, 0);
+            macro_assembler.assembler().move_to_float(first, word);
+            macro_assembler.load_float_raw(second, 1);
+            macro_assembler.assembler().add_stack(16);
+            macro_assembler.move_float(third, second);
+            macro_assembler.move_float(third, third);
+            macro_assembler.assembler().move_from_float(word, third);
+            macro_assembler.store_frame_register(1, word);
+            macro_assembler.assembler().move_from_float(word, first);
+            macro_assembler.store_frame_register(2, word);
+            macro_assembler.exit(ExitKind::Reexecute, 1);
+        });
+        for bits in [
+            (-0.0f64).to_bits(),
+            1.5f64.to_bits(),
+            0x7FF4_0000_0000_0001,
+            0xFFF8_0000_0000_0000,
+            1,
+        ] {
+            let mut frame = [bits, 0, 7, 0];
+            let (exit, _) = machine.run(body, &mut frame, 0, false, &mut (), &[]);
+            assert_eq!(exit, MachineExit::Reexecute { program_counter: 1 });
+            assert_eq!(frame, [bits, bits, 0, 0], "{bits:#x}");
+        }
     }
 
     #[test]
