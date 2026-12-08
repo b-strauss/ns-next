@@ -10068,17 +10068,58 @@ slot, an array or an indirection vector takes its word.
 Five rows are slower with their builds apart: `bench_signal` 2.9%,
 Bounce and Richards 2.1%, Towers 1.0% and `bench_send` 0.7%;
 DeltaBlueTon80's 0.7% and Json's 0.5% have intervals above zero and
-builds that overlap. A build a of the branch's previous head
-(`70a3e425`), six rounds of `--iterations 15`, measured each of them
-within 1.0% of `1a8bf036`'s build a but `bench_send`, 0.080 against
-0.078 ms there, so the last commit did not slow them. Richards' is its first
-iterations': over `--iterations 60`, build a, four rounds, both sides
-measured 2.92 to 3.00 ms. `bench_signal`'s stays there, 17.85 to
-18.06 ms against `master`'s 17.62 to 17.64; its cause is not
-established -- this sitting does not separate the entry stubs' saving
-of the host's float registers (`r[vm.machine.host-float-registers-preserved]`),
-which every entry into machine code pays and a run that signals enters
-often, from the other changes of the stage.
+builds that overlap. Each was taken apart, `master` and the branch in
+build a unless said otherwise:
+
+- **`bench_signal`, the exit's walk.** Its counts are `master`'s, the
+  same entries, exits and leaf calls, and it runs no optimized code. A
+  profile put the difference in the exit's walk. Since the raw areas,
+  the walk runs in Rust (`materialize::walk_exit`). It looked up and
+  upgraded every compiled frame's body, which the frame's
+  materialization then did again. It also cleared every materialized
+  frame of shadow marks, baseline frames included, which hold none. A
+  run that signals exits through many baseline frames: about 3,800
+  walks over 57,000 frames per run. The walk now finds each frame's
+  call once and hands it on (`JitState::return_call`), and clears only
+  frames of optimized code (`3149ee22`). The entry stubs' saving of the
+  host's float registers is not the cause: a build without it moved
+  `bench_signal` by 0.3%.
+- **Bounce and Towers, the layout.** Over five code-zone paddings a
+  side, stub padding 0, 16, 32 and 48 bytes and body padding 16, the
+  two sides' builds overlap.
+- **Richards, no one cause.** Its compiles, its optimization events and
+  its counts are `master`'s, and its machine code is `master`'s
+  instruction for instruction but for the immediates that name stubs
+  and machine words. Neither installing the send stubs before the
+  entry stubs nor keeping the builtin class words at `master`'s offsets
+  moved it. Builds of four of the branch's commits measured it 0.6,
+  1.0, 2.1 and 1.1% slower, a drift and no step. Over `--iterations 60`
+  both sides measured 2.92 to 3.00 ms.
+
+Measured again at `3149ee22`, the affected programs and a control set,
+by the same protocol and in one sitting, ten rounds:
+
+| Program | `master` (ms) | `master`'s builds | unboxed (ms) | builds | vs `master` | 95% interval | separated |
+|---|---|---|---|---|---|---|---|
+| `Bounce` | 0.076 | 0.074–0.078 | 0.075 | 0.075–0.076 | -1.1% | -2.7 to +2.0% | no |
+| `CD` | 302.352 | 302.112–302.551 | 232.698 | 231.795–233.717 | -23.0% | -23.2 to -22.9% | faster |
+| `DeltaBlue` | 36.705 | 36.599–36.873 | 36.789 | 36.664–36.957 | +0.2% | -1.4 to +0.8% | no |
+| `DeltaBlueTon80` | 1.227 | 1.222–1.233 | 1.234 | 1.225–1.240 | +0.6% | +0.1 to +1.0% | no |
+| `Havlak` | 263.805 | 263.104–264.471 | 264.999 | 264.571–265.647 | +0.5% | -0.1 to +1.1% | slower |
+| `Json` | 1.182 | 1.177–1.187 | 1.190 | 1.185–1.198 | +0.7% | +0.1 to +1.2% | no |
+| `Mandelbrot` | 430.570 | 430.151–431.074 | 110.734 | 110.595–110.956 | -74.3% | -74.3 to -74.2% | faster |
+| `NBody` | 248.606 | 246.814–250.301 | 121.008 | 120.346–122.169 | -51.3% | -51.4 to -51.1% | faster |
+| `Richards` | 3.071 | 3.043–3.125 | 3.076 | 3.061–3.093 | +0.2% | -0.8 to +1.1% | no |
+| `Towers` | 0.098 | 0.097–0.099 | 0.098 | 0.098–0.098 | -0.1% | -0.7 to +1.1% | no |
+| `bench_send` | 0.077 | 0.076–0.077 | 0.077 | 0.076–0.077 | +0.1% | -2.2 to +2.1% | no |
+| `bench_signal` | 17.461 | 17.418–17.533 | 17.594 | 17.578–17.606 | +0.8% | +0.2 to +1.5% | slower |
+
+Richards, Bounce, Towers and `bench_send` are within noise of `master`.
+`bench_signal` is 0.8% slower and Havlak 0.5%, their builds apart.
+Of `bench_signal`'s remainder, the entry stubs' float saves measured
+about 0.3%. The rest is not established. Its candidate is the walk
+itself: `master` walked the frames in the exit stub, while the branch
+calls a leaf to walk them, since only Rust finds each frame's raw area.
 
 **The compile time, found and fixed.** The first sitting, at
 `7211296f`, had every integer program that compiles through most of its

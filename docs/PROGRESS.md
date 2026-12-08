@@ -9843,8 +9843,11 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   ten rounds in one sitting: Mandelbrot 74.3%, NBody 51.2% and CD 22.9%
   faster, the twenty-five sources' geometric mean 8.64% faster;
   `bench_signal` 2.9%, Bounce and Richards 2.1%, Towers 1.0% and
-  `bench_send` 0.7% slower with their builds apart, Richards' only over
-  its first iterations, `bench_signal`'s cause not established. The
+  `bench_send` 0.7% slower with their builds apart. `bench_signal`'s was
+  the exit's walk looking each frame up twice, fixed in `3149ee22`.
+  Measured again at `3149ee22`, Richards, Bounce, Towers and
+  `bench_send` are within noise of `master`, and `bench_signal` is 0.8%
+  slower and Havlak 0.5%. The
   representations pass's own compile cost was cut in two commits
   (`16df53d1`, `1a8bf036`): no float bookkeeping in a float-free graph's
   liveness and allocation, the repair walking a block again only where

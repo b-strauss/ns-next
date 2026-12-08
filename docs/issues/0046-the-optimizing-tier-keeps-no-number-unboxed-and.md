@@ -128,7 +128,7 @@ HotSpot's raw spills through its oop maps -- cited above.
 
 ### Resolution
 
-Built on the branch `feature/numbers-unboxed`, `d74eb805` to `1a8bf036`,
+Built on the branch `feature/numbers-unboxed`, `d74eb805` to `3149ee22`,
 to the eight decisions of [execution.md](../design/execution.md), "The
 optimizing JIT", "Numbers", which describes it:
 
@@ -185,8 +185,11 @@ in one sitting: Mandelbrot 74.3%, NBody 51.2% and CD 22.9% faster, the
 geometric mean over twenty-five sources 8.64% faster;
 `bench_running_maximum` 2.1% faster; `bench_signal` 2.9%, Bounce and
 Richards 2.1%, Towers 1.0% and `bench_send` 0.7% slower with their
-builds apart, Richards' only over its first iterations and
-`bench_signal`'s still over sixty, its cause not established. CD's
+builds apart. `bench_signal`'s was the exit's walk, which looked each
+frame up twice and cleared baseline frames of marks they never hold,
+fixed in `3149ee22`. Measured again at `3149ee22`, Richards, Bounce,
+Towers and `bench_send` are within noise of `master`; `bench_signal` is
+0.8% slower and Havlak 0.5%, their builds apart. CD's
 representations pass, 17.8 ms at `a9c97356` in a sitting of its own,
 took 7.8 ms at `70a3e425` and 5.5 ms at `1a8bf036` against the graph's
 build of 8.5 and 8.6 ms in one sitting
