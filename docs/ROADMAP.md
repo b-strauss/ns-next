@@ -250,7 +250,8 @@ Open, after splitting at a fast path's merge, the eleventh stage, decided
 on 2026-12-08 and the road's next work once the grammar's formal model is
 built ([issue
 75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md);
-[OPEN-WORK.md](OPEN-WORK.md), "Next"), in the stages' order: the fourth, inlined frame objects and the non-local return
+[OPEN-WORK.md](OPEN-WORK.md), "Next"), in the stages' order: the fourth,
+inlined frame objects and the non-local return
 into an inlined home ([issue
 3](issues/0003-optimized-code-makes-no-frame-object-for-an.md)); the
 seventh, counting at polymorphic and megamorphic sites ([issue

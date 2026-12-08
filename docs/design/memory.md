@@ -2952,7 +2952,12 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   `memory` gate). The bounds of the running thread's
   native stack are read there too (`native_stack.rs`), for the entry's
   check of its room ([execution.md](execution.md), "The native stack
-  carries the return addresses").
+  carries the return addresses"), and the words of the frames machine
+  code pushed, a return address or a raw double, which a leaf walking
+  them reads through `machine_word`: only between a marker of the
+  running leaf shim and one of the innermost `CodeZone::enter`, so that
+  no word of a Rust frame -- the leaf's own lie below the shim's marker
+  -- is ever read, whoever calls it.
 
 Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
 `map_code` is an `unsafe fn` its safety section does not need, and two

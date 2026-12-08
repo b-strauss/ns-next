@@ -350,9 +350,18 @@ extern "C" fn leaf_shim<C>(block: *mut u64, leaf: u64, first: u64, second: u64, 
     // and `leaf` is below `count`.
     let function = unsafe { table.add(word_as_address(leaf)).read() };
     let context = std::ptr::with_exposed_provenance_mut::<C>(word_as_address(context));
+    // The frames machine code pushed lie above this local, the leaf's own
+    // below it: `native_stack::machine_word` reads only between it and the
+    // entry's marker.
+    let marker = 0u8;
+    let previous = crate::native_stack::leaf_called_at(
+        std::ptr::from_ref(std::hint::black_box(&marker)).addr(),
+    );
     // SAFETY: the context pointer `enter` derived once from its `&mut C`,
     // which nothing else uses until the code returns (the argument above).
-    function(unsafe { &mut *context }, [first, second, third])
+    let answer = function(unsafe { &mut *context }, [first, second, third]);
+    crate::native_stack::leaf_returned_to(previous);
+    answer
 }
 
 /// A block word as an address or an index. Every target the code zone
