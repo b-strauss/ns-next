@@ -140,6 +140,19 @@ known so far:
   little, where a graph of spill slots rebuilds every frame from its
   description at each exit, which programs that unwind or reify often,
   and a running debugger, pay for.
+- **A place to spill** is where they differ for tagged values. In the
+  frame-bound graph a tagged value can be spilled only to the frame word
+  of a register it is bound to, the one place the collector traces and
+  rewrites without a map; the raw area holds raw `Float64`s only, which
+  the collector never reads. A value bound to no register has nowhere to
+  go: stage 5's final review found the allocator aborting when more
+  taggings (`Node::FloatToTagged`), bound to none, were live at once than
+  there are general registers (nine float accumulators answered as an
+  array), fixed on the branch before its merge. A graph with stack maps
+  spills any tagged value to a slot of its own the map describes. Neither
+  may recompute a tagging in place of a spill: a new box is another
+  object, which `==` and a `WeakArray` see -- the reason the shadow
+  exists (execution.md, "Numbers", decision 8).
 - **Callee-saved registers** in machine code's convention would let a
   value live across a send in a register with no store and no load, in
   either graph; whether they pay -- a callee saves what it uses, an exit
