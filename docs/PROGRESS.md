@@ -9863,6 +9863,20 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   step of the pass to the next rather than found afresh -- CD's pass
   17.8 ms at `a9c97356`, then 7.8 and 5.5 ms against the graph's 8.5
   and 8.6 ms in one sitting.
+- **The final review's fixes**: an edge's moves made at once, a loop's
+  floats that take one another's values each taking the value of the turn
+  before (`allocate::parallel`); any number of live taggings and floats
+  compiled, a value no register is free for waiting in a raw slot of its
+  own; an inlined scope's `Float` receiver at an exit and a loop entry's
+  conversion the repair made redundant, found by the differential
+  generator's new loop-carried programs; an optimizing compile's internal
+  failure refusing the copy in a release build
+  (`vm.machine.internal-failure-refuses`), which the release checks hold
+  to none by panicking under `NS_NEXT_INTERNAL_FAILURES_PANIC`; and
+  `native_stack::machine_word` bounded by the leaf shim's marker, one
+  store into the entry block. Measured again at `5d304e77`: the geometric
+  mean 8.78% faster, CD 23.1%, Mandelbrot 74.6% and NBody 51.2%, nothing
+  separated slower; over the executable's path, 9.10% faster.
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for

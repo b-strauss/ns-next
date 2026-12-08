@@ -10242,6 +10242,68 @@ that a `Float64` live across a leaf call is kept in its raw slot there;
 the programs' share of time in compiling,
 which `ns-next bench` does not separate from running.
 
+**Measured again after the final review's fixes, at `5d304e77`**, the
+branch's last code against `master` at `b0c43152`, by the protocol
+above: three pinned builds a side with debug information, `vm::run`
+45.0, 48.2 and 52.1 KB on both sides with no `run_stretch` or closure of
+its own, ten rounds in one sitting, every process held to the
+performance cores. The geometric mean over the twenty-five sources is
+-8.78%, the builds 1.225, 1.226 and 1.237 against `master`'s 1.347,
+1.339 and 1.357; CD, Mandelbrot and NBody are 23.1%, 74.6% and 51.2%
+faster, and no row is separated slower. Every build of both sides was
+then copied to eight directories, 1 to 15 characters longer, and
+measured over all sources in three rotated rounds, 24 binaries a side:
+
+| Program | `master` (ms) | `master`'s builds | unboxed (ms) | builds | vs `master` | 95% interval | separated |
+|---|---|---|---|---|---|---|---|
+| `Bounce` | 0.079 | 0.078–0.080 | 0.080 | 0.079–0.080 | +1.1% | -3.7 to +4.7% | no |
+| `CD` | 309.116 | 307.910–309.881 | 238.082 | 237.568–238.863 | -23.0% | -23.7 to -22.4% | faster |
+| `DeltaBlue` | 38.444 | 38.106–38.870 | 38.368 | 37.965–38.837 | -0.2% | -1.9 to +2.4% | no |
+| `DeltaBlueTon80` | 1.228 | 1.227–1.229 | 1.234 | 1.229–1.242 | +0.5% | -1.0 to +2.3% | slower |
+| `Havlak` | 273.899 | 273.426–274.459 | 273.896 | 273.400–274.328 | -0.0% | -2.2 to +1.7% | no |
+| `Json` | 1.173 | 1.168–1.182 | 1.172 | 1.162–1.184 | -0.1% | -1.3 to +1.6% | no |
+| `List` | 0.060 | 0.059–0.060 | 0.060 | 0.059–0.062 | +1.0% | -0.5 to +5.1% | no |
+| `Mandelbrot` | 439.938 | 438.229–441.319 | 112.091 | 111.816–112.286 | -74.5% | -74.7 to -74.3% | faster |
+| `NBody` | 254.695 | 252.284–256.021 | 124.156 | 123.712–124.894 | -51.3% | -51.6 to -50.8% | faster |
+| `Permute` | 0.071 | 0.071–0.073 | 0.072 | 0.071–0.072 | +0.6% | -1.9 to +4.2% | no |
+| `Queens` | 0.074 | 0.073–0.074 | 0.072 | 0.071–0.073 | -1.6% | -3.1 to +0.8% | no |
+| `Richards` | 3.116 | 3.074–3.192 | 3.147 | 3.120–3.178 | +1.0% | -0.1 to +2.0% | no |
+| `RichardsTon80` | 0.435 | 0.431–0.440 | 0.437 | 0.433–0.439 | +0.4% | -0.6 to +2.4% | no |
+| `Sieve` | 0.096 | 0.095–0.097 | 0.095 | 0.093–0.098 | -0.5% | -2.3 to +1.3% | no |
+| `Storage` | 0.144 | 0.142–0.144 | 0.145 | 0.143–0.148 | +1.0% | -1.2 to +3.7% | no |
+| `Towers` | 0.102 | 0.101–0.102 | 0.101 | 0.101–0.101 | -0.8% | -5.0 to +1.8% | no |
+| `bench_block` | 0.279 | 0.278–0.281 | 0.277 | 0.276–0.277 | -0.9% | -1.5 to +0.6% | faster |
+| `bench_block_loop` | 1.510 | 1.508–1.512 | 1.512 | 1.508–1.518 | +0.2% | -1.2 to +1.2% | no |
+| `bench_loop` | 0.083 | 0.082–0.083 | 0.082 | 0.081–0.083 | -0.5% | -3.0 to +1.3% | no |
+| `bench_megamorphic` | 0.259 | 0.255–0.263 | 0.256 | 0.253–0.260 | -1.5% | -2.7 to -0.2% | no |
+| `bench_recursion` | 0.513 | 0.484–0.550 | 0.497 | 0.491–0.501 | -3.2% | -6.2 to +2.2% | no |
+| `bench_running_maximum` | 4.238 | 4.184–4.330 | 4.244 | 4.237–4.247 | +0.1% | -0.6 to +1.0% | no |
+| `bench_send` | 0.079 | 0.078–0.080 | 0.078 | 0.078–0.078 | -1.0% | -4.3 to +0.3% | faster |
+| `bench_signal` | 18.068 | 17.917–18.343 | 18.170 | 18.043–18.367 | +0.6% | +0.0 to +1.3% | no |
+| `bench_while` | 3.239 | 3.145–3.427 | 3.236 | 3.148–3.421 | -0.1% | -0.5 to +1.0% | no |
+
+The geometric mean is -9.10%. DeltaBlueTon80's +0.5% is the one row
+slower with its builds apart, its interval across zero, and its
+optimizer's time is the rest: the JIT's counts are `master`'s, its
+optimized code is `master`'s but for the order of two moves and a
+machine word's offset, and its optimizer took 1.8% longer over fifteen
+runs a build (5.11 against 5.01 ms over a run's seventeen
+iterations), about 0.5% of the run; the allocator's ordering of an
+edge's moves made at once, tried without its map for the edges that
+need none, moved neither.
+
+The sittings before that fix found one cost of the fixes themselves:
+the leaf shim's marker for `native_stack::machine_word`, first two
+thread-local writes at every leaf call, made DeltaBlueTon80,
+RichardsTon80 and Richards about 1% slower than a build without them
+over the eight paths (a build without them 1.9, 0.8 and 0.7% slower
+than `master` where the branch measured 3.1, 1.8 and 1.6%). The marker
+is now one store into the entry block (`5d304e77`; memory.md, "The
+memory layer"), and those programs measure as above. Json, separated
+1.8% slower in one sweep, was 0.2% and 0.6% in the next two and is
+-0.1% here; neither the marker nor the release build's guard around
+the optimizing compile (`optimizing::internal_failures`) moved it.
+
 ### What Rust 1.100.0 moved
 
 The branch that raised the toolchain from 1.98.0 to 1.100.0 (LLVM 22 to

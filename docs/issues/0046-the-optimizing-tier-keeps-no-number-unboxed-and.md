@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-11-05
 closed: 2026-12-08
-resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.3%, NBody 51.2% and CD 22.9% faster, the geometric mean 8.64% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
+resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.6%, NBody 51.2% and CD 23.1% faster, the geometric mean 8.78% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
 related: [49, 50, 75, 76]
 ---
@@ -128,7 +128,7 @@ HotSpot's raw spills through its oop maps -- cited above.
 
 ### Resolution
 
-Built on the branch `feature/numbers-unboxed`, `d74eb805` to `3149ee22`,
+Built on the branch `feature/numbers-unboxed`, `d74eb805` to `5d304e77`,
 to the eight decisions of [execution.md](../design/execution.md), "The
 optimizing JIT", "Numbers", which describes it:
 
@@ -204,6 +204,26 @@ representations pass, 17.8 ms at `a9c97356` in a sitting of its own,
 took 7.8 ms at `70a3e425` and 5.5 ms at `1a8bf036` against the graph's
 build of 8.5 and 8.6 ms in one sitting
 ([execution.md](../design/execution.md), "What unboxed floats moved").
+
+The branch's final review found an edge's moves made one after another
+where a loop's floats take one another's values -- wrong floats at exit
+status 0 -- and the allocator aborting with more live taggings than
+registers: an edge's moves are now one parallel move
+(`allocate::parallel`), and a value bound to no register for which none
+is free waits in a raw slot of its own (`Move::StoreWordRaw`); the
+differential generator gained loop-carried rotations, a previous and a
+current value and more accumulators than registers, which found two
+more defects, an inlined scope's `Float` receiver at an exit and a loop
+entry's conversion of a value the repair had made a `Float64`, both
+fixed. An internal failure of an optimizing compile refuses the copy in
+a release build and stops a debug build
+(`r[vm.machine.internal-failure-refuses]`), and
+`native_stack::machine_word` reads only between the leaf shim's marker
+and the entry's. Measured again at `5d304e77`, three builds a side, ten
+rounds: the geometric mean 8.78% faster, CD 23.1%, Mandelbrot 74.6% and
+NBody 51.2%, no row separated slower; over 24 binaries a side at eight
+path lengths, 9.10% faster, DeltaBlueTon80 0.5% slower with its
+interval across zero, its optimizer's time.
 
 Left open: NBody's loop temporaries in indirection vectors, until escape
 analysis
