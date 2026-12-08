@@ -10014,55 +10014,71 @@ which would say how often each paid the saves.
 ### What unboxed floats moved
 
 **Measured 2026-12-08, the branch `feature/numbers-unboxed` at
-`a9c97356` against `master` at `b0c43152`**, the optimizing tier's
+`1a8bf036` against `master` at `b0c43152`**, the optimizing tier's
 fifth stage ("The optimizing JIT", "Numbers"). By the protocol of "What
 removing the re-entries moved": on the Core Ultra 9 285K, three pinned
 release builds a side with debug information, `-p ns-cli`, the block and
 code-zone layouts a, b and c, the embedded shipped code current in both
 trees; `vm::run` spans 45.0, 48.2 and 52.0 KB on both sides with 459
 calls, and no build has a `run_stretch` or a `vm::run` closure of its
-own. Three rounds in one sitting, the order of the binaries rotated each
+own. Ten rounds in one sitting, the order of the binaries rotated each
 round, every process held to the eight performance cores (the mask
 `0xC03C03`) from its start; `--iterations 3` for CD, Havlak, Mandelbrot,
 NBody and DeltaBlue and `--iterations 8` for the rest. Each cell is a
-side's medians per build pooled by geometric mean, in milliseconds.
+side's medians per build over the rounds, pooled by geometric mean, in
+milliseconds; the interval is a bootstrap 95% interval of the ratio,
+each build's rounds resampled; a row is separated where every build of
+one side lies beyond every build of the other.
 
-| Program | `master` (ms) | `master`'s builds | unboxed (ms) | builds | vs `master` | separated |
-|---|---|---|---|---|---|---|
-| `Bounce` | 0.078 | 0.076–0.080 | 0.077 | 0.076–0.077 | -1.4% | no |
-| `CD` | 302.758 | 302.677–302.859 | 232.604 | 231.364–233.759 | -23.2% | faster |
-| `DeltaBlue` | 36.879 | 36.798–37.002 | 36.596 | 36.477–36.675 | -0.8% | faster |
-| `DeltaBlueTon80` | 1.225 | 1.210–1.234 | 1.237 | 1.228–1.245 | +1.0% | no |
-| `Havlak` | 263.102 | 262.394–263.714 | 265.237 | 263.765–266.586 | +0.8% | slower |
-| `Json` | 1.183 | 1.179–1.190 | 1.198 | 1.191–1.202 | +1.2% | slower |
-| `List` | 0.057 | 0.056–0.057 | 0.057 | 0.057–0.058 | +1.1% | no |
-| `Mandelbrot` | 431.010 | 430.789–431.247 | 110.911 | 110.614–111.419 | -74.3% | faster |
-| `NBody` | 248.840 | 247.954–250.532 | 121.286 | 120.873–121.940 | -51.3% | faster |
-| `Permute` | 0.070 | 0.070–0.070 | 0.069 | 0.068–0.071 | -1.4% | no |
-| `Queens` | 0.071 | 0.069–0.071 | 0.071 | 0.071–0.072 | +0.9% | no |
-| `Richards` | 3.033 | 3.001–3.097 | 3.074 | 3.022–3.130 | +1.4% | no |
-| `RichardsTon80` | 0.437 | 0.434–0.442 | 0.442 | 0.437–0.449 | +1.1% | no |
-| `Sieve` | 0.095 | 0.093–0.098 | 0.094 | 0.092–0.096 | -0.6% | no |
-| `Storage` | 0.141 | 0.140–0.142 | 0.142 | 0.138–0.145 | +0.7% | no |
-| `Towers` | 0.099 | 0.099–0.100 | 0.099 | 0.099–0.099 | -0.1% | no |
-| `bench_block` | 0.274 | 0.268–0.278 | 0.274 | 0.271–0.276 | +0.1% | no |
-| `bench_block_loop` | 1.500 | 1.499–1.501 | 1.503 | 1.499–1.507 | +0.2% | no |
-| `bench_loop` | 0.082 | 0.080–0.085 | 0.081 | 0.079–0.084 | -0.5% | no |
-| `bench_megamorphic` | 0.255 | 0.252–0.259 | 0.253 | 0.250–0.257 | -0.8% | no |
-| `bench_recursion` | 0.564 | 0.488–0.616 | 0.480 | 0.465–0.490 | -14.9% | no |
-| `bench_running_maximum` | 4.283 | 4.233–4.363 | 4.180 | 4.135–4.231 | -2.4% | faster |
-| `bench_send` | 0.079 | 0.078–0.080 | 0.076 | 0.074–0.078 | -2.8% | no |
-| `bench_signal` | 18.001 | 17.396–18.917 | 17.961 | 17.870–18.038 | -0.2% | no |
-| `bench_while` | 3.236 | 3.146–3.425 | 3.239 | 3.150–3.424 | +0.1% | no |
+| Program | `master` (ms) | `master`'s builds | unboxed (ms) | builds | vs `master` | 95% interval | separated |
+|---|---|---|---|---|---|---|---|
+| `Bounce` | 0.075 | 0.075–0.076 | 0.077 | 0.076–0.078 | +2.1% | +0.2 to +4.5% | slower |
+| `CD` | 302.290 | 301.389–302.988 | 232.944 | 231.989–233.814 | -22.9% | -23.0 to -22.8% | faster |
+| `DeltaBlue` | 36.779 | 36.673–36.919 | 36.648 | 36.589–36.701 | -0.4% | -1.2 to +0.3% | no |
+| `DeltaBlueTon80` | 1.229 | 1.223–1.240 | 1.238 | 1.232–1.242 | +0.7% | +0.4 to +1.5% | no |
+| `Havlak` | 264.319 | 263.874–264.799 | 264.889 | 264.238–265.666 | +0.2% | -0.2 to +0.8% | no |
+| `Json` | 1.182 | 1.178–1.184 | 1.188 | 1.181–1.192 | +0.5% | +0.1 to +1.0% | no |
+| `List` | 0.057 | 0.056–0.057 | 0.057 | 0.057–0.058 | +0.5% | -0.6 to +2.5% | no |
+| `Mandelbrot` | 430.979 | 430.435–431.391 | 110.826 | 110.639–110.983 | -74.3% | -74.3 to -74.2% | faster |
+| `NBody` | 248.766 | 247.403–249.634 | 121.313 | 120.701–122.111 | -51.2% | -51.4 to -51.1% | faster |
+| `Permute` | 0.070 | 0.069–0.070 | 0.070 | 0.070–0.071 | +0.5% | -1.5 to +1.7% | no |
+| `Queens` | 0.071 | 0.070–0.072 | 0.071 | 0.070–0.073 | +0.1% | -2.1 to +1.9% | no |
+| `Richards` | 3.063 | 3.024–3.108 | 3.127 | 3.119–3.133 | +2.1% | +0.6 to +3.0% | slower |
+| `RichardsTon80` | 0.436 | 0.433–0.439 | 0.437 | 0.435–0.437 | +0.1% | -0.3 to +0.7% | no |
+| `Sieve` | 0.095 | 0.093–0.096 | 0.093 | 0.092–0.094 | -2.3% | -5.0 to -0.5% | no |
+| `Storage` | 0.141 | 0.140–0.142 | 0.140 | 0.139–0.141 | -0.6% | -2.7 to +1.1% | no |
+| `Towers` | 0.098 | 0.098–0.099 | 0.099 | 0.099–0.100 | +1.0% | -0.1 to +2.0% | slower |
+| `bench_block` | 0.277 | 0.276–0.279 | 0.279 | 0.277–0.280 | +0.5% | -0.7 to +1.4% | no |
+| `bench_block_loop` | 1.507 | 1.498–1.519 | 1.499 | 1.497–1.501 | -0.5% | -2.0 to +0.1% | no |
+| `bench_loop` | 0.080 | 0.080–0.081 | 0.080 | 0.080–0.081 | +0.3% | -1.0 to +2.5% | no |
+| `bench_megamorphic` | 0.256 | 0.252–0.260 | 0.255 | 0.252–0.258 | -0.4% | -2.1 to +0.2% | no |
+| `bench_recursion` | 0.480 | 0.466–0.500 | 0.490 | 0.466–0.522 | +1.9% | -4.8 to +8.8% | no |
+| `bench_running_maximum` | 4.294 | 4.243–4.393 | 4.201 | 4.183–4.236 | -2.1% | -2.6 to -1.9% | faster |
+| `bench_send` | 0.078 | 0.078–0.078 | 0.079 | 0.078–0.079 | +0.7% | -1.1 to +4.5% | slower |
+| `bench_signal` | 17.619 | 17.486–17.878 | 18.138 | 18.109–18.161 | +2.9% | +2.4 to +3.7% | slower |
+| `bench_while` | 3.234 | 3.144–3.420 | 3.237 | 3.147–3.419 | +0.1% | +0.0 to +0.2% | no |
 
-The geometric mean over the twenty-five sources is -9.62%, the builds
-1.213, 1.214 and 1.218 against `master`'s 1.344, 1.329 and 1.360.
-Mandelbrot is 74.3% faster, NBody 51.3% and CD 23.2%, every build apart:
+The geometric mean over the twenty-five sources is -8.64%, the builds
+1.220, 1.214 and 1.223 against `master`'s 1.329, 1.335 and 1.339.
+Mandelbrot is 74.3% faster, NBody 51.2% and CD 22.9%, every build apart:
 their loops compute in float registers, a `Float` tagged only where a
 slot, an array or an indirection vector takes its word.
-`bench_recursion` is bimodal, as "What floats in machine code moved"
-found, and `bench_running_maximum` and DeltaBlue move by 2% and less,
-within a layout's spread.
+`bench_running_maximum` is 2.1% faster, its builds apart.
+
+Five rows are slower with their builds apart: `bench_signal` 2.9%,
+Bounce and Richards 2.1%, Towers 1.0% and `bench_send` 0.7%;
+DeltaBlueTon80's 0.7% and Json's 0.5% have intervals above zero and
+builds that overlap. A build a of the branch's previous head
+(`70a3e425`), six rounds of `--iterations 15`, measured each of them
+within 1.0% of `1a8bf036`'s build a but `bench_send`, 0.080 against
+0.078 ms there, so the last commit did not slow them. Richards' is its first
+iterations': over `--iterations 60`, build a, four rounds, both sides
+measured 2.92 to 3.00 ms. `bench_signal`'s stays there, 17.85 to
+18.06 ms against `master`'s 17.62 to 17.64; its cause is not
+established -- this sitting does not separate the entry stubs' saving
+of the host's float registers (`r[vm.machine.host-float-registers-preserved]`),
+which every entry into machine code pays and a run that signals enters
+often, from the other changes of the stage.
 
 **The compile time, found and fixed.** The first sitting, at
 `7211296f`, had every integer program that compiles through most of its
@@ -10081,13 +10097,12 @@ and its linear scan 44 to 50% longer, over float registers no value
 took and shadows no value had. Since every `Float64` begins at a node
 the pass marks, a graph without one is now left as it was built and
 allocated over no float register (`a9c97356`; "Numbers", "A copy
-computing no `Float` pays nothing for the representations"). The table
-is the fixed branch's.
+computing no `Float` pays nothing for the representations").
 
-What the table left, Json 1.2% and Havlak 0.8% slower and a float
-graph's compile long -- CD's representations pass 17.8 ms against the
-graph's 9.2 ms over three iterations -- was the stage's own cost, and is
-gone (`16df53d1`). A graph without a `Float64` records so once
+What that left, a float graph's compile long -- CD's representations
+pass at 17.8 ms over three iterations at `a9c97356`, timed in a sitting
+of its own -- was the stage's own cost, cut in two commits. The first
+(`16df53d1`): a graph without a `Float64` records so once
 (`Graph::float_free`), and its joins and its allocator are instantiated
 without the float register class (`liveness::join_registers`,
 `allocate::allocate_with`); a block's top reads the leftover analysis
@@ -10098,33 +10113,41 @@ registers a `Float64` can reach (`represent::Tracked`); the frame
 nodes between two points are found over ways in found once, the answer
 kept for a pair of blocks; the tagging of uses passes over a block that
 takes no `Float64` tagged and lays a block in one sweep; and the
-write-backs copy a block only where it needs a conversion. CD's pass,
-by step over three iterations, before and after: the repair 7.80 and
-2.49 ms, the folds 3.07 and 2.32, the tagging of uses 2.18 and 1.14,
-the write-backs 2.29 and 1.75, the phis 0.46 and 0.25 -- 17.8 ms in all
-against 8.2, the graph's build 8.5 ms. What remains of it is the
-bindings' fixed point (`liveness::entry_bindings`), asked afresh after
-each fold, by the tagging of uses and by each round of the write-backs,
-3.3 ms of the 8.2.
+write-backs copy a block only where it needs a conversion. The second
+(`1a8bf036`) stops finding the bindings' fixed point afresh after each
+fold, for the tagging of uses and for each round of the write-backs:
+it is carried on from the last (`liveness::FixedPoint::after`), every
+block a changed block reaches joined again and the rest kept, and found
+afresh where a kept block's entry was revised and feeds one joined
+again; the forwarding of unwritten frame reads first asks a may
+analysis of two bits a register whether any frame read can read an
+unwritten register (`represent::may_read_unwritten`), and each block's
+top is read from the leftover analysis once for every fixed point of
+the pass (`liveness::TopsCache`). A debug build holds the carried fixed
+point and the may analysis to the fresh computations, and
+`the_passes_are_the_reference_passes_s` holds the fold, the repair and
+both taggings to the plain passes they replaced.
 
-Measured again at `16df53d1` against `master` at `b0c43152` by the same
-protocol, Json and Havlak in six rounds and the others in three, each
-row a side's median over its builds and rounds, with a bootstrap 95%
-interval of the ratio:
+CD's pass by step, both heads built in the profile `release-checks`
+with a timer around each step, alternated nine times in one sitting,
+each cell the median over the nine runs of the time summed over a run
+of three iterations:
 
-| Program | `master` (ms) | unboxed (ms) | vs `master` | 95% interval |
-|---|---|---|---|---|
-| `CD` | 302.53 | 232.86 | -23.0% | -23.4 to -22.1% |
-| `DeltaBlue` | 37.39 | 36.71 | -1.8% | -2.6 to +0.6% |
-| `Havlak` | 263.61 | 264.75 | +0.4% | -0.2 to +1.3% |
-| `Json` | 1.19 | 1.19 | -0.1% | -0.7 to +0.8% |
-| `Mandelbrot` | 431.69 | 111.38 | -74.2% | -74.3 to -74.0% |
-| `NBody` | 248.77 | 121.45 | -51.2% | -51.7 to -50.9% |
-| `Richards` | 3.07 | 3.06 | -0.4% | -1.6 to +2.8% |
+| Step | `70a3e425` (ms) | `1a8bf036` (ms) |
+|---|---|---|
+| marking the floats | 0.030 | 0.031 |
+| choosing the phis | 0.244 | 0.147 |
+| folding the type-cases | 2.181 | 1.058 |
+| of which forwarding the frame reads | 1.704 | 0.723 |
+| the repair across frame nodes | 2.377 | 2.050 |
+| converting the loop entries | 0.057 | 0.032 |
+| tagging the uses | 1.149 | 0.975 |
+| tagging the write-backs | 1.731 | 1.220 |
+| the pass | 7.787 | 5.517 |
+| building the graph | 8.522 | 8.566 |
 
-Json is now within noise of `master`; Havlak's 0.4% is not separated,
-its interval holding zero, `master`'s own builds spreading 261 to 297
-ms across these rounds.
+The pass costs two thirds of building the graph, the repair's walks the
+largest step.
 
 **Not reached** ("Numbers", "What it does not reach"): NBody's `energy`
 and its loops' captured temporaries live in indirection vectors, a word
@@ -15199,7 +15222,9 @@ pass cost as much as building the graph in every compile of an integer
 program, and the allocation a quarter more, which made the Are We Fast
 Yet programs that compile through most of their runs 2 to 11% slower
 until the graph without a `Float64` skipped them ("What unboxed floats
-moved").
+moved"). Nothing may give such a graph a `Float64` after, whose raw
+bits the liveness and the allocation would hold as a tagged word
+(`r[vm.machine.float-free-graph]`).
 
 **What it does not reach.** A method's temporary that a `to:do:` or
 `do:` loop's block captures lives in the block's indirection vector, an

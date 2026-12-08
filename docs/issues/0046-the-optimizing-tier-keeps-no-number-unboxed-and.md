@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-11-05
 closed: 2026-12-08
-resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.3%, NBody 51.3% and CD 23.2% faster, the geometric mean 9.62% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
+resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.3%, NBody 51.2% and CD 22.9% faster, the geometric mean 8.64% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
 related: [49, 50, 75, 76]
 ---
@@ -128,7 +128,7 @@ HotSpot's raw spills through its oop maps -- cited above.
 
 ### Resolution
 
-Built on the branch `feature/numbers-unboxed`, `d74eb805` to `a9c97356`,
+Built on the branch `feature/numbers-unboxed`, `d74eb805` to `1a8bf036`,
 to the eight decisions of [execution.md](../design/execution.md), "The
 optimizing JIT", "Numbers", which describes it:
 
@@ -164,29 +164,32 @@ optimizing JIT", "Numbers", which describes it:
   ([issue 220](0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md),
   closed on the same branch).
 - A graph without a `Float64` is left as built and allocated over no
-  float register, after the first measurement found the pass and the
-  float register class costing integer programs 2 to 11% in compile
-  time.
+  float register (`r[vm.machine.float-free-graph]`), after the first
+  measurement found the pass and the float register class costing
+  integer programs 2 to 11% in compile time; the pass's fixed points are
+  carried on from one step to the next rather than found afresh
+  (`liveness::FixedPoint`).
 
 Pinned by `verify::check_representations` after every step of the pass,
 the allocation's replay of raw slots, shadows and marks
 (`metadata::verify_allocation`), the representations' and the
-allocator's unit tests, the loop-entry goldens and
+allocator's unit tests, the passes held to the plain ones they replaced
+(`the_passes_are_the_reference_passes_s`), the loop-entry goldens and
 `tests/number_differential.rs`, 240 generated methods over
 `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed `Float` at the
 representations' bounds, optimized and interpreted.
 
-Measured against `master` at `b0c43152` by the measuring-performance
-protocol, three pinned builds a side, three rounds: Mandelbrot 74.3%,
-NBody 51.3% and CD 23.2% faster, the geometric mean over twenty-five
-sources 9.62% faster. The stage's own compile cost, which first left
-Json 1.2% and Havlak 0.8% slower and CD's representations pass at
-17.8 ms against the graph's 9.2, is removed at its cause: a graph
-without a `Float64` runs no float bookkeeping in its liveness and
-allocation, and the pass walks each block about once (8.2 ms against
-the graph's 8.5). Measured again at `16df53d1`: CD 23.0%, NBody 51.2%
-and Mandelbrot 74.2% faster; Json -0.1% and Havlak +0.4%, both
-intervals holding zero
+Measured at `1a8bf036` against `master` at `b0c43152` by the
+measuring-performance protocol, three pinned builds a side, ten rounds
+in one sitting: Mandelbrot 74.3%, NBody 51.2% and CD 22.9% faster, the
+geometric mean over twenty-five sources 8.64% faster;
+`bench_running_maximum` 2.1% faster; `bench_signal` 2.9%, Bounce and
+Richards 2.1%, Towers 1.0% and `bench_send` 0.7% slower with their
+builds apart, Richards' only over its first iterations and
+`bench_signal`'s still over sixty, its cause not established. CD's
+representations pass, 17.8 ms at `a9c97356` in a sitting of its own,
+took 7.8 ms at `70a3e425` and 5.5 ms at `1a8bf036` against the graph's
+build of 8.5 and 8.6 ms in one sitting
 ([execution.md](../design/execution.md), "What unboxed floats moved").
 
 Left open: NBody's loop temporaries in indirection vectors, until escape

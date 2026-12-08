@@ -261,7 +261,10 @@ range analysis ([issue
 50](issues/0050-the-optimizing-tier-has-no-range-analysis.md)). Left by the
 stages built: [issue
 51](issues/0051-optimized-code-takes-no-immediate-literal-as-an.md) to [issue
-75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md).
+75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md), [issue
+415](issues/0415-optimized-code-computes-every-smallinteger-chain-tagged.md)
+and [issue
+416](issues/0416-the-emitter-and-the-metadata-take-untyped-words-and-program-counters.md).
 
 ## Last, after step 9: whether pointer compression pays
 

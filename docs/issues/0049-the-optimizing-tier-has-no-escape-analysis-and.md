@@ -73,7 +73,7 @@ feature/numbers-unboxed): a method's temporary that a `to:do:` or `do:` loop's
 block captures lives in the block's indirection vector, whose fields hold words,
 so a `Float` stored there is tagged, boxed outside the `SmallFloat64` range, and
 decoded at its next read. NBody's `energy` -- `total` and the deltas the outer
-loop's block captures -- is that case, and NBody, 51.3% faster with the floats
+loop's block captures -- is that case, and NBody, 51.2% faster with the floats
 unboxed, keeps it until the vector is replaced by its values
 ([execution.md](../design/execution.md), "Numbers", "What it does not
 reach").

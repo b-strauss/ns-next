@@ -9839,14 +9839,19 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   without a `Float64` is now left as built and allocated over no float
   register.
 - **What it moved** ([execution.md](design/execution.md), "What unboxed
-  floats moved"), at `a9c97356` against `master`, three builds a side:
-  Mandelbrot 74.3%, NBody 51.3% and CD 23.2% faster, the twenty-five
-  sources' geometric mean 9.62% faster. The compile cost that left Json
-  1.2% and Havlak 0.8% slower is removed at its cause (`16df53d1`): no
-  float bookkeeping in a float-free graph's liveness and allocation, the
-  representations pass walking each block about once -- CD's 17.8 ms
-  down to 8.2 against the graph's 8.5; Json and Havlak now within noise
-  of `master`, CD 23.0%, NBody 51.2% and Mandelbrot 74.2% faster.
+  floats moved"), at `1a8bf036` against `master`, three builds a side,
+  ten rounds in one sitting: Mandelbrot 74.3%, NBody 51.2% and CD 22.9%
+  faster, the twenty-five sources' geometric mean 8.64% faster;
+  `bench_signal` 2.9%, Bounce and Richards 2.1%, Towers 1.0% and
+  `bench_send` 0.7% slower with their builds apart, Richards' only over
+  its first iterations, `bench_signal`'s cause not established. The
+  representations pass's own compile cost was cut in two commits
+  (`16df53d1`, `1a8bf036`): no float bookkeeping in a float-free graph's
+  liveness and allocation, the repair walking a block again only where
+  its inputs changed, and the bindings' fixed point carried on from one
+  step of the pass to the next rather than found afresh -- CD's pass
+  17.8 ms at `a9c97356`, then 7.8 and 5.5 ms against the graph's 8.5
+  and 8.6 ms in one sitting.
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for
