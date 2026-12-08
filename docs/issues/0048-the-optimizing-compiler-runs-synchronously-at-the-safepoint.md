@@ -56,11 +56,12 @@ Learned on 2026-12-08 from road step 9's stage 5 (branch
 feature/numbers-unboxed): the synchronous compile is a pause the program
 pays in full. The stage's first measurement found programs without a
 float 2-11% slower from the representations pass and the float register
-class alone, and CD's representations pass took 17.8 ms beside 8.5 ms to
-build its graph; both were cut on the branch (a graph without a `Float64`
-is left as built, the pass made linear: 8.2 ms on CD), but the pass still
-costs about what the build does on a float graph
-([execution.md](../design/execution.md), "What unboxed floats moved").
+class alone, and CD's representations pass took 17.8 ms in a sitting of
+its own; both were cut on the branch -- a graph without a `Float64` is
+left as built, and the pass follows only what changed in its fixed points
+-- but on CD the pass still takes 5.5 ms beside the 8.5 ms that build its
+graph ([execution.md](../design/execution.md), "What unboxed floats
+moved").
 The thread is where that cost stops being a pause. The stage adds to what
 the thread must not touch: the snapshot tree's `Rc<CompiledCode>` and the
 per-loop-head trap record a compile reads (`JitSlot::entries_trapped`).
