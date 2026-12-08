@@ -92,6 +92,11 @@ pub(crate) enum VerifyError {
     /// The allocation's positions, blocks or interrupt points are not the
     /// graph's, or not the metadata's.
     Unaligned,
+    /// `value` is a `Float64` in a graph said to hold none
+    /// (`Graph::float_free`): the liveness and the allocation, which skip
+    /// the float register class for such a graph, would hold its raw bits
+    /// as a tagged word.
+    FloatInFloatFreeGraph { value: ValueId },
 }
 
 /// How far `represent::choose_representations` has come with a graph,
@@ -314,7 +319,13 @@ fn check_kept(
     let order = super::liveness::block_order(graph);
     let positions = super::liveness::Positions::of_graph(graph, &order);
     let register_count = super::liveness::named_registers(graph);
-    let entries = super::liveness::entry_bindings(graph, &positions, register_count, true);
+    let entries = super::liveness::entry_bindings(
+        graph,
+        &positions,
+        register_count,
+        true,
+        &super::liveness::TopsCache::default(),
+    );
     let words = graph.values.len().div_ceil(64);
     for block_id in &order {
         let index = block_id.index();
@@ -465,6 +476,16 @@ fn check_representations(
             .is_some_and(|definition| definition.representation == Representation::Float64)
     };
     let disagrees = |value: ValueId| Err(VerifyError::RepresentationDisagrees { value });
+    if graph.float_free
+        && let Some(index) = graph
+            .values
+            .iter()
+            .position(|definition| definition.representation == Representation::Float64)
+    {
+        return Err(VerifyError::FloatInFloatFreeGraph {
+            value: ValueId(u32::try_from(index).expect("a value id")),
+        });
+    }
     for (index, block) in graph.blocks.iter().enumerate() {
         if !reachable(index) {
             continue;
@@ -1386,6 +1407,41 @@ mod tests {
                 ValueId(0)
             )),
             Err(VerifyError::RepresentationDisagrees { value: ValueId(0) })
+        );
+    }
+
+    /// A `Float64` in a graph said to hold none is refused, since the
+    /// liveness and the allocation would hold its raw bits as a tagged
+    /// word; the same graph not said to be float-free is accepted.
+    // spec: vm.machine.float-free-graph
+    #[test]
+    fn a_float64_in_a_float_free_graph_is_refused() {
+        use crate::jit::optimizing::graph::Representation;
+        let mut graph = Graph::from_blocks(vec![block(
+            0,
+            vec![
+                Node::FloatConstant {
+                    value: ValueId(0),
+                    bits: 0.5_f64.to_bits(),
+                },
+                Node::FloatToTagged {
+                    program_counter: 0,
+                    value: ValueId(1),
+                    input: ValueId(0),
+                },
+            ],
+            End::Return {
+                value: ValueId(1),
+                register: 0,
+            },
+            vec![],
+        )]);
+        graph.values[0].representation = Representation::Float64;
+        assert_eq!(verify(&graph), Ok(()));
+        graph.float_free = true;
+        assert_eq!(
+            verify(&graph),
+            Err(VerifyError::FloatInFloatFreeGraph { value: ValueId(0) })
         );
     }
 

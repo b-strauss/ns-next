@@ -70,7 +70,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ns_assembler::{FloatRegister, Register};
 
-use super::graph::{BlockId, Graph, Node, ValueId};
+use super::graph::{BlockId, Graph, Node, Representation, ValueId};
 use super::liveness::{
     Binding, Intervals, Positions, Shadow, bind, brought_shadow, copied_shadow, marked_at_frame,
     poll_target, word_of,
@@ -537,6 +537,14 @@ fn allocate_with<const FLOATS: bool>(
     intervals: &Intervals,
     roles: &Roles,
 ) -> Allocation {
+    debug_assert!(
+        FLOATS
+            || graph
+                .values
+                .iter()
+                .all(|value| value.representation != Representation::Float64),
+        "internal: a graph holding a Float64 is allocated over no float register"
+    );
     let (float_allocatable, float_survivors) = if FLOATS {
         (roles.float_allocatable, roles.float_survive_leaf_calls)
     } else {

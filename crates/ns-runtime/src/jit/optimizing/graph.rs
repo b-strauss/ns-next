@@ -1066,34 +1066,69 @@ impl Node {
 impl End {
     /// The blocks the end leads to, each once.
     pub(crate) fn successors(&self) -> Vec<BlockId> {
-        let listed = match self {
-            End::Jump(target) | End::ReturnUnlessNil { next: target, .. } => vec![*target],
+        let mut successors = Vec::new();
+        self.successors_into(&mut successors);
+        successors
+    }
+
+    /// `successors`, appended to `successors`: the block order and the
+    /// bindings' fixed point ask every block's in every pass, so that a
+    /// list of their own for each would be most of their cost.
+    pub(crate) fn successors_into(&self, successors: &mut Vec<BlockId>) {
+        let start = successors.len();
+        let mut add = |block: BlockId| {
+            if !successors[start..].contains(&block) {
+                successors.push(block);
+            }
+        };
+        match self {
+            End::Jump(target) | End::ReturnUnlessNil { next: target, .. } => add(*target),
             End::Branch {
                 if_true,
                 if_false,
                 not_boolean,
                 ..
-            } => [Some(*if_true), Some(*if_false), *not_boolean]
-                .into_iter()
-                .flatten()
-                .collect(),
-            End::Return { .. } | End::Frame | End::Trap { .. } => Vec::new(),
-            End::FrameJump { next, target } => vec![*next, *target],
+            } => {
+                add(*if_true);
+                add(*if_false);
+                if let Some(not_boolean) = not_boolean {
+                    add(*not_boolean);
+                }
+            }
+            End::Return { .. } | End::Frame | End::Trap { .. } => {}
+            End::FrameJump { next, target } => {
+                add(*next);
+                add(*target);
+            }
             End::TypeCase {
                 arms, fall_through, ..
-            } => arms
-                .iter()
-                .map(|(_, block)| *block)
-                .chain(*fall_through)
-                .collect(),
-        };
-        let mut successors = Vec::with_capacity(listed.len());
-        for block in listed {
-            if !successors.contains(&block) {
-                successors.push(block);
+            } => {
+                for (_, block) in arms {
+                    add(*block);
+                }
+                if let Some(fall_through) = fall_through {
+                    add(*fall_through);
+                }
             }
         }
-        successors
+    }
+
+    /// Whether the end leads to `block`.
+    pub(crate) fn leads_to(&self, block: BlockId) -> bool {
+        match self {
+            End::Jump(target) | End::ReturnUnlessNil { next: target, .. } => *target == block,
+            End::Branch {
+                if_true,
+                if_false,
+                not_boolean,
+                ..
+            } => *if_true == block || *if_false == block || *not_boolean == Some(block),
+            End::Return { .. } | End::Frame | End::Trap { .. } => false,
+            End::FrameJump { next, target } => *next == block || *target == block,
+            End::TypeCase {
+                arms, fall_through, ..
+            } => arms.iter().any(|(_, arm)| *arm == block) || *fall_through == Some(block),
+        }
     }
 
     /// The value the end reads, if it reads one, to be replaced.
@@ -1147,15 +1182,22 @@ impl Block {
     /// The blocks control goes to from this one, each once: the end's,
     /// then an integer fast path's fallback.
     pub(crate) fn successors(&self) -> Vec<BlockId> {
-        let mut successors = self.end.successors();
+        let mut successors = Vec::new();
+        self.successors_into(&mut successors);
+        successors
+    }
+
+    /// `successors`, appended to `successors` (`End::successors_into`).
+    pub(crate) fn successors_into(&self, successors: &mut Vec<BlockId>) {
+        let start = successors.len();
+        self.end.successors_into(successors);
         for node in &self.nodes {
             if let Some(fallback) = node.fallback()
-                && !successors.contains(&fallback)
+                && !successors[start..].contains(&fallback)
             {
                 successors.push(fallback);
             }
         }
-        successors
     }
 
     /// Where in this block control leaves for `successor`: past every
@@ -1163,7 +1205,7 @@ impl Block {
     /// integer fast path's fallback does, since the fallback is taken
     /// with the fast path's result unbound. `None` if no edge leads there.
     pub(crate) fn exit_position(&self, successor: BlockId) -> Option<usize> {
-        if self.end.successors().contains(&successor) {
+        if self.end.leads_to(successor) {
             return Some(self.nodes.len());
         }
         self.nodes

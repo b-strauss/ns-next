@@ -1116,7 +1116,7 @@ fn the_held_registers_by_position_are_those_every_value_asked_finds() {
 /// no value in one or in a raw slot, and no raw area -- so that a copy
 /// computing no `Float` pays nothing for the float register class; one
 /// with a `Float64` is allocated over the convention's float registers.
-// spec: vm.machine.float-rows-as-leaf
+// spec: vm.machine.float-free-graph
 #[test]
 fn a_graph_without_a_float_is_allocated_over_no_float_register() {
     use crate::jit::optimizing::Speculation;
