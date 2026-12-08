@@ -9841,8 +9841,12 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
 - **What it moved** ([execution.md](design/execution.md), "What unboxed
   floats moved"), at `a9c97356` against `master`, three builds a side:
   Mandelbrot 74.3%, NBody 51.3% and CD 23.2% faster, the twenty-five
-  sources' geometric mean 9.62% faster; Json 1.2% and Havlak 0.8% slower,
-  the float register class's remaining bookkeeping in the compile.
+  sources' geometric mean 9.62% faster. The compile cost that left Json
+  1.2% and Havlak 0.8% slower is removed at its cause (`16df53d1`): no
+  float bookkeeping in a float-free graph's liveness and allocation, the
+  representations pass walking each block about once -- CD's 17.8 ms
+  down to 8.2 against the graph's 8.5; Json and Havlak now within noise
+  of `master`, CD 23.0%, NBody 51.2% and Mandelbrot 74.2% faster.
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for

@@ -10084,16 +10084,47 @@ allocated over no float register (`a9c97356`; "Numbers", "A copy
 computing no `Float` pays nothing for the representations"). The table
 is the fixed branch's.
 
-What is left is in the table: Json 1.2% and Havlak 0.8% slower, their
-builds apart, the rest within noise. Json's optimizer time over sixteen
-iterations is 3.66 to 3.73 ms on `master` and 3.76 to 3.85 ms on the
-branch, about 3% more, the remaining bookkeeping of the float register
-class in the liveness and the linear scan, which every graph keeps;
-Havlak's `master` measured 263 to 267 ms across the sittings, so its
-0.8% is at the edge of what one sitting separates. A float graph's
-compile is longer still -- CD's representations pass 17.5 ms against
-the graph's 8.9 ms over three iterations -- inside a program it makes
-23% faster.
+What the table left, Json 1.2% and Havlak 0.8% slower and a float
+graph's compile long -- CD's representations pass 17.8 ms against the
+graph's 9.2 ms over three iterations -- was the stage's own cost, and is
+gone (`16df53d1`). A graph without a `Float64` records so once
+(`Graph::float_free`), and its joins and its allocator are instantiated
+without the float register class (`liveness::join_registers`,
+`allocate::allocate_with`); a block's top reads the leftover analysis
+only when a join asks (`liveness::LazyTops`), so that the liveness of
+every graph is cheaper than `master`'s. In the pass the repair walks a
+block again only where a way in or a read it copies changed, over the
+registers a `Float64` can reach (`represent::Tracked`); the frame
+nodes between two points are found over ways in found once, the answer
+kept for a pair of blocks; the tagging of uses passes over a block that
+takes no `Float64` tagged and lays a block in one sweep; and the
+write-backs copy a block only where it needs a conversion. CD's pass,
+by step over three iterations, before and after: the repair 7.80 and
+2.49 ms, the folds 3.07 and 2.32, the tagging of uses 2.18 and 1.14,
+the write-backs 2.29 and 1.75, the phis 0.46 and 0.25 -- 17.8 ms in all
+against 8.2, the graph's build 8.5 ms. What remains of it is the
+bindings' fixed point (`liveness::entry_bindings`), asked afresh after
+each fold, by the tagging of uses and by each round of the write-backs,
+3.3 ms of the 8.2.
+
+Measured again at `16df53d1` against `master` at `b0c43152` by the same
+protocol, Json and Havlak in six rounds and the others in three, each
+row a side's median over its builds and rounds, with a bootstrap 95%
+interval of the ratio:
+
+| Program | `master` (ms) | unboxed (ms) | vs `master` | 95% interval |
+|---|---|---|---|---|
+| `CD` | 302.53 | 232.86 | -23.0% | -23.4 to -22.1% |
+| `DeltaBlue` | 37.39 | 36.71 | -1.8% | -2.6 to +0.6% |
+| `Havlak` | 263.61 | 264.75 | +0.4% | -0.2 to +1.3% |
+| `Json` | 1.19 | 1.19 | -0.1% | -0.7 to +0.8% |
+| `Mandelbrot` | 431.69 | 111.38 | -74.2% | -74.3 to -74.0% |
+| `NBody` | 248.77 | 121.45 | -51.2% | -51.7 to -50.9% |
+| `Richards` | 3.07 | 3.06 | -0.4% | -1.6 to +2.8% |
+
+Json is now within noise of `master`; Havlak's 0.4% is not separated,
+its interval holding zero, `master`'s own builds spreading 261 to 297
+ms across these rounds.
 
 **Not reached** ("Numbers", "What it does not reach"): NBody's `energy`
 and its loops' captured temporaries live in indirection vectors, a word
