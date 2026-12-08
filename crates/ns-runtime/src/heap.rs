@@ -1735,6 +1735,15 @@ fn copy_registers_out(
             }
         }
     }
+    // A mark is no value: every exit of optimized code writes nil over
+    // the marks it leaves (`Heap::clear_shadow_marks`), so no divorce
+    // copies one into a frame object a mirror or the image encoder reads
+    // (`r[vm.machine.float-shadow]`).
+    #[cfg(all(ns_jit, debug_assertions))]
+    debug_assert!(
+        !fields.contains(&Word::NO_SHADOW_BITS),
+        "internal: a divorce copies a shadow's mark into a frame object"
+    );
     fields.iter().any(|word| {
         Word::from_bits(*word)
             .object_offset()
@@ -10247,10 +10256,13 @@ impl<'gc> Heap<'gc> {
     #[cfg(ns_jit)]
     pub(crate) fn clear_shadow_marks(&mut self, activation: ActivationReference) {
         self.check_activation(activation);
-        let base = self.activation_register_base(activation);
-        let count = self.stack.register_count(activation.offset);
-        for index in 0..count {
-            let word_index = base.index as usize + index;
+        let offset = activation.offset as usize;
+        let base = self.activation_register_base(activation).index as usize;
+        // The arguments below the header and the registers above it, never
+        // the header's own words.
+        let registers = (base..offset)
+            .chain(offset + frame_header::COUNT..self.stack.window_end(activation.offset));
+        for word_index in registers {
             if self.stack.frames.committed_word(word_index) == Word::NO_SHADOW_BITS {
                 let nil = self.store(Value::nil()).bits();
                 self.stack.frames.set_word(word_index, nil);
@@ -18877,6 +18889,50 @@ mod tests {
         assert!(
             heap.frame_local(unretained_frame, first_above_header(1))
                 .is_nil()
+        );
+    }
+
+    /// A mark an exit of optimized code leaves in a register no description
+    /// names is written over with `nil` before the frame goes on, so the
+    /// divorce of its reified frame copies no word that is no value into
+    /// the frame object, where a mirror or the image encoder would read it;
+    /// a debug build's divorce refuses a mark.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.float-shadow
+    #[test]
+    fn a_frame_divorced_after_an_exit_holds_no_mark() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Marked");
+        top_level_frame(&mut heap, 2);
+        let activation = heap
+            .push_activation(
+                suspendable_header(class, 1, first_above_header(1) + 1),
+                Arguments::Values(&[Value::small_integer(7)].as_slice()),
+                1,
+            )
+            .expect("the stack holds the frame");
+        let frame = heap.reify(activation);
+        heap.retain_registers(activation);
+        let slot = heap.register_slot(activation.offset, first_above_header(1));
+        heap.stack.frames.set_word(slot, Word::NO_SHADOW_BITS);
+        let mut root = Value::object(heap.frame_object(frame));
+
+        heap.clear_shadow_marks(activation);
+        heap.pop_activation(activation);
+
+        heap.collect_for_test(&mut [&mut root]);
+        let frame = heap
+            .object_frame(root.as_object().expect("an object"))
+            .expect("a frame");
+        assert!(heap.frame_registers_kept(frame));
+        assert_eq!(
+            heap.frame_local(frame, 0).as_small_integer(),
+            Some(7),
+            "a value stays"
+        );
+        assert!(
+            heap.frame_local(frame, first_above_header(1)).is_nil(),
+            "the mark is nil"
         );
     }
 

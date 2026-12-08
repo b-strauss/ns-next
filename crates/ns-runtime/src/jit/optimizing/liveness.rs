@@ -633,15 +633,13 @@ pub(crate) fn join(
     // poll's exit -- whose frame words hold what the interpreter's frame
     // holds: the shadow of every `Float64` the code restores from them, a
     // way in that holds it (`r[vm.machine.float-shadow]`).
-    let switched_in = if block
+    // A block no poll enters has no such way: nothing to meet.
+    let switched_in = block
         .predecessors
         .iter()
         .any(|predecessor| poll_target(graph, *predecessor) == Some(successor))
-    {
-        Shadow::Holds
-    } else {
-        Shadow::None
-    };
+        .then_some(Shadow::Holds);
+    let with_switched_in = |shadow: Shadow| switched_in.map_or(shadow, |entry| shadow.meet(entry));
     let mut joined = vec![Binding::FRAME_WORD; register_count];
     for (register, slot) in joined.iter_mut().enumerate() {
         let nilled = u16::try_from(register).is_ok_and(|register| {
@@ -662,11 +660,10 @@ pub(crate) fn join(
                 .filter_map(|(bindings, input)| {
                     Some(brought_shadow(graph, (*bindings)?[register], *input))
                 });
-            let met = ways
-                .next()
-                .map(|first| ways.fold(first, Shadow::meet))
-                .unwrap_or(Shadow::Holds)
-                .meet(switched_in);
+            let met = with_switched_in(
+                ways.next()
+                    .map_or(Shadow::Holds, |first| ways.fold(first, Shadow::meet)),
+            );
             *slot = if graph.is_float(phi.value) {
                 Binding::dirty(phi.value).with_shadow(if nilled { Shadow::None } else { met })
             } else {
@@ -698,7 +695,7 @@ pub(crate) fn join(
                 Some(value) if graph.is_float(value) => agreed.with_shadow(if nilled {
                     Shadow::None
                 } else {
-                    shadow.meet(switched_in)
+                    with_switched_in(shadow)
                 }),
                 _ => agreed,
             };

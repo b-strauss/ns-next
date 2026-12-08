@@ -851,6 +851,16 @@ impl Allocator<'_> {
                         "internal: a merge holds the shadow of a Float64 every way in holds it of"
                     );
                 } else if assumed.shadow_or_mark && way_holds == Shadow::None {
+                    // A back edge's marks are stored before its poll
+                    // (`marks_before_poll`), where a frame switching in
+                    // has not yet written its word: the edge brings each
+                    // `Float64` the head takes the shadow or the mark of
+                    // bound to the very value, never to another of its
+                    // word, so none is left to store here, past the poll.
+                    assert!(
+                        poll_target(self.graph, predecessor) != Some(merge),
+                        "internal: a back edge brings a Float64 its poll left unmarked"
+                    );
                     moves.push(Move::Mark {
                         register: u16::try_from(register)
                             .expect("internal: a register number fits a u16"),

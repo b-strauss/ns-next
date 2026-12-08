@@ -192,6 +192,12 @@ fn record_raw_floats(
     read: impl Fn(u16) -> u64,
 ) {
     let Some(inlined) = inlined else {
+        // A frame of optimized code whose point no site describes, or one
+        // of baseline code, which holds no mark: cleared all the same,
+        // the exit being cold (`Heap::clear_shadow_marks`).
+        if !mutator.jit.raw_walk.scopes.contains(&offset) {
+            mutator.jit.raw_walk.scopes.push(offset);
+        }
         return;
     };
     for stopped in inlined.chain() {
@@ -850,7 +856,15 @@ pub(crate) fn materialize_at_entry(
     }
     let address = mutator.jit.block.get(BlockWord::ExitCodeAddress.index());
     let installed = mutator.jit.body_of(return_address_of(address))?;
-    let inlined = inlined_at(mutator, &installed, address)?;
+    let Some(inlined) = inlined_at(mutator, &installed, address) else {
+        // An exit of optimized code at a point of its own scope that no
+        // site describes: no register is boxed, but a mark may lie in a
+        // register no description names (`Heap::clear_shadow_marks`).
+        if installed.optimized {
+            mutator.heap.clear_shadow_marks(entry);
+        }
+        return None;
+    };
     let inlined = &inlined;
     let register_base = Heap::register_base_index(mutator.heap.activation_register_base(entry));
     record_innermost_floats(

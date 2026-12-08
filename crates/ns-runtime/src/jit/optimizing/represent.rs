@@ -1974,6 +1974,60 @@ mod tests {
         )
     "};
 
+    /// A merge no poll enters has no way in but its predecessors': a
+    /// tagged phi every way brings its input clean to is clean, and a
+    /// `Float64` every way holds the shadow of holds it there, neither met
+    /// with a poll's entry that does not exist.
+    // spec: vm.machine.float-shadow
+    #[test]
+    fn a_merge_no_poll_enters_keeps_what_every_way_holds() {
+        use crate::jit::optimizing::liveness::{Binding, join, named_registers, poll_target};
+
+        let graph = represented(&tree_of_run(MIXED_MERGE, "pick:with:"));
+        let (merge, phi) = graph
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(index, block)| {
+                let merge = BlockId::of_index(index);
+                let entered_by_a_poll = block
+                    .predecessors
+                    .iter()
+                    .any(|predecessor| poll_target(&graph, *predecessor) == Some(merge));
+                (block.predecessors.len() > 1 && !entered_by_a_poll)
+                    .then(|| block.phis.first().cloned().map(|phi| (merge, phi)))
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("a merge with a phi: {graph:#?}"));
+        let float = (0..graph.values.len())
+            .map(|index| ValueId(u32::try_from(index).expect("a value id fits a u32")))
+            .find(|value| graph.is_float(*value))
+            .expect("a Float64");
+        // One register past every register the graph names, bound to the
+        // `Float64` with its shadow on every way.
+        let spare = named_registers(&graph);
+        let register_count = spare + 1;
+        let ways: Vec<Vec<Binding>> = phi
+            .inputs
+            .iter()
+            .map(|input| {
+                let mut bindings = vec![Binding::FRAME_WORD; register_count];
+                bindings[usize::from(phi.register)] = Binding::clean(*input);
+                bindings[spare] = Binding::clean(float);
+                bindings
+            })
+            .collect();
+        let incoming: Vec<Option<&[Binding]>> =
+            ways.iter().map(|way| Some(way.as_slice())).collect();
+        let joined = join(&graph, merge, &incoming, register_count, (&[], &[]));
+        assert_eq!(
+            joined[usize::from(phi.register)],
+            Binding::clean(phi.value),
+            "{graph:#?}"
+        );
+        assert_eq!(joined[spare], Binding::clean(float), "{graph:#?}");
+    }
+
     /// Where a `SmallInteger` and a `Float64` meet, the phi is tagged:
     /// `0` and `0.0` are two objects of two classes, and the float is
     /// tagged on its way in.

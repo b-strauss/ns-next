@@ -2914,7 +2914,8 @@ entry as a way in whose words hold the shadows, so that a frame
 switching in or going back in keeps the `Float`s it holds. An exit boxes
 a value only where no frame word described among its registers holds
 its shadow, once for every register its raw slot stands for, and writes
-`nil` over every mark left in a register no description names. A
+`nil` over every mark left in a register no description names, in every
+frame it walks, a point no site describes among them. A
 register the collector's pre-pass may nil -- one no instruction reads
 before it writes it -- holds nothing of its value from there on, and
 every other register keeps its shadow: since the code reads a value
@@ -2924,7 +2925,8 @@ holds it after. A debug build asserts that in the allocation and its
 replay (`metadata::verify_allocation`), which also refuses a tagging
 whose source does not hold the shadow or that keeps its word nowhere, a
 mark over a shadow, and an exit that would box a value a register
-described by its frame word holds the shadow of.
+described by its frame word holds the shadow of; and a debug build's
+divorce refuses to copy a mark into a frame object.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
