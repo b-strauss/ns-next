@@ -145,7 +145,7 @@ mod tests {
 
     /// No safe code moves the leaf marker.
     #[test]
-    #[should_panic(expected = "the leaf marker word is the shim's")]
+    #[should_panic(expected = "is written by the entry and the shim alone")]
     fn the_leaf_marker_is_the_shim_s_alone() {
         EntryBlock::new().set(LEAF_MARKER_WORD, 1);
     }
@@ -172,7 +172,7 @@ mod tests {
             return machine_word(address);
         };
         assert_eq!(machine_word(address), None, "before the first leaf call");
-        block.set_marker(leaf_marker as u64);
+        block.set_own(LEAF_MARKER_WORD, leaf_marker as u64);
         // The frames lie as the stack grows, downwards, unless the
         // compiler laid them otherwise, which leaves nothing to check.
         if (leaf_marker as u64) < address && address + 8 <= entry as u64 {

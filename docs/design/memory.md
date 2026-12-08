@@ -2962,7 +2962,11 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   reads at every leaf call, where two thread-local writes measured about
   1% on the programs that call leaves most; `EntryBlock::set` refuses
   that word, so that no safe code moves the bound, and `enter` puts it
-  back for an entry it runs inside of.
+  back for an entry it runs inside of. It refuses the four words `enter`
+  writes too -- the context, the shim, the leaf table and its length --
+  which the shim dereferences, so that writing an entry block's words
+  is sound whoever writes them; the caller's words name what the JIT's
+  own machine code reads, under `CodeZone::enter`'s one trust.
 
 Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
 `map_code` is an `unsafe fn` its safety section does not need, and two

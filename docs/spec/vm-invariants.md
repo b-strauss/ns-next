@@ -3077,7 +3077,10 @@ stack's, machine words' and bump cursor's addresses, the exit stub, the
 site cells, the polymorphic stub and blocks, the global cache's rows and
 mask -- are written only when what they name changes, every such change
 marking the block stale so the next entry writes them all; they name
-only stubs at the zone's base, which never move, and no handle.
+only stubs at the zone's base, which never move, and no handle. The
+words the entry writes and the leaf shim dereferences -- the context,
+the shim, the leaf table and its length -- and the leaf marker are
+written by the entry and the shim alone, every other writer refused.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.invoke`](runtime.md#r-runtime.invoke)

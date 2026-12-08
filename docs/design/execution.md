@@ -15654,9 +15654,13 @@ the baseline JIT's foundation moved" that of the first two.
   one descriptor, so that a commit allocates its pages with `fallocate` and a
   zone the system cannot back fails as a value rather than by `SIGBUS`, on
   every kernel with `memfd`. `CodeZone::enter` calls the entry or the call
-  stub with the platform's C convention, handing it a block of thirty-three
+  stub with the platform's C convention, handing it a block of thirty-five
   words, an `EntryBlock` kept from one entry to the next -- 0 to 3 its own,
-  written at every entry, 4 to 32 the caller's (`jit::stubs::BlockWord`) --
+  written at every entry, 4 to 33 the caller's (`jit::stubs::BlockWord`),
+  34 the running leaf call's marker, which the shim writes; `set`
+  refuses 0 to 3 and 34, which only `enter` and the shim write from what
+  they establish, so that no safe code makes the shim call or dereference
+  a word they did not --
   and the leaf shim calls a Rust function `fn(&mut C, [u64; 3]) -> u64` back,
   from a leaf table that is one constant for the process. Every zone has an
   identity of its own, which a body records
@@ -16805,7 +16809,7 @@ goes on, with no pop and no second reading of the send.
   promotes to a static (`leaves::table`); a return is answered before
   the exit is decoded.
 - **The entry block** (`ns_memory::EntryBlock`;
-  `r[vm.machine.entry-block-current]`): the thirty-three words
+  `r[vm.machine.entry-block-current]`): the thirty-five words
   machine code is entered with are `Cell`s in place outside the
   mutator, which `JitState` holds and keeps from one entry to the next,
   as the machine words are ("The machine words" below, which gives the
