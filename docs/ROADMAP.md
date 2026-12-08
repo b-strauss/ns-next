@@ -222,7 +222,7 @@ what the reviews of stages 3 and 4 left ([issue
 27](issues/0027-a-rarely-taken-path-in-machine-code-costs.md) to [issue
 45](issues/0045-the-jits-third-stage-left-four-smaller-costs.md)).
 
-## Step 9, an optimizing JIT -- stages 1 to 3 and 6 built
+## Step 9, an optimizing JIT -- stages 1 to 3, 5 and 6 built
 
 Strongtalk's and HotSpot's class: hot code recompiled along the receiver types
 the inline caches recorded, with inlining and deoptimization, built to step 7c's
@@ -230,24 +230,26 @@ contract on the feedback, frames, assembler and code zone step 8 left. Designed
 with the user on 2026-11-04 and 2026-11-05 in fourteen decisions and ten stages.
 Built: the foundation (2026-11-06), speculation (2026-11-06 and 2026-11-07),
 inlining (2026-11-07 to 2026-11-09), `Float` in machine code beside them
-(2026-11-09), and the sixth stage, on-stack replacement into optimized code,
-ahead of its turn (2026-12-05 and 2026-12-06). [PROGRESS.md, "The optimizing JIT
+(2026-11-09), the sixth stage, on-stack replacement into optimized code,
+ahead of its turn (2026-12-05 and 2026-12-06), and the fifth, unboxed floats
+(2026-12-08). [PROGRESS.md, "The optimizing JIT
 designed"](PROGRESS.md#the-optimizing-jit-designed-road-step-9-2026-11-05),
 ["first
 stage"](PROGRESS.md#the-optimizing-tiers-foundation-road-step-9s-first-stage-2026-11-06),
 ["second stage"](PROGRESS.md#speculation-road-step-9s-second-stage-2026-11-07),
 ["third stage"](PROGRESS.md#inlining-road-step-9s-third-stage-2026-11-09),
 ["`Float` in machine code"](PROGRESS.md#float-in-machine-code-2026-11-09), ["The
-profile's findings"](PROGRESS.md#the-profiles-findings-2026-12-06);
+profile's findings"](PROGRESS.md#the-profiles-findings-2026-12-06), ["Unboxed
+floats"](PROGRESS.md#unboxed-floats-road-step-9s-fifth-stage-2026-12-08);
 [execution.md](design/execution.md), "The optimizing JIT", "The optimizing
 tier's foundation", "Speculation", "Inlining", "Floats in machine code",
-"On-stack replacement into optimized code".
+"Numbers", "On-stack replacement into optimized code".
 
-Open, in the stages' order: the fourth, inlined frame objects and the non-local
-return into an inlined home, the next ([issue
-3](issues/0003-optimized-code-makes-no-frame-object-for-an.md)); the fifth,
-numbers with the raw area ([issue
-46](issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)); the
+Open, after splitting at a fast path's merge, the next work ([issue
+75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)), in
+the stages' order: the fourth, inlined frame objects and the non-local return
+into an inlined home ([issue
+3](issues/0003-optimized-code-makes-no-frame-object-for-an.md)); the
 seventh, counting at polymorphic and megamorphic sites ([issue
 47](issues/0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md));
 the eighth, the compiler thread ([issue
@@ -263,8 +265,8 @@ stages built: [issue
 
 ## Last, after step 9: whether pointer compression pays
 
-Decided only once the optimizing JIT keeps floats unboxed, which makes the
-comparison fair, from the heap composition of real programs ([issue
+Decided from the heap composition of real programs, a comparison fair since
+the optimizing JIT keeps floats unboxed (2026-12-08) ([issue
 76](issues/0076-whether-pointer-compression-pays-is-unmeasured.md)).
 
 ## Last of all: machine-level experiments

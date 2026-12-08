@@ -49,7 +49,6 @@ copy.
 | [35](0035-the-miss-leaf-counts-an-entry-the-interpreter.md) | The miss leaf counts an entry the interpreter counts again | bug | jit | P2 |
 | [36](0036-the-cells-and-the-application-ids-verification-is.md) | The cells' and the application ids' verification is loose in two places | missing-test | jit | P2 |
 | [41](0041-road-step-8s-third-stage-left-the-overflow.md) | Road step 8's third stage left the overflow depth, transfers, safepoints at compiled pushes and the miss leaf's stack use untested | missing-test | jit | P2 |
-| [46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md) | The optimizing tier keeps no number unboxed and has no raw area | enhancement | jit, memory | P2 |
 | [47](0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md) | Polymorphic and megamorphic sites count no receiver frequencies | enhancement | jit, interpreter | P2 |
 | [48](0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md) | The optimizing compiler runs synchronously at the safepoint, on no thread of its own | enhancement | jit | P2 |
 | [49](0049-the-optimizing-tier-has-no-escape-analysis-and.md) | The optimizing tier has no escape analysis and no late inlining, so a value object is always allocated | enhancement | jit, memory | P2 |

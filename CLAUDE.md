@@ -104,14 +104,23 @@ Rust 1.100.0, edition 2024, seven crates:
   `execution.md`, "The baseline JIT's foundation", "Sends, returns and
   the exit that materializes", "The entry at a send", "Stage 4: closures,
   non-local return, allocation and the barrier", "The code zone"), the
-  optimizing JIT's first three stages and its on-stack replacement
-  beside it (`jit/optimizing/`: a body whose
+  optimizing JIT's first three stages, its unboxed floats and its
+  on-stack replacement (`jit/optimizing/`: a body whose
   budget -- a row per code id in `heap/optimization_budgets.rs`, which
   its baseline code spends through a data word of each copy's -- runs
   out is snapshotted at the next safepoint (`snapshot.rs`), built into
-  an SSA graph (`build.rs`), its values kept in machine registers by a
-  linear scan between interrupt points (`liveness.rs`, `allocate.rs`,
-  `metadata.rs`) and emitted through the baseline's templates
+  an SSA graph (`build.rs`), each value tagged or a raw `Float64`
+  (`represent.rs`: a float operation's `Float` and a constant, a phi
+  whose every input is one, a loop's entry checked once; a graph
+  without one left as built), its values kept in machine registers by a
+  linear scan between interrupt points, a `Float64` in a float register
+  -- every one caller-saved in machine code, the entry stubs saving the
+  host's -- and across an interrupt point in its frame's raw area on
+  the native stack below its return address, its tagged word kept as
+  its shadow in its frame words, which the exit boxes the rest into
+  (`liveness.rs`, `allocate.rs`, `metadata.rs`;
+  `r[vm.machine.raw-area]`, `r[vm.machine.float-shadow]`; `execution.md`,
+  "Numbers") and emitted through the baseline's templates
   (`emit.rs`), installed beside its baseline code, entered at a push or
   a compiled call and left for the baseline code wherever a frame goes
   on mid-body, but for a frame that left at a poll's safepoint, which

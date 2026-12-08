@@ -9795,3 +9795,56 @@ the performance issues the allocating row stubs left.
   faster, the builds apart, the twenty-five sources' geometric mean
   0.52% faster; no other Are We Fast Yet program frees a copy, traps or retires
   differently but CD, one trap more. Issues 412 and 414 are closed.
+
+## Unboxed floats, road step 9's fifth stage (2026-12-08)
+
+Plan: [unboxed-floats](superpowers/plans/2026-12-07-2322-unboxed-floats.md).
+Branch `feature/numbers-unboxed`. Designed with the user on 2026-12-07 in
+seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md),
+"The optimizing JIT", "Numbers"); issue 46 is closed.
+
+- **Every NaN object is the canonical NaN** (decision 7): `Mutator::new_float`
+  and machine code's box write `0x7FF8000000000000` for every NaN, so no tier,
+  platform or libm leaf shows a payload; issue 220 is closed.
+- **The host's float registers saved at the entry into machine code**
+  (decision 4): the entry, call and closure call stubs save Win64's `xmm6` to
+  `xmm15` and AArch64's `d8` to `d15`, so every float register is
+  caller-saved in machine code (`vm.machine.host-float-registers-preserved`);
+  measured at no cost ("What saving the host's float registers moved").
+- **Representations** (decisions 1 to 3): every optimized value tagged or
+  `Float64`, chosen by `represent::choose_representations` -- float
+  operations and `Float` constants define `Float64`s, a phi is one where
+  every input is, a loop's tagged entry input checked once before the loop,
+  a trapped entry recorded per loop so that the next copy leaves it tagged,
+  type-cases on a `Float64` folded, a `Float64` tagged lazily at its first
+  use that needs a word -- each step verified (`verify::check_representations`).
+  `SmallInteger`s stay tagged.
+- **Float registers and the raw area** (decisions 4 to 6): the linear scan's
+  float register class; `Node::FloatOperation` on raw registers; a `Float64`
+  live across an interrupt point kept in its frame's raw area on the native
+  stack below its return address (`vm.machine.raw-area`), the graph repaired
+  where it lives across a frame node; the exit's walk copies each area and
+  boxes its values into the frame words; a poll's entry and the switch at a
+  loop's head decode them again.
+- **The shadow** (decision 8): a `Float64` keeps its tagged word in its
+  frame words, so that no tagging and no exit boxes a `Float` the program
+  has seen twice -- found through a `Float` a `WeakArray` held
+  (`vm.machine.float-shadow`).
+- **Differential tests** (`tests/number_differential.rs`): 240 generated
+  methods over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed
+  `Float` at the representations' bounds, optimized and interpreted.
+- **A copy computing no `Float` pays nothing** for them: the first
+  measurement found integer programs 2 to 11% slower in compile time, the
+  representations pass costing as much as building the graph; a graph
+  without a `Float64` is now left as built and allocated over no float
+  register.
+- **What it moved** ([execution.md](design/execution.md), "What unboxed
+  floats moved"), at `a9c97356` against `master`, three builds a side:
+  Mandelbrot 74.3%, NBody 51.3% and CD 23.2% faster, the twenty-five
+  sources' geometric mean 9.62% faster; Json 1.2% and Havlak 0.8% slower,
+  the float register class's remaining bookkeeping in the compile.
+- **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
+  a value past a fast path's merge with its taken fallback, CD's
+  `index * 3.0` -- the batch's seventh task, dropped with the user for
+  splitting, the next work (issue 75); untagged `SmallInteger` chains
+  (issue 415).

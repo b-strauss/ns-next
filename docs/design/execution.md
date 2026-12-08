@@ -10011,6 +10011,105 @@ of a layout.
 register and whose stubs are unchanged; a count of entries per program,
 which would say how often each paid the saves.
 
+### What unboxed floats moved
+
+**Measured 2026-12-08, the branch `feature/numbers-unboxed` at
+`a9c97356` against `master` at `b0c43152`**, the optimizing tier's
+fifth stage ("The optimizing JIT", "Numbers"). By the protocol of "What
+removing the re-entries moved": on the Core Ultra 9 285K, three pinned
+release builds a side with debug information, `-p ns-cli`, the block and
+code-zone layouts a, b and c, the embedded shipped code current in both
+trees; `vm::run` spans 45.0, 48.2 and 52.0 KB on both sides with 459
+calls, and no build has a `run_stretch` or a `vm::run` closure of its
+own. Three rounds in one sitting, the order of the binaries rotated each
+round, every process held to the eight performance cores (the mask
+`0xC03C03`) from its start; `--iterations 3` for CD, Havlak, Mandelbrot,
+NBody and DeltaBlue and `--iterations 8` for the rest. Each cell is a
+side's medians per build pooled by geometric mean, in milliseconds.
+
+| Program | `master` (ms) | `master`'s builds | unboxed (ms) | builds | vs `master` | separated |
+|---|---|---|---|---|---|---|
+| `Bounce` | 0.078 | 0.076–0.080 | 0.077 | 0.076–0.077 | -1.4% | no |
+| `CD` | 302.758 | 302.677–302.859 | 232.604 | 231.364–233.759 | -23.2% | faster |
+| `DeltaBlue` | 36.879 | 36.798–37.002 | 36.596 | 36.477–36.675 | -0.8% | faster |
+| `DeltaBlueTon80` | 1.225 | 1.210–1.234 | 1.237 | 1.228–1.245 | +1.0% | no |
+| `Havlak` | 263.102 | 262.394–263.714 | 265.237 | 263.765–266.586 | +0.8% | slower |
+| `Json` | 1.183 | 1.179–1.190 | 1.198 | 1.191–1.202 | +1.2% | slower |
+| `List` | 0.057 | 0.056–0.057 | 0.057 | 0.057–0.058 | +1.1% | no |
+| `Mandelbrot` | 431.010 | 430.789–431.247 | 110.911 | 110.614–111.419 | -74.3% | faster |
+| `NBody` | 248.840 | 247.954–250.532 | 121.286 | 120.873–121.940 | -51.3% | faster |
+| `Permute` | 0.070 | 0.070–0.070 | 0.069 | 0.068–0.071 | -1.4% | no |
+| `Queens` | 0.071 | 0.069–0.071 | 0.071 | 0.071–0.072 | +0.9% | no |
+| `Richards` | 3.033 | 3.001–3.097 | 3.074 | 3.022–3.130 | +1.4% | no |
+| `RichardsTon80` | 0.437 | 0.434–0.442 | 0.442 | 0.437–0.449 | +1.1% | no |
+| `Sieve` | 0.095 | 0.093–0.098 | 0.094 | 0.092–0.096 | -0.6% | no |
+| `Storage` | 0.141 | 0.140–0.142 | 0.142 | 0.138–0.145 | +0.7% | no |
+| `Towers` | 0.099 | 0.099–0.100 | 0.099 | 0.099–0.099 | -0.1% | no |
+| `bench_block` | 0.274 | 0.268–0.278 | 0.274 | 0.271–0.276 | +0.1% | no |
+| `bench_block_loop` | 1.500 | 1.499–1.501 | 1.503 | 1.499–1.507 | +0.2% | no |
+| `bench_loop` | 0.082 | 0.080–0.085 | 0.081 | 0.079–0.084 | -0.5% | no |
+| `bench_megamorphic` | 0.255 | 0.252–0.259 | 0.253 | 0.250–0.257 | -0.8% | no |
+| `bench_recursion` | 0.564 | 0.488–0.616 | 0.480 | 0.465–0.490 | -14.9% | no |
+| `bench_running_maximum` | 4.283 | 4.233–4.363 | 4.180 | 4.135–4.231 | -2.4% | faster |
+| `bench_send` | 0.079 | 0.078–0.080 | 0.076 | 0.074–0.078 | -2.8% | no |
+| `bench_signal` | 18.001 | 17.396–18.917 | 17.961 | 17.870–18.038 | -0.2% | no |
+| `bench_while` | 3.236 | 3.146–3.425 | 3.239 | 3.150–3.424 | +0.1% | no |
+
+The geometric mean over the twenty-five sources is -9.62%, the builds
+1.213, 1.214 and 1.218 against `master`'s 1.344, 1.329 and 1.360.
+Mandelbrot is 74.3% faster, NBody 51.3% and CD 23.2%, every build apart:
+their loops compute in float registers, a `Float` tagged only where a
+slot, an array or an indirection vector takes its word.
+`bench_recursion` is bimodal, as "What floats in machine code moved"
+found, and `bench_running_maximum` and DeltaBlue move by 2% and less,
+within a layout's spread.
+
+**The compile time, found and fixed.** The first sitting, at
+`7211296f`, had every integer program that compiles through most of its
+run slower, its builds apart: DeltaBlueTon80 10.8%, Json 9.3%,
+RichardsTon80 5.8%, DeltaBlue 3.3%, Queens 2.4%, `bench_block_loop` 1.6%
+and Havlak 0.9%. The JIT's counts were the same on both sides -- the
+same bodies compiled, the same copies, exits and traps -- and the
+optimizer's time was 47 to 49% longer (Json's 3.17 against 4.66 ms over
+sixteen iterations, DeltaBlueTon80's 4.32 against 6.43 ms), which
+`ns-next bench` times, since every run assembles a fresh application
+and compiles on. Timing each pass showed the representations pass
+costing as much as building the graph in a graph without a single
+`Float64` -- its fixpoint, its tagged uses and its write-backs walking
+every block and register -- and the allocation's intervals 26 to 37%
+and its linear scan 44 to 50% longer, over float registers no value
+took and shadows no value had. Since every `Float64` begins at a node
+the pass marks, a graph without one is now left as it was built and
+allocated over no float register (`a9c97356`; "Numbers", "A copy
+computing no `Float` pays nothing for the representations"). The table
+is the fixed branch's.
+
+What is left is in the table: Json 1.2% and Havlak 0.8% slower, their
+builds apart, the rest within noise. Json's optimizer time over sixteen
+iterations is 3.66 to 3.73 ms on `master` and 3.76 to 3.85 ms on the
+branch, about 3% more, the remaining bookkeeping of the float register
+class in the liveness and the linear scan, which every graph keeps;
+Havlak's `master` measured 263 to 267 ms across the sittings, so its
+0.8% is at the edge of what one sitting separates. A float graph's
+compile is longer still -- CD's representations pass 17.5 ms against
+the graph's 8.9 ms over three iterations -- inside a program it makes
+23% faster.
+
+**Not reached** ("Numbers", "What it does not reach"): NBody's `energy`
+and its loops' captured temporaries live in indirection vectors, a word
+each, until escape analysis
+([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md));
+CD's `index * 3.0`, a mixed `IntegerBinary` past its fast path's merge,
+is boxed at the merge until splitting
+([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)).
+
+**Not covered**: AArch64, which runs under QEMU only, and Linux x64,
+whose System V convention preserves no float register across a leaf's
+call, where Win64 keeps ten of the thirteen the allocator takes, so
+that a `Float64` live across a leaf call is kept in its raw slot there;
+the programs' share of time in compiling,
+which `ns-next bench` does not separate from running.
+
 ### What Rust 1.100.0 moved
 
 The branch that raised the toolchain from 1.98.0 to 1.100.0 (LLVM 22 to
@@ -12480,11 +12579,11 @@ is 1.34% faster than before the leftover analysis with no program slower
 
 **Partial:** hot code runs as machine code. The baseline tier is built
 (road step 8) and the optimizing tier designed ("The optimizing JIT"
-below), its first three stages and its sixth built ("The optimizing
-tier's foundation", "Speculation", "Inlining", "On-stack replacement
-into optimized code"), its other stages issues of their own
+below), its first three stages, its fifth and its sixth built ("The
+optimizing tier's foundation", "Speculation", "Inlining", "Numbers",
+"On-stack replacement into optimized code"), its other stages issues of
+their own
 ([issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md),
-[issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
 [issue 47](../issues/0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md),
 [issue 48](../issues/0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md),
 [issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md),
@@ -12590,11 +12689,11 @@ the user on 2026-11-07). It says where a compiled frame lives, how
 control passes between interpreted and compiled code, when a compiled
 frame becomes interpreted ones and back, and what each observer of an
 activation may assume. The baseline JIT and the optimizing tier's first
-three stages are built to it ("The baseline JIT's foundation", "The
-optimizing tier's foundation", "Speculation", "Inlining"); what is not
-built yet is said where it stands: the raw area (the optimizing tier's
-stage 5, [issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)),
-a frame object for an inlined activation and the non-local return into
+three stages, its fifth and its sixth are built to it ("The baseline
+JIT's foundation", "The optimizing tier's foundation", "Speculation",
+"Inlining", "Numbers", "On-stack replacement into optimized code"), the
+raw area among them; what is not built yet is said where it stands: a
+frame object for an inlined activation and the non-local return into
 an inlined home (stage 4,
 [issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md)). A frame stopped at a
 poll of optimized code is deoptimized on demand in every JIT build: the
@@ -12676,8 +12775,8 @@ section are to the generated C under
   return addresses"). It holds only the return addresses of the
   compiled frames above the run loop's latest entry into machine code,
   and the frame's own base register addresses the activation stack;
-  stage 5 of the optimizing tier adds each optimized frame's raw area
-  below its return address (below; not built).
+  an optimized frame that keeps a `Float64` across an interrupt point
+  has its raw area below its return address (below).
 - **Machine code holds no handle** (`r[vm.machine.code-holds-no-handle]`),
   as compiled code holds none today
   ([compiler.md](compiler.md), "Readers of compiled code take the
@@ -12692,9 +12791,10 @@ section are to the generated C under
   its sender's plus the send's `argument_base`. At every interrupt
   point every scope's words are the interpreter's -- but a register
   holding an unboxed float, whose word the metadata describe as a raw
-  value in a register or the raw area, and which the exit writes before
-  anything reads the frame (stage 5, not built; "Numbers", under "The
-  optimizing JIT"); its receiver and
+  value in a register or the raw area -- or as its frame word where that
+  word holds the value's shadow -- and which the exit writes before
+  anything reads the frame ("Numbers", under "The optimizing JIT"); its
+  receiver and
   current class are written back like registers, and the exit writes
   every other header word of each inlined scope, so that nothing is
   rebuilt, copied or deoptimized lazily ("Inlining", "Inlined scopes in
@@ -12702,8 +12802,8 @@ section are to the generated C under
 - **Optimized code may declare a raw area** on the native stack, below
   its return address, a number of words fixed per code -- not per
   program counter -- that its prologue reserves and its epilogue gives
-  back (decided with the user on 2026-12-07; not built, stage 5,
-  [issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)).
+  back (decided with the user on 2026-12-07, built with stage 5 on
+  2026-12-08; `r[vm.machine.raw-area]`).
   An unboxed float then lives across a send without being tagged or
   boxed; with only tagged spills, a float outside the `SmallFloat64`
   range kept across a call in a hot loop would allocate a box on every
@@ -12717,8 +12817,8 @@ section are to the generated C under
   argument slots and covers every word above them. Maglev spills its
   untagged values to the machine stack beside its tagged ones
   (`maglev/maglev-regalloc.cc:222-256`), HotSpot its raw ones through its
-  oop maps. Baseline code declares none, and optimized code none until
-  its stage 5 unboxes a number.
+  oop maps. Baseline code declares none, and optimized code one only
+  where a `Float64` lives across an interrupt point.
 
 ### The exit materializes
 
@@ -12929,11 +13029,13 @@ sees.
   word the exit writes from the scope's code and the call it is inlined
   at. Strongtalk's `NameDesc` kinds are the model (`code/nameDesc.hpp`);
   a value it cannot recover becomes nil too (`runtime/vframe.cpp:525-529`).
-  Not built: a constant, an indirection vector or a box to materialize,
-  which only a value held outside its frame word across an interrupt
-  point needs -- an unboxed number (stage 5) or an object escape
-  analysis left virtual (stage 9). Baseline code needs none of this: its
-  registers are the frame's words.
+  An unboxed `Float64` held outside its frame word across an interrupt
+  point is described as a raw value in a float register or a raw slot,
+  and the exit boxes it into its frame words, reusing the value's
+  shadow where a word holds it ("Numbers", decisions 5 and 8). Not
+  built: a constant, an indirection vector or an object escape analysis
+  left virtual to materialize (stage 9). Baseline code needs none of
+  this: its registers are the frame's words.
 - **Invalidation follows what a copy relied on**
   (`r[vm.machine.stale-copies-freed]`), the dependency keys of
   [liveness-and-reflection.md](liveness-and-reflection.md), "Caches and
@@ -13074,8 +13176,8 @@ The shape was decided with the road step's design (2026-11-04 and
   reading the feedback as it goes. Each node emits its own code through
   the macro assembler's idioms, with no instruction selection, and a
   linear-scan allocator, Maglev's `StraightForwardRegisterAllocator`'s
-  kind, gives every value a register or its frame word, and a place in the raw
-  area once stage 5 unboxes a number. Rejected: a sea of nodes, which V8 left for a control-flow graph
+  kind, gives every value a register or its frame word, and a `Float64`
+  a float register or a place in the raw area ("Numbers"). Rejected: a sea of nodes, which V8 left for a control-flow graph
   in Turboshaft because nearly every operation sits on an effect chain,
   graphs are hard to debug and compile slowly
   (`compiler/why-cfg.md:14-24` of the design documents), all truer of Newspeak, where nearly
@@ -14008,7 +14110,8 @@ mixed ones only for a `SmallInteger`'s arm (`plan::expressed`) --
 tagged in and out, a result outside the `SmallFloat64` range boxed in
 eden, emitted by the very code the baseline's row stubs run
 (`floats::emit`), declining to a trap where the row's leaf decides --
-stage 5 unboxes it; `Array`'s and `ByteArray`'s `at:` and `at:put:`
+its operands and its `Float` answer raw where the representations pass
+made them `Float64`s ("Numbers"); `Array`'s and `ByteArray`'s `at:` and `at:put:`
 (`Node::IndexedLoad`, `Node::IndexedStore`), their bounds and kinds
 checked by traps; and a String's `at:` (`LoadKind::CodePoint`, a load
 no store can name) and an `Array`'s and a String's `size`
@@ -14640,9 +14743,10 @@ caches recorded, into optimized machine code that inlines sends and
 deoptimizes when a speculation fails. Road step 9, designed with the user
 on 2026-11-04 and 2026-11-05 in fourteen decisions, built to the contract
 above. Its first three stages, the foundation, speculation and inlining,
-and its sixth, on-stack replacement into optimized code, are built ("The
-optimizing tier's foundation", "Speculation", "Inlining" and "On-stack
-replacement into optimized code" above); each part below says what of it
+its fifth, unboxed floats, and its sixth, on-stack replacement into
+optimized code, are built ("The optimizing tier's foundation",
+"Speculation", "Inlining" and "On-stack replacement into optimized code"
+above, "Numbers" below); each part below says what of it
 is built, and its `Open:` paragraph names the issues that hold the rest
 of the design. Strongtalk's citations are to `prior-art/strongtalk/vm/`, HotSpot's to
 `prior-art/jdk/src/hotspot/share/`, V8's to `prior-art/v8/src/` but for
@@ -14735,17 +14839,37 @@ with their home ("Inlining" above).
 
 ### Numbers
 
-The float operations themselves are built: `floats::emit` computes every
-float row machine code takes, tagged in and out, for the baseline's row
-stubs and the third stage's `Node::FloatOperation` ("Floats in machine
-code"); no number is kept unboxed yet. Stage 5 keeps floats unboxed,
+**Built:** optimized code keeps a `Float` unboxed, a raw double in a
+float register between interrupt points and in its frame's raw area
+across them, and tags it only where a use needs its word. Stage 5,
 designed with the user on 2026-12-07 in seven decisions, after reading
 Maglev, Turbofan, HotSpot's C1 and C2, Cog's Sista and Oil cogits,
-Strongtalk, Eastasia and Eurasia for it, and an eighth on 2026-12-08;
-not built
-([issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)).
-Oil's citations are to
+Strongtalk, Eastasia and Eurasia for it, and an eighth on 2026-12-08,
+built on 2026-12-08 on the branch `feature/numbers-unboxed` and measured
+in "What unboxed floats moved"
+([issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
+closed). The float operations themselves are the third stage's:
+`floats::emit_with` computes every float row machine code takes for the
+baseline's row stubs, tagged in and out, and for `Node::FloatOperation`,
+whose operands and `Float` answer are raw where they are `Float64`s
+("Floats in machine code"). Oil's citations are to
 `prior-art/opensmalltalk-vm/src/spur64.oil/cogitX64SysV.c`.
+
+What the building changed of the design: decision 5's graph lets no
+value live across a frame node, so the representations pass repairs it
+for a `Float64` kept there (decision 5, second paragraph, decided with
+the user on 2026-12-08); a loop's entry check that traps is recorded on
+the body by the loop's head, so that the recompile leaves that loop's
+phis tagged rather than retire every version (decision 3); a `Float64`
+keeps its tagged word as its shadow, so that no tagging and no exit
+boxes it twice (decision 8, the eighth decision, from a `Float` a
+`WeakArray` held); and the batch's seventh task, which was to give an
+`IntegerBinary` with a mixed operation a known kind past its merge
+([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)),
+was dropped with the user on 2026-12-08: its cause is the merge of a
+fast path with its taken fallback, which a splitting stage of its own
+solves for every node after such a merge (below, and
+[OPEN-WORK.md](../OPEN-WORK.md), "Next").
 
 1. **Two representations: tagged and `Float64`.** A `SmallInteger`
    stays tagged in optimized code: on the 61-bit encoding the tagged
@@ -15033,21 +15157,53 @@ Oil's citations are to
    second box of the same double) and keeping the shadow in a machine
    register, which a frame node's collection would leave stale.
 
-A mixed `IntegerBinary` answers no known kind past its merge, as every
-fast path's merge with its taken fallback does; that is not the stage's
-to change but splitting's, a stage of its own after it
-([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md));
-`r[vm.machine.float-rows-as-leaf]`, which keeps a double inside a node,
-becomes the rule of where a `Float64` lives; and the verification the
-design asked for comes with it: the representations verified after
-every pass, the metadata's raw values replayed against the interpreter
-as the frame words are, and differential tests over `SmallInteger`,
-`LargeInteger`, `SmallFloat64` and boxed `Float` at the 61-bit, 64-bit
-and `SmallFloat64` bounds, optimized and interpreted.
+**A copy computing no `Float` pays nothing for the representations.**
+Every `Float64` begins at a node the pass marks first -- a float
+operation that answers a `Float`, a `Float` constant -- so a graph
+without one is left as it was built (`choose_representations`), its
+liveness meets no shadow (`liveness::join`'s `floats`), its frame nodes
+keep no register (`bind`), and it is allocated over no float register,
+with no raw area (`allocate`; `Graph::holds_float64`). Measured, the
+pass cost as much as building the graph in every compile of an integer
+program, and the allocation a quarter more, which made the Are We Fast
+Yet programs that compile through most of their runs 2 to 11% slower
+until the graph without a `Float64` skipped them ("What unboxed floats
+moved").
 
-Open: [issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
-the optimizing tier keeps no number unboxed and has no raw area;
-[issue 415](../issues/0415-optimized-code-computes-every-smallinteger-chain-tagged.md),
+**What it does not reach.** A method's temporary that a `to:do:` or
+`do:` loop's block captures lives in the block's indirection vector, an
+object whose fields hold words, so NBody's `energy` -- its `total` and
+its deltas, the outer loop's block's captures -- tags each value it
+stores there, boxed where it is no `SmallFloat64`, and decodes it again
+at the next read, until escape analysis replaces the vector by its
+values ([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md));
+the conversions within one expression are what the stage saves there.
+A `Float` stored into a slot or an array is that object's word, as
+NBody's positions and velocities are at every step. And a value that
+reaches a node only past the merge of a fast path with its taken
+fallback is of no known kind there: CD's `index * 3.0`, an
+`IntegerBinary` whose mixed operation answers a `Float` on its
+fallback's way and a `SmallInteger` on the fast path's, is no `Float64`
+(decision 2), its `Float` boxed in eden and decoded by the next float
+operation. Splitting the steps after such a merge per way in, a stage
+of its own, gives each way its kind
+([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)).
+
+**Verification.** `r[vm.machine.float-rows-as-leaf]`, which kept a
+double inside a node, is the rule of where a `Float64` lives -- a float
+register or a raw slot (`r[vm.machine.raw-area]`), never a frame word or
+a field -- and `r[vm.machine.float-shadow]` the rule of its tagged word.
+`verify::check_representations` holds the graph to its representations
+after every step of the pass; the allocation's replay
+(`metadata::verify_allocation`) holds the raw slots, the float registers,
+the shadows and the marks at every interrupt point; and
+`tests/number_differential.rs` runs 240 methods of generated arithmetic
+over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed `Float` at
+the 61-bit, 64-bit and `SmallFloat64` bounds, optimized and interpreted,
+the printed lines compared, 40 of them storing into a `WeakArray` the
+float the frame goes on holding.
+
+Open: [issue 415](../issues/0415-optimized-code-computes-every-smallinteger-chain-tagged.md),
 optimized code computes every `SmallInteger` chain tagged.
 
 ### Closures, frames and non-local return in inlined scopes
@@ -15137,8 +15293,13 @@ the next:
    its limits ("What inlining moved").
 4. **Inlined frame objects** and the non-local return into an inlined
    home ([issue 3](../issues/0003-optimized-code-makes-no-frame-object-for-an.md)).
-5. **Numbers**
-   ([issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)).
+5. **Numbers**, built ("Numbers" above): `Float` values unboxed in
+   float registers between interrupt points and in the raw area across
+   them, each `Float64` keeping its tagged word as its shadow, a loop's
+   entry checked against its phis' kinds, the allocator's float register
+   class, the exit that boxes into the frame words, and the
+   differential tests. It measured what unboxed floats move ("What
+   unboxed floats moved").
 6. **On-stack replacement into optimized code**, built ("On-stack
    replacement into optimized code" above): the normal copy entered at
    a poll's entry by a frame that never left it, after the check of the
@@ -17013,8 +17174,13 @@ goldens under
   moved"). `asFloat` and `Number`'s `/` are float operations taken only
   for a `SmallInteger` arm (`plan::expressed`): `Number`'s `/` is every
   number's whose class does not override it, and any other receiver's
-  would always decline. Stage 5 makes the node's ends conversions to
-  and from a raw `Float64` ("The optimizing JIT", "Numbers").
+  would always decline. In optimized code the node's ends are
+  conversions to and from a raw `Float64`: an operand the
+  representations pass made a `Float64` is read raw from its float
+  register (`FloatInput::Raw`), and an answer that is a `Float` is left
+  raw in one (`FloatAnswer::Raw`), never boxed and so never declining
+  for a full eden, until a use needs its word (`floats::emit_with`; "The
+  optimizing JIT", "Numbers").
 - **A result outside the `SmallFloat64` range is boxed inline in
   eden.** `MacroAssembler::float_result` encodes a double the range
   holds as `Value::small_float` does (`tag_float`: rotated left by one,

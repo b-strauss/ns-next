@@ -3,8 +3,10 @@ title: "The optimizing tier keeps no number unboxed and has no raw area"
 kind: enhancement
 areas: [jit, memory]
 priority: P2
-status: open
+status: closed
 opened: 2026-11-05
+closed: 2026-12-08
+resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.3%, NBody 51.3% and CD 23.2% faster, the geometric mean 9.62% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
 related: [49, 50, 75, 76]
 ---
@@ -123,3 +125,102 @@ HotSpot's raw spills through its oop maps -- cited above.
   a compiled frame lives", "Optimized frames"
 - [execution.md](../design/execution.md), "Floats in machine code"
 - `jit/floats.rs`, `Node::FloatOperation`
+
+### Resolution
+
+Built on the branch `feature/numbers-unboxed`, `d74eb805` to `a9c97356`,
+to the eight decisions of [execution.md](../design/execution.md), "The
+optimizing JIT", "Numbers", which describes it:
+
+- Every optimized value has a representation, tagged or `Float64`
+  (`graph.rs`), chosen by `represent::choose_representations`: a float
+  operation that answers a `Float` and a `Float` constant define a
+  `Float64`, a phi is one where every input is -- a loop's proven
+  optimistically, its tagged entry input converted and checked once
+  before the loop, a trapped entry recorded on the body
+  (`JitSlot::entries_trapped`) so that the next compile leaves that
+  loop's phis tagged -- and a type-case on a `Float64` folds to its
+  `Float` arm; a `Float64` is tagged lazily, at the first use that needs
+  a word. A `Float64` kept in a register across a frame node the node
+  cannot write is repaired into the graph, its frame reads replaced by
+  the value with Braun et al.'s phis. `SmallInteger`s stay tagged ([issue
+  415](0415-optimized-code-computes-every-smallinteger-chain-tagged.md)).
+- `Node::FloatOperation` computes on raw float registers
+  (`floats::emit_with`, `FloatInput::Raw`, `FloatAnswer::Raw`).
+- The linear scan has a float register class (`Roles::float_allocatable`,
+  13 on x64, every one caller-saved in machine code since the entry, call
+  and closure call stubs save the host's preserved ones,
+  `r[vm.machine.host-float-registers-preserved]`); a `Float64` live
+  across an interrupt point has a raw slot in the frame's raw area on
+  the native stack below its return address
+  (`r[vm.machine.raw-area]`), whose room the prologue checks, and every
+  way out of the frame gives it back. The exit's walk copies the area,
+  and `materialize_floats` boxes each value into its frame words.
+- A `Float64` keeps its tagged word as its shadow in its frame words,
+  so that no tagging and no exit boxes a `Float` the program has seen
+  twice (`r[vm.machine.float-shadow]`); the poll's entry and the switch
+  into optimized code at a loop's head decode it again.
+- Every NaN a `Float` object holds is the canonical one
+  ([issue 220](0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md),
+  closed on the same branch).
+- A graph without a `Float64` is left as built and allocated over no
+  float register, after the first measurement found the pass and the
+  float register class costing integer programs 2 to 11% in compile
+  time.
+
+Pinned by `verify::check_representations` after every step of the pass,
+the allocation's replay of raw slots, shadows and marks
+(`metadata::verify_allocation`), the representations' and the
+allocator's unit tests, the loop-entry goldens and
+`tests/number_differential.rs`, 240 generated methods over
+`SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed `Float` at the
+representations' bounds, optimized and interpreted.
+
+Measured against `master` at `b0c43152` by the measuring-performance
+protocol, three pinned builds a side, three rounds: Mandelbrot 74.3%,
+NBody 51.3% and CD 23.2% faster, the geometric mean over twenty-five
+sources 9.62% faster; Json 1.2% and Havlak 0.8% slower, builds apart,
+the float register class's remaining bookkeeping in the compile
+([execution.md](../design/execution.md), "What unboxed floats moved").
+
+Left open: NBody's loop temporaries in indirection vectors, until escape
+analysis
+([issue 49](0049-the-optimizing-tier-has-no-escape-analysis-and.md));
+a value past a fast path's merge with its taken fallback, CD's
+`index * 3.0`, until splitting
+([issue 75](0075-an-integerbinary-with-a-mixed-operation-answers-no.md));
+untagged `SmallInteger` chains
+([issue 415](0415-optimized-code-computes-every-smallinteger-chain-tagged.md)).
+
+### Rationale
+
+The design replaced the sketch of 2026-11-05 in seven decisions with the
+user on 2026-12-07 and an eighth on 2026-12-08, after reading Maglev,
+Turbofan, HotSpot's C1 and C2, Cog's Sista and Oil cogits, Strongtalk,
+Eastasia and Eurasia. The sketch's `Int64` representation and its range
+check at tagging were dropped: on the 61-bit encoding the tagged
+operation's overflow flag is already the exact range test, so untagging
+saves at most a shift and costs a range test and a tag at every tagged
+use, as Cog and Strongtalk compute small integers tagged. The raw area
+went to the native stack rather than the activation stack, where a
+callee covers every word above its sender's argument slots, and no
+walker of the activation stack changes. Every float register is made
+caller-saved in machine code by saving the host's preserved ones at the
+entry, HotSpot's call stub on Win64, rather than a callee-saved
+discipline per frame whose exits and cut would restore registers
+through a map. Tagging every live float at each send, Oil's way, was
+rejected for its cost per send and its box per send outside the
+`SmallFloat64` range.
+
+Three things changed in the building, each decided with the user: the
+graph lets no value live across a frame node, so the representations
+pass repairs it for a kept `Float64` rather than have the builder keep
+bindings whose representation it cannot know yet (2026-12-08); a
+trapped loop entry is recorded per loop so that a recompile does not
+retire every version; and the shadow (decision 8, 2026-12-08), from a
+`Float` a `WeakArray` held that optimized code boxed again and let go
+-- identity is observable, so a `Float` the program has seen stays that
+object. The batch's seventh task, a known kind for a mixed
+`IntegerBinary` past its merge, was dropped on 2026-12-08: its cause is
+every fast path's merge with its taken fallback, which splitting solves
+for every node after such a merge, the next work.

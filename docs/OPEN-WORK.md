@@ -122,9 +122,15 @@ sixth stage, on-stack replacement into optimized code, is built ahead of its
 turn (2026-12-05 and 2026-12-06; "On-stack replacement into optimized code"): a
 frame interpreted at a loop's backward jump enters its copy at the poll of the
 loop's head once every fact the code past the poll assumes holds, a reified
-frame the copy's optimized twin ("A reified frame enters the copy's twin").
+frame the copy's optimized twin ("A reified frame enters the copy's twin"). Its
+fifth stage, unboxed floats, is built (2026-12-08; "Numbers"): a `Float64` in a
+float register between interrupt points and in the frame's raw area on the
+native stack across them, tagged only where a use needs its word, its tagged
+word kept as its shadow; measured -9.62% on the geometric mean against
+`master`, Mandelbrot 74.3%, NBody 51.3% and CD 23.2% faster ("What unboxed
+floats moved").
 
-When the work returns to road step 9, its next stage is the **fourth, inlined
+After splitting (above), road step 9's next stage is the **fourth, inlined
 frame objects and the non-local return into an inlined home**, with
 `NS_NEXT_STRESS_INLINED_FRAMES` ("The optimizing JIT", "Closures, frames and
 non-local return in inlined scopes", "Stages"), which lifts the plan's rule that
