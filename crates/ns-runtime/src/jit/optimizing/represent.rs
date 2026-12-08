@@ -51,6 +51,17 @@ use super::verify::{SegmentDominators, Stage, immediate_dominators};
 pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation) {
     represent_floats(graph);
     verified(graph, Stage::PhisPending, "marking the floats");
+    // Every `Float64` begins at a node this marks: a phi is one only where
+    // such a node reaches it, and every later pass converts, keeps or
+    // folds a `Float64`. A graph without one is left as it was built, so
+    // that a copy computing no `Float` pays nothing for the passes' walks
+    // of every block and register, which cost as much as building the
+    // graph (`docs/design/execution.md`, "What unboxed floats moved").
+    if !graph.holds_float64() {
+        graph.representations_chosen = true;
+        verified(graph, Stage::Chosen, "a graph without a float");
+        return;
+    }
     loop {
         loop {
             choose_phi_representations(graph, speculation);
@@ -2019,7 +2030,14 @@ mod tests {
             .collect();
         let incoming: Vec<Option<&[Binding]>> =
             ways.iter().map(|way| Some(way.as_slice())).collect();
-        let joined = join(&graph, merge, &incoming, register_count, (&[], &[]));
+        let joined = join(
+            &graph,
+            merge,
+            &incoming,
+            register_count,
+            (&[], &[]),
+            graph.holds_float64(),
+        );
         assert_eq!(
             joined[usize::from(phi.register)],
             Binding::clean(phi.value),
@@ -2258,6 +2276,32 @@ mod tests {
         assert_eq!(graph.blocks[2].predecessors, vec![BlockId(1), BlockId(3)]);
         assert_eq!(graph.blocks[3].end, End::Jump(BlockId(2)));
         assert!(graph.blocks[4].nodes.is_empty(), "{graph:#?}");
+    }
+
+    /// A graph that computes no `Float` is left as it was built: every
+    /// later pass converts, keeps or folds a `Float64`, and a copy
+    /// computing none pays nothing for their walks
+    /// (`docs/design/execution.md`, "What unboxed floats moved").
+    // spec: vm.machine.float-rows-as-leaf
+    #[test]
+    fn a_graph_without_a_float_is_left_as_built() {
+        let mut unchanged = 0;
+        for tree in inlining_corpus() {
+            for speculation in [Speculation::Traps, Speculation::None] {
+                let plan = plan(&tree, speculation);
+                let built = crate::jit::optimizing::build::build_inlined(&tree, &plan, speculation);
+                let mut represented = built.clone();
+                super::choose_representations(&mut represented, speculation);
+                if represented.holds_float64() {
+                    continue;
+                }
+                let mut expected = built;
+                expected.representations_chosen = true;
+                assert_eq!(represented, expected);
+                unchanged += 1;
+            }
+        }
+        assert!(unchanged > 0, "the corpus holds a graph without a float");
     }
 
     /// Every graph of the inlining corpus verifies with its

@@ -516,18 +516,29 @@ impl Allocation {
 
 /// The allocation of `graph`'s values to `roles.allocatable` over
 /// `intervals`. Every value is placed; none fails to be.
+///
+/// A graph without a `Float64` is allocated over no float register, so
+/// that each position's walk of the float registers, the leaf calls'
+/// and the copies of the state at every way out pass over none: a copy
+/// computing no `Float` pays nothing for the float register class
+/// (`docs/design/execution.md`, "What unboxed floats moved").
 pub(crate) fn allocate(graph: &Graph, intervals: &Intervals, roles: &Roles) -> Allocation {
+    let (float_allocatable, float_survivors) = if graph.holds_float64() {
+        (roles.float_allocatable, roles.float_survive_leaf_calls)
+    } else {
+        (&[][..], 0)
+    };
     let mut allocator = Allocator {
         graph,
         intervals,
         allocatable: roles.allocatable,
         survivors: roles.survive_leaf_calls,
-        float_allocatable: roles.float_allocatable,
-        float_survivors: roles.float_survive_leaf_calls,
+        float_allocatable,
+        float_survivors,
         slot_users: Vec::new(),
         state: State::empty(
             roles.allocatable.len(),
-            roles.float_allocatable.len(),
+            float_allocatable.len(),
             intervals.register_count,
         ),
         exits: BTreeMap::new(),
@@ -539,8 +550,8 @@ pub(crate) fn allocate(graph: &Graph, intervals: &Intervals, roles: &Roles) -> A
             entries: vec![None; graph.blocks.len()],
             allocatable: roles.allocatable,
             survive_leaf_calls: roles.survive_leaf_calls,
-            float_allocatable: roles.float_allocatable,
-            float_survive_leaf_calls: roles.float_survive_leaf_calls,
+            float_allocatable,
+            float_survive_leaf_calls: float_survivors,
             raw_slot_of: vec![None; graph.values.len()],
             raw_slots: 0,
             poll_values: BTreeMap::new(),
@@ -680,9 +691,11 @@ impl Allocator<'_> {
             state
                 .placed
                 .retain(|value, _| intervals.live_at(*value, entry));
-            state
-                .in_slot
-                .retain(|value| intervals.live_at(*value, entry));
+            if !state.in_slot.is_empty() {
+                state
+                    .in_slot
+                    .retain(|value| intervals.live_at(*value, entry));
+            }
             self.state = state;
         } else {
             self.merge(block);
@@ -919,7 +932,12 @@ impl Allocator<'_> {
         // Every `Float64` into its raw slot: a merge's slots are no slot
         // of a value live where its ways leave (`slot_for`), so no store
         // overwrites what another reads.
-        let floats: Vec<ValueId> = entry_floats(self.graph, self.intervals, merge);
+        // Allocated over no float register, the graph holds no `Float64`.
+        let floats: Vec<ValueId> = if self.float_allocatable.is_empty() {
+            Vec::new()
+        } else {
+            entry_floats(self.graph, self.intervals, merge)
+        };
         for value in floats {
             let into = self.allocation.raw_slot_of[value.index()]
                 .expect("internal: a merge's Float64s have their slots");
@@ -960,9 +978,11 @@ impl Allocator<'_> {
         self.state
             .placed
             .retain(|value, _| intervals.live_at(*value, position));
-        self.state
-            .in_slot
-            .retain(|value| intervals.live_at(*value, position));
+        if !self.state.in_slot.is_empty() {
+            self.state
+                .in_slot
+                .retain(|value| intervals.live_at(*value, position));
+        }
     }
 
     /// A register for a value at `free_at`: one empty or whose value is
@@ -1287,6 +1307,10 @@ impl Allocator<'_> {
     /// there and gives it to the others rather than box the value again
     /// (`materialize_floats`; `r[vm.machine.float-shadow]`).
     fn raw_registers(&mut self) -> Vec<(u16, ValueId, u16, bool)> {
+        // Allocated over no float register: no binding is a `Float64`'s.
+        if self.float_allocatable.is_empty() {
+            return Vec::new();
+        }
         let unshadowed: Vec<ValueId> = self
             .state
             .bindings
@@ -1580,13 +1604,18 @@ impl Allocator<'_> {
             );
             self.state.machine.fill(None);
             self.state.floats.fill(None);
-            let living: Vec<ValueId> = self
-                .state
-                .placed
-                .keys()
-                .copied()
-                .filter(|value| intervals.live_at(*value, definition))
-                .collect();
+            // Only a `Float64` lives across the node, and none where the
+            // graph is allocated over no float register.
+            let living: Vec<ValueId> = if self.float_allocatable.is_empty() {
+                Vec::new()
+            } else {
+                self.state
+                    .placed
+                    .keys()
+                    .copied()
+                    .filter(|value| intervals.live_at(*value, definition))
+                    .collect()
+            };
             self.state.placed.clear();
             #[cfg(debug_assertions)]
             let shadowed_before = self.shadowed(&living);

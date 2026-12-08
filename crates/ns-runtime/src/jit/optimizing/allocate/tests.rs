@@ -1111,3 +1111,65 @@ fn the_held_registers_by_position_are_those_every_value_asked_finds() {
     }
     assert!(held > 0, "some register holds a value");
 }
+
+/// A graph without a `Float64` is allocated over no float register --
+/// no value in one or in a raw slot, and no raw area -- so that a copy
+/// computing no `Float` pays nothing for the float register class; one
+/// with a `Float64` is allocated over the convention's float registers.
+// spec: vm.machine.float-rows-as-leaf
+#[test]
+fn a_graph_without_a_float_is_allocated_over_no_float_register() {
+    use crate::jit::optimizing::Speculation;
+    use crate::jit::optimizing::build::build_represented;
+    use crate::jit::optimizing::plan::plan;
+
+    let (mut without, mut with) = (0, 0);
+    let mut trees = crate::jit::optimizing::inlining_corpus();
+    trees.push(crate::jit::optimizing::tree_of_run(
+        indoc::indoc! {"
+            class Sum = () (
+              public run = (
+                | sum ::= 0.0. index ::= 1. |
+                [index <= 10] whileTrue: [
+                  sum:: sum + 0.5.
+                  index:: index + 1.
+                ].
+                ^sum
+              )
+            )
+        "},
+        "run",
+    ));
+    for tree in trees {
+        let graph = build_represented(&tree, &plan(&tree, Speculation::Traps), Speculation::Traps);
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            let roles = Roles::of_abi(abi);
+            let (allocation, described) = allocate_and_describe(&graph, &roles);
+            assert_eq!(verify_allocation(&graph, &allocation, &described), Ok(()));
+            if graph.holds_float64() {
+                assert_eq!(allocation.float_allocatable, roles.float_allocatable);
+                with += 1;
+                continue;
+            }
+            assert!(allocation.float_allocatable.is_empty());
+            assert_eq!(allocation.raw_slots, 0);
+            assert!(
+                allocation
+                    .location_at
+                    .iter()
+                    .flatten()
+                    .all(|(_, location)| !matches!(
+                        location,
+                        Location::FloatRegister(_)
+                            | Location::RawSlot(_)
+                            | Location::ShadowOrRawSlot(_)
+                    ))
+            );
+            without += 1;
+        }
+    }
+    assert!(
+        without > 0 && with > 0,
+        "{without} graphs without a float, {with} with one"
+    );
+}

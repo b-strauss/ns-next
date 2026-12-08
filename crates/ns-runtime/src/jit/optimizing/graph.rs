@@ -1337,6 +1337,14 @@ impl Graph {
         self.values[value.index()].representation
     }
 
+    /// Whether any value is a `Float64`: the passes and the allocation
+    /// spend nothing on the float representation where none is.
+    pub(crate) fn holds_float64(&self) -> bool {
+        self.values
+            .iter()
+            .any(|value| value.representation == Representation::Float64)
+    }
+
     /// Whether `value` is a `Float64`, whose class is `Float`.
     pub(crate) fn is_float(&self, value: ValueId) -> bool {
         self.representation(value) == Representation::Float64
