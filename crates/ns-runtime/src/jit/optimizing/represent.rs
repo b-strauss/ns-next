@@ -29,7 +29,7 @@ use super::graph::{
 };
 use super::liveness::{Binding, block_order};
 use super::snapshot::SnapshotInstruction;
-use super::verify::{SegmentDominators, immediate_dominators};
+use super::verify::{SegmentDominators, Stage, immediate_dominators};
 
 /// Chooses every value's representation in `graph`, built and not yet
 /// allocated: it marks each float operation that answers a `Float` and
@@ -50,25 +50,35 @@ use super::verify::{SegmentDominators, immediate_dominators};
 /// converted where it leaves (`tag_write_backs`).
 pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation) {
     represent_floats(graph);
+    verified(graph, Stage::PhisPending, "marking the floats");
     loop {
         loop {
             choose_phi_representations(graph, speculation);
+            verified(graph, Stage::PhisChosen, "choosing the phis");
             // A fold drops the ways into the arms it leaves, whose inputs may
             // have kept a phi tagged.
             if !fold_float_type_cases(graph) {
                 break;
             }
+            verified(graph, Stage::PhisPending, "folding the type-cases");
         }
         // A read replaced by a `Float64` may make a phi one, or a
         // type-case foldable.
         if graph.reifying || !repair_across_frames(graph) {
             break;
         }
+        verified(graph, Stage::PhisPending, "the repair across frame nodes");
     }
     convert_loop_entries(graph);
     place_values(graph);
+    verified(
+        graph,
+        Stage::EntriesConverted,
+        "converting the loop entries",
+    );
     tag_float_uses(graph);
     place_values(graph);
+    verified(graph, Stage::Chosen, "tagging the uses");
     tag_write_backs(graph);
     place_values(graph);
     graph.representations_chosen = true;
@@ -78,6 +88,16 @@ pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation
         super::verify::verify(graph),
         Ok(()),
         "internal: the represented graph is refused"
+    );
+}
+
+/// Refuses `graph`, in a debug build, where it breaks a rule `verify`
+/// holds it to at `stage`, right after `pass`, the pass that broke it.
+fn verified(graph: &Graph, stage: Stage, pass: &str) {
+    debug_assert_eq!(
+        super::verify::verify_at(graph, stage),
+        Ok(()),
+        "internal: the graph is refused after {pass}"
     );
 }
 

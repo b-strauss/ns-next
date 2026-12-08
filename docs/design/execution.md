@@ -14833,7 +14833,10 @@ Oil's citations are to
    step's instruction again, before which the step's leftover analysis
    holds (`Block::step_starts`), never an instruction already done;
    that exit is no trap, as a float operation's box is not.
-   `verify::check_representations` holds every graph to it. Only the
+   `verify::check_representations` holds every graph to it, in a debug
+   build after each step of the pass at the stage the step leaves the
+   graph in (`verify::Stage`), so that the step that breaks a rule is
+   the one refused. Only the
    tests run the pass until emission reads representations.
 4. **Floats get a register class, every float register caller-saved in
    machine code.** The linear scan allocates `Float64` values in float

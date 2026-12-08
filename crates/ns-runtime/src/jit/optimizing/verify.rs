@@ -88,12 +88,47 @@ pub(crate) enum VerifyError {
     Unaligned,
 }
 
+/// How far `represent::choose_representations` has come with a graph,
+/// which decides what `check_representations` holds its values to: each
+/// pass of it is verified at the stage it leaves the graph in, so that a
+/// pass that breaks a rule is the one refused, not the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// As built: every value is tagged.
+    Built,
+    /// The float operations and the `Float` constants are `Float64`s, the
+    /// phis not chosen yet, or no longer: a fold or the repair changed
+    /// their inputs, and they are chosen again next. A use may still read
+    /// a `Float64` that needs it tagged.
+    PhisPending,
+    /// As `PhisPending`, the phis chosen: a `Float64` phi's every input is
+    /// one, but on a way into a loop from before it, which its entry
+    /// converts, and a tagged phi may take one, tagged on its way later.
+    PhisChosen,
+    /// Every way into a `Float64` phi brings a `Float64`; a use may still
+    /// read one that needs it tagged.
+    EntriesConverted,
+    /// Every value is held as its definition makes it and as each of its
+    /// uses takes it.
+    Chosen,
+}
+
 /// Checks that every value is defined once, every use is dominated by its
 /// definition and reached from it through no frame node, every phi has one
 /// input per predecessor and every block reachable from block 0 ends as its
 /// nodes allow, its edges naming blocks that exist and its predecessors
 /// those with an edge to it.
 pub(crate) fn verify(graph: &Graph) -> Result<(), VerifyError> {
+    let stage = if graph.representations_chosen {
+        Stage::Chosen
+    } else {
+        Stage::Built
+    };
+    verify_at(graph, stage)
+}
+
+/// `verify`, the representations held to what `stage` makes them.
+pub(crate) fn verify_at(graph: &Graph, stage: Stage) -> Result<(), VerifyError> {
     let block_count = graph.blocks.len();
     if block_count == 0 {
         return Ok(());
@@ -196,9 +231,9 @@ pub(crate) fn verify(graph: &Graph) -> Result<(), VerifyError> {
         }
     }
     check_kinds(graph, &reachable)?;
-    check_representations(graph, &reachable)?;
+    check_representations(graph, &reachable, stage)?;
     check_scopes(graph, &reachable)?;
-    let kept = check_kept(graph, &reachable)?;
+    let kept = check_kept(graph, &reachable, stage == Stage::PhisPending)?;
     check_frame_lifetimes(graph, &reachable, &kept)
 }
 
@@ -240,7 +275,17 @@ pub(crate) fn kept_float(
 /// (`represent::keeps`), in a graph that is no twin's.
 type KeptValues = HashMap<(usize, usize), ValueSet>;
 
-fn check_kept(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<KeptValues, VerifyError> {
+/// The values each frame node keeps, each register of its `kept` bound to
+/// a `Float64` the node may keep. Where `stale` says -- after a fold or
+/// the repair, before the repair decides every node's `kept` afresh -- a
+/// register a node keeps that is no longer bound to a `Float64` it may
+/// keep is no error but keeps nothing, so that a use reading past the
+/// node what it no longer keeps is refused as one read across it.
+fn check_kept(
+    graph: &Graph,
+    reachable: &dyn Fn(usize) -> bool,
+    stale: bool,
+) -> Result<KeptValues, VerifyError> {
     let mut kept_values = KeptValues::new();
     let keeps_any = graph.blocks.iter().enumerate().any(|(index, block)| {
         reachable(index)
@@ -272,14 +317,18 @@ fn check_kept(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<KeptVa
                         register: *register,
                         block: *block_id,
                     };
-                    if graph.reifying || !super::represent::keeps(graph, node, *register) {
-                        return Err(amiss);
-                    }
                     let bound = bindings
                         .get(usize::from(*register))
                         .and_then(|binding| binding.value);
-                    match kept_float(graph, &graph.blocks[index], position, *register, bound) {
+                    let float =
+                        if graph.reifying || !super::represent::keeps(graph, node, *register) {
+                            None
+                        } else {
+                            kept_float(graph, &graph.blocks[index], position, *register, bound)
+                        };
+                    match float {
                         Some(value) => insert(&mut values, value),
+                        None if stale => {}
                         None => return Err(amiss),
                     }
                 }
@@ -388,10 +437,12 @@ fn check_kinds(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result<(), V
 /// and is of no known kind; it is read only by a float operation, which
 /// takes either representation, a binding, which emits nothing, the
 /// conversion that tags it and a `Float64` phi. Every other value, and
-/// every other read, is tagged.
+/// every other read, is tagged. A graph the representations pass is still
+/// working on is held to what `stage` says of it.
 fn check_representations(
     graph: &Graph,
     reachable: &dyn Fn(usize) -> bool,
+    stage: Stage,
 ) -> Result<(), VerifyError> {
     let float = |value: ValueId| {
         graph
@@ -405,10 +456,24 @@ fn check_representations(
             continue;
         }
         for phi in &block.phis {
+            let input_disagrees = |(input, predecessor): (&ValueId, &BlockId)| match stage {
+                Stage::Built | Stage::Chosen => float(*input) != float(phi.value),
+                Stage::PhisPending => false,
+                // A tagged phi's `Float64` input is tagged on its way
+                // later; a loop phi's tagged input from before the loop
+                // converted on its way in.
+                Stage::PhisChosen => {
+                    float(phi.value)
+                        && !float(*input)
+                        && !(block.loop_head && predecessor.index() < index)
+                }
+                Stage::EntriesConverted => float(phi.value) && !float(*input),
+            };
             if phi
                 .inputs
                 .iter()
-                .any(|input| float(*input) != float(phi.value))
+                .zip(&block.predecessors)
+                .any(input_disagrees)
                 || (float(phi.value) && graph.kind(phi.value) != ValueKind::Unknown)
             {
                 return disagrees(phi.value);
@@ -418,10 +483,10 @@ fn check_representations(
             if let Some(value) = node.defined() {
                 let founded = match node {
                     Node::FloatOperation { operation, .. } => {
-                        if graph.representations_chosen {
-                            operation.answers_float() == float(value)
-                        } else {
+                        if stage == Stage::Built {
                             !float(value)
+                        } else {
+                            operation.answers_float() == float(value)
                         }
                     }
                     Node::FloatConstant { .. } | Node::TaggedToFloat { .. } => float(value),
@@ -431,16 +496,24 @@ fn check_representations(
                     return disagrees(value);
                 }
             }
+            // Until the uses are tagged, any node but the conversion into a
+            // `Float64` may read one, which a later pass converts for it.
+            let tagged_later = matches!(
+                stage,
+                Stage::PhisPending | Stage::PhisChosen | Stage::EntriesConverted
+            ) && !matches!(node, Node::TaggedToFloat { .. });
             let misread = match node {
                 Node::FloatOperation { .. } | Node::Copy { .. } => None,
                 Node::FloatToTagged { input, .. } => (!float(*input)).then_some(*input),
+                _ if tagged_later => None,
                 _ => node.uses().into_iter().find(|value| float(*value)),
             };
             if let Some(value) = misread {
                 return disagrees(value);
             }
         }
-        if let Some(value) = block.end.uses()
+        if matches!(stage, Stage::Built | Stage::Chosen)
+            && let Some(value) = block.end.uses()
             && float(value)
         {
             return disagrees(value);
