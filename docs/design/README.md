@@ -463,6 +463,12 @@ development machine runs the commit gate and the small targeted groups,
 the CI everything else (below, "The gates in the CI"). The suite is every
 crate's, ns-analyzer's included, whose `disasm` and `inspect` tests guard
 the compiler's output and the image format. The commit gate's step
+`release type check` type-checks the workspace in the profile
+`release-checks`, without debug assertions, so that code under
+`cfg(not(debug_assertions))`, which no debug step compiles, fails at the
+commit rather than in the CI's release checks -- a check, 3 s after a
+Rust edit, where clippy in that profile took 3.7 s and would hold
+release-only dead code in tests to its warnings too. The step
 `issues` (`cargo xtask issues --check`, `xtask/src/issues.rs`) holds the
 issue files to their header, their body's headings and width, every
 fence to a close, their numbers, every link to them and every path to

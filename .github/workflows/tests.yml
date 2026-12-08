@@ -168,6 +168,13 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo xtask gates commit --only lint
 
+      # The workspace type-checked without debug assertions, where code
+      # under `cfg(not(debug_assertions))` compiles, on every platform as
+      # the lint, since what compiles differs by platform.
+      - name: Release type check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: cargo xtask gates commit --only "release type check"
+
       - name: Suite
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # The default profile, run past a failure (`.config/nextest.toml`).

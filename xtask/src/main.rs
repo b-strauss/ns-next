@@ -48,7 +48,7 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
        cargo xtask references
 
 groups (CLAUDE.md, \"The gates\", says when each runs):
-  commit               fmt, clippy, the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, parse-corpus, the plugin's check
+  commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, parse-corpus, the plugin's check
   analyzer             the hints' behaviour oracle (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -618,6 +618,20 @@ fn group(name: &str) -> Option<Vec<Part>> {
                     "--",
                     "-D",
                     "warnings",
+                ],
+            )]),
+            // Code under `cfg(not(debug_assertions))` compiles in no debug
+            // build, so a type check without debug assertions catches the
+            // release-only error the suite cannot: 3 s after a Rust edit,
+            // 0.2 s warm, where clippy in that profile took 3.7 and 1.1 s.
+            Part::Steps(vec![Step::cargo(
+                "release type check",
+                &[
+                    "check",
+                    "--workspace",
+                    "--all-targets",
+                    "--profile",
+                    "release-checks",
                 ],
             )]),
             Part::RecordedSuite,
@@ -2144,7 +2158,10 @@ mod tests {
     #[test]
     fn the_commit_group_checks_the_reach_record() {
         let labels = labels_of(&group("commit").expect("a group")).join(",");
-        assert!(labels.contains("lint,suite,doctests"), "{labels}");
+        assert!(
+            labels.contains("lint,release type check,suite,doctests"),
+            "{labels}"
+        );
     }
 
     /// Every commit builds the specification's book, so that a broken rule,
