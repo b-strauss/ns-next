@@ -36,10 +36,11 @@
 > compacted and frees the code of dead bodies, so a run that keeps
 > compiling does so in a zone of fixed size ("Stage 4: closures, non-local
 > return, allocation and the barrier", "The code zone"). The optimizing
-> JIT is designed in ten stages ("The optimizing JIT") and its
-> first three and its sixth are built, the foundation ("The optimizing
-> tier's foundation"), speculation ("Speculation"), inlining
-> ("Inlining") and on-stack replacement into optimized code:
+> JIT is designed in eleven stages ("The optimizing JIT") and its
+> first three, its fifth and its sixth are built, the foundation ("The
+> optimizing tier's foundation"), speculation ("Speculation"), inlining
+> ("Inlining"), unboxed floats ("Numbers") and on-stack replacement into
+> optimized code:
 > a body whose budget, spent by its baseline code, runs out is
 > snapshotted and compiled at the next safepoint into an SSA
 > graph, its values kept in machine registers by a linear scan between
@@ -62,7 +63,10 @@
 > derived for the poll holds of it ("On-stack replacement into optimized
 > code"), a reified frame its copy's optimized twin, compiled on demand
 > from the plan the copy keeps ("A reified frame enters the copy's
-> twin"). A debugger's breakpoint
+> twin"). A `Float` a copy computes stays a raw double, in a float
+> register between interrupt points and in the frame's raw area across
+> them, its tagged word kept as its shadow, so that the program sees one
+> `Float` where the interpreter makes one ("Numbers"). A debugger's breakpoint
 > patches its body's slots in place: the patch frees the body's machine
 > code and every copy that inlined it, the baseline lowers a patched
 > slot as an exit to the interpreter's `Breakpoint` arm, and the
@@ -12797,9 +12801,10 @@ Each step gets its own design when it comes up.
   `prior-art/newspeak-benchmarks`, a separate suite -- DeltaBlue, Richards,
   Splay, parser combinators and micro-benchmarks -- with Java versions of five of its programs.
   Designed on 2026-11-04 and 2026-11-05: "The optimizing JIT"
-  below, in ten stages, the first three of them and the sixth built
-  ("The optimizing tier's foundation", "Speculation", "Inlining",
-  "On-stack replacement into optimized code").
+  below, in ten stages, and an eleventh decided on 2026-12-08, the
+  first three of them, the fifth and the sixth built ("The optimizing
+  tier's foundation", "Speculation", "Inlining", "Numbers", "On-stack
+  replacement into optimized code").
 
 Steps 1 to 6 of the road give a very good interpreter on a modern object
 representation; road step 8 reaches Cog's class, and road step 9 Strongtalk's and
@@ -13543,6 +13548,44 @@ refusal recorded on its slot (`JitSlot::optimized_refused`), which no
 change of its baseline code's state clears: a recompile of the baseline
 code, after an abandonment or a compaction that freed it, arms a full
 budget, whose spend then parks the row again and requests nothing.
+
+**An internal failure refuses the copy in a release build** (decided with
+the user on 2026-12-08). A check the optimizing pipeline makes of itself
+-- the allocator finding no register and no value to put aside, a value
+it cannot keep across a leaf call, the metadata's replay, any assertion
+of the passes -- stops a debug build where it fails, as every assertion
+does; a build without debug assertions refuses the copy instead
+(`Refusal::Internal`), so that its program runs on in the baseline code
+rather than end for a fault of the JIT's. The compile and the metadata
+it is described by run under a guard (`optimizing::internal_failures`)
+that catches the panic and keeps its report, the check's file and line,
+off the program's standard error; they write nothing but what they own,
+so nothing is half changed, and the install runs outside the guard. The
+refusal takes the path every refusal takes -- `JitSlot::optimized_refused`
+or the copy row's refusal, the budget parked -- and is counted
+(`JitStatistics::internal_refusals`) and traced under `optimize` as
+`refused reason=internal check=<file>:<line>`; a twin's internal failure
+leaves the reified frames in baseline code and is traced alike. HotSpot's
+C2 does the same: a failed check records a failure and the method stays
+interpreted (`Compile::record_failure`,
+`prior-art/jdk/src/hotspot/share/opto/compile.cpp:5317-5335`; the register
+allocator's `record_method_not_compilable("failed spill-split-recycle
+sanity check")`, `opto/chaitin.cpp:569-575`), asserting first in a debug
+build (`opto/gcm.cpp:258-274`); Graal throws a bailout the compiler
+catches (Graal is not among `prior-art/`), and V8 answers a `BailoutReason` for a code generation that
+failed (`prior-art/v8/src/codegen/bailout-reason.h:142-149`, answered by
+`maglev/maglev-compiler.cc:332-339` and
+`compiler/backend/instruction-selector.cc:138-142`). So that a release
+build's refusal never hides a fault, the release checks run their suite
+with `NS_NEXT_INTERNAL_FAILURES_PANIC` set (`cargo xtask gates
+release-checks`), under which such a build panics where a debug build
+does: every test and every program the suite runs, the goldens' and the
+benchmark programs' through the binary among them, holds the compiles to
+no internal refusal. A counter asserted by a test would hold only the
+runs that test makes; the variable holds every run the suite makes, at
+the cost of one read of the environment, once. The benchmarks group
+runs a build with debug assertions, which stops at a failed check
+anyway (`r[vm.machine.internal-failure-refuses]`).
 
 Open: [issue 55](../issues/0055-two-rules-of-optimized-codes-emission-are-not.md),
 two rules of optimized code's emission are not checked by a debug build.
@@ -15413,8 +15456,11 @@ no stress mode switches into optimized code at the first back jump.
 
 ### Stages
 
-Ten, each its own plan, branch, end-of-batch gates and measurement before
-the next:
+Eleven, each its own plan, branch, end-of-batch gates and measurement
+before the next -- the ten designed on 2026-11-04 and 2026-11-05, and
+the eleventh decided on 2026-12-08, after the fifth, the next of them to
+be built, once the grammar's formal model is ([OPEN-WORK](../OPEN-WORK.md),
+"Next"):
 
 1. **The foundation, without speculation**, built ("The optimizing
    tier's foundation" above): the graph, linear scan, the emitters, the
@@ -15462,6 +15508,16 @@ the next:
    ([issue 49](../issues/0049-the-optimizing-tier-has-no-escape-analysis-and.md)).
 10. **Range analysis**
     ([issue 50](../issues/0050-the-optimizing-tier-has-no-range-analysis.md)).
+11. **Splitting at a fast path's merge**
+    ([issue 75](../issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
+    which takes [issue 53](../issues/0053-a-fast-paths-merge-writes-back-and-reloads.md)
+    with it): the steps after a merge where a fast path meets its taken
+    fallback, or a type-case's arms meet, built once per way in up to the
+    next frame node, an outside merge, a loop head or a budget, so that
+    no node after the merge tests again what one way knew; planned with
+    keeping a value and its kind across a send where nothing can write
+    its register, stage 5's repair for raw floats widened to tagged
+    values.
 
 Open: [issue 50](../issues/0050-the-optimizing-tier-has-no-range-analysis.md),
 the optimizing tier has no range analysis.

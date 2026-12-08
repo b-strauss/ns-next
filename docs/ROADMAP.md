@@ -227,7 +227,8 @@ what the reviews of stages 3 and 4 left ([issue
 Strongtalk's and HotSpot's class: hot code recompiled along the receiver types
 the inline caches recorded, with inlining and deoptimization, built to step 7c's
 contract on the feedback, frames, assembler and code zone step 8 left. Designed
-with the user on 2026-11-04 and 2026-11-05 in fourteen decisions and ten stages.
+with the user on 2026-11-04 and 2026-11-05 in fourteen decisions and ten stages,
+and an eleventh, splitting at a fast path's merge, decided on 2026-12-08.
 Built: the foundation (2026-11-06), speculation (2026-11-06 and 2026-11-07),
 inlining (2026-11-07 to 2026-11-09), `Float` in machine code beside them
 (2026-11-09), the sixth stage, on-stack replacement into optimized code,
@@ -245,9 +246,11 @@ floats"](PROGRESS.md#unboxed-floats-road-step-9s-fifth-stage-2026-12-08);
 tier's foundation", "Speculation", "Inlining", "Floats in machine code",
 "Numbers", "On-stack replacement into optimized code".
 
-Open, after splitting at a fast path's merge, the next work ([issue
-75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md)), in
-the stages' order: the fourth, inlined frame objects and the non-local return
+Open, after splitting at a fast path's merge, the eleventh stage, decided
+on 2026-12-08 and the road's next work once the grammar's formal model is
+built ([issue
+75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md);
+[OPEN-WORK.md](OPEN-WORK.md), "Next"), in the stages' order: the fourth, inlined frame objects and the non-local return
 into an inlined home ([issue
 3](issues/0003-optimized-code-makes-no-frame-object-for-an.md)); the
 seventh, counting at polymorphic and megamorphic sites ([issue

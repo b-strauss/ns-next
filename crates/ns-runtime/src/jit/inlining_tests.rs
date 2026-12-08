@@ -3604,3 +3604,86 @@ fn a_reified_frame_whose_twin_was_refused_is_not_sent_again() {
     assert_eq!(statistics.optimized_twins, before.optimized_twins);
     assert!(exits < 10, "not sent at every run-out: {exits} exits");
 }
+
+/// What an optimizing compile's internal failure leaves: the copy refused
+/// as any refusal leaves it, the program running on in its baseline code
+/// with its answer unchanged, the failure counted and traced as a refusal
+/// whose reason is `internal`, naming the check that failed -- here the
+/// test's, which fails every compile under the guard a build without
+/// debug assertions compiles under.
+// spec: vm.machine.internal-failure-refuses
+#[test]
+fn an_optimizing_compile_s_internal_failure_refuses_the_copy() {
+    struct Refusals(std::rc::Rc<std::cell::RefCell<Vec<crate::trace_events::CompileRefusal>>>);
+    impl crate::TraceSink for Refusals {
+        fn event(&mut self, event: &crate::TraceEvent) {
+            if let crate::TraceEventKind::OptimizationRefused { reason, .. } = &event.kind {
+                self.0.borrow_mut().push(*reason);
+            }
+        }
+    }
+    const SUMMING: &str = indoc! {"
+        class Subject = Object new () (
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 1.
+            |
+            [index <= 200000] whileTrue: [
+              sum:: sum + index.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
+        ) : ()
+    "};
+    use crate::trace_events::{TraceCategories, TraceCategory, TraceFilter, TraceSettings};
+    let module = ns_syntax::parse(SUMMING).expect("parse");
+    let resolved = crate::resolve(module, SUMMING.into(), SourceOrigin::File("test.ns".into()))
+        .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_enabled(true);
+    interpreter.set_optimization_budget(5_000);
+    let refusals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default().with(TraceCategory::Optimize),
+            filter: TraceFilter::everything(),
+            printing: crate::trace_events::Printing::default(),
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Refusals(std::rc::Rc::clone(&refusals))),
+    );
+    interpreter.enter(|mutator| mutator.jit.fail_optimizing_compiles = true);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let before = interpreter.jit_statistics();
+    let answer = expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let statistics = interpreter.jit_statistics();
+    let answer = interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        crate::ValueKind::SmallInteger(integer) => integer,
+        _ => panic!("run: expected a small integer"),
+    });
+    assert_eq!(answer, 200_000 * 200_001 / 2);
+    assert_eq!(statistics.optimized_bodies, before.optimized_bodies);
+    let counted = statistics.internal_refusals - before.internal_refusals;
+    assert!(counted >= 1, "the failure is counted: {statistics:?}");
+    let refusals = refusals.borrow();
+    assert_eq!(refusals.len() as u64, counted, "each failure is traced");
+    for refusal in refusals.iter() {
+        assert_eq!(refusal.name(), "internal");
+        let check = refusal
+            .check()
+            .expect("an internal refusal names its check");
+        assert!(check.contains("jit/mod.rs:"), "{check}");
+    }
+}

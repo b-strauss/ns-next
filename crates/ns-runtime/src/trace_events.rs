@@ -559,6 +559,10 @@ pub enum CompileRefusal {
     /// The code exits before it reaches a return, a compiled send or a
     /// backward jump.
     ExitsAtOnce,
+    /// An optimizing compile failed a check of its own, which a build
+    /// without debug assertions refuses the copy for rather than stop:
+    /// the check's source file and line (`check`).
+    Internal(&'static str),
 }
 
 impl CompileRefusal {
@@ -572,6 +576,7 @@ impl CompileRefusal {
             crate::jit::Refusal::ZoneFull => CompileRefusal::ZoneFull,
             crate::jit::Refusal::TooLarge => CompileRefusal::TooLarge,
             crate::jit::Refusal::ExitsAtOnce => CompileRefusal::ExitsAtOnce,
+            crate::jit::Refusal::Internal(check) => CompileRefusal::Internal(check),
         }
     }
 
@@ -584,6 +589,17 @@ impl CompileRefusal {
             CompileRefusal::ZoneFull => "zone-full",
             CompileRefusal::TooLarge => "too-large",
             CompileRefusal::ExitsAtOnce => "exits-at-once",
+            CompileRefusal::Internal(_) => "internal",
+        }
+    }
+
+    /// The check an internal failure failed, `file:line`, which the
+    /// event's line names beside the reason; `None` for every other
+    /// refusal.
+    pub fn check(self) -> Option<&'static str> {
+        match self {
+            CompileRefusal::Internal(check) => Some(check),
+            _ => None,
         }
     }
 }

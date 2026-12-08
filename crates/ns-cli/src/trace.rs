@@ -209,6 +209,9 @@ pub(crate) fn line(event: &TraceEvent) -> String {
             fields.event(event);
             fields.key(key, entered);
             fields.value("reason", reason.name());
+            if let Some(check) = reason.check() {
+                fields.value("check", check);
+            }
         }
         TraceEventKind::Inlined {
             key,

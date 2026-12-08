@@ -470,7 +470,8 @@ fn jit_statistics_print_one_line_to_stderr() {
          # resumptions after a safepoint, # exits; optimizer: # requests, \
          # bodies optimized (# customized copies, # optimized twins) in # ms, \
          # optimized exits (# forced, # traps, # for a full eden), # abandoned, \
-         # made not entrant, # refused for good, # invalidated copies, \
+         # made not entrant, # refused for good, # internal refusals, \
+         # invalidated copies, \
          # dispatched calls; inlining: # sites inlined, # scopes inlined, \
          # type-case arms, \
          # blocks eliminated, # blocks materialized, \

@@ -375,6 +375,10 @@ pub struct JitStatistics {
     pub optimized_exits: u64,
     /// Bodies whose optimized machine code was abandoned for its exits.
     pub abandoned_optimized_bodies: u64,
+    /// Optimizing compiles a build without debug assertions refused for
+    /// a check of their own that failed (`Refusal::Internal`), each of
+    /// which a debug build would have stopped at.
+    pub internal_refusals: u64,
     /// Wall time of every optimizing compile, in nanoseconds, as
     /// `compile_nanoseconds` counts the baseline's.
     pub optimize_nanoseconds: u64,
@@ -1442,6 +1446,11 @@ pub(crate) enum Refusal {
     /// The code exits before it reaches a return, a compiled send or a
     /// backward jump (`JitStatistics::bodies_exiting_at_once`).
     ExitsAtOnce,
+    /// An optimizing compile failed a check of its own, which a build
+    /// without debug assertions answers with a refusal rather than a
+    /// panic: the check's source file and line
+    /// (`optimizing::internal_failures`).
+    Internal(&'static str),
 }
 
 /// A call a compiled frame's return address names, as the exit's walk
@@ -1858,6 +1867,12 @@ pub(crate) struct JitState {
     /// copy whose twin was refused for good (`optimized_twin`).
     #[cfg(all(test, ns_jit))]
     pub(crate) refuse_optimized_twins: bool,
+    /// Whether every optimizing compile of a copy from now on fails a
+    /// check of its own, guarded as a build without debug assertions
+    /// guards it, so that a test of any build reaches the refusal an
+    /// internal failure makes (`optimizing::internal_failures`).
+    #[cfg(all(test, ns_jit))]
+    pub(crate) fail_optimizing_compiles: bool,
     /// What a test records of every exit's stack and every leaf's frame,
     /// once it asks (`inlining_tests`).
     #[cfg(all(test, ns_jit))]
@@ -2340,6 +2355,8 @@ impl JitState {
             refuse_poll_entries: false,
             #[cfg(all(test, ns_jit))]
             refuse_optimized_twins: false,
+            #[cfg(all(test, ns_jit))]
+            fail_optimizing_compiles: false,
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
@@ -3638,6 +3655,8 @@ impl JitState {
             refuse_poll_entries: false,
             #[cfg(all(test, ns_jit))]
             refuse_optimized_twins: false,
+            #[cfg(all(test, ns_jit))]
+            fail_optimizing_compiles: false,
             #[cfg(all(test, ns_jit))]
             recorder: None,
             refused_for_an_uncompiled_callee: false,
@@ -5456,7 +5475,12 @@ fn compile_into_slot(
                 state.zone_exhausted = true;
             }
         }
-        Err(Refusal::TooManyInstructions | Refusal::Unassembled(_) | Refusal::TooLarge) => {
+        Err(
+            Refusal::TooManyInstructions
+            | Refusal::Unassembled(_)
+            | Refusal::TooLarge
+            | Refusal::Internal(_),
+        ) => {
             code.jit.refuse();
             state.statistics.refused_bodies += 1;
         }
@@ -7448,21 +7472,39 @@ fn optimize(
     // The plan's decisions, traced whether the copy is installed or
     // refused, so that a refusal after the plan says what it planned.
     let speculation = optimizing::Speculation::at_version(code.jit.optimized_version(key));
-    let (compiled, decisions, plan) = optimizing::compile_tree_explained(
-        &tree,
-        macro_assembler,
-        role,
-        settings.futures_exit,
-        speculation,
-    );
-    let installation = compiled.and_then(|mut optimized| {
+    // The compile and the metadata it is described by, which write nothing
+    // but what they own: a failed check of their own refuses the copy in a
+    // build without debug assertions (`optimizing::internal_failures`).
+    let heap = &mutator.heap;
+    #[cfg(test)]
+    let failing = mutator.jit.fail_optimizing_compiles;
+    #[cfg(not(test))]
+    let failing = false;
+    let (compiled, decisions, plan) = optimizing::internal_failures::refusing(failing, || {
+        // The check a test fails (`JitState::fail_optimizing_compiles`),
+        // which no other build makes.
+        assert!(!failing, "internal: the test's failed check");
+        let (compiled, decisions, plan) = optimizing::compile_tree_explained(
+            &tree,
+            macro_assembler,
+            role,
+            settings.futures_exit,
+            speculation,
+        );
+        let described = compiled.and_then(|mut optimized| {
+            let metadata = optimized_metadata(heap, &mut optimized)?;
+            Ok((optimized, metadata))
+        });
+        (described, decisions, plan)
+    })
+    .unwrap_or_else(|refusal| (Err(refusal), None, None));
+    let installation = compiled.and_then(|(optimized, metadata)| {
         inlined = (
             optimized.scopes.iter().skip(1).flatten().count() as u64,
             u64::from(optimized.type_case_arms),
             optimized.eliminated.len() as u64,
             u64::from(optimized.inlined_sites),
         );
-        let metadata = optimized_metadata(&mutator.heap, &mut optimized)?;
         let dependencies = CopyDependencies::of_relied_on(&mutator.heap, &optimized.relied_on);
         install_optimized(
             &mut mutator.jit,
@@ -7517,6 +7559,9 @@ fn optimize(
             match key {
                 None => code.jit.optimized_refused.set(true),
                 Some(key) => code.jit.refuse_copy(key),
+            }
+            if let Refusal::Internal(_) = refusal {
+                mutator.jit.statistics.internal_refusals += 1;
             }
             let reason = CompileRefusal::from_refusal(refusal);
             if mutator.jit.tracer.traces(TraceCategory::Optimize) {
@@ -8002,22 +8047,31 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     macro_assembler.set_count_down_at_entry(countdown);
     #[cfg(test)]
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
-    let (compiled, decisions) = optimizing::compile_twin(
-        &recipe.tree,
-        &recipe.plan,
-        macro_assembler,
-        recipe.role,
-        settings.futures_exit,
-        recipe.speculation,
-    );
+    // As the copy's compile is guarded (`optimize`).
+    let heap = &mutator.heap;
+    let (compiled, decisions) = optimizing::internal_failures::refusing(false, || {
+        let (compiled, decisions) = optimizing::compile_twin(
+            &recipe.tree,
+            &recipe.plan,
+            macro_assembler,
+            recipe.role,
+            settings.futures_exit,
+            recipe.speculation,
+        );
+        let described = compiled.and_then(|mut optimized| {
+            let metadata = optimized_metadata(heap, &mut optimized)?;
+            Ok((optimized, metadata))
+        });
+        (described, decisions)
+    })
+    .unwrap_or_else(|refusal| (Err(refusal), None));
     #[cfg(test)]
     let compiled = if mutator.jit.refuse_optimized_twins {
         Err(Refusal::TooLarge)
     } else {
         compiled
     };
-    let installation = compiled.and_then(|mut optimized| {
-        let metadata = optimized_metadata(&mutator.heap, &mut optimized)?;
+    let installation = compiled.and_then(|(optimized, metadata)| {
         // Freed with its copy, it depends on nothing of its own.
         install_optimized(
             &mut mutator.jit,
@@ -8075,8 +8129,23 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
             }
             None
         }
-        Err(_) => {
+        Err(refusal) => {
             mutator.jit.bodies[copy as usize].twin_recipe = None;
+            // An internal failure is reported as a copy's is: every one of
+            // them the trace shows, however rare a twin's compile is.
+            if let Refusal::Internal(_) = refusal {
+                mutator.jit.statistics.internal_refusals += 1;
+                if mutator.jit.tracer.traces(TraceCategory::Optimize) {
+                    mutator.jit.tracer.record(Pending::about(
+                        TraceCategory::Optimize,
+                        &code,
+                        PendingKind::OptimizationRefused {
+                            key,
+                            reason: CompileRefusal::from_refusal(refusal),
+                        },
+                    ));
+                }
+            }
             None
         }
     }

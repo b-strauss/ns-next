@@ -9,6 +9,8 @@ pub(crate) mod build;
 #[cfg(ns_jit)]
 pub(crate) mod emit;
 pub(crate) mod graph;
+#[cfg(ns_jit)]
+pub(crate) mod internal_failures;
 pub(crate) mod liveness;
 #[cfg(ns_jit)]
 pub(crate) mod metadata;

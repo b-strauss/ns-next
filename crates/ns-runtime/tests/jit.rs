@@ -155,6 +155,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         optimized_exits: after.optimized_exits - before.optimized_exits,
         abandoned_optimized_bodies: after.abandoned_optimized_bodies
             - before.abandoned_optimized_bodies,
+        internal_refusals: after.internal_refusals - before.internal_refusals,
         optimize_nanoseconds: after.optimize_nanoseconds - before.optimize_nanoseconds,
         optimized_frames_materialized: after.optimized_frames_materialized
             - before.optimized_frames_materialized,

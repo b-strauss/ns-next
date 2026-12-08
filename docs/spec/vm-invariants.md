@@ -2903,12 +2903,33 @@ reuse one made before it, which takes the value's shadow from the
 frame word the first stored it into
 ([`vm.machine.float-shadow`](#r-vm.machine.float-shadow)). The
 allocation refuses a value it can
-hold neither way, its assertion in `keep_across_leaf_call` stopping the
-compile, so that no value is read after the call from a register the
-call clobbered.
+hold neither way, its assertion in `keep_across_leaf_call` an internal
+failure of the compile
+([`vm.machine.internal-failure-refuses`](#r-vm.machine.internal-failure-refuses)),
+so that no value is read after the call from a register the call
+clobbered.
 
 Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`runtime.slot.write`](runtime.md#r-runtime.slot.write)
+
+r[vm.machine.internal-failure-refuses]
+An optimizing compile that finds a check of its own failed -- the
+allocator finding no register and no value to put aside, a value it
+cannot keep across a leaf call, the metadata's replay, any other
+assertion of the pipeline -- stops a build with debug assertions where
+the check fails, and in a build without them refuses the copy as any
+other refusal does: no code of the compile is installed, the body runs
+on in its baseline code, its budget parked, and the refusal is counted
+(`JitStatistics::internal_refusals`) and traced in the `optimize`
+category with the reason `internal` and the check's source file and
+line. The compile writes nothing but what it owns until its code is
+installed, so that a refusal leaves nothing half changed. The release
+checks run their suite with `NS_NEXT_INTERNAL_FAILURES_PANIC` set, under
+which a build without debug assertions stops as a debug build does, so
+that no refusal hides a fault.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.invoke`](runtime.md#r-runtime.invoke)
 
 r[vm.machine.float-shadow]
 A `Float64` optimized code holds raw that has a tagged word -- the word

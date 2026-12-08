@@ -90,7 +90,8 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
          {} resumptions after a safepoint, {} exits; optimizer: {} requests, \
          {} bodies optimized ({} customized copies, {} optimized twins) in {:.3} ms, \
          {} optimized exits ({} forced, {} traps, {} for a full eden), {} abandoned, \
-         {} made not entrant, {} refused for good, {} invalidated copies, \
+         {} made not entrant, {} refused for good, {} internal refusals, \
+         {} invalidated copies, \
          {} dispatched calls; inlining: {} sites inlined, {} scopes inlined, \
          {} type-case arms, \
          {} blocks eliminated, {} blocks materialized, \
@@ -116,6 +117,7 @@ pub(crate) fn print_jit_statistics(statistics: &ns_runtime::JitStatistics) {
         statistics.abandoned_optimized_bodies,
         statistics.made_not_entrant,
         statistics.refused_for_good,
+        statistics.internal_refusals,
         statistics.invalidated_copies,
         statistics.dispatched_calls,
         statistics.inlined_sites,
