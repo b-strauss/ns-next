@@ -3,7 +3,8 @@
 //! machine code computes on a number -- unboxed in a float register, kept
 //! in the raw area across a send, boxed into an `Array` or a slot, checked
 //! at a loop's entry -- is what the interpreter's leaves compute, at the
-//! bounds of every representation a number has.
+//! bounds of every representation a number has; and a number stored into
+//! a `WeakArray` is the very object the frame goes on holding.
 //!
 //! The methods are drawn from a fixed seed, so a failure is reproducible:
 //! the assertion names the method whose lines differ and prints its
@@ -25,6 +26,13 @@ const SENDS_PER_METHOD: usize = 3000;
 
 /// The seed every method is drawn from.
 const SEED: u64 = 0x5EED_F10A_7000_0009;
+
+/// How many methods past `METHOD_COUNT` store into a `WeakArray`, drawn
+/// from a seed of their own so that the others stay as they were.
+const WEAK_METHOD_COUNT: usize = 40;
+
+/// The seed the methods that store into a `WeakArray` are drawn from.
+const WEAK_SEED: u64 = 0x5EED_F10A_7000_0010;
 
 /// SplitMix64: a small generator whose sequence a seed fixes, so that the
 /// program is the same in every run and on every platform.
@@ -199,6 +207,31 @@ impl Generator {
         (*self.random.pick(&["0", "0.0", "a", "1.5", "b"])).to_owned()
     }
 
+    /// The body of a method that stores its loop's accumulator into the
+    /// module's `WeakArray` each turn and, past a send of a factory -- a
+    /// frame node, at which a collection may run -- answers whether the
+    /// array holds the very object the accumulator does, and the
+    /// accumulator: a number the code holds unboxed stands for one object,
+    /// which the array keeps while the frame does.
+    fn weak_body(&mut self) -> String {
+        let names = &["a", "b", "c", "accumulator"];
+        let start = self.start();
+        let turns = self.random.between(1, 4);
+        let binary = self.random.pick(BINARY);
+        let operations = self.random.between(2, 6);
+        let operand = self.expression(operations - 1, names);
+        format!(
+            "    | accumulator ::= {start}. turn ::= 0. |\n    \
+             [turn < {turns}] whileTrue: [\n      \
+             accumulator:: accumulator {binary} {operand}.\n      \
+             weak at: 1 put: accumulator.\n      \
+             turn:: turn + 1.\n    \
+             ].\n    \
+             Opaque new.\n    \
+             ^((weak at: 1) == accumulator) printString , ' ' , accumulator printString\n"
+        )
+    }
+
     /// The body of method `index`, which takes `a`, `b` and `c`.
     fn body(&mut self, index: usize) -> String {
         const PARAMETERS: &[&str] = &["a", "b", "c"];
@@ -284,7 +317,8 @@ impl Generator {
     }
 }
 
-/// The generated module, and each method's source by its index. Method
+/// The generated module, and each method's source by its index, the last
+/// `WEAK_METHOD_COUNT` of them storing into a `WeakArray`. Method
 /// `m<n>:with:with:` is sent by `r<n>:with:with:times:`, which appends a
 /// line whenever the printed result differs from the one before, and by
 /// `d<n>`, which runs it on a few arguments in turn: its first ones most
@@ -292,17 +326,27 @@ impl Generator {
 /// other, then the first again, an error ending the turn with a line of
 /// its own.
 fn program() -> (String, Vec<String>) {
-    let mut generator = Generator {
+    let mut main = Generator {
         random: Random(SEED),
         operands: operands(),
     };
-    let operand_count = generator.operands.len();
+    let mut weak = Generator {
+        random: Random(WEAK_SEED),
+        operands: operands(),
+    };
+    let operand_count = main.operands.len();
     let mut methods = String::new();
-    let mut sources = Vec::with_capacity(METHOD_COUNT);
+    let mut sources = Vec::with_capacity(METHOD_COUNT + WEAK_METHOD_COUNT);
     let mut slots = String::new();
     let mut run = String::new();
-    for index in 0..METHOD_COUNT {
-        let body = generator.body(index);
+    for index in 0..METHOD_COUNT + WEAK_METHOD_COUNT {
+        let (generator, body) = if index < METHOD_COUNT {
+            let body = main.body(index);
+            (&mut main, body)
+        } else {
+            let body = weak.weak_body();
+            (&mut weak, body)
+        };
         let method = format!("  m{index}: a with: b with: c = (\n{body}  )\n");
         sources.push(method.clone());
         let variant_count = generator.random.between(2, 4);
@@ -363,11 +407,12 @@ fn program() -> (String, Vec<String>) {
         .expect("a String takes the text");
         writeln!(run, "    self d{index}.").expect("a String takes the text");
     }
-    let pool = generator.operands.join(".\n      ");
+    let pool = main.operands.join(".\n      ");
     let source = format!(
         "class NumberDifferential usingPlatform: platform = (\n  \
          |\n    \
          builder = platform kernel StringBuilder new.\n    \
+         weak = platform kernel WeakArray new: 1.\n    \
          pool = {{\n      {pool}.\n    }}.\n\
          {slots}  \
          |\n\
@@ -483,6 +528,8 @@ fn method_at(lines: &[String], position: usize, sources: &[String]) -> String {
 
 // spec: vm.machine.float-rows-as-leaf
 // spec: semantics.number.exact
+// spec: vm.machine.float-shadow
+// spec: runtime.memory.weak
 #[test]
 fn generated_arithmetic_prints_alike_optimized_and_interpreted() {
     let (source, sources) = program();
@@ -593,11 +640,14 @@ fn a_read_past_a_merge_a_fold_left_one_way_in_takes_its_binding() {
 
 // spec: vm.machine.leaf-call-survivors
 // spec: vm.machine.float-rows-as-leaf
+// spec: vm.machine.float-shadow
 #[test]
 fn a_float_stored_into_an_array_is_tagged_again_past_the_store() {
     // The accumulator, a `Float64` a mixed phi takes tagged, is stored
     // into the array, whose barrier calls a leaf: its tagging, bound to
-    // no register, is made again for the back edge past the call.
+    // no register, is made again for the back edge past the call, where
+    // it takes the shadow the first stored into the accumulator's
+    // register.
     prints_alike(
         indoc! {"
             | store = Array new: 3. accumulator ::= 0. turn ::= 0. |

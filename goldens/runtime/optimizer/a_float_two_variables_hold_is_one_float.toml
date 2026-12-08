@@ -1,0 +1,4 @@
+rules = ["runtime.memory.weak", "vm.machine.float-shadow"]
+stdout = '''
+cleared in 0 rounds
+'''

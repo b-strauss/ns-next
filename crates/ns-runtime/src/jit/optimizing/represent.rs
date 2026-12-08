@@ -854,6 +854,7 @@ fn forward_unwritten_frame_reads(graph: &mut Graph) {
                     && let Some(Binding {
                         value: Some(bound),
                         clean: false,
+                        ..
                     }) = bindings.get(usize::from(*register))
                 {
                     replaced.insert(*value, *bound);
@@ -861,7 +862,7 @@ fn forward_unwritten_frame_reads(graph: &mut Graph) {
                     // the value.
                     continue;
                 }
-                super::liveness::bind(&mut bindings, node);
+                super::liveness::bind(graph, &mut bindings, node);
             }
         }
         if replaced.is_empty() {
@@ -1115,8 +1116,9 @@ struct Conversions {
 /// tagging, bound to no register, has no frame word to wait out a leaf
 /// call in when every register the call keeps is taken
 /// (`allocate::Allocator::keep_across_leaf_call`), so it is made again
-/// past the call -- a `Float` is a value, so a second box of the same
-/// double is the same `Float` to every observer.
+/// past the call, where it takes the value's shadow from the frame word
+/// the first stored it into (`r[vm.machine.float-shadow]`): the same
+/// `Float`, not a second box.
 struct FrameNodes {
     /// The positions of each block's frame nodes and leaf calls.
     positions: Vec<Vec<usize>>,
@@ -1402,7 +1404,7 @@ fn tag_float_uses(graph: &mut Graph) {
                     .clone()
                     .unwrap_or_else(|| vec![super::liveness::Binding::STALE; register_count]);
                 for node in &block.nodes[..position] {
-                    super::liveness::bind(&mut bindings, node);
+                    super::liveness::bind(graph, &mut bindings, node);
                 }
                 // The step whose instruction an exit on the way runs again.
                 let step = if position == length {
@@ -1630,6 +1632,7 @@ fn tag_write_backs(graph: &mut Graph) {
                 Binding {
                     value: Some(value),
                     clean: false,
+                    ..
                 } if graph.is_float(*value) => Some(*value),
                 _ => None,
             };
@@ -1688,7 +1691,7 @@ fn tag_write_backs(graph: &mut Graph) {
                         converted = true;
                     }
                 }
-                super::liveness::bind(&mut bindings, node);
+                super::liveness::bind(graph, &mut bindings, node);
             }
             if inserted.is_empty() {
                 continue;
@@ -2981,30 +2984,46 @@ mod tests {
 
     /// The replay refuses a `Float64` binding a frame node neither keeps
     /// nor finds written back: with the binding of `x`'s tagging before the
-    /// closure is made removed, its register goes into the node bound to
-    /// the raw double.
+    /// closure is made removed, and the tagging's store of its word into
+    /// `x`'s register too, the register goes into the node bound to the
+    /// raw double.
     #[cfg(ns_jit)]
     // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
     fn the_replay_refuses_a_float64_left_unwritten_at_a_frame_node() {
         use crate::jit::macro_assembler::{Abi, Roles};
         use crate::jit::optimizing::allocate::allocate;
-        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::liveness::{Positions, block_order, intervals_knowing};
         use crate::jit::optimizing::metadata::{metadata, verify_allocation};
 
         let mut graph = represented(&tree_of_run(ESCAPING, "capture:"));
-        let (index, position, _, _) = tagged_before_a_frame(&graph);
+        let (index, position, _, register) = tagged_before_a_frame(&graph);
+        let Node::Copy { source, .. } = graph.blocks[index].nodes[position] else {
+            unreachable!("the write-back is a copy")
+        };
         graph.blocks[index].nodes.remove(position);
         super::place_values(&mut graph);
         assert_eq!(verify(&graph), Ok(()));
         let order = block_order(&graph);
         let lives = intervals_knowing(&graph, &order);
-        let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
+        let mut allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
+        let positions = Positions::of_graph(&graph, &order);
+        let tagging = graph.values[source.index()].place;
+        let crate::jit::optimizing::graph::Place::Node(tagging) = tagging else {
+            unreachable!("the tagging is a node")
+        };
+        let tagging = positions.node_use(graph.values[source.index()].block, tagging);
+        allocation
+            .taggings
+            .get_mut(&tagging)
+            .expect("the tagging is allocated")
+            .stores
+            .retain(|stored| *stored != register);
         let described = metadata(&graph, &allocation);
         assert!(
             matches!(
                 verify_allocation(&graph, &allocation, &described, &lives),
-                Err(VerifyError::FloatNotWrittenBack { .. })
+                Err(VerifyError::FloatNotWrittenBack { .. } | VerifyError::NotWrittenBack { .. })
             ),
             "{:?}",
             verify_allocation(&graph, &allocation, &described, &lives)

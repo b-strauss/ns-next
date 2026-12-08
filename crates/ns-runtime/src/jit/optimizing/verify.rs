@@ -342,7 +342,7 @@ fn check_kept(
                 }
                 kept_values.insert((index, position), values);
             }
-            super::liveness::bind(&mut bindings, node);
+            super::liveness::bind(graph, &mut bindings, node);
         }
     }
     Ok(kept_values)

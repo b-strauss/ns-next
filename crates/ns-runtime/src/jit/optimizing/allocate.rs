@@ -44,9 +44,21 @@
 //! and a poll's on their ways out alone) -- before a leaf call that
 //! clobbers its register with no survivor free, and on the way into a
 //! merge, whose top finds every `Float64` in its slot; it is loaded back
-//! where a node reads it. A register bound to a `Float64` is never clean:
-//! its frame word does not hold the value, so no frame word is ever
-//! stored from a float register.
+//! where a node reads it. No frame word is ever stored from a float
+//! register.
+//!
+//! **A `Float64`'s shadow** (`r[vm.machine.float-shadow]`). What a frame
+//! word of a register bound to a `Float64` holds is the value's tagged
+//! word, its shadow, or nothing of it: the word it was decoded from
+//! (`Node::TaggedToFloat`), or the one a tagging (`Node::FloatToTagged`)
+//! answered, which the tagging stores into every register bound to its
+//! input (`Tagging`) and takes from such a register where one holds it.
+//! A register whose binding is clean holds the shadow; one a merge gives
+//! the shadow on some ways only, or a frame node keeps that holds nothing
+//! of it, holds the shadow or the mark (`Word::NO_SHADOW_BITS`, stored by
+//! `Move::Mark`), which a tagging and an exit test; a `Copy` copies the
+//! word (`Move::CopyWord`). So a value the program has seen as a `Float`
+//! stays that `Float`: no tagging and no exit boxes it a second time.
 //!
 //! Nothing here emits code, and no move takes a temporary but the idioms'
 //! scratch register (`Spot::Scratch`) and the float scratch registers
@@ -56,7 +68,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use ns_assembler::{FloatRegister, Register};
 
 use super::graph::{BlockId, Graph, Node, ValueId};
-use super::liveness::{Binding, Intervals, Positions, bind, poll_target};
+use super::liveness::{
+    Binding, Intervals, Positions, bind, copied_shadow, marked_at_frame, poll_target, word_of,
+};
 use super::plan::EliminatedId;
 use crate::jit::macro_assembler::Roles;
 
@@ -69,6 +83,11 @@ pub(crate) enum Location {
     /// A `Float64` in its raw slot, the word of the frame's raw area this
     /// many words above the stack pointer.
     RawSlot(u16),
+    /// A register's location in an interrupt point's metadata, never a
+    /// value's: the `Float64` whose shadow the register's frame word
+    /// holds, unless it holds the mark, where the value has none and is
+    /// in this raw slot (`r[vm.machine.float-shadow]`).
+    ShadowOrRawSlot(u16),
     /// The frame word of every bytecode register bound to the value.
     FrameWord,
     /// A block the compile never creates, which an exit that finds it
@@ -135,6 +154,38 @@ pub(crate) enum Move {
         from: FloatRegister,
         into: FloatRegister,
     },
+    /// Stores the mark, which says a `Float64` has no shadow yet, into
+    /// `register`'s frame word (`r[vm.machine.float-shadow]`).
+    Mark { register: u16 },
+    /// Copies the frame word of `from`, bound to the `Float64` `value`,
+    /// into `into`'s, bound to it by a `Copy`: the value's shadow, or the
+    /// shadow or the mark, through the idioms' scratch register.
+    CopyWord {
+        value: ValueId,
+        from: u16,
+        into: u16,
+    },
+}
+
+/// What a tagging (`Node::FloatToTagged`) takes its input's tagged word
+/// from and stores it into (`r[vm.machine.float-shadow]`): the frame word
+/// of a register bound to the input that holds its shadow -- `certain`,
+/// or else the shadow or the mark, a box made where it holds the mark --
+/// or, where none does, a box made; and every register bound to the input
+/// whose frame word does not hold the shadow for certain, which the word
+/// the tagging answers goes into, so that it is the value's shadow from
+/// then on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tagging {
+    pub(crate) source: Option<TaggingSource>,
+    pub(crate) stores: Vec<u16>,
+}
+
+/// The frame word a tagging takes its input's shadow from (`Tagging`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TaggingSource {
+    pub(crate) register: u16,
+    pub(crate) certain: bool,
 }
 
 /// The state a block is entered with, which every way into it brings.
@@ -178,10 +229,12 @@ pub(crate) struct DirtyPoint {
     /// float register it is in and its slot. A frame node's are stored
     /// before it, a trap's and a poll's on their ways out alone.
     pub(crate) raw_stores: Vec<(ValueId, FloatRegister, u16)>,
-    /// Each register bound to a `Float64` its frame word does not hold
-    /// there, its value and the raw slot that does: what the metadata
-    /// describes as the register's raw slot.
-    pub(crate) raw_registers: Vec<(u16, ValueId, u16)>,
+    /// Each register bound to a `Float64` whose frame word does not hold
+    /// its shadow for certain there, its value, the raw slot that holds
+    /// the value, and whether the word holds the shadow or the mark: what
+    /// the metadata describes as the register's raw slot, or as its
+    /// shadow unless the word holds the mark.
+    pub(crate) raw_registers: Vec<(u16, ValueId, u16, bool)>,
 }
 
 /// Where every value is at every position, and the moves and stores the
@@ -216,6 +269,8 @@ pub(crate) struct Allocation {
     /// a frame going back into the code at the poll after its safepoint
     /// finds it again (`emit`'s poll entry).
     pub(crate) poll_values: BTreeMap<u32, Vec<PolledValue>>,
+    /// Each tagging's source and stores, by its node's use position.
+    pub(crate) taggings: BTreeMap<u32, Tagging>,
     ranges: Vec<Vec<(u32, u32)>>,
 }
 
@@ -237,6 +292,10 @@ pub(crate) struct PolledValue {
     pub(crate) slot: Option<u16>,
     pub(crate) bound: Vec<u16>,
     pub(crate) clean: Vec<u16>,
+    /// For a `Float64`, the registers bound to it whose frame words hold
+    /// its shadow, or the shadow or the mark, at the poll: those whose
+    /// words the code past it takes for its shadow.
+    pub(crate) shadowed: Vec<u16>,
     pub(crate) read_on: bool,
 }
 
@@ -333,7 +392,8 @@ impl Allocation {
                     Location::FrameWord
                     | Location::EliminatedBlock(_)
                     | Location::FloatRegister(_)
-                    | Location::RawSlot(_) => {}
+                    | Location::RawSlot(_)
+                    | Location::ShadowOrRawSlot(_) => {}
                 }
             }
         }
@@ -424,7 +484,8 @@ impl Allocation {
                         Some(
                             Location::FrameWord
                             | Location::EliminatedBlock(_)
-                            | Location::RawSlot(_),
+                            | Location::RawSlot(_)
+                            | Location::ShadowOrRawSlot(_),
                         ) => {}
                         None => {
                             unplaced.insert(value);
@@ -479,6 +540,7 @@ pub(crate) fn allocate(graph: &Graph, intervals: &Intervals, roles: &Roles) -> A
             raw_slot_of: vec![None; graph.values.len()],
             raw_slots: 0,
             poll_values: BTreeMap::new(),
+            taggings: BTreeMap::new(),
             ranges: intervals.ranges.clone(),
         },
     };
@@ -536,13 +598,7 @@ impl State {
         let register = self
             .bindings
             .iter()
-            .position(|binding| {
-                *binding
-                    == Binding {
-                        value: Some(value),
-                        clean: true,
-                    }
-            })
+            .position(|binding| *binding == Binding::clean(value))
             .expect("internal: a value in its frame word is a register's");
         u16::try_from(register).expect("internal: a register number fits a u16")
     }
@@ -778,6 +834,27 @@ impl Allocator<'_> {
         let mut moves = Vec::new();
         for (register, assumed) in entry.bindings.iter().enumerate() {
             let held = &mut exit.bindings[register];
+            // A `Float64`'s binding: a way that brings nothing of its
+            // shadow stores the mark where the merge takes the word for
+            // the shadow or the mark (`liveness::join`).
+            if let Some(merged) = assumed.value
+                && self.graph.is_float(merged)
+            {
+                let brought_value = brought(merged);
+                let same = held.value == Some(brought_value);
+                if assumed.clean {
+                    assert!(
+                        same && held.clean,
+                        "internal: a merge holds the shadow of a Float64 every way in holds it of"
+                    );
+                } else if assumed.shadow_or_mark && !(same && held.holds_shadow_or_mark()) {
+                    moves.push(Move::Mark {
+                        register: u16::try_from(register)
+                            .expect("internal: a register number fits a u16"),
+                    });
+                }
+                continue;
+            }
             if assumed.clean && !held.clean {
                 let value = held
                     .value
@@ -816,7 +893,8 @@ impl Allocator<'_> {
                 Some(
                     Location::EliminatedBlock(_)
                     | Location::FloatRegister(_)
-                    | Location::RawSlot(_),
+                    | Location::RawSlot(_)
+                    | Location::ShadowOrRawSlot(_),
                 )
                 | None => {
                     panic!("internal: a value live into a merge is placed on every way in")
@@ -967,7 +1045,10 @@ impl Allocator<'_> {
                 self.record(value, position, Location::Register(into));
             }
             Some(
-                Location::EliminatedBlock(_) | Location::FloatRegister(_) | Location::RawSlot(_),
+                Location::EliminatedBlock(_)
+                | Location::FloatRegister(_)
+                | Location::RawSlot(_)
+                | Location::ShadowOrRawSlot(_),
             )
             | None => {
                 panic!("internal: {value:?} is used where it is not placed")
@@ -1049,7 +1130,8 @@ impl Allocator<'_> {
                         Location::FrameWord
                         | Location::EliminatedBlock(_)
                         | Location::FloatRegister(_)
-                        | Location::RawSlot(_) => None,
+                        | Location::RawSlot(_)
+                        | Location::ShadowOrRawSlot(_) => None,
                     },
                     float: match location {
                         Location::FloatRegister(register) => Some(*register),
@@ -1067,6 +1149,12 @@ impl Allocator<'_> {
                     bound: bound().map(|(register, _)| number(register)).collect(),
                     clean: bound()
                         .filter(|(_, binding)| binding.clean)
+                        .map(|(register, _)| number(register))
+                        .collect(),
+                    shadowed: bound()
+                        .filter(|(_, binding)| {
+                            graph.is_float(*value) && binding.holds_shadow_or_mark()
+                        })
                         .map(|(register, _)| number(register))
                         .collect(),
                     read_on: read_on(*value),
@@ -1175,11 +1263,12 @@ impl Allocator<'_> {
         }
     }
 
-    /// Each register bound to a `Float64` its frame word does not hold,
-    /// with the value and its raw slot, which the point's raw stores have
-    /// filled (`raw_stores`).
-    fn raw_registers(&mut self) -> Vec<(u16, ValueId, u16)> {
-        let bound: Vec<(u16, ValueId)> = self
+    /// Each register bound to a `Float64` whose frame word does not hold
+    /// its shadow for certain, with the value, its raw slot, which the
+    /// point's raw stores have filled (`raw_stores`), and whether the word
+    /// holds the shadow or the mark.
+    fn raw_registers(&mut self) -> Vec<(u16, ValueId, u16, bool)> {
+        let bound: Vec<(u16, ValueId, bool)> = self
             .state
             .bindings
             .iter()
@@ -1194,20 +1283,70 @@ impl Allocator<'_> {
                             u16::try_from(register)
                                 .expect("internal: a register number fits a u16"),
                             value,
+                            binding.shadow_or_mark,
                         )
                     })
             })
             .collect();
         bound
             .into_iter()
-            .map(|(register, value)| {
+            .map(|(register, value, shadow_or_mark)| {
                 assert!(
                     self.state.placed.contains_key(&value),
                     "internal: a Float64 bound to a register is placed"
                 );
-                (register, value, self.slot_for(value))
+                (register, value, self.slot_for(value), shadow_or_mark)
             })
             .collect()
+    }
+
+    /// Where the tagging of `input` takes its word from and stores it
+    /// into, under the bindings before it (`Tagging`).
+    fn tagging(&self, input: ValueId) -> Tagging {
+        let numbered = |(register, binding): (usize, &Binding)| {
+            (
+                u16::try_from(register).expect("internal: a register number fits a u16"),
+                *binding,
+            )
+        };
+        let bound = || {
+            self.state
+                .bindings
+                .iter()
+                .enumerate()
+                .filter(move |(_, binding)| binding.value == Some(input))
+                .map(numbered)
+        };
+        // A register bound to another value of the same word -- the tagged
+        // word the input was decoded from, or another tagging of it --
+        // holds the input's shadow as well.
+        let word = word_of(self.graph, input);
+        let alike = || {
+            self.state
+                .bindings
+                .iter()
+                .enumerate()
+                .filter(move |(_, binding)| {
+                    binding
+                        .value
+                        .is_some_and(|value| word_of(self.graph, value) == word)
+                })
+                .map(numbered)
+        };
+        let source = alike()
+            .find(|(_, binding)| binding.clean)
+            .or_else(|| alike().find(|(_, binding)| binding.shadow_or_mark))
+            .map(|(register, binding)| TaggingSource {
+                register,
+                certain: binding.clean,
+            });
+        Tagging {
+            source,
+            stores: bound()
+                .filter(|(_, binding)| !binding.clean)
+                .map(|(register, _)| register)
+                .collect(),
+        }
     }
 
     /// A float register for a `Float64` defined at `free_at`: one empty or
@@ -1299,6 +1438,18 @@ impl Allocator<'_> {
             }
         }
         if let Node::Frame { .. } = node {
+            // Every kept register whose word holds nothing of its
+            // `Float64` is marked before the node, so that the collector,
+            // which may run under it, reads no word the interpreter's
+            // frame no longer holds (`r[vm.machine.float-shadow]`).
+            for register in marked_at_frame(graph, &self.state.bindings, node) {
+                moves.push(Move::Mark { register });
+                let binding = &mut self.state.bindings[usize::from(register)];
+                *binding = Binding {
+                    shadow_or_mark: true,
+                    ..*binding
+                };
+            }
             let stores = self.dirty_stores();
             // Every `Float64` the node's description names, and every one
             // that lives past it, into its raw slot before it: the
@@ -1336,7 +1487,7 @@ impl Allocator<'_> {
                 self.state.placed.insert(value, Location::RawSlot(slot));
                 self.record(value, definition, Location::RawSlot(slot));
             }
-            bind(&mut self.state.bindings, node);
+            bind(graph, &mut self.state.bindings, node);
             return;
         }
         let calls_leaf = intervals.leaf_calls.binary_search(&use_position).is_ok();
@@ -1400,7 +1551,34 @@ impl Allocator<'_> {
             self.state.placed.insert(value, location);
             self.record(value, definition, location);
         }
-        bind(&mut self.state.bindings, node);
+        // A tagging takes its input's shadow and leaves it in every
+        // register bound to the input; a `Copy` of a `Float64` with a
+        // shadow copies the word (`r[vm.machine.float-shadow]`).
+        match node {
+            Node::FloatToTagged { input, .. } => {
+                let tagging = self.tagging(*input);
+                self.allocation.taggings.insert(use_position, tagging);
+            }
+            Node::Copy {
+                destination_register,
+                source,
+            } => {
+                if let Some(from) =
+                    copied_shadow(graph, &self.state.bindings, *destination_register, *source)
+                {
+                    self.push_moves(
+                        definition,
+                        vec![Move::CopyWord {
+                            value: *source,
+                            from,
+                            into: *destination_register,
+                        }],
+                    );
+                }
+            }
+            _ => {}
+        }
+        bind(graph, &mut self.state.bindings, node);
     }
 
     /// Before a simple node that calls a leaf: moves each value that

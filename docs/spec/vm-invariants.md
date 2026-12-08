@@ -2887,13 +2887,37 @@ code stores it into before the call; a `Float64` in a float register the
 call preserves or in its raw slot. A value bound to no frame register,
 the tagging of a `Float64`, therefore never lives across a leaf call:
 the representations pass makes a tagging again past the call rather
-than reuse one made before it. The allocation refuses a value it can
+than reuse one made before it, which takes the value's shadow from the
+frame word the first stored it into
+([`vm.machine.float-shadow`](#r-vm.machine.float-shadow)). The
+allocation refuses a value it can
 hold neither way, its assertion in `keep_across_leaf_call` stopping the
 compile, so that no value is read after the call from a register the
 call clobbered.
 
 Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
 [`runtime.slot.write`](runtime.md#r-runtime.slot.write)
+
+r[vm.machine.float-shadow]
+A `Float64` optimized code holds raw that has a tagged word -- the word
+it was decoded from, or the one its first tagging answered -- keeps that
+word, its shadow, in the frame words of the registers bound to it, and
+every later tagging answers the shadow, so that optimized code makes no
+second `Float` of a value the program has seen one of. A frame word of
+a register bound to a `Float64` holds the shadow, the shadow or the
+mark -- a word no value is, stored where ways with and without the
+shadow meet and before a frame node that keeps the register -- or
+nothing of the value, and the metadata say which; an exit boxes a value
+only where no frame word holds its shadow, once for every register its
+raw slot stands for. A shadow lives only in a word the collector's
+pre-pass leaves alone, so the leftover analysis keeps it alive while its
+value lives. A debug build's replay of the allocation
+(`metadata::verify_allocation`) refuses a tagging whose source does not
+hold the shadow and an exit that would box a value another register
+holds the shadow of.
+
+Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
 
 r[vm.machine.own-slot-access-guarded]
 Machine code's own-slot access compares the receiver's guard with the

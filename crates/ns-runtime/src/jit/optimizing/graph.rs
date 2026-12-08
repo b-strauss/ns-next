@@ -622,8 +622,11 @@ pub(crate) enum Node {
     /// The tagged word of the `Float64` value `input`, made where a use
     /// needs one -- a send, a store, a return, a test of its class -- once
     /// for every use it dominates (`represent`), as Maglev's
-    /// `GetTaggedValue` caches its conversion: a `SmallFloat64`'s word, or
-    /// a `Float` boxed in eden. A box that finds eden without room under
+    /// `GetTaggedValue` caches its conversion: the value's shadow, the
+    /// tagged word a frame word of a register bound to it holds
+    /// (`r[vm.machine.float-shadow]`; `allocate::Tagging`), and otherwise a
+    /// `SmallFloat64`'s word, or a `Float` boxed in eden, which becomes the
+    /// shadow. A box that finds eden without room under
     /// its limit takes the exit for a full eden, which runs the
     /// instruction at `program_counter` -- the use's -- again, as a float
     /// operation's does (`ExitKind::EdenFull`). It runs no Newspeak code.

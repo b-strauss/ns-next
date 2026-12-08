@@ -44,6 +44,7 @@ use crate::Value;
 use crate::bytecode::{CodeKind, CompiledCode};
 use crate::heap::{
     ActivationReference, ClassReference, CodeId, Heap, MachineFrame, MachineKind, ObjectReference,
+    Word,
 };
 use crate::interpreter::Mutator;
 use crate::mixin::MixinMethod;
@@ -102,6 +103,14 @@ struct PendingFloat {
     offset: u32,
     register: u16,
     bits: u64,
+    /// The physical frame's header offset and the raw slot: one value,
+    /// however many registers it is bound to, which one word stands for
+    /// (`r[vm.machine.float-shadow]`).
+    raw_slot: (u32, u16),
+    /// Whether the register's frame word holds the value's shadow unless
+    /// it holds the mark (`Location::ShadowOrRawSlot`): the box is made
+    /// only where it holds the mark.
+    unless_shadow: bool,
 }
 
 /// `Leaf::WalkExit`: the walk of an exit that left at `stack_pointer` --
@@ -190,13 +199,18 @@ fn record_raw_floats(
             None => offset,
         };
         for (register, location) in &stopped.locations {
-            if let Location::RawSlot(slot) = location {
-                mutator.jit.raw_walk.floats.push(PendingFloat {
-                    offset: scope_offset,
-                    register: *register,
-                    bits: read(*slot),
-                });
-            }
+            let (slot, unless_shadow) = match location {
+                Location::RawSlot(slot) => (*slot, false),
+                Location::ShadowOrRawSlot(slot) => (*slot, true),
+                _ => continue,
+            };
+            mutator.jit.raw_walk.floats.push(PendingFloat {
+                offset: scope_offset,
+                register: *register,
+                bits: read(slot),
+                raw_slot: (offset, slot),
+                unless_shadow,
+            });
         }
     }
 }
@@ -206,12 +220,50 @@ fn record_raw_floats(
 /// that runs no Newspeak code -- through the heap's store, once every
 /// frame is the stack's and before any block the exit makes copies a
 /// register (`r[vm.machine.raw-area]`).
+///
+/// One value is one `Float` in every register bound to it
+/// (`r[vm.machine.float-shadow]`): the registers a raw slot of one frame
+/// stands for take its shadow where a frame word of theirs holds it --
+/// the very `Float` the program has seen -- and otherwise share one box.
 fn materialize_floats(mutator: &mut Mutator<'_>) {
     let floats = std::mem::take(&mut mutator.jit.raw_walk.floats);
-    for float in &floats {
-        let value = mutator.new_float(f64::from_bits(float.bits));
+    let base_of = |mutator: &Mutator<'_>, float: &PendingFloat| {
         let activation = mutator.heap.machine_activation_at(float.offset);
-        let base = mutator.heap.activation_register_base(activation);
+        mutator.heap.activation_register_base(activation)
+    };
+    // Each raw slot's word: the register that holds it, once found.
+    let mut words: Vec<((u32, u16), usize)> = Vec::new();
+    for (index, float) in floats.iter().enumerate() {
+        if float.unless_shadow
+            && !words
+                .iter()
+                .any(|(raw_slot, _)| *raw_slot == float.raw_slot)
+            && mutator
+                .heap
+                .frame_word_bits(base_of(mutator, float), float.register)
+                != Word::NO_SHADOW_BITS
+        {
+            words.push((float.raw_slot, index));
+        }
+    }
+    for (index, float) in floats.iter().enumerate() {
+        let base = base_of(mutator, float);
+        let value = match words
+            .iter()
+            .find(|(raw_slot, _)| *raw_slot == float.raw_slot)
+        {
+            Some((_, holder)) if *holder == index => continue,
+            Some((_, holder)) => {
+                let holder = &floats[*holder];
+                mutator
+                    .heap
+                    .register(base_of(mutator, holder), holder.register)
+            }
+            None => {
+                words.push((float.raw_slot, index));
+                mutator.new_float(f64::from_bits(float.bits))
+            }
+        };
         mutator.heap.set_register(base, float.register, value);
     }
     mutator.jit.raw_walk.floats = floats;

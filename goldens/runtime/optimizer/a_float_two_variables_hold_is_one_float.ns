@@ -1,0 +1,43 @@
+/// A `Float` outside the range an immediate holds is assigned from one
+/// variable to another, stored into a `WeakArray` through the second,
+/// which is then cleared, and carried through a loop by the first: the
+/// first variable's frame word holds the very `Float` the array holds, so
+/// the collection keeps it there -- the two variables held one object,
+/// which no `==` is needed to see.
+class AFloatTwoVariablesHoldIsOneFloat = Object new () (
+  run: count weak: weak array: array kernel: kernel = (
+    |
+      x ::= 1.0e300 * 2.0.
+      y ::= nil.
+      sum ::= 0.0.
+      index ::= 1.
+    |
+    y:: x.
+    array at: 1 put: index.
+    weak at: 1 put: y.
+    y:: nil.
+    [index <= count] whileTrue: [
+      sum:: sum + x.
+      index:: index + 1.
+    ].
+    kernel garbageCollect.
+    ^(weak at: 1) isNil.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      cleared ::= 0.
+    |
+    1 to: 100 do: [:round |
+      (self run: 2000
+          weak: (kernel WeakArray new: 1)
+          array: (Array new: 1)
+          kernel: kernel) ifTrue: [cleared:: cleared + 1].
+    ].
+    transcript
+        show: 'cleared in ' , cleared printString , ' rounds';
+        newLine.
+  )
+)

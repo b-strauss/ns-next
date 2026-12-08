@@ -1406,7 +1406,9 @@ mod tests {
                         !floats.contains(register) || fallback_ways.contains(position),
                         "a float local is reloaded at {position}: {each:?}"
                     ),
-                    Move::Store { register, .. } => assert!(
+                    Move::Store { register, .. }
+                    | Move::Mark { register }
+                    | Move::CopyWord { into: register, .. } => assert!(
                         !floats.contains(register) || *position == before_the_loop,
                         "a float local is stored on a way in at {position}: {each:?}"
                     ),
@@ -1593,7 +1595,13 @@ mod tests {
                         poll.facts
                             .words
                             .iter()
-                            .filter(|fact| fact.holds == super::metadata::Holds::Float)
+                            .filter(|fact| {
+                                matches!(
+                                    fact.holds,
+                                    super::metadata::Holds::Float
+                                        | super::metadata::Holds::SmallFloat
+                                )
+                            })
                             .map(|fact| fact.register)
                             .collect()
                     })

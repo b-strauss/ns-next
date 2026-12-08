@@ -14739,7 +14739,8 @@ stubs and the third stage's `Node::FloatOperation` ("Floats in machine
 code"); no number is kept unboxed yet. Stage 5 keeps floats unboxed,
 designed with the user on 2026-12-07 in seven decisions, after reading
 Maglev, Turbofan, HotSpot's C1 and C2, Cog's Sista and Oil cogits,
-Strongtalk, Eastasia and Eurasia for it; not built
+Strongtalk, Eastasia and Eurasia for it, and an eighth on 2026-12-08;
+not built
 ([issue 46](../issues/0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)).
 Oil's citations are to
 `prior-art/opensmalltalk-vm/src/spur64.oil/cogitX64SysV.c`.
@@ -14821,8 +14822,9 @@ Oil's citations are to
    word, the tagging reused wherever it dominates with no frame node and
    no leaf call between -- bound to no register, a tagging has no frame
    word to wait out a store's barrier call in, so it is made again past
-   the store, a second box of the same double being the same `Float` to
-   every observer --, at the grain of the
+   the store, where it takes the value's shadow, the word the first
+   stored into the value's registers, and so answers the same `Float`
+   (decision 8) --, at the grain of the
    segments an integer fast path's fallback cuts a block into, since the
    fallback leaves before what its block does past the fast path
    (`verify::SegmentDominators`, by which `verify` checks every use) --
@@ -14971,6 +14973,49 @@ Oil's citations are to
    every float operation there. Built for `Mutator::new_float`, through
    `Heap::allocate_float`, and for `box_float`, both writing
    `CANONICAL_NAN_BITS` (`heap/value.rs`; "Floats in machine code").
+8. **A `Float64` keeps its tagged word as its shadow, in its frame
+   word.** A `Float` is an object: a `WeakArray`, `==` and an identity
+   set tell one box from another of the same double, so a value the
+   program has seen as one `Float` stays that `Float` in optimized code,
+   as in the interpreter (`r[vm.machine.float-shadow]`). Every `Float64`
+   that has a tagged word keeps it -- the word it was decoded from
+   (`Node::TaggedToFloat`, a poll's decode) or the one its first tagging
+   (`Node::FloatToTagged`) answered -- and every later tagging reuses it,
+   across frame nodes and leaf calls alike; only a value without one is
+   boxed, by a tagging or an exit. The shadow lives in the frame word of
+   the registers bound to the value, a root the collector moves and the
+   frame's own, never in a machine register across a frame node
+   (`r[vm.machine.registers-held-between-frame-nodes]`): the tagging
+   stores what it answers into each of them, takes it from one where one
+   holds it, and a `Copy` copies the word (`allocate::Tagging`,
+   `Move::CopyWord`). Where ways that bring the shadow meet ways that
+   bring none, and where a frame node keeps a register that holds nothing
+   of its value, the word holds the shadow or the mark, a word no value
+   is (`Word::NO_SHADOW_BITS`), stored by the way or before the node
+   (`Move::Mark`), which a tagging tests before it boxes; a register the
+   collector's pre-pass may nil there holds nothing of it, so the
+   leftover analysis never has to keep a word it calls dead
+   (`r[vm.activation.dead-registers-nilled]`). The metadata describe a
+   register holding the shadow as its frame word, one holding the shadow
+   or the mark as its raw slot unless the word holds the shadow
+   (`Location::ShadowOrRawSlot`), and the exit boxes only a value
+   without one, once for every register its raw slot stands for
+   (`materialize_floats`). A frame switching into the copy at a loop's
+   head where the code takes a register for nothing of its `Float64`
+   must hold a `SmallFloat64` there (`Holds::SmallFloat`), a boxed
+   `Float` refused and retried a budget later. The replay
+   (`metadata::verify_allocation`) holds the allocation to it: a
+   tagging's source holds the shadow, and no exit boxes a value whose
+   shadow another register holds. Maglev keeps a value's
+   representations side by side as the alternatives of its node's
+   information, the tagged one among them, and reuses it for every
+   later tagged use (`NodeInfo::AlternativeNodes`,
+   `maglev/maglev-known-node-aspects.h:68-84`; `GetTaggedValue`,
+   `maglev/maglev-reducer-inl.h:1474`). Decided with the user on
+   2026-12-08, from a `Float` a `WeakArray` held that optimized code
+   boxed again and let go: rejected, tagging again past a leaf call (a
+   second box of the same double) and keeping the shadow in a machine
+   register, which a frame node's collection would leave stale.
 
 With the stage, the `mixed` `IntegerBinary` keeps its two ways apart up
 to their merge, the fast way's value a known `SmallInteger`

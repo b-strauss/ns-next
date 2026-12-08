@@ -381,6 +381,14 @@ fn clause_checks_end(
     .then_some(count - 1)
 }
 
+/// The mark a frame word holds for a `Float64` that has no shadow yet
+/// (`crate::heap::Word::NO_SHADOW_BITS`), as the immediate a store and a
+/// compare take.
+fn no_shadow_mark() -> i32 {
+    i32::try_from(crate::heap::Word::NO_SHADOW_BITS)
+        .expect("internal: the mark fits a sign-extended 32-bit immediate")
+}
+
 /// The instruction a node of a block of `scope` lowers, if it lowers one
 /// of its own -- a fast path, an inlined callee's check, a frame node --
 /// rather than a part of the instruction before it.
@@ -607,7 +615,8 @@ impl Emitter<'_> {
             Location::FrameWord
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
-            | Location::RawSlot(_) => {
+            | Location::RawSlot(_)
+            | Location::ShadowOrRawSlot(_) => {
                 panic!("internal: {value:?} is read in a register at {position}")
             }
         }
@@ -810,6 +819,14 @@ impl Emitter<'_> {
                 Move::TransferFloat { from, into, .. } => {
                     macro_assembler.move_float(into, from);
                 }
+                Move::Mark { register } => {
+                    macro_assembler.store_physical_immediate(register, no_shadow_mark());
+                }
+                Move::CopyWord { from, into, .. } => {
+                    let word = macro_assembler.temporary(scratch);
+                    macro_assembler.load_physical_written_word(word, from);
+                    macro_assembler.store_physical_register(into, word);
+                }
             }
         }
     }
@@ -828,7 +845,8 @@ impl Emitter<'_> {
             Location::FrameWord
             | Location::EliminatedBlock(_)
             | Location::FloatRegister(_)
-            | Location::RawSlot(_) => None,
+            | Location::RawSlot(_)
+            | Location::ShadowOrRawSlot(_) => None,
         };
         match node {
             // A read only a frame node takes is not loaded: the frame
@@ -1368,22 +1386,55 @@ impl Emitter<'_> {
             // Tagged, or boxed in eden; a full eden exits, running the
             // instruction the conversion was placed for again, nothing
             // counted against the copy.
+            // The input's shadow where a frame word holds it -- one that
+            // holds the shadow or the mark tested for the mark -- and a box
+            // made otherwise, then stored into every register bound to the
+            // input whose word did not hold the shadow for certain, so that
+            // it is the input's shadow from then on
+            // (`r[vm.machine.float-shadow]`).
             Node::FloatToTagged {
                 program_counter,
                 value,
                 input,
             } => {
-                let source = self.float_register_of(*input, use_position);
+                let tagging = self
+                    .allocation
+                    .taggings
+                    .get(&use_position)
+                    .expect("internal: every tagging is allocated its source and stores");
+                let float = self.float_register_of(*input, use_position);
                 let scope = self.graph.block(block_id).scope;
-                let eden_full =
-                    self.eden_full_out_of_line(body, use_position, *program_counter, scope);
+                let eden_full = match tagging.source {
+                    Some(source) if source.certain => None,
+                    _ => Some(self.eden_full_out_of_line(
+                        body,
+                        use_position,
+                        *program_counter,
+                        scope,
+                    )),
+                };
                 let macro_assembler = &mut body.macro_assembler;
                 let temporaries = macro_assembler.roles().integer_temporaries();
                 let (result, scratch) = (
                     macro_assembler.temporary(temporaries.left),
                     macro_assembler.temporary(temporaries.right),
                 );
-                macro_assembler.float_result(source, result, scratch, eden_full);
+                let taken = macro_assembler.assembler().label();
+                if let Some(source) = tagging.source {
+                    macro_assembler.load_physical_register(result, source.register);
+                    if !source.certain {
+                        let assembler = macro_assembler.assembler();
+                        assembler.compare_immediate(result, no_shadow_mark());
+                        assembler.jump_if(Condition::NotEqual, taken);
+                    }
+                }
+                if let Some(eden_full) = eden_full {
+                    macro_assembler.float_result(float, result, scratch, eden_full);
+                }
+                macro_assembler.assembler().bind(taken);
+                for register in &tagging.stores {
+                    macro_assembler.store_physical_register(*register, result);
+                }
                 if let Some(target) = defined_in(*value) {
                     macro_assembler.move_register(target, result);
                 }
@@ -1993,7 +2044,8 @@ impl Emitter<'_> {
                 Location::FrameWord
                 | Location::EliminatedBlock(_)
                 | Location::FloatRegister(_)
-                | Location::RawSlot(_) => {
+                | Location::RawSlot(_)
+                | Location::ShadowOrRawSlot(_) => {
                     panic!("internal: a value not in its frame word is in a register")
                 }
             })
@@ -2037,7 +2089,8 @@ impl Emitter<'_> {
                 Location::FrameWord
                 | Location::EliminatedBlock(_)
                 | Location::FloatRegister(_)
-                | Location::RawSlot(_) => {
+                | Location::RawSlot(_)
+                | Location::ShadowOrRawSlot(_) => {
                     panic!("internal: a value not in its frame word is in a register")
                 }
             })

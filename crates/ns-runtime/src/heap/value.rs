@@ -102,6 +102,17 @@ impl Word {
     #[cfg(ns_jit)]
     pub(crate) const NO_VALUE_BITS: u64 = 0b110;
 
+    /// The mark optimized code stores into the frame word of a register
+    /// bound to a `Float64` that has no shadow yet, where ways that bring
+    /// a shadow meet ways that bring none (`r[vm.machine.float-shadow]`):
+    /// a word no `Value` is in any build -- the never-made tag `0b110` over
+    /// a payload of 1, neither `NO_VALUE_BITS` nor the debug build's dead
+    /// register -- so that no `Float` is ever taken for it, and that every
+    /// tracer passes over as a word that names no object. Only optimized
+    /// code and the exit that boxes the value in its place read it.
+    #[cfg(ns_jit)]
+    pub(crate) const NO_SHADOW_BITS: u64 = (1 << TAG_BITS) | 0b110;
+
     /// What a debug build writes into a register no instruction has
     /// written since its frame was pushed or its callee returned
     /// (`heap.rs`'s `dead_register`): a word no `Value` can be, under the
