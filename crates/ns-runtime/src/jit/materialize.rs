@@ -95,6 +95,9 @@ pub(crate) struct RawWalk {
     frames: Vec<(u64, u64)>,
     innermost: Vec<u64>,
     floats: Vec<PendingFloat>,
+    /// The header offsets of the activations of every scope the walk
+    /// materialized, which `materialize_floats` clears of marks.
+    scopes: Vec<u32>,
 }
 
 /// A `Float64` a raw slot holds for a register of a scope's activation:
@@ -198,6 +201,11 @@ fn record_raw_floats(
             }
             None => offset,
         };
+        // Every scope's activation is cleared of the marks no register's
+        // description boxes away (`Heap::clear_shadow_marks`).
+        if !mutator.jit.raw_walk.scopes.contains(&scope_offset) {
+            mutator.jit.raw_walk.scopes.push(scope_offset);
+        }
         for (register, location) in &stopped.locations {
             let (slot, unless_shadow) = match location {
                 Location::RawSlot(slot) => (*slot, false),
@@ -246,7 +254,11 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
             words.push((float.raw_slot, index));
         }
     }
+    let mut cleared: Vec<u32> = Vec::new();
     for (index, float) in floats.iter().enumerate() {
+        if !cleared.contains(&float.offset) {
+            cleared.push(float.offset);
+        }
         let base = base_of(mutator, float);
         let value = match words
             .iter()
@@ -265,6 +277,10 @@ fn materialize_floats(mutator: &mut Mutator<'_>) {
             }
         };
         mutator.heap.set_register(base, float.register, value);
+    }
+    for offset in mutator.jit.raw_walk.scopes.drain(..).chain(cleared) {
+        let activation = mutator.heap.machine_activation_at(offset);
+        mutator.heap.clear_shadow_marks(activation);
     }
     mutator.jit.raw_walk.floats = floats;
     mutator.jit.raw_walk.floats.clear();

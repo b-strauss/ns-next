@@ -1595,13 +1595,7 @@ mod tests {
                         poll.facts
                             .words
                             .iter()
-                            .filter(|fact| {
-                                matches!(
-                                    fact.holds,
-                                    super::metadata::Holds::Float
-                                        | super::metadata::Holds::SmallFloat
-                                )
-                            })
+                            .filter(|fact| fact.holds == super::metadata::Holds::Float)
                             .map(|fact| fact.register)
                             .collect()
                     })

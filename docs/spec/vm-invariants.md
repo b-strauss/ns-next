@@ -2903,18 +2903,28 @@ A `Float64` optimized code holds raw that has a tagged word -- the word
 it was decoded from, or the one its first tagging answered -- keeps that
 word, its shadow, in the frame words of the registers bound to it, and
 every later tagging answers the shadow, so that optimized code makes no
-second `Float` of a value the program has seen one of. A frame word of
-a register bound to a `Float64` holds the shadow, the shadow or the
-mark -- a word no value is, stored where ways with and without the
-shadow meet and before a frame node that keeps the register -- or
-nothing of the value, and the metadata say which; an exit boxes a value
-only where no frame word holds its shadow, once for every register its
-raw slot stands for. A shadow lives only in a word the collector's
-pre-pass leaves alone, so the leftover analysis keeps it alive while its
-value lives. A debug build's replay of the allocation
-(`metadata::verify_allocation`) refuses a tagging whose source does not
-hold the shadow and an exit that would box a value another register
-holds the shadow of.
+second `Float` of a value the program has seen one of. Every tagging
+takes the shadow from a frame word or leaves the word it answers in one.
+A frame word of a register bound to a `Float64` holds the shadow, the
+shadow or the mark -- a word no value is, stored where ways with and
+without the shadow meet, on a back edge before its poll and before a
+frame node that keeps the register -- or nothing of the value, and the
+metadata say which. A loop's head takes a frame entering at a poll's
+entry as a way in whose words hold the shadows, so that a frame
+switching in or going back in keeps the `Float`s it holds. An exit boxes
+a value only where no frame word described among its registers holds
+its shadow, once for every register its raw slot stands for, and writes
+`nil` over every mark left in a register no description names. A
+register the collector's pre-pass may nil -- one no instruction reads
+before it writes it -- holds nothing of its value from there on, and
+every other register keeps its shadow: since the code reads a value
+only through a register bound to it, a `Float64` live past a frame node
+whose shadow a frame word held before the node keeps a frame word that
+holds it after. A debug build asserts that in the allocation and its
+replay (`metadata::verify_allocation`), which also refuses a tagging
+whose source does not hold the shadow or that keeps its word nowhere, a
+mark over a shadow, and an exit that would box a value a register
+described by its frame word holds the shadow of.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)

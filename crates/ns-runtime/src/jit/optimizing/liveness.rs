@@ -227,7 +227,7 @@ impl Binding {
     }
 
     /// What this binding's frame word holds of its value's shadow.
-    fn shadow(self) -> Shadow {
+    pub(crate) fn shadow(self) -> Shadow {
         if self.clean {
             Shadow::Holds
         } else if self.shadow_or_mark {
@@ -241,7 +241,7 @@ impl Binding {
 /// What a frame word holds of a `Float64`'s shadow: the shadow, the
 /// shadow or the mark, or nothing of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shadow {
+pub(crate) enum Shadow {
     Holds,
     OrMark,
     None,
@@ -258,6 +258,22 @@ impl Shadow {
             (Shadow::None, Shadow::None) => Shadow::None,
             _ => Shadow::OrMark,
         }
+    }
+}
+
+/// What a way's frame word, bound as `held`, holds of the shadow of the
+/// `Float64` `brought` it brings into a merge: what the binding holds,
+/// where it is bound to `brought` or to a value of the same word
+/// (`word_of`), and otherwise nothing. `join` and the allocator's moves
+/// into a merge both judge a way by it.
+pub(crate) fn brought_shadow(graph: &Graph, held: Binding, brought: ValueId) -> Shadow {
+    let same_word = held
+        .value
+        .is_some_and(|value| value == brought || word_of(graph, value) == word_of(graph, brought));
+    if same_word {
+        held.shadow()
+    } else {
+        Shadow::None
     }
 }
 
@@ -371,7 +387,7 @@ pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) 
 /// the frame node `node` runs: those the leftover analysis taints at its
 /// instruction, and those of the inlined blocks whose stretches have
 /// ended there.
-fn nilled_at_frame(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
+pub(crate) fn nilled_at_frame(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
     let Node::Frame {
         scope,
         program_counter,
@@ -612,6 +628,20 @@ pub(crate) fn join(
     (tainted, ended): (&[Range<u16>], &[Range<u16>]),
 ) -> Vec<Binding> {
     let block = graph.block(successor);
+    // A loop's head is entered besides at a poll's entry -- a frame
+    // switching in from the interpreter or going back in after the
+    // poll's exit -- whose frame words hold what the interpreter's frame
+    // holds: the shadow of every `Float64` the code restores from them, a
+    // way in that holds it (`r[vm.machine.float-shadow]`).
+    let switched_in = if block
+        .predecessors
+        .iter()
+        .any(|predecessor| poll_target(graph, *predecessor) == Some(successor))
+    {
+        Shadow::Holds
+    } else {
+        Shadow::None
+    };
     let mut joined = vec![Binding::FRAME_WORD; register_count];
     for (register, slot) in joined.iter_mut().enumerate() {
         let nilled = u16::try_from(register).is_ok_and(|register| {
@@ -630,24 +660,13 @@ pub(crate) fn join(
                 .iter()
                 .zip(&phi.inputs)
                 .filter_map(|(bindings, input)| {
-                    let held = (*bindings)?[register];
-                    let same_word = held.value.is_some_and(|value| {
-                        value == *input || word_of(graph, value) == word_of(graph, *input)
-                    });
-                    Some(if !same_word {
-                        Shadow::None
-                    } else if held.value == Some(*input) {
-                        held.shadow()
-                    } else if held.clean {
-                        Shadow::Holds
-                    } else {
-                        Shadow::None
-                    })
+                    Some(brought_shadow(graph, (*bindings)?[register], *input))
                 });
             let met = ways
                 .next()
                 .map(|first| ways.fold(first, Shadow::meet))
-                .unwrap_or(Shadow::Holds);
+                .unwrap_or(Shadow::Holds)
+                .meet(switched_in);
             *slot = if graph.is_float(phi.value) {
                 Binding::dirty(phi.value).with_shadow(if nilled { Shadow::None } else { met })
             } else {
@@ -676,9 +695,11 @@ pub(crate) fn join(
         }
         if agree {
             *slot = match agreed.value {
-                Some(value) if graph.is_float(value) => {
-                    agreed.with_shadow(if nilled { Shadow::None } else { shadow })
-                }
+                Some(value) if graph.is_float(value) => agreed.with_shadow(if nilled {
+                    Shadow::None
+                } else {
+                    shadow.meet(switched_in)
+                }),
                 _ => agreed,
             };
         } else if u16::try_from(register)

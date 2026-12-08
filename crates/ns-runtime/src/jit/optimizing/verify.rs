@@ -83,6 +83,12 @@ pub(crate) enum VerifyError {
     /// it: the instruction would read, or leave behind, a word the value
     /// never reached (`represent::tag_write_backs`).
     FloatNotWrittenBack { register: u16, position: u32 },
+    /// The tagging of `value` at `position` neither takes its shadow from
+    /// a frame word nor leaves the word it answers in one, or the frame
+    /// node at `position` leaves no frame word holding the shadow of a
+    /// `Float64` live past it that one held before it: a later tagging or
+    /// exit would box the value again (`r[vm.machine.float-shadow]`).
+    ShadowKeptNowhere { value: ValueId, position: u32 },
     /// The allocation's positions, blocks or interrupt points are not the
     /// graph's, or not the metadata's.
     Unaligned,

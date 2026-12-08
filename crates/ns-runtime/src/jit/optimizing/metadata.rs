@@ -19,7 +19,9 @@ use super::allocate::{Allocation, Location, Move, PointKind, Spot, allocate};
 use ns_assembler::{FloatRegister, Register};
 
 use super::graph::{BlockId, Graph, GraphScope, Node, ScopeId, ValueId, ValueKind};
-use super::liveness::{Intervals, Positions, block_order, intervals_knowing, poll_target, word_of};
+use super::liveness::{
+    Intervals, Positions, block_order, intervals_knowing, nilled_at_frame, poll_target, word_of,
+};
 use super::verify::VerifyError;
 use crate::bytecode::leftovers;
 use crate::heap::{ApplicationIndex, CodeId};
@@ -326,6 +328,15 @@ impl Replay<'_> {
         held == value || word_of(self.graph, held) == word_of(self.graph, value)
     }
 
+    /// Whether a register bound to `value`, or to a value of its word,
+    /// holds that word in its frame word: `value`'s shadow.
+    fn shadow_held(&self, value: ValueId) -> bool {
+        (0..self.words.len()).any(|register| {
+            self.interpreter[register].is_some_and(|held| self.same_word(held, value))
+                && self.in_sync(register)
+        })
+    }
+
     /// Whether `register`'s frame word holds `value`'s word.
     fn holds_word_of(&self, register: usize, value: ValueId) -> bool {
         matches!(self.words[register], Word::Value(held) if self.same_word(held, value))
@@ -561,7 +572,33 @@ fn replay(
                     })
                     .collect();
                 replay.raw.retain(|_, value| kept_values.contains(value));
+                // The collector's pre-pass may nil a kept register under
+                // the node: its word holds nothing past it. Every `Float64`
+                // live past the node whose shadow a word held before it
+                // keeps one that holds it (`r[vm.machine.float-shadow]`).
+                let shadowed_before: Vec<ValueId> = kept_values
+                    .iter()
+                    .copied()
+                    .filter(|value| replay.shadow_held(*value))
+                    .collect();
+                let nilled = nilled_at_frame(graph, node);
+                for register in kept {
+                    let index = usize::from(*register);
+                    if nilled.iter().any(|range| range.contains(register))
+                        && replay.interpreter[index].is_some_and(|value| graph.is_float(value))
+                    {
+                        replay.words[index] = Word::Stale;
+                    }
+                }
                 replay.reset_keeping(kept);
+                for value in shadowed_before {
+                    if lives.live_at(value, definition) && !replay.shadow_held(value) {
+                        return Err(VerifyError::ShadowKeptNowhere {
+                            value,
+                            position: use_position,
+                        });
+                    }
+                }
                 apply(&mut replay, allocation, definition)?;
                 continue;
             }
@@ -577,6 +614,20 @@ fn replay(
                         position: use_position,
                     });
                 };
+                // A tagging leaves the word it answers in a frame word, or
+                // takes it from one: a box kept nowhere would be made
+                // again by the next tagging of the value.
+                if tagging.source.is_none()
+                    && !tagging
+                        .stores
+                        .iter()
+                        .any(|register| replay.interpreter[usize::from(*register)] == Some(*input))
+                {
+                    return Err(VerifyError::ShadowKeptNowhere {
+                        value: *input,
+                        position: use_position,
+                    });
+                }
                 if let Some(source) = tagging.source {
                     let register = usize::from(source.register);
                     let holds = if source.certain {
@@ -1051,12 +1102,12 @@ pub(crate) struct WordFact {
 /// What a frame word must hold for the value the code takes it for: a
 /// `SmallInteger` or a Boolean where the value's kind says so, which the
 /// code then tests no more; a `Float` -- a `SmallFloat64` or a boxed
-/// `Float` -- where the value is a `Float64` the code takes the word for
-/// the shadow of, which the poll's entry decodes into its float register
-/// without a check (`PollRestore::decode`), and a `SmallFloat64` where the
-/// code takes the word for nothing of it, since a boxed `Float` there
-/// would be one the program has seen that the code boxes again
-/// (`r[vm.machine.float-shadow]`);
+/// `Float` -- where the value is a `Float64`, which the poll's entry
+/// decodes into its float register without a check
+/// (`PollRestore::decode`), the word its shadow from then on: a loop's
+/// head takes every `Float64` register a poll's entry restores for the
+/// shadow or the mark, the entry being a way in whose word holds it
+/// (`liveness::join`; `r[vm.machine.float-shadow]`);
 /// the very word of a constant, which the code may use for it, a `Float`
 /// constant's its `SmallFloat64`'s; or the word of another register bound
 /// to the same value, which the code reads either of for it.
@@ -1065,7 +1116,6 @@ pub(crate) enum Holds {
     SmallInteger,
     Boolean,
     Float,
-    SmallFloat,
     Word(u64),
     SameAs(u16),
 }
@@ -1164,20 +1214,24 @@ pub(crate) fn entry_facts(
             .or_else(|| float_constant_word(graph, polled.value));
         let holds = match constant {
             Some(word) => Some(Holds::Word(word)),
-            // A frame word the code past the poll takes for the value's
-            // shadow may hold any `Float`; one it takes for nothing of it
-            // only a `SmallFloat64`, which has no identity to lose.
-            None if graph.is_float(polled.value) => Some(
-                if polled
+            // The code past the poll takes the word for the value's
+            // shadow, so any `Float` may be there: the head's join makes
+            // every register the entry restores a `Float64` from hold the
+            // shadow or the mark. One it took for nothing of the value
+            // would box a `Float` the program has seen again, so such a
+            // poll is entered by no frame.
+            None if graph.is_float(polled.value) => {
+                let shadowed = polled
                     .shadowed
                     .iter()
-                    .any(|register| checked.contains(register))
-                {
-                    Holds::Float
-                } else {
-                    Holds::SmallFloat
-                },
-            ),
+                    .any(|register| checked.contains(register));
+                debug_assert!(
+                    shadowed,
+                    "internal: a loop's head takes a restored Float64's word for its shadow"
+                );
+                refused |= !shadowed;
+                Some(Holds::Float)
+            }
             None => match graph.kind(polled.value) {
                 ValueKind::SmallInteger => Some(Holds::SmallInteger),
                 ValueKind::Boolean => Some(Holds::Boolean),
@@ -1453,8 +1507,18 @@ fn apply_move(
             }
             replay.floats.insert(into, value);
         }
+        // A mark goes only where the word holds nothing of the value: over
+        // its shadow it would lose the `Float` the frame holds -- as a mark
+        // past a poll would over the word a frame entering there brings.
         Move::Mark { register } => {
-            replay.words[usize::from(register)] = Word::Mark;
+            let index = usize::from(register);
+            if let Some(value) = replay.interpreter[index]
+                && replay.graph.is_float(value)
+                && replay.in_sync(index)
+            {
+                return Err(VerifyError::ShadowKeptNowhere { value, position });
+            }
+            replay.words[index] = Word::Mark;
         }
         Move::CopyWord { value, from, into } => {
             let from = usize::from(from);
@@ -1552,11 +1616,12 @@ fn interrupt(
             });
         }
     }
-    // A `Float64` the exit boxes for a register whose word holds nothing
-    // of it has no shadow in any other: the exit would make a second
-    // `Float` of a value the program has seen one of
-    // (`r[vm.machine.float-shadow]`).
-    for (register, _, shadow_or_mark) in &raw {
+    // A `Float64` the exit may box for a register -- one described by its
+    // raw slot -- has no shadow in a register described by its frame word:
+    // the exit, which finds a shadow only among the registers its raw slot
+    // stands for, would make a second `Float` of a value the program has
+    // seen one of (`r[vm.machine.float-shadow]`).
+    for (register, _, _) in &raw {
         let Some(value) = stopped.interpreter[usize::from(*register)] else {
             continue;
         };
@@ -1567,7 +1632,7 @@ fn interrupt(
                 && stopped.interpreter[other].is_some_and(|held| stopped.same_word(held, value))
                 && stopped.in_sync(other)
         });
-        if !shadow_or_mark && shadowed {
+        if shadowed {
             return Err(VerifyError::NotWrittenBack {
                 register: *register,
                 program_counter,

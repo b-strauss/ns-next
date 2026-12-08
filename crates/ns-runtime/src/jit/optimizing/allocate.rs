@@ -57,8 +57,11 @@
 //! the shadow on some ways only, or a frame node keeps that holds nothing
 //! of it, holds the shadow or the mark (`Word::NO_SHADOW_BITS`, stored by
 //! `Move::Mark`), which a tagging and an exit test; a `Copy` copies the
-//! word (`Move::CopyWord`). So a value the program has seen as a `Float`
-//! stays that `Float`: no tagging and no exit boxes it a second time.
+//! word (`Move::CopyWord`). A loop's head counts a frame entering at its
+//! poll's entry as a way in whose words hold the shadows, and a back edge
+//! stores its marks before its poll (`Allocator::marks_before_poll`). So
+//! a value the program has seen as a `Float` stays that `Float`: no
+//! tagging and no exit boxes it a second time.
 //!
 //! Nothing here emits code, and no move takes a temporary but the idioms'
 //! scratch register (`Spot::Scratch`) and the float scratch registers
@@ -69,7 +72,8 @@ use ns_assembler::{FloatRegister, Register};
 
 use super::graph::{BlockId, Graph, Node, ValueId};
 use super::liveness::{
-    Binding, Intervals, Positions, bind, copied_shadow, marked_at_frame, poll_target, word_of,
+    Binding, Intervals, Positions, Shadow, bind, brought_shadow, copied_shadow, marked_at_frame,
+    poll_target, word_of,
 };
 use super::plan::EliminatedId;
 use crate::jit::macro_assembler::Roles;
@@ -840,14 +844,13 @@ impl Allocator<'_> {
             if let Some(merged) = assumed.value
                 && self.graph.is_float(merged)
             {
-                let brought_value = brought(merged);
-                let same = held.value == Some(brought_value);
+                let way_holds = brought_shadow(self.graph, *held, brought(merged));
                 if assumed.clean {
                     assert!(
-                        same && held.clean,
+                        way_holds == Shadow::Holds,
                         "internal: a merge holds the shadow of a Float64 every way in holds it of"
                     );
-                } else if assumed.shadow_or_mark && !(same && held.holds_shadow_or_mark()) {
+                } else if assumed.shadow_or_mark && way_holds == Shadow::None {
                     moves.push(Move::Mark {
                         register: u16::try_from(register)
                             .expect("internal: a register number fits a u16"),
@@ -1267,13 +1270,32 @@ impl Allocator<'_> {
     /// its shadow for certain, with the value, its raw slot, which the
     /// point's raw stores have filled (`raw_stores`), and whether the word
     /// holds the shadow or the mark.
+    ///
+    /// A register that holds the shadow of a value another register
+    /// holds nothing of, or the shadow or the mark, is described among
+    /// them, as holding the shadow or the mark: the exit finds the shadow
+    /// there and gives it to the others rather than box the value again
+    /// (`materialize_floats`; `r[vm.machine.float-shadow]`).
     fn raw_registers(&mut self) -> Vec<(u16, ValueId, u16, bool)> {
+        let unshadowed: Vec<ValueId> = self
+            .state
+            .bindings
+            .iter()
+            .filter(|binding| !binding.clean)
+            .filter_map(|binding| binding.value)
+            .filter(|value| self.graph.is_float(*value))
+            .collect();
         let bound: Vec<(u16, ValueId, bool)> = self
             .state
             .bindings
             .iter()
             .enumerate()
-            .filter(|(_, binding)| !binding.clean)
+            .filter(|(_, binding)| {
+                !binding.clean
+                    || binding
+                        .value
+                        .is_some_and(|value| unshadowed.contains(&value))
+            })
             .filter_map(|(register, binding)| {
                 binding
                     .value
@@ -1283,7 +1305,7 @@ impl Allocator<'_> {
                             u16::try_from(register)
                                 .expect("internal: a register number fits a u16"),
                             value,
-                            binding.shadow_or_mark,
+                            binding.holds_shadow_or_mark(),
                         )
                     })
             })
@@ -1296,6 +1318,70 @@ impl Allocator<'_> {
                     "internal: a Float64 bound to a register is placed"
                 );
                 (register, value, self.slot_for(value), shadow_or_mark)
+            })
+            .collect()
+    }
+
+    /// The marks a back edge's way into `head` stores before its poll
+    /// rather than past it: each register bound on the way to the value it
+    /// brings to a `Float64` binding of the head that holds the shadow or
+    /// the mark, its word holding nothing of it. Stored before the poll,
+    /// the mark is what the poll's exit finds and boxes in its place, and
+    /// a frame going back in, or switching in from the interpreter, at the
+    /// poll's entry keeps the word its frame holds as the value's shadow
+    /// (`liveness::join`), which a mark past the poll would overwrite
+    /// (`r[vm.machine.float-shadow]`).
+    fn marks_before_poll(&mut self, block: BlockId, head: BlockId) -> Vec<Move> {
+        let graph = self.graph;
+        let Some(entry) = self.allocation.entries[head.index()].as_ref() else {
+            return Vec::new();
+        };
+        let head_block = graph.block(head);
+        let way = head_block
+            .predecessors
+            .iter()
+            .position(|each| *each == block)
+            .expect("internal: a back edge is a way into its head");
+        let mut marks = Vec::new();
+        for (register, assumed) in entry.bindings.iter().enumerate() {
+            let Some(merged) = assumed.value else {
+                continue;
+            };
+            if !graph.is_float(merged) || !assumed.shadow_or_mark {
+                continue;
+            }
+            let brought = head_block
+                .phis
+                .iter()
+                .find(|phi| phi.value == merged)
+                .map_or(merged, |phi| phi.inputs[way]);
+            let held = &mut self.state.bindings[register];
+            if held.value == Some(brought) && brought_shadow(graph, *held, brought) == Shadow::None
+            {
+                held.shadow_or_mark = true;
+                marks.push(Move::Mark {
+                    register: u16::try_from(register)
+                        .expect("internal: a register number fits a u16"),
+                });
+            }
+        }
+        marks
+    }
+
+    /// The values of `values` some register holds the shadow of, its
+    /// binding clean -- bound to the value or to one of the same word.
+    #[cfg(debug_assertions)]
+    fn shadowed(&self, values: &[ValueId]) -> Vec<ValueId> {
+        values
+            .iter()
+            .copied()
+            .filter(|value| {
+                self.state.bindings.iter().any(|binding| {
+                    binding.clean
+                        && binding.value.is_some_and(|bound| {
+                            word_of(self.graph, bound) == word_of(self.graph, *value)
+                        })
+                })
             })
             .collect()
     }
@@ -1340,13 +1426,23 @@ impl Allocator<'_> {
                 register,
                 certain: binding.clean,
             });
-        Tagging {
+        let tagging = Tagging {
             source,
             stores: bound()
                 .filter(|(_, binding)| !binding.clean)
                 .map(|(register, _)| register)
                 .collect(),
-        }
+        };
+        // Every value a tagging reads is a register's: the graph reads a
+        // value only through a register bound to it, and a tagging stands
+        // right before its use (`represent`'s `FrameNodes`). A tagging
+        // whose box went into no frame word would leave the next tagging
+        // of the value to box it again.
+        assert!(
+            tagging.source.is_some() || !tagging.stores.is_empty(),
+            "internal: a tagging keeps the word it answers in a frame word"
+        );
+        tagging
     }
 
     /// A float register for a `Float64` defined at `free_at`: one empty or
@@ -1482,12 +1578,25 @@ impl Allocator<'_> {
                 .filter(|value| intervals.live_at(*value, definition))
                 .collect();
             self.state.placed.clear();
+            #[cfg(debug_assertions)]
+            let shadowed_before = self.shadowed(&living);
             for value in living {
                 let slot = self.slot_for(value);
                 self.state.placed.insert(value, Location::RawSlot(slot));
                 self.record(value, definition, Location::RawSlot(slot));
             }
             bind(graph, &mut self.state.bindings, node);
+            // The pre-pass nils only registers no instruction reads before
+            // it writes them, and a value the code reads on is read through
+            // a register bound to it: so the shadow a register drops at
+            // the node is one another register keeps (`liveness::bind`).
+            #[cfg(debug_assertions)]
+            for value in shadowed_before {
+                debug_assert!(
+                    self.shadowed(&[value]).contains(&value),
+                    "internal: a Float64 live past a frame node keeps its shadow"
+                );
+            }
             return;
         }
         let calls_leaf = intervals.leaf_calls.binary_search(&use_position).is_ok();
@@ -1692,7 +1801,9 @@ impl Allocator<'_> {
             self.ensure_register(value, use_position, &[value], &mut moves);
         }
         self.push_moves(use_position, moves);
-        if poll_target(graph, block).is_some() {
+        if let Some(head) = poll_target(graph, block) {
+            let marks = self.marks_before_poll(block, head);
+            self.push_moves(use_position, marks);
             let stores = self.dirty_stores();
             let raw_stores = self.raw_stores(false, |_| false);
             let raw_registers = self.raw_registers();

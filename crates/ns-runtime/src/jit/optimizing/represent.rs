@@ -1855,6 +1855,66 @@ mod tests {
         );
     }
 
+    /// A loop's accumulator that no way in brings a shadow of -- `0.0` in,
+    /// a sum on the back edge -- is taken at the head for its shadow or
+    /// the mark, since a frame entering at the poll's entry is a way in
+    /// whose frame word holds the value's word: the back edge stores the
+    /// mark before its poll, so the poll's exit boxes it in the mark's
+    /// place and the entry keeps that box as the shadow, no mark past
+    /// the poll overwriting it.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.float-shadow
+    #[test]
+    fn a_loop_entered_at_its_poll_keeps_the_frame_word_as_the_shadow() {
+        use crate::jit::macro_assembler::{Abi, Roles};
+        use crate::jit::optimizing::allocate::{Move, PointKind, allocate};
+        use crate::jit::optimizing::liveness::{block_order, intervals_knowing};
+        use crate::jit::optimizing::metadata::{metadata, verify_allocation};
+
+        let graph = represented(&tree_of_run(ACCUMULATOR, "run"));
+        let (head, _) = the_loop(&graph);
+        let sum = returned_phi(&graph, head);
+        let register = graph.blocks[head]
+            .phis
+            .iter()
+            .find(|phi| phi.value == sum)
+            .expect("the accumulator's phi")
+            .register;
+        let order = block_order(&graph);
+        let lives = intervals_knowing(&graph, &order);
+        let allocation = allocate(&graph, &lives, &Roles::of_abi(Abi::Windows64));
+        let entry = allocation.entries[head].as_ref().expect("the head's state");
+        let binding = entry.bindings[usize::from(register)];
+        assert!(
+            !binding.clean && binding.shadow_or_mark,
+            "{binding:?}: {graph:#?}"
+        );
+        let poll = allocation
+            .dirty_at
+            .iter()
+            .find(|point| point.kind == PointKind::Poll)
+            .expect("the back edge's poll");
+        let marks = |position: u32| {
+            allocation
+                .moves_at(position)
+                .contains(&Move::Mark { register })
+        };
+        assert!(marks(poll.position), "{:?}", allocation.moves);
+        assert!(!marks(poll.position + 1), "{:?}", allocation.moves);
+        assert!(
+            poll.raw_registers
+                .iter()
+                .any(|(physical, _, _, shadow_or_mark)| *physical == register && *shadow_or_mark),
+            "{:?}",
+            poll.raw_registers
+        );
+        let described = metadata(&graph, &allocation);
+        assert_eq!(
+            verify_allocation(&graph, &allocation, &described, &lives),
+            Ok(())
+        );
+    }
+
     const SLOT_STARTED: &str = indoc! {"
         class Floats = (
           | start = 1.5. |

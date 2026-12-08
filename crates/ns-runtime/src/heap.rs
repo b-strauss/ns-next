@@ -10237,6 +10237,27 @@ impl<'gc> Heap<'gc> {
             .committed_word(base.index as usize + index as usize)
     }
 
+    /// Writes `nil` over every mark (`Word::NO_SHADOW_BITS`) in the
+    /// registers of `activation`, a frame an exit of optimized code just
+    /// materialized: a mark the exit did not box in its place lies in a
+    /// register no instruction reads before it writes it, which the
+    /// collector's pre-pass would nil, and no reader of an interpreter's
+    /// frame -- a reification, a mirror, the image encoder -- may find a
+    /// word no value is (`r[vm.machine.float-shadow]`).
+    #[cfg(ns_jit)]
+    pub(crate) fn clear_shadow_marks(&mut self, activation: ActivationReference) {
+        self.check_activation(activation);
+        let base = self.activation_register_base(activation);
+        let count = self.stack.register_count(activation.offset);
+        for index in 0..count {
+            let word_index = base.index as usize + index;
+            if self.stack.frames.committed_word(word_index) == Word::NO_SHADOW_BITS {
+                let nil = self.store(Value::nil()).bits();
+                self.stack.frames.set_word(word_index, nil);
+            }
+        }
+    }
+
     /// Whether physical register `index` of the frame whose registers
     /// start at `base` holds a `Float` -- a `SmallFloat64` by its tag, or
     /// a boxed `Float` by its format and its class word, as `float_value`

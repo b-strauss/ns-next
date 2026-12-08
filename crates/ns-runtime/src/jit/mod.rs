@@ -9157,10 +9157,6 @@ fn switch_refusal<'gc>(
                 heap.frame_word_is_float(physical_base, fact.register),
                 OptimizedSwitchRefusal::ValueKind,
             ),
-            Holds::SmallFloat => (
-                Immediate::small_float_bits(bits).is_some(),
-                OptimizedSwitchRefusal::ValueKind,
-            ),
             Holds::Word(expected) => (bits == expected, OptimizedSwitchRefusal::Constant),
             Holds::SameAs(other) => (bits == word(other), OptimizedSwitchRefusal::SharedValue),
         };

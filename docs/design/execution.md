@@ -14994,21 +14994,35 @@ Oil's citations are to
    bring none, and where a frame node keeps a register that holds nothing
    of its value, the word holds the shadow or the mark, a word no value
    is (`Word::NO_SHADOW_BITS`), stored by the way or before the node
-   (`Move::Mark`), which a tagging tests before it boxes; a register the
-   collector's pre-pass may nil there holds nothing of it, so the
-   leftover analysis never has to keep a word it calls dead
+   (`Move::Mark`), which a tagging tests before it boxes. A loop's head
+   counts a frame entering at its poll's entry -- switching in from the
+   interpreter or going back in after the poll's exit -- as one more way
+   in, whose frame words hold the shadows of the `Float64`s the entry
+   restores from them, so that a head no way of the code brings a
+   shadow into still takes the word for the shadow or the mark, the
+   switch accepts any `Float` there (`Holds::Float`), and the back edge
+   stores its mark before its poll rather than past it, where it would
+   overwrite the word the entering frame holds
+   (`Allocator::marks_before_poll`). A register the collector's pre-pass
+   may nil holds nothing of its value from there on; the leftover
+   analysis does not keep it alive, since every other register bound to
+   the value keeps the shadow -- the code reads a value only through a
+   register bound to it, which no pre-pass nils before that read -- as
+   the allocation and its replay assert at every frame node
    (`r[vm.activation.dead-registers-nilled]`). The metadata describe a
-   register holding the shadow as its frame word, one holding the shadow
-   or the mark as its raw slot unless the word holds the shadow
-   (`Location::ShadowOrRawSlot`), and the exit boxes only a value
-   without one, once for every register its raw slot stands for
-   (`materialize_floats`). A frame switching into the copy at a loop's
-   head where the code takes a register for nothing of its `Float64`
-   must hold a `SmallFloat64` there (`Holds::SmallFloat`), a boxed
-   `Float` refused and retried a budget later. The replay
+   register holding the shadow as its frame word, one holding the
+   shadow or the mark as its raw slot unless the word holds the shadow
+   (`Location::ShadowOrRawSlot`) -- and, among them, every register
+   holding the shadow of a value another register holds nothing of --
+   and the exit boxes only a value without one, once for every register
+   its raw slot stands for, and writes `nil` over any mark left in a
+   register no description names (`materialize_floats`,
+   `Heap::clear_shadow_marks`), so that no reader of an interpreter's
+   frame finds a word no value is. The replay
    (`metadata::verify_allocation`) holds the allocation to it: a
-   tagging's source holds the shadow, and no exit boxes a value whose
-   shadow another register holds. Maglev keeps a value's
+   tagging's source holds the shadow and every tagging keeps its word in
+   a frame word, no mark goes over a shadow, and no exit boxes a value
+   whose shadow a register described by its frame word holds. Maglev keeps a value's
    representations side by side as the alternatives of its node's
    information, the tagged one among them, and reuses it for every
    later tagged use (`NodeInfo::AlternativeNodes`,

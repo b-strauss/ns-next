@@ -1209,6 +1209,46 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `run`, sent once, a loop of 100,000 turns adding `1.0e300` to a
+/// `Float` accumulator that starts at `0.0` and leaves the `SmallFloat64`
+/// range at its first turn, so that its frame word holds a boxed `Float`
+/// from then on: `run` answers the sum over `1.0e300`, 100,000.
+const BOXED_FLOAT_SUM_LOOP: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.0.
+          index ::= 1.
+        |
+        [index <= 100000] whileTrue: [
+          sum:: sum + 1.0e300.
+          index:: index + 1.
+        ].
+        ^(sum / 1.0e300 + 0.5) floor asInteger.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A loop whose `Float` accumulator no way in brings a shadow of --
+    /// `0.0` in, a computed sum on the back edge -- switches into its
+    /// optimized copy all the same when its frame word holds a boxed
+    /// `Float`: the switch is a way into the loop's head whose frame word
+    /// holds the value's shadow, so the head takes the word for the
+    /// shadow or the mark and the switch accepts any `Float` there.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.float-shadow
+    fn a_boxed_float_loop_sent_once_switches_into_its_optimized_copy(lowering) {
+        let (answers, statistics, _) = run_optimizing(BOXED_FLOAT_SUM_LOOP, lowering, 1);
+        assert_eq!(answers, vec![100_000]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
+            assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        }
+    }
+}
+
 /// `sumFrom:by:count:` adds `step` to `start` `count` times: `warm`
 /// sends it with `Float`s, so that its copy keeps the sum unboxed, and
 /// `run` with `SmallInteger`s, the sum staying one, answering 100,000.
