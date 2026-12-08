@@ -86,13 +86,14 @@ pub(crate) struct Walk {
 
 /// What the exit's walk found on the native stack (`walk_exit`), Rust's
 /// alone: the frames' return addresses below the innermost, each with
-/// where its raw area begins, outermost last; the innermost frame's raw
+/// where its raw area begins and the call it returns to, found once
+/// (`JitState::return_call`), outermost last; the innermost frame's raw
 /// area, copied while it is there; and the `Float64`s the frames' raw
 /// slots hold, each written boxed into its register once the frames are
 /// the stack's (`materialize_floats`; `r[vm.machine.raw-area]`).
 #[derive(Default)]
 pub(crate) struct RawWalk {
-    frames: Vec<(u64, u64)>,
+    frames: Vec<(u64, u64, super::ReturnCall)>,
     innermost: Vec<u64>,
     floats: Vec<PendingFloat>,
     /// The header offsets of the activations of every scope the walk
@@ -153,12 +154,21 @@ pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, stack_pointer: u64, kind_word
             "internal: the walk stays below the entry's return address"
         );
         let return_address = word(cursor);
-        let Some((caller, _)) = mutator.jit.return_site(return_address_of(return_address)) else {
+        // The call is found once a frame, here, and handed on to its
+        // materialization: an exit walks every compiled frame of its
+        // stretch.
+        let Some((call, caller_raw_words)) =
+            mutator.jit.return_call(return_address_of(return_address))
+        else {
             unreachable!("internal: a compiled frame's return address lies in an installed body");
         };
         let raw_area = cursor + slot_bytes;
-        mutator.jit.raw_walk.frames.push((return_address, raw_area));
-        cursor = raw_area + u64::from(caller.raw_words) * WORD_BYTES;
+        mutator
+            .jit
+            .raw_walk
+            .frames
+            .push((return_address, raw_area, call));
+        cursor = raw_area + u64::from(caller_raw_words) * WORD_BYTES;
     }
     let frames = mutator.jit.raw_walk.frames.len() as u64;
     if frames == 0 && !entered_by_call {
@@ -184,18 +194,21 @@ fn return_address_bytes() -> u64 {
 /// Records the `Float64` every raw slot the point `inlined` describes
 /// holds for a register of its chain's scopes, the physical frame's
 /// header at `offset` and its register 0 at `register_base`, each double
-/// read by `read` from its slot.
+/// read by `read` from its slot; `optimized` says whether the frame runs
+/// optimized code.
 fn record_raw_floats(
     mutator: &mut Mutator<'_>,
-    inlined: Option<&InlinedAt>,
+    (inlined, optimized): (Option<&InlinedAt>, bool),
     (offset, register_base): (u32, u32),
     read: impl Fn(u16) -> u64,
 ) {
     let Some(inlined) = inlined else {
-        // A frame of optimized code whose point no site describes, or one
-        // of baseline code, which holds no mark: cleared all the same,
-        // the exit being cold (`Heap::clear_shadow_marks`).
-        if !mutator.jit.raw_walk.scopes.contains(&offset) {
+        // A frame of optimized code whose point no site describes may hold
+        // a mark in a register no description names
+        // (`Heap::clear_shadow_marks`); one of baseline code holds none,
+        // and an exit walks every compiled frame of its stretch, so its
+        // registers are not read through.
+        if optimized && !mutator.jit.raw_walk.scopes.contains(&offset) {
             mutator.jit.raw_walk.scopes.push(offset);
         }
         return;
@@ -653,13 +666,11 @@ fn callee_of_call(code: &CompiledCode, program_counter: u32, register_base: u32)
 /// the first frame of a seeded walk (`Walk::seed_call`), whole -- and its
 /// send's callee placed for the next.
 pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
-    let Some((return_address, raw_area)) = mutator.jit.raw_walk.frames.pop() else {
+    let Some((return_address, raw_area, call)) = mutator.jit.raw_walk.frames.pop() else {
         unreachable!("internal: the stub materializes the frames its walk found");
     };
     let mut walk = std::mem::take(&mut mutator.jit.walk);
-    let Some((installed, program_counter)) =
-        mutator.jit.return_site(return_address_of(return_address))
-    else {
+    let Some((installed, program_counter)) = mutator.jit.returned_into(call) else {
         unreachable!("internal: a compiled frame's return address lies in an installed body");
     };
     if installed.optimized {
@@ -701,7 +712,7 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
     walk.last_physical_offset = Some(Heap::activation_offset(physical));
     record_raw_floats(
         mutator,
-        inlined.as_ref(),
+        (inlined.as_ref(), installed.optimized),
         (Heap::activation_offset(physical), register_base),
         |slot| {
             let address = raw_area + u64::from(slot) * WORD_BYTES;
@@ -795,7 +806,7 @@ pub(crate) fn materialize_innermost(
         walk.added += 1;
         record_innermost_floats(
             mutator,
-            inlined.as_ref(),
+            (inlined.as_ref(), installed.optimized),
             (offset, offset - u32::from(installed.code.argument_count)),
         );
         match &inlined {
@@ -869,7 +880,7 @@ pub(crate) fn materialize_at_entry(
     let register_base = Heap::register_base_index(mutator.heap.activation_register_base(entry));
     record_innermost_floats(
         mutator,
-        Some(inlined),
+        (Some(inlined), installed.optimized),
         (Heap::activation_offset(entry), register_base),
     );
     if !inlined.inlines() {
@@ -921,7 +932,7 @@ pub(crate) fn materialize_at_entry(
 /// walk copied (`walk_exit`).
 fn record_innermost_floats(
     mutator: &mut Mutator<'_>,
-    inlined: Option<&InlinedAt>,
+    inlined: (Option<&InlinedAt>, bool),
     physical: (u32, u32),
 ) {
     let innermost = std::mem::take(&mut mutator.jit.raw_walk.innermost);

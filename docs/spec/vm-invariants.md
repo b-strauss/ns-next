@@ -2915,7 +2915,8 @@ switching in or going back in keeps the `Float`s it holds. An exit boxes
 a value only where no frame word described among its registers holds
 its shadow, once for every register its raw slot stands for, and writes
 `nil` over every mark left in a register no description names, in every
-frame it walks, a point no site describes among them. A
+frame of optimized code it walks, a point no site describes among them;
+a frame of baseline code holds no mark. A
 register the collector's pre-pass may nil -- one no instruction reads
 before it writes it -- holds nothing of its value from there on, and
 every other register keeps its shadow: since the code reads a value

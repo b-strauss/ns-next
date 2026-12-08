@@ -15056,7 +15056,12 @@ solves for every node after such a merge (below, and
    stack stands, finds every compiled frame's return address past the
    raw areas below it and copies the exiting frame's area
    (`Leaf::WalkExit`, `materialize::walk_exit`, handed the kind word
-   with the area's words above the kind); materializing each frame
+   with the area's words above the kind), finding each frame's call once
+   and handing it on to the frame's materialization
+   (`JitState::return_call`), since an exit walks every compiled frame
+   of its stretch -- a run that signals walks many of baseline code at
+   every exit, whose second look-up of each made `bench_signal` 2%
+   slower ("What unboxed floats moved"); materializing each frame
    records the values of its raw slots, and once every frame is the
    stack's Rust writes each into its frame word through the heap's
    store, boxed where it is no `SmallFloat64`, before it makes the

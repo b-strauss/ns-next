@@ -1444,6 +1444,15 @@ pub(crate) enum Refusal {
     ExitsAtOnce,
 }
 
+/// A call a compiled frame's return address names, as the exit's walk
+/// found it (`JitState::return_call`): the installed body the call lies
+/// in, by its index in `bodies`, and the send's program counter.
+#[derive(Clone, Copy)]
+pub(crate) struct ReturnCall {
+    body: u32,
+    program_counter: u32,
+}
+
 /// What a call's return address says of its send (`JitState::returns`).
 #[derive(Clone, Copy)]
 struct ReturnSite {
@@ -2944,6 +2953,28 @@ impl JitState {
         let site = self.call_return(return_address)?;
         let body = self.live_body(site.body)?;
         Some((upgraded(body, site.body)?, site.program_counter))
+    }
+
+    /// The call that returns to `return_address`, and the words of the raw
+    /// area of the frame it returns into (`InstalledBody::raw_words`):
+    /// what the exit's walk steps over and hands on to `returned_into`,
+    /// found without `return_site`'s upgrade of the body.
+    pub(crate) fn return_call(&self, return_address: usize) -> Option<(ReturnCall, u16)> {
+        let site = self.call_return(return_address)?;
+        let raw_words = self.live_body(site.body)?.raw_words;
+        Some((
+            ReturnCall {
+                body: site.body,
+                program_counter: site.program_counter,
+            },
+            raw_words,
+        ))
+    }
+
+    /// `return_site` for the call `return_call` found.
+    pub(crate) fn returned_into(&self, call: ReturnCall) -> Option<(Installed, u32)> {
+        let body = self.live_body(call.body)?;
+        Some((upgraded(body, call.body)?, call.program_counter))
     }
 
     /// The interrupt point of an inlined scope an address inside optimized
