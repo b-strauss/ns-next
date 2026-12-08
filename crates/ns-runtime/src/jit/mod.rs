@@ -9061,8 +9061,9 @@ fn switch_into_optimized(
 /// body was compiled against and, but for the copy's own, delivering to
 /// the next as an inlined scope's return does; its receiver's and its
 /// entered application and its current class those the copy was compiled
-/// for; every word of a value the copy took to be of a kind, a constant
-/// or another word's, so; and the room the copy's frame needs.
+/// for; every word of a value the copy took to be of a kind, a `Float`
+/// it decodes, a constant or another word's, so; and the room the copy's
+/// frame needs.
 #[cfg(ns_jit)]
 fn switch_refusal<'gc>(
     mutator: &Mutator<'gc>,
@@ -9150,6 +9151,10 @@ fn switch_refusal<'gc>(
             ),
             Holds::Boolean => (
                 bits == Immediate::boolean(true).bits() || bits == Immediate::boolean(false).bits(),
+                OptimizedSwitchRefusal::ValueKind,
+            ),
+            Holds::Float => (
+                heap.frame_word_is_float(physical_base, fact.register),
                 OptimizedSwitchRefusal::ValueKind,
             ),
             Holds::Word(expected) => (bits == expected, OptimizedSwitchRefusal::Constant),

@@ -1,0 +1,33 @@
+/// A loop with `Float` accumulators, sent once and run long: its frame
+/// switches into the optimized copy at the loop's head, on-stack
+/// replacement, each accumulator decoded from its frame word -- one a
+/// `SmallFloat64`, one a boxed `Float` past the immediate range -- and
+/// the sums are the interpreter's.
+class AFloatLoopEnteredByOnStackReplacement = Object new () (
+  sumTo: limit = (
+    |
+      small ::= 0.0.
+      large ::= 1.0e300.
+      index ::= 1.
+    |
+    [index <= limit] whileTrue: [
+      small:: small + 0.5.
+      large:: large + 1.0e284.
+      index:: index + 1.
+    ].
+    ^{small. large}.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      sums = self sumTo: 300000.
+    |
+    transcript
+        show: (sums at: 1) printString;
+        newLine.
+    transcript
+        show: (sums at: 2) printString;
+        newLine.
+  )
+)

@@ -1,0 +1,27 @@
+/// A loop whose accumulator starts as the `SmallInteger` `0` and takes
+/// `Float`s from its first turn on: a start known to be no `Float`
+/// leaves the loop's value tagged, with no check that could trap, and
+/// the sum is the interpreter's.
+class ALoopAccumulatorStartedByAnIntegerStaysTagged = Object new () (
+  sumTo: count = (
+    |
+      sum ::= 0.
+    |
+    1 to: count do: [:index | sum:: sum + 0.5].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      total ::= 0.0.
+    |
+    1 to: 300 do: [:round | total:: total + (self sumTo: 1000)].
+    transcript
+        show: total printString;
+        newLine.
+    transcript
+        show: (self sumTo: 300000) printString;
+        newLine.
+  )
+)

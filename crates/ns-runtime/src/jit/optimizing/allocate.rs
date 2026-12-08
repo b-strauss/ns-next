@@ -220,18 +220,21 @@ pub(crate) struct Allocation {
 }
 
 /// A value live at a back edge's poll: the machine register it is in, if
-/// it is in one, every bytecode register bound to it -- each of whose
-/// frame words holds it once the poll's write-back stored the dirty ones
-/// -- and of those the ones whose frame words the code after the poll
-/// takes to hold it, which it may read it back from; and whether the code
-/// past the poll reads it at all: it is live into the loop's head, or the
-/// input of a phi there that is, rather than live only for the stores of
-/// its dirty bindings, the poll's on its way out and the merge's on its
-/// way in.
+/// it is in one -- for a `Float64`, the float register and the raw slot
+/// that hold it, either or both -- every bytecode register bound to it --
+/// each of whose frame words holds it once the poll's write-back stored
+/// the dirty ones, a `Float64`'s once the exit boxed it there -- and of
+/// those the ones whose frame words the code after the poll takes to hold
+/// it, which it may read it back from; and whether the code past the poll
+/// reads it at all: it is live into the loop's head, or the input of a
+/// phi there that is, rather than live only for the stores of its dirty
+/// bindings, the poll's on its way out and the merge's on its way in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PolledValue {
     pub(crate) value: ValueId,
     pub(crate) machine: Option<Register>,
+    pub(crate) float: Option<FloatRegister>,
+    pub(crate) slot: Option<u16>,
     pub(crate) bound: Vec<u16>,
     pub(crate) clean: Vec<u16>,
     pub(crate) read_on: bool,
@@ -1047,6 +1050,19 @@ impl Allocator<'_> {
                         | Location::EliminatedBlock(_)
                         | Location::FloatRegister(_)
                         | Location::RawSlot(_) => None,
+                    },
+                    float: match location {
+                        Location::FloatRegister(register) => Some(*register),
+                        _ => None,
+                    },
+                    // The code past the poll reads a `Float64` its slot
+                    // holds from the slot, as well as from its register.
+                    slot: match location {
+                        Location::RawSlot(slot) => Some(*slot),
+                        _ if self.state.in_slot.contains(value) => {
+                            self.allocation.raw_slot_of[value.index()]
+                        }
+                        _ => None,
                     },
                     bound: bound().map(|(register, _)| number(register)).collect(),
                     clean: bound()

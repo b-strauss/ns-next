@@ -2235,8 +2235,13 @@ impl Emitter<'_> {
     }
 
     /// Emits `restore`: its value into its machine register, if it has
-    /// one, then into each frame word lost.
+    /// one, then into each frame word lost; a `Float64`'s decoded into its
+    /// float register and its raw slot (`decode_float`).
     fn restore(body: &mut BodyAssembler, restore: super::metadata::PollRestore) {
+        if restore.decode {
+            Self::decode_float(body, &restore);
+            return;
+        }
         let macro_assembler = &mut body.macro_assembler;
         let held = match restore.machine {
             Some(register) => register,
@@ -2251,6 +2256,48 @@ impl Emitter<'_> {
         }
         for register in restore.lost {
             macro_assembler.store_physical_register(register, held);
+        }
+    }
+
+    /// Emits the restore of a `Float64`: its `Float`'s word, from the
+    /// frame or the constant, decoded as a float operation decodes an
+    /// operand, into its float register -- or a float scratch register
+    /// where it has none -- and stored into its raw slot where the code
+    /// holds it there. The decode cannot decline (`PollRestore::decode`):
+    /// a decline is a defect, which stops the program.
+    fn decode_float(body: &mut BodyAssembler, restore: &super::metadata::PollRestore) {
+        let macro_assembler = &mut body.macro_assembler;
+        let temporaries = macro_assembler.roles().integer_temporaries();
+        let (word, scratch) = (
+            macro_assembler.temporary(temporaries.left),
+            macro_assembler.temporary(temporaries.right),
+        );
+        match restore.source {
+            PollSource::Frame(register) => macro_assembler.load_physical_register(word, register),
+            PollSource::Word(bits) => macro_assembler.assembler().move_immediate(word, bits),
+            PollSource::Nil => unreachable!("internal: a Float64 is restored from a Float's word"),
+        }
+        let target = restore
+            .float
+            .unwrap_or(macro_assembler.roles().float_scratch[0]);
+        let (declined, decoded) = (
+            macro_assembler.assembler().label(),
+            macro_assembler.assembler().label(),
+        );
+        macro_assembler.load_float(
+            word,
+            target,
+            scratch,
+            crate::jit::macro_assembler::FloatOperand::Float,
+            declined,
+        );
+        let assembler = macro_assembler.assembler();
+        assembler.jump(decoded);
+        assembler.bind(declined);
+        assembler.trap();
+        assembler.bind(decoded);
+        if let Some(slot) = restore.slot {
+            macro_assembler.store_float(slot, target);
         }
     }
 

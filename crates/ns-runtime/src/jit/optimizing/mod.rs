@@ -1461,13 +1461,35 @@ mod tests {
         )
     "};
 
+    /// Two `Float` accumulators of a loop, kept unboxed across a send the
+    /// copy does not inline: the poll at the loop's head holds both.
+    const FLOAT_LOOP: &str = indoc! {"
+        class FloatLoop = () (
+          public run = (
+            |
+              sum ::= 0.0.
+              other ::= 1.5.
+              index ::= 1.
+            |
+            [index <= 100] whileTrue: [
+              sum:: sum + (other * 2.0).
+              other:: other + 0.25.
+              index:: index + 1.
+            ].
+            ^sum
+          )
+        )
+    "};
+
     /// A copy keeps of its tree only what its plan laid out -- the root,
     /// the snapshot of every scope the plan made and of every block it
     /// eliminated, and the candidates of the sends it inlined at -- and
     /// the optimized twin compiled from that and the copy's own plan,
     /// never planned again, is the twin the whole tree compiles to, byte
     /// for byte, and lays out the copy's plan: the same scopes, arms,
-    /// polls, eliminated blocks and dependencies.
+    /// polls, eliminated blocks and dependencies, and at each poll the
+    /// same words a frame entering it must hold a `Float` in -- the kept
+    /// tree keeps the guard by which a `Float64`'s type-cases fold.
     // spec: vm.machine.reify-only-in-twin
     // spec: vm.machine.switch-into-optimized-code
     #[test]
@@ -1476,7 +1498,8 @@ mod tests {
 
         let mut trees = super::inlining_corpus();
         trees.push(super::tree_of_run(TWO_ELIMINATED_BLOCKS, "run"));
-        let (mut pruned, mut eliminated) = (0_usize, 0_usize);
+        trees.push(super::tree_of_run(FLOAT_LOOP, "run"));
+        let (mut pruned, mut eliminated, mut float_facts) = (0_usize, 0_usize, 0_usize);
         for tree in trees {
             let role = role_of(&tree.root);
             let (copy, copy_decisions, plan) = super::compile_tree_explained(
@@ -1507,7 +1530,13 @@ mod tests {
                 .copied()
                 .collect();
             assert_eq!(kept_bodies, expected);
-            assert!(kept.budgets.is_empty() && kept.root_receiver.is_none());
+            assert!(kept.budgets.is_empty());
+            assert!(
+                [&kept.root_receiver, &kept.root_entered]
+                    .iter()
+                    .all(|facts| facts.as_ref().is_none_or(|facts| facts.float))
+            );
+            assert_eq!(kept.float_guard(), tree.float_guard());
             assert!(kept.sites.keys().all(|key| tree.sites.contains_key(key)));
             if kept_bodies.len() < tree.callees.len() + tree.blocks.len() {
                 pruned += 1;
@@ -1550,33 +1579,28 @@ mod tests {
                     })
                     .collect()
             };
-            // Every poll of the copy's stands in the twin too; one the
-            // copy lacks is a poll where the copy holds a `Float64`, which
-            // no frame goes back in at (`metadata::poll_restores`), while
-            // the twin, whose registers a block may reach by reference,
-            // tags every `Float64` before each frame node.
+            // Every poll stands where the copy's does, a poll holding a
+            // `Float64` among them, whose entry decodes it in either.
             let (twin_stands, copy_stands) = (stands(&twin), stands(&copy));
-            assert!(
-                copy_stands.iter().all(|stand| twin_stands.contains(stand)),
-                "{copy_stands:?} in {twin_stands:?}"
-            );
-            for stand in twin_stands
-                .iter()
-                .filter(|stand| !copy_stands.contains(stand))
-            {
-                assert!(
-                    copy.metadata.points.iter().any(|point| {
-                        point
-                            .scopes
+            assert_eq!(twin_stands, copy_stands);
+            // The twin, never repaired, holds a `Float64` at a poll where
+            // the copy does and asks a frame for no other: each poll's
+            // facts that a word holds a `Float` are the copy's.
+            let floats = |body: &super::emit::OptimizedBody| -> Vec<Vec<u16>> {
+                body.polls
+                    .iter()
+                    .map(|poll| {
+                        poll.facts
+                            .words
                             .iter()
-                            .map(|scope| (scope.scope.0, scope.program_counter))
-                            .collect::<Vec<_>>()
-                            == *stand
-                            && point.holds_floats()
-                    }),
-                    "the copy holds a Float64 at {stand:?}"
-                );
-            }
+                            .filter(|fact| fact.holds == super::metadata::Holds::Float)
+                            .map(|fact| fact.register)
+                            .collect()
+                    })
+                    .collect()
+            };
+            assert_eq!(floats(&twin), floats(&copy));
+            float_facts += floats(&copy).iter().map(Vec::len).sum::<usize>();
             assert_eq!(twin.scopes, copy.scopes);
             assert_eq!(twin.eliminated, copy.eliminated);
             assert_eq!(twin.relied_on, copy.relied_on);
@@ -1587,5 +1611,9 @@ mod tests {
         }
         assert!(pruned > 10, "{pruned} trees kept less than they took");
         assert!(eliminated >= 2, "{eliminated} eliminated blocks kept");
+        assert!(
+            float_facts >= 2,
+            "{float_facts} words of a poll hold a Float"
+        );
     }
 }

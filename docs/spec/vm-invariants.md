@@ -2623,8 +2623,10 @@ twin -- its code is the same copy, or the same copy's twin, by install
 serial, its feedback base unchanged,
 and the native stack, the depth limit and the stack's end leave room;
 the poll's entry restores every value the code past it reads from a
-frame word the frame kept or a constant, and a poll that cannot restore
-one has no entry.
+frame word the frame kept or a constant -- a `Float64` decoded from the
+word its exit boxed it into, or from its constant's `SmallFloat64`, into
+its float register and its raw slot, never read from the raw area the
+frame left -- and a poll that cannot restore one has no entry.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
@@ -2645,7 +2647,10 @@ application and current class are those the copy was compiled for, the
 copy is the one the outermost frame's key names, or the uncustomized
 one where the body has no customized copy installed for any key, every
 frame word bound to a value the copy took for a `SmallInteger`, a
-Boolean or a constant holds one, and every two words bound to one value
+Boolean or a constant holds one, every frame word bound to a `Float64`
+holds a `Float` -- a `SmallFloat64` by its tag or a boxed `Float` by its
+class word, checked without running Newspeak -- which the poll's entry
+decodes into the value unchecked, and every two words bound to one value
 hold the same word, and the room the copy's frame needs is there; a
 poll whose scopes hold a block the compile eliminated, or run one,
 takes no such frame; a poll at a loop's head describes the looping

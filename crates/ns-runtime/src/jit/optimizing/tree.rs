@@ -173,9 +173,14 @@ impl SnapshotTree {
     /// root's snapshot, the snapshot of every scope `plan` made and of
     /// every block it eliminated, and the candidates of each send `plan`
     /// inlined a scope at, whose privacy the scope's entry reads
-    /// (`build`). Everything else -- the bodies the walk reached and the
-    /// plan did not take, the other sites' candidates, the budgets and the
-    /// root's receiver facts -- only planning reads, and is dropped.
+    /// (`build`); and the guard of a `Float`'s sends, by which the
+    /// representations fold a `Float64`'s type-cases (`float_guard`), as
+    /// the candidates of one site that recorded it or else the root's
+    /// receiver facts that are a `Float`'s -- without it the twin would
+    /// keep no `Float64` where its copy does. Everything else -- the
+    /// bodies the walk reached and the plan did not take, the other
+    /// sites' candidates, the budgets and the root's other receiver facts
+    /// -- only planning reads, and is dropped.
     #[cfg(ns_jit)]
     pub(crate) fn kept_for(self, plan: &InliningPlan) -> SnapshotTree {
         let snapshot_of_scope = |scope: ScopeId| {
@@ -206,13 +211,23 @@ impl SnapshotTree {
             sites: mut candidates,
             mut blocks,
             mut callees,
+            root_receiver,
+            root_entered,
             ..
         } = self;
+        let float_site = candidates
+            .iter()
+            .filter(|(_, site)| site.arms.iter().any(|(receiver, _)| receiver.float))
+            .map(|(key, _)| *key)
+            .min_by_key(|(code_id, site)| (code_id.index(), *site));
+        let float_root = |facts: Option<ReceiverFacts>| {
+            facts.filter(|facts| float_site.is_none() && facts.float)
+        };
         // The root is found as itself, never among the callees it calls.
         bodies.remove(&root.code_id);
         callees.retain(|code_id, _| bodies.contains(code_id));
         blocks.retain(|code_id, _| bodies.contains(code_id));
-        candidates.retain(|key, _| sites.contains(key));
+        candidates.retain(|key, _| sites.contains(key) || Some(*key) == float_site);
         callees.shrink_to_fit();
         blocks.shrink_to_fit();
         candidates.shrink_to_fit();
@@ -222,8 +237,8 @@ impl SnapshotTree {
             blocks,
             callees,
             budgets: HashMap::new(),
-            root_receiver: None,
-            root_entered: None,
+            root_receiver: float_root(root_receiver),
+            root_entered: float_root(root_entered),
         }
     }
 }

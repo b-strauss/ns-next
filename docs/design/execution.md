@@ -14286,8 +14286,10 @@ which the leftover analysis leaves to the frame and the collector kept
 current -- or for a constant from its word, and a value the code past
 the poll never reads, live only for the stores of its dirty bindings,
 from a kept word one of them names or else as `nil`, written only into
-words nothing reads. A value read on that no such word holds gives the
-poll no entry, and its exit is any interrupt point's
+words nothing reads; a `Float64` decoded from a kept word bound to it,
+which the exit boxed it into, or from its constant's word, into its
+float register and its raw slot ("Numbers", decision 5). A value read
+on that no such word holds gives the poll no entry, and its exit is any interrupt point's
 ([issue 73](../issues/0073-a-poll-whose-entry-cannot-restore-a-value.md)). `--jit-statistics` counts the three
 outcomes: `poll_reentries`, `poll_deoptimizations` and
 `polls_without_an_entry`.
@@ -14376,8 +14378,11 @@ the compile took for granted. The graph takes something for granted
 only in four ways, and each is derived where the compile has it:
 
 1. **A value's definition**: its kind (`ValueKind`: unknown, a
-   `SmallInteger`, a Boolean), the word of a constant, a block the
-   compile eliminated. The graph refines no value along a way -- a
+   `SmallInteger`, a Boolean), its representation -- a `Float64`, whose
+   word must hold a `Float`, a `SmallFloat64` by its tag or a boxed
+   `Float` by its class word (`Holds::Float`), which the entry decodes
+   unchecked --, the word of a constant, a `Float` constant's its
+   `SmallFloat64`'s, a block the compile eliminated. The graph refines no value along a way -- a
    guard's success defines no new value the code then reads unchecked
    elsewhere --, numbers no two nodes as one and moves no node across a
    loop's head, and a phi's kind is the meet of its inputs', so what the
@@ -14448,8 +14453,11 @@ or refused or the copy freed): the copy's inlining plan, the role and
 the speculation it was compiled under, and of its tree of snapshots only
 what building the graph again reads (`SnapshotTree::kept_for`) -- the
 root's snapshot, the snapshot of every scope the plan made and of every
-block it eliminated, and the candidates of each send it inlined a scope
-at. The twin is never planned again: built from the copy's plan, it is
+block it eliminated, the candidates of each send it inlined a scope
+at, and the guard of a `Float`'s sends, by which the representations
+fold a `Float64`'s type-cases -- the candidates of one site that
+recorded it, or the root's receiver facts where they are a `Float`'s --
+so that the twin keeps a `Float64` wherever its copy does. The twin is never planned again: built from the copy's plan, it is
 the copy's plan and graph by construction, its polls stand where the
 copy's do and it relies on exactly what the copy relies on
 (`a_twin_compiled_from_the_kept_plan_is_its_copy_s_plan_and_polls`) --
@@ -14861,11 +14869,17 @@ Oil's citations are to
    writing the frames (`deoptimizer/deoptimizer.cc:3210-3247`). Nothing
    reads a frame before an exit, so every observer reads it as the
    interpreter's. A poll's cold path stores its `Float64`s raw and
-   leaves by the exit; a frame going back in at the poll is to decode
-   them from its frame words (decision 3), which is not built yet: a
-   poll holding a `Float64` has no entry (`metadata::poll_restores`),
-   so neither a frame that left there nor one switching in at the
-   loop's head goes in. A loop's entry check (`Node::TaggedToFloat`)
+   leaves by the exit, which boxes each into the frame words bound to
+   it; the poll's entry decodes it again from one of those words --
+   or from its constant's `SmallFloat64` -- into its float register and
+   its raw slot, wherever the code past the poll holds it, never from
+   the raw area the frame left, which the entry reserves afresh
+   (`metadata::poll_restores`, `PollRestore::decode`, `emit`'s
+   `decode_float`). A frame switching in at the loop's head is checked
+   first to hold a `Float` in each such word (`Holds::Float`, decision
+   3), so the decode cannot fail; a `Float64` the code holds that no
+   kept word and no constant gives leaves the poll without an entry.
+   A loop's entry check (`Node::TaggedToFloat`)
    rests on no site (`jit::NO_SITE`): no cache's trapped bit is set,
    but the copy records it among its trapped sites as any other, so a
    copy whose loop entry traps twice is made not entrant, and the body

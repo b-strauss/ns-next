@@ -10237,6 +10237,18 @@ impl<'gc> Heap<'gc> {
             .committed_word(base.index as usize + index as usize)
     }
 
+    /// Whether physical register `index` of the frame whose registers
+    /// start at `base` holds a `Float` -- a `SmallFloat64` by its tag, or
+    /// a boxed `Float` by its format and its class word, as `float_value`
+    /// reads one -- which optimized code entered at a loop's head decodes
+    /// unchecked (`jit::switch_into_optimized`). The register is one the
+    /// collector traces, so its word is a value.
+    #[cfg(ns_jit)]
+    pub(crate) fn frame_word_is_float(&self, base: RegisterBase, index: u16) -> bool {
+        let value = self.load(Word::from_bits(self.frame_word_bits(base, index)));
+        self.float_value(value).is_some()
+    }
+
     /// Whether `activation` delivers its value to its caller's send, as
     /// an interpreted send's callee does, rather than to a continuation.
     #[cfg(ns_jit)]

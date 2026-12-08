@@ -1,0 +1,5 @@
+rules = ["vm.machine.switch-into-optimized-code", "vm.machine.back-into-optimized-code", "vm.machine.raw-area"]
+stdout = '''
+7500.0
+30000
+'''

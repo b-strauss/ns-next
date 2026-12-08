@@ -1,0 +1,37 @@
+/// A loop whose accumulator starts as a parameter: called with `0.0`
+/// often enough to be optimized, the copy converts the start on its way
+/// into the loop and checks it; called with `0`, a `SmallInteger`, the
+/// check traps, and the copy compiled next leaves the loop tagged, so
+/// that the `Float` start again runs without a trap. Every sum is the
+/// interpreter's.
+class ALoopAccumulatorOfUnknownKindTrapsOnce = Object new () (
+  sumFrom: start count: count = (
+    |
+      sum ::= start.
+    |
+    1 to: count do: [:index | sum:: sum + 0.5].
+    ^sum.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      total ::= 0.0.
+    |
+    1 to: 200 do: [:round | total:: total + (self sumFrom: 0.0 count: 1000)].
+    transcript
+        show: total printString;
+        newLine.
+    transcript
+        show: (self sumFrom: 0 count: 1000) printString;
+        newLine.
+    1 to: 200 do: [:round | total:: total + (self sumFrom: 0 count: 1000)].
+    transcript
+        show: total printString;
+        newLine.
+    1 to: 200 do: [:round | total:: total + (self sumFrom: 0.0 count: 1000)].
+    transcript
+        show: total printString;
+        newLine.
+  )
+)

@@ -71,17 +71,6 @@ pub(crate) struct InterruptPoint {
 }
 
 impl InterruptPoint {
-    /// Whether a register of a scope the point stops in is a `Float64`,
-    /// in a float register or its raw slot.
-    #[cfg(test)]
-    pub(crate) fn holds_floats(&self) -> bool {
-        self.scopes.iter().any(|scope| {
-            scope.locations.iter().any(|(_, location)| {
-                matches!(location, Location::RawSlot(_) | Location::FloatRegister(_))
-            })
-        })
-    }
-
     /// Whether a register of a scope the point stops in is a `Float64` in
     /// its raw slot, which an exit there boxes into its frame word.
     pub(crate) fn holds_raw_slots(&self) -> bool {
@@ -760,7 +749,8 @@ fn replay(
 
 /// Where a poll's entry reads a value back from (`poll_restores`): a frame
 /// word the frame kept, a constant's word, or `nil` for a value no code
-/// past the poll reads.
+/// past the poll reads. For a `Float64` the word is a `Float`'s, which the
+/// entry decodes (`PollRestore::decode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PollSource {
     Frame(u16),
@@ -770,20 +760,44 @@ pub(crate) enum PollSource {
 
 /// One value a poll's entry restores: which, from where, into the machine
 /// register the code holds it in, if any, and into each frame word the
-/// collector's pre-pass may have nilled that the code reads it back from.
+/// collector's pre-pass may have nilled that the code reads it back from;
+/// for a `Float64` (`decode`), the source word decoded into the float
+/// register the code holds it in and into its raw slot, where the code
+/// holds it there, as `MacroAssembler::load_float` decodes a `Float`,
+/// which cannot fail: a frame that left the code at the poll had the
+/// value boxed there by its exit, and any other was checked to hold a
+/// `Float` there before it entered (`Holds::Float`). The raw area the
+/// entry reserves holds nothing of the frame's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PollRestore {
     pub(crate) value: ValueId,
     pub(crate) source: PollSource,
     pub(crate) machine: Option<Register>,
     pub(crate) lost: Vec<u16>,
+    pub(crate) decode: bool,
+    pub(crate) float: Option<FloatRegister>,
+    pub(crate) slot: Option<u16>,
+}
+
+/// The tagged word of `value` where a `Float` constant defines it: the
+/// `SmallFloat64` it is.
+fn float_constant_word(graph: &Graph, value: ValueId) -> Option<u64> {
+    match graph.defining_node(value)? {
+        Node::FloatConstant { bits, .. } => Some(
+            crate::heap::Immediate::small_float(f64::from_bits(*bits))
+                .expect("internal: a Float constant is a SmallFloat64's")
+                .bits(),
+        ),
+        _ => None,
+    }
 }
 
 /// The registers of the frame words the frame keeps at the interrupt
 /// point `described`, in the physical frame's numbering: every register
 /// of its chain the leftover analysis leaves to the frame and no inlined
 /// block's stretch has ended at, which the collector traces and keeps
-/// current. The allocation does not know the ended stretches -- its
+/// current -- a `Float64`'s in its raw slot among them, whose word the
+/// exit writes the value into, boxed. The allocation does not know the ended stretches -- its
 /// dead sets follow control flow, which a stretch does not -- but the
 /// pre-pass nils those registers all the same, so a poll's entry reads
 /// none of them back (`r[vm.compiler.inlined-temporaries-fresh]`).
@@ -801,8 +815,10 @@ fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
                 .locations
                 .iter()
                 .filter(move |(own, location)| {
-                    matches!(location, Location::FrameWord | Location::EliminatedBlock(_))
-                        && !ended.iter().any(|range| range.contains(own))
+                    matches!(
+                        location,
+                        Location::FrameWord | Location::EliminatedBlock(_) | Location::RawSlot(_)
+                    ) && !ended.iter().any(|range| range.contains(own))
                 })
                 .map(move |(own, _)| scope.offset + own)
         })
@@ -821,10 +837,13 @@ fn kept_at(graph: &Graph, described: &InterruptPoint) -> Vec<u16> {
 /// is read back from a kept word one of them names, which the poll's
 /// write-back stored, so that the merge's stores write it again, or else
 /// is `nil`, written only into words nothing reads, which the replay
-/// holds the code to (`replay_reentry`). `None` where a value the code
-/// reads on is in no such word and no constant: no frame goes back in
-/// there, and the poll's exit is any interrupt point's
-/// (`JitStatistics::polls_without_an_entry`).
+/// holds the code to (`replay_reentry`). A `Float64` is decoded from a
+/// kept word bound to it, which the exit wrote it into boxed, or from its
+/// constant's word, into its float register and its raw slot, wherever
+/// the code holds it (`PollRestore::decode`). `None` where a value the
+/// code reads on -- or a `Float64` the code holds anywhere -- is in no
+/// such word and no constant: no frame goes back in there, and the poll's
+/// exit is any interrupt point's (`JitStatistics::polls_without_an_entry`).
 pub(crate) fn poll_restores(
     graph: &Graph,
     allocation: &Allocation,
@@ -834,10 +853,28 @@ pub(crate) fn poll_restores(
     let kept = kept_at(graph, described);
     let mut restores = Vec::new();
     for polled in allocation.poll_values.get(&position)? {
-        // A `Float64` lies in a raw area no entry at a poll reserves
-        // again: no frame goes back in there.
+        // A `Float64` is in a float register or a raw slot, which the
+        // safepoint did not keep: it is decoded from a word that holds it
+        // tagged, read on or not, since the moves into the loop's head
+        // may move it all the same.
         if graph.is_float(polled.value) {
-            return None;
+            if polled.float.is_none() && polled.slot.is_none() {
+                continue;
+            }
+            let source = match polled.bound.iter().find(|register| kept.contains(register)) {
+                Some(register) => PollSource::Frame(*register),
+                None => PollSource::Word(float_constant_word(graph, polled.value)?),
+            };
+            restores.push(PollRestore {
+                value: polled.value,
+                source,
+                machine: None,
+                lost: Vec::new(),
+                decode: true,
+                float: polled.float,
+                slot: polled.slot,
+            });
+            continue;
         }
         // A value read on: every clean binding the code may read it back
         // from; one read by nothing but the stores of its dirty bindings:
@@ -870,6 +907,9 @@ pub(crate) fn poll_restores(
             source,
             machine: polled.machine,
             lost,
+            decode: false,
+            float: None,
+            slot: None,
         });
     }
     Some(restores)
@@ -928,13 +968,17 @@ pub(crate) struct WordFact {
 
 /// What a frame word must hold for the value the code takes it for: a
 /// `SmallInteger` or a Boolean where the value's kind says so, which the
-/// code then tests no more; the very word of a constant, which the code
-/// may use for it; or the word of another register bound to the same
-/// value, which the code reads either of for it.
+/// code then tests no more; a `Float` -- a `SmallFloat64` or a boxed
+/// `Float` -- where the value is a `Float64`, which the poll's entry
+/// decodes into its float register without a check (`PollRestore::decode`);
+/// the very word of a constant, which the code may use for it, a `Float`
+/// constant's its `SmallFloat64`'s; or the word of another register bound
+/// to the same value, which the code reads either of for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Holds {
     SmallInteger,
     Boolean,
+    Float,
     Word(u64),
     SameAs(u16),
 }
@@ -1022,8 +1066,12 @@ pub(crate) fn entry_facts(
         let Some((&first, others)) = registers.split_first() else {
             continue;
         };
-        let holds = match graph.constant_word(polled.value) {
+        let constant = graph
+            .constant_word(polled.value)
+            .or_else(|| float_constant_word(graph, polled.value));
+        let holds = match constant {
             Some(word) => Some(Holds::Word(word)),
+            None if graph.is_float(polled.value) => Some(Holds::Float),
             None => match graph.kind(polled.value) {
                 ValueKind::SmallInteger => Some(Holds::SmallInteger),
                 ValueKind::Boolean => Some(Holds::Boolean),
@@ -1082,8 +1130,33 @@ fn replay_reentry(
         }
     }
     reentered.machine.clear();
+    // The float registers and the raw area hold nothing of the frame's.
+    reentered.floats.clear();
+    reentered.raw.clear();
     for restore in restores {
         let held = match restore.source {
+            // A `Float64`'s word is the one its exit boxes it into: the
+            // point describes the register as its raw slot, which holds it.
+            PollSource::Frame(register) if restore.decode => {
+                let slot = described.scopes.iter().find_map(|scope| {
+                    scope
+                        .locations
+                        .iter()
+                        .find_map(|(own, location)| match location {
+                            Location::RawSlot(slot) if scope.offset + own == register => {
+                                Some(*slot)
+                            }
+                            _ => None,
+                        })
+                });
+                if slot.and_then(|slot| stopped.raw.get(&slot)) != Some(&restore.value) {
+                    return Err(VerifyError::StaleFrameWord {
+                        register,
+                        position: end_use,
+                    });
+                }
+                restore.value
+            }
             PollSource::Frame(register) => {
                 if stopped.words[usize::from(register)] != Word::Value(restore.value) {
                     return Err(VerifyError::StaleFrameWord {
@@ -1098,6 +1171,12 @@ fn replay_reentry(
         };
         if let Some(register) = restore.machine {
             reentered.machine.insert(Spot::Machine(register), held);
+        }
+        if let Some(register) = restore.float {
+            reentered.floats.insert(register, held);
+        }
+        if let Some(slot) = restore.slot {
+            reentered.raw.insert(slot, held);
         }
         for register in &restore.lost {
             reentered.words[usize::from(*register)] = Word::Value(held);

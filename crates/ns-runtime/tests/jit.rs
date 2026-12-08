@@ -1172,6 +1172,92 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `run`, sent once, a loop of 100,000 turns adding `0.5` to a `Float`
+/// accumulator, which the copy keeps unboxed: `run` answers the sum
+/// as an integer, 50,000.
+const FLOAT_SUM_LOOP: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.0.
+          index ::= 1.
+        |
+        [index <= 100000] whileTrue: [
+          sum:: sum + 0.5.
+          index:: index + 1.
+        ].
+        ^sum asInteger.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A body sent once whose loop keeps a `Float` accumulator unboxed
+    /// switches into its optimized copy within that one call: the poll at
+    /// the loop's head holds the accumulator in a float register, its
+    /// entry decodes it from the frame word the switch checked to hold a
+    /// `Float`, and no switch is refused. The answer is the interpreter's.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_float_loop_sent_once_switches_into_its_optimized_copy(lowering) {
+        let (answers, statistics, _) = run_optimizing(FLOAT_SUM_LOOP, lowering, 1);
+        assert_eq!(answers, vec![50_000]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
+            assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        }
+    }
+}
+
+/// `sumFrom:by:count:` adds `step` to `start` `count` times: `warm`
+/// sends it with `Float`s, so that its copy keeps the sum unboxed, and
+/// `run` with `SmallInteger`s, the sum staying one, answering 100,000.
+const A_SUM_OF_EITHER_KIND: &str = indoc! {"
+    class Subject = Object new () (
+      sumFrom: start by: step count: count = (
+        |
+          sum ::= start.
+          index ::= 1.
+        |
+        [index <= count] whileTrue: [
+          sum:: sum + step.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+
+      public warm = (
+        1 to: 50 do: [:round | self sumFrom: 0.0 by: 0.5 count: 1000].
+      )
+
+      public run = (
+        ^self sumFrom: 0 by: 1 count: 100000.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame whose word holds a `SmallInteger` where the copy keeps a
+    /// `Float64` is refused the switch at the loop's head, as a value of
+    /// another kind -- the poll's entry decodes the word unchecked -- and
+    /// goes on in baseline code, answering the interpreter's sum.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_holding_an_integer_where_the_copy_keeps_a_float_is_refused(lowering) {
+        let (mut interpreter, class) = load_spending_with(A_SUM_OF_EITHER_KIND, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_stress(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        expect_ok(interpreter.send(&subject, Symbol::intern("warm"), &[]), "warm");
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_unary(&mut interpreter, &subject, "run"), 100_000);
+        let done = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_eq!(done.optimized_switches, 0, "{done:?}");
+            assert!(done.optimized_switch_refusals >= 1, "{done:?}");
+        }
+    }
+}
+
 /// `run`, sent once, whose loop sends `count:` 4,000 times, each a loop
 /// of 100 turns: `count:`'s budget runs out first, inside one of its
 /// calls, and the walk up the stack asks for `run`'s copy, which inlines
@@ -14094,6 +14180,61 @@ ns_runtime::for_each_lowering! {
         assert_eq!(done.back_edge_switches, 0, "{done:?}");
         assert!(rounds.poll_reentries >= 1, "{rounds:?}");
         assert_eq!(rounds.poll_deoptimizations, 0, "{rounds:?}");
+    }
+}
+
+/// A loop that allocates an `Array` and adds `1.0` to a `Float`
+/// accumulator at each turn: `run: count` answers `2 * count`, the sum
+/// as an integer and the last array's last element.
+#[cfg(debug_assertions)]
+const A_FLOAT_LOOP_THAT_ALLOCATES: &str = indoc! {"
+    class Subject = Object new () (
+      public run: count = (
+        |
+          sum ::= 0.0.
+          index ::= 1.
+          last
+        |
+        [index <= count] whileTrue: [
+          last:: {index. index. index. index. index. index. index. index}.
+          sum:: sum + 1.0.
+          index:: index + 1.
+        ].
+        ^sum asInteger + (last at: 8).
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A poll of optimized code that finds a scavenge requested while the
+    /// loop holds its `Float` accumulator unboxed leaves, the exit boxing
+    /// the accumulator into its frame word, and once the safepoint is
+    /// served the frame goes back in at that poll, the accumulator decoded
+    /// again: every poll exit goes back in, every poll has an entry, and
+    /// the answer is the interpreter's. Pinned only under no stress mode.
+    /// Debug builds only, where a test sets the scavenge threshold.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.back-into-optimized-code
+    fn a_scavenge_in_a_float_loop_goes_back_into_its_optimized_code(lowering) {
+        let (mut interpreter, class) = load_customizing(A_FLOAT_LOOP_THAT_ALLOCATES, lowering);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for _ in 0..3 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 200);
+        }
+        interpreter.set_scavenge_threshold(64 * 1024);
+        let before = interpreter.jit_statistics();
+        assert_eq!(
+            send_integer(&mut interpreter, &subject, "run:", 20_000),
+            40_000
+        );
+        let done = since(interpreter.jit_statistics(), before);
+        if lowering != Lowering::Optimized || a_stress_mode_is_on() {
+            return;
+        }
+        assert!(done.poll_reentries >= 1, "{done:?}");
+        assert_eq!(done.poll_reentries, done.safepoint_exits, "{done:?}");
+        assert_eq!(done.polls_without_an_entry, 0, "{done:?}");
+        assert_eq!(done.poll_deoptimizations, 0, "{done:?}");
     }
 }
 
