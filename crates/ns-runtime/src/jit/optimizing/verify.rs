@@ -111,20 +111,13 @@ pub(crate) fn verify(graph: &Graph) -> Result<(), VerifyError> {
         }
     }
     check_definitions(graph, &reachable)?;
-    let dominates = |dominator: usize, block: usize| -> bool {
-        let mut block = block;
-        loop {
-            if block == dominator {
-                return true;
-            }
-            match dominators[block] {
-                Some(parent) if parent != block => block = parent,
-                _ => return false,
-            }
-        }
-    };
+    let segments = SegmentDominators::of_graph(graph);
     // Whether `value` may be read in `block` before its node at
-    // `position`: a phi of the block precedes every node.
+    // `position`: a phi of the block precedes every node, and a value of
+    // another block is read only where every way there passed its
+    // definition -- not through a fallback that left its block before it
+    // (`SegmentDominators`). A value of a removed block
+    // (`BlockId::REMOVED`) is defined nowhere.
     let available = |value: ValueId, block: usize, position: usize| -> Result<(), VerifyError> {
         let block_id = BlockId::of_index(block);
         let undefined = VerifyError::Undefined {
@@ -142,7 +135,15 @@ pub(crate) fn verify(graph: &Graph) -> Result<(), VerifyError> {
             Place::Phi(_) => true,
             Place::Node(index) => index < position,
         };
-        if (defining == block && before) || (defining != block && dominates(defining, block)) {
+        let dominated = if defining == block {
+            before
+        } else {
+            segments.dominates(
+                segments.defined_at(defining, definition.place),
+                segments.read_at(block, position),
+            )
+        };
+        if dominated {
             Ok(())
         } else {
             Err(VerifyError::NotDominated {
@@ -589,6 +590,111 @@ fn check_definitions(graph: &Graph, reachable: &dyn Fn(usize) -> bool) -> Result
     Ok(())
 }
 
+/// Dominance between the points of a graph's blocks, finer than the
+/// blocks': each block cut into segments at every integer fast path whose
+/// fallback leaves before the block's end (`Block::exit_position`), the
+/// fallback's way leaving the segment that ends before the fast path, the
+/// end's ways the last segment. A block a fallback reaches is dominated by
+/// the block it left, yet not by what that block does past the fallback:
+/// a value or a conversion defined there may be read only where its
+/// segment dominates the read's.
+pub(crate) struct SegmentDominators {
+    /// Each block's first segment.
+    first: Vec<usize>,
+    /// Each block's cuts: the positions of its fast paths whose fallback
+    /// leaves before its end, ascending.
+    cuts: Vec<Vec<usize>>,
+    dominators: Vec<Option<usize>>,
+}
+
+impl SegmentDominators {
+    /// The segments of `graph`, whose every edge names a block of it.
+    pub(crate) fn of_graph(graph: &Graph) -> SegmentDominators {
+        let cuts: Vec<Vec<usize>> = graph
+            .blocks
+            .iter()
+            .map(|block| {
+                let ends = block.end.successors();
+                block
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, node)| {
+                        node.fallback()
+                            .is_some_and(|fallback| !ends.contains(&fallback))
+                    })
+                    .map(|(position, _)| position)
+                    .collect()
+            })
+            .collect();
+        let mut first = Vec::with_capacity(cuts.len());
+        let mut count = 0;
+        for block_cuts in &cuts {
+            first.push(count);
+            count += block_cuts.len() + 1;
+        }
+        let mut successors: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for (index, block) in graph.blocks.iter().enumerate() {
+            for (cut, position) in cuts[index].iter().enumerate() {
+                let segment = first[index] + cut;
+                let fallback = block.nodes[*position]
+                    .fallback()
+                    .expect("internal: a cut is a fast path's with a fallback");
+                successors[segment].push(first[fallback.index()]);
+                successors[segment].push(segment + 1);
+            }
+            let last = first[index] + cuts[index].len();
+            successors[last].extend(
+                block
+                    .end
+                    .successors()
+                    .into_iter()
+                    .map(|successor| first[successor.index()]),
+            );
+        }
+        SegmentDominators {
+            dominators: immediate_dominators(&successors),
+            first,
+            cuts,
+        }
+    }
+
+    /// The segment of `block` a read before its node at `position` -- or
+    /// past every node, for the block's length -- is made in.
+    pub(crate) fn read_at(&self, block: usize, position: usize) -> usize {
+        self.first[block]
+            + self.cuts[block]
+                .iter()
+                .filter(|cut| **cut < position)
+                .count()
+    }
+
+    /// The segment of `block` a value defined at `place` is defined in: a
+    /// fast path's own result past the way its fallback leaves by.
+    pub(crate) fn defined_at(&self, block: usize, place: Place) -> usize {
+        match place {
+            Place::Phi(_) => self.first[block],
+            Place::Node(index) => {
+                self.first[block] + self.cuts[block].iter().filter(|cut| **cut <= index).count()
+            }
+        }
+    }
+
+    /// Whether `dominator` dominates `segment` or is it.
+    pub(crate) fn dominates(&self, dominator: usize, segment: usize) -> bool {
+        let mut segment = segment;
+        loop {
+            if segment == dominator {
+                return true;
+            }
+            match self.dominators[segment] {
+                Some(parent) if parent != segment => segment = parent,
+                _ => return false,
+            }
+        }
+    }
+}
+
 /// Each block's immediate dominator by the iterative algorithm of Cooper,
 /// Harvey and Kennedy ("A Simple, Fast Dominance Algorithm", 2001), over
 /// the blocks in reverse postorder from block 0: block 0 is its own, and
@@ -902,6 +1008,100 @@ mod tests {
             verify(&graph),
             Err(VerifyError::NotDominated { .. })
         ));
+    }
+
+    /// Block 1, which block 0's fast path falls back to, is dominated by
+    /// block 0 but entered before the fast path: neither the fast path's
+    /// value nor anything block 0 defines past it is defined there.
+    // spec: vm.machine.float-rows-as-leaf
+    #[test]
+    fn a_value_defined_past_a_fast_path_is_undefined_where_its_fallback_goes() {
+        for read in [ValueId(2), ValueId(3)] {
+            let graph = Graph::from_blocks(vec![
+                block(
+                    0,
+                    vec![
+                        Node::Constant {
+                            value: ValueId(0),
+                            word: 0,
+                        },
+                        Node::Constant {
+                            value: ValueId(1),
+                            word: 0,
+                        },
+                        Node::IntegerBinary {
+                            operation: crate::bytecode::IntegerOperation::Add.into(),
+                            program_counter: 0,
+                            destination_register: 3,
+                            value: ValueId(2),
+                            left: ValueId(0),
+                            right: Some(ValueId(1)),
+                            fallback: Some(BlockId(1)),
+                            mixed: None,
+                        },
+                        Node::Constant {
+                            value: ValueId(3),
+                            word: 0,
+                        },
+                    ],
+                    End::Jump(BlockId(2)),
+                    vec![],
+                ),
+                block(
+                    1,
+                    vec![],
+                    End::Return {
+                        value: read,
+                        register: 0,
+                    },
+                    vec![0],
+                ),
+                block(
+                    2,
+                    vec![],
+                    End::Return {
+                        value: read,
+                        register: 0,
+                    },
+                    vec![0],
+                ),
+            ]);
+            assert_eq!(
+                verify(&graph),
+                Err(VerifyError::NotDominated {
+                    value: read,
+                    block: BlockId(1),
+                })
+            );
+        }
+    }
+
+    /// A value whose defining block a pass removed is defined nowhere.
+    // spec: vm.machine.float-rows-as-leaf
+    #[test]
+    fn a_value_of_a_removed_block_is_undefined() {
+        let mut graph = Graph::from_blocks(vec![block(
+            0,
+            vec![Node::Constant {
+                value: ValueId(0),
+                word: 0,
+            }],
+            End::Return {
+                value: ValueId(0),
+                register: 0,
+            },
+            vec![],
+        )]);
+        assert_eq!(verify(&graph), Ok(()));
+        graph.values[0].block = BlockId::REMOVED;
+        graph.blocks[0].nodes.clear();
+        assert_eq!(
+            verify(&graph),
+            Err(VerifyError::Undefined {
+                value: ValueId(0),
+                block: BlockId(0),
+            })
+        );
     }
 
     #[test]

@@ -28,7 +28,7 @@ use super::graph::{
     Block, BlockId, End, Graph, Node, Place, Representation, ValueDefinition, ValueId, ValueKind,
 };
 use super::liveness::block_order;
-use super::verify::immediate_dominators;
+use super::verify::{SegmentDominators, immediate_dominators};
 
 /// Chooses every value's representation in `graph`, built and not yet
 /// allocated: it marks each float operation that answers a `Float` and
@@ -297,9 +297,25 @@ fn fold_float_type_cases(graph: &mut Graph) -> bool {
 /// the scopes of its instructions -- and renumbers the rest in their
 /// order, so that a back edge stays one; a head whose back edges were all
 /// removed heads no loop. The values the removed blocks defined stay in the
-/// value table, read by nothing.
+/// value table, read by nothing, their block `BlockId::REMOVED`, so that a
+/// lookup of one fails and `verify` refuses a use of one.
 fn remove_unreachable_blocks(graph: &mut Graph) {
     let reachable = reachable_blocks(graph);
+    for (block, _) in graph
+        .blocks
+        .iter()
+        .zip(&reachable)
+        .filter(|(_, reached)| !**reached)
+    {
+        let defined = block
+            .phis
+            .iter()
+            .map(|phi| phi.value)
+            .chain(block.nodes.iter().filter_map(Node::defined));
+        for value in defined {
+            graph.values[value.index()].block = BlockId::REMOVED;
+        }
+    }
     for index in 0..graph.blocks.len() {
         if !reachable[index] {
             continue;
@@ -419,8 +435,9 @@ fn place_values(graph: &mut Graph) {
 /// `Float64` phi of the loop's head takes tagged (`converted_at_entry`):
 /// a `Node::TaggedToFloat` trapping at the head's first instruction for
 /// anything but a `Float`, at the end of the way's block where that block
-/// goes nowhere else and belongs to the head's scope, so that the trap's
-/// program counter is its own scope's; otherwise in a block of its own on
+/// belongs to the head's scope and ends in a jump to the head alone, so
+/// that the trap's program counter is its own scope's and the block's
+/// steps are done; otherwise in a block of its own on
 /// the edge, laid out right before the head, so that its jump to the head
 /// is no back edge.
 fn convert_loop_entries(graph: &mut Graph) {
@@ -461,8 +478,17 @@ fn convert_loop_entries(graph: &mut Graph) {
                     input,
                 });
             }
+            // In place only where the way's block ends in a jump to the
+            // head alone -- a jump step, or the fall past a step that is
+            // done -- so that an exit there runs the head's first
+            // instruction with nothing of the block left undone: a lazy
+            // slot's return or a fast path's fallback to the head would
+            // leave before the conversion, or run on past a test not made.
             let source = &graph.blocks[predecessor.index()];
-            if source.scope == graph.blocks[head].scope && source.successors() == vec![head_id] {
+            if source.scope == graph.blocks[head].scope
+                && source.end == End::Jump(head_id)
+                && source.nodes.iter().all(|node| node.fallback().is_none())
+            {
                 graph.blocks[predecessor.index()].nodes.extend(nodes);
             } else {
                 splits.push((position, *predecessor, nodes));
@@ -553,27 +579,17 @@ fn retarget(block: &mut Block, from: BlockId, into: BlockId) {
 }
 
 /// The conversions made so far: for each `Float64` value, its tagged
-/// values and the blocks that define them.
+/// values, each with the block that defines it and the segment of that
+/// block it lies in (`SegmentDominators`), by the positions the block had
+/// before this pass.
 struct Conversions {
-    made: HashMap<ValueId, Vec<(usize, ValueId)>>,
+    made: HashMap<ValueId, Vec<(usize, usize, ValueId)>>,
     /// The bits of each `Float` constant, whose tagged word is a constant
     /// too.
     constants: HashMap<ValueId, u64>,
-    dominators: Vec<Option<usize>>,
-}
-
-impl Conversions {
-    /// Whether `dominator` dominates `block`, strictly.
-    fn dominates(&self, dominator: usize, block: usize) -> bool {
-        let mut block = block;
-        while let Some(parent) = self.dominators[block].filter(|parent| *parent != block) {
-            if parent == dominator {
-                return true;
-            }
-            block = parent;
-        }
-        false
-    }
+    /// The graph's segments before this pass, which inserts nodes but
+    /// neither cuts nor joins a block.
+    segments: SegmentDominators,
 }
 
 /// A conversion one block makes: placed before its old node `before`
@@ -590,14 +606,27 @@ struct Planned {
 /// that no part of the step is done when its exit is taken
 /// (`Block::step_starts`). A block made by hand or by a pass is one step,
 /// its first instruction's, beginning at its first node.
+///
+/// No point lies before a block's first step of its own scope but in an
+/// inlined scope's entry, whose taint point is its sender's send: no
+/// instruction of the block's scope runs there, its frame not laid yet.
+/// Nothing the entry lowers -- frame reads, constants, its bindings, which
+/// take a `Float64` as it is, and the overlay -- takes a value tagged, so
+/// no conversion is ever placed there.
 fn step_at(block: &Block, position: usize) -> (usize, u32) {
-    block
+    if let Some(found) = block
         .step_starts
         .iter()
         .rev()
         .find(|(start, _)| *start <= position)
-        .copied()
-        .unwrap_or((0, block.program_counter))
+    {
+        return *found;
+    }
+    assert!(
+        block.step_starts.is_empty() && block.taint_point.0 == block.scope,
+        "internal: no conversion is placed in an inlined scope's entry, before its frame is laid"
+    );
+    (0, block.program_counter)
 }
 
 /// Where an exit at the end of `block` runs on, for a way out to
@@ -606,15 +635,14 @@ fn step_at(block: &Block, position: usize) -> (usize, u32) {
 /// none of which has done anything before control leaves -- and
 /// otherwise, past every node, the next instruction, the successor's
 /// first in the block's scope: the step the block ends with is done.
+///
+/// A block of no step of its own -- an inlined scope's entry alone, an
+/// edge block, a block made by a pass -- falls into its successor in its
+/// own scope, whose first instruction runs with the block's nodes done.
 fn exit_at_end(graph: &Graph, block: &Block, successor: Option<BlockId>) -> (usize, u32) {
     let length = block.nodes.len();
-    if block.end_is_step || block.step_starts.is_empty() {
-        let (start, program_counter) = step_at(block, length);
-        return if block.end_is_step {
-            (start, program_counter)
-        } else {
-            (length, program_counter)
-        };
+    if block.end_is_step {
+        return step_at(block, length);
     }
     match successor.map(|successor| graph.block(successor).taint_point) {
         Some((scope, program_counter)) if scope == block.scope => (length, program_counter),
@@ -634,7 +662,9 @@ fn exit_at_end(graph: &Graph, block: &Block, successor: Option<BlockId>) -> (usi
 /// past the value's definition, where the step defines it -- whose
 /// instruction its eden-full exit runs again, never one already done; and
 /// it is reused by every later use it dominates, the blocks walked so that
-/// a block's dominators come first.
+/// a block's dominators come first -- in another block only where its
+/// segment dominates the use's (`SegmentDominators`): a conversion past a
+/// fast path is not made on the way its fallback leaves by.
 fn tag_float_uses(graph: &mut Graph) {
     let order = block_order(graph);
     let mut conversions = Conversions {
@@ -648,7 +678,7 @@ fn tag_float_uses(graph: &mut Graph) {
                 _ => None,
             })
             .collect(),
-        dominators: immediate_dominators(&successors_of(graph)),
+        segments: SegmentDominators::of_graph(graph),
     };
     for block_id in order {
         let index = block_id.index();
@@ -657,21 +687,23 @@ fn tag_float_uses(graph: &mut Graph) {
         let mut planned: Vec<Planned> = Vec::new();
         // The conversions of this block so far, by value: where each goes.
         let mut here: HashMap<ValueId, (usize, ValueId)> = HashMap::new();
-        // The tagged value for a use of `float` whose step begins at
-        // `start` and runs `program_counter` again.
+        // The tagged value for a use of `float` read before the old node
+        // at `reading` -- past every node, for the block's length -- whose
+        // step begins at `start` and runs `program_counter` again.
         let mut tagged = |graph: &mut Graph,
                           planned: &mut Vec<Planned>,
                           float: ValueId,
+                          reading: usize,
                           (start, program_counter): (usize, u32)|
          -> ValueId {
             if let Some(&(_, value)) = here.get(&float) {
                 return value;
             }
+            let read_in = conversions.segments.read_at(index, reading);
             if let Some(list) = conversions.made.get(&float)
-                && let Some(&(_, value)) = list
-                    .iter()
-                    .rev()
-                    .find(|(defining, _)| conversions.dominates(*defining, index))
+                && let Some(&(_, _, value)) = list.iter().rev().find(|(defining, segment, _)| {
+                    *defining != index && conversions.segments.dominates(*segment, read_in)
+                })
             {
                 return value;
             }
@@ -696,37 +728,30 @@ fn tag_float_uses(graph: &mut Graph) {
             };
             planned.push(Planned { before, node });
             here.insert(float, (before, value));
+            let segment = conversions.segments.read_at(index, before);
             conversions
                 .made
                 .entry(float)
                 .or_default()
-                .push((index, value));
+                .push((index, segment, value));
             value
         };
-        // The ways out, where each leaves and the step whose instruction an
-        // exit there runs again: an integer fast path's fallback before
-        // the fast path, every other past the nodes.
+        // The ways out, where each leaves: an integer fast path's fallback
+        // before the fast path, every other past the nodes.
         let ends = block.end.successors();
-        let mut exits: Vec<(usize, BlockId, (usize, u32))> = block
+        let mut exits: Vec<(usize, BlockId)> = block
             .nodes
             .iter()
             .enumerate()
             .filter_map(|(position, node)| Some((position, node.fallback()?)))
             .filter(|(_, fallback)| !ends.contains(fallback))
-            .map(|(position, fallback)| (position, fallback, step_at(&block, position)))
             .collect();
-        exits.extend(ends.iter().map(|successor| {
-            (
-                length,
-                *successor,
-                exit_at_end(graph, &block, Some(*successor)),
-            )
-        }));
+        exits.extend(ends.iter().map(|successor| (length, *successor)));
         let mut nodes = block.nodes.clone();
         // The registers each frame node's reads bind to their tagging.
         let mut rebound: Vec<(usize, u16, ValueId)> = Vec::new();
         for position in 0..=length {
-            for &(_, successor, step) in exits.iter().filter(|(leaving, ..)| *leaving == position) {
+            for &(_, successor) in exits.iter().filter(|(leaving, _)| *leaving == position) {
                 let entered = graph.block(successor);
                 debug_assert!(
                     entered
@@ -753,21 +778,27 @@ fn tag_float_uses(graph: &mut Graph) {
                     })
                     .map(|(phi_index, phi)| (phi_index, phi.inputs[way]))
                     .collect();
+                // The step whose instruction an exit on the way runs again.
+                let step = if position == length {
+                    exit_at_end(graph, &block, Some(successor))
+                } else {
+                    step_at(&block, position)
+                };
                 for (phi_index, input) in inputs {
-                    let value = tagged(graph, &mut planned, input, step);
+                    let value = tagged(graph, &mut planned, input, position, step);
                     graph.blocks[successor.index()].phis[phi_index].inputs[way] = value;
                 }
             }
             let Some(node) = nodes.get_mut(position) else {
                 break;
             };
-            let step = step_at(&block, position);
             match node {
                 Node::FloatOperation { .. } | Node::Copy { .. } | Node::FloatToTagged { .. } => {}
                 Node::Frame { reads, .. } => {
                     for (register, value) in reads.iter_mut() {
                         if graph.is_float(*value) {
-                            *value = tagged(graph, &mut planned, *value, step);
+                            let step = step_at(&block, position);
+                            *value = tagged(graph, &mut planned, *value, position, step);
                             rebound.push((position, *register, *value));
                         }
                     }
@@ -775,7 +806,8 @@ fn tag_float_uses(graph: &mut Graph) {
                 other => {
                     for operand in other.uses_mut() {
                         if graph.is_float(*operand) {
-                            *operand = tagged(graph, &mut planned, *operand, step);
+                            let step = step_at(&block, position);
+                            *operand = tagged(graph, &mut planned, *operand, position, step);
                         }
                     }
                 }
@@ -790,6 +822,7 @@ fn tag_float_uses(graph: &mut Graph) {
                 graph,
                 &mut planned,
                 *operand,
+                length,
                 exit_at_end(graph, &block, None),
             );
             if let End::Return { value, register } = &end {
@@ -1487,18 +1520,137 @@ mod tests {
         ));
     }
 
+    /// Block 0 computes a `Float64`, then makes an integer fast path that
+    /// falls back to block 1 and goes on to block 2, whose tagged phi takes
+    /// the `Float64` from block 0; block 1 reads the `Float64` tagged.
+    fn tagged_past_a_fast_path() -> Graph {
+        use crate::jit::float_operations::FloatOperation;
+        use crate::jit::optimizing::graph::Phi;
+        let small_integer = |value: i64| {
+            crate::heap::Immediate::small_integer(value)
+                .expect("a SmallInteger")
+                .bits()
+        };
+        let mut fast_path = stepped(
+            vec![
+                Node::FrameRead {
+                    register: 3,
+                    value: ValueId(0),
+                },
+                Node::FloatOperation {
+                    operation: FloatOperation::Negated,
+                    program_counter: 1,
+                    destination_register: 4,
+                    value: ValueId(1),
+                    receiver: ValueId(0),
+                    argument: None,
+                },
+                Node::Copy {
+                    destination_register: 4,
+                    source: ValueId(1),
+                },
+                Node::Constant {
+                    value: ValueId(2),
+                    word: small_integer(1),
+                },
+                Node::IntegerBinary {
+                    operation: crate::bytecode::IntegerOperation::Add.into(),
+                    program_counter: 2,
+                    destination_register: 5,
+                    value: ValueId(3),
+                    left: ValueId(2),
+                    right: Some(ValueId(2)),
+                    fallback: Some(BlockId(1)),
+                    mixed: None,
+                },
+                Node::Copy {
+                    destination_register: 5,
+                    source: ValueId(3),
+                },
+            ],
+            End::Jump(BlockId(2)),
+            vec![],
+            vec![(0, 1), (3, 2)],
+        );
+        fast_path.end_is_step = false;
+        let mut fallback = stepped(
+            vec![
+                Node::ClassOf {
+                    value: ValueId(6),
+                    object: ValueId(1),
+                },
+                Node::Constant {
+                    value: ValueId(4),
+                    word: small_integer(2),
+                },
+            ],
+            End::Jump(BlockId(2)),
+            vec![0],
+            vec![(0, 2)],
+        );
+        fallback.end_is_step = false;
+        let mut join = stepped(
+            vec![],
+            End::Return {
+                value: ValueId(5),
+                register: 6,
+            },
+            vec![0, 1],
+            vec![(0, 3)],
+        );
+        join.phis = vec![Phi {
+            register: 6,
+            value: ValueId(5),
+            inputs: vec![ValueId(1), ValueId(4)],
+        }];
+        join.taint_point = (crate::jit::optimizing::graph::ScopeId::ROOT, 3);
+        let graph = Graph::from_blocks(vec![fast_path, fallback, join]);
+        assert_eq!(verify(&graph), Ok(()));
+        graph
+    }
+
+    /// The tagging block 0 makes past its fast path, on its way into
+    /// block 2, is not made on the way the fallback leaves by: block 1,
+    /// though block 0 dominates it, makes its own.
+    // spec: vm.machine.float-rows-as-leaf
+    #[test]
+    fn a_tagging_past_a_fast_path_is_not_reused_where_its_fallback_goes() {
+        let mut graph = tagged_past_a_fast_path();
+        super::choose_representations(&mut graph, Speculation::Traps);
+        assert_eq!(verify(&graph), Ok(()), "{graph:#?}");
+        let taggings = |block: usize| {
+            graph.blocks[block]
+                .nodes
+                .iter()
+                .filter(|node| matches!(node, Node::FloatToTagged { .. }))
+                .count()
+        };
+        assert_eq!((taggings(0), taggings(1)), (1, 1), "{graph:#?}");
+        let Node::ClassOf { object, .. } = graph.blocks[1].nodes[1] else {
+            panic!("the fallback's read, past its tagging: {graph:#?}");
+        };
+        assert!(
+            matches!(graph.blocks[1].nodes[0], Node::FloatToTagged { value, .. } if value == object),
+            "{graph:#?}"
+        );
+    }
+
     /// A type-case of `guards`' arms -- block 1 the first's -- falling
     /// through to block 2 where `fall_through` says, on a `Float`
-    /// constant, every block returning the constant.
+    /// constant, every block returning the constant, block 1 and 2 each
+    /// after defining a constant of its own, values 1 and 2.
     fn float_type_case(float_guard: Option<crate::mixin::DispatchId>, fall_through: bool) -> Graph {
         use crate::jit::optimizing::graph::ScopeId;
         use crate::mixin::DispatchId;
         let word = crate::heap::Immediate::small_float(0.5)
             .expect("a SmallFloat64")
             .bits();
-        let returning = |predecessors: Vec<u32>| {
+        let returning = |defined: u32, predecessors: Vec<u32>| {
             stepped(
-                vec![],
+                vec![Node::Constant {
+                    value: ValueId(defined),
+                    word: 0,
+                }],
                 End::Return {
                     value: ValueId(0),
                     register: 3,
@@ -1527,10 +1679,10 @@ mod tests {
                 vec![],
                 vec![(0, 0)],
             ),
-            returning(vec![0]),
+            returning(1, vec![0]),
         ];
         if fall_through {
-            blocks.push(returning(vec![0]));
+            blocks.push(returning(2, vec![0]));
         }
         let mut graph = Graph::from_blocks(blocks);
         graph.float_guard = float_guard;
@@ -1547,9 +1699,10 @@ mod tests {
         use crate::mixin::DispatchId;
         let float = DispatchId::from_counter(DispatchId::FIRST_MINTED + 1);
         let other = DispatchId::from_counter(DispatchId::FIRST_MINTED + 2);
-        for (float_guard, fall_through, expected) in [
-            (Some(float), true, End::Jump(BlockId(1))),
-            (Some(other), true, End::Jump(BlockId(1))),
+        // Each case with the value of the block it removes.
+        for (float_guard, fall_through, expected, removed) in [
+            (Some(float), true, End::Jump(BlockId(1)), 2),
+            (Some(other), true, End::Jump(BlockId(1)), 1),
             (
                 None,
                 false,
@@ -1557,6 +1710,7 @@ mod tests {
                     program_counter: 0,
                     site: 0,
                 },
+                1,
             ),
         ] {
             let mut graph = float_type_case(float_guard, fall_through);
@@ -1571,6 +1725,15 @@ mod tests {
             assert_eq!(graph.blocks.len(), kept, "{graph:#?}");
             if kept == 2 {
                 assert_eq!(graph.blocks[1].predecessors, vec![BlockId(0)]);
+            }
+            // The removed block's value is unmistakably no block's.
+            for value in 1..graph.values.len() {
+                let block = graph.values[value].block;
+                if value == removed {
+                    assert_eq!(block, BlockId::REMOVED, "{graph:#?}");
+                } else {
+                    assert!(block.index() < kept, "{graph:#?}");
+                }
             }
         }
     }

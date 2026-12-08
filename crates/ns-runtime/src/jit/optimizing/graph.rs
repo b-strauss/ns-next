@@ -28,6 +28,11 @@ use super::snapshot::SnapshotInstruction;
 pub(crate) struct BlockId(pub(crate) u32);
 
 impl BlockId {
+    /// The block of a value whose defining block a pass removed
+    /// (`ValueDefinition::block`): no block of any graph, so that a lookup
+    /// by it fails rather than reading another block.
+    pub(crate) const REMOVED: BlockId = BlockId(u32::MAX);
+
     pub(crate) fn index(self) -> usize {
         usize::try_from(self.0).expect("internal: a block id fits a usize")
     }
@@ -180,6 +185,8 @@ impl GraphScope {
 /// wherever it is read; and how it is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ValueDefinition {
+    /// The defining block; `BlockId::REMOVED` for a value whose block a
+    /// pass removed, which nothing reads and `verify` refuses a use of.
     pub(crate) block: BlockId,
     pub(crate) place: Place,
     pub(crate) kind: ValueKind,

@@ -14790,13 +14790,18 @@ Oil's citations are to
    (`represent::choose_representations`): the `Float64`s marked, the
    phis found optimistically, each type-case on a `Float64` folded to
    the arm of a `Float`'s guard (`Graph::float_guard`), its fall-through
-   or its trap and the blocks no longer reached removed, a loop's entry
-   input converted at the end of the way's block where that block goes
-   only to the loop's head in the head's scope, otherwise in a block of
-   its own laid out right before the head -- none under
+   or its trap and the blocks no longer reached removed, their values
+   marked as no block's (`BlockId::REMOVED`), a loop's entry
+   input converted at the end of the way's block where that block ends
+   in a jump to the loop's head alone in the head's scope, otherwise in
+   a block of its own laid out right before the head -- none under
    `Speculation::None`, whose copy can never trap, so its phi stays
    tagged -- and a `Float64` tagged before the first use that needs a
-   word, the tagging reused wherever it dominates -- a frame node's read
+   word, the tagging reused wherever it dominates, at the grain of the
+   segments an integer fast path's fallback cuts a block into, since the
+   fallback leaves before what its block does past the fast path
+   (`verify::SegmentDominators`, by which `verify` checks every use) --
+   a frame node's read
    and a return's register bound to the tagged word, a binding
    (`Node::Copy`) taking either representation. A tagging is placed at
    the start of its use's step and its exit for a full eden runs that
