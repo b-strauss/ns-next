@@ -1093,8 +1093,8 @@ fn retarget(block: &mut Block, from: BlockId, into: BlockId) {
 /// by the positions the block had before this pass.
 struct Conversions {
     made: HashMap<ValueId, Vec<(usize, usize, usize, ValueId)>>,
-    /// Where the frame nodes stand, by the positions before this pass,
-    /// which inserts none.
+    /// Where the frame nodes and the leaf calls stand, by the positions
+    /// before this pass, which inserts none.
     frames: FrameNodes,
     /// The bits of each `Float` constant, whose tagged word is a constant
     /// too.
@@ -1104,12 +1104,17 @@ struct Conversions {
     segments: SegmentDominators,
 }
 
-/// The frame nodes of a graph and its edges, by which a tagging made
-/// before a read is taken only where no frame node lies between them on
-/// any way from one to the other: no word value lives across a frame node
-/// (`r[vm.machine.registers-held-between-frame-nodes]`).
+/// The frame nodes and the leaf calls of a graph and its edges, by which a
+/// tagging made before a read is taken only where neither lies between
+/// them on any way from one to the other: no word value lives across a
+/// frame node (`r[vm.machine.registers-held-between-frame-nodes]`), and a
+/// tagging, bound to no register, has no frame word to wait out a leaf
+/// call in when every register the call keeps is taken
+/// (`allocate::Allocator::keep_across_leaf_call`), so it is made again
+/// past the call -- a `Float` is a value, so a second box of the same
+/// double is the same `Float` to every observer.
 struct FrameNodes {
-    /// The positions of each block's frame nodes.
+    /// The positions of each block's frame nodes and leaf calls.
     positions: Vec<Vec<usize>>,
     successors: Vec<Vec<usize>>,
 }
@@ -1125,7 +1130,7 @@ impl FrameNodes {
                         .nodes
                         .iter()
                         .enumerate()
-                        .filter(|(_, node)| matches!(node, Node::Frame { .. }))
+                        .filter(|(_, node)| matches!(node, Node::Frame { .. }) || node.calls_leaf())
                         .map(|(position, _)| position)
                         .collect()
                 })
@@ -1292,9 +1297,8 @@ fn tag_float_uses(graph: &mut Graph) {
                           reading: usize,
                           (start, program_counter): (usize, u32)|
          -> ValueId {
-            // A tagging made before is taken where no frame node lies
-            // between it and the read, since no word value lives across
-            // one (`r[vm.machine.registers-held-between-frame-nodes]`).
+            // A tagging made before is taken where no frame node or leaf
+            // call lies between it and the read (`FrameNodes`).
             if let Some(&(before, value)) = here.get(&float)
                 && conversions.frames.free((index, before), (index, reading))
             {
@@ -1555,12 +1559,13 @@ fn tag_write_backs(graph: &mut Graph) {
                            bound_before: usize| {
                 // A tagging of the value made earlier in the block, by
                 // this pass or `tag_float_uses`, dominates the binding:
-                // the binding takes it -- one past the last frame node
-                // before it, since no word value lives across a frame
-                // node (`r[vm.machine.registers-held-between-frame-nodes]`).
+                // the binding takes it -- one past the last frame node or
+                // leaf call before it, which the tagging, bound to no
+                // register until the binding, may not live across
+                // (`FrameNodes`).
                 let since = block.nodes[..bound_before]
                     .iter()
-                    .rposition(|node| matches!(node, Node::Frame { .. }))
+                    .rposition(|node| matches!(node, Node::Frame { .. }) || node.calls_leaf())
                     .map_or(0, |frame| frame + 1);
                 let earlier = block.nodes[since..bound_before]
                     .iter()

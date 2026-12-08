@@ -14818,7 +14818,11 @@ Oil's citations are to
    a block of its own laid out right before the head -- none under
    `Speculation::None`, whose copy can never trap, so its phi stays
    tagged -- and a `Float64` tagged before the first use that needs a
-   word, the tagging reused wherever it dominates, at the grain of the
+   word, the tagging reused wherever it dominates with no frame node and
+   no leaf call between -- bound to no register, a tagging has no frame
+   word to wait out a store's barrier call in, so it is made again past
+   the store, a second box of the same double being the same `Float` to
+   every observer --, at the grain of the
    segments an integer fast path's fallback cuts a block into, since the
    fallback leaves before what its block does past the fast path
    (`verify::SegmentDominators`, by which `verify` checks every use) --

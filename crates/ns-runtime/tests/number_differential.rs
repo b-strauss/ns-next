@@ -142,4 +142,25 @@ fn a_read_past_a_merge_a_fold_left_one_way_in_takes_its_binding() {
     );
 }
 
+// spec: vm.machine.leaf-contract
+// spec: vm.machine.float-rows-as-leaf
+#[test]
+fn a_float_stored_into_an_array_is_tagged_again_past_the_store() {
+    // The accumulator, a `Float64` a mixed phi takes tagged, is stored
+    // into the array, whose barrier calls a leaf: its tagging, bound to
+    // no register, is made again for the back edge past the call.
+    prints_alike(
+        indoc! {"
+            | store = Array new: 3. accumulator ::= 0. turn ::= 0. |
+            [turn < 4] whileTrue: [
+              accumulator:: accumulator / b.
+              store at: 1 put: accumulator.
+              turn:: turn + 1.
+            ].
+            ^store at: 1
+        "},
+        "1 with: 0.0 with: false",
+    );
+}
+
 mod support;
