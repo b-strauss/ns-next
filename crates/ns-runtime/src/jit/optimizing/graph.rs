@@ -1444,8 +1444,26 @@ impl Graph {
     pub(crate) fn defining_node(&self, value: ValueId) -> Option<&Node> {
         let ValueDefinition { block, place, .. } = self.values[value.index()];
         match place {
-            Place::Node(index) => Some(&self.block(block).nodes[index]),
-            Place::Phi(_) => None,
+            Place::Node(index) => {
+                let node = &self.block(block).nodes[index];
+                // A place a pass read before it laid the block again names
+                // another value's node, whose answer would be taken for
+                // this value's at exit status 0.
+                debug_assert_eq!(
+                    node.defined(),
+                    Some(value),
+                    "internal: the definition of {value:?} is placed where it lies"
+                );
+                Some(node)
+            }
+            Place::Phi(index) => {
+                debug_assert_eq!(
+                    self.block(block).phis.get(index).map(|phi| phi.value),
+                    Some(value),
+                    "internal: the definition of {value:?} is placed where it lies"
+                );
+                None
+            }
         }
     }
 

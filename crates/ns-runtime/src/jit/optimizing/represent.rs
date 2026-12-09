@@ -1421,19 +1421,29 @@ fn new_value(graph: &mut Graph, representation: Representation) -> ValueId {
 /// Records where each phi and node defines its value, after nodes and
 /// blocks were inserted.
 fn place_values(graph: &mut Graph) {
-    for (index, block) in graph.blocks.iter().enumerate() {
-        let block_id = BlockId::of_index(index);
-        for (position, phi) in block.phis.iter().enumerate() {
-            let definition = &mut graph.values[phi.value.index()];
+    for index in 0..graph.blocks.len() {
+        place_block_values(graph, index);
+    }
+}
+
+/// Records where each phi and node of the block at `index` defines its
+/// value: run by a pass that lays blocks one after another the moment it
+/// lays one again, so that a reader of a later block's -- the definition
+/// of a value the laid block defines -- finds its node and not the one
+/// that now stands at its old place.
+fn place_block_values(graph: &mut Graph, index: usize) {
+    let block_id = BlockId::of_index(index);
+    let block = &graph.blocks[index];
+    for (position, phi) in block.phis.iter().enumerate() {
+        let definition = &mut graph.values[phi.value.index()];
+        definition.block = block_id;
+        definition.place = Place::Phi(position);
+    }
+    for (position, node) in block.nodes.iter().enumerate() {
+        if let Some(value) = node.defined() {
+            let definition = &mut graph.values[value.index()];
             definition.block = block_id;
-            definition.place = Place::Phi(position);
-        }
-        for (position, node) in block.nodes.iter().enumerate() {
-            if let Some(value) = node.defined() {
-                let definition = &mut graph.values[value.index()];
-                definition.block = block_id;
-                definition.place = Place::Node(position);
-            }
+            definition.place = Place::Node(position);
         }
     }
 }
@@ -2112,6 +2122,7 @@ fn tag_float_uses(graph: &mut Graph, tops: &TopsCache) -> (FixedPoint, Vec<bool>
         }
         block.nodes = laid;
         block.end = end;
+        place_block_values(graph, index);
     }
     (fixed, changed)
 }
@@ -2253,11 +2264,11 @@ fn tag_write_backs(graph: &mut Graph, tops: &TopsCache, before: (FixedPoint, Vec
                 *start = moved[*start];
             }
             block.nodes = laid;
+            place_block_values(graph, index);
         }
         if !converted {
             return;
         }
-        place_values(graph);
     }
     panic!("internal: the write-backs' conversions reach their fixed point");
 }
@@ -2929,8 +2940,8 @@ mod tests {
 
         use super::super::{
             Conversions, FrameNodes, Held, Planned, Reference, SegmentDominators,
-            convert_entries_of, exit_at_end, keeps, new_value, place_values, reachable_blocks,
-            register_number, remove_predecessor, remove_replaced_reads, step_at,
+            convert_entries_of, exit_at_end, keeps, new_value, place_block_values, place_values,
+            reachable_blocks, register_number, remove_predecessor, remove_replaced_reads, step_at,
         };
         use crate::heap::Immediate;
         use crate::jit::optimizing::graph::{
@@ -3741,6 +3752,7 @@ mod tests {
                 }
                 block.nodes = laid;
                 block.end = end;
+                place_block_values(graph, index);
             }
         }
 
@@ -3938,11 +3950,11 @@ mod tests {
                         *start = moved[*start];
                     }
                     block.nodes = laid;
+                    place_block_values(graph, index);
                 }
                 if !converted {
                     return;
                 }
-                place_values(graph);
             }
             panic!("internal: the write-backs' conversions reach their fixed point");
         }
