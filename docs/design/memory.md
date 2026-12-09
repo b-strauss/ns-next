@@ -2954,15 +2954,18 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   check of its room ([execution.md](execution.md), "The native stack
   carries the return addresses"), and the words of the frames machine
   code pushed, a return address or a raw double, which a leaf walking
-  them reads through `machine_word`: only between a marker of the
-  running leaf shim and one of the innermost `CodeZone::enter`, so that
-  no word of a Rust frame -- the leaf's own lie below the shim's marker
-  -- is ever read, whoever calls it. The shim's marker is a word of the
-  entry block (`LEAF_MARKER_WORD`), one store into a block it already
-  reads at every leaf call, where two thread-local writes measured about
-  1% on the programs that call leaves most; `EntryBlock::set` refuses
-  that word, so that no safe code moves the bound, and `enter` puts it
-  back for an entry it runs inside of. It refuses the four words `enter`
+  them reads through `machine_word`: only between the stack pointer of
+  the code's running leaf call and a marker of the innermost
+  `CodeZone::enter`, so that no word of a Rust frame -- the shim's and
+  the leaf's lie below that stack pointer -- is ever read, whoever calls
+  it. The stack pointer is the entry block's word
+  `LEAF_STACK_POINTER_WORD`, which machine code stores at every leaf call
+  to restore its stack pointer from after it, so that the bound costs a
+  leaf call nothing: a marker the shim wrote, a local kept alive across
+  the leaf's call, measured 2 to 4% on DeltaBlueTon80's iterations, its
+  32,000 leaf calls each; `EntryBlock::set` refuses that word, so that
+  no safe code moves the bound, and `enter` clears it and puts it back
+  for an entry it runs inside of. It refuses the four words `enter`
   writes too -- the context, the shim, the leaf table and its length --
   which the shim dereferences, so that writing an entry block's words
   is sound whoever writes them; the caller's words name what the JIT's

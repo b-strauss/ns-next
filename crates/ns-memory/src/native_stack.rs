@@ -18,8 +18,8 @@ thread_local! {
     /// The address of a local of the innermost `CodeZone::enter` running
     /// on this thread, 0 outside every entry: every frame machine code
     /// pushed since lies below it; and the address of the entry's block,
-    /// whose leaf marker word (`code_zone::LEAF_MARKER_WORD`) bounds them
-    /// from below.
+    /// whose leaf call's stack pointer (`code_zone::LEAF_STACK_POINTER_WORD`)
+    /// bounds them from below.
     static ENTERED_AT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
 
@@ -51,10 +51,11 @@ pub(crate) fn leave_to(previous: (usize, usize)) {
 /// thread's native stack -- a return address, or a raw double of a
 /// frame's raw area (`docs/design/execution.md`, "Numbers") -- for a leaf
 /// that walks the frames the code pushed. `None` for an address that is
-/// not an aligned word above the running leaf shim's marker and below the
-/// innermost `CodeZone::enter`'s, where only the frames of machine code
-/// that entry ran lie -- and `None` before the entry's first leaf call,
-/// where no such marker is.
+/// not an aligned word at or above the stack pointer of the code's
+/// running leaf call (`LEAF_STACK_POINTER_WORD`) and below the innermost
+/// `CodeZone::enter`'s marker, where only the frames of machine code that
+/// entry ran lie -- and `None` before the entry's first leaf call, where
+/// no such stack pointer is.
 pub fn machine_word(address: u64) -> Option<u64> {
     let address = usize::try_from(address).ok()?;
     let (entered, block) = ENTERED_AT.with(Cell::get);
@@ -62,7 +63,7 @@ pub fn machine_word(address: u64) -> Option<u64> {
         return None;
     }
     let marker_word = std::ptr::with_exposed_provenance::<u64>(
-        block + crate::code_zone::LEAF_MARKER_WORD * std::mem::size_of::<u64>(),
+        block + crate::code_zone::LEAF_STACK_POINTER_WORD * std::mem::size_of::<u64>(),
     );
     // SAFETY: `block` is the address of the block the innermost entry,
     // still running, borrows, whose words are cells of `ENTRY_BLOCK_WORDS`
@@ -72,22 +73,21 @@ pub fn machine_word(address: u64) -> Option<u64> {
     let end = address.checked_add(std::mem::size_of::<u64>())?;
     if called == 0
         || !address.is_multiple_of(std::mem::align_of::<u64>())
-        || address <= called
+        || address < called
         || end > entered
     {
         return None;
     }
     let word = std::ptr::with_exposed_provenance::<u64>(address);
-    // SAFETY: the word lies on the running thread's own stack, between a
-    // local of the running leaf shim -- whose marker only the shim and
-    // `enter` write, `EntryBlock::set` refusing it -- and one of
+    // SAFETY: the word lies on the running thread's own stack, between the
+    // stack pointer of the running leaf call -- which only the code and
+    // `enter` write, `EntryBlock::set` refusing it -- and a local of
     // `CodeZone::enter`, both still running, so it is mapped, committed
-    // and aligned. Every byte between the two belongs to the shim's frame
-    // above its marker and to frames machine code pushed: the leaf's own
-    // Rust frames, which may hold references, lie below the shim's marker,
-    // and the shim holds no reference into its frame, so no Rust reference
-    // covers the word, whoever calls this; the volatile read makes no
-    // assumption about what wrote it.
+    // and aligned. Every byte between the two belongs to frames machine
+    // code pushed: the leaf call's own frame, the shim's and the leaf's
+    // Rust frames, which may hold references, lie below that stack
+    // pointer, so no Rust reference covers the word, whoever calls this;
+    // the volatile read makes no assumption about what wrote it.
     Some(unsafe { word.read_volatile() })
 }
 
@@ -117,17 +117,18 @@ fn current_position() -> usize {
 #[cfg(test)]
 mod tests {
     use super::{enter_at, leave_to, machine_word, remaining_bytes};
-    use crate::code_zone::{EntryBlock, LEAF_MARKER_WORD};
+    use crate::code_zone::{EntryBlock, LEAF_STACK_POINTER_WORD};
 
     /// The address of `value`, a local of a live frame.
     fn address_of<T>(value: &T) -> usize {
         std::ptr::from_ref(std::hint::black_box(value)).expose_provenance()
     }
 
-    /// A word is read only above the leaf shim's marker and below the
-    /// innermost entry's, aligned: nothing outside an entry or before its
-    /// first leaf call, nothing above the entry, nothing below the leaf's
-    /// marker -- where the leaf's own frames lie -- and nothing misaligned.
+    /// A word is read only at or above the leaf call's stack pointer and
+    /// below the innermost entry's marker, aligned: nothing outside an
+    /// entry or before its first leaf call, nothing above the entry,
+    /// nothing below the leaf call's stack pointer -- where the leaf's own
+    /// frames lie -- and nothing misaligned.
     /// The entry's frame is this test's, the machine code's the frame of
     /// `machine_frame`, and the leaf's the frame of `leaf`, each called by
     /// the one before.
@@ -143,11 +144,11 @@ mod tests {
         std::hint::black_box(&marker);
     }
 
-    /// No safe code moves the leaf marker.
+    /// No safe code moves the leaf call's stack pointer.
     #[test]
-    #[should_panic(expected = "is written by the entry and the shim alone")]
-    fn the_leaf_marker_is_the_shim_s_alone() {
-        EntryBlock::new().set(LEAF_MARKER_WORD, 1);
+    #[should_panic(expected = "is written by the entry and its code alone")]
+    fn the_leaf_call_s_stack_pointer_is_the_code_s_alone() {
+        EntryBlock::new().set(LEAF_STACK_POINTER_WORD, 1);
     }
 
     /// A frame of the machine code's, holding a word, which calls a leaf
@@ -161,8 +162,10 @@ mod tests {
         read
     }
 
-    /// The leaf: reads `address` before the shim's marker is set and from
-    /// below it, and a word of its own frame.
+    /// The leaf: reads `address` before the leaf call's stack pointer is
+    /// set and from below it, and a word of its own frame. The stack
+    /// pointer stands in as a local of the leaf's, which lies below the
+    /// machine code's frame as the leaf call's stack pointer does.
     #[inline(never)]
     fn leaf(address: u64, entry: Option<usize>, block: &EntryBlock) -> Option<u64> {
         let marker = 0u8;
@@ -172,10 +175,10 @@ mod tests {
             return machine_word(address);
         };
         assert_eq!(machine_word(address), None, "before the first leaf call");
-        block.set_own(LEAF_MARKER_WORD, leaf_marker as u64);
+        block.set_own(LEAF_STACK_POINTER_WORD, leaf_marker as u64);
         // The frames lie as the stack grows, downwards, unless the
         // compiler laid them otherwise, which leaves nothing to check.
-        if (leaf_marker as u64) < address && address + 8 <= entry as u64 {
+        if (leaf_marker as u64) <= address && address + 8 <= entry as u64 {
             assert_eq!(machine_word(address), Some(7));
             assert_eq!(machine_word(address + 1), None, "misaligned");
         }

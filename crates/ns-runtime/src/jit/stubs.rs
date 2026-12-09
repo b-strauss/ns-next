@@ -67,8 +67,11 @@ pub(crate) enum BlockWord {
     /// The stack pointer a leaf call aligned away from, restored after
     /// it: a word rather than a register, since it is needed only across
     /// the call, and a callee-saved register is worth more to the register
-    /// cache.
-    LeafStackPointer = 14,
+    /// cache. `ns_memory`'s own word, which `EntryBlock::set` refuses:
+    /// it bounds from below what a leaf reads of the native stack
+    /// (`ns_memory::native_stack::machine_word`), every frame machine code
+    /// pushed lying at or above it.
+    LeafStackPointer = ns_memory::LEAF_STACK_POINTER_WORD as isize,
     /// The address of the site cells (`Cells::site_address` of site 0): a
     /// send's cell lies its site's index cells past it.
     Cells = 15,

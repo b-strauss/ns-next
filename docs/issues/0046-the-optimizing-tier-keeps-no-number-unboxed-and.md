@@ -220,8 +220,9 @@ entry's conversion of a value the repair had made a `Float64`, both
 fixed. An internal failure of an optimizing compile refuses the copy in
 a release build and stops a debug build
 (`r[vm.machine.internal-failure-refuses]`), and
-`native_stack::machine_word` reads only between the leaf shim's marker
-and the entry's. The re-review found an inlined scope's `Float`
+`native_stack::machine_word` reads only between the stack pointer of
+the running leaf call, which machine code stores at every leaf call,
+and the entry's marker. The re-review found an inlined scope's `Float`
 receiver kept raw across a frame node whose template reads it from the
 header, and a loop entry's copy that left a register without the word
 it decoded; both fixed, a frame node never keeping a header binding of

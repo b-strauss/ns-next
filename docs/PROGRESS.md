@@ -9876,8 +9876,8 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   failure refusing the copy in a release build
   (`vm.machine.internal-failure-refuses`), which the release checks hold
   to none by panicking under `NS_NEXT_INTERNAL_FAILURES_PANIC`; and
-  `native_stack::machine_word` bounded by the leaf shim's marker, one
-  store into the entry block.
+  `native_stack::machine_word` bounded by the stack pointer machine code
+  stores at every leaf call, which costs the leaf shim nothing.
 - **The re-review's fixes**: a frame node of an inlined scope never keeps
   the scope's receiver or current class raw, which its template reads
   from the header (`represent::keeps`); a copy of a loop entry's

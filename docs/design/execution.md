@@ -10315,9 +10315,10 @@ The sittings before the final review's fixes found one cost of the
 fixes themselves: the leaf shim's marker for
 `native_stack::machine_word`, first two thread-local writes at every
 leaf call, made DeltaBlueTon80, RichardsTon80 and Richards about 1%
-slower than a build without them over the eight paths. The marker is
-now one store into the entry block (`5d304e77`; memory.md, "The memory
-layer").
+slower than a build without them over the eight paths. It became one
+store into the entry block, and then none: the bound is the stack
+pointer machine code stores at every leaf call anyway (memory.md, "The
+memory layer").
 
 ### What Rust 1.100.0 moved
 
