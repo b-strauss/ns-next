@@ -9885,13 +9885,19 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   stores that word as the shadow (`liveness::stored_shadow`); a
   release build refuses at the checks it makes, the allocation's replay
   a debug build's alone for its 15 to 19% of the optimizer's time.
-  Measured again at `6ab2b5d3`: the geometric mean 8.91% faster, CD
-  22.9%, Mandelbrot 74.6% and NBody 51.4%; DeltaBlueTon80 1.5% and
-  Storage 2.9% separated slower in the ten rounds by their builds, their
-  intervals across zero, and nothing separated slower over the
-  executable's path, 8.81% faster, DeltaBlueTon80 and Json 1.0% slower
-  with their builds overlapping -- the optimizer's time, older than the
-  re-review's fixes, which moved neither.
+  The second re-review's fixes: a constant's tagging after an earlier
+  block of the round was laid again reads the definitions of its own
+  block, placed as each block is laid (`represent::place_block_values`),
+  which `Graph::defining_node` checks in a debug build; the generated
+  probes (`number_differential.rs`) in the shapes the reviews found, a
+  sweep of 12,000 methods agreeing in debug, under the optimize and
+  switch stress modes and in a release build; a node 80 bytes again and
+  the step starts handed only to a graph with a `Float64`. Measured
+  again at `689e605b`: the geometric mean 9.02% faster, CD 23.1%,
+  Mandelbrot 74.6% and NBody 51.3%; DeltaBlueTon80 1.6% separated
+  slower, 2.1% over the executable's path (8.61% faster), its compiles'
+  time at warm-up spread over the compile path, neither the leaf shim's
+  marker nor the entry's bookkeeping nor the node's size.
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for
