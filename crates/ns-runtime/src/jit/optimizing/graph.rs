@@ -100,6 +100,12 @@ pub(crate) struct Graph {
     /// holding a `Float64`, the one whose passes read them: a graph without
     /// one makes no list of its own for each block.
     pub(crate) built_step_starts: Vec<(usize, usize, u32)>,
+    /// Whether the graph may hold a `Float64`: false only for a graph the
+    /// builder made without a node that may define one -- a constant whose
+    /// word is a `SmallFloat64`, a float operation answering a `Float` --
+    /// whose representations the pass then chooses without a walk of its
+    /// nodes or values (`represent::choose_representations`).
+    pub(crate) float_candidates: bool,
 }
 
 /// One scope of a graph, where it lies in the physical frame
@@ -318,6 +324,54 @@ pub(crate) enum Definition<'graph> {
     Node(&'graph Node),
 }
 
+/// Where each step of a block begins, by its first node's position and
+/// its instruction's program counter (`Block::step_starts`): one thin
+/// pointer, allocated only for a block given a start, so that a block of
+/// a graph without a `Float64`, which is given none, pays a word for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StepStarts(Option<Box<StepList>>);
+
+/// `StepStarts`' list, boxed so that the block holds one pointer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StepList(Vec<(usize, u32)>);
+
+impl StepStarts {
+    pub(crate) fn push(&mut self, start: (usize, u32)) {
+        self.0.get_or_insert_default().0.push(start);
+    }
+}
+
+impl From<Vec<(usize, u32)>> for StepStarts {
+    fn from(starts: Vec<(usize, u32)>) -> Self {
+        StepStarts((!starts.is_empty()).then(|| Box::new(StepList(starts))))
+    }
+}
+
+impl std::ops::Deref for StepStarts {
+    type Target = [(usize, u32)];
+
+    fn deref(&self) -> &[(usize, u32)] {
+        self.0.as_deref().map_or(&[], |list| list.0.as_slice())
+    }
+}
+
+impl std::ops::DerefMut for StepStarts {
+    fn deref_mut(&mut self) -> &mut [(usize, u32)] {
+        self.0
+            .as_deref_mut()
+            .map_or(&mut [], |list| list.0.as_mut_slice())
+    }
+}
+
+impl<'a> IntoIterator for &'a mut StepStarts {
+    type Item = &'a mut (usize, u32);
+    type IntoIter = std::slice::IterMut<'a, (usize, u32)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
 /// A straight run of nodes, entered only at its top.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Block {
@@ -351,7 +405,7 @@ pub(crate) struct Block {
     /// since nothing of the step is done before its last node. In order;
     /// empty for a block made by hand or by a pass, whose exits run its
     /// first instruction again.
-    pub(crate) step_starts: Vec<(usize, u32)>,
+    pub(crate) step_starts: StepStarts,
     /// Whether the end is the last step's own -- a jump, a branch, a
     /// return, a trap, a type-case -- rather than the fall into the next
     /// block past a step that is done.
@@ -1302,6 +1356,7 @@ impl Graph {
             float_free: false,
             reifying: false,
             built_step_starts: Vec::new(),
+            float_candidates: true,
         };
         graph.find_phi_kinds();
         graph
@@ -1620,10 +1675,13 @@ mod tests {
     /// A node stays the size it had before frame nodes kept registers
     /// (`KeptRegisters`): every pass copies nodes, and the 24 bytes a
     /// `Vec` of them added to every node cost the optimizer 2 to 3% of its
-    /// time on programs that keep none.
+    /// time on programs that keep none. A block holds its step starts as
+    /// one pointer (`StepStarts`), which only a graph with a `Float64`
+    /// fills.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn a_node_stays_the_size_the_optimizer_was_measured_at() {
         assert_eq!(std::mem::size_of::<super::Node>(), 80);
+        assert_eq!(std::mem::size_of::<super::Block>(), 152);
     }
 }

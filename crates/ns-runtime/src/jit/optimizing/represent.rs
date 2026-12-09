@@ -27,7 +27,7 @@ use crate::heap::Immediate;
 use super::Speculation;
 use super::graph::{
     Block, BlockId, End, Graph, HeaderBinding, KeptRegisters, Node, Place, Representation,
-    ValueDefinition, ValueId, ValueKind,
+    StepStarts, ValueDefinition, ValueId, ValueKind,
 };
 use super::liveness::{Binding, FixedPoint, TopsCache, block_order};
 use super::snapshot::SnapshotInstruction;
@@ -51,6 +51,20 @@ use super::verify::{SegmentDominators, Stage};
 /// not keep it, or on a way into a merge that does not carry it on -- is
 /// converted where it leaves (`tag_write_backs`).
 pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation) {
+    // A graph the builder made without a node that may define a `Float64`
+    // holds none: it is left as built without a walk of its nodes or
+    // values, which a copy computing no `Float` would pay for at every
+    // compile (`docs/design/execution.md`, "What unboxed floats moved").
+    if !graph.float_candidates {
+        debug_assert!(
+            !holds_float_candidate(graph),
+            "internal: the builder made a float candidate it did not record"
+        );
+        graph.representations_chosen = true;
+        graph.float_free = true;
+        verified(graph, Stage::Chosen, "a graph without a float candidate");
+        return;
+    }
     represent_floats(graph);
     verified(graph, Stage::PhisPending, "marking the floats");
     // Every `Float64` begins at a node this marks: a phi is one only where
@@ -770,6 +784,22 @@ fn replace_reads(graph: &mut Graph, replaced: &HashMap<ValueId, ValueId>, change
 
 /// Marks the values float operations and `Float` constants define
 /// `Float64`, each `SmallFloat64` constant made a `Node::FloatConstant`.
+/// Whether a node of `graph` may define a `Float64`, as
+/// `represent_floats` marks them: what `Graph::float_candidates` records
+/// as the builder makes them, checked in a debug build.
+fn holds_float_candidate(graph: &Graph) -> bool {
+    graph
+        .blocks
+        .iter()
+        .flat_map(|block| &block.nodes)
+        .any(|node| match node {
+            Node::Constant { word, .. } => Immediate::small_float_bits(*word).is_some(),
+            Node::FloatOperation { operation, .. } => operation.answers_float(),
+            Node::FloatConstant { .. } => true,
+            _ => false,
+        })
+}
+
 fn represent_floats(graph: &mut Graph) {
     let mut floats = Vec::new();
     for block in &mut graph.blocks {
@@ -1552,7 +1582,7 @@ fn convert_entries_of(graph: &mut Graph, head: usize) {
                 end: End::Jump(moved_head),
                 predecessors: vec![predecessor],
                 loop_head: false,
-                step_starts: Vec::new(),
+                step_starts: StepStarts::default(),
                 end_is_step: false,
             },
         );
@@ -2805,7 +2835,7 @@ mod tests {
             end,
             predecessors: predecessors.into_iter().map(BlockId).collect(),
             loop_head: false,
-            step_starts: Vec::new(),
+            step_starts: crate::jit::optimizing::graph::StepStarts::default(),
             end_is_step: false,
         };
         let mut head = block(vec![], End::Jump(BlockId(2)), vec![0, 2]);
@@ -2906,11 +2936,14 @@ mod tests {
     /// A graph that computes no `Float` is left as it was built: every
     /// later pass converts, keeps or folds a `Float64`, and a copy
     /// computing none pays nothing for their walks
-    /// (`docs/design/execution.md`, "What unboxed floats moved").
+    /// (`docs/design/execution.md`, "What unboxed floats moved"); one the
+    /// builder made without a float candidate is not even walked to find
+    /// out, and every graph that holds a `Float64` had one.
     // spec: vm.machine.float-free-graph
     #[test]
     fn a_graph_without_a_float_is_left_as_built() {
         let mut unchanged = 0;
+        let mut without_candidates = 0;
         for tree in inlining_corpus() {
             for speculation in [Speculation::Traps, Speculation::None] {
                 let plan = plan(&tree, speculation);
@@ -2918,8 +2951,10 @@ mod tests {
                 let mut represented = built.clone();
                 super::choose_representations(&mut represented, speculation);
                 if represented.holds_float64() {
+                    assert!(built.float_candidates, "{built:#?}");
                     continue;
                 }
+                without_candidates += usize::from(!built.float_candidates);
                 let mut expected = built;
                 expected.representations_chosen = true;
                 expected.float_free = true;
@@ -2928,6 +2963,10 @@ mod tests {
             }
         }
         assert!(unchanged > 0, "the corpus holds a graph without a float");
+        assert!(
+            without_candidates > 0,
+            "the corpus holds a graph built without a float candidate"
+        );
     }
 
     /// The passes the representation choice repaired and tagged by before
@@ -4399,7 +4438,7 @@ mod tests {
             end,
             predecessors: predecessors.into_iter().map(BlockId).collect(),
             loop_head: false,
-            step_starts,
+            step_starts: step_starts.into(),
             end_is_step: true,
         }
     }
@@ -4475,8 +4514,8 @@ mod tests {
         let (_, position, program_counter) = the_tagging(&graph);
         assert_eq!((position, program_counter), (7, 3), "{graph:#?}");
         assert_eq!(
-            graph.blocks[0].step_starts,
-            vec![(0, 0), (1, 1), (4, 2), (7, 3)]
+            *graph.blocks[0].step_starts,
+            [(0, 0), (1, 1), (4, 2), (7, 3)]
         );
         let End::Return { value, .. } = graph.blocks[0].end else {
             panic!("a return: {graph:#?}");

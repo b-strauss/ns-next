@@ -15462,8 +15462,12 @@ solves for every node after such a merge (below, and
 **A copy computing no `Float` pays nothing for the representations.**
 Every `Float64` begins at a node the pass marks first -- a float
 operation that answers a `Float`, a `Float` constant -- so a graph
-without one is left as it was built (`choose_representations`), its
-liveness meets no shadow (`liveness::join`'s `floats`), its frame nodes
+without one is left as it was built (`choose_representations`): the
+builder records whether it made such a node (`Graph::float_candidates`),
+so the pass neither walks the nodes nor scans the values to find out,
+and gives the blocks their steps' starts, which only a conversion
+needs, only then (`Block::step_starts`, one pointer, empty otherwise).
+Its liveness meets no shadow (`liveness::join`'s `floats`), its frame nodes
 keep no register (`bind`), and it is allocated over no float register,
 with no raw area (`allocate`; `Graph::holds_float64`). Measured, the
 pass cost as much as building the graph in every compile of an integer

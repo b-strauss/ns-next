@@ -729,7 +729,7 @@ impl Emitter<'_> {
         let described = &self.metadata.points[point];
         (described.scopes.len() > 1
             || described.holds_eliminated_blocks()
-            || described.holds_raw_slots())
+            || (!self.graph.float_free && described.holds_raw_slots()))
         .then(|| u32::try_from(point).expect("internal: a body's points are numbered in 32 bits"))
     }
 
@@ -2118,6 +2118,10 @@ impl Emitter<'_> {
     /// The raw stores the trap at `position` owes its description, each
     /// from the float register its value is in.
     fn trap_raw_stores(&self, position: u32) -> Vec<(FloatRegister, u16)> {
+        // A graph without a `Float64` owes none, and is spared the lookup.
+        if self.graph.float_free {
+            return Vec::new();
+        }
         let (_, point) = self.points[&position];
         point
             .raw_stores

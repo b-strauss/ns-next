@@ -3300,14 +3300,18 @@ Protects:
 
 r[vm.machine.float-free-graph]
 An optimized compile whose representation choice finds no `Float64`
-marks its graph float-free and leaves it as it was built, and the
+marks its graph float-free and leaves it as it was built -- without
+looking, where the builder recorded that it made no node that may
+define one, a `Float` constant or a float operation answering a
+`Float` -- and the
 liveness and the allocation of such a graph know no float register, no
 raw slot and no raw area, holding every value as a tagged word; so no
 pass marks a graph float-free that holds a `Float64`, nor gives one a
 `Float64` after, or its raw bits are read as a tagged word. A debug
-build's verifier refuses a `Float64` in a float-free graph, and its
-allocation asserts that a graph it allocates without the float register
-class holds none.
+build's verifier refuses a `Float64` in a float-free graph, its
+representation choice asserts that a graph the builder recorded without
+such a node holds none, and its allocation asserts that a graph it
+allocates without the float register class holds none.
 
 Protects:
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
@@ -3758,7 +3762,7 @@ rules whose breach it finds.
 | machine return check | debug | At every return of machine code to the run loop, and of a body an interpreter's send called through the call stub or the closure call stub, it is asserted that the frame it returned from is not reified: its code divorced it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
 | optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
-| held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a graph that is no twin's, none in a graph said to hold none, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes`, `vm.machine.float-free-graph` |
+| held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a graph that is no twin's, none in a graph said to hold none, no node that may define one in a graph built without one, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes`, `vm.machine.float-free-graph` |
 | eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused. | `vm.machine.eliminated-block-made-once` |
 | scope order check | debug | The exit's walk asserts that each scope's current class is computed before its header is written. | `vm.machine.inlined-scope-current-class` |
 | zone entry check | debug | A compaction of the code zone asserts that no entry into machine code is in progress. | `vm.machine.zone-compacted-at-safepoint` |

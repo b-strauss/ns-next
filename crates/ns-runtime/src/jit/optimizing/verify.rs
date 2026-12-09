@@ -1028,7 +1028,7 @@ mod tests {
             end,
             predecessors: predecessors.into_iter().map(BlockId).collect(),
             loop_head: false,
-            step_starts: Vec::new(),
+            step_starts: crate::jit::optimizing::graph::StepStarts::default(),
             end_is_step: false,
         }
     }

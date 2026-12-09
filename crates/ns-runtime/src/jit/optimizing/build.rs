@@ -68,8 +68,8 @@ use crate::types::BuiltinClass;
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, KeptRegisters, LoadKind, Node, Phi, ScopeId, SizedKind, ValueId, ValueKind,
-    tainted_at,
+    IndexedKind, KeptRegisters, LoadKind, Node, Phi, ScopeId, SizedKind, StepStarts, ValueId,
+    ValueKind, tainted_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -2535,8 +2535,14 @@ struct Builder<'flat> {
     /// The block each run of steps begins, by its first step.
     block_at: HashMap<usize, usize>,
     blocks: Vec<Block>,
-    /// Each step's start in the blocks, the graph's `built_step_starts`.
-    step_starts: Vec<(usize, usize, u32)>,
+    /// Each step's first node in the blocks, by its block, its position
+    /// and its flat step's index: the graph's `built_step_starts`, which
+    /// only a graph with a float candidate is given, its program counters
+    /// read off the flat steps then.
+    step_starts: Vec<(usize, usize, usize)>,
+    /// Whether a node made so far may define a `Float64`
+    /// (`Graph::float_candidates`).
+    float_candidates: bool,
     live_in: Vec<RegisterSet>,
     /// For each loop head, what a pass around a loop through it may do
     /// to its registers.
@@ -2637,7 +2643,8 @@ impl<'flat> Builder<'flat> {
             shapes,
             block_at,
             blocks: Vec::with_capacity(block_count),
-            step_starts: Vec::new(),
+            step_starts: Vec::with_capacity(flat.steps.len()),
+            float_candidates: false,
             live_in: Vec::new(),
             loops: Vec::new(),
             exits: vec![State::default(); block_count],
@@ -2701,7 +2708,21 @@ impl<'flat> Builder<'flat> {
             .arm_applications
             .clone_from(&self.flat.arm_applications);
         graph.inlined_sites = self.flat.inlined_sites;
-        graph.built_step_starts = self.step_starts;
+        if self.float_candidates {
+            graph.built_step_starts = self
+                .step_starts
+                .iter()
+                .filter_map(|&(block, start, index)| {
+                    let (step_scope, program_counter) = self.flat.taint_point(index);
+                    (step_scope == graph.blocks[block].scope).then_some((
+                        block,
+                        start,
+                        program_counter,
+                    ))
+                })
+                .collect();
+        }
+        graph.float_candidates = self.float_candidates;
         Ok(graph)
     }
 
@@ -2727,7 +2748,7 @@ impl<'flat> Builder<'flat> {
                 end: End::Frame,
                 predecessors,
                 loop_head,
-                step_starts: Vec::new(),
+                step_starts: StepStarts::default(),
                 end_is_step: false,
             });
         }
@@ -3219,13 +3240,9 @@ impl<'flat> Builder<'flat> {
         let target = shape.target.map(BlockId::of_index);
         let instructions = shape.instructions.clone();
         let mut end = None;
-        let scope = self.blocks[block].scope;
         for index in instructions {
-            let (step_scope, program_counter) = self.flat.taint_point(index);
-            if step_scope == scope {
-                let start = self.blocks[block].nodes.len();
-                self.step_starts.push((block, start, program_counter));
-            }
+            let start = self.blocks[block].nodes.len();
+            self.step_starts.push((block, start, index));
             end = self.lower(block, index, &mut state, next, target);
         }
         self.blocks[block].end_is_step = end.is_some();
@@ -3264,6 +3281,7 @@ impl<'flat> Builder<'flat> {
         }
         match kind {
             Kind::Constant { destination, word } => {
+                self.float_candidates |= Immediate::small_float_bits(word).is_some();
                 let value = self.new_value(None);
                 let nodes = &mut self.blocks[block].nodes;
                 nodes.push(Node::Constant { value, word });
@@ -3566,6 +3584,7 @@ impl<'flat> Builder<'flat> {
                 receiver
             }
             Expressed::Constant(word) => {
+                self.float_candidates |= Immediate::small_float_bits(word).is_some();
                 let value = self.new_value(None);
                 self.blocks[block]
                     .nodes
@@ -3691,6 +3710,7 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::Float(operation) => {
+                self.float_candidates |= operation.answers_float();
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::FloatOperation {
                     operation,
