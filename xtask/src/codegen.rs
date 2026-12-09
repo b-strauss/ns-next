@@ -233,16 +233,17 @@ const BUDGETS: &[Budget] = &[
         functions: 1,
     },
     // The plain leaves machine code calls while the profile is off, the
-    // twenty-one wrappers of `jit::leaves::table` held together. Each is the
+    // twenty-two wrappers of `jit::leaves::table` held together. Each is the
     // one caller of what it runs, which the compiler therefore keeps
     // inline; a second caller -- a counting copy sharing its inner
     // functions -- outlined them and cost DeltaBlue 1% to 2%
     // (`docs/design/developer-tool.md`, "The profile"). Measured
-    // 7,521 and 15.
+    // 7,976 and 20, the exit walk's leaf (`walk_exit`) and the exit's
+    // writes of raw `Float64`s among them.
     Budget {
         function: "ns_runtime::jit::leaves::table::counted",
-        instructions: 8_280,
-        wide_loads: 17,
+        instructions: 8_780,
+        wide_loads: 22,
         never_calls: &[
             "step_in",
             "initializer_in",
@@ -256,7 +257,7 @@ const BUDGETS: &[Budget] = &[
             "execute_method_for_machine_code",
             "trace_events",
         ],
-        functions: 21,
+        functions: 22,
     },
 ];
 
