@@ -713,6 +713,14 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
     if tier == Tier::Forced {
         interpreter.set_optimize_stress(true);
     }
+    if !optimized {
+        // The interpreted run is the oracle: what it prints does not
+        // depend on a stress mode, so that it runs plain and the stress
+        // run's time goes to the optimized half, the one a stress mode
+        // tests here.
+        #[cfg(debug_assertions)]
+        run_plain(&mut interpreter);
+    }
     if optimized {
         // A body the breakpoint or the step stress mode patched is
         // neither optimized nor inlined.
@@ -750,6 +758,22 @@ fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
         eden_full_exits: statistics.eden_full_exits,
     };
     (lines, done)
+}
+
+/// Turns every stress mode of `interpreter` off, whatever the environment
+/// says.
+#[cfg(debug_assertions)]
+fn run_plain(interpreter: &mut Interpreter) {
+    interpreter.set_stress_moves(false);
+    interpreter.set_stress_collect(false);
+    interpreter.set_stress_scavenge(false);
+    interpreter.set_stress_suspend(false);
+    interpreter.set_stress_zone(false);
+    interpreter.set_stress_pause(false);
+    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress_step(false);
+    interpreter.set_stress_caches(false);
+    interpreter.set_stress_install(false);
 }
 
 /// The bytes eden holds before an allocation asks for a scavenge, in a
@@ -1147,16 +1171,37 @@ fn probe_program(seed: u64) -> (String, Vec<String>) {
 /// every float as a word in one step -- run optimized and interpreted,
 /// the printed lines compared, over the `PROBE_MODULES` modules of
 /// `PROBE_METHOD_COUNT` methods or as many as
-/// `NS_NEXT_DIFFERENTIAL_SWEEP` says.
+/// `NS_NEXT_DIFFERENTIAL_SWEEP` says: the first module, or the sweep.
 // spec: semantics.number.exact
 // spec: vm.machine.float-shadow
 // spec: vm.machine.optimized-frame-is-interpreters
 #[test]
 fn generated_probes_print_alike_optimized_and_interpreted() {
-    let modules: Vec<u64> = std::env::var(PROBE_SWEEP).map_or_else(
-        |_| PROBE_MODULES.to_vec(),
-        |count| (0..count.parse().expect("the sweep's module count is a number")).collect(),
-    );
+    match std::env::var(PROBE_SWEEP) {
+        Ok(count) => {
+            probes_print_alike(0..count.parse().expect("the sweep's module count is a number"))
+        }
+        Err(_) => probes_print_alike(PROBE_MODULES[..1].iter().copied()),
+    }
+}
+
+/// `generated_probes_print_alike_optimized_and_interpreted` over the other
+/// `PROBE_MODULES` modules, a test of its own so that the two run side by
+/// side -- each runs for minutes under the zone stress mode -- and nothing
+/// under a sweep, which the first covers.
+// spec: semantics.number.exact
+// spec: vm.machine.float-shadow
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn generated_probes_of_the_other_modules_print_alike_optimized_and_interpreted() {
+    if std::env::var(PROBE_SWEEP).is_err() {
+        probes_print_alike(PROBE_MODULES[1..].iter().copied());
+    }
+}
+
+/// The probe modules of `modules`' seeds run optimized and interpreted,
+/// the printed lines compared, every difference named in one failure.
+fn probes_print_alike(modules: impl IntoIterator<Item = u64>) {
     let mut failures = Vec::new();
     for module in modules {
         let seed = PROBE_SEED + module;
