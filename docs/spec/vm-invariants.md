@@ -2919,12 +2919,14 @@ Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.ex
 
 r[vm.machine.internal-failure-refuses]
 An optimizing compile that finds a check of its own failed stops a
-build with debug assertions where the check fails. A build without them
-makes the checks that are no debug assertion -- the allocator finding no
-register and no value to put aside, a value it cannot keep across a
-leaf call, every other `assert!` and `expect` of the pipeline -- but
-not the debug assertions, the graph's verification after each pass and
-the allocation's replay (`metadata::verify_allocation`) among them, and
+build with debug assertions where the check fails; such a build makes
+every check, the graph's verification after each pass and the
+allocation's replay (`metadata::verify_allocation`) among them. A build
+without them makes the checks that are no debug assertion -- the
+allocator finding no register and no value to put aside, a value it
+cannot keep across a leaf call, every other `assert!` and `expect` of
+the pipeline -- but not the graph's verification, and the allocation's
+replay only where `NS_NEXT_INTERNAL_FAILURES_PANIC` is set, read once;
 where one of its checks fails it refuses the copy as any other refusal
 does: no code of the compile is installed, the body runs
 on in its baseline code, its budget parked, and the refusal is counted
@@ -2933,8 +2935,9 @@ category with the reason `internal` and the check's source file and
 line. The compile writes nothing but what it owns until its code is
 installed, so that a refusal leaves nothing half changed. The release
 checks run their suite with `NS_NEXT_INTERNAL_FAILURES_PANIC` set, under
-which a build without debug assertions stops as a debug build does, so
-that no refusal hides a fault.
+which a build without debug assertions also replays every allocation
+and stops at a failed check as a debug build does, so that no refusal
+hides a fault and no allocation the replay would refuse passes them.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.invoke`](runtime.md#r-runtime.invoke)

@@ -105,19 +105,35 @@ pub(crate) struct Metadata {
     pub(crate) points: Vec<InterruptPoint>,
 }
 
-/// The allocation of `graph` under `roles` and its metadata, which a
-/// debug build verifies.
+/// The allocation of `graph` under `roles` and its metadata, which the
+/// replay verifies where `internal_failures::replays_allocation` says: in
+/// a debug build, and in a build without debug assertions under the
+/// release checks' switch.
 pub(crate) fn allocate_and_describe(graph: &Graph, roles: &Roles) -> (Allocation, Metadata) {
     let order = block_order(graph);
     let intervals = intervals_knowing(graph, &order);
     let allocation = allocate(graph, &intervals, roles);
     let metadata = metadata(graph, &allocation);
-    debug_assert_eq!(
-        verify_allocation(graph, &allocation, &metadata, &intervals),
-        Ok(()),
-        "internal: the allocation is refused"
+    replayed(
+        graph,
+        (&allocation, &metadata),
+        &intervals,
+        super::internal_failures::replays_allocation(),
     );
     (allocation, metadata)
+}
+
+/// Replays `allocation` and `metadata` of `graph` where `replay` says,
+/// panicking -- an internal failure -- where the replay refuses them.
+pub(crate) fn replayed(
+    graph: &Graph,
+    (allocation, metadata): (&Allocation, &Metadata),
+    intervals: &Intervals,
+    replay: bool,
+) {
+    if replay && let Err(error) = verify_allocation(graph, allocation, metadata, intervals) {
+        panic!("internal: the allocation is refused: {error:?}");
+    }
 }
 
 /// The scope an interrupt point stops in, the program counter it stores

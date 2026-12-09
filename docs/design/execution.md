@@ -13636,12 +13636,15 @@ it cannot keep across a leaf call, the metadata's replay, any assertion
 of the passes -- stops a debug build where it fails, as every assertion
 does; a build without debug assertions refuses the copy instead
 (`Refusal::Internal`) where it makes the check -- every check that is
-no debug assertion, but neither the graph's verification after each
-pass nor the allocation's replay (`metadata::verify_allocation`), which
-took 15 to 19% of the optimizer's time in a build without them
-(DeltaBlueTon80 6.25 against 5.31 ms over a run's sixteen iterations,
-CD 34.7 against 29.2 ms), the price HotSpot and V8 leave to their debug
-builds too --, so that its program runs on in the baseline code
+no debug assertion, but not the graph's verification after each pass,
+nor, for a program's own run, the allocation's replay
+(`metadata::verify_allocation`), which took 15 to 19% of the optimizer's
+time in a build without them (DeltaBlueTon80 6.25 against 5.31 ms over
+a run's sixteen iterations, CD 34.7 against 29.2 ms), the price HotSpot
+and V8 leave to their debug builds too; such a build replays its
+allocations only under the release checks' switch below
+(`internal_failures::replays_allocation`, decided with the user on
+2026-12-09), paying the switch's one read otherwise --, so that its program runs on in the baseline code
 rather than end for a fault of the JIT's. The compile and the metadata
 it is described by run under a guard (`optimizing::internal_failures`)
 that catches the panic and keeps its report, the check's file and line,
@@ -13664,8 +13667,8 @@ failed (`prior-art/v8/src/codegen/bailout-reason.h:142-149`, answered by
 `compiler/backend/instruction-selector.cc:138-142`). So that a release
 build's refusal never hides a fault, the release checks run their suite
 with `NS_NEXT_INTERNAL_FAILURES_PANIC` set (`cargo xtask gates
-release-checks`), under which such a build panics where a debug build
-does: every test and every program the suite runs, the goldens' and the
+release-checks`), under which such a build replays every allocation
+and panics where a debug build does: every test and every program the suite runs, the goldens' and the
 benchmark programs' through the binary among them, holds the compiles to
 no internal refusal. A counter asserted by a test would hold only the
 runs that test makes; the variable holds every run the suite makes, at

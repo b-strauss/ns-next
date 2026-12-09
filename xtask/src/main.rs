@@ -2228,9 +2228,9 @@ mod tests {
     }
 
     /// The release checks' suite runs with the variable under which a
-    /// build without debug assertions panics at an optimizing compile's
-    /// internal failure, named as the runtime names it, so that no such
-    /// refusal of a copy passes unseen.
+    /// build without debug assertions replays every allocation and panics
+    /// at an optimizing compile's internal failure, named as the runtime
+    /// names it, so that no such refusal of a copy passes unseen.
     #[test]
     fn the_release_checks_panic_at_an_internal_failure() {
         let parts = group("release-checks").expect("a group");
@@ -2250,6 +2250,10 @@ mod tests {
                 "PANIC_VARIABLE: &str = \"{INTERNAL_FAILURES_PANIC}\";"
             )),
             "the runtime reads the variable the release checks set"
+        );
+        assert!(
+            runtime.contains("cfg!(debug_assertions) || panics()"),
+            "a build without debug assertions replays its allocations under the variable"
         );
     }
 }

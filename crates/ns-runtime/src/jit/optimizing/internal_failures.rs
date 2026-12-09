@@ -5,18 +5,19 @@
 //! the passes -- stops a debug build where it fails, as every other
 //! assertion does, and refuses the copy in a build without debug
 //! assertions where that build makes the check -- every one that is no
-//! debug assertion, but not the graph's verification after each pass or
-//! the allocation's replay (`metadata::verify_allocation`), a debug
-//! build's alone for their cost --, whose program then runs on in the
-//! copy's baseline code as after any other refusal, rather than ending
-//! because its JIT found a fault of its own. HotSpot's C2 records such a failure and leaves the
-//! method interpreted (`Compile::record_failure`), asserting first in a
+//! debug assertion, but neither the graph's verification after each pass,
+//! a debug build's alone, nor the allocation's replay
+//! (`metadata::verify_allocation`), which such a build runs only under
+//! `PANIC_VARIABLE` (`replays_allocation`) --, whose program then runs
+//! on in the copy's baseline code as after any other refusal, rather
+//! than ending because its JIT found a fault of its own. HotSpot's C2
+//! records such a failure and leaves the method interpreted (`Compile::record_failure`), asserting first in a
 //! debug build where it can (`opto/gcm.cpp:258-274`), and V8's Maglev and
 //! Turbofan answer a `BailoutReason` for a code generation that failed.
 //!
 //! So that a refusal a release build makes never hides a fault, the
 //! release checks run with `PANIC_VARIABLE` set, under which such a build
-//! panics where a debug build does.
+//! replays every allocation and panics where a debug build does.
 
 use std::cell::Cell;
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
@@ -54,6 +55,15 @@ pub(crate) fn refusing<T>(guarded: bool, compile: impl FnOnce() -> T) -> Result<
     } else {
         Ok(compile())
     }
+}
+
+/// Whether the compile replays its allocation (`metadata::replayed`):
+/// always in a debug build, and in a build without debug assertions only
+/// under `PANIC_VARIABLE`, the release checks' switch -- for 15 to 19% of
+/// the optimizer's time, which a program's own run does not pay, its
+/// compile paying the switch's one read.
+pub(crate) fn replays_allocation() -> bool {
+    cfg!(debug_assertions) || panics()
 }
 
 /// Whether a build without debug assertions panics at an internal
@@ -138,5 +148,17 @@ mod tests {
         assert!(std::ptr::eq(check, again));
         // Outside a guarded compile the hook hands a panic on.
         assert!(!COMPILING.get());
+    }
+
+    /// A build without debug assertions replays its allocations exactly
+    /// where the release checks' switch is on, as their suite runs it.
+    #[cfg(not(debug_assertions))]
+    // spec: vm.machine.internal-failure-refuses
+    #[test]
+    fn a_release_build_replays_the_allocation_under_the_switch() {
+        assert_eq!(
+            replays_allocation(),
+            std::env::var_os(PANIC_VARIABLE).is_some()
+        );
     }
 }
