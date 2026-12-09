@@ -166,11 +166,30 @@ fn repair_across_frames(graph: &mut Graph, tops: &TopsCache) -> bool {
     repair_walking(graph, tops).0
 }
 
-/// `repair_across_frames`, answering besides how many walks of a block
-/// its fixed point made: each block once where its inputs settle at its
-/// first walk -- every block of a graph without a loop -- and again only
-/// where a way in or a read it copies changed.
-fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, usize) {
+/// What the repair's fixed point spent: how many walks of a block it
+/// made, and in how many rounds over the block order that walked one.
+#[derive(Debug, Clone, Copy)]
+struct RepairWalks {
+    walks: usize,
+    rounds: usize,
+}
+
+/// `repair_across_frames`, answering besides what its fixed point spent.
+/// A block is walked once where its inputs settle at its first walk --
+/// every block of a graph without a loop, in one round -- and again only
+/// where a way in or a read it copies changed. A round walks a block at
+/// most once and carries a change along every way that leads forward in
+/// the block order, so a change waits for the next round only where it
+/// crosses a back edge: the rounds end within the graph's loop nesting
+/// depth plus two -- one more for each back edge a change crosses, and
+/// one that finds nothing new -- Kam and Ullman's bound for iterating in
+/// reverse postorder ("Global data flow analysis and iterative
+/// algorithms", 1976). A `Float64` kept in a register before a loop
+/// nest, whose register a frame node of the innermost loop cannot keep,
+/// takes them: the frame word the node leaves reaches each enclosing
+/// loop's head a round after the loop inside it, and each such round
+/// walks that loop's body again.
+fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, RepairWalks) {
     let order = block_order(graph);
     let count = graph.blocks.len();
     // Every other register holds anything but a `Float64` throughout.
@@ -204,16 +223,20 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, usize) {
     // read alone: a block is walked again only where one of them changed,
     // so that the rounds to the fixed point walk only what can change.
     let mut stale = vec![true; count];
-    let mut walks = 0;
+    let mut spent = RepairWalks {
+        walks: 0,
+        rounds: 0,
+    };
     let mut changed = true;
     while changed {
         changed = false;
+        let walked_before = spent.walks;
         for block_id in &order {
             let index = block_id.index();
             if !std::mem::replace(&mut stale[index], false) {
                 continue;
             }
-            walks += 1;
+            spent.walks += 1;
             let entry = entry_held(
                 graph,
                 index,
@@ -249,6 +272,9 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, usize) {
                     stale[*reader] = true;
                 }
             }
+        }
+        if spent.walks > walked_before {
+            spent.rounds += 1;
         }
     }
     // The phis the merges need, each made once, and added to their
@@ -330,11 +356,11 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, usize) {
         .map(|(read, reference)| (read, resolve(reference)))
         .collect();
     if replaced.is_empty() && phis.is_empty() {
-        return (false, walks);
+        return (false, spent);
     }
     remove_replaced_reads(graph, &replaced);
     place_values(graph);
-    (true, walks)
+    (true, spent)
 }
 
 /// What each block's ways out leave their successors with, by the
@@ -4125,37 +4151,142 @@ mod tests {
         );
     }
 
+    /// What the repair's fixed point spends on `tree`'s graph, built and
+    /// its phis chosen: the blocks it orders, their deepest loop nesting
+    /// and the walks and rounds the repair made, `None` for a graph that
+    /// holds no `Float64`.
+    fn repair_spent(tree: &SnapshotTree) -> Option<(usize, usize, super::RepairWalks)> {
+        let plan = plan(tree, Speculation::Traps);
+        let mut graph =
+            crate::jit::optimizing::build::build_inlined(tree, &plan, Speculation::Traps);
+        super::represent_floats(&mut graph);
+        if !graph.holds_float64() {
+            return None;
+        }
+        super::choose_phi_representations(&mut graph, Speculation::Traps);
+        let blocks = super::block_order(&graph).len();
+        let depth = loop_nesting_depth(&graph);
+        let (_, spent) = super::repair_walking(&mut graph, &TopsCache::default());
+        Some((blocks, depth, spent))
+    }
+
+    /// The most loops of `graph` any block lies in: each loop the blocks
+    /// that reach one of its back edges -- a way to a block at or before
+    /// its own in the block order -- without passing its head.
+    fn loop_nesting_depth(graph: &Graph) -> usize {
+        let order = super::block_order(graph);
+        let mut position = vec![None; graph.blocks.len()];
+        for (index, block) in order.iter().enumerate() {
+            position[block.index()] = Some(index);
+        }
+        let successors = super::successors_of(graph);
+        let mut nesting = vec![0_usize; graph.blocks.len()];
+        for head in order.iter().map(|block| block.index()) {
+            let latches: Vec<usize> = order
+                .iter()
+                .map(|block| block.index())
+                .filter(|latch| {
+                    successors[*latch].contains(&head) && position[*latch] >= position[head]
+                })
+                .collect();
+            if latches.is_empty() {
+                continue;
+            }
+            let mut inside = vec![false; graph.blocks.len()];
+            inside[head] = true;
+            let mut pending = latches;
+            while let Some(block) = pending.pop() {
+                if position[block].is_some() && !std::mem::replace(&mut inside[block], true) {
+                    pending.extend(
+                        graph.blocks[block]
+                            .predecessors
+                            .iter()
+                            .map(|predecessor| predecessor.index()),
+                    );
+                }
+            }
+            for (block, inside) in inside.iter().enumerate() {
+                if *inside {
+                    nesting[block] += 1;
+                }
+            }
+        }
+        nesting.into_iter().max().unwrap_or(0)
+    }
+
     /// The repair's fixed point walks a block again only where a way in
     /// or a read it copies changed: every block of a graph without a loop
-    /// once, and no graph's blocks twice over, so that its cost grows
-    /// with the graph rather than with the graph times its rounds.
+    /// once, in one round, and a graph with loops in at most its loop
+    /// nesting depth plus two rounds, each walking a block at most once,
+    /// so that its cost grows with the graph and its nesting, never with
+    /// the graph times its tracked registers or the changes they take.
     // spec: vm.machine.registers-held-between-frame-nodes
     #[test]
     fn the_repair_walks_a_block_again_only_where_its_inputs_changed() {
         let mut acyclic = 0;
         for tree in inlining_corpus() {
-            let plan = plan(&tree, Speculation::Traps);
-            let mut graph =
-                crate::jit::optimizing::build::build_inlined(&tree, &plan, Speculation::Traps);
-            super::represent_floats(&mut graph);
-            if !graph.holds_float64() {
+            let Some((blocks, depth, spent)) = repair_spent(&tree) else {
                 continue;
-            }
-            super::choose_phi_representations(&mut graph, Speculation::Traps);
-            let blocks = super::block_order(&graph).len();
-            let has_loop = graph.blocks.iter().any(|block| block.loop_head);
-            let (_, walks) = super::repair_walking(&mut graph, &TopsCache::default());
-            if has_loop {
-                assert!(
-                    walks < 2 * blocks,
-                    "{walks} walks of {blocks} blocks: {graph:#?}"
-                );
-            } else {
-                assert_eq!(walks, blocks, "{graph:#?}");
+            };
+            assert!(
+                spent.walks <= spent.rounds * blocks,
+                "{spent:?} over {blocks} blocks"
+            );
+            if depth == 0 {
+                assert_eq!((spent.walks, spent.rounds), (blocks, 1));
                 acyclic += 1;
+            } else {
+                assert!(
+                    spent.rounds <= depth + 2,
+                    "{spent:?} over {blocks} blocks nested {depth} deep"
+                );
             }
         }
         assert!(acyclic > 0, "the corpus holds a float graph without a loop");
+    }
+
+    /// A `Float64` kept in a register before two nested loops, and a
+    /// closure made in the inner loop, whose frame node keeps no
+    /// `Float64`: the inner loop's back edge brings the register's frame
+    /// word to the inner loop's head in the second round, and the outer
+    /// loop's back edge brings it to the outer loop's head in the third,
+    /// whose body is walked again -- more rounds than a graph of single
+    /// loops takes, and still within the nesting depth plus two. The
+    /// shape a collection at every safepoint first gave the corpus.
+    // spec: vm.machine.registers-held-between-frame-nodes
+    #[test]
+    fn a_frame_node_in_an_inner_loop_reaches_the_outer_loop_s_head_a_round_later() {
+        let tree = tree_of_run(
+            indoc! {"
+                class Nested = (
+                  | kept |
+                ) (
+                  keep: aBlock = (
+                    kept:: aBlock
+                  )
+                  public run = (
+                    ^self nest: 3 from: 0.25
+                  )
+                  public nest: count from: start = (
+                    | sum ::= start * 2.0. row ::= 0. column |
+                    [row < count] whileTrue: [
+                      column:: 0.
+                      [column < count] whileTrue: [
+                        self keep: [column].
+                        column:: column + 1].
+                      row:: row + 1].
+                    ^sum + 1.0
+                  )
+                )
+            "},
+            "nest:from:",
+        );
+        let (blocks, depth, spent) = repair_spent(&tree).expect("the graph holds a Float64");
+        assert!(depth >= 2, "the loops nest {depth} deep");
+        assert!(
+            (3..=depth + 2).contains(&spent.rounds),
+            "{spent:?} over {blocks} blocks nested {depth} deep"
+        );
     }
 
     /// `FrameNodes::free`, which finds each block's ways in once and
