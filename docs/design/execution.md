@@ -10242,7 +10242,7 @@ that a `Float64` live across a leaf call is kept in its raw slot there;
 the programs' share of time in compiling,
 which `ns-next bench` does not separate from running.
 
-**Measured again after the second re-review's fixes, at `689e605b`**,
+**Measured again after the second re-review's fixes, at `42409773`**,
 the branch's last code against `master` at `b0c43152`, by the protocol
 above: three pinned builds a side, ten rounds in one sitting, every
 process held to the performance cores. A row is *separated* where every
@@ -10251,65 +10251,77 @@ build's value its median over the rounds and, in a sweep, the geometric
 mean of its paths' medians -- and the 95% interval, a bootstrap over the
 rounds, says how far apart the sides may lie; the column decides only
 by the builds. The geometric mean over the twenty-five sources is
--9.02%; CD, Mandelbrot and NBody are 23.1%, 74.6% and 51.3% faster, and
-DeltaBlueTon80 (+1.6%, +0.3 to +3.2%) is separated slower. Every build
-of both sides was then copied to eight directories, 1 to 15 characters
+-8.30%; CD, Mandelbrot and NBody are 23.1%, 74.5% and 51.3% faster, and
+DeltaBlueTon80 is +0.6% (-0.7 to +2.3%), not separated. Every build of
+both sides was then copied to eight directories, 1 to 15 characters
 longer, and measured over all sources in three rotated rounds, 24
 binaries a side:
 
 | Program | `master` (ms) | `master`'s builds | unboxed (ms) | builds | vs `master` | 95% interval | separated |
 |---|---|---|---|---|---|---|---|
-| `Bounce` | 0.078 | 0.077–0.079 | 0.078 | 0.078–0.078 | +0.2% | -2.6 to +3.6% | no |
-| `CD` | 303.666 | 302.564–304.465 | 233.897 | 232.679–234.889 | -23.0% | -23.2 to -22.7% | faster |
-| `DeltaBlue` | 37.268 | 37.049–37.443 | 37.155 | 36.936–37.336 | -0.3% | -1.0 to +1.0% | no |
-| `DeltaBlueTon80` | 1.186 | 1.180–1.189 | 1.211 | 1.203–1.216 | +2.1% | +0.7 to +2.7% | slower |
-| `Havlak` | 266.241 | 265.859–266.805 | 266.784 | 266.191–267.578 | +0.2% | -0.1 to +0.8% | no |
-| `Json` | 1.143 | 1.133–1.156 | 1.153 | 1.143–1.168 | +0.9% | -0.4 to +1.9% | no |
-| `List` | 0.059 | 0.058–0.059 | 0.059 | 0.059–0.059 | +0.2% | -2.0 to +2.3% | no |
-| `Mandelbrot` | 432.571 | 431.648–434.022 | 110.068 | 109.867–110.193 | -74.6% | -74.6 to -74.5% | faster |
-| `NBody` | 249.497 | 247.747–251.315 | 121.347 | 120.244–122.318 | -51.4% | -51.5 to -51.1% | faster |
-| `Permute` | 0.070 | 0.069–0.071 | 0.069 | 0.068–0.070 | -1.6% | -3.0 to +0.5% | no |
-| `Queens` | 0.073 | 0.072–0.075 | 0.072 | 0.071–0.072 | -1.6% | -3.4 to +0.7% | no |
-| `Richards` | 3.064 | 3.010–3.142 | 3.089 | 3.068–3.114 | +0.8% | +0.0 to +1.5% | no |
-| `RichardsTon80` | 0.430 | 0.427–0.433 | 0.434 | 0.429–0.438 | +0.8% | -0.1 to +2.6% | no |
-| `Sieve` | 0.094 | 0.093–0.095 | 0.095 | 0.094–0.097 | +1.5% | -1.1 to +2.8% | no |
-| `Storage` | 0.141 | 0.140–0.144 | 0.149 | 0.147–0.154 | +5.6% | +1.1 to +9.3% | slower |
-| `Towers` | 0.098 | 0.098–0.099 | 0.098 | 0.098–0.099 | +0.3% | -1.3 to +1.7% | no |
-| `bench_block` | 0.275 | 0.273–0.279 | 0.276 | 0.274–0.278 | +0.3% | -1.5 to +1.3% | no |
-| `bench_block_loop` | 1.490 | 1.480–1.497 | 1.484 | 1.480–1.488 | -0.4% | -1.3 to +0.4% | no |
-| `bench_loop` | 0.084 | 0.083–0.084 | 0.083 | 0.083–0.084 | -1.0% | -4.7 to +1.5% | no |
-| `bench_megamorphic` | 0.265 | 0.257–0.276 | 0.259 | 0.258–0.260 | -2.4% | -3.6 to +0.4% | no |
-| `bench_recursion` | 0.492 | 0.475–0.514 | 0.514 | 0.499–0.528 | +4.6% | -0.4 to +8.1% | no |
-| `bench_running_maximum` | 4.188 | 4.146–4.256 | 4.176 | 4.141–4.199 | -0.3% | -0.9 to +0.6% | no |
-| `bench_send` | 0.079 | 0.079–0.079 | 0.079 | 0.078–0.080 | +0.3% | -1.8 to +2.0% | no |
-| `bench_signal` | 17.631 | 17.540–17.761 | 17.663 | 17.586–17.725 | +0.2% | -0.3 to +0.6% | no |
-| `bench_while` | 3.185 | 3.109–3.334 | 3.184 | 3.097–3.345 | -0.0% | -1.0 to +0.5% | no |
-geomean -8.61% over 25
+| `Bounce` | 0.078 | 0.077–0.078 | 0.078 | 0.078–0.079 | +0.9% | -0.4 to +3.4% | no |
+| `CD` | 303.921 | 303.384–304.391 | 233.814 | 232.980–234.951 | -23.1% | -23.3 to -23.0% | faster |
+| `DeltaBlue` | 37.148 | 37.116–37.172 | 37.050 | 36.697–37.385 | -0.3% | -1.4 to +0.3% | no |
+| `DeltaBlueTon80` | 1.198 | 1.189–1.214 | 1.209 | 1.191–1.227 | +0.9% | +0.1 to +2.5% | no |
+| `Havlak` | 265.188 | 264.688–265.627 | 266.064 | 265.439–267.069 | +0.3% | -0.1 to +1.2% | no |
+| `Json` | 1.142 | 1.140–1.144 | 1.142 | 1.138–1.149 | +0.0% | -1.1 to +0.8% | no |
+| `List` | 0.059 | 0.058–0.059 | 0.060 | 0.059–0.061 | +2.3% | +0.6 to +4.2% | slower |
+| `Mandelbrot` | 432.174 | 431.616–432.639 | 110.031 | 109.819–110.269 | -74.5% | -74.6 to -74.5% | faster |
+| `NBody` | 249.257 | 247.665–251.414 | 121.701 | 120.793–122.872 | -51.2% | -51.3 to -51.1% | faster |
+| `Permute` | 0.071 | 0.070–0.071 | 0.071 | 0.070–0.071 | -0.1% | -2.1 to +1.4% | no |
+| `Queens` | 0.073 | 0.073–0.073 | 0.073 | 0.073–0.074 | +0.1% | -1.9 to +2.6% | no |
+| `Richards` | 3.065 | 3.014–3.134 | 3.084 | 3.068–3.093 | +0.6% | -0.2 to +1.3% | no |
+| `RichardsTon80` | 0.434 | 0.431–0.436 | 0.433 | 0.429–0.436 | -0.2% | -1.4 to +1.6% | no |
+| `Sieve` | 0.095 | 0.093–0.096 | 0.095 | 0.094–0.097 | +0.3% | -1.6 to +2.5% | no |
+| `Storage` | 0.143 | 0.141–0.147 | 0.143 | 0.142–0.144 | +0.0% | -1.9 to +3.8% | no |
+| `Towers` | 0.100 | 0.099–0.101 | 0.101 | 0.101–0.101 | +1.2% | +0.2 to +4.8% | no |
+| `bench_block` | 0.276 | 0.276–0.276 | 0.280 | 0.278–0.283 | +1.6% | +0.7 to +3.8% | slower |
+| `bench_block_loop` | 1.493 | 1.490–1.496 | 1.499 | 1.494–1.502 | +0.4% | -0.8 to +1.2% | no |
+| `bench_loop` | 0.083 | 0.082–0.084 | 0.083 | 0.082–0.083 | -0.8% | -3.7 to +0.9% | no |
+| `bench_megamorphic` | 0.264 | 0.258–0.272 | 0.258 | 0.253–0.264 | -2.6% | -5.5 to -1.8% | no |
+| `bench_recursion` | 0.499 | 0.480–0.530 | 0.511 | 0.480–0.534 | +2.4% | -2.7 to +5.1% | no |
+| `bench_running_maximum` | 4.180 | 4.142–4.247 | 4.113 | 4.094–4.130 | -1.6% | -2.3 to -0.9% | faster |
+| `bench_send` | 0.078 | 0.078–0.080 | 0.080 | 0.079–0.080 | +1.7% | -1.0 to +3.0% | no |
+| `bench_signal` | 17.573 | 17.446–17.738 | 17.615 | 17.567–17.651 | +0.2% | -0.3 to +0.6% | no |
+| `bench_while` | 3.195 | 3.096–3.378 | 3.186 | 3.100–3.363 | -0.3% | -0.9 to +0.5% | no |
+geomean -8.71% over 25
 
-The geometric mean is -8.61%. DeltaBlueTon80 is separated slower by
-2.1% over the paths and layouts, and Storage by 5.6% with its builds
-0.147 to 0.154 ms, which fifteen rounds of the two alone did not repeat
-(+1.2%, -1.9 to +4.9%, not separated), DeltaBlueTon80 +1.9% (+0.0 to
-+3.3%) in them. DeltaBlueTon80's cost is the optimizer's and the
-baseline compiler's, at warm-up: the JIT's counts are `master`'s, the
-protocol's eight-iteration median lies where compiles are most of an
-iteration's time, and at steady state, past them, the two sides run
-alike (694 against 696 µs an iteration). Profiled over 250 runs, its
-extra 1.7% is spread over the compile path -- the snapshots
-(`Snapshot::take`, its leftover analysis), the graph's passes, emission
-and the switches into the code -- with no one function holding it. Two
-candidates were measured and are not the cause: the leaf shim's marker
-store at every leaf call and the entry's bookkeeping, removed together
-from the branch, moved DeltaBlueTon80 -0.1% and Json -1.0%; and two
-fields every graph paid for but only a graph holding a `Float64` reads,
-`Node::Frame`'s kept registers, which made a node 104 bytes instead of
-80, and the blocks' step starts, which the builder grew an instruction
-at a time -- now a thin pointer allocated only where a register is kept
-and one list of the graph's, handed to the blocks only for a graph with
-a `Float64` -- moved it +0.3% (-1.4 to +1.8%) against the branch before.
-DeltaBlueTon80 computes no `Float`, so the representations pass returns
-before its walks (`choose_representations`), and none of the rest of
-the passes this stage added runs for it.
+The geometric mean is -8.71%. DeltaBlueTon80 is +0.9%, not separated,
+Json +0.0%. List (+2.3%) and bench_block (+1.6%) are separated slower
+over the paths, but fifteen rounds of them alone put List at -0.5% and
+bench_block at +0.5% against `master`, neither separated, and the ten
+rounds put List at +4.8% where the sittings before put it at -1.5% and
++0.2%: a program of 60 microseconds an iteration moves with its sitting.
+
+DeltaBlueTon80 had been 1.6 to 2.1% slower. Its machine code is
+`master`'s but for the order of two moves and a machine word's offset,
+and the JIT's counts are `master`'s -- 122 bodies, 9 copies, 146 exits,
+35 switches, the same inlining -- so the cost lay in the Rust it runs,
+timed per iteration and per pass with temporary counters on both sides.
+The leaf shim held most of it: the marker it stored for
+`native_stack::machine_word` at every leaf call, a local kept alive
+across the leaf's call, cost a pushed register, a store and a reload and
+a store after the call at each of the 32,000 leaf calls of an
+iteration. The bound is now the stack pointer machine code stores at
+every leaf call anyway (`ns_memory::LEAF_STACK_POINTER_WORD`), and the
+shim is `master`'s again (memory.md, "The memory layer"); in layouts a
+and b the iterations the protocol's median averages came 1.2 points
+closer to `master`'s. The optimizer's time is the rest: over a run's
+nine compiles it is 0.6 to 1.2% longer -- emission 14 to 29 µs and the
+assembling, describing and installing after it 13 to 15 µs longer, the
+representations pass's scan of a graph without a `Float64` 6 to 7 µs,
+the allocation 23 to 33 µs shorter, the snapshots, the plan and the
+build `master`'s within their noise -- which lands in the iterations
+the median of eight averages, since those are the ones that compile.
+What one sitting reads of it moves with the sitting: fifteen rounds of
+DeltaBlueTon80 alone put the branch at +1.7% against `master` and at
+-0.0% against the commit before the shim's fix, where the ten rounds
+above read +0.6%. DeltaBlueTon80 computes no `Float`, so the
+representations pass returns after its scan (`choose_representations`)
+and the allocator runs without the float class (`Allocator<false>`).
+Two other candidates were measured and are not the cause: the entry's
+bookkeeping, and the entry stubs' save of the host's float registers,
+which machine code enters about fifty times an iteration.
 
 The sittings before the final review's fixes found one cost of the
 fixes themselves: the leaf shim's marker for

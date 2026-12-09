@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-11-05
 closed: 2026-12-08
-resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.6%, NBody 51.3% and CD 23.1% faster, the geometric mean 9.02% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
+resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.5%, NBody 51.3% and CD 23.1% faster, the geometric mean 8.30% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
 related: [49, 50, 75, 76]
 ---
@@ -128,7 +128,7 @@ HotSpot's raw spills through its oop maps -- cited above.
 
 ### Resolution
 
-Built on the branch `feature/numbers-unboxed`, `d74eb805` to `689e605b`,
+Built on the branch `feature/numbers-unboxed`, `d74eb805` to `42409773`,
 to the eight decisions of [execution.md](../design/execution.md), "The
 optimizing JIT", "Numbers", which describes it:
 
@@ -227,11 +227,12 @@ receiver kept raw across a frame node whose template reads it from the
 header, and a loop entry's copy that left a register without the word
 it decoded; both fixed, a frame node never keeping a header binding of
 its scope and such a copy storing the word. Measured again at
-`689e605b`, three builds a side, ten rounds: the geometric mean 9.02%
-faster, CD 23.1%, Mandelbrot 74.6% and NBody 51.3%, DeltaBlueTon80
-1.6% separated slower; over 24 binaries a side at eight path lengths,
-8.61% faster, DeltaBlueTon80 2.1% slower, its compiles' time at
-warm-up, spread over the compile path.
+`42409773`, three builds a side, ten rounds: the geometric mean 8.30%
+faster, CD 23.1%, Mandelbrot 74.5% and NBody 51.3%, DeltaBlueTon80
+0.6% slower, not separated; over 24 binaries a side at eight path
+lengths, 8.71% faster, DeltaBlueTon80 0.9% slower, not separated, the
+leaf shim's marker removed and the optimizer 0.6 to 1.2% longer on its
+compiles.
 
 Left open: NBody's loop temporaries in indirection vectors, until escape
 analysis

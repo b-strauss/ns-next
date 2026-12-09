@@ -2962,8 +2962,8 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   `LEAF_STACK_POINTER_WORD`, which machine code stores at every leaf call
   to restore its stack pointer from after it, so that the bound costs a
   leaf call nothing: a marker the shim wrote, a local kept alive across
-  the leaf's call, measured 2 to 4% on DeltaBlueTon80's iterations, its
-  32,000 leaf calls each; `EntryBlock::set` refuses that word, so that
+  the leaf's call, cost DeltaBlueTon80, whose iterations make 32,000
+  leaf calls each, about 1% in two of three layouts; `EntryBlock::set` refuses that word, so that
   no safe code moves the bound, and `enter` clears it and puts it back
   for an entry it runs inside of. It refuses the four words `enter`
   writes too -- the context, the shim, the leaf table and its length --

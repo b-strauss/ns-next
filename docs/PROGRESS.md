@@ -9892,12 +9892,12 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   probes (`number_differential.rs`) in the shapes the reviews found, a
   sweep of 12,000 methods agreeing in debug, under the optimize and
   switch stress modes and in a release build; a node 80 bytes again and
-  the step starts handed only to a graph with a `Float64`. Measured
-  again at `689e605b`: the geometric mean 9.02% faster, CD 23.1%,
-  Mandelbrot 74.6% and NBody 51.3%; DeltaBlueTon80 1.6% separated
-  slower, 2.1% over the executable's path (8.61% faster), its compiles'
-  time at warm-up spread over the compile path, neither the leaf shim's
-  marker nor the entry's bookkeeping nor the node's size.
+  the step starts handed only to a graph with a `Float64`; the leaf
+  shim `master`'s again, the bound on the native stack the stack pointer
+  machine code stores at every leaf call. Measured again at `42409773`:
+  the geometric mean 8.30% faster, CD 23.1%, Mandelbrot 74.5% and NBody
+  51.3%; DeltaBlueTon80 0.6% and 0.9% slower over the paths, neither
+  separated, the optimizer 0.6 to 1.2% longer on its compiles.
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for
