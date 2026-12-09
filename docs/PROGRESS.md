@@ -9834,7 +9834,9 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   methods over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed
   `Float` at the representations' bounds, 60 of loop-carried `Float`s and
   80 probes in the shapes the reviews' probes found wrong results in,
-  optimized and interpreted, and a sweep of thousands of probes with
+  optimized and interpreted -- two modules, one holding an instance of
+  each of the four shapes, which fails the run with that fix taken
+  out -- and a sweep of thousands of probes with
   `NS_NEXT_DIFFERENTIAL_SWEEP`.
 - **A copy computing no `Float` pays nothing** for them: the first
   measurement found integer programs 2 to 11% slower in compile time, the
@@ -9889,9 +9891,10 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   block of the round was laid again reads the definitions of its own
   block, placed as each block is laid (`represent::place_block_values`),
   which `Graph::defining_node` checks in a debug build; the generated
-  probes (`number_differential.rs`) in the shapes the reviews found, a
-  sweep of 12,000 methods agreeing in debug, under the optimize and
-  switch stress modes and in a release build; a node 80 bytes again and
+  probes (`number_differential.rs`) in the shapes the reviews found,
+  their default modules chosen so that each fix taken out fails them, a
+  sweep of 4,000 methods agreeing in debug and in a build without debug
+  assertions; a node 80 bytes again and
   the step starts handed only to a graph with a `Float64`; the leaf
   shim `master`'s again, the bound on the native stack the stack pointer
   machine code stores at every leaf call; a graph the builder made

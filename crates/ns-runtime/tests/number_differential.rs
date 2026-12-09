@@ -875,12 +875,19 @@ const PROBE_LONG_TURNS: usize = 20011;
 /// from `PROBE_SEED + n`.
 const PROBE_SEED: u64 = 0x5EED_F10A_7000_0012;
 
-/// How many probe modules the default suite runs.
-const PROBE_MODULES: u64 = 2;
+/// The probe modules the default suite runs, by their number: the module
+/// 95 holds an instance of each shape the reviews found wrong results or
+/// refused allocations in -- an inlined scope's `Float` receiver kept raw
+/// across a frame node, a copy of a boxed `Float` into a register before
+/// a loop that converts both, more taggings live in one step than the
+/// general registers hold, and a constant tagged after an earlier block
+/// was laid again -- each failing the run with its fix taken out.
+const PROBE_MODULES: &[u64] = &[0, 95];
 
 /// The variable that sets how many probe modules a run of
 /// `generated_probes_print_alike_optimized_and_interpreted` draws,
-/// `PROBE_MODULES` without it: a sweep of thousands of methods is a run
+/// `PROBE_MODULES` without it, the modules 0 to the number less one with
+/// it: a sweep of thousands of methods is a run
 /// with it set, under a stress mode or in a release build.
 const PROBE_SWEEP: &str = "NS_NEXT_DIFFERENTIAL_SWEEP";
 
@@ -982,6 +989,11 @@ impl Generator {
                 let second = self.random.pick(mutable_floats).clone();
                 format!("held:: {first}. {first}:: {second}. {second}:: held.")
             }
+            86..=88 => {
+                // Every float as a word in one step: more taggings live at
+                // once than the general registers hold.
+                format!("last:: {{{}}} size.", floats.join(". "))
+            }
             _ if !nested => {
                 let divisor = self.random.pick(&[2, 3, 7]);
                 let true_count = self.random.between(1, 3);
@@ -1010,9 +1022,9 @@ impl Generator {
     /// immutable `Float` constants declared side by side with integer
     /// locals, a few statements before a loop of `limit` turns, and in it
     /// stores, copies, rotations, comparisons, mixed arithmetic, sends
-    /// that stay sends and expressions on a `Float` receiver whose
-    /// callees the optimizer inlines; the method answers every local
-    /// printed.
+    /// that stay sends, expressions on a `Float` receiver whose callees
+    /// the optimizer inlines and arrays of every float; the method
+    /// answers every local printed.
     fn probe_body(&mut self) -> String {
         const FLOAT_STARTS: &[&str] = &["0.5", "1.5", "2.25", "1.0e300", "3.0e-310"];
         const CONSTANTS: &[&str] = &["1.5", "0.25", "7.0"];
@@ -1131,20 +1143,22 @@ fn probe_program(seed: u64) -> (String, Vec<String>) {
 /// Generated probes -- the shapes three reviews' probes found silent
 /// wrong results in: immutable `Float` locals side by side with mutable
 /// ones and with integers, statements before the loop, sends that stay
-/// sends, `Float` receivers of inlined callees, copies and rotations --
-/// run optimized and interpreted, the printed lines compared, over
-/// `PROBE_MODULES` modules of `PROBE_METHOD_COUNT` methods or as many as
+/// sends, `Float` receivers of inlined callees, copies and rotations,
+/// every float as a word in one step -- run optimized and interpreted,
+/// the printed lines compared, over the `PROBE_MODULES` modules of
+/// `PROBE_METHOD_COUNT` methods or as many as
 /// `NS_NEXT_DIFFERENTIAL_SWEEP` says.
 // spec: semantics.number.exact
 // spec: vm.machine.float-shadow
 // spec: vm.machine.optimized-frame-is-interpreters
 #[test]
 fn generated_probes_print_alike_optimized_and_interpreted() {
-    let modules = std::env::var(PROBE_SWEEP).map_or(PROBE_MODULES, |count| {
-        count.parse().expect("the sweep's module count is a number")
-    });
+    let modules: Vec<u64> = std::env::var(PROBE_SWEEP).map_or_else(
+        |_| PROBE_MODULES.to_vec(),
+        |count| (0..count.parse().expect("the sweep's module count is a number")).collect(),
+    );
     let mut failures = Vec::new();
-    for module in 0..modules {
+    for module in modules {
         let seed = PROBE_SEED + module;
         let (source, sources) = probe_program(seed);
         let (interpreted, _) = run_in(&source, Tier::Interpreted, Lowering::Optimized);

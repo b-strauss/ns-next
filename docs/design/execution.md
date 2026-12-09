@@ -15515,8 +15515,15 @@ compiled as a program's is -- its budget spent with a long run's
 feedback -- to switch in and run on, over mutable `Float` locals and
 immutable `Float` constants declared side by side with integers,
 statements before the loop, sends that stay sends, expressions on a
-`Float` receiver whose callees are inlined, copies and rotations: the
-shapes in which three reviews' probes found silent wrong results. A
+`Float` receiver whose callees are inlined, copies and rotations, and
+arrays of every float: the shapes in which three reviews' probes found
+silent wrong results or refused allocations. Of their two modules, the
+module 95 holds an instance of each: taking out any one of the four
+fixes -- an inlined scope's header binding never kept raw across a
+frame node, a copy over a boxed `Float` storing its shadow, a value
+bound to no register spilled to a raw slot, a block's definitions
+placed when a pass lays it again -- fails the run in a debug build, the
+first and the last also in one without debug assertions. A
 sweep of thousands of them is the same test with
 `NS_NEXT_DIFFERENTIAL_SWEEP` set to a number of modules of 40, in a
 debug build under a stress mode or in a build without debug
