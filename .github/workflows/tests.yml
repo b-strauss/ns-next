@@ -89,7 +89,16 @@ jobs:
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest,mdbook@0.5.4
+          tool: cargo-nextest
+
+      # Only Linux renders the specification's book (the step
+      # "Specification" below), so only Linux installs mdBook: on Windows its
+      # archive is a zip, which the action unpacks with an `unzip` the
+      # runner image no longer carries (2026-12-09).
+      - uses: taiki-e/install-action@v2
+        if: ${{ runner.os == 'Linux' }}
+        with:
+          tool: mdbook@0.5.4
 
       # The plugin's Gradle build asks for a JDK 21 toolchain.
       - uses: actions/setup-java@v6
