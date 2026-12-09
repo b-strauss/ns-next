@@ -13635,8 +13635,10 @@ the user on 2026-12-08). A check the optimizing pipeline makes of itself
 it cannot keep across a leaf call, the metadata's replay, any assertion
 of the passes -- stops a debug build where it fails, as every assertion
 does; a build without debug assertions refuses the copy instead
-(`Refusal::Internal`) where it makes the check -- every check that is
-no debug assertion, but not the graph's verification after each pass,
+(`Refusal::Internal`) where it makes the check -- every panic of the
+pipeline's own code that is no debug assertion, an `assert!`,
+`expect`, `unwrap`, `unreachable!`, `panic!` or an index or slice out
+of bounds, but not the graph's verification after each pass,
 nor, for a program's own run, the allocation's replay
 (`metadata::verify_allocation`), which took 15 to 19% of the optimizer's
 time in a build without them (DeltaBlueTon80 6.25 against 5.31 ms over
@@ -15493,7 +15495,19 @@ the shadows and the marks at every interrupt point; and
 over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed `Float` at
 the 61-bit, 64-bit and `SmallFloat64` bounds, optimized and interpreted,
 the printed lines compared, 40 of them storing into a `WeakArray` the
-float the frame goes on holding.
+float the frame goes on holding; 60 methods whose loops carry `Float`s
+from turn to turn, rotated, swapped and more than the registers hold;
+and the probes, 80 methods whose loops run long enough for a copy
+compiled as a program's is -- its budget spent with a long run's
+feedback -- to switch in and run on, over mutable `Float` locals and
+immutable `Float` constants declared side by side with integers,
+statements before the loop, sends that stay sends, expressions on a
+`Float` receiver whose callees are inlined, copies and rotations: the
+shapes in which three reviews' probes found silent wrong results. A
+sweep of thousands of them is the same test with
+`NS_NEXT_DIFFERENTIAL_SWEEP` set to a number of modules of 40, in a
+debug build under a stress mode or in a build without debug
+assertions.
 
 Open: [issue 415](../issues/0415-optimized-code-computes-every-smallinteger-chain-tagged.md),
 optimized code computes every `SmallInteger` chain tagged.

@@ -4,8 +4,10 @@
 //! register and no victim, a refused leaf-call survivor, an assertion of
 //! the passes -- stops a debug build where it fails, as every other
 //! assertion does, and refuses the copy in a build without debug
-//! assertions where that build makes the check -- every one that is no
-//! debug assertion, but neither the graph's verification after each pass,
+//! assertions where that build makes the check -- every panic of the
+//! pipeline that is no debug assertion, an `assert!`, `expect`, `unwrap`,
+//! `unreachable!`, `panic!` or an index or slice out of bounds, but
+//! neither the graph's verification after each pass,
 //! a debug build's alone, nor the allocation's replay
 //! (`metadata::verify_allocation`), which such a build runs only under
 //! `PANIC_VARIABLE` (`replays_allocation`) --, whose program then runs

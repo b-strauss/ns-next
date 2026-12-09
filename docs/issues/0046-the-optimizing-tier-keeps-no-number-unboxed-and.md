@@ -177,7 +177,9 @@ allocator's unit tests, the passes held to the plain ones they replaced
 (`the_passes_are_the_reference_passes_step_by_step`), the loop-entry
 goldens and `tests/number_differential.rs`, 240 generated methods over
 `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed `Float` at the
-representations' bounds, optimized and interpreted.
+representations' bounds, 60 of loop-carried `Float`s and 80 probes in
+the shapes the reviews' probes found wrong results in, optimized and
+interpreted.
 
 Measured at `1a8bf036` against `master` at `b0c43152` by the
 measuring-performance protocol, three pinned builds a side, ten rounds

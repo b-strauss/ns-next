@@ -2162,6 +2162,10 @@ fn parallel(mut moves: Vec<Move>) -> Vec<Move> {
             .all(|each| read_by(*each) != Some(written_by(*each))),
         "internal: no move of an edge reads the place it writes"
     );
+    // A single move reads no place another writes: it is its own sequence.
+    if moves.len() <= 1 {
+        return moves;
+    }
     let mut sequenced = Vec::with_capacity(moves.len() + 1);
     // How many moves left to make read each place: a move whose place no
     // one reads is made, an edge holding as many moves as the merge holds

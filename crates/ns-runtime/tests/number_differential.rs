@@ -674,6 +674,31 @@ fn run(source: &str, optimized: bool) -> (Vec<String>, Done) {
 
 /// `run` with the program's bodies compiled by `lowering`.
 fn run_under(source: &str, optimized: bool, lowering: Lowering) -> (Vec<String>, Done) {
+    let tier = if optimized {
+        Tier::Forced
+    } else {
+        Tier::Interpreted
+    };
+    run_in(source, tier, lowering)
+}
+
+/// How a run compiles the program.
+#[derive(Clone, Copy, PartialEq)]
+enum Tier {
+    /// Interpreted only.
+    Interpreted,
+    /// Each body optimized at its first spend, under the optimize stress
+    /// mode.
+    Forced,
+    /// The JIT as a program meets it: a body optimized once its budget
+    /// runs out, with the feedback its baseline code gathered by then --
+    /// or as the environment's stress modes say.
+    Natural,
+}
+
+/// `run_under` in `tier`.
+fn run_in(source: &str, tier: Tier, lowering: Lowering) -> (Vec<String>, Done) {
+    let optimized = tier != Tier::Interpreted;
     let module = ns_syntax::parse(source).expect("the program parses");
     let resolved = ns_runtime::resolve(
         module,
@@ -685,8 +710,10 @@ fn run_under(source: &str, optimized: bool, lowering: Lowering) -> (Vec<String>,
     // Whatever the environment says: the stress gate runs the suite once
     // with `NS_NEXT_NO_JIT=1`.
     interpreter.set_jit_enabled(optimized);
-    if optimized {
+    if tier == Tier::Forced {
         interpreter.set_optimize_stress(true);
+    }
+    if optimized {
         // A body the breakpoint or the step stress mode patched is
         // neither optimized nor inlined.
         #[cfg(debug_assertions)]
@@ -833,6 +860,323 @@ fn generated_loop_carried_floats_print_alike_optimized_and_interpreted() {
             done.optimized_bodies
         );
     }
+}
+
+/// How many methods a probe module holds (`probe_program`).
+const PROBE_METHOD_COUNT: usize = 40;
+
+/// How many turns a probe method's long runs take: enough for its budget
+/// to run out with the feedback of a long run, so that its loop switches
+/// into a copy compiled as a program's is, and for the copy to run its
+/// loop long after.
+const PROBE_LONG_TURNS: usize = 20011;
+
+/// The seed of the first probe module; the module `n` of a sweep is drawn
+/// from `PROBE_SEED + n`.
+const PROBE_SEED: u64 = 0x5EED_F10A_7000_0012;
+
+/// How many probe modules the default suite runs.
+const PROBE_MODULES: u64 = 2;
+
+/// The variable that sets how many probe modules a run of
+/// `generated_probes_print_alike_optimized_and_interpreted` draws,
+/// `PROBE_MODULES` without it: a sweep of thousands of methods is a run
+/// with it set, under a stress mode or in a release build.
+const PROBE_SWEEP: &str = "NS_NEXT_DIFFERENTIAL_SWEEP";
+
+/// The expressions on a `Float` receiver `{receiver}` whose callees the
+/// optimizer inlines, the receiver in the inlined scope's header, with
+/// `{other}` a second operand.
+const FLOAT_RECEIVER_EXPRESSIONS: &[&str] = &[
+    "{receiver} abs",
+    "{receiver} negated abs",
+    "({receiver} max: {other})",
+    "({receiver} min: {other})",
+    "({receiver} between: 0.5 and: {other})",
+    "{receiver} sqrt",
+    "({receiver} raisedTo: 2)",
+    "{receiver} floor",
+    "{receiver} isNaN",
+    "({receiver} == {other})",
+    "({receiver} = {other})",
+    "{receiver} printString size",
+    "{receiver} yourself",
+    "({receiver} max: {other}) abs",
+    "({receiver} // 0.5)",
+    "({receiver} rem: 0.75)",
+    "{receiver} ceiling",
+    "({receiver} < {other})",
+    "{receiver} rounded",
+    "{receiver} isNil",
+    "({receiver} + {other}) truncated",
+];
+
+impl Generator {
+    /// A `Float` expression over the probe's floats and constants:
+    /// mostly one operation, at times a name alone.
+    fn probe_float(&mut self, floats: &[String]) -> String {
+        let first = self.random.pick(floats).clone();
+        if self.random.chance(25) {
+            return first;
+        }
+        let operator = self.random.pick(&["+", "-", "*"]);
+        let second = if self.random.chance(30) {
+            (*self.random.pick(&["0.5", "2.0", "1.0e300"])).to_owned()
+        } else {
+            self.random.pick(floats).clone()
+        };
+        format!("{first} {operator} {second}")
+    }
+
+    /// A statement of a probe method, `nested` inside a conditional's arm
+    /// or not.
+    fn probe_statement(
+        &mut self,
+        nested: bool,
+        floats: &[String],
+        mutable_floats: &[String],
+        integers: &[String],
+    ) -> String {
+        let integer = self.random.pick(integers).clone();
+        match self.random.below(100) {
+            0..=24 => {
+                let target = self.random.pick(mutable_floats).clone();
+                let value = self.probe_float(floats);
+                format!("{target}:: {value}.")
+            }
+            25..=39 => {
+                let other = self.random.pick(integers).clone();
+                let step = self.random.pick(&["1", "index", "3"]);
+                format!("{integer}:: {other} + {step}.")
+            }
+            40..=46 => {
+                let float = self.random.pick(floats).clone();
+                let other = self.random.pick(&[integer.as_str(), "index"]).to_string();
+                format!("mixed:: {other} + {float}.")
+            }
+            47..=52 => {
+                let left = self.random.pick(floats).clone();
+                let right = self.random.pick(floats).clone();
+                format!("({left} == {right}) ifTrue: [same:: same + 1].")
+            }
+            53..=57 => {
+                let float = self.random.pick(floats).clone();
+                format!("array at: 1 put: {float}.")
+            }
+            58..=62 => "self guarded: index.".to_owned(),
+            // A send that stays a send: its site sees seven classes.
+            63..=69 => "(pokers at: (index rem: 7) + 1) poke: index.".to_owned(),
+            70..=79 => {
+                let receiver = self.random.pick(floats).clone();
+                let other = self.random.pick(floats).clone();
+                let expression = self
+                    .random
+                    .pick(FLOAT_RECEIVER_EXPRESSIONS)
+                    .replace("{receiver}", &receiver)
+                    .replace("{other}", &other);
+                format!("last:: {expression}.")
+            }
+            80..=85 => {
+                // A rotation through `held`, which starts as `nil`.
+                let first = self.random.pick(mutable_floats).clone();
+                let second = self.random.pick(mutable_floats).clone();
+                format!("held:: {first}. {first}:: {second}. {second}:: held.")
+            }
+            _ if !nested => {
+                let divisor = self.random.pick(&[2, 3, 7]);
+                let true_count = self.random.between(1, 3);
+                let false_count = self.random.between(0, 2);
+                let taken: Vec<String> = (0..true_count)
+                    .map(|_| self.probe_statement(true, floats, mutable_floats, integers))
+                    .collect();
+                let other: Vec<String> = (0..false_count)
+                    .map(|_| self.probe_statement(true, floats, mutable_floats, integers))
+                    .collect();
+                format!(
+                    "(index rem: {divisor}) = 0 ifTrue: [{}] ifFalse: [{}].",
+                    taken.join(" "),
+                    other.join(" ")
+                )
+            }
+            _ => {
+                let target = self.random.pick(mutable_floats).clone();
+                let source = self.random.pick(floats).clone();
+                format!("{target}:: {source}.")
+            }
+        }
+    }
+
+    /// The body of probe method `p<n>: limit`: mutable `Float` locals and
+    /// immutable `Float` constants declared side by side with integer
+    /// locals, a few statements before a loop of `limit` turns, and in it
+    /// stores, copies, rotations, comparisons, mixed arithmetic, sends
+    /// that stay sends and expressions on a `Float` receiver whose
+    /// callees the optimizer inlines; the method answers every local
+    /// printed.
+    fn probe_body(&mut self) -> String {
+        const FLOAT_STARTS: &[&str] = &["0.5", "1.5", "2.25", "1.0e300", "3.0e-310"];
+        const CONSTANTS: &[&str] = &["1.5", "0.25", "7.0"];
+        let float_count = self.random.between(2, 11);
+        let constant_count = self.random.between(1, 3);
+        let integer_count = self.random.between(2, 12);
+        let mutable_floats: Vec<String> = (0..float_count)
+            .map(|number| format!("float{number}"))
+            .collect();
+        let constants: Vec<String> = (0..constant_count)
+            .map(|number| format!("constant{number}"))
+            .collect();
+        let integers: Vec<String> = (0..integer_count)
+            .map(|number| format!("integer{number}"))
+            .collect();
+        let floats: Vec<String> = mutable_floats.iter().chain(&constants).cloned().collect();
+        let mut declared = Vec::new();
+        for name in &mutable_floats {
+            declared.push(format!("{name} ::= {}.", self.random.pick(FLOAT_STARTS)));
+        }
+        for name in &constants {
+            declared.push(format!("{name} = {}.", self.random.pick(CONSTANTS)));
+        }
+        for (number, name) in integers.iter().enumerate() {
+            declared.push(format!("{name} ::= {number}."));
+        }
+        let mut body = String::new();
+        writeln!(
+            body,
+            "    | {} mixed ::= 0. same ::= 0. last ::= nil. held ::= nil. \
+             array = Array new: 2. index ::= 0. |",
+            declared.join(" ")
+        )
+        .expect("a String takes the text");
+        for _ in 0..self.random.between(0, 3) {
+            let statement = self.probe_statement(true, &floats, &mutable_floats, &integers);
+            writeln!(body, "    {statement}").expect("a String takes the text");
+        }
+        writeln!(body, "    [index < limit] whileTrue: [").expect("a String takes the text");
+        for _ in 0..self.random.between(3, 9) {
+            let statement = self.probe_statement(false, &floats, &mutable_floats, &integers);
+            writeln!(body, "      {statement}").expect("a String takes the text");
+        }
+        writeln!(body, "      index:: index + 1.\n    ].").expect("a String takes the text");
+        let answered = mutable_floats
+            .iter()
+            .chain(&integers)
+            .map(String::as_str)
+            .chain(["mixed", "same", "last", "held", "(array at: 1)"]);
+        writeln!(body, "    ^{}", printed(answered)).expect("a String takes the text");
+        body
+    }
+}
+
+/// The probe module drawn from `seed`: `PROBE_METHOD_COUNT` methods
+/// `p<n>: limit` (`Generator::probe_body`), each run twice for
+/// `PROBE_LONG_TURNS` turns, then 400 times for 37 and once more, every
+/// answer and error a line `d<n> …`.
+fn probe_program(seed: u64) -> (String, Vec<String>) {
+    let mut generator = Generator {
+        random: Random(seed),
+        operands: operands(),
+    };
+    let mut methods = String::new();
+    let mut sources = Vec::with_capacity(PROBE_METHOD_COUNT);
+    let mut run = String::new();
+    for index in 0..PROBE_METHOD_COUNT {
+        let method = format!("  p{index}: limit = (\n{}  )\n", generator.probe_body());
+        sources.push(method.clone());
+        writeln!(methods, "{method}").expect("a String takes the text");
+        let answer = |limit: usize| {
+            format!(
+                "    builder writeln: 'd{index} ' , \
+                 ([(self p{index}: {limit})] on: Error do: [:error | 'error ' , error description]).\n"
+            )
+        };
+        run.push_str(&answer(PROBE_LONG_TURNS));
+        run.push_str(&answer(PROBE_LONG_TURNS));
+        writeln!(
+            run,
+            "    1 to: 400 do: [:round | [self p{index}: 37] on: Error do: [:error | nil]]."
+        )
+        .expect("a String takes the text");
+        run.push_str(&answer(37));
+    }
+    let pokers: String = (1..=7)
+        .map(|number| {
+            format!(
+                "  class Poker{number} = () (\n    \
+                 public poke: value = (\n      ^value + {number}.\n    )\n  )\n\n"
+            )
+        })
+        .collect();
+    let source = format!(
+        "class NumberProbes usingPlatform: platform = (\n  \
+         |\n    \
+         builder = platform kernel StringBuilder new.\n    \
+         pokers = {{Poker1 new. Poker2 new. Poker3 new. Poker4 new. Poker5 new. Poker6 new. Poker7 new}}.\n  \
+         |\n\
+         ) (\n\
+         {pokers}  \
+         guarded: value = (\n    \
+         ^[value + 1] on: Error do: [:error | 0].\n  \
+         )\n\n\
+         {methods}  \
+         warm = (\n    \
+         | values = {{'text'. #text. 7. 18446744073709551616. 2.5. 1 / 2. true. false. nil}}. |\n    \
+         1 to: 50 do: [:round | values do: [:each | each == each]].\n  \
+         )\n\n  \
+         public run = (\n    self warm.\n{run}    ^builder asString\n  )\n\
+         )\n"
+    );
+    (source, sources)
+}
+
+/// Generated probes -- the shapes three reviews' probes found silent
+/// wrong results in: immutable `Float` locals side by side with mutable
+/// ones and with integers, statements before the loop, sends that stay
+/// sends, `Float` receivers of inlined callees, copies and rotations --
+/// run optimized and interpreted, the printed lines compared, over
+/// `PROBE_MODULES` modules of `PROBE_METHOD_COUNT` methods or as many as
+/// `NS_NEXT_DIFFERENTIAL_SWEEP` says.
+// spec: semantics.number.exact
+// spec: vm.machine.float-shadow
+// spec: vm.machine.optimized-frame-is-interpreters
+#[test]
+fn generated_probes_print_alike_optimized_and_interpreted() {
+    let modules = std::env::var(PROBE_SWEEP).map_or(PROBE_MODULES, |count| {
+        count.parse().expect("the sweep's module count is a number")
+    });
+    let mut failures = Vec::new();
+    for module in 0..modules {
+        let seed = PROBE_SEED + module;
+        let (source, sources) = probe_program(seed);
+        let (interpreted, _) = run_in(&source, Tier::Interpreted, Lowering::Optimized);
+        let (optimized, done) = run_in(&source, Tier::Natural, Lowering::Optimized);
+        // The comparison means something only where the methods answered
+        // rather than failed, and were optimized.
+        assert!(
+            interpreted.len() >= PROBE_METHOD_COUNT * 3,
+            "seed {seed}: {} lines",
+            interpreted.len()
+        );
+        let errors = interpreted
+            .iter()
+            .filter(|line| line.contains(" error "))
+            .count();
+        assert!(
+            errors * 10 < interpreted.len(),
+            "seed {seed}: {errors} errors"
+        );
+        assert!(done.optimized_bodies >= 1, "seed {seed}: nothing optimized");
+        if let Some(position) = (0..interpreted.len().max(optimized.len()))
+            .find(|position| interpreted.get(*position) != optimized.get(*position))
+        {
+            failures.push(format!(
+                "seed {seed}, line {position} differs: interpreted {:?}, optimized {:?}\nin\n{}",
+                interpreted.get(position),
+                optimized.get(position),
+                method_at(&interpreted, position, &sources)
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 /// `body`, the body of `m: a with: b with: c`, sent twenty times with

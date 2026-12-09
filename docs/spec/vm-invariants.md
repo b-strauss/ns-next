@@ -2922,10 +2922,12 @@ An optimizing compile that finds a check of its own failed stops a
 build with debug assertions where the check fails; such a build makes
 every check, the graph's verification after each pass and the
 allocation's replay (`metadata::verify_allocation`) among them. A build
-without them makes the checks that are no debug assertion -- the
-allocator finding no register and no value to put aside, a value it
-cannot keep across a leaf call, every other `assert!` and `expect` of
-the pipeline -- but not the graph's verification, and the allocation's
+without them makes every check that is no debug assertion -- every
+panic of the pipeline's own code: the allocator finding no register and
+no value to put aside, a value it cannot keep across a leaf call, and
+every other `assert!`, `expect`, `unwrap`, `unreachable!`, `panic!`
+and index or slice out of bounds -- but not the graph's verification,
+and the allocation's
 replay only where `NS_NEXT_INTERNAL_FAILURES_PANIC` is set, read once;
 where one of its checks fails it refuses the copy as any other refusal
 does: no code of the compile is installed, the body runs

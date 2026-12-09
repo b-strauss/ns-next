@@ -9832,7 +9832,10 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   (`vm.machine.float-shadow`).
 - **Differential tests** (`tests/number_differential.rs`): 240 generated
   methods over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed
-  `Float` at the representations' bounds, optimized and interpreted.
+  `Float` at the representations' bounds, 60 of loop-carried `Float`s and
+  80 probes in the shapes the reviews' probes found wrong results in,
+  optimized and interpreted, and a sweep of thousands of probes with
+  `NS_NEXT_DIFFERENTIAL_SWEEP`.
 - **A copy computing no `Float` pays nothing** for them: the first
   measurement found integer programs 2 to 11% slower in compile time, the
   representations pass costing as much as building the graph; a graph
