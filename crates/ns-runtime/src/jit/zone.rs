@@ -366,8 +366,9 @@ impl JitState {
     /// body is marked freed, so that every caller asserts it runs between
     /// entries, and every free is traced with its `cause` -- but a retired
     /// or invalidated copy's, which has none, since its `deoptimize` event
-    /// says why, and an optimized twin's, which goes with its copy and
-    /// whose copy's event names the body and the key.
+    /// says why, and an optimized twin's freed with its copy, whose copy's
+    /// event names the body and the key. An optimized twin freed alone
+    /// (`JitState::free_optimized_twins`) is traced with its own cause.
     fn mark_free(
         &mut self,
         index: u32,
@@ -389,6 +390,7 @@ impl JitState {
         {
             let tier = match body.tier {
                 Tier::Baseline => CodeTier::Baseline,
+                Tier::Optimized if body.twin_of_copy.is_some() => CodeTier::OptimizedTwin,
                 Tier::Optimized => CodeTier::Optimized,
             };
             // A body whose code died is named by none: no mixin holds it.
@@ -424,9 +426,10 @@ impl JitState {
         body.polls.clear();
         #[cfg(ns_jit)]
         {
-            body.twin_recipe = None;
+            body.twin_compile = None;
         }
-        let optimized_twin = body.optimized_twin;
+        let optimized_twin = body.optimized_twin.take();
+        let twin_of_copy = body.twin_of_copy;
         let size = body.size();
         let customized_beside = body.key.and(body.baseline);
         let own_block = body.dispatching.map(|dispatching| dispatching.rows);
@@ -451,9 +454,18 @@ impl JitState {
         }
         #[cfg(not(ns_jit))]
         let _ = (customized_beside, own_block);
+        // An optimized twin freed alone -- for what it relied on, which
+        // its copy may not have -- leaves its copy without one: the next
+        // switch of a reified frame compiles a fresh one.
+        if let Some(copy) = twin_of_copy {
+            let copy_body = &mut self.bodies[copy as usize];
+            if copy_body.optimized_twin == Some(index) {
+                copy_body.optimized_twin = None;
+            }
+        }
         // A copy's optimized twin goes with it, its returns too: it is
-        // the copy's code for a reified frame, and relies on what the
-        // copy relied on. Its free is the copy's, traced once.
+        // the copy's code for a reified frame, and only the copy names it.
+        // Its free is the copy's, traced once.
         let twin_size = optimized_twin.and_then(|twin| {
             let twin_size = self.mark_free(twin, freed_by, None)?;
             if freed_by == FreedBy::BetweenCompactions {
@@ -1034,6 +1046,39 @@ impl JitState {
                     u64::from_le_bytes(word),
                     expected,
                     "internal: a transfer word does not name its twin's code"
+                );
+            }
+        }
+        self.verify_optimized_twins();
+    }
+
+    /// A debug build's check that the copies and their optimized twins
+    /// are paired: a live optimized twin names a live copy that names it
+    /// back, and a live copy names no freed twin, nor one that names
+    /// another copy. A twin freed alone without its copy's link cleared
+    /// would never be compiled again, and one left live past its copy
+    /// would be entered by no switch yet keep what it inlined named.
+    #[cfg(debug_assertions)]
+    pub(crate) fn verify_optimized_twins(&self) {
+        for (index, body) in self.bodies.iter().enumerate() {
+            if body.free {
+                continue;
+            }
+            if let Some(copy) = body.twin_of_copy {
+                let copy = &self.bodies[copy as usize];
+                assert!(
+                    !copy.free
+                        && copy
+                            .optimized_twin
+                            .is_some_and(|twin| twin as usize == index),
+                    "internal: a live optimized twin names a freed copy, or one that names another twin"
+                );
+            }
+            if let Some(twin) = body.optimized_twin {
+                let twin = &self.bodies[twin as usize];
+                assert!(
+                    !twin.free && twin.twin_of_copy.is_some_and(|copy| copy as usize == index),
+                    "internal: a live copy names a freed optimized twin, or one of another copy"
                 );
             }
         }

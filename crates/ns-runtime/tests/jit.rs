@@ -177,6 +177,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         made_not_entrant: after.made_not_entrant - before.made_not_entrant,
         refused_for_good: after.refused_for_good - before.refused_for_good,
         invalidated_copies: after.invalidated_copies - before.invalidated_copies,
+        invalidated_twins: after.invalidated_twins - before.invalidated_twins,
         budget_exits: after.budget_exits - before.budget_exits,
         recompilees_above: after.recompilees_above - before.recompilees_above,
         poll_reentries: after.poll_reentries - before.poll_reentries,
@@ -1602,6 +1603,210 @@ ns_runtime::for_each_lowering! {
             assert!(statistics.optimized_switches_into_twins >= 1, "{statistics:?}");
             assert!(statistics.inlined_frames_materialized >= 1, "{statistics:?}");
         }
+    }
+}
+
+/// `twice:`'s `+` sees a `Float` at every turn of `accumulate:reifying:`'s
+/// loop but the last, which hands it the `Vec` in `vec`. `runUnreified`
+/// makes no block, so that its frame runs in the copy, which is compiled
+/// mid-loop, before the `+` saw a `Vec`, and no optimized twin is
+/// compiled; `run` makes a block before the loop, which reifies its
+/// frame, so that once the copy is installed the frame switches into the
+/// copy's optimized twin, compiled then from a tree of its own, whose
+/// `+` saw the `Vec` and which inlines `Vec>>+` in a type-case arm its
+/// copy does not have. Each answers 41, and 42 once `edit` gives
+/// `Vec>>+` another body.
+const AN_ARM_ONLY_THE_TWIN_INLINES: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        ClassMirror = platform mirrors ClassMirror.
+        vec
+        kept
+      |
+    ) (
+      class Vec = Object new () (
+        public + other = (
+          | result ::= 40. |
+          ^result + 1.
+        )
+      )
+
+      twice: value = (
+        ^value + value.
+      )
+
+      accumulate: start reifying: reifying = (
+        |
+          sum ::= 0.0.
+          index ::= 1.
+          total ::= 0.0.
+        |
+        reifying ifTrue: [kept:: [index]].
+        [index <= 100000] whileTrue: [
+          sum:: start * 1.0.
+          total:: self twice: (index = 100000 ifTrue: [vec] ifFalse: [sum]).
+          index:: index + 1.
+        ].
+        ^total.
+      )
+
+      public run = (
+        vec:: Vec new.
+        ^self accumulate: 0.5 reifying: true.
+      )
+
+      public runUnreified = (
+        vec:: Vec new.
+        ^self accumulate: 0.5 reifying: false.
+      )
+
+      public edit = (
+        | builder |
+        builder:: (ClassMirror reflecting: Vec) mixin declaration asBuilder.
+        builder instanceSide methods
+          addFromSource: 'public + other = ( | result ::= 40. | ^result + 2 )'.
+        builder install.
+        ^0.
+      )
+    ) : ()
+"};
+
+/// A step `twin_steps` takes: a unary send to the subject, or a full
+/// collection between runs.
+enum TwinStep {
+    Send(&'static str),
+    // Only a debug build collects between runs (`collect_now`).
+    #[cfg(debug_assertions)]
+    Collect,
+}
+
+/// `AN_ARM_ONLY_THE_TWIN_INLINES` under `lowering`, as `send_optimizing`
+/// runs its programs, its subject made with the platform, taking `steps`
+/// in order: answers each send's answer, and what the JIT did in each
+/// step. Also whether the copies are pinned and `accumulate:reifying:`
+/// has its one copy after the last step.
+fn twin_steps(lowering: Lowering, steps: &[TwinStep]) -> (Vec<i64>, Vec<JitStatistics>, bool) {
+    let (mut interpreter, class) = load_spending_with(AN_ARM_ONLY_THE_TWIN_INLINES, lowering);
+    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+    interpreter.set_jit_stress(true);
+    interpreter.set_jit_counting(true);
+    let subject = subject_using_platform(&mut interpreter, &class);
+    let mut answers = Vec::new();
+    let mut statistics = Vec::new();
+    for step in steps {
+        let before = interpreter.jit_statistics();
+        match step {
+            TwinStep::Send(selector) => {
+                answers.push(send_unary(&mut interpreter, &subject, selector));
+            }
+            #[cfg(debug_assertions)]
+            TwinStep::Collect => interpreter.collect_now(),
+        }
+        statistics.push(since(interpreter.jit_statistics(), before));
+    }
+    let copy_stays = interpreter.jit_customized_copies(
+        &class,
+        MethodSide::Instance,
+        Symbol::intern("accumulate:reifying:"),
+    ) == 1;
+    (answers, statistics, copy_stays)
+}
+
+ns_runtime::for_each_lowering! {
+    /// An edit of a method only the optimized twin inlined frees the twin
+    /// alone, its copy staying, and the next switch of a reified frame
+    /// compiles a fresh twin from a tree of its own, which runs the edited
+    /// method: `run` answers 42 after the edit.
+    // spec: vm.machine.stale-copies-freed
+    // spec: vm.machine.reify-only-in-twin
+    fn an_edit_of_what_only_the_twin_inlined_frees_the_twin_alone(lowering) {
+        let (answers, statistics, copy_stays) = twin_steps(
+            lowering,
+            &[
+                TwinStep::Send("runUnreified"),
+                TwinStep::Send("run"),
+                TwinStep::Send("edit"),
+                TwinStep::Send("run"),
+            ],
+        );
+        assert_eq!(answers, vec![41, 41, 0, 42]);
+        if pins_the_tiers(lowering) {
+            let (first, edited, second) = (&statistics[1], &statistics[2], &statistics[3]);
+            assert_eq!(first.optimized_twins, 1, "{first:?}");
+            assert!(first.optimized_switches_into_twins >= 1, "{first:?}");
+            assert_eq!(edited.invalidated_twins, 1, "{edited:?}");
+            assert_eq!(edited.invalidated_copies, 0, "{edited:?}");
+            assert!(copy_stays, "the copy stays");
+            assert_eq!(second.optimized_twins, 1, "{second:?}");
+            assert!(second.optimized_switches_into_twins >= 1, "{second:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A copy whose optimized twin was not compiled yet when an edit
+    /// changed a method keeps nothing of its compile the twin is compiled
+    /// from: the twin compiled at the first switch after the edit, from a
+    /// tree of its own, runs the edited method, and `run` answers 42.
+    // spec: vm.machine.stale-copies-freed
+    // spec: vm.machine.reify-only-in-twin
+    fn a_twin_compiled_after_an_edit_runs_the_edited_method(lowering) {
+        let (answers, statistics, copy_stays) = twin_steps(
+            lowering,
+            &[
+                TwinStep::Send("runUnreified"),
+                TwinStep::Send("edit"),
+                TwinStep::Send("run"),
+            ],
+        );
+        assert_eq!(answers, vec![41, 0, 42]);
+        if pins_the_tiers(lowering) {
+            let (unreified, edited, reified) = (&statistics[0], &statistics[1], &statistics[2]);
+            assert_eq!(unreified.optimized_twins, 0, "{unreified:?}");
+            assert_eq!(edited.invalidated_copies, 0, "{edited:?}");
+            assert!(copy_stays, "the copy stays");
+            assert_eq!(reified.optimized_twins, 1, "{reified:?}");
+            assert!(reified.optimized_switches_into_twins >= 1, "{reified:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A full collection keeps named the code ids the optimized twin
+    /// inlined and its copy did not, `Vec>>+`'s among them, which no
+    /// activation runs -- a debug build's collection checks that every
+    /// live copy's and twin's inlined ids still name their bodies
+    /// (`verify_inlined_code_ids`) -- frees neither, and `run` answers 41
+    /// again after it.
+    // spec: vm.machine.code-ids-kept-with-code
+    // spec: vm.heap.id-reclaimed-only-when-unnamed
+    fn a_full_collection_keeps_what_only_the_twin_inlined(lowering) {
+        #[cfg(debug_assertions)]
+        a_full_collection_keeps_what_only_the_twin_inlined_under(lowering);
+    }
+}
+
+/// The body of `a_full_collection_keeps_what_only_the_twin_inlined`, which
+/// only a debug build can run, since only it collects between runs.
+#[cfg(debug_assertions)]
+fn a_full_collection_keeps_what_only_the_twin_inlined_under(lowering: Lowering) {
+    let (answers, statistics, copy_stays) = twin_steps(
+        lowering,
+        &[
+            TwinStep::Send("runUnreified"),
+            TwinStep::Send("run"),
+            TwinStep::Collect,
+            TwinStep::Send("run"),
+        ],
+    );
+    assert_eq!(answers, vec![41, 41, 41]);
+    if pins_the_tiers(lowering) {
+        let (first, collected) = (&statistics[1], &statistics[2]);
+        assert_eq!(first.optimized_twins, 1, "{first:?}");
+        assert_eq!(collected.invalidated_twins, 0, "{collected:?}");
+        assert_eq!(collected.invalidated_copies, 0, "{collected:?}");
+        assert_eq!(collected.freed_bodies, 0, "{collected:?}");
+        assert!(copy_stays, "the copy stays");
     }
 }
 

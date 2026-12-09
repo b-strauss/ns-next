@@ -61,9 +61,9 @@
 > loop's backward jump enters the copy -- its own or a caller's that
 > inlined its body -- at that loop's poll once every fact the compile
 > derived for the poll holds of it ("On-stack replacement into optimized
-> code"), a reified frame its copy's optimized twin, compiled on demand
-> from the plan the copy keeps ("A reified frame enters the copy's
-> twin"). A `Float` a copy computes stays a raw double, in a float
+> code"), a reified frame its copy's optimized twin, an optimizing
+> compile of its own made on demand, with its own plan and its own
+> dependencies ("A reified frame enters the copy's twin"). A `Float` a copy computes stays a raw double, in a float
 > register between interrupt points and in the frame's raw area across
 > them, its tagged word kept as its shadow, so that the program sees one
 > `Float` where the interpreter makes one ("Numbers"). A debugger's breakpoint
@@ -14147,7 +14147,10 @@ tracing").
 ### Invalidation
 
 Four events make copies stale, and each frees exactly those, counted
-in `JitStatistics::invalidated_copies`:
+in `JitStatistics::invalidated_copies` -- each with its optimized twin,
+and an optimized twin that relied on what its copy did not alone,
+counted in `JitStatistics::invalidated_twins` ("A reified frame enters
+the copy's twin"):
 
 - **An install** (`Mutator::commit_install`) frees every copy whose key names an
   application it rebuilt, as receiver or as entered application
@@ -14719,8 +14722,8 @@ make; such a run-out arms the plain wait without an exit
 (`rearm_without_switch`), as before a copy could be switched into. A
 reified frame running its baseline twin runs out as any frame does and
 switches into its copy's optimized twin (below) -- but where its own copy
-can never take it, the copy holding neither a twin nor the recipe to
-compile one, its twin refused for good, or no poll of the copy's own
+can never take it, the copy holding neither a twin nor what to compile
+one under, its twin refused for good, or no poll of the copy's own
 scope taking frames, its run-out arms the plain wait without an exit
 (`reified_beyond_its_copy`, reading the frame's reified word, which only
 a twin's code writes), so that such a frame is not sent to the
@@ -14829,26 +14832,39 @@ every send (`r[vm.machine.registers-held-between-frame-nodes]`); what the
 lean copy lacks is the end: its return pops the frame without the
 divorce, and the cut's divorce and a leaf's view take lean code's frame
 for one never reified. So a reified frame switches into the copy's
-**optimized twin**, compiled at the first such switch
-(`jit::optimized_twin`, `optimizing::compile_twin`) from the copy's own
-recipe (`OptimizedRecipe`, kept on the copy until the twin is compiled
-or refused or the copy freed): the copy's inlining plan, the role and
-the speculation it was compiled under, and of its tree of snapshots only
-what building the graph again reads (`SnapshotTree::kept_for`) -- the
-root's snapshot, the snapshot of every scope the plan made and of every
-block it eliminated, the candidates of each send it inlined a scope
-at, and the guard of a `Float`'s sends, by which the representations
-fold a `Float64`'s type-cases -- the candidates of one site that
-recorded it, or the root's receiver facts where they are a `Float`'s --
-so that the twin keeps a `Float64` wherever its copy does but across a
-frame node, which its reified frame rules out ("Numbers", decision 5):
-where the copy's repair keeps one there, the copy's poll asks a frame
-for a `Float` in a word the twin's does not, and each switch checks the
-facts of the code it enters (`switch_refusal`). The twin is never planned again: built from the copy's plan, it is
-the copy's plan and graph by construction, its polls stand where the
-copy's do and it relies on exactly what the copy relies on
-(`a_twin_compiled_from_the_kept_plan_is_its_copy_s_plan_and_polls`) --
-but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
+**optimized twin**, an optimizing compile of its own, made at the first
+such switch (`jit::optimized_twin`, `optimizing::compile_twin`): a tree
+of the copy's body taken there (`SnapshotTree::take`) with the copy's
+feedback base and customization, planned afresh, and compiled under the
+role and the speculation the copy was compiled under -- the small facts
+the copy keeps for it (`TwinCompile`, `InstalledBody::twin_compile`,
+kept until the twin is refused for good or the copy freed). The tree is
+taken in the interpreter's backward jump that switches the frame, not at
+a safepoint: taking one only registers bodies with the heap, as every
+push does, and reads the caches, and the compile and the install follow
+in the same call, nothing running between them, so that the plan and
+the graph read nothing the interpreter changes -- what a copy's request
+waits for the safepoint for is the batching of requests machine code
+makes, which a switch made in the interpreter does not need. Its plan
+is its own, so that it relies on what it laid out, not on what its copy
+laid out: built over the same feedback it plans as the copy plans, but
+where the copy's repair keeps a `Float64` across a frame node and folds
+a type-case on it to its `Float` arm, dropping the other arms and the
+scopes they inlined, the twin, which keeps no `Float64` across a frame
+node since its reified frame's words may be written by its blocks
+("Numbers", decision 5), keeps the type-case whole and inlines the arms
+its copy dropped; and compiled later than the copy, its tree reads the
+feedback and the methods as they are then, the copy's dropped arms and
+any receiver the sites saw since included
+(`a_twin_plans_on_its_own_and_relies_on_what_it_laid_out`,
+`a_twin_relies_on_the_arm_only_it_inlined`). So its polls, their facts
+and its dependencies are its own: where the copy's repair keeps a
+`Float64` across a frame node, the copy's poll asks a frame for a
+`Float` in a word the twin's does not, and each switch checks the facts
+of the code it enters (`switch_refusal`) while a frame that left either
+at a poll goes back only into the code it left, found by its install
+(`poll_reentry`, `a_frame_goes_back_only_into_the_twin_it_left`). Its
+own scope runs on a reified frame (`ScopeFacts::reifies`):
 
 - every return from its own scope divorces the frame as the
   interpreter's pop does: its `Return`s are frame nodes
@@ -14896,14 +14912,32 @@ but that its own scope runs on a reified frame (`ScopeFacts::reifies`):
   are laid only by an exit, unreified.
 
 The twin is installed beside the copy with `reifies` set, linked both
-ways (`InstalledBody::optimized_twin`, `twin_of_copy`), named by no cell,
-dispatching row or machine entry row, and freed whenever its copy is
-(`zone::mark_free`): retired, invalidated, freed with its lean body, for
-a patch, a dead body or a moved feedback base; a compaction moves it on
-its own and renumbers both links. Its exits and traps count against the
-copy's key, as the copy's own do, and a frame that left it at a poll
-goes back into it (`StoppedAtPoll::twin`), its physical frame reified
-(`Heap::inlined_scopes_stand`'s `physical_reified`). The search
+ways (`InstalledBody::optimized_twin`, `twin_of_copy`), and named by no
+cell, dispatching row or machine entry row. It records at its install
+what it relied on, computed as a copy's are (`CopyDependencies`,
+"Dependencies" below), is listed in the dependency index as a twin
+(`CopyHandle::twin`), and its inlined code ids are among those a full
+collection names (`jit::inlined_code_ids`). Whatever changes something
+it relied on frees it through the paths that free a copy -- an install
+that rebuilds one of its applications, a full collection that reclaims
+one, a slide that moves one of its feedback bases, a breakpoint that
+patches a body it inlined -- alone where its copy did not rely on it
+(`JitState::free_optimized_twins`, traced as a `code-zone` `freed` with
+the tier `optimized-twin` and the invalidation's cause), the copy's link
+cleared (`zone::mark_free`), so that the next switch of a reified frame
+compiles a fresh twin from a tree taken then. It is freed whenever its
+copy is, too -- retired, invalidated, freed with its lean body, for a
+patch, a dead body or a moved feedback base -- since only the copy names
+it; a compaction moves it on its own and renumbers both links, and a
+debug build checks after every compaction, slide and invalidation that
+a live twin names a live copy that names it back and a copy names no
+freed twin (`JitState::verify_optimized_twins`). Its exits and traps
+count against the copy's key, as the copy's own do: the two speculate
+alike, under the key's version, so that a check failing again in either
+is the key's speculation failing, which retires the copy and the twin
+with it and backs the key's next compile off. A frame that left it at a
+poll goes back into it (`StoppedAtPoll::twin`), its physical frame
+reified (`Heap::inlined_scopes_stand`'s `physical_reified`). The search
 (`switch_into_optimized`) takes the twin for a reified frame and stops
 there, since every longer chain holds that frame among the inlined
 scopes, which optimized code keeps no reified word for; the refusal
@@ -14920,38 +14954,29 @@ a frame a debugger's stop only read, which the stop reified, switches
 into the twin. The lean copy's code, its return path among it, is
 unchanged.
 
-What every live copy keeps for a twin it rarely compiles is the plan's
-result, not its input (the user's choice, 2026-12-06): the tree a plan
-reads holds a snapshot of every callee and block the inlining limits
-reached, inlined or not, and every site's candidates, while a twin is
-compiled almost never -- over the Are We Fast Yet programs, CD none,
-DeltaBlue one, Havlak two, NBody two. Measured in a release build after
-`--timed --warm-up 1000 --measure 2000`, as the bytes a clone of every
-live copy's recipe allocates (a lower bound, a clone holding no spare
-capacity), the recipes held before and after:
-
-| Benchmark | Copies | Snapshots before | after | Bytes before | after |
-|---|---|---|---|---|---|
-| CD | 43 | 681 | 91 | 2,079,226 | 629,470 |
-| DeltaBlue | 48 | 496 | 195 | 1,424,612 | 786,562 |
-| Havlak | 48 | 493 | 181 | 1,229,676 | 612,496 |
-| Json | 33 | 203 | 71 | 725,557 | 443,134 |
-| Richards | 15 | 156 | 52 | 391,627 | 188,312 |
-| Queens | 4 | 40 | 15 | 122,590 | 90,657 |
-| Bounce | 8 | 23 | 14 | 90,505 | 66,714 |
-| Towers | 5 | 26 | 10 | 88,209 | 45,257 |
-| Sieve | 6 | 22 | 15 | 76,460 | 67,768 |
-| NBody | 5 | 11 | 5 | 74,813 | 31,000 |
-| List | 6 | 20 | 8 | 60,418 | 38,230 |
-| Permute | 2 | 12 | 5 | 44,124 | 27,971 |
-| Mandelbrot | 1 | 7 | 1 | 36,306 | 29,548 |
-| Storage | 1 | 6 | 4 | 25,188 | 17,075 |
-
-Of what remains, the plans are about a third (CD 215 KB, DeltaBlue
-222 KB, Havlak 178 KB), the kept snapshots the rest: a snapshot's every
-field -- instructions, tainted registers, sites, fallback layout,
-literal rows -- is read by the graph, its metadata or the emitter, so a
-kept snapshot is kept whole.
+Why a compile of its own, the user's choice of 2026-12-09: a twin built
+from its copy's plan would rely on exactly what the copy relies on and
+could live and die with it only if the two laid out the same, and with
+unboxed floats they do not -- the copy's repair folds away arms the
+twin, never repaired, keeps, so that a twin from the copy's plan would
+inline bodies and test guards its copy's dependencies do not name: an
+edit or a breakpoint in one would free neither, a twin compiled from the
+copy's snapshots after such an edit would be compiled stale, and a full
+collection could reclaim the code id of a body only the twin inlined.
+So the twin is compiled at need and installed with its own dependencies,
+as HotSpot's on-stack-replacement `nmethod` is a compilation of its own
+whose `Dependencies` (`code/dependencies.hpp`) are recorded for it, and
+V8's on-stack-replacement code is compiled with its own
+`CompilationDependencies`, committed with the code
+(`compiler/compilation-dependencies.h`, `Commit(Handle<Code>)`). A copy
+keeps nothing of its tree or plan for it: what a copy would keep to
+compile its twin from -- its plan and the snapshots the plan laid out --
+measured, in a release build after `--timed --warm-up 1000 --measure
+2000`, from 27 KB (Permute) to 787 KB (DeltaBlue) per program -- CD
+629 KB, Havlak 612 KB -- for twins compiled almost never (over the Are
+We Fast Yet programs, CD none, DeltaBlue one, Havlak two, NBody two); a
+twin pays a tree and a plan of its own once per copy instead, at the
+switch that needs it.
 
 Open: [issue 243](../issues/0243-reified-frame-is-never-folded-into-caller-copy.md),
 a reified frame is never folded into a caller's copy.
@@ -14979,7 +15004,13 @@ live copy: a full collection names every code id a live copy inlined
 (`jit::inlined_code_ids`), so that an inlined method no activation runs keeps
 its id. The zone frees a copy's metadata, dependencies and poll entries with
 it (`jit/zone.rs`, `mark_free`), or its scopes would keep every version an
-edit replaced -- and their families' sites -- alive.
+edit replaced -- and their families' sites -- alive. An optimized twin
+records and is freed by dependencies of its own, as a copy is, since its
+plan is its own and may inline what its copy's does not ("A reified frame
+enters the copy's twin"): each change finds the copies and the twins that
+relied on it (`Dependents`), frees each copy with its twin, then each twin
+whose copy did not rely on it alone (`invalidate_dependents`), and a full
+collection names a live twin's inlined code ids as a copy's.
 
 ### Verification
 
@@ -18519,10 +18550,12 @@ the second time only on demand (`jit::baseline::BodyCopy`):
   copy's `MakeClosure` transfers into the baseline twin as the lean
   body's does, but a frame reified before it reaches a copy -- one that
   made a block in its loop, switched at that loop's head -- enters the
-  copy's optimized twin, compiled on that switch from the copy's own
-  recipe ("On-stack replacement into optimized code", "A reified frame
-  enters the copy's twin"); it is freed with its copy, never alone, and
-  no cell, dispatching row or machine entry row names it.
+  copy's optimized twin, an optimizing compile of its own made on that
+  switch from a tree taken then, with its own plan and dependencies
+  ("On-stack replacement into optimized code", "A reified frame enters
+  the copy's twin"); it is freed with its copy, and alone when something
+  only it relied on changes, and no cell, dispatching row or machine
+  entry row names it.
 
 Prior art: Cog compiles a method twice when only one path needs a frame
 (`compileTwoPathFrameBuild`, `cogitX64SysV.c:33416-33469`, whose comment

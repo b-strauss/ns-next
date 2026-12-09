@@ -374,9 +374,10 @@ module's tree of mixin ids, a superseded mixin version, a code id, a
 cache range -- only between marking and compaction and only once nothing
 names it: no marked object, header, cache entry or recorded guard, no
 running or suspended activation (its entered level counted), no reified
-mixin or host holder, no live customized optimized copy that relied on
-the application while the copy's key lives without it, no optimized copy
-that inlined the body and no breakpoint that patched it; a superseded
+mixin or host holder, no live customized optimized copy or twin that
+relied on the application while its key lives without it, no optimized
+copy or optimized twin that inlined the body and no breakpoint that
+patched it; a superseded
 version stays while a closure,
 a frame or an activation runs its code, and a class's change of
 application restamps every instance before its old guard can be freed.
@@ -2751,8 +2752,9 @@ transfers the frame into the body's reifying twin -- optimized code's
 after its write-back, a block escaping an inlined scope having its
 callee sent instead -- no leaf reifies a frame, and a frame the
 interpreter reified runs only twin code: the baseline twin, or, switched
-at a loop's head, the optimized twin of its copy, compiled from the
-copy's own plan, whose own scope's returns -- its own, an inlined
+at a loop's head, the optimized twin of its copy, an optimizing compile
+of its own from a tree taken at its first switch, whose own scope's
+returns -- its own, an inlined
 block's `^` to it -- divorce the frame, whose own `MakeClosure`s make
 the closure over it and which stores its program counter at every
 instruction of its own at which the interpreter stores it on every path
@@ -2762,8 +2764,10 @@ instruction of its own at which the interpreter stores it on every path
 makes leaves its frame reified, a twin's lazy slot's return from a
 reified frame being left to the interpreter; no
 cell, no dispatching row and no machine entry row names a twin, a twin
-is freed whenever its lean body -- or, for an optimized twin, its copy
--- is and never alone, and the lean body's transfer words are written
+is freed whenever its lean body is and never alone, an optimized twin
+whenever its copy is and alone whenever something it relied on changes,
+its copy's link to it cleared then, a live optimized twin naming a live
+copy that names it back, and the lean body's transfer words are written
 afresh wherever the twin moves.
 
 Protects:
@@ -2821,7 +2825,10 @@ copy and no freed one, the bulk forward every
 copy, a full collection that reclaims an application id every key row
 and copy naming it, a slide of a feedback base every copy that inlined a
 body against it, and a breakpoint set or removed every copy naming the
-body; each runs where no return address into the code zone exists.
+body; an optimized twin, whose plan is its own, records its own
+dependencies at its install and is freed by each of these as a copy is,
+alone where its copy did not rely on what changed, and with its copy
+otherwise; each runs where no return address into the code zone exists.
 
 Protects: [`runtime.install`](runtime.md#r-runtime.install),
 [`runtime.forward-identity`](runtime.md#r-runtime.forward-identity),
@@ -2832,8 +2839,9 @@ Protects: [`runtime.install`](runtime.md#r-runtime.install),
 r[vm.machine.code-ids-kept-with-code]
 A body with machine code keeps a code id -- and its rows in the machine
 entry table, the optimization budgets and the dispatching rows -- for as
-long as its code lives, a body a live optimized copy inlined included
-even when no activation runs it; a full collection that frees the id of
+long as its code lives, a body a live optimized copy or optimized twin
+inlined included even when no activation runs it; a full collection that
+frees the id of
 a body nothing runs mints one again for each body whose code lives, and
 the zone frees a copy's metadata, dependencies and poll entries with the
 copy.
@@ -3752,12 +3760,13 @@ rules whose breach it finds.
 | declaration code check | debug | Every lexical send asserts that its code's declaration-code mark agrees with the frame's captured chain. | `vm.dispatch.lexical-origin-from-code` |
 | read-only local assertions | debug | The lowering of an assignment asserts that its target is not one of the read-only locals, and the reference lowering's shape check holds the oracle's form. | `vm.compiler.value-register`, `vm.compiler.read-only-locals`, `vm.compiler.simultaneous-temporary-writable` |
 | code id cache check | debug | A hit of a body's code id cache asserts that it names the body's own row. | `vm.compiler.code-id-cache-current` |
-| dependency index check | debug | Every install's invalidation of optimized copies checks that the list per application of the copies depending on it holds exactly the installed copies, each under exactly the applications its key and its recorded dependencies name. | `vm.machine.stale-copies-freed` |
+| dependency index check | debug | Every install's invalidation of optimized copies checks that the list per application of the copies depending on it holds exactly the installed copies and optimized twins, each under exactly the applications its key and its recorded dependencies name. | `vm.machine.stale-copies-freed` |
 | cell verification | debug | Every cell is compared with its entry, whole, after every compaction of the code zone and at every SCAVENGE scavenge. | `vm.dispatch.reserved-guards`, `vm.machine.cells-follow-entries`, `vm.machine.cell-addresses-fixed`, `vm.machine.compaction-remaps-every-holder` |
 | machine entry row check | debug | A machine entry row whose bit is set must be current when recorded, and every row is checked after a compaction. | `vm.machine.compaction-remaps-every-holder`, `vm.machine.machine-entry-rows` |
 | dispatching row check | debug | Every dispatching row is checked against the copies of its body after every compaction and slide. | `vm.machine.dispatching-rows` |
 | dispatching word check | debug | Before rows are given back, every dispatching word is checked to name a block of an id the table holds. | `vm.machine.code-ids-kept-with-code` |
 | twin pair check | debug | After every compaction and slide, every lean body and twin pair, every transfer word, and that no cell or row names a twin, are checked. | `vm.machine.reify-only-in-twin` |
+| optimized twin pair check | debug | After every compaction, slide and invalidation, every live optimized twin is checked to name a live copy that names it back, and every copy to name no freed twin and none of another copy. | `vm.machine.reify-only-in-twin`, `vm.machine.stale-copies-freed` |
 | leaf view check | debug | As a leaf's view of the run's state is released, it is asserted that no leaf reified a frame running lean code. | `vm.machine.reify-only-in-twin`, `vm.machine.leaf-contract` |
 | machine return check | debug | At every return of machine code to the run loop, and of a body an interpreter's send called through the call stub or the closure call stub, it is asserted that the frame it returned from is not reified: its code divorced it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |

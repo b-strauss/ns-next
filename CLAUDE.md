@@ -137,10 +137,12 @@ Rust 1.100.0, edition 2024, seven crates:
   (`metadata::entry_facts`), a refusal no trap but a retry a budget
   later, the install arming the budget so that a frame in baseline code
   exits to the interpreter at its next backward jump's spend, a reified
-  frame into the copy's optimized twin, compiled from the copy's own
-  plan on its first such switch, whose own returns divorce the frame,
-  whose own `MakeClosure`s close over it and which stores its program
-  counter wherever the interpreter does, freed with the copy (`jit::optimized_twin`,
+  frame into the copy's optimized twin, an optimizing compile of its
+  own from a tree taken at its first such switch, planned afresh, whose
+  own returns divorce the frame, whose own `MakeClosure`s close over it
+  and which stores its program counter wherever the interpreter does,
+  recording its own dependencies, freed with the copy and alone when
+  something only it relied on changes (`jit::optimized_twin`,
   `optimizing::compile_twin`; `execution.md`, "A reified frame enters
   the copy's twin")
   (`jit::switched_into_optimized`,

@@ -9601,21 +9601,22 @@ design sections named.
 - **The optimized twin** ([execution.md](design/execution.md), "A
   reified frame enters the copy's twin"; the user's choice of
   2026-12-05): a reified frame switching at a loop's head enters its
-  copy's optimized twin, compiled at the first such switch from the
-  copy's own plan and never planned again, so that it is the copy's plan,
-  graph and polls by construction; its returns divorce the frame, its
-  `MakeClosure`s close over it and it stores its program counter
-  wherever the interpreter does (`vm.machine.reify-only-in-twin`); it is
-  freed with its copy, named by no cell or row, traced and listed as the
-  tier `optimized-twin` (`[optimize] optimized-twin`,
-  `optimized-twin-held`), counted by `--jit-statistics` and shown in the
-  plugin's Methods tab in a column of its own; a twin the full zone holds
-  keeps its own need and asks for the safepoint that compacts, and a
-  reified frame its copy can never take waits without an exit. Each copy
-  keeps for it the plan and the snapshots the plan laid out, not the
-  tree the plan read (the user's choice of 2026-12-06): the recipes CD's
-  live copies hold fell from 2.08 to 0.63 MB, DeltaBlue's from 1.42 to
-  0.79 MB and Havlak's from 1.23 to 0.61 MB.
+  copy's optimized twin, an optimizing compile of its own made at the
+  first such switch from a tree of the copy's body taken then and
+  planned afresh (the user's choice of 2026-12-09), since with unboxed
+  floats a twin may inline what its copy's repair folds away; its
+  returns divorce the frame, its `MakeClosure`s close over it and it
+  stores its program counter wherever the interpreter does
+  (`vm.machine.reify-only-in-twin`); it records its own dependencies,
+  which free it alone when its copy did not rely on them, and is freed
+  with its copy, named by no cell or row, traced and listed as the tier
+  `optimized-twin` (`[optimize] optimized-twin`, `optimized-twin-held`),
+  counted by `--jit-statistics` and shown in the plugin's Methods tab in
+  a column of its own; a twin the full zone holds keeps its own need and
+  asks for the safepoint that compacts, and a reified frame its copy can
+  never take waits without an exit. A copy keeps nothing of its tree or
+  plan for its twin: what it would keep measured CD's live copies at
+  0.63 MB, DeltaBlue's at 0.79 MB and Havlak's at 0.61 MB.
 - **The inlined blocks' lifetimes** ([compiler.md](design/compiler.md),
   "Control-flow inlining"; [memory.md](design/memory.md), "What the
   collector traces"): the final review found a loop keeping the last

@@ -447,6 +447,10 @@ pub struct JitStatistics {
     /// rounds free (`invalidate_optimized_for_stress`). Neither a trap nor
     /// an exit: no version is raised for them.
     pub invalidated_copies: u64,
+    /// Optimized twins freed alone, their copies staying, since something
+    /// a twin relied on and its copy did not changed
+    /// (`JitState::free_optimized_twins`).
+    pub invalidated_twins: u64,
     /// Exits at a budget's run-out (`stubs::ExitKind::BudgetSpent`), for
     /// the walk that finds the recompilee (`find_recompilee`): of `exits`,
     /// counted against no exit budget.
@@ -1524,22 +1528,24 @@ struct InstalledBody {
     /// is named by no cell and no machine entry row.
     lean: Option<u32>,
     /// A copy's optimized twin, by its index in `bodies`, once a switch of
-    /// a reified frame compiled it (`compile_optimized_twin`); `None` for
-    /// every other code.
+    /// a reified frame compiled it (`optimized_twin`) and until it is
+    /// freed, with the copy or alone (`zone::mark_free`); `None` for every
+    /// other code.
     optimized_twin: Option<u32>,
     /// An optimized twin's copy, by its index in `bodies`; `None` for
-    /// every other code. An optimized twin is freed with its copy
-    /// (`zone::mark_free`), moves on its own, and is named by no cell, no
-    /// dispatching row and no machine entry row: only the switch of a
-    /// reified frame and a poll's re-entry enter it.
+    /// every other code. An optimized twin is freed with its copy, and
+    /// alone whenever what it relied on changes (`CopyDependencies`),
+    /// moves on its own, and is named by no cell, no dispatching row and
+    /// no machine entry row: only the switch of a reified frame and a
+    /// poll's re-entry enter it.
     twin_of_copy: Option<u32>,
-    /// What a copy keeps of its compile -- its plan and the snapshots the
-    /// plan laid out -- which its optimized twin is compiled from, so
-    /// that the two are one plan and one graph and rely on the same:
-    /// `None` for every other code, and once the twin is compiled,
-    /// refused or the copy freed.
+    /// What a copy keeps to compile its optimized twin under -- the role
+    /// and the speculation it was compiled under and its customization --
+    /// from a tree taken afresh at the twin's first switch: `None` for
+    /// every other code, and once the copy's twin was refused for good or
+    /// the copy freed.
     #[cfg(ns_jit)]
-    twin_recipe: Option<Rc<OptimizedRecipe>>,
+    twin_compile: Option<TwinCompile>,
     /// A lean body's transfers (`closures::transfer_to_twin`), each the program
     /// counter of a `MakeClosure` and the offset from the body's start of
     /// the data word holding the twin's address of it: 0 while the body
@@ -1749,14 +1755,36 @@ impl InstalledBody {
 
 /// An installed copy of optimized code as the dependency index lists it
 /// (`JitState::dependents`): its body and key, which an invalidation
-/// frees it by, and which of the state's installs it was, which tells it
-/// from a copy installed for the same body and key after it was freed.
+/// frees it by, which of the state's installs it was, which tells it
+/// from a copy installed for the same body and key after it was freed,
+/// and whether it is an optimized twin, which an invalidation frees
+/// alone, its copy staying.
 #[cfg(ns_jit)]
 #[derive(Clone)]
 struct CopyHandle {
     code: Weak<CompiledCode>,
     key: Option<CustomizationKey>,
     installation: u64,
+    twin: bool,
+}
+
+/// What an invalidation frees of what relied on a change: the body and
+/// key of every copy, which takes its optimized twin with it, and the
+/// installation of every optimized twin whose copy did not rely on it
+/// and stays (`invalidate_dependents`).
+#[cfg(ns_jit)]
+#[derive(Default)]
+pub(crate) struct Dependents {
+    pub(crate) copies: Vec<(Rc<CompiledCode>, Option<CustomizationKey>)>,
+    pub(crate) twins: Vec<u64>,
+}
+
+#[cfg(ns_jit)]
+impl Dependents {
+    /// Whether nothing relied on the change.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.copies.is_empty() && self.twins.is_empty()
+    }
 }
 
 /// The JIT's state in one interpreter, held by its `Mutator` beside the
@@ -3856,9 +3884,10 @@ pub(crate) struct CopyDependencies {
 }
 
 impl CopyDependencies {
-    /// The dependencies of a copy that relied on `relied_on`, its
-    /// applications' guards read from `heap` at the install's safepoint,
-    /// where the tree its plan was made from was taken.
+    /// The dependencies of a copy or an optimized twin that relied on
+    /// `relied_on`, its applications' guards read from `heap` where the
+    /// tree its plan was made from was taken: a copy's install's
+    /// safepoint, a twin's switch.
     #[cfg(ns_jit)]
     fn of_relied_on(heap: &Heap<'_>, relied_on: &optimizing::emit::ReliedOn) -> CopyDependencies {
         let mut applications: Vec<DispatchId> = relied_on.guards.clone();
@@ -5923,7 +5952,7 @@ fn install_body(
         optimized_twin: None,
         twin_of_copy: None,
         #[cfg(ns_jit)]
-        twin_recipe: None,
+        twin_compile: None,
         twin_transfers,
         twin_needed: 0,
         settings,
@@ -6463,8 +6492,8 @@ fn optimization_due<'gc>(
 /// class `frame` names, running the body at `index` in `bodies` of
 /// `code`, is reified and its own copy can never take it: a reified frame
 /// switches only into its own copy's optimized twin (`twin_wanted`), so
-/// none takes it where the copy has neither a twin nor the recipe to
-/// compile one from -- its twin refused for good -- or no poll of its
+/// none takes it where the copy has neither a twin nor what to compile
+/// one under -- its twin refused for good -- or no poll of its
 /// own scope's that takes frames at all, every one holding a block the
 /// compile eliminated. Such a frame is not sent to the interpreter to be
 /// refused at every run-out, but waits the plain wait in its baseline
@@ -6497,7 +6526,7 @@ fn reified_beyond_its_copy<'gc>(
         None => mutator.jit.optimized(code),
     };
     copy.is_some_and(|copy| {
-        let twin_possible = copy.optimized_twin.is_some() || copy.twin_recipe.is_some();
+        let twin_possible = copy.optimized_twin.is_some() || copy.twin_compile.is_some();
         // A chain of one scope is the copy's own frame's alone.
         let takes_frames = copy
             .polls
@@ -6582,12 +6611,13 @@ fn switch_candidate(mutator: &Mutator<'_>, innermost: ActivationReference, targe
             if !has_standing_poll(copy, code_id, target, chain.len()) {
                 return false;
             }
-            // A reified frame takes the copy's twin, which shares the
-            // copy's polls; one not compiled yet has no facts to read.
+            // A reified frame takes the copy's twin, whose own polls and
+            // facts decide, since its plan is its own; one not compiled
+            // yet has none to read, and the copy's poll stands for it.
             let body = if reified {
                 match copy.optimized_twin {
                     Some(twin) => mutator.jit.live_body(twin),
-                    None => return copy.twin_recipe.is_some(),
+                    None => return copy.twin_compile.is_some(),
                 }
             } else {
                 Some(copy)
@@ -7480,11 +7510,11 @@ fn optimize(
     let failing = mutator.jit.fail_optimizing_compiles;
     #[cfg(not(test))]
     let failing = false;
-    let (compiled, decisions, plan) = optimizing::internal_failures::refusing(failing, || {
+    let (compiled, decisions) = optimizing::internal_failures::refusing(failing, || {
         // The check a test fails (`JitState::fail_optimizing_compiles`),
         // which no other build makes.
         assert!(!failing, "internal: the test's failed check");
-        let (compiled, decisions, plan) = optimizing::compile_tree_explained(
+        let (compiled, decisions) = optimizing::compile_tree_explained(
             &tree,
             macro_assembler,
             role,
@@ -7495,9 +7525,9 @@ fn optimize(
             let metadata = optimized_metadata(heap, &mut optimized)?;
             Ok((optimized, metadata))
         });
-        (described, decisions, plan)
+        (described, decisions)
     })
-    .unwrap_or_else(|refusal| (Err(refusal), None, None));
+    .unwrap_or_else(|refusal| (Err(refusal), None));
     let installation = compiled.and_then(|(optimized, metadata)| {
         inlined = (
             optimized.scopes.iter().skip(1).flatten().count() as u64,
@@ -7582,16 +7612,13 @@ fn optimize(
         }
     };
     mutator.jit.bodies[lean as usize].optimized_needed = 0;
-    // The plan's result, not its input: the twin is compiled from the
-    // copy's own plan, so only what building its graph again reads is
-    // kept of the tree (`SnapshotTree::kept_for`).
-    let plan = plan.expect("internal: an installed copy was planned");
-    mutator.jit.bodies[index as usize].twin_recipe = Some(Rc::new(OptimizedRecipe {
-        tree: tree.kept_for(&plan),
-        plan,
+    // Nothing of the tree is kept: the twin takes one of its own when it
+    // is compiled (`optimized_twin`).
+    mutator.jit.bodies[index as usize].twin_compile = Some(TwinCompile {
         role,
         speculation,
-    }));
+        customization,
+    });
     match key {
         // An installed copy counts its traps from none, whether its
         // predecessor was retired or freed with its baseline code.
@@ -7671,11 +7698,11 @@ fn optimize(
 /// The listing of the copy for `key` installed at `index`, captured as
 /// `captured`, with the tree of the scopes its plan, `decisions`, laid
 /// out: each inlined scope's body found in the heap, which registered it
-/// when the tree was taken at this safepoint, so that the listing holds
-/// it whatever becomes of its code id before the flush names it; `None`
-/// for a copy one of whose scopes' bodies the heap no longer names, which
-/// no compile at the tree's safepoint meets: `optimized_metadata` refuses
-/// such a copy, and a debug build says so.
+/// when the tree was taken -- at this safepoint, or at a twin's switch --
+/// so that the listing holds it whatever becomes of its code id before
+/// the flush names it; `None` for a copy one of whose scopes' bodies the
+/// heap no longer names, which no compile right after its tree meets:
+/// `optimized_metadata` refuses such a copy, and a debug build says so.
 #[cfg(ns_jit)]
 fn optimized_listing(
     mutator: &Mutator<'_>,
@@ -7988,32 +8015,41 @@ fn install_optimized(
     })?;
     state.bodies[index as usize].push_entry = push_entry;
     state.bodies[index as usize].key = key;
+    // Before it is listed, so that the dependency index says it is a twin.
+    state.bodies[index as usize].twin_of_copy = twin_of_copy;
     state.list_dependents(index);
     Ok((index, captured))
 }
 
 /// The optimized twin of the copy at `copy` in `bodies`, compiled now if
-/// it has none (`optimizing::compile_twin`), by its index: the copy's
-/// plan and graph compiled from the copy's own recipe, its plan never
-/// made again, so that its polls stand where the copy's do and it relies
-/// on what the copy relies on, with the body's own scope running on its
-/// reified frame (`docs/design/execution.md`, "A reified frame enters
-/// the copy's twin"). Installed beside the copy, linked to it and freed with it; no
-/// cell, dispatching row or machine entry row names it. `None` where the
-/// copy is gone, its twin was refused, or the zone has no room, for which
-/// a compaction is asked of the next safepoint, requested, and the twin's
-/// need kept on the copy (`InstalledBody::twin_needed`), so that while the
-/// zone stays exhausted a twin known not to fit is held, as any compile
-/// that finds no room is. Called only
-/// by the switch of a reified frame, outside machine code: an install
-/// only appends.
+/// it has none (`optimizing::compile_twin`), by its index: an optimizing
+/// compile of its own, from a tree of the copy's body taken now with the
+/// copy's feedback base and customization and planned afresh, under the
+/// role and the speculation the copy was compiled under
+/// (`InstalledBody::twin_compile`), with the body's own scope running on
+/// its reified frame (`docs/design/execution.md`, "A reified frame
+/// enters the copy's twin"). Its plan, its polls and what it relies on
+/// may differ from the copy's -- a twin is never repaired across frame
+/// nodes, and the feedback may have grown since the copy's compile --
+/// so it records its own dependencies, which free it alone when they
+/// change, and each switch checks the facts of the code it enters.
+/// Installed beside the copy, linked to it and freed with it; no cell,
+/// dispatching row or machine entry row names it. `None` where the copy
+/// is gone, its twin was refused, or the zone has no room, for which a
+/// compaction is asked of the next safepoint, requested, and the twin's
+/// need kept on the copy (`InstalledBody::twin_needed`), so that while
+/// the zone stays exhausted a twin known not to fit is held, as any
+/// compile that finds no room is. Called only by the switch of a reified
+/// frame, in the interpreter's backward jump, where nothing runs beside
+/// the compile, so that the tree it takes there reads nothing that
+/// changes before the twin is installed: an install only appends.
 #[cfg(ns_jit)]
 fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     let body = mutator.jit.live_body(copy)?;
     if let Some(twin) = body.optimized_twin {
         return mutator.jit.live_body(twin).map(|_| twin);
     }
-    let recipe = body.twin_recipe.clone()?;
+    let twin_compile = body.twin_compile?;
     let code = body.code.upgrade()?;
     let method = match &body.method {
         Some(method) => Some(method.upgrade()?),
@@ -8047,16 +8083,24 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     macro_assembler.set_count_down_at_entry(countdown);
     #[cfg(test)]
     macro_assembler.set_refuse_poll_entries(mutator.jit.refuse_poll_entries);
+    let started = std::time::Instant::now();
+    let tree = optimizing::tree::SnapshotTree::take(
+        &code,
+        &mut mutator.heap,
+        &mutator.caches,
+        feedback_base,
+        twin_compile.customization,
+        &optimizing::plan::Limits::STANDARD,
+    );
     // As the copy's compile is guarded (`optimize`).
     let heap = &mutator.heap;
     let (compiled, decisions) = optimizing::internal_failures::refusing(false, || {
         let (compiled, decisions) = optimizing::compile_twin(
-            &recipe.tree,
-            &recipe.plan,
+            &tree,
             macro_assembler,
-            recipe.role,
+            twin_compile.role,
             settings.futures_exit,
-            recipe.speculation,
+            twin_compile.speculation,
         );
         let described = compiled.and_then(|mut optimized| {
             let metadata = optimized_metadata(heap, &mut optimized)?;
@@ -8072,25 +8116,28 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
         compiled
     };
     let installation = compiled.and_then(|(optimized, metadata)| {
-        // Freed with its copy, it depends on nothing of its own.
+        // Its own, as a copy's are: its plan may inline what the copy's
+        // does not.
+        let dependencies = CopyDependencies::of_relied_on(&mutator.heap, &optimized.relied_on);
         install_optimized(
             &mut mutator.jit,
             &code,
             method.as_ref(),
             (lean, feedback_base, settings, key),
             optimized,
-            (metadata, CopyDependencies::default()),
+            (metadata, dependencies),
             Some(copy),
         )
     });
+    let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let statistics = &mut mutator.jit.statistics;
+    statistics.optimize_nanoseconds = statistics.optimize_nanoseconds.saturating_add(elapsed);
     match installation {
         Ok((twin, captured)) => {
             let state = &mut mutator.jit;
             state.bodies[twin as usize].reifies = true;
-            state.bodies[twin as usize].twin_of_copy = Some(copy);
             let copy_body = &mut state.bodies[copy as usize];
             copy_body.optimized_twin = Some(twin);
-            copy_body.twin_recipe = None;
             copy_body.twin_needed = 0;
             state.statistics.optimized_twins += 1;
             if state.tracer.is_on() {
@@ -8130,7 +8177,7 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
             None
         }
         Err(refusal) => {
-            mutator.jit.bodies[copy as usize].twin_recipe = None;
+            mutator.jit.bodies[copy as usize].twin_compile = None;
             // An internal failure is reported as a copy's is: every one of
             // them the trace shows, however rare a twin's compile is.
             if let Refusal::Internal(_) = refusal {
@@ -8151,19 +8198,21 @@ fn optimized_twin(mutator: &mut Mutator<'_>, copy: u32) -> Option<u32> {
     }
 }
 
-/// What a copy keeps of its compile to compile its optimized twin from
-/// (`InstalledBody::twin_recipe`): its inlining plan, the snapshots of
-/// the scopes the plan made and the blocks it eliminated with the
-/// candidates of the sends it inlined at (`SnapshotTree::kept_for`), the
-/// role and the speculation of the copy's version -- the plan's result,
-/// not its input, so that the twin is never planned again and is the
-/// copy's plan and graph by construction.
+/// What a copy keeps to compile its optimized twin under
+/// (`InstalledBody::twin_compile`): the role and the speculation of the
+/// copy's version, and the customization its tree was taken for, which
+/// hold while the copy lives -- an edit that changes the entered
+/// application's layout frees the copy, and a bulk forward every copy --
+/// so that the twin, compiled from a tree of its own, speculates as its
+/// copy does and reads its own slots at the copy's offsets. No snapshot
+/// and no plan: a twin compiled from the copy's would rely on what the
+/// copy saw, which an edit since may have made stale.
 #[cfg(ns_jit)]
-struct OptimizedRecipe {
-    tree: optimizing::tree::SnapshotTree,
-    plan: optimizing::plan::InliningPlan,
+#[derive(Clone, Copy)]
+struct TwinCompile {
     role: baseline::BodyRole,
     speculation: optimizing::Speculation,
+    customization: Option<optimizing::snapshot::Customization>,
 }
 
 /// What an install of optimized code takes beside its code: the lean
@@ -8184,11 +8233,11 @@ struct OptimizedInstall {
 /// inlined scopes or where a block it eliminated is live
 /// (`OptimizedMetadata`), each scope's body and each eliminated block's
 /// found in `heap`, which registered them -- a method's body with its
-/// method -- when the tree was taken at this safepoint, and `None` for
-/// each scope the graph laid no code out for
-/// (`optimizing::laid_out_scopes`); `None` for code that has no such
-/// point, and for one whose body `heap` no longer names, which no compile
-/// at the tree's safepoint meets.
+/// method -- when the tree was taken, at a copy's safepoint or a twin's
+/// switch, right before the compile, and `None` for each scope the graph
+/// laid no code out for (`optimizing::laid_out_scopes`); `None` for code
+/// that has no such point, and for one whose body `heap` no longer
+/// names, which no compile right after its tree meets.
 #[cfg(ns_jit)]
 fn optimized_metadata(
     heap: &Heap<'_>,
@@ -8947,7 +8996,7 @@ fn twin_wanted(
         if heap.activation_reified(activation).is_some() {
             let (index, copy) = copy_of_activation(&mutator.jit, heap, activation)?;
             return (copy.optimized_twin.is_none()
-                && copy.twin_recipe.is_some()
+                && copy.twin_compile.is_some()
                 && has_standing_poll(copy, code_id, target, length))
             .then_some(index);
         }
@@ -10892,6 +10941,26 @@ fn invalidate_dependent_copies(
     armed
 }
 
+/// Frees what `dependents` names, for `cause`: each copy as an
+/// invalidation does (`invalidate_dependent_copies`), its optimized twin
+/// with it, and then each optimized twin still live alone, its copy
+/// staying (`JitState::free_optimized_twins`); answers what
+/// `invalidate_dependent_copies` answers.
+#[cfg(ns_jit)]
+fn invalidate_dependents(
+    mutator: &mut Mutator<'_>,
+    dependents: Dependents,
+    cause: InvalidationCause,
+    entries: &mut Vec<u64>,
+) -> Vec<(Rc<CompiledCode>, u8)> {
+    let Dependents { copies, twins } = dependents;
+    let armed = invalidate_dependent_copies(mutator, copies, cause, entries);
+    mutator.jit.free_optimized_twins(&twins, cause);
+    #[cfg(debug_assertions)]
+    mutator.jit.verify_optimized_twins();
+    armed
+}
+
 /// Records in `carried`, what a full collection carries of each body's
 /// budget to the id it has after it (`budgets_before_collection`), the
 /// arming each body of `armed` was given in the collection, or the
@@ -10948,7 +11017,7 @@ pub(crate) fn invalidate_applications(mutator: &mut Mutator<'_>, rebuilt: &[Disp
     // what its lookup found, its layout or its outer structure may have
     // changed.
     let dependent = mutator.jit.copies_depending_on(&rebuilt);
-    invalidate_dependent_copies(mutator, dependent, InvalidationCause::Edit, &mut entries);
+    invalidate_dependents(mutator, dependent, InvalidationCause::Edit, &mut entries);
     rearm_after_dropped_requests(mutator, dropped, None);
     refresh_cells_entering(mutator, entries);
 }
@@ -11110,6 +11179,7 @@ impl JitState {
             code: body.code.clone(),
             key: body.key,
             installation: body.installation,
+            twin: body.twin_of_copy.is_some(),
         };
         for guard in body.depended_on_guards() {
             self.dependents
@@ -11121,13 +11191,14 @@ impl JitState {
 
     /// The body and key of every installed optimized copy that depends on
     /// an application of `guards` -- by its recorded dependencies or its
-    /// key -- each once, in the order they were installed, read from the
-    /// dependency index (`dependents`).
+    /// key -- and the installation of every optimized twin that does, each
+    /// once, in the order they were installed, read from the dependency
+    /// index (`dependents`).
     #[cfg(ns_jit)]
     pub(crate) fn copies_depending_on(
         &self,
         guards: &std::collections::HashSet<DispatchId, crate::hash::IdentityBuildHasher>,
-    ) -> Vec<(Rc<CompiledCode>, Option<CustomizationKey>)> {
+    ) -> Dependents {
         let mut handles: Vec<&CopyHandle> = guards
             .iter()
             .filter_map(|guard| self.dependents.get(guard))
@@ -11135,10 +11206,15 @@ impl JitState {
             .collect();
         handles.sort_unstable_by_key(|handle| handle.installation);
         handles.dedup_by_key(|handle| handle.installation);
-        handles
-            .into_iter()
-            .filter_map(|handle| Some((handle.code.upgrade()?, handle.key)))
-            .collect()
+        let mut dependents = Dependents::default();
+        for handle in handles {
+            if handle.twin {
+                dependents.twins.push(handle.installation);
+            } else if let Some(code) = handle.code.upgrade() {
+                dependents.copies.push((code, handle.key));
+            }
+        }
+        dependents
     }
 
     /// A debug build's check that the dependency index lists exactly the
@@ -11176,21 +11252,51 @@ impl JitState {
         }
     }
 
-    /// The body and key of every installed optimized copy whose
-    /// dependencies `depends` answers true for: the scan for what the
-    /// dependency index does not list, the inlined code ids and the
-    /// feedback bases.
+    /// The body and key of every installed optimized copy, and the
+    /// installation of every optimized twin, whose dependencies `depends`
+    /// answers true for: the scan for what the dependency index does not
+    /// list, the inlined code ids and the feedback bases.
     #[cfg(ns_jit)]
-    fn copies_depending(
-        &self,
-        depends: impl Fn(&CopyDependencies) -> bool,
-    ) -> Vec<(Rc<CompiledCode>, Option<CustomizationKey>)> {
-        self.bodies
-            .iter()
-            .filter(|body| !body.free && body.tier == Tier::Optimized)
-            .filter(|body| depends(&body.dependencies))
-            .filter_map(|body| Some((body.code.upgrade()?, body.key)))
-            .collect()
+    fn copies_depending(&self, depends: impl Fn(&CopyDependencies) -> bool) -> Dependents {
+        let mut dependents = Dependents::default();
+        for body in &self.bodies {
+            if body.free || body.tier != Tier::Optimized || !depends(&body.dependencies) {
+                continue;
+            }
+            if body.twin_of_copy.is_some() {
+                dependents.twins.push(body.installation);
+            } else if let Some(code) = body.code.upgrade() {
+                dependents.copies.push((code, body.key));
+            }
+        }
+        dependents
+    }
+
+    /// Frees the optimized twins installed as `installations` that are
+    /// still live, each alone, for `cause`: what one relied on changed,
+    /// and its copy, which did not rely on it, stays, its link cleared so
+    /// that the next switch of a reified frame compiles a fresh twin
+    /// (`zone::mark_free`). No cell, row or entry names a twin, so nothing
+    /// is written afresh. Between entries only, as every free.
+    #[cfg(ns_jit)]
+    fn free_optimized_twins(&mut self, installations: &[u64], cause: InvalidationCause) {
+        if installations.is_empty() {
+            return;
+        }
+        for index in 0..self.bodies.len() {
+            let body = &self.bodies[index];
+            if body.free
+                || body.twin_of_copy.is_none()
+                || !installations.contains(&body.installation)
+            {
+                continue;
+            }
+            let Ok(number) = u32::try_from(index) else {
+                unreachable!("internal: a body's index fits its slot's map");
+            };
+            self.free_one(number, Some(FreeCause::Invalidated(cause)));
+            self.statistics.invalidated_twins += 1;
+        }
     }
 
     /// Every live body with optimized code installed, each once.
@@ -11276,7 +11382,7 @@ pub(crate) fn forget_freed_copies(
     // another application, which would run the inlined callee of the dead
     // one: its copy goes too, its key's row staying.
     let dependent = mutator.jit.copies_depending_on(&freed.guards);
-    let armed = invalidate_dependent_copies(
+    let armed = invalidate_dependents(
         mutator,
         dependent,
         InvalidationCause::ReclaimedId,
@@ -11290,7 +11396,8 @@ pub(crate) fn forget_freed_copies(
     refresh_cells_entering(mutator, entries);
 }
 
-/// The code ids every live copy of optimized code inlined
+/// The code ids every live copy of optimized code inlined, and every
+/// live optimized twin, whose plan is its own
 /// (`CopyDependencies::code_ids`), which a full collection names beside
 /// the running activations' (`Mutator::reclaim_ids`): an inlined method
 /// may be run by no activation, every call of it inlined, and freeing its
@@ -11369,12 +11476,8 @@ pub(crate) fn verify_inlined_code_ids(mutator: &Mutator<'_>) {
         let Some(metadata) = &body.metadata else {
             continue;
         };
-        // An optimized twin inlined what its copy did, whose ids name
-        // them, and is freed with it.
-        let dependencies = match body.twin_of_copy {
-            Some(copy) => &mutator.jit.bodies[copy as usize].dependencies,
-            None => &body.dependencies,
-        };
+        // An optimized twin's are its own, since its plan is.
+        let dependencies = &body.dependencies;
         let held = metadata
             .scopes
             .iter()
@@ -11417,7 +11520,7 @@ pub(crate) fn invalidate_copies_of_moved_bases(
         return;
     }
     let mut entries = Vec::new();
-    invalidate_dependent_copies(
+    invalidate_dependents(
         mutator,
         dependent,
         InvalidationCause::MovedFeedbackBase,
@@ -11616,7 +11719,7 @@ pub(crate) fn free_for_patch(mutator: &mut Mutator<'_>, code: &Rc<CompiledCode>)
         let dependent = mutator
             .jit
             .copies_depending(|dependencies| dependencies.code_ids.contains(&code_id));
-        invalidate_dependent_copies(
+        invalidate_dependents(
             mutator,
             dependent,
             InvalidationCause::Breakpoint,
@@ -13618,6 +13721,7 @@ mod tests {
                 let named = mutator.jit.copies_depending_on(&guards);
                 assert!(
                     named
+                        .copies
                         .iter()
                         .any(|(named, named_key)| Rc::ptr_eq(named, &code)
                             && *named_key == Some(key)),
