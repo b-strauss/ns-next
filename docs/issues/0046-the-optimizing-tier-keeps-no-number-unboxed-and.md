@@ -128,7 +128,7 @@ HotSpot's raw spills through its oop maps -- cited above.
 
 ### Resolution
 
-Built on the branch `feature/numbers-unboxed`, `d74eb805` to `42409773`,
+Built on the branch `feature/numbers-unboxed`, `d74eb805` to `2d5a65d4`,
 to the eight decisions of [execution.md](../design/execution.md), "The
 optimizing JIT", "Numbers", which describes it:
 

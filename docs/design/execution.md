@@ -10286,26 +10286,23 @@ of it alone put it at +0.6%, not separated.
 **DeltaBlueTon80 and the optimizer's time.** DeltaBlueTon80 computes no
 `Float`; its machine code is `master`'s but for the order of two moves
 and a machine word's offset, and the JIT's counts are `master`'s -- 122
-bodies, 9 copies, 146 exits, 35 switches, the same inlining. What it
-pays for the stage it pays in Rust, in the iterations the protocol's
-median of eight averages, which are the ones that compile. Two costs
-were found there, by timing each pass and each iteration on both sides,
-and both are gone:
+bodies, 9 copies, 146 exits, 35 switches, the same inlining. What the
+stage could cost it lies in Rust, in the iterations the protocol's
+median of eight averages, which are the ones that compile, and the
+stage is arranged so that a program computing no `Float` pays nothing
+there:
 
-- The leaf shim's marker for `native_stack::machine_word`, a local kept
-  alive across the leaf's call, cost a pushed register, a store and a
-  reload at each of the iteration's 32,000 leaf calls. The bound is the
-  stack pointer machine code stores at every leaf call anyway
-  (`ns_memory::LEAF_STACK_POINTER_WORD`; memory.md, "The memory
-  layer").
-- A graph without a `Float64` still paid for the stage in the
-  optimizer: the representations pass's walk of its nodes and scan of
-  its values, a vector of step starts in every block, a trap's raw-store
-  lookup and a poll's raw-slot scan in emission, and a second list
-  beside the cold paths' sites. The builder records whether it made a
-  node that may define a `Float64` (`Graph::float_candidates`), and a
-  graph without one pays for none of them ("Numbers", "A copy computing
-  no `Float` pays nothing for the representations").
+- A leaf call's bound on the native stack for
+  `native_stack::machine_word` is the stack pointer machine code stores
+  at every leaf call anyway (`ns_memory::LEAF_STACK_POINTER_WORD`;
+  memory.md, "The memory layer"), so the leaf shim stores nothing of
+  its own at the iteration's 32,000 leaf calls.
+- The builder records whether it made a node that may define a
+  `Float64` (`Graph::float_candidates`). A graph without one is left as
+  built without a walk of its nodes or values, its blocks hold no step
+  starts, and emission neither looks up a trap's raw stores nor scans a
+  point for raw slots ("Numbers", "A copy computing no `Float` pays
+  nothing for the representations").
 
 A temporary harness compiled DeltaBlueTon80's nine copies 300 times
 each, on both sides in one sitting, the passes timed; each cell is the
