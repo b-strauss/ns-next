@@ -139,10 +139,10 @@ frame the copy's optimized twin ("A reified frame enters the copy's twin"). Its
 fifth stage, unboxed floats, is built (2026-12-08; "Numbers"): a `Float64` in a
 float register between interrupt points and in the frame's raw area on the
 native stack across them, tagged only where a use needs its word, its tagged
-word kept as its shadow; measured -8.30% on the geometric mean against
-`master`, Mandelbrot 74.5%, NBody 51.3% and CD 23.1% faster, DeltaBlueTon80
-0.6 to 1.7% slower by the sitting, its optimizer's time ("What unboxed
-floats moved").
+word kept as its shadow; measured -8.82% on the geometric mean against
+`master`, Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, DeltaBlueTon80
++0.2 to +1.3% by the sitting, its compiles 1.0% shorter than `master`'s and
+its steady state level ("What unboxed floats moved").
 
 After splitting (above), road step 9's next stage is the **fourth, inlined
 frame objects and the non-local return into an inlined home**, with

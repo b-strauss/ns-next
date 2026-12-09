@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-11-05
 closed: 2026-12-08
-resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.5%, NBody 51.3% and CD 23.1% faster, the geometric mean 8.30% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
+resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, the geometric mean 8.82% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
 related: [49, 50, 75, 76]
 ---
@@ -226,13 +226,14 @@ and the entry's marker. The re-review found an inlined scope's `Float`
 receiver kept raw across a frame node whose template reads it from the
 header, and a loop entry's copy that left a register without the word
 it decoded; both fixed, a frame node never keeping a header binding of
-its scope and such a copy storing the word. Measured again at
-`42409773`, three builds a side, ten rounds: the geometric mean 8.30%
-faster, CD 23.1%, Mandelbrot 74.5% and NBody 51.3%, DeltaBlueTon80
-0.6% slower, not separated; over 24 binaries a side at eight path
-lengths, 8.71% faster, DeltaBlueTon80 0.9% slower, not separated, the
-leaf shim's marker removed and the optimizer 0.6 to 1.2% longer on its
-compiles.
+its scope and such a copy storing the word. The leaf shim's marker
+is gone, the bound on the native stack the stack pointer machine code
+stores at every leaf call, and a graph the builder made without a
+float candidate pays the optimizer nothing for floats. Measured at
+`2d5a65d4`, three builds a side, ten rounds: the geometric mean 8.82%
+faster, CD 23.2%, Mandelbrot 74.6% and NBody 51.3%, DeltaBlueTon80
++1.1%, not separated, +0.2% over fifteen rounds of it alone, its
+compiles 1.0% shorter than `master`'s and its steady state level.
 
 Left open: NBody's loop temporaries in indirection vectors, until escape
 analysis

@@ -9894,10 +9894,12 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   switch stress modes and in a release build; a node 80 bytes again and
   the step starts handed only to a graph with a `Float64`; the leaf
   shim `master`'s again, the bound on the native stack the stack pointer
-  machine code stores at every leaf call. Measured again at `42409773`:
-  the geometric mean 8.30% faster, CD 23.1%, Mandelbrot 74.5% and NBody
-  51.3%; DeltaBlueTon80 0.6% and 0.9% slower over the paths, neither
-  separated, the optimizer 0.6 to 1.2% longer on its compiles.
+  machine code stores at every leaf call; a graph the builder made
+  without a float candidate paying the optimizer nothing for floats
+  (`Graph::float_candidates`). Measured at `2d5a65d4`: the geometric
+  mean 8.82% faster, CD 23.2%, Mandelbrot 74.6% and NBody 51.3%;
+  DeltaBlueTon80 +0.2 to +1.3% by the sitting, its nine compiles 1.0%
+  shorter than `master`'s and its steady state level.
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for
