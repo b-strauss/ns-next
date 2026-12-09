@@ -34,6 +34,13 @@ there. A known gap of the branch's own work never goes there.
   in-topic findings. A residual after the re-review gets one more fix
   commit, and that commit gets its own scoped re-review, until none is
   left; "When the rounds end" below says what each further round fixes.
+- **A fix that needs a choice between designs goes through
+  `making-design-decisions`** before it reaches the user: the prior art
+  read, and every earlier decision the finding leans on checked against
+  its reasons -- a finding often shows that one of them no longer holds,
+  and the options drawn only inside that decision's frame miss the one
+  that drops it. The same holds for a CI or test failure whose fix turns
+  out to be a design question.
 - **Cost is never a reason.** A fixture to regenerate, a gate to re-run, a
   long stress run, a user waiting for the pull request: none of these moves
   a finding out of "fixed now". Do not offer the user the choice of not

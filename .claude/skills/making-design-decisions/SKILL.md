@@ -1,6 +1,6 @@
 ---
 name: making-design-decisions
-description: Use when an ns-next architecture or semantics question needs an answer or a set of options for the user — how a mechanism should work, which of several designs to build, whether the specification requires something, or whether a measurement argues against a technique other engines use.
+description: Use when an ns-next architecture or semantics question needs an answer or a set of options for the user — how a mechanism should work, which of several designs to build, whether the specification requires something, or whether a measurement argues against a technique other engines use — and when a bug, a test failure, a CI failure or a review finding turns out to need a choice between designs, or shows that something an earlier decision assumed no longer holds.
 ---
 
 # Making design decisions in ns-next
@@ -44,6 +44,17 @@ principles that decide between options are in `docs/design/README.md`,
    issues of the aspect's areas too (`docs/issues/README.md`, the index):
    an option may close an open defect or make one worse, and each option
    says which.
+
+   An earlier decision -- the user's included, with its date -- binds only
+   while the reasons it was taken for still hold. For every earlier decision
+   the question leans on, find why it was taken (the design document, the
+   issue's `### Rationale`, the commit) and check those reasons against the
+   circumstances now: what the code has become since, what was measured
+   since, what a later change made untrue. Where a reason no longer holds, or
+   a later change broke a premise the decision rested on, the decision is an
+   option again: lay out the alternative to it beside the others, with its
+   costs, and say which reason fell. Where the reasons still hold, say so in
+   one line, so that the user sees the assumption was checked, not inherited.
 4. **The cost of each option**: the hot-path cost, the memory, and what it
    forecloses later (the JIT, edit-and-continue, images). Compare by the
    finished system, not by the next step's gain. Judge the reach of each
@@ -62,6 +73,7 @@ principles that decide between options are in `docs/design/README.md`,
 | "How do we stop a program from doing X" | First try arranging the shipped Newspeak classes (nesting, access control, facets); a runtime check only where the language cannot express it |
 | An option needs `unsafe` | Not an argument by itself; name the guarantee it gives up or the complexity it adds |
 | A construct or shape is rare, or absent from the tests and benchmarks | Absence from the repository is irrelevant; rarity counts only as an argument about real applications, and only for priority or a slower path, never for wrong behaviour; judge the option at the cause, for every shape of it (`solving-at-the-cause`) |
+| A defect shows that something an earlier decision assumed is no longer true | Reopen that decision as an option, rather than patching around it inside its frame; say which premise fell |
 | Asked "did you miss anything?" before finalizing | Go section by section through the documents being extended or replaced, not an impressionistic pass |
 
 ## Common mistakes
@@ -74,6 +86,9 @@ principles that decide between options are in `docs/design/README.md`,
   recommendation is worse than none. Finish steps 1–4 first.
 - **"Correct within the current model."** Worth nothing when the model itself
   deviates from the specification.
+- **An earlier decision taken as a law.** "It was decided on 2026-12-05"
+  says when, not whether it still holds; options drawn only inside an old
+  decision's frame miss the one that drops it.
 - **Settled vs. proposed.** When summarizing, list as decided only what the
   user decided; own proposals stay marked open.
 
