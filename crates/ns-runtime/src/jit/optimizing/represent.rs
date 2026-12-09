@@ -26,8 +26,8 @@ use crate::heap::Immediate;
 
 use super::Speculation;
 use super::graph::{
-    Block, BlockId, End, Graph, HeaderBinding, Node, Place, Representation, ValueDefinition,
-    ValueId, ValueKind,
+    Block, BlockId, End, Graph, HeaderBinding, KeptRegisters, Node, Place, Representation,
+    ValueDefinition, ValueId, ValueKind,
 };
 use super::liveness::{Binding, FixedPoint, TopsCache, block_order};
 use super::snapshot::SnapshotInstruction;
@@ -65,6 +65,7 @@ pub(crate) fn choose_representations(graph: &mut Graph, speculation: Speculation
         verified(graph, Stage::Chosen, "a graph without a float");
         return;
     }
+    graph.place_step_starts();
     // The leftover analysis at each block's top, read once for every
     // fixed point of the bindings the steps below ask for.
     let tops = TopsCache::default();
@@ -306,7 +307,7 @@ fn repair_walking(graph: &mut Graph, tops: &TopsCache) -> (bool, usize) {
         );
         for (position, registers) in kept {
             if let Node::Frame { kept, .. } = &mut graph.blocks[index].nodes[position] {
-                *kept = registers;
+                *kept = KeptRegisters::from_registers(registers);
             }
         }
     }
@@ -3066,7 +3067,8 @@ mod tests {
                 );
                 for (position, registers) in kept {
                     if let Node::Frame { kept, .. } = &mut graph.blocks[index].nodes[position] {
-                        *kept = registers;
+                        *kept =
+                            crate::jit::optimizing::graph::KeptRegisters::from_registers(registers);
                     }
                 }
             }
@@ -4030,6 +4032,7 @@ mod tests {
                 if !graph.holds_float64() {
                     continue;
                 }
+                graph.place_step_starts();
                 let tops = TopsCache::default();
                 loop {
                     loop {
@@ -4419,9 +4422,9 @@ mod tests {
                         destination: 3,
                         own_index: 0,
                     },
-                    reads: vec![],
+                    reads: Box::new([]),
                     written: Some(3),
-                    kept: vec![],
+                    kept: crate::jit::optimizing::graph::KeptRegisters::default(),
                 },
                 Node::FrameRead {
                     register: 3,
@@ -4872,7 +4875,7 @@ mod tests {
                     .enumerate()
                     .filter_map(move |(position, node)| match node {
                         Node::Frame { kept, .. } if !kept.is_empty() => {
-                            Some((index, position, kept.clone()))
+                            Some((index, position, kept.to_vec()))
                         }
                         _ => None,
                     })
@@ -4952,7 +4955,10 @@ mod tests {
     }
 
     /// The registers the frame node at `position` of block `index` keeps.
-    fn kept_at(graph: &mut Graph, (index, position): (usize, usize)) -> &mut Vec<u16> {
+    fn kept_at(
+        graph: &mut Graph,
+        (index, position): (usize, usize),
+    ) -> &mut crate::jit::optimizing::graph::KeptRegisters {
         match &mut graph.blocks[index].nodes[position] {
             Node::Frame { kept, .. } => kept,
             other => panic!("not a frame node: {other:?}"),
@@ -4983,7 +4989,10 @@ mod tests {
     fn the_verifier_refuses_a_register_the_node_cannot_keep() {
         let mut graph = represented(&tree_of_run(ESCAPING, "capture:"));
         let (index, _, frame, register) = tagged_before_a_frame(&graph);
-        kept_at(&mut graph, (index, frame)).push(register);
+        let kept = kept_at(&mut graph, (index, frame));
+        *kept = crate::jit::optimizing::graph::KeptRegisters::from_registers(
+            kept.iter().copied().chain([register]).collect(),
+        );
         assert_eq!(
             verify(&graph),
             Err(VerifyError::KeptAmiss {
@@ -5001,7 +5010,7 @@ mod tests {
     fn the_verifier_refuses_a_float64_across_a_frame_node_that_keeps_it_not() {
         let mut graph = represented(&tree_of_run(ACROSS_A_SEND, "accumulate:"));
         let node = first_keeping(&graph);
-        kept_at(&mut graph, node).clear();
+        *kept_at(&mut graph, node) = crate::jit::optimizing::graph::KeptRegisters::default();
         assert!(
             matches!(verify(&graph), Err(VerifyError::AcrossFrame { .. })),
             "{:?}",

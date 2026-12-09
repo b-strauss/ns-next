@@ -68,7 +68,8 @@ use crate::types::BuiltinClass;
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, LoadKind, Node, Phi, ScopeId, SizedKind, ValueId, ValueKind, tainted_at,
+    IndexedKind, KeptRegisters, LoadKind, Node, Phi, ScopeId, SizedKind, ValueId, ValueKind,
+    tainted_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -2534,6 +2535,8 @@ struct Builder<'flat> {
     /// The block each run of steps begins, by its first step.
     block_at: HashMap<usize, usize>,
     blocks: Vec<Block>,
+    /// Each step's start in the blocks, the graph's `built_step_starts`.
+    step_starts: Vec<(usize, usize, u32)>,
     live_in: Vec<RegisterSet>,
     /// For each loop head, what a pass around a loop through it may do
     /// to its registers.
@@ -2634,6 +2637,7 @@ impl<'flat> Builder<'flat> {
             shapes,
             block_at,
             blocks: Vec::with_capacity(block_count),
+            step_starts: Vec::new(),
             live_in: Vec::new(),
             loops: Vec::new(),
             exits: vec![State::default(); block_count],
@@ -2697,6 +2701,7 @@ impl<'flat> Builder<'flat> {
             .arm_applications
             .clone_from(&self.flat.arm_applications);
         graph.inlined_sites = self.flat.inlined_sites;
+        graph.built_step_starts = self.step_starts;
         Ok(graph)
     }
 
@@ -3219,9 +3224,7 @@ impl<'flat> Builder<'flat> {
             let (step_scope, program_counter) = self.flat.taint_point(index);
             if step_scope == scope {
                 let start = self.blocks[block].nodes.len();
-                self.blocks[block]
-                    .step_starts
-                    .push((start, program_counter));
+                self.step_starts.push((block, start, program_counter));
             }
             end = self.lower(block, index, &mut state, next, target);
         }
@@ -3396,7 +3399,7 @@ impl<'flat> Builder<'flat> {
                     .copied()
                     .filter(|register| own.contains(register))
                     .collect();
-                let reads = registers
+                let reads: Box<[(u16, ValueId)]> = registers
                     .into_iter()
                     .map(|register| (register, self.read(block, state, register)))
                     .collect();
@@ -3407,7 +3410,7 @@ impl<'flat> Builder<'flat> {
                     instruction: original.clone(),
                     reads,
                     written: self.written[index].first().copied(),
-                    kept: Vec::new(),
+                    kept: KeptRegisters::default(),
                 });
                 // What the instruction ran may have written any of the
                 // frame's registers by reference, or moved what a value

@@ -1169,9 +1169,9 @@ mod tests {
                         destination: 3,
                         own_index: 0,
                     },
-                    reads: vec![],
+                    reads: Box::new([]),
                     written: Some(3),
-                    kept: vec![],
+                    kept: crate::jit::optimizing::graph::KeptRegisters::default(),
                 },
             ],
             End::Return {

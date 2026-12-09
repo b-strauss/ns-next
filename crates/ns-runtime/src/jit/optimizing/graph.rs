@@ -93,6 +93,13 @@ pub(crate) struct Graph {
     /// and read by its closures from its frame words: a frame node of it
     /// keeps no register (`Node::Frame::kept`).
     pub(crate) reifying: bool,
+    /// Each step's start as the builder recorded it -- the block, the index
+    /// of the step's first node and the program counter of its taint point
+    /// -- in order, which the representations pass hands to the blocks
+    /// (`Graph::place_step_starts`, `Block::step_starts`) only for a graph
+    /// holding a `Float64`, the one whose passes read them: a graph without
+    /// one makes no list of its own for each block.
+    pub(crate) built_step_starts: Vec<(usize, usize, u32)>,
 }
 
 /// One scope of a graph, where it lies in the physical frame
@@ -361,6 +368,41 @@ pub(crate) struct Phi {
 }
 
 /// One node of a block.
+/// The registers a frame node keeps (`Node::Frame`'s `kept`), behind one
+/// thin pointer allocated only where the node keeps one: only a graph
+/// holding a `Float64` keeps any, and a wider field would widen every node
+/// of every graph, which the optimizer copies at every pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct KeptRegisters(Option<Box<KeptList>>);
+
+/// `KeptRegisters`' list, never empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeptList(Vec<u16>);
+
+impl KeptRegisters {
+    /// The registers `registers` names, none allocated for none.
+    pub(crate) fn from_registers(registers: Vec<u16>) -> Self {
+        Self((!registers.is_empty()).then(|| Box::new(KeptList(registers))))
+    }
+}
+
+impl<'a> IntoIterator for &'a KeptRegisters {
+    type Item = &'a u16;
+    type IntoIter = std::slice::Iter<'a, u16>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl std::ops::Deref for KeptRegisters {
+    type Target = [u16];
+
+    fn deref(&self) -> &[u16] {
+        self.0.as_ref().map_or(&[], |list| list.0.as_slice())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Node {
     /// The register's value as its frame word holds it: at entry, and
@@ -493,9 +535,9 @@ pub(crate) enum Node {
         scope: ScopeId,
         program_counter: u32,
         instruction: SnapshotInstruction,
-        reads: Vec<(u16, ValueId)>,
+        reads: Box<[(u16, ValueId)]>,
         written: Option<u16>,
-        kept: Vec<u16>,
+        kept: KeptRegisters,
     },
     /// The current class of an inlined scope, as a compiled call computes
     /// its callee's (`sends::send_public`): `steps` superclass steps up
@@ -1259,9 +1301,20 @@ impl Graph {
             representations_chosen: false,
             float_free: false,
             reifying: false,
+            built_step_starts: Vec::new(),
         };
         graph.find_phi_kinds();
         graph
+    }
+
+    /// Hands each step start the builder recorded to its block
+    /// (`built_step_starts`).
+    pub(crate) fn place_step_starts(&mut self) {
+        for (block, start, program_counter) in std::mem::take(&mut self.built_step_starts) {
+            self.blocks[block]
+                .step_starts
+                .push((start, program_counter));
+        }
     }
 
     /// `from_blocks`, its blocks belonging to `scopes`.
@@ -1560,4 +1613,17 @@ pub(crate) fn ended_at(
         stopped = owner.parent;
     }
     ended
+}
+
+#[cfg(test)]
+mod tests {
+    /// A node stays the size it had before frame nodes kept registers
+    /// (`KeptRegisters`): every pass copies nodes, and the 24 bytes a
+    /// `Vec` of them added to every node cost the optimizer 2 to 3% of its
+    /// time on programs that keep none.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_node_stays_the_size_the_optimizer_was_measured_at() {
+        assert_eq!(std::mem::size_of::<super::Node>(), 80);
+    }
 }
