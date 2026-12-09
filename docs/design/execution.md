@@ -14840,7 +14840,11 @@ block it eliminated, the candidates of each send it inlined a scope
 at, and the guard of a `Float`'s sends, by which the representations
 fold a `Float64`'s type-cases -- the candidates of one site that
 recorded it, or the root's receiver facts where they are a `Float`'s --
-so that the twin keeps a `Float64` wherever its copy does. The twin is never planned again: built from the copy's plan, it is
+so that the twin keeps a `Float64` wherever its copy does but across a
+frame node, which its reified frame rules out ("Numbers", decision 5):
+where the copy's repair keeps one there, the copy's poll asks a frame
+for a `Float` in a word the twin's does not, and each switch checks the
+facts of the code it enters (`switch_refusal`). The twin is never planned again: built from the copy's plan, it is
 the copy's plan and graph by construction, its polls stand where the
 copy's do and it relies on exactly what the copy relies on
 (`a_twin_compiled_from_the_kept_plan_is_its_copy_s_plan_and_polls`) --

@@ -1467,8 +1467,9 @@ mod tests {
         )
     "};
 
-    /// Two `Float` accumulators of a loop, kept unboxed across a send the
-    /// copy does not inline: the poll at the loop's head holds both.
+    /// Two `Float` accumulators of a loop that sends nothing, kept
+    /// unboxed: the poll at the loop's head holds both, in the copy and in
+    /// its twin alike.
     const FLOAT_LOOP: &str = indoc! {"
         class FloatLoop = () (
           public run = (
@@ -1493,9 +1494,13 @@ mod tests {
     /// the optimized twin compiled from that and the copy's own plan,
     /// never planned again, is the twin the whole tree compiles to, byte
     /// for byte, and lays out the copy's plan: the same scopes, arms,
-    /// polls, eliminated blocks and dependencies, and at each poll the
-    /// same words a frame entering it must hold a `Float` in -- the kept
-    /// tree keeps the guard by which a `Float64`'s type-cases fold.
+    /// polls, eliminated blocks and dependencies. At each poll a frame
+    /// entering the twin must hold a `Float` in no word the copy's does
+    /// not ask one in, and in the same words wherever the copy keeps no
+    /// `Float64` across a frame node -- the kept tree keeps the guard by
+    /// which a `Float64`'s type-cases fold, and only the repair across
+    /// frame nodes, which a twin's reified frame rules out, gives the
+    /// copy more.
     // spec: vm.machine.reify-only-in-twin
     // spec: vm.machine.switch-into-optimized-code
     #[test]
@@ -1505,7 +1510,9 @@ mod tests {
         let mut trees = super::inlining_corpus();
         trees.push(super::tree_of_run(TWO_ELIMINATED_BLOCKS, "run"));
         trees.push(super::tree_of_run(FLOAT_LOOP, "run"));
-        let (mut pruned, mut eliminated, mut float_facts) = (0_usize, 0_usize, 0_usize);
+        trees.push(super::tree_of_run(FLOAT_ACROSS_A_SEND, "scaled:"));
+        let (mut pruned, mut eliminated, mut float_facts, mut repaired) =
+            (0_usize, 0_usize, 0_usize, 0_usize);
         for tree in trees {
             let role = role_of(&tree.root);
             let (copy, copy_decisions, plan) = super::compile_tree_explained(
@@ -1589,24 +1596,23 @@ mod tests {
             // `Float64` among them, whose entry decodes it in either.
             let (twin_stands, copy_stands) = (stands(&twin), stands(&copy));
             assert_eq!(twin_stands, copy_stands);
-            // The twin, never repaired, holds a `Float64` at a poll where
-            // the copy does and asks a frame for no other: each poll's
-            // facts that a word holds a `Float` are the copy's.
-            let floats = |body: &super::emit::OptimizedBody| -> Vec<Vec<u16>> {
-                body.polls
-                    .iter()
-                    .map(|poll| {
-                        poll.facts
-                            .words
-                            .iter()
-                            .filter(|fact| fact.holds == super::metadata::Holds::Float)
-                            .map(|fact| fact.register)
-                            .collect()
-                    })
-                    .collect()
-            };
-            assert_eq!(floats(&twin), floats(&copy));
-            float_facts += floats(&copy).iter().map(Vec::len).sum::<usize>();
+            // The twin, never repaired, asks a frame for a `Float` only in
+            // a word the copy asks one in; where the copy's repair kept no
+            // `Float64` across a frame node, in every such word. Each body's
+            // switch checks its own poll's facts (`switch_refusal`).
+            let (twin_floats, copy_floats) = (poll_floats(&twin), poll_floats(&copy));
+            for (twin_words, copy_words) in twin_floats.iter().zip(&copy_floats) {
+                assert!(
+                    twin_words.iter().all(|word| copy_words.contains(word)),
+                    "{twin_floats:?} against {copy_floats:?}"
+                );
+            }
+            if keeps_none_across_frames(&tree, &plan) {
+                assert_eq!(twin_floats, copy_floats);
+            } else if twin_floats != copy_floats {
+                repaired += 1;
+            }
+            float_facts += twin_floats.iter().map(Vec::len).sum::<usize>();
             assert_eq!(twin.scopes, copy.scopes);
             assert_eq!(twin.eliminated, copy.eliminated);
             assert_eq!(twin.relied_on, copy.relied_on);
@@ -1619,7 +1625,68 @@ mod tests {
         assert!(eliminated >= 2, "{eliminated} eliminated blocks kept");
         assert!(
             float_facts >= 2,
-            "{float_facts} words of a poll hold a Float"
+            "{float_facts} words of a twin's poll hold a Float"
         );
+        assert!(
+            repaired > 0,
+            "a copy's repair asks a poll for a Float its twin does not"
+        );
+    }
+
+    /// A `Float` a loop computes from its parameter and keeps across a
+    /// send of a nested class's accessor, which no copy inlines: the copy
+    /// keeps it unboxed across the send, and its poll at the loop's head
+    /// asks a frame for a `Float` in its word; the twin, whose reified
+    /// frame a block may write through, reads it from its frame word
+    /// after the send, its loop's phi tagged, and asks for none. Both
+    /// test the parameter alike, so that both rely on the same.
+    const FLOAT_ACROSS_A_SEND: &str = indoc! {"
+        class FloatAcrossASend = () (
+          class Counter = () ()
+          public run = (
+            ^self scaled: 0.5
+          )
+          public scaled: scale = (
+            | sum ::= 0.0. index ::= 1. |
+            [index <= 100] whileTrue: [
+              sum:: scale * 2.0.
+              Counter.
+              index:: index + 1].
+            ^sum
+          )
+        )
+    "};
+
+    /// Each poll of `body`'s, the words a frame entering it must hold a
+    /// `Float` in.
+    fn poll_floats(body: &super::emit::OptimizedBody) -> Vec<Vec<u16>> {
+        body.polls
+            .iter()
+            .map(|poll| {
+                poll.facts
+                    .words
+                    .iter()
+                    .filter(|fact| fact.holds == super::metadata::Holds::Float)
+                    .map(|fact| fact.register)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Whether the copy `plan` lays out of `tree` keeps no `Float64` across
+    /// a frame node: no frame node of its represented graph keeps one.
+    fn keeps_none_across_frames(
+        tree: &super::tree::SnapshotTree,
+        plan: &super::plan::InliningPlan,
+    ) -> bool {
+        let mut graph =
+            super::build::build_inlined_copy(tree, plan, super::Speculation::Traps, false);
+        super::represent::choose_representations(&mut graph, super::Speculation::Traps);
+        graph.blocks.iter().all(|block| {
+            block.nodes.iter().all(|node| match node {
+                super::graph::Node::Frame { kept, .. } => kept.is_empty(),
+                _ => true,
+            })
+        })
     }
 }
