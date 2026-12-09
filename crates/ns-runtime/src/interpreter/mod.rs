@@ -848,7 +848,8 @@ impl Interpreter {
             #[cfg(debug_assertions)]
             stress_suspend: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_SUSPEND"),
             #[cfg(debug_assertions)]
-            stress_zone: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_ZONE"),
+            stress_zone: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_ZONE")
+                .map(|schedule| schedule.with_pacing(safepoint::Pacing::CODE_ZONE)),
             #[cfg(debug_assertions)]
             stress_pause: safepoint::StressSchedule::from_env("NS_NEXT_STRESS_PAUSE"),
             #[cfg(debug_assertions)]

@@ -1172,6 +1172,44 @@ safepoint, and a run that makes no send and closes no loop — a host's send of
 `answer = ( ^42 )` — passes none, so a test made only of such runs is not
 moved at all.
 
+**Each paced mode is fed what its firing costs.** The collect, suspend,
+pause and step stress modes take `Pacing::STANDARD`, floor and budget
+1,000, fed the traced size, the pause and the step stress modes' with the
+stack's words counted eight times more (`PAUSE_STACK_WEIGHT`). The zone
+stress mode ([execution.md](execution.md), "The code zone") is fed what a
+compaction walks instead (`code_zone_size`): every cell -- each site's,
+each polymorphic block slot's and each global row, which it remaps and a
+debug build's check verifies after it -- and every body the zone records,
+which it marks, plans and slides or frees (`World::code_zone_work`), each
+counted four traced units (`CODE_ZONE_WEIGHT`), and the stack's words once
+each, since it walks every activation for the bodies they run. Its pacing,
+`Pacing::CODE_ZONE`, fires at every safepoint up to 2,000 cells and bodies,
+weighted, and spends `STANDARD`'s budget above it. Decided with the user
+on 2026-12-09: the traced size had stood in for the program's size, and
+the generated number differentials (`tests/number_differential.rs`), 342
+KB of source under a 4 KiB eden, broke that premise -- heavy in code,
+light in heap, their traced size stayed at the floor, so the mode
+compacted at nearly every safepoint: 836,183 compactions and 240 s in the
+arithmetic test alone, 43 % of it the check walking every cell, 32 % the
+recompiles of the copies each compaction freed, whose compiles ask for
+the next safepoint, where the schedule compacted again. Fed its own work,
+the same test compacts about 57,000 times in 21 s, and the four generated
+tests take 26 s on four threads. The weight is measured in a debug build
+on those tests, as `PAUSE_STACK_WEIGHT` was: a firing costs 16 to 29 ns
+per cell and body -- the compaction itself 11 to 15, the rest the
+recompiles and the safepoints they ask for -- and a move of the same
+program 8 to 9 ns per traced unit, 13 counting what follows it, so 1.2 to
+3.3 times; the budget bounds each safepoint's work, so the weight takes
+the costliest ratio, rounded up. The compaction's walk of the stack costs
+1.6 ns a word, below a move's per unit, so a word counts once; without
+it, a recursion a million words deep compacts at every safepoint. The
+floor's 2,000 lies above the global cache's 1,024 rows and a small
+program's sites and bodies: over the goldens, 677 of the 701 that compact
+do so at every safepoint, where the traced size under `STANDARD` held
+615 so, and of the other 24, 23 recurse a million words deep. No second
+rule spares the safepoints a compaction's own recompiles ask for: the
+schedule fed the compaction's cost already bounds that loop.
+
 What it costs is time. The whole suite, test binaries already built, takes
 190.3 s under the variable against 13.1 s without it, measured at 691 tests
 either way (2026-09-14, after step 2c). Almost

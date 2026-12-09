@@ -17994,9 +17994,12 @@ that make everything that grows reclaimable (plan
   `freed_bodies`, `moved_bytes`), and `Interpreter::table_sizes` the
   bytes, bodies and return sites the zone holds.
 - **A stress mode** (`NS_NEXT_STRESS_ZONE`, debug builds) compacts at
-  the safepoints its schedule picks (`StressSchedule`, beside the collect
-  stress mode's), freeing every body that is not active
-  (`zone::Freeing::EveryInactiveBody`) -- every other one keeping each
+  the safepoints its schedule picks (`StressSchedule`, paced by
+  `Pacing::CODE_ZONE` on what a compaction walks -- the cells, the
+  bodies and the stack -- rather than the traced size:
+  [memory.md](memory.md), "The move stress mode"), freeing every body
+  that is not active (`zone::Freeing::EveryInactiveBody`) -- every
+  other one keeping each
   body that has optimized code, which it slides with the rest -- so
   every golden runs with its bodies freed, compiled again and moved;
   like the exit stress mode, it forces the JIT on.

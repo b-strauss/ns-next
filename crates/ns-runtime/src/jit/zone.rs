@@ -305,6 +305,15 @@ impl JitState {
             .collect()
     }
 
+    /// How many bodies the zone records -- lean bodies, twins, optimized
+    /// copies and their twins, freed ones not yet reclaimed among them --
+    /// each of which a compaction marks, plans and slides or reclaims: the
+    /// zone stress mode's schedule is fed it (`World::code_zone_work`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn body_count(&self) -> usize {
+        self.bodies.len()
+    }
+
     /// Every live body that has optimized code here: what the zone stress
     /// mode's sparing compaction keeps (`compact_code_zone_for_stress`).
     #[cfg(debug_assertions)]

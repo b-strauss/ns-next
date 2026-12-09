@@ -285,6 +285,15 @@ impl World {
         self.mutator.heap.traced_size()
     }
 
+    /// What a compaction of the code zone walks, unweighted: every cell,
+    /// which it remaps and a debug build's check verifies after it, and
+    /// every body the zone records, which it marks, plans and slides or
+    /// reclaims (`InlineCaches::cell_count`, `JitState::body_count`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn code_zone_work(&self) -> usize {
+        self.mutator.caches.cell_count() + self.mutator.jit.body_count()
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn move_epoch(&self) -> u32 {
         self.mutator.heap.move_epoch()

@@ -307,10 +307,17 @@ impl Interpreter {
             // The zone stress mode's compaction, which frees every body no
             // activation runs -- every other one sparing each body that has
             // optimized code, which it slides and remaps with the rest:
-            // it reads the stack, which it leaves as it finds it.
-            let traced_size = self.world.traced_size();
+            // it reads the stack, which it leaves as it finds it. Its
+            // schedule is fed what a compaction walks, never the traced
+            // size: a program heavy in code and light in heap would
+            // otherwise compact at nearly every safepoint, each compaction
+            // costing its code (`code_zone_size`).
+            let zone_size = code_zone_size(
+                self.world.code_zone_work(),
+                self.enter(|mutator| mutator.heap.activation_stack_top()),
+            );
             if let Some(due) = self.stress_zone.as_mut().map(|stress| {
-                let due = stress.due(traced_size);
+                let due = stress.due(zone_size);
                 (due, stress.fired % 2 == 0)
             }) {
                 if let (true, spare_optimized) = due {
@@ -522,9 +529,11 @@ pub(crate) fn global_cache_entries_from_env() -> Option<usize> {
 /// the safepoints since the schedule last fired reach the size over
 /// `budget`, rounded up -- about `budget` units of work per safepoint on
 /// average. A mode's work at a firing is proportional to the traced size
-/// (a move, a collection's compaction, the remembered set's verification)
-/// or to the stack (a stop's reading), so firing at literally every
-/// safepoint is quadratic in a deep recursion; pacing by size is what a
+/// (a move, a collection's compaction, the remembered set's verification),
+/// to the stack (a stop's reading) or to the program's code (a compaction
+/// of the code zone), and each schedule is fed the size its firing costs,
+/// in the traced size's unit: firing at literally every safepoint is
+/// quadratic in a deep recursion or a long program; pacing by size is what a
 /// real collector's allocation-driven trigger does. Fixed-frequency
 /// stress modes (HotSpot's `ScavengeALotInterval`, SpiderMonkey's
 /// `JS_GC_ZEAL` frequency) would take coverage from small programs to spare
@@ -553,13 +562,24 @@ impl Pacing {
         budget: 250,
     };
 
-    /// Every other paced mode's -- the collect, suspend, zone, pause and
-    /// step stress modes': floor and budget alike, 1,000. The zone stress
-    /// mode must not take the move's floor: its compaction costs the
-    /// cells' and the bodies' count, not the traced size, and a loop that
-    /// allocates nothing would compact at every one of its safepoints.
+    /// Every other paced mode's but the zone stress mode's -- the collect,
+    /// suspend, pause and step stress modes': floor and budget alike,
+    /// 1,000.
     pub(crate) const STANDARD: Pacing = Pacing {
         floor: 1_000,
+        budget: 1_000,
+    };
+
+    /// The zone stress mode's, fed what a compaction walks
+    /// (`code_zone_size`): every safepoint up to 2,000 cells and bodies,
+    /// weighted, which the global cache's 1,024 rows and a small program's
+    /// sites, bodies and stack stay within, and above it `STANDARD`'s
+    /// budget. Measured over the goldens, 677 of the 701 that compact stay
+    /// within it at every safepoint, where the traced size's floor of
+    /// `STANDARD` held 615: of the other 24, 23 recurse a million stack
+    /// words deep and one reaches 8,413.
+    pub(crate) const CODE_ZONE: Pacing = Pacing {
+        floor: 2_000 * CODE_ZONE_WEIGHT,
         budget: 1_000,
     };
 
@@ -578,6 +598,19 @@ impl Pacing {
 #[cfg(debug_assertions)]
 pub(crate) const PAUSE_STACK_WEIGHT: usize = 8;
 
+/// How many traced units the zone stress mode's schedule counts each cell
+/// and each body a compaction walks (`World::code_zone_work`,
+/// `Pacing::CODE_ZONE`). Measured in a debug build on the generated number
+/// differentials, the programs heavy in code and light in heap this pacing
+/// is for: a firing costs 16 to 29 ns per cell and body -- the compaction
+/// itself 11 to 15, the rest the recompiles of the bodies it freed and the
+/// safepoints they ask for -- where a move of the same program costs 8 to 9
+/// ns per traced unit, 13 counting what follows it: 1.2 to 3.3 times. The
+/// budget bounds each safepoint's work, so the weight takes the costliest
+/// program's ratio, rounded up.
+#[cfg(debug_assertions)]
+pub(crate) const CODE_ZONE_WEIGHT: usize = 4;
+
 /// The size a schedule of stops is fed: the traced size, with the stack's
 /// `stack_words` counted `weight` times more, since every stop reads the
 /// whole stack -- the pause stress mode's (`PAUSE_STACK_WEIGHT`) and the
@@ -587,6 +620,21 @@ pub(crate) const PAUSE_STACK_WEIGHT: usize = 8;
 #[cfg(debug_assertions)]
 pub(crate) fn size_with_stack(traced_size: usize, stack_words: usize, weight: usize) -> usize {
     traced_size.saturating_add(weight.saturating_mul(stack_words))
+}
+
+/// The size the zone stress mode's schedule is fed: the cells and bodies a
+/// compaction walks (`World::code_zone_work`), each `CODE_ZONE_WEIGHT`
+/// traced units, and the stack's `stack_words` once each, as the traced
+/// size counts them, since the compaction walks every activation to keep
+/// the bodies they run -- measured at 1.6 ns per stack word in a debug
+/// build, below a move's cost per traced unit. Without the stack a deep
+/// recursion would compact at every safepoint, each compaction walking
+/// all of it.
+#[cfg(debug_assertions)]
+pub(crate) fn code_zone_size(code_zone_work: usize, stack_words: usize) -> usize {
+    code_zone_work
+        .saturating_mul(CODE_ZONE_WEIGHT)
+        .saturating_add(stack_words)
 }
 
 /// The move stress mode's schedule, paced by `Pacing::HEAP_WALK`.
@@ -625,7 +673,9 @@ impl StressMoves {
 /// pause and the step stress modes, each by its `Pacing`: the scavenge
 /// stress mode's `Pacing::HEAP_WALK`, since the walk of the old space that
 /// verifies the remembered set before each scavenge is proportional to the
-/// traced size as a move is, and the others' `Pacing::STANDARD`.
+/// traced size as a move is, the zone stress mode's `Pacing::CODE_ZONE`,
+/// fed what a compaction walks rather than the traced size, and the
+/// others' `Pacing::STANDARD`.
 #[cfg(debug_assertions)]
 pub(crate) struct StressSchedule {
     pacing: Pacing,
@@ -866,7 +916,7 @@ impl Interpreter {
     /// For tests. Keeps the safepoint request set while any other stress
     /// mode is on (`hold_safepoints_for_stress`).
     pub fn set_stress_zone(&mut self, enabled: bool) {
-        self.stress_zone = enabled.then(StressSchedule::default);
+        self.stress_zone = enabled.then(|| StressSchedule::paced(Pacing::CODE_ZONE));
         self.shrink_pairs_for_stress();
         self.hold_safepoints_for_stress();
     }
@@ -1094,6 +1144,26 @@ mod tests {
         assert_eq!((heap_walk.fired, standard.fired), (10, 5));
         let mut standard = StressSchedule::default();
         assert!((0..10).all(|_| standard.due(Pacing::STANDARD.floor)));
+    }
+
+    /// The zone stress mode's schedule is fed its cells and bodies,
+    /// weighted, and its stack: a small program's, within 2,000 cells and
+    /// bodies, compacts at every safepoint, and a program of 10,000, heavy
+    /// in code however little it allocates, or one as deep in recursion,
+    /// once per its size over the budget.
+    #[test]
+    fn the_zone_schedule_is_paced_by_what_a_compaction_walks() {
+        let small = code_zone_size(2_000, 0);
+        assert_eq!(small, 2_000 * CODE_ZONE_WEIGHT);
+        let mut schedule = StressSchedule::paced(Pacing::CODE_ZONE);
+        assert!((0..10).all(|_| schedule.due(small)));
+        for size in [code_zone_size(10_000, 0), code_zone_size(1_000, 100_000)] {
+            let mut schedule = StressSchedule::paced(Pacing::CODE_ZONE);
+            let safepoints = size.div_ceil(Pacing::CODE_ZONE.budget);
+            let fired = (0..2 * safepoints).filter(|_| schedule.due(size)).count();
+            assert_eq!(fired, 2);
+        }
+        assert_eq!(code_zone_size(usize::MAX, 1), usize::MAX);
     }
 
     /// A stop's schedule is fed the stack's words, weighted, beside the
