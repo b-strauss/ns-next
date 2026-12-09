@@ -3642,10 +3642,13 @@ fn an_optimizing_compile_s_internal_failure_refuses_the_copy() {
     let resolved = crate::resolve(module, SUMMING.into(), SourceOrigin::File("test.ns".into()))
         .unwrap_or_else(|_| panic!("the module resolves"));
     let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    // Under the suspend stress mode the run compiles no body at all, so no
+    // optimizing compile could fail; the test is about the refusal.
     #[cfg(debug_assertions)]
     {
         interpreter.set_stress_breakpoints(false);
         interpreter.set_stress_step(false);
+        interpreter.set_stress_suspend(false);
     }
     interpreter.set_jit_enabled(true);
     interpreter.set_optimization_budget(5_000);
