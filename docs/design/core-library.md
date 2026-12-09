@@ -1702,6 +1702,10 @@ way (`r[vm.heap.number-one-representation]`,
 [execution.md](execution.md), "The optimizing JIT", "Numbers", decision
 7; pinned by `goldens/library/number/float/nan_payload_is_canonical`).
 
+Open: [issue 419](../issues/0419-a-float-s-transcendental-functions-answer-per-platform.md)
+`sin`, `ln`, `raisedTo:` and the other transcendental functions answer
+the platform's C library's last bit, so the platforms differ.
+
 **This is a library question, which the specification leaves open.** The
 specification mentions `Number` exactly twice -- §3.1.1, listing it among
 the value objects, and §5.1.1, on non-integral *literals* -- and fixes no
