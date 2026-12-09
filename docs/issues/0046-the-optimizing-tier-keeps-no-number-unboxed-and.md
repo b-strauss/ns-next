@@ -6,7 +6,7 @@ priority: P2
 status: closed
 opened: 2026-11-05
 closed: 2026-12-08
-resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.6%, NBody 51.2% and CD 23.1% faster, the geometric mean 8.78% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
+resolution: "Closed by the branch feature/numbers-unboxed: optimized code keeps a `Float` unboxed, a `Float64` in a float register between interrupt points and in the frame's raw area on the native stack across them, its tagged word kept as its shadow and the exit boxing the rest into the frame words; Mandelbrot 74.6%, NBody 51.4% and CD 22.9% faster, the geometric mean 8.91% (execution.md, \"Numbers\", \"What unboxed floats moved\")"
 origin: "Road step 9's design, with the user on 2026-11-04 and 2026-11-05 (execution.md, \"Planned: the optimizing JIT\")"
 related: [49, 50, 75, 76]
 ---
@@ -128,7 +128,7 @@ HotSpot's raw spills through its oop maps -- cited above.
 
 ### Resolution
 
-Built on the branch `feature/numbers-unboxed`, `d74eb805` to `5d304e77`,
+Built on the branch `feature/numbers-unboxed`, `d74eb805` to `6ab2b5d3`,
 to the eight decisions of [execution.md](../design/execution.md), "The
 optimizing JIT", "Numbers", which describes it:
 
@@ -219,11 +219,17 @@ fixed. An internal failure of an optimizing compile refuses the copy in
 a release build and stops a debug build
 (`r[vm.machine.internal-failure-refuses]`), and
 `native_stack::machine_word` reads only between the leaf shim's marker
-and the entry's. Measured again at `5d304e77`, three builds a side, ten
-rounds: the geometric mean 8.78% faster, CD 23.1%, Mandelbrot 74.6% and
-NBody 51.2%, no row separated slower; over 24 binaries a side at eight
-path lengths, 9.10% faster, DeltaBlueTon80 0.5% slower with its
-interval across zero, its optimizer's time.
+and the entry's. The re-review found an inlined scope's `Float`
+receiver kept raw across a frame node whose template reads it from the
+header, and a loop entry's copy that left a register without the word
+it decoded; both fixed, a frame node never keeping a header binding of
+its scope and such a copy storing the word. Measured again at
+`6ab2b5d3`, three builds a side, ten rounds: the geometric mean 8.91%
+faster, CD 22.9%, Mandelbrot 74.6% and NBody 51.4%, DeltaBlueTon80 and
+Storage separated slower by their builds with their intervals across
+zero; over 24 binaries a side at eight path lengths, 8.81% faster,
+nothing separated slower, DeltaBlueTon80 1.0% slower with its interval
+just past zero, its optimizer's time.
 
 Left open: NBody's loop temporaries in indirection vectors, until escape
 analysis

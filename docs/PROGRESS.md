@@ -9874,9 +9874,21 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   (`vm.machine.internal-failure-refuses`), which the release checks hold
   to none by panicking under `NS_NEXT_INTERNAL_FAILURES_PANIC`; and
   `native_stack::machine_word` bounded by the leaf shim's marker, one
-  store into the entry block. Measured again at `5d304e77`: the geometric
-  mean 8.78% faster, CD 23.1%, Mandelbrot 74.6% and NBody 51.2%, nothing
-  separated slower; over the executable's path, 9.10% faster.
+  store into the entry block.
+- **The re-review's fixes**: a frame node of an inlined scope never keeps
+  the scope's receiver or current class raw, which its template reads
+  from the header (`represent::keeps`); a copy of a loop entry's
+  decoding into a register bound to its word not yet written back
+  stores that word as the shadow (`liveness::stored_shadow`); a
+  release build refuses at the checks it makes, the allocation's replay
+  a debug build's alone for its 15 to 19% of the optimizer's time.
+  Measured again at `6ab2b5d3`: the geometric mean 8.91% faster, CD
+  22.9%, Mandelbrot 74.6% and NBody 51.4%; DeltaBlueTon80 1.5% and
+  Storage 2.9% separated slower in the ten rounds by their builds, their
+  intervals across zero, and nothing separated slower over the
+  executable's path, 8.81% faster, DeltaBlueTon80 and Json 1.0% slower
+  with their builds overlapping -- the optimizer's time, older than the
+  re-review's fixes, which moved neither.
 - **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
   a value past a fast path's merge with its taken fallback, CD's
   `index * 3.0` -- the batch's seventh task, dropped with the user for
