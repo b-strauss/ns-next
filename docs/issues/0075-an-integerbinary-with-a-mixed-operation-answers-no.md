@@ -148,7 +148,14 @@ known so far:
   go: stage 5's final review found the allocator aborting when more
   taggings (`Node::FloatToTagged`), bound to none, were live at once than
   there are general registers (nine float accumulators answered as an
-  array), fixed on the branch before its merge. A graph with stack maps
+  array), fixed on the branch before its merge: such a value waits in a
+  raw slot of its own (`Move::StoreWordRaw`, `Move::LoadWordRaw`), which
+  holds it only between two interrupt points, since the collector never
+  reads the raw area. A frame-bound graph could spill across an
+  interrupt point too without a map: traced spill slots, tagged frame
+  words above the interpreter's registers, which the collector traces as
+  it traces the registers and an exit leaves behind as dead. A graph
+  with stack maps
   spills any tagged value to a slot of its own the map describes. Neither
   may recompute a tagging in place of a spill: a new box is another
   object, which `==` and a `WeakArray` see -- the reason the shadow
