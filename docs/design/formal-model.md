@@ -208,12 +208,12 @@ executable `lake exe generate-lexical --random <count> --seed <seed>
 --exhaustive <length> <out-dir>`, `xtask/src/generated_texts.rs`), in
 three families. Random sequences of *atoms* -- a token, a run of
 whitespace or a comment, each spelled concretely -- drawn with
-Plausible's `Gen` from a catalogue of 116 that holds every kind of token
+Plausible's `Gen` from a catalogue of 123 that holds every kind of token
 the book names, every punctuation token, the reserved words and the
 words with tokens of their own, whitespace of each of the book's five
 characters, a carriage return and a line feed together among them,
-block, nested, metadata and line comments, characters outside ASCII in
-strings and comments, and the near
+block, nested, metadata and line comments, characters outside ASCII of
+two, three and four bytes in strings and comments, and the near
 ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `"""`, `'it''s'` and
 `(*)*)`; each atom states by a boundary which first characters may
 follow it without changing how it is read, and `arrange` puts a space, a
@@ -224,21 +224,23 @@ prints as a text `lex` reads back into exactly its pieces
 (`lex_print_arranged`, `GenerateProofs.lean`, on each atom read as
 itself before whatever its boundary allows, `GenerateSteps.lean`), so a
 failed comparison is never the generator's fault. Beside each random
-text stand four near misses, about which nothing is claimed: a
+text stand six near misses, about which nothing is claimed: a
 character deleted, doubled or swapped at a boundary between two atoms,
-and a reserved word where a name stands. And every text up to a length
+a reserved word where a name stands, and a `$` and a byte-order mark
+inserted at a boundary -- the characters no rule reads that the
+exhaustive alphabet leaves out. And every text up to a length
 over a reduced alphabet of 27 characters, one for each class the
 lexical rules tell apart (`reducedAlphabet`, each justified in its
 comment): `a`, `z`, `A`, `1`, `9`, `0`, `r`, `e`, `_`, `:`, `=`, `-`, `+`,
 `<`, `>`, `|`, `/`, `*`, `(`, `)`, `'`, `"`, `#`, `.`, a space, a line feed
 and `é`. The gate draws 10,000 random texts from a seed fresh at every
 run, which its log prints and `NS_NEXT_LEXICAL_SEED` repeats, writes
-every text of up to four characters -- 601,881 files with the near
+every text of up to four characters -- 621,881 files with the near
 misses, into `target/formal-model/generated/` -- and compares them as it
 compares the sources, the dumps run in parallel, in about 90 seconds on
 the development machine. The plugin's lexer comparison reads a fixed set
 of them, 1,000 random texts from seed 417 and every text of up to three
-characters, 25,440 files in
+characters, 27,440 files in
 `editors/jetbrains/src/test/resources/generated-lexer-inputs/`, which the
 gate writes again and requires byte for byte, so that Gradle needs no
 Lean; `.gitattributes` keeps their bytes and no formatter or formatting

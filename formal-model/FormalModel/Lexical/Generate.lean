@@ -216,14 +216,18 @@ def stringAtoms : List Atom :=
     tokenAtom .singleQuotedString "'a'" .singleQuoted,
     tokenAtom .singleQuotedString "'it''s'" .singleQuoted,
     tokenAtom .singleQuotedString "'é'" .singleQuoted,
+    tokenAtom .singleQuotedString "'€'" .singleQuoted,
+    tokenAtom .singleQuotedString "'𝔸é'" .singleQuoted,
     tokenAtom .singleQuotedString "'(* \" '" .singleQuoted,
     tokenAtom .doubleQuotedString "\"\"" .emptyDoubleQuoted,
     tokenAtom .doubleQuotedString "\"a\"" .anything,
     tokenAtom .doubleQuotedString "\"\"\"" .anything,
     tokenAtom .doubleQuotedString "\"ab\"" .anything,
     tokenAtom .doubleQuotedString "\"é\"" .anything,
+    tokenAtom .doubleQuotedString "\"€𝔸\"" .anything,
     tokenAtom .doubleQuotedString "\"'\"" .anything,
-    tokenAtom .symbol "#'x y'" .singleQuoted, tokenAtom .symbol "#''" .singleQuoted]
+    tokenAtom .symbol "#'x y'" .singleQuoted, tokenAtom .symbol "#''" .singleQuoted,
+    tokenAtom .symbol "#'€𝔸'" .singleQuoted]
 
 /-- Whitespace of each of the book's five characters, a carriage return
 and a line feed together among them. -/
@@ -235,9 +239,11 @@ def whitespaceAtoms : List Atom :=
 def commentAtoms : List Atom :=
   [commentAtom false "(**)", commentAtom false "(* x *)", commentAtom false "(*(**)*)",
     commentAtom true "(* :tag: x *)", commentAtom true "(*:module: a*)",
-    commentAtom false "(*é*)", commentAtom false "(* ' \" *)", commentAtom false "(*)*)",
+    commentAtom false "(*é*)", commentAtom false "(* € *)", commentAtom false "(*𝔸*)",
+    commentAtom false "(* ' \" *)", commentAtom false "(*)*)",
     commentAtom false "(* ** *)", lineCommentAtom "///", lineCommentAtom "/// x",
-    lineCommentAtom "////", lineCommentAtom "/// é", lineCommentAtom "///(*"]
+    lineCommentAtom "////", lineCommentAtom "/// é", lineCommentAtom "/// €𝔸",
+    lineCommentAtom "///(*"]
 
 /-- Every atom a generated sequence is drawn from. -/
 def catalogue : List Atom :=
@@ -361,6 +367,10 @@ def doubleAt (characters : List Char) (index : Nat) : List Char :=
   | some character => characters.insertIdx index character
   | none => characters
 
+/-- The characters with `character` inserted before the one at `index`. -/
+def insertAt (characters : List Char) (index : Nat) (character : Char) : List Char :=
+  characters.insertIdx index character
+
 /-- The characters with the ones at `index` and after it swapped. -/
 def swapAt (characters : List Char) (index : Nat) : List Char :=
   match characters[index]?, characters[index + 1]? with
@@ -386,7 +396,8 @@ def isName (atom : Atom) : Bool :=
 
 /-- One near miss of a printed sequence, its file's suffix and its text:
 a character deleted, doubled or swapped at a boundary between two atoms,
-or a reserved word in place of a name. -/
+a reserved word in place of a name, or a character no rule reads -- `$`
+or a byte-order mark -- inserted between two atoms. -/
 structure Mutation where
   name : String
   text : List Char
@@ -403,7 +414,19 @@ def drawOffset (atoms : List Atom) : Gen Nat := do
     let before ← Gen.chooseNatLt 0 2 (by decide)
     return if before.val == 1 && boundary > 0 then boundary - 1 else min boundary (total - 1)
 
-/-- The near misses of one sequence, each drawn afresh. -/
+/-- A boundary drawn among a sequence's, or the text's start where it has
+none: the offset an insertion acts at. -/
+def drawBoundary (atoms : List Atom) : Gen Nat := do
+  match boundaries atoms with
+  | [] => return 0
+  | first :: others =>
+    let index ← Gen.chooseNatLt 0 (others.length + 1) (by omega)
+    return (first :: others).getD index.val first
+
+/-- The near misses of one sequence, each drawn afresh. The inserted
+characters are the ones the exhaustive alphabet leaves out: `$`, an
+ASCII character outside every token, and the byte-order mark, three
+bytes in UTF-8 that only a source's start could treat apart. -/
 def mutations (atoms : List Atom) : Gen (List Mutation) := do
   let characters := spellingOf atoms
   let deleted ← drawOffset atoms
@@ -418,8 +441,12 @@ def mutations (atoms : List Atom) : Gen (List Mutation) := do
       let target := ((first :: others).getD chosen.val first).2
       pure (spellingOf (atoms.mapIdx fun index atom =>
         if index == target then withName word atom else atom))
+  let dollar ← drawBoundary atoms
+  let byteOrderMark ← drawBoundary atoms
   return [⟨"deleted", deleteAt characters deleted⟩, ⟨"doubled", doubleAt characters doubled⟩,
-    ⟨"swapped", swapAt characters swapped⟩, ⟨"reserved", reserved⟩]
+    ⟨"swapped", swapAt characters swapped⟩, ⟨"reserved", reserved⟩,
+    ⟨"dollar", insertAt characters dollar '$'⟩,
+    ⟨"byte-order-mark", insertAt characters byteOrderMark '\uFEFF'⟩]
 
 /-- A random text and its near misses: the printed sequence, then each
 mutation. -/

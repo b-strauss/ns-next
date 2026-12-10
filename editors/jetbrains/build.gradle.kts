@@ -130,7 +130,7 @@ val TRACED_RUN_END_TO_END_TEST = "io.github.bstrauss.newspeak.devtool.TracedRunE
 
 // The generated lexer inputs are read from the checkout by
 // `LexerComparisonTest`, never as classpath resources: copied, their
-// 25,440 files would join the classpath of every test task, so that a
+// 27,440 files would join the classpath of every test task, so that a
 // change to the set reran the tests that cannot read it.
 tasks.processTestResources {
     exclude("generated-lexer-inputs/**")

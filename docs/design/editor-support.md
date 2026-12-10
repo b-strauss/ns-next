@@ -2262,8 +2262,8 @@ The server's own tests are described under its section, above ("Testing").
   and over the texts no source has: the formal model's lexical fixtures
   (`formal-model/fixtures/lexical/`) and the generated set
   (`src/test/resources/generated-lexer-inputs/`), 1,000 random sequences
-  of tokens with four near misses each and every text of up to three
-  characters over the reduced alphabet, 25,440 files the formal model's
+  of tokens with six near misses each and every text of up to three
+  characters over the reduced alphabet, 27,440 files the formal model's
   `generate-lexical` writes and its gate checks current
   (`formal-model.md`, "The differential run"), so that Gradle needs no
   Lean: kind and span of every token must agree, the tokens of a refused

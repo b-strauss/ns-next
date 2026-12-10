@@ -244,7 +244,7 @@ mod tests {
             .iter()
             .filter(|name| name.starts_with("exhaustive/"))
             .count();
-        assert_eq!(random as u64, PLUGIN_RANDOM_TEXTS * 5);
+        assert_eq!(random as u64, PLUGIN_RANDOM_TEXTS * 7);
         // Every text of up to three characters over 27: 1 + 27 + 27² + 27³.
         assert_eq!(exhaustive, 1 + 27 + 729 + 19_683);
         assert_eq!(names.len(), random + exhaustive);
