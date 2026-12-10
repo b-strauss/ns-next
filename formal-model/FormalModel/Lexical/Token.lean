@@ -99,6 +99,49 @@ inductive TokenKind where
   | endOfInput
   deriving DecidableEq, Repr
 
+/-- The name of a token kind: its constructor's, spelled as written
+here. The lexer's runner prints a token's kind under it, and the
+differential tests' projection names a kind by it, so a spelling is
+changed only together with theirs. -/
+def TokenKind.name : TokenKind → String
+  | .identifier => "identifier"
+  | .keyword => "keyword"
+  | .setterKeyword => "setterKeyword"
+  | .binarySelector => "binarySelector"
+  | .classWord => "classWord"
+  | .publicWord => "publicWord"
+  | .protectedWord => "protectedWord"
+  | .privateWord => "privateWord"
+  | .leftParenthesis => "leftParenthesis"
+  | .rightParenthesis => "rightParenthesis"
+  | .leftBracket => "leftBracket"
+  | .rightBracket => "rightBracket"
+  | .leftBrace => "leftBrace"
+  | .rightBrace => "rightBrace"
+  | .caret => "caret"
+  | .dot => "dot"
+  | .semicolon => "semicolon"
+  | .colon => "colon"
+  | .bar => "bar"
+  | .doubleBar => "doubleBar"
+  | .equals => "equals"
+  | .lessThan => "lessThan"
+  | .greaterThan => "greaterThan"
+  | .colonColonEquals => "colonColonEquals"
+  | .mixinOperator => "mixinOperator"
+  | .eventualSendOperator => "eventualSendOperator"
+  | .decimalNumber => "decimalNumber"
+  | .radixNumber => "radixNumber"
+  | .singleQuotedString => "singleQuotedString"
+  | .doubleQuotedString => "doubleQuotedString"
+  | .symbol => "symbol"
+  | .endOfInput => "endOfInput"
+
+/-- No two kinds share a name, so a name read back names its kind. -/
+theorem TokenKind.name_injective {kind other : TokenKind} (same : kind.name = other.name) :
+    kind = other := by
+  cases kind <;> cases other <;> first | rfl | (simp [TokenKind.name] at same)
+
 /-- A token: its kind, the UTF-8 byte offsets of its first byte and past
 its last, and whether it is joined -- true iff `start` equals the
 previous token's `stop`, so false for the first token and for one that

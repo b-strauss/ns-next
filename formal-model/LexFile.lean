@@ -22,16 +22,11 @@ open FormalModel.Lexical
 
 namespace LexFile
 
-/-- A token kind's name, its constructor's: the last part of the name
-`Repr` prints. -/
-def kindName (kind : TokenKind) : String :=
-  ((repr kind).pretty.splitOn ".").getLast!
-
 /-- The line of a piece. -/
 def pieceLine : Piece → String
   | .token token =>
     let joined := if token.joined then "joined" else "alone"
-    s!"token {kindName token.kind} {token.start} {token.stop} {joined}"
+    s!"token {token.kind.name} {token.start} {token.stop} {joined}"
   | .whitespace start stop => s!"whitespace {start} {stop}"
   | .comment start stop metadata =>
     s!"comment {start} {stop} {if metadata then "metadata" else "plain"}"
