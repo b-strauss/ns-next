@@ -1,0 +1,5 @@
+rules = ["runtime.send", "vm.machine.optimized-frame-is-interpreters", "vm.machine.raw-area"]
+stdout = '''
+30.25 3486784401
+90.25 42391158275216203514294433201
+'''

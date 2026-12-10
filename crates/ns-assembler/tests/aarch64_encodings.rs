@@ -941,6 +941,24 @@ fn a_float_load_and_store_take_the_forms_of_a_word_s() {
 }
 
 #[test]
+fn a_preserved_float_is_its_low_64_bits() {
+    for register in float_registers() {
+        for memory in memories(allowed_or_stack()) {
+            assert_eq!(
+                bytes(|assembler| assembler.store_preserved_float(memory, register)),
+                bytes(|assembler| assembler.store_float(memory, register)),
+                "{memory:?}"
+            );
+            assert_eq!(
+                bytes(|assembler| assembler.load_preserved_float(register, memory)),
+                bytes(|assembler| assembler.load_float(register, memory)),
+                "{memory:?}"
+            );
+        }
+    }
+}
+
+#[test]
 #[should_panic(expected = "no float register 32")]
 fn a_float_register_beyond_d31_is_refused() {
     text(|assembler| assembler.move_float(aarch64::D0, FloatRegister(32)));

@@ -3237,6 +3237,67 @@ mod polls {
         assert!(statistics.poll_reentries >= 1, "{statistics:?}");
     }
 
+    /// Reifies the frame about to go back into its lean copy, as
+    /// `reify_the_physical` does; for a frame about to go back into its
+    /// copy's optimized twin, frees the twin alone, as a change of what
+    /// only it relied on would, and compiles a fresh one for the copy in
+    /// its place, whose polls are another compile's.
+    fn replace_the_twin(mutator: &mut Mutator<'_>, stopped: &crate::jit::StoppedAtPoll) {
+        if !stopped.twin {
+            reify_the_physical(mutator, stopped);
+            return;
+        }
+        let code = mutator.heap.activation_code(stopped.physical);
+        let copy = match stopped.key {
+            Some(key) => code.jit.copy_row(key).map(|row| row.body),
+            None => Some(code.jit.optimized.get()),
+        };
+        let Some(twin) = copy
+            .and_then(|copy| mutator.jit.live_body(copy))
+            .and_then(|copy| copy.optimized_twin)
+        else {
+            return;
+        };
+        let installation = mutator.jit.bodies[twin as usize].installation;
+        mutator.jit.free_optimized_twins(
+            &[installation],
+            crate::trace_events::InvalidationCause::Edit,
+        );
+        let fresh = copy.and_then(|copy| crate::jit::optimized_twin(mutator, copy));
+        assert!(
+            a_stress_mode_is_on() || fresh.is_some(),
+            "a fresh twin is compiled"
+        );
+    }
+
+    /// A frame that left its copy's optimized twin at a poll goes back
+    /// only into the twin it left: once that twin is freed and a fresh
+    /// one compiled for the copy -- its plan, its polls and their facts
+    /// its own -- the frame does not go back in, found by the twin's
+    /// install, and goes on in baseline code until its next backward jump
+    /// switches it into the fresh twin, whose own facts the switch checks,
+    /// answering the interpreter's sum.
+    // spec: vm.machine.back-into-optimized-code
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.entered-only-at-entries
+    #[test]
+    fn a_frame_goes_back_only_into_the_twin_it_left() {
+        let Polled {
+            answer, statistics, ..
+        } = run_polling(2_000, Some(replace_the_twin));
+        assert_eq!(answer, 2_000 * 2_001);
+        if a_stress_mode_is_on() {
+            return;
+        }
+        assert!(statistics.invalidated_twins >= 1, "{statistics:?}");
+        assert!(statistics.poll_deoptimizations >= 1, "{statistics:?}");
+        assert_eq!(statistics.poll_reentries, 0, "{statistics:?}");
+        assert!(
+            statistics.optimized_switches_into_twins >= 2,
+            "{statistics:?}"
+        );
+    }
+
     /// Frees every optimized copy there is.
     fn free_every_copy(mutator: &mut Mutator<'_>, _stopped: &crate::jit::StoppedAtPoll) {
         crate::jit::invalidate_all_optimized(
@@ -3603,4 +3664,615 @@ fn a_reified_frame_whose_twin_was_refused_is_not_sent_again() {
     );
     assert_eq!(statistics.optimized_twins, before.optimized_twins);
     assert!(exits < 10, "not sent at every run-out: {exits} exits");
+}
+
+/// What an optimizing compile's internal failure leaves: the copy refused
+/// as any refusal leaves it, the program running on in its baseline code
+/// with its answer unchanged, the failure counted and traced as a refusal
+/// whose reason is `internal`, naming the check that failed -- here the
+/// test's, which fails every compile under the guard a build without
+/// debug assertions compiles under.
+// spec: vm.machine.internal-failure-refuses
+#[test]
+fn an_optimizing_compile_s_internal_failure_refuses_the_copy() {
+    struct Refusals(std::rc::Rc<std::cell::RefCell<Vec<crate::trace_events::CompileRefusal>>>);
+    impl crate::TraceSink for Refusals {
+        fn event(&mut self, event: &crate::TraceEvent) {
+            if let crate::TraceEventKind::OptimizationRefused { reason, .. } = &event.kind {
+                self.0.borrow_mut().push(*reason);
+            }
+        }
+    }
+    const SUMMING: &str = indoc! {"
+        class Subject = Object new () (
+          public run = (
+            |
+              sum ::= 0.
+              index ::= 1.
+            |
+            [index <= 200000] whileTrue: [
+              sum:: sum + index.
+              index:: index + 1.
+            ].
+            ^sum.
+          )
+        ) : ()
+    "};
+    use crate::trace_events::{TraceCategories, TraceCategory, TraceFilter, TraceSettings};
+    let module = ns_syntax::parse(SUMMING).expect("parse");
+    let resolved = crate::resolve(module, SUMMING.into(), SourceOrigin::File("test.ns".into()))
+        .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    // Under the suspend stress mode the run compiles no body at all, so no
+    // optimizing compile could fail; the test is about the refusal.
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+        interpreter.set_stress_suspend(false);
+    }
+    interpreter.set_jit_enabled(true);
+    interpreter.set_optimization_budget(5_000);
+    let refusals = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    interpreter.set_trace(
+        TraceSettings {
+            categories: TraceCategories::default().with(TraceCategory::Optimize),
+            filter: TraceFilter::everything(),
+            printing: crate::trace_events::Printing::default(),
+            print_filter: TraceFilter::everything(),
+            describe_bodies: false,
+        },
+        Box::new(Refusals(std::rc::Rc::clone(&refusals))),
+    );
+    interpreter.enter(|mutator| mutator.jit.fail_optimizing_compiles = true);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let before = interpreter.jit_statistics();
+    let answer = expect_ok(
+        interpreter.send(&instance, Symbol::intern("run"), &[]),
+        "run",
+    );
+    let statistics = interpreter.jit_statistics();
+    let answer = interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        crate::ValueKind::SmallInteger(integer) => integer,
+        _ => panic!("run: expected a small integer"),
+    });
+    assert_eq!(answer, 200_000 * 200_001 / 2);
+    assert_eq!(statistics.optimized_bodies, before.optimized_bodies);
+    let counted = statistics.internal_refusals - before.internal_refusals;
+    assert!(counted >= 1, "the failure is counted: {statistics:?}");
+    let refusals = refusals.borrow();
+    assert_eq!(refusals.len() as u64, counted, "each failure is traced");
+    for refusal in refusals.iter() {
+        assert_eq!(refusal.name(), "internal");
+        let check = refusal
+            .check()
+            .expect("an internal refusal names its check");
+        assert!(check.contains("jit/mod.rs:"), "{check}");
+    }
+}
+
+/// `twice:`'s `+` saw a `Vec` -- `warm` sends it one -- and a `Float`,
+/// which `accumulate:` computes every turn and keeps across a send of a
+/// nested class's accessor, which no copy inlines: the copy's repair keeps
+/// the `Float64` across the send and folds the inlined `+` to its `Float`
+/// arm, dropping `Vec>>+`, while the optimized twin, never repaired, reads
+/// `sum` from its frame word after the send and keeps the type-case
+/// whole, inlining `Vec>>+`. `run` makes a block over `index` before the
+/// loop, which reifies its frame, so that the frame runs in the twin, and
+/// answers the number of turns.
+#[cfg(debug_assertions)]
+const AN_ARM_ONLY_THE_TWIN_INLINES: &str = indoc! {"
+    class Subject = Object new (
+      |
+        kept
+      |
+    ) (
+      class Counter = Object new () ()
+
+      class Vec = Object new () (
+        public + other = (
+          | result ::= 40. |
+          ^result + 1.
+        )
+      )
+
+      twice: value = (
+        ^value + value.
+      )
+
+      accumulate: start = (
+        |
+          sum ::= start * 1.0.
+          index ::= 1.
+          total ::= 0.0.
+        |
+        kept:: [index].
+        [index <= 100000] whileTrue: [
+          sum:: start * 1.0.
+          Counter.
+          total:: self twice: sum.
+          index:: index + 1.
+        ].
+        ^index - 1.
+      )
+
+      public warm = (
+        ^self twice: Vec new.
+      )
+
+      public run = (
+        ^self accumulate: 0.5.
+      )
+    ) : ()
+"};
+
+/// The installed copy of `accumulate:` and its optimized twin, by their
+/// indices in `bodies`, after `run`; `None` where either is missing.
+#[cfg(debug_assertions)]
+fn copy_and_twin(
+    mutator: &Mutator<'_>,
+    accumulate: &crate::bytecode::CompiledCode,
+) -> Option<(u32, u32)> {
+    let rows: Vec<u32> = accumulate
+        .jit
+        .copies
+        .borrow()
+        .iter()
+        .map(|row| row.body)
+        .collect();
+    rows.into_iter().find_map(|copy| {
+        let twin = mutator.jit.live_body(copy)?.optimized_twin?;
+        mutator.jit.live_body(twin).map(|_| (copy, twin))
+    })
+}
+
+/// The optimized twin of `accumulate:`'s copy relies on what it laid out
+/// and its copy did not: its own dependencies name `Vec>>+`'s code id,
+/// which it inlined in the arm its copy's repair folded away, and `Vec`'s
+/// guard, which that arm tests, neither of which its copy's name, and
+/// the dependency index lists it under that guard as a twin. A full
+/// collection keeps it and the code id, which still names `Vec>>+`. What
+/// a breakpoint's patch of `Vec>>+` frees (`free_for_patch`) is the twin
+/// alone, its copy staying without a twin, and the next run's switch
+/// compiles a fresh one.
+#[cfg(debug_assertions)]
+// spec: vm.machine.stale-copies-freed
+// spec: vm.machine.code-ids-kept-with-code
+// spec: vm.machine.reify-only-in-twin
+#[test]
+fn a_twin_relies_on_the_arm_only_it_inlined() {
+    let module = ns_syntax::parse(AN_ARM_ONLY_THE_TWIN_INLINES).expect("parse");
+    let resolved = crate::resolve(
+        module,
+        AN_ARM_ONLY_THE_TWIN_INLINES.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    #[cfg(debug_assertions)]
+    {
+        interpreter.set_stress_caches(false);
+        interpreter.set_stress_breakpoints(false);
+        interpreter.set_stress_step(false);
+    }
+    interpreter.set_jit_enabled(true);
+    interpreter.set_jit_stress(true);
+    interpreter.set_optimization_budget(5_000);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    let send = |interpreter: &mut Interpreter, selector: &str| {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern(selector), &[]),
+            selector,
+        )
+    };
+    send(&mut interpreter, "warm");
+    let answer = send(&mut interpreter, "run");
+    let answer = interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        crate::ValueKind::SmallInteger(integer) => integer,
+        _ => panic!("run: expected a small integer"),
+    });
+    assert_eq!(answer, 100_000);
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_str()
+            .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
+            && !value.is_empty()
+            && value != "0"
+    });
+    if a_stress_mode_is_on {
+        return;
+    }
+    let accumulate = interpreter.enter(|mutator| {
+        crate::interpreter::method_code(
+            mutator,
+            &class,
+            MethodSide::Instance,
+            Symbol::intern("accumulate:"),
+        )
+        .expect("the method")
+    });
+    let (installation, vec_plus) = interpreter.enter(|mutator| {
+        let (copy, twin) = copy_and_twin(mutator, &accumulate).expect("a copy with its twin");
+        let (copy, twin) = (
+            &mutator.jit.bodies[copy as usize],
+            &mutator.jit.bodies[twin as usize],
+        );
+        let only_the_twin: Vec<CodeId> = twin
+            .dependencies
+            .code_ids
+            .iter()
+            .filter(|code_id| !copy.dependencies.code_ids.contains(code_id))
+            .copied()
+            .collect();
+        assert!(
+            copy.dependencies
+                .code_ids
+                .iter()
+                .all(|code_id| twin.dependencies.code_ids.contains(code_id)),
+            "the twin relies on every body its copy does"
+        );
+        // `Vec>>+`, the one body the twin's arm inlined.
+        let [vec_plus] = only_the_twin[..] else {
+            panic!("one body only the twin relies on: {only_the_twin:?}");
+        };
+        let metadata = twin.metadata.as_ref().expect("the twin inlines");
+        let inlined = metadata
+            .scopes
+            .iter()
+            .flatten()
+            .find(|scope| {
+                mutator
+                    .heap
+                    .code(vec_plus)
+                    .is_some_and(|code| std::rc::Rc::ptr_eq(&code, &scope.code))
+            })
+            .expect("the scope of the body only the twin relies on");
+        assert_eq!(
+            inlined.method.as_ref().map(|method| method.selector),
+            Some(Symbol::intern("+"))
+        );
+        let vec_guards: Vec<_> = twin
+            .dependencies
+            .applications
+            .iter()
+            .filter(|guard| !copy.dependencies.applications.contains(guard))
+            .copied()
+            .collect();
+        assert!(!vec_guards.is_empty(), "the twin relies on Vec's guard");
+        let guards: std::collections::HashSet<_, crate::hash::IdentityBuildHasher> =
+            vec_guards.iter().copied().collect();
+        let dependents = mutator.jit.copies_depending_on(&guards);
+        assert!(dependents.copies.is_empty(), "no copy relies on Vec");
+        assert_eq!(dependents.twins, vec![twin.installation]);
+        (twin.installation, std::rc::Rc::clone(&inlined.code))
+    });
+    // A full collection, no activation running `Vec>>+`, keeps the twin
+    // and the code id it names `Vec>>+` by.
+    interpreter.collect_now();
+    interpreter.enter(|mutator| {
+        let (_, twin) = copy_and_twin(mutator, &accumulate).expect("the twin stays");
+        let twin = &mutator.jit.bodies[twin as usize];
+        assert_eq!(twin.installation, installation);
+        assert!(
+            twin.dependencies.code_ids.iter().any(|code_id| mutator
+                .heap
+                .code(*code_id)
+                .is_some_and(|code| std::rc::Rc::ptr_eq(&code, &vec_plus))),
+            "the twin's code id still names `Vec>>+`"
+        );
+    });
+    // A patch of `Vec>>+` frees the twin alone.
+    let before = interpreter.jit_statistics();
+    interpreter.enter(|mutator| {
+        crate::jit::free_for_patch(mutator, &vec_plus);
+        let copy = accumulate
+            .jit
+            .copies
+            .borrow()
+            .iter()
+            .map(|row| row.body)
+            .find(|copy| mutator.jit.live_body(*copy).is_some())
+            .expect("the copy stays");
+        assert_eq!(mutator.jit.bodies[copy as usize].optimized_twin, None);
+    });
+    let freed = interpreter.jit_statistics();
+    assert_eq!(freed.invalidated_twins - before.invalidated_twins, 1);
+    assert_eq!(freed.invalidated_copies, before.invalidated_copies);
+    // The next run's reified frame switches into a fresh twin.
+    let answer = send(&mut interpreter, "run");
+    let answer = interpreter.enter(|mutator| match mutator.fetch(&answer).kind() {
+        crate::ValueKind::SmallInteger(integer) => integer,
+        _ => panic!("run: expected a small integer"),
+    });
+    assert_eq!(answer, 100_000);
+    let after = interpreter.jit_statistics();
+    assert_eq!(
+        after.optimized_twins - freed.optimized_twins,
+        1,
+        "{after:?}"
+    );
+    assert!(after.optimized_switches_into_twins > freed.optimized_switches_into_twins);
+}
+
+/// `AN_ARM_ONLY_THE_TWIN_INLINES` made with the platform, so that it can
+/// edit `Vec>>+` (`edit`, which makes it answer 42), and with a way into
+/// `accumulate:` that makes no block (`runUnreified`), whose frame runs
+/// the copy, so that the copy is compiled before any twin.
+#[cfg(debug_assertions)]
+const AN_ARM_ONLY_THE_TWIN_INLINES_EDITED: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        ClassMirror = platform mirrors ClassMirror.
+        kept
+      |
+    ) (
+      class Counter = Object new () ()
+
+      public class Vec = Object new () (
+        public + other = (
+          | result ::= 40. |
+          ^result + 1.
+        )
+      )
+
+      twice: value = (
+        ^value + value.
+      )
+
+      accumulate: start reifying: reifying = (
+        |
+          sum ::= start * 1.0.
+          index ::= 1.
+          total ::= 0.0.
+        |
+        reifying ifTrue: [kept:: [index]].
+        [index <= 100000] whileTrue: [
+          sum:: start * 1.0.
+          Counter.
+          total:: self twice: sum.
+          index:: index + 1.
+        ].
+        ^index - 1.
+      )
+
+      public warm = (
+        ^self twice: Vec new.
+      )
+
+      public run = (
+        ^self accumulate: 0.5 reifying: true.
+      )
+
+      public runUnreified = (
+        ^self accumulate: 0.5 reifying: false.
+      )
+
+      public edit = (
+        | builder |
+        builder:: (ClassMirror reflecting: Vec) mixin declaration asBuilder.
+        builder instanceSide methods
+          addFromSource: 'public + other = ( | result ::= 40. | ^result + 2 )'.
+        builder install.
+        ^0.
+      )
+    ) : ()
+"};
+
+/// An optimized twin first compiled after an edit of a method it inlines
+/// inlines the edited method: its tree is taken at its switch, from the
+/// methods as they are then, never from what its copy saw at its own
+/// compile. `accumulate:reifying:`'s copy is compiled, by an unreified
+/// frame, while `twice:`'s `+` has seen a `Vec` -- its plan inlining
+/// `Vec>>+` in the arm its repair folds away --, `Vec>>+` is edited, the
+/// site sees a `Vec` again, and only then does a reified frame switch,
+/// compiling the twin: its `+` scope is the edited body, and its
+/// dependencies name the edited body's code id, not the replaced one's.
+#[cfg(debug_assertions)]
+// spec: vm.machine.reify-only-in-twin
+// spec: vm.machine.stale-copies-freed
+#[test]
+fn a_twin_first_compiled_after_an_edit_inlines_the_edited_method() {
+    let module = ns_syntax::parse(AN_ARM_ONLY_THE_TWIN_INLINES_EDITED).expect("parse");
+    let resolved = crate::resolve(
+        module,
+        AN_ARM_ONLY_THE_TWIN_INLINES_EDITED.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    interpreter.set_stress_caches(false);
+    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress_step(false);
+    interpreter.set_jit_enabled(true);
+    interpreter.set_jit_stress(true);
+    interpreter.set_optimization_budget(5_000);
+    let class = interpreter.load_module(&resolved);
+    let platform = interpreter.platform();
+    let instance = expect_ok(
+        interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+        "usingPlatform:",
+    );
+    let send = |interpreter: &mut Interpreter, selector: &str| {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern(selector), &[]),
+            selector,
+        )
+    };
+    let integer = |interpreter: &mut Interpreter, answer: &Root| {
+        interpreter.enter(|mutator| match mutator.fetch(answer).kind() {
+            crate::ValueKind::SmallInteger(integer) => integer,
+            _ => panic!("expected a small integer"),
+        })
+    };
+    let answer = send(&mut interpreter, "warm");
+    assert_eq!(integer(&mut interpreter, &answer), 41);
+    let answer = send(&mut interpreter, "runUnreified");
+    assert_eq!(integer(&mut interpreter, &answer), 100_000);
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_str()
+            .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
+            && !value.is_empty()
+            && value != "0"
+    });
+    if a_stress_mode_is_on {
+        return;
+    }
+    let vec_class = send(&mut interpreter, "Vec");
+    let vec_plus = |interpreter: &mut Interpreter| {
+        interpreter.enter(|mutator| {
+            crate::interpreter::method_code(
+                mutator,
+                &vec_class,
+                MethodSide::Instance,
+                Symbol::intern("+"),
+            )
+            .expect("Vec>>+")
+        })
+    };
+    let replaced = vec_plus(&mut interpreter);
+    let accumulate = interpreter.enter(|mutator| {
+        crate::interpreter::method_code(
+            mutator,
+            &class,
+            MethodSide::Instance,
+            Symbol::intern("accumulate:reifying:"),
+        )
+        .expect("the method")
+    });
+    // The copy is compiled, and no twin yet.
+    interpreter.enter(|mutator| {
+        let copies: Vec<u32> = accumulate
+            .jit
+            .copies
+            .borrow()
+            .iter()
+            .map(|row| row.body)
+            .filter(|copy| mutator.jit.live_body(*copy).is_some())
+            .collect();
+        assert!(!copies.is_empty(), "the copy is compiled");
+        assert!(
+            copies
+                .iter()
+                .all(|copy| mutator.jit.bodies[*copy as usize].optimized_twin.is_none()),
+            "no twin is compiled before the edit"
+        );
+    });
+    send(&mut interpreter, "edit");
+    let edited = vec_plus(&mut interpreter);
+    assert!(!std::rc::Rc::ptr_eq(&edited, &replaced));
+    let answer = send(&mut interpreter, "warm");
+    assert_eq!(integer(&mut interpreter, &answer), 42);
+    let answer = send(&mut interpreter, "run");
+    assert_eq!(integer(&mut interpreter, &answer), 100_000);
+    interpreter.enter(|mutator| {
+        let (_, twin) = copy_and_twin(mutator, &accumulate).expect("a copy with its twin");
+        let twin = &mutator.jit.bodies[twin as usize];
+        let metadata = twin.metadata.as_ref().expect("the twin inlines");
+        let plus_scopes: Vec<_> = metadata
+            .scopes
+            .iter()
+            .flatten()
+            .filter(|scope| {
+                scope.method.as_ref().map(|method| method.selector) == Some(Symbol::intern("+"))
+            })
+            .collect();
+        assert!(!plus_scopes.is_empty(), "the twin inlines `Vec>>+`");
+        for scope in plus_scopes {
+            assert!(
+                std::rc::Rc::ptr_eq(&scope.code, &edited),
+                "the twin inlines the edited `Vec>>+`"
+            );
+        }
+        let names = |code: &std::rc::Rc<crate::bytecode::CompiledCode>| {
+            twin.dependencies.code_ids.iter().any(|code_id| {
+                mutator
+                    .heap
+                    .code(*code_id)
+                    .is_some_and(|named| std::rc::Rc::ptr_eq(&named, code))
+            })
+        };
+        assert!(names(&edited), "the twin relies on the edited body");
+        assert!(!names(&replaced), "the twin relies on no replaced body");
+    });
+}
+
+/// Whether a reified frame's copy can ever take it, which decides whether
+/// its run-out is sent to the interpreter to switch, reads the polls of
+/// the code the switch would enter: the optimized twin's once it is
+/// compiled, since its plan is its own. A twin none of whose polls takes
+/// a frame of its own scope leaves the copy unable to take a reified
+/// frame, whatever the copy's own polls take.
+#[cfg(debug_assertions)]
+// spec: vm.machine.switch-into-optimized-code
+// spec: vm.machine.reify-only-in-twin
+#[test]
+fn a_reified_frame_waits_by_the_polls_of_its_copy_s_twin() {
+    let module = ns_syntax::parse(AN_ARM_ONLY_THE_TWIN_INLINES).expect("parse");
+    let resolved = crate::resolve(
+        module,
+        AN_ARM_ONLY_THE_TWIN_INLINES.into(),
+        SourceOrigin::File("test.ns".into()),
+    )
+    .unwrap_or_else(|_| panic!("the module resolves"));
+    let mut interpreter = Interpreter::bootstrap_with(Lowering::Optimized);
+    interpreter.set_stress_caches(false);
+    interpreter.set_stress_breakpoints(false);
+    interpreter.set_stress_step(false);
+    interpreter.set_jit_enabled(true);
+    interpreter.set_jit_stress(true);
+    interpreter.set_optimization_budget(5_000);
+    let class = interpreter.load_module(&resolved);
+    let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+    for selector in ["warm", "run"] {
+        expect_ok(
+            interpreter.send(&instance, Symbol::intern(selector), &[]),
+            selector,
+        );
+    }
+    let a_stress_mode_is_on = std::env::vars_os().any(|(name, value)| {
+        name.to_str()
+            .is_some_and(|name| name.starts_with("NS_NEXT_STRESS_"))
+            && !value.is_empty()
+            && value != "0"
+    });
+    if a_stress_mode_is_on {
+        return;
+    }
+    interpreter.enter(|mutator| {
+        let accumulate = crate::interpreter::method_code(
+            mutator,
+            &class,
+            MethodSide::Instance,
+            Symbol::intern("accumulate:"),
+        )
+        .expect("the method");
+        let (copy, twin) = copy_and_twin(mutator, &accumulate).expect("a copy with its twin");
+        let own_scope_alone = |polls: &[crate::jit::optimizing::emit::PollEntry]| {
+            polls
+                .iter()
+                .any(|poll| !poll.facts.refused && poll.facts.scopes.len() == 1)
+        };
+        assert!(
+            mutator
+                .jit
+                .takes_reified_frames(&mutator.jit.bodies[copy as usize])
+        );
+        // The twin's polls refuse every frame, as where each holds a block
+        // its compile eliminated; the copy's own still take frames.
+        for poll in &mut mutator.jit.bodies[twin as usize].polls {
+            let mut facts = (*poll.facts).clone();
+            facts.refused = true;
+            poll.facts = std::rc::Rc::new(facts);
+        }
+        let copy = &mutator.jit.bodies[copy as usize];
+        assert!(
+            own_scope_alone(&copy.polls),
+            "the copy's own polls take frames"
+        );
+        assert!(
+            !mutator.jit.takes_reified_frames(copy),
+            "the twin's polls decide"
+        );
+    });
 }

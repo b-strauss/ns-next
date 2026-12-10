@@ -1,0 +1,55 @@
+/// A `Float` a loop holds raw, the receiver of an `identityHash` the
+/// caller's copy inlines: `Value`'s `identityHash` sends `self hash`, a
+/// send the values of nine classes made megamorphic, so it stays a send of
+/// the inlined scope, whose template reads the receiver from the scope's
+/// header. The header holds the tagged `Float` there, so the hash is the
+/// `Float`'s own in every round.
+class AFloatReceiverOfAnInlinedUnarySelfSend = Object new () (
+  run: limit = (
+    |
+      value ::= 2.5.
+      same ::= 0.
+      index ::= 0.
+    |
+    [index < limit] whileTrue: [
+      value identityHash = 2.5 hash ifTrue: [same:: same + 1] ifFalse: [same:: same - 1].
+      index:: index + 1.
+    ].
+    ^same.
+  )
+
+  warm = (
+    |
+      values = {'text'. #text. 7. 18446744073709551616. 1.5. 1 / 2. true. false. nil. 'other'. 3}.
+      count ::= 0.
+    |
+    1 to: 50 do: [:round |
+      values do: [:each | each identityHash = each hash ifTrue: [count:: count + 1]].
+    ].
+    ^count.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      last ::= 0.
+    |
+    transcript
+        show: self warm printString;
+        newLine.
+    1 to: 3000 do: [:round |
+      |
+        result = self run: 37.
+      |
+      result = last ifFalse: [
+        transcript
+            show: round printString , ': ' , result printString;
+            newLine.
+        last:: result.
+      ].
+    ].
+    transcript
+        show: (self run: 100000) printString;
+        newLine.
+  )
+)

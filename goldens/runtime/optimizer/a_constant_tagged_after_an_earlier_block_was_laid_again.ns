@@ -1,0 +1,83 @@
+/// A loop that stores a `Float` constant into a local, its blocks laid
+/// again one after another with the conversions their write-backs need:
+/// a later block that tags the constant finds the constant itself, not
+/// the node an earlier block's new conversions moved to its old place,
+/// so that `second` holds the `7.0` it is given rather than another
+/// local's value.
+class AConstantTaggedAfterAnEarlierBlockWasLaidAgain = Object new () (
+  run: limit = (
+    |
+      first ::= 3.0e-310.
+      second ::= 3.0e-310.
+      third ::= 2.25.
+      fourth ::= 0.5.
+      fifth ::= 3.0e-310.
+      sixth ::= 0.5.
+      seventh ::= 1.0e300.
+      eighth ::= 2.25.
+      ninth ::= 0.5.
+      tenth ::= 3.0e-310.
+      eleventh ::= 0.5.
+      seven = 7.0.
+      other = 7.0.
+      small ::= 0.
+      one ::= 1.
+      two ::= 2.
+      three ::= 3.
+      four ::= 4.
+      five ::= 5.
+      mixed ::= 0.
+      same ::= 0.
+      array = Array new: 2.
+      index ::= 0.
+    |
+    [index < limit] whileTrue: [
+      second:: other.
+      small:: three + 3.
+      index:: index + 1.
+    ].
+    ^{
+      first.
+      second.
+      third.
+      fourth.
+      fifth.
+      sixth.
+      seventh.
+      eighth.
+      ninth.
+      tenth.
+      eleventh.
+      small.
+      one.
+      two.
+      three.
+      four.
+      five.
+      mixed.
+      same.
+      array at: 1.
+    }.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 2 do: [:round |
+      (self run: 20011) do: [:each |
+        transcript
+            show: each printString;
+            show: ' '.
+      ].
+      transcript newLine.
+    ].
+    1 to: 400 do: [:round | self run: 37].
+    (self run: 37) do: [:each |
+      transcript
+          show: each printString;
+          show: ' '.
+    ].
+    transcript newLine.
+  )
+)

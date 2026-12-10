@@ -211,9 +211,10 @@ fn scalar_value_boundary_cases_round_trip() {
         assert!(large.is_some(), "expected a LargeInteger");
         assert_eq!(mutator.heap().describe(decoded), "9223372036854775807");
         // A float outside the immediate range travels under the same tag as
-        // every float and loads as a boxed Float with its own bits: every
-        // NaN payload, the infinities, and 2^-127, whose exponent is the
-        // immediate range's lowest but whose mantissa is zero.
+        // every float and loads as a boxed Float with its own bits: the
+        // infinities, and 2^-127, whose exponent is the immediate range's
+        // lowest but whose mantissa is zero; and every NaN, whatever its
+        // payload, as the canonical NaN, as every NaN object is.
         for bits in [
             f64::NAN.to_bits(),
             f64::NAN.to_bits() | (1 << 63),
@@ -230,9 +231,14 @@ fn scalar_value_boundary_cases_round_trip() {
             let mut reader = decode::Reader::new(&bytes);
             let decoded = decode::decode_scalar_value(mutator, &mut reader).expect("decode");
             assert!(decoded.as_object().is_some(), "{bits:#x} is boxed");
+            let expected = if f64::from_bits(bits).is_nan() {
+                0x7FF8_0000_0000_0000
+            } else {
+                bits
+            };
             assert_eq!(
                 mutator.heap().float_value(decoded).map(f64::to_bits),
-                Some(bits),
+                Some(expected),
                 "{bits:#x}"
             );
         }

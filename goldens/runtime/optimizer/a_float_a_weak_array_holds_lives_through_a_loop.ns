@@ -1,0 +1,43 @@
+/// A `Float` outside the range an immediate holds is stored into a
+/// `WeakArray` and then carried through a loop as the raw double of a
+/// phi, and the frame word of its register is the one strong reference
+/// left when the collection runs: optimized code keeps the very `Float`
+/// the array holds there, its shadow, so the array keeps it as the
+/// interpreter's frame does, in every round.
+class AFloatAWeakArrayHoldsLivesThroughALoop = Object new () (
+  run: count weak: weak kernel: kernel = (
+    |
+      x ::= 1.0e300 * 2.0.
+      sum ::= 0.0.
+      index ::= 1.
+    |
+    self store: x in: weak.
+    [index <= count] whileTrue: [
+      index = 0 ifTrue: [x:: x * 2.0].
+      sum:: sum + x.
+      index:: index + 1.
+    ].
+    kernel garbageCollect.
+    ^(weak at: 1) isNil.
+  )
+
+  store: object in: weak = (
+    weak at: 1 put: object.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      cleared ::= 0.
+    |
+    1 to: 100 do: [:round |
+      (self run: 2000 weak: (kernel WeakArray new: 1) kernel: kernel) ifTrue: [
+        cleared:: cleared + 1.
+      ].
+    ].
+    transcript
+        show: 'cleared in ' , cleared printString , ' rounds';
+        newLine.
+  )
+)

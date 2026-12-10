@@ -7,9 +7,10 @@
 //! (decisions 10 and 13), or, for a body with no metadata, its arguments
 //! and the registers the leftover analysis says hold what the frame wrote.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::metadata::again::{BodyOrigin, Member, module_is_shipped, module_name, qualified_name};
 use super::metadata::{BodyMetadata, Cache, VariableEntry, VariablePlace, VectorHolder};
@@ -19,7 +20,7 @@ use super::remote::{
 use super::stepping::RecordedCall;
 use super::values::StopValues;
 use crate::bytecode::{CompiledCode, HEADER_REGISTERS};
-use crate::hash::IdentityBuildHasher;
+use crate::hash::{IdentityBuildHasher, IdentityMap};
 use crate::heap::{ActivationReference, ClassReference, FrameReference, Heap};
 use crate::interpreter::Mutator;
 use crate::interpreter::instantiate::{InitializerBody, initializer_name};
@@ -232,7 +233,7 @@ fn body_of<'gc>(
         let heap = &mutator.heap;
         let frame = frame.read(heap);
         let code = frame.code(heap);
-        let origin = origin_of(heap, frame, &code);
+        let origin = origin_of(heap, &mutator.debug_metadata.members, frame, &code);
         (code, origin)
     };
     let metadata = origin
@@ -348,10 +349,11 @@ pub(crate) fn reified<'gc>(heap: &mut Heap<'gc>, frame: &StackFrame) -> FrameRef
 
 /// Which declaration's member `frame` runs (`origin_of`), read without
 /// its metadata: what a step filter decides by (`stepping::is_filtered`).
-pub(crate) fn origin(heap: &Heap<'_>, frame: &StackFrame) -> Option<BodyOrigin> {
+pub(crate) fn origin(mutator: &Mutator<'_>, frame: &StackFrame) -> Option<BodyOrigin> {
+    let heap = &mutator.heap;
     let frame = frame.read(heap);
     let code = frame.code(heap);
-    origin_of(heap, frame, &code)
+    origin_of(heap, &mutator.debug_metadata.members, frame, &code)
 }
 
 /// Whether `frame` runs a body of a shipped module: a frame the client
@@ -360,7 +362,7 @@ pub(crate) fn origin(heap: &Heap<'_>, frame: &StackFrame) -> Option<BodyOrigin> 
 /// evaluated, restarted or forced to return -- decided as the step
 /// filter decides it (`stepping::decide_filtered`).
 pub(crate) fn is_shipped(mutator: &Mutator<'_>, frame: &StackFrame) -> bool {
-    origin_is_shipped(mutator, origin(&mutator.heap, frame).as_ref())
+    origin_is_shipped(mutator, origin(mutator, frame).as_ref())
 }
 
 /// Whether a body of the declaration `origin` names belongs to a shipped
@@ -539,7 +541,7 @@ pub(crate) fn outer_frame(
                     .then(|| heap.frame_stored_program_counter(target)),
             ),
         };
-        let origin = origin_of(heap, read, &code);
+        let origin = origin_of(heap, &mutator.debug_metadata.members, read, &code);
         let program_counter = program_counter.map(|program_counter| {
             u32::try_from(program_counter).expect("internal: a program counter fits its frame word")
         });
@@ -639,7 +641,7 @@ pub(crate) fn frame_code(
         let heap = &mutator.heap;
         let read = stack_frame.read(heap);
         let code = read.code(heap);
-        let origin = origin_of(heap, read, &code);
+        let origin = origin_of(heap, &mutator.debug_metadata.members, read, &code);
         let body = name_of(mutator, read, origin.as_ref());
         let program_counter = program_counter(heap, stack_frame);
         let bytecode = crate::bytecode::disassemble_marked(&code, &body, Some(program_counter));
@@ -688,6 +690,7 @@ fn frame_kind(kind: ActivationKind<'_>) -> FrameKind {
 /// class's level creates.
 fn origin_of<'gc>(
     heap: &Heap<'gc>,
+    members: &MemberIndexes,
     frame: Frame<'gc>,
     code: &Rc<CompiledCode>,
 ) -> Option<BodyOrigin> {
@@ -750,40 +753,27 @@ fn origin_of<'gc>(
             mixin: declaration(class)?,
             member: Member::Factory,
         }),
+        // No block is a superclass clause's: the clause evaluates only
+        // the names its receivers are (`nested::superclass_clause_expression`),
+        // and its message's arguments, blocks included, are lowered into
+        // the applying declaration's initializer.
         ActivationKind::Closure(_) => {
             let class = frame.current_class(heap)?;
-            let level = level_mixin(class)?;
             let body_less = heap.class_body_less_declaration(class).cloned();
-            let own = body_less
+            body_less
                 .into_iter()
-                .chain(std::iter::once(Rc::clone(&level)))
+                .chain(level_mixin(class))
                 .find_map(|current| {
                     let mut member = None;
                     let mixin = running_version(heap, &current, |version| {
-                        member = member_holding(version, code);
+                        member = members.member_holding(version, code);
                         member.is_some()
                     })?;
                     Some(BodyOrigin {
                         mixin,
                         member: member?,
                     })
-                });
-            // A block of a superclass clause runs with the declaring
-            // class as its current class, as the clause does.
-            own.or_else(|| {
-                heap.nested_mixins(&level).into_iter().find_map(|nested| {
-                    let mixin = running_version(heap, &nested, |version| {
-                        version
-                            .superclass_clause_code
-                            .as_ref()
-                            .is_some_and(|clause| family_holds(clause, code))
-                    })?;
-                    Some(BodyOrigin {
-                        mixin,
-                        member: Member::SuperclassClause,
-                    })
                 })
-            })
         }
         ActivationKind::TopLevel => None,
     }
@@ -797,7 +787,7 @@ fn origin_of<'gc>(
 fn running_version(
     heap: &Heap<'_>,
     current: &Rc<Mixin>,
-    mut holds: impl FnMut(&Mixin) -> bool,
+    mut holds: impl FnMut(&Rc<Mixin>) -> bool,
 ) -> Option<Rc<Mixin>> {
     if holds(current) {
         return Some(Rc::clone(current));
@@ -810,9 +800,135 @@ fn running_version(
         .cloned()
 }
 
-/// The member of `mixin` whose family -- its body and the blocks it
-/// creates, transitively -- holds `code`.
-fn member_holding(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Member> {
+/// The member holding each body of each mixin version a closure frame was
+/// placed in (`origin_of`), built once per version on its first ask: a
+/// stop then costs its frames, never a walk of every member's family of
+/// the level for each closure frame. Kept by the debugger's metadata cache
+/// (`Cache::members`), each version held weakly, so that its index goes
+/// with it and its address is no other mixin's while the index lives. A
+/// version never changes once built -- an install builds a new one -- so
+/// an index is never stale; the cache clears it at every install with the
+/// rest.
+#[derive(Default)]
+pub(crate) struct MemberIndexes {
+    /// Each version's index, by the version's address.
+    indexes: RefCell<IdentityMap<usize, MemberIndex>>,
+    /// How many indexes may be kept before the dead ones are dropped:
+    /// twice what lived at the last drop, so that the drops cost as much
+    /// as the inserts, and no more.
+    prune_at: Cell<usize>,
+}
+
+/// A mixin version and the member holding each of its bodies, by the
+/// body's address.
+struct MemberIndex {
+    mixin: Weak<Mixin>,
+    members: Rc<IdentityMap<usize, Member>>,
+}
+
+/// The fewest indexes kept before the dead ones are dropped.
+const FIRST_PRUNE: usize = 256;
+
+impl MemberIndexes {
+    /// The member of `mixin` whose family -- its body and the blocks it
+    /// creates, transitively -- holds `code`: the first, in the order
+    /// methods, initializer bodies, superclass clause, whose family does.
+    pub(crate) fn member_holding(
+        &self,
+        mixin: &Rc<Mixin>,
+        code: &Rc<CompiledCode>,
+    ) -> Option<Member> {
+        self.members_of(mixin)
+            .get(&Rc::as_ptr(code).addr())
+            .cloned()
+    }
+
+    /// `mixin`'s index, built on the first ask.
+    fn members_of(&self, mixin: &Rc<Mixin>) -> Rc<IdentityMap<usize, Member>> {
+        let key = Rc::as_ptr(mixin).addr();
+        if let Some(index) = self.indexes.borrow().get(&key) {
+            return Rc::clone(&index.members);
+        }
+        let members = Rc::new(index_members(mixin));
+        let mut indexes = self.indexes.borrow_mut();
+        if indexes.len() >= self.prune_at.get().max(FIRST_PRUNE) {
+            indexes.retain(|_, index| index.mixin.strong_count() > 0);
+            self.prune_at.set(2 * indexes.len());
+        }
+        indexes.insert(
+            key,
+            MemberIndex {
+                mixin: Rc::downgrade(mixin),
+                members: Rc::clone(&members),
+            },
+        );
+        members
+    }
+
+    /// Forgets every index.
+    pub(crate) fn clear(&mut self) {
+        self.indexes.get_mut().clear();
+    }
+}
+
+/// Every body of `mixin`'s members' families, each by its address with
+/// the first member, in the order `MemberIndexes::member_holding` states,
+/// whose family holds it. A worklist per family, not a recursion: an
+/// image's bodies may nest deeper than any text bounds.
+fn index_members(mixin: &Mixin) -> IdentityMap<usize, Member> {
+    let mut roots: Vec<(Rc<CompiledCode>, Member)> = Vec::new();
+    for (selector, entry) in &mixin.methods {
+        if let MethodEntry::Compiled(method) = entry {
+            roots.push((Rc::clone(&method.code), Member::Method(*selector)));
+        }
+    }
+    for kind in [
+        InitializerBody::Full,
+        InitializerBody::OwnPart,
+        InitializerBody::Standalone,
+    ] {
+        if let Some(body) = kind.code_of(mixin) {
+            roots.push((body, Member::Initializer(kind)));
+        }
+    }
+    if let Some(clause) = &mixin.superclass_clause_code {
+        roots.push((Rc::clone(clause), Member::SuperclassClause));
+    }
+    let mut members: IdentityMap<usize, Member> = IdentityMap::default();
+    for (root, member) in roots {
+        for_each_in_family(root, |body_address| {
+            members
+                .entry(body_address)
+                .or_insert_with(|| member.clone());
+        });
+    }
+    members
+}
+
+/// Calls `visit` with the address of `root` and of each block it creates,
+/// transitively, each once. A worklist, not a recursion: an image's
+/// bodies may nest deeper than any text bounds.
+fn for_each_in_family(root: Rc<CompiledCode>, mut visit: impl FnMut(usize)) {
+    let mut pending = vec![root];
+    let mut seen: HashSet<usize, IdentityBuildHasher> = HashSet::default();
+    while let Some(body) = pending.pop() {
+        let body_address = Rc::as_ptr(&body).addr();
+        if seen.insert(body_address) {
+            visit(body_address);
+            pending.extend(
+                body.body()
+                    .created_blocks()
+                    .map(|block| Rc::clone(block.code)),
+            );
+        }
+    }
+}
+
+/// The member of `mixin` whose family holds `code`, found by walking every
+/// member's family: what `MemberIndexes::member_holding` answers, its
+/// oracle in the tests.
+#[cfg(test)]
+fn member_holding_by_walk(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Member> {
     for (selector, entry) in &mixin.methods {
         if let MethodEntry::Compiled(method) = entry
             && family_holds(&method.code, code)
@@ -841,7 +957,8 @@ fn member_holding(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Member> {
 
 /// Whether `code` is `root` or a block `root` creates, transitively. A
 /// worklist, not a recursion: an image's bodies may nest deeper than any
-/// text bounds.
+/// text bounds. The walks' own, the indexes' oracles in the tests.
+#[cfg(test)]
 fn family_holds(root: &Rc<CompiledCode>, code: &Rc<CompiledCode>) -> bool {
     let mut pending = vec![Rc::clone(root)];
     let mut seen: HashSet<usize, IdentityBuildHasher> = HashSet::default();
@@ -1210,7 +1327,13 @@ pub(crate) fn code_is_shipped(mutator: &Mutator<'_>, code: &Rc<CompiledCode>) ->
         .mixin_ids()
         .into_iter()
         .filter_map(|id| heap.mixin(id))
-        .find(|mixin| member_holding(mixin, code).is_some())?;
+        .find(|mixin| {
+            mutator
+                .debug_metadata
+                .members
+                .member_holding(mixin, code)
+                .is_some()
+        })?;
     Some(module_is_shipped(mutator, &holder).unwrap_or(true))
 }
 
@@ -1386,7 +1509,130 @@ fn numbered_variables<'gc>(reader: &Reader<'_, 'gc>, read: &mut Vec<(String, Opt
 
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+
+    use super::{MemberIndexes, member_holding_by_walk, one_line};
+    use crate::bytecode::CompiledCode;
+    use crate::compiler::Lowering;
+    use crate::mixin::{MethodEntry, Mixin};
+
+    /// Every `.ns` file under `directory`, at any depth.
+    fn sources_under(directory: &Path, into: &mut Vec<PathBuf>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)
+            .expect("a directory")
+            .map(|entry| entry.expect("an entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                sources_under(&path, into);
+            } else if path.extension().is_some_and(|extension| extension == "ns") {
+                into.push(path);
+            }
+        }
+    }
+
+    /// `mixin`, its class side and every declaration nested in it, at any
+    /// depth, each once.
+    fn every_mixin(mixin: &Rc<Mixin>, into: &mut Vec<Rc<Mixin>>) {
+        into.push(Rc::clone(mixin));
+        if let Some(class_side) = &mixin.class_side {
+            every_mixin(class_side, into);
+        }
+        for nested in mixin.declared_nested().iter() {
+            every_mixin(nested, into);
+        }
+    }
+
+    /// Every body of `mixin`'s members, the blocks they create included,
+    /// and its factory's.
+    fn every_body(mixin: &Mixin, into: &mut Vec<Rc<CompiledCode>>) {
+        let mut pending: Vec<Rc<CompiledCode>> = Vec::new();
+        for entry in mixin.methods.values() {
+            match entry {
+                MethodEntry::Compiled(method) => pending.push(Rc::clone(&method.code)),
+                MethodEntry::Factory(factory) => pending.push(Rc::clone(&factory.code)),
+                MethodEntry::SlotAccessor(_) | MethodEntry::Primitive(_) => {}
+            }
+        }
+        pending.extend(
+            [
+                &mixin.initializer_code,
+                &mixin.own_initializer_code,
+                &mixin.standalone_initializer_code,
+                &mixin.superclass_clause_code,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned(),
+        );
+        while let Some(body) = pending.pop() {
+            pending.extend(
+                body.body()
+                    .created_blocks()
+                    .map(|block| Rc::clone(block.code)),
+            );
+            into.push(body);
+        }
+    }
+
+    /// The index answers for every body what the walk of every member's
+    /// family answers, over every mixin of every golden, benchmark and
+    /// shipped module and every body of the same module -- a body of
+    /// another declaration of it answering no member -- and no superclass
+    /// clause creates a block, which `origin_of` places a block's frame by.
+    #[test]
+    fn the_member_index_answers_what_the_walk_answers() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        sources_under(&root.join("goldens"), &mut files);
+        sources_under(&root.join("benchmarks"), &mut files);
+        let mut resolved_modules: Vec<Rc<crate::ResolvedModule>> = files
+            .iter()
+            .filter_map(|file| {
+                let source = std::fs::read_to_string(file).expect("readable");
+                let module = ns_syntax::parse(&source).ok()?;
+                crate::resolve(
+                    module,
+                    Rc::from(source.as_str()),
+                    crate::SourceOrigin::File(file.clone()),
+                )
+                .ok()
+                .map(Rc::new)
+            })
+            .collect();
+        resolved_modules.push(crate::interpreter::kernel::resolved_kernel());
+        for shipped in crate::interpreter::core_library::SHIPPED_MODULES {
+            resolved_modules.push(crate::interpreter::core_library::resolved_shipped_module(
+                shipped.name,
+            ));
+        }
+        let mut interpreter = crate::Interpreter::bootstrap_with(Lowering::Optimized);
+        let indexes = MemberIndexes::default();
+        let (mut checked, mut held) = (0usize, 0usize);
+        for resolved in &resolved_modules {
+            let module = interpreter.compile_module(resolved);
+            let mut mixins = Vec::new();
+            every_mixin(&module, &mut mixins);
+            let mut bodies = Vec::new();
+            for mixin in &mixins {
+                every_body(mixin, &mut bodies);
+                if let Some(clause) = &mixin.superclass_clause_code {
+                    assert_eq!(clause.body().created_blocks().count(), 0);
+                }
+            }
+            for mixin in &mixins {
+                for body in &bodies {
+                    let indexed = indexes.member_holding(mixin, body);
+                    assert_eq!(indexed, member_holding_by_walk(mixin, body));
+                    checked += 1;
+                    held += usize::from(indexed.is_some());
+                }
+            }
+        }
+        assert!(held > 10_000 && checked > held, "{held} of {checked}");
+    }
 
     /// A call's text is shown on one line, each run of whitespace one
     /// space, and a short one whole.

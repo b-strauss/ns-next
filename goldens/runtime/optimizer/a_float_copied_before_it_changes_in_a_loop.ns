@@ -1,0 +1,32 @@
+/// A `Float` copied into another local before it changes, in a loop that
+/// sends a message the copy does not inline: the copy's phi takes the old
+/// value on the back edge, from the raw slot the changed value's phi
+/// writes there too.
+class AFloatCopiedBeforeItChangesInALoop = Object new () (
+  guarded: value = (
+    ^[value + 1] on: Error do: [:error | 0].
+  )
+
+  run: limit = (
+    |
+      changing ::= 1.5.
+      copied ::= 0.5.
+      sum ::= 0.0.
+      index ::= 0.
+    |
+    [index < limit] whileTrue: [
+      copied:: changing.
+      changing:: changing + 1.0.
+      sum:: sum + copied.
+      self guarded: index.
+      index:: index + 1.
+    ].
+    ^sum printString.
+  )
+
+  public main: platform args: arguments = (
+    platform transcript
+        show: (self run: 30001);
+        newLine.
+  )
+)

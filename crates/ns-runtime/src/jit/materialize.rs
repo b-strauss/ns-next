@@ -44,6 +44,7 @@ use crate::Value;
 use crate::bytecode::{CodeKind, CompiledCode};
 use crate::heap::{
     ActivationReference, ClassReference, CodeId, Heap, MachineFrame, MachineKind, ObjectReference,
+    Word,
 };
 use crate::interpreter::Mutator;
 use crate::mixin::MixinMethod;
@@ -81,6 +82,233 @@ pub(crate) struct Walk {
     /// The header offset of the physical frame the last return address
     /// lay in: the frame a refused push leaves the innermost.
     last_physical_offset: Option<u32>,
+}
+
+/// What the exit's walk found on the native stack (`walk_exit`), Rust's
+/// alone: the frames' return addresses below the innermost, each with
+/// where its raw area begins and the call it returns to, found once
+/// (`JitState::return_call`), outermost last; the innermost frame's raw
+/// area, copied while it is there; and the `Float64`s the frames' raw
+/// slots hold, each written boxed into its register once the frames are
+/// the stack's (`materialize_floats`; `r[vm.machine.raw-area]`).
+#[derive(Default)]
+pub(crate) struct RawWalk {
+    frames: Vec<(u64, u64, super::ReturnCall)>,
+    innermost: Vec<u64>,
+    floats: Vec<PendingFloat>,
+    /// The header offsets of the activations of every scope the walk
+    /// materialized, which `materialize_floats` clears of marks.
+    scopes: Vec<u32>,
+}
+
+/// A `Float64` a raw slot holds for a register of a scope's activation:
+/// the activation's header offset, the register and the double's bits.
+struct PendingFloat {
+    offset: u32,
+    register: u16,
+    bits: u64,
+    /// The physical frame's header offset and the raw slot: one value,
+    /// however many registers it is bound to, which one word stands for
+    /// (`r[vm.machine.float-shadow]`).
+    raw_slot: (u32, u16),
+    /// Whether the register's frame word holds the value's shadow unless
+    /// it holds the mark (`Location::ShadowOrRawSlot`): the box is made
+    /// only where it holds the mark.
+    unless_shadow: bool,
+}
+
+/// `Leaf::WalkExit`: the walk of an exit that left at `stack_pointer` --
+/// the exiting frame's raw area, if it has one, begins there -- with
+/// `kind_word`, the exit's kind and above it the raw area's words
+/// (`macro_assembler::exit_kind_word`), which the stub wrote without them
+/// into the block. Copies the innermost raw area, and finds, from the
+/// innermost frame's return address down to the frame the entry stub
+/// called, each frame's return address and where its raw area begins, the
+/// next one up lying above it. Answers 0 when the entry stub's frame
+/// exited with nothing above it, which the run loop pushed and so is the
+/// interpreter's already; otherwise one past the frames found, which the
+/// stub has materialized one by one (`materialize_frame`) before the
+/// innermost.
+pub(crate) fn walk_exit(mutator: &mut Mutator<'_>, stack_pointer: u64, kind_word: u64) -> u64 {
+    let raw_words = kind_word >> super::macro_assembler::RAW_WORDS_SHIFT;
+    let block = &mutator.jit.block;
+    let saved = block.get(BlockWord::SavedStackPointer.index());
+    let entered_by_call = block.get(BlockWord::EnteredByCall.index()) != 0;
+    let word = |address: u64| {
+        let Some(word) = ns_memory::native_stack::machine_word(address) else {
+            unreachable!("internal: a compiled frame's words lie on the native stack");
+        };
+        word
+    };
+    let walk = &mut mutator.jit.raw_walk;
+    walk.frames.clear();
+    walk.floats.clear();
+    walk.innermost = (0..raw_words)
+        .map(|slot| word(stack_pointer + slot * WORD_BYTES))
+        .collect();
+    let slot_bytes = return_address_bytes();
+    let mut cursor = stack_pointer + raw_words * WORD_BYTES;
+    while cursor + slot_bytes != saved {
+        assert!(
+            cursor + slot_bytes < saved,
+            "internal: the walk stays below the entry's return address"
+        );
+        let return_address = word(cursor);
+        // The call is found once a frame, here, and handed on to its
+        // materialization: an exit walks every compiled frame of its
+        // stretch.
+        let Some((call, caller_raw_words)) =
+            mutator.jit.return_call(return_address_of(return_address))
+        else {
+            unreachable!("internal: a compiled frame's return address lies in an installed body");
+        };
+        let raw_area = cursor + slot_bytes;
+        mutator
+            .jit
+            .raw_walk
+            .frames
+            .push((return_address, raw_area, call));
+        cursor = raw_area + u64::from(caller_raw_words) * WORD_BYTES;
+    }
+    let frames = mutator.jit.raw_walk.frames.len() as u64;
+    if frames == 0 && !entered_by_call {
+        return 0;
+    }
+    frames + 1
+}
+
+/// The bytes of a word of a raw area.
+const WORD_BYTES: u64 = 8;
+
+/// The bytes of a return address on the native stack, the host
+/// convention's stack slot.
+fn return_address_bytes() -> u64 {
+    crate::reach::record(crate::reach::Reach::Platform);
+    u64::from(
+        super::macro_assembler::Abi::host()
+            .stack_slot_bytes()
+            .unsigned_abs(),
+    )
+}
+
+/// Records the `Float64` every raw slot the point `inlined` describes
+/// holds for a register of its chain's scopes, the physical frame's
+/// header at `offset` and its register 0 at `register_base`, each double
+/// read by `read` from its slot; `optimized` says whether the frame runs
+/// optimized code.
+fn record_raw_floats(
+    mutator: &mut Mutator<'_>,
+    (inlined, optimized): (Option<&InlinedAt>, bool),
+    (offset, register_base): (u32, u32),
+    read: impl Fn(u16) -> u64,
+) {
+    let Some(inlined) = inlined else {
+        // A frame of optimized code whose point no site describes may hold
+        // a mark in a register no description names
+        // (`Heap::clear_shadow_marks`). One of baseline code holds none in
+        // a register it reads before writing it; a mark a popped optimized
+        // callee left in its dead registers is nilled by the collector's
+        // pre-pass and by a divorce's copy. An exit walks every compiled
+        // frame of its stretch, so a baseline frame's registers are not
+        // read through.
+        if optimized && !mutator.jit.raw_walk.scopes.contains(&offset) {
+            mutator.jit.raw_walk.scopes.push(offset);
+        }
+        return;
+    };
+    for stopped in inlined.chain() {
+        let scope_offset = match &inlined.metadata.scopes[stopped.scope.0 as usize] {
+            Some(scope) => {
+                register_base + u32::from(stopped.offset) + u32::from(scope.code.argument_count)
+            }
+            None => offset,
+        };
+        // Every scope's activation is cleared of the marks no register's
+        // description boxes away (`Heap::clear_shadow_marks`).
+        if !mutator.jit.raw_walk.scopes.contains(&scope_offset) {
+            mutator.jit.raw_walk.scopes.push(scope_offset);
+        }
+        for (register, location) in &stopped.locations {
+            let (slot, unless_shadow) = match location {
+                Location::RawSlot(slot) => (*slot, false),
+                Location::ShadowOrRawSlot(slot) => (*slot, true),
+                _ => continue,
+            };
+            mutator.jit.raw_walk.floats.push(PendingFloat {
+                offset: scope_offset,
+                register: *register,
+                bits: read(slot),
+                raw_slot: (offset, slot),
+                unless_shadow,
+            });
+        }
+    }
+}
+
+/// Writes every `Float64` the walk recorded into its register, boxed
+/// where it is no `SmallFloat64` -- an allocation, as `MakeClosure`'s,
+/// that runs no Newspeak code -- through the heap's store, once every
+/// frame is the stack's and before any block the exit makes copies a
+/// register (`r[vm.machine.raw-area]`).
+///
+/// One value is one `Float` in every register bound to it
+/// (`r[vm.machine.float-shadow]`): the registers a raw slot of one frame
+/// stands for take its shadow where a frame word of theirs holds it --
+/// the very `Float` the program has seen -- and otherwise share one box.
+fn materialize_floats(mutator: &mut Mutator<'_>) {
+    let floats = std::mem::take(&mut mutator.jit.raw_walk.floats);
+    let base_of = |mutator: &Mutator<'_>, float: &PendingFloat| {
+        let activation = mutator.heap.machine_activation_at(float.offset);
+        mutator.heap.activation_register_base(activation)
+    };
+    // Each raw slot's word: the register that holds it, once found.
+    let mut words: Vec<((u32, u16), usize)> = Vec::new();
+    for (index, float) in floats.iter().enumerate() {
+        if float.unless_shadow
+            && !words
+                .iter()
+                .any(|(raw_slot, _)| *raw_slot == float.raw_slot)
+            && mutator
+                .heap
+                .frame_word_bits(base_of(mutator, float), float.register)
+                != Word::NO_SHADOW_BITS
+        {
+            words.push((float.raw_slot, index));
+        }
+    }
+    let mut cleared: Vec<u32> = Vec::new();
+    for (index, float) in floats.iter().enumerate() {
+        if !cleared.contains(&float.offset) {
+            cleared.push(float.offset);
+        }
+        let activation = mutator.heap.machine_activation_at(float.offset);
+        let value = match words
+            .iter()
+            .find(|(raw_slot, _)| *raw_slot == float.raw_slot)
+        {
+            Some((_, holder)) if *holder == index => continue,
+            Some((_, holder)) => {
+                let holder = &floats[*holder];
+                let holder_activation = mutator.heap.machine_activation_at(holder.offset);
+                mutator
+                    .heap
+                    .walked_register(holder_activation, holder.register)
+            }
+            None => {
+                words.push((float.raw_slot, index));
+                mutator.new_float(f64::from_bits(float.bits))
+            }
+        };
+        mutator
+            .heap
+            .set_walked_register(activation, float.register, value);
+    }
+    for offset in mutator.jit.raw_walk.scopes.drain(..).chain(cleared) {
+        let activation = mutator.heap.machine_activation_at(offset);
+        mutator.heap.clear_shadow_marks(activation);
+    }
+    mutator.jit.raw_walk.floats = floats;
+    mutator.jit.raw_walk.floats.clear();
 }
 
 /// A frame of optimized code stopped at an interrupt point that holds
@@ -233,6 +461,7 @@ pub(crate) fn machine_frame(
         reifies,
         optimized: _,
         described: _,
+        raw_words: _,
     } = installed;
     let kind = match (method, code.kind) {
         (Some(method), _) => MachineKind::method(method.selector),
@@ -327,7 +556,12 @@ fn materialize_scopes(
         // frame's write records for a scope addressing its own slots, are
         // the current class's.
         headers[stopped.scope.0 as usize] = Some(scope_offset);
-        let class = scope_class(mutator, scope_offset, scope.class, &headers);
+        let class = scope_class(
+            mutator,
+            (scope_offset, scope.code.argument_count),
+            scope.class,
+            &headers,
+        );
         mutator.heap.set_walked_current_class(scope_offset, class);
         let frame = scope_frame(
             &mut mutator.heap,
@@ -363,17 +597,33 @@ fn materialize_scopes(
 }
 
 /// The current class of the inlined scope whose header the walk wrote at
-/// `offset`, as `recipe` finds it -- as optimized code computes it before
-/// the scope's frame nodes -- from its receiver or from the current class
-/// of a scope further out, whose header `headers` holds by its `ScopeId`,
-/// written already.
+/// `offset`, below which its `argument_count` arguments lie, as `recipe`
+/// finds it -- as optimized code computes it before the scope's frame
+/// nodes -- from its receiver or from the current class of a scope further
+/// out, whose header `headers` holds by its `ScopeId`, written already.
+///
+/// A receiver that is a `Float64` the walk found in a raw slot is a
+/// `Float`, whose box `materialize_floats` writes only once every frame is
+/// the stack's: until then its word holds the mark or a word of no value
+/// (`r[vm.machine.float-shadow]`), which no class is read from.
 fn scope_class<'gc>(
     mutator: &Mutator<'gc>,
-    offset: u32,
+    (offset, argument_count): (u32, u16),
     recipe: ClassRecipe,
     headers: &[Option<u32>],
 ) -> ClassReference<'gc> {
+    let receiver = Heap::receiver_register(argument_count);
     let start = match recipe.from {
+        None if mutator
+            .jit
+            .raw_walk
+            .floats
+            .iter()
+            .any(|float| float.offset == offset && float.register == receiver) =>
+        {
+            // Any `Float` has the class it has.
+            Value::small_float(0.0)
+        }
         None => mutator.heap.walked_receiver_and_current_class(offset).0,
         Some(source) => {
             let Some(source) = headers[source.0 as usize] else {
@@ -442,11 +692,12 @@ fn callee_of_call(code: &CompiledCode, program_counter: u32, register_base: u32)
 /// resumed, its program counter and compiled bit alone; a called callee,
 /// the first frame of a seeded walk (`Walk::seed_call`), whole -- and its
 /// send's callee placed for the next.
-pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>, return_address: u64) {
+pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>) {
+    let Some((return_address, raw_area, call)) = mutator.jit.raw_walk.frames.pop() else {
+        unreachable!("internal: the stub materializes the frames its walk found");
+    };
     let mut walk = std::mem::take(&mut mutator.jit.walk);
-    let Some((installed, program_counter)) =
-        mutator.jit.return_site(return_address_of(return_address))
-    else {
+    let Some((installed, program_counter)) = mutator.jit.returned_into(call) else {
         unreachable!("internal: a compiled frame's return address lies in an installed body");
     };
     if installed.optimized {
@@ -486,6 +737,18 @@ pub(crate) fn materialize_frame(mutator: &mut Mutator<'_>, return_address: u64) 
         }
     };
     walk.last_physical_offset = Some(Heap::activation_offset(physical));
+    record_raw_floats(
+        mutator,
+        (inlined.as_ref(), installed.optimized),
+        (Heap::activation_offset(physical), register_base),
+        |slot| {
+            let address = raw_area + u64::from(slot) * WORD_BYTES;
+            let Some(bits) = ns_memory::native_stack::machine_word(address) else {
+                unreachable!("internal: a raw area lies on the native stack");
+            };
+            bits
+        },
+    );
     // A call made inside an inlined scope: its callee lies on that scope's
     // slots, and the call counted the scopes already (`BodyAssembler::call_send`).
     let (offset, register_base, code) = match &inlined {
@@ -568,6 +831,11 @@ pub(crate) fn materialize_innermost(
         let physical = mutator.heap.write_machine_frame(&frame);
         walk.top = walk.top.max(frame.window_end());
         walk.added += 1;
+        record_innermost_floats(
+            mutator,
+            (inlined.as_ref(), installed.optimized),
+            (offset, offset - u32::from(installed.code.argument_count)),
+        );
         match &inlined {
             // An exit inside an inlined scope: its scopes are activations
             // from here on, counted as the interpreter's pushes count them.
@@ -594,6 +862,7 @@ pub(crate) fn materialize_innermost(
         .adopt_machine_frames(innermost, walk.top, walk.added);
     mutator.jit.statistics.materialized_frames += walk.added as u64;
     mutator.jit.statistics.inlined_frames_materialized += walk.inlined as u64;
+    materialize_floats(mutator);
     // Every frame of optimized code the walk passed goes on in baseline
     // code or the interpreter from here, which read every register: the
     // blocks its code eliminated are made, in every frame, not only the
@@ -625,10 +894,24 @@ pub(crate) fn materialize_at_entry(
     }
     let address = mutator.jit.block.get(BlockWord::ExitCodeAddress.index());
     let installed = mutator.jit.body_of(return_address_of(address))?;
-    let inlined = inlined_at(mutator, &installed, address)?;
+    let Some(inlined) = inlined_at(mutator, &installed, address) else {
+        // An exit of optimized code at a point of its own scope that no
+        // site describes: no register is boxed, but a mark may lie in a
+        // register no description names (`Heap::clear_shadow_marks`).
+        if installed.optimized {
+            mutator.heap.clear_shadow_marks(entry);
+        }
+        return None;
+    };
     let inlined = &inlined;
     let register_base = Heap::register_base_index(mutator.heap.activation_register_base(entry));
+    record_innermost_floats(
+        mutator,
+        (Some(inlined), installed.optimized),
+        (Heap::activation_offset(entry), register_base),
+    );
     if !inlined.inlines() {
+        materialize_floats(mutator);
         let mut blocks = vec![BlocksAt {
             offset: Heap::activation_offset(entry),
             register_base,
@@ -666,9 +949,27 @@ pub(crate) fn materialize_at_entry(
     mutator.jit.statistics.inlined_frames_materialized += walk.inlined as u64;
     mutator.jit.statistics.optimized_frames_materialized += 1;
     mutator.jit.exited_physical = Some(entry);
+    materialize_floats(mutator);
     defer_the_poll_s_blocks(mutator, kind, address, &mut walk.blocks);
     materialize_blocks(mutator, &walk.blocks);
     mutator.heap.top_activation()
+}
+
+/// `record_raw_floats` for the frame the exit left, whose raw area the
+/// walk copied (`walk_exit`).
+fn record_innermost_floats(
+    mutator: &mut Mutator<'_>,
+    inlined: (Option<&InlinedAt>, bool),
+    physical: (u32, u32),
+) {
+    let innermost = std::mem::take(&mut mutator.jit.raw_walk.innermost);
+    record_raw_floats(mutator, inlined, physical, |slot| {
+        let Some(bits) = innermost.get(usize::from(slot)) else {
+            unreachable!("internal: a raw slot lies in its frame's raw area");
+        };
+        *bits
+    });
+    mutator.jit.raw_walk.innermost = innermost;
 }
 
 /// The light exit of a poll a frame of optimized code may go back in at

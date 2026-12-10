@@ -7,12 +7,14 @@
 //! calling convention").
 
 use ns_assembler::aarch64::{
-    D0, D1, D2, SP, X0, X1, X2, X3, X4, X5, X6, X7, X8, X9, X19, X20, X21, X22, X23, X24, X25, X26,
-    X27, X28, X29,
+    D0, D1, D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13, D14, D15, D16, D17, D18, D19, D20,
+    D21, D22, D23, D24, D25, D26, D27, D28, D29, D30, D31, SP, X0, X1, X2, X3, X4, X5, X6, X7, X8,
+    X9, X19, X20, X21, X22, X23, X24, X25, X26, X27, X28, X29,
 };
 use ns_assembler::x64::{
     DIVIDEND, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, REMAINDER, RSI,
-    RSP, SHIFT_COUNT, XMM0, XMM1, XMM2,
+    RSP, SHIFT_COUNT, XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11,
+    XMM12, XMM13, XMM14, XMM15,
 };
 use ns_assembler::{
     Aarch64, Assembled, Assembler, AssemblyError, BranchForm, BranchKind, Condition, Encoder,
@@ -311,12 +313,29 @@ pub(crate) struct Roles {
     /// shim's block and leaf index in them, so the count differs.
     pub(crate) survive_leaf_calls: usize,
     /// The floating-point registers a `Float` operation computes in
-    /// (`jit::floats`), the only ones machine code uses: three every
-    /// convention has its callee clobber, so that the entry stub, which
-    /// saves no vector register, owes the host none, and no
-    /// floating-point value lives across a leaf call, an exit or a node
-    /// boundary.
+    /// (`jit::floats`): three every convention has its callee clobber, in
+    /// which no floating-point value lives across a leaf call, an exit or
+    /// a node boundary.
     pub(crate) float_scratch: [FloatRegister; 3],
+    /// The floating-point registers optimized code may keep its `Float64`
+    /// values in: every one but `float_scratch`, those the host convention
+    /// has its callee preserve last, so that an allocator that takes a
+    /// register a value must keep across a leaf call from the end finds
+    /// one a leaf call preserves. Machine code may clobber every one of
+    /// them, since the entry stub saves `host_preserved_floats` for the
+    /// host (`r[vm.machine.host-float-registers-preserved]`).
+    pub(crate) float_allocatable: &'static [FloatRegister],
+    /// How many of `float_allocatable`'s last registers keep their values
+    /// across a leaf call (`MacroAssembler::call_leaf`), a Rust function
+    /// of the host convention: Win64's `xmm6` to `xmm15` and AAPCS64's
+    /// `d8` to `d15`, the low halves that hold a double; System V
+    /// preserves none.
+    pub(crate) float_survive_leaf_calls: usize,
+    /// The floating-point registers the host convention has its callee
+    /// preserve, which the entry, call and closure call stubs save at
+    /// their start and restore on every way out of machine code, so that
+    /// machine code owes the host none of them.
+    pub(crate) host_preserved_floats: &'static [FloatRegister],
     /// The registers a stub or a call is entered with, which the methods
     /// below name.
     entered_with: EnteredWith,
@@ -340,10 +359,10 @@ impl Roles {
     /// conventions: the pinned roles sit in registers both have their
     /// callees preserve, so a leaf call keeps them, and the entry stub
     /// saves every general-purpose register either convention preserves,
-    /// so a body may use the rest of them freely. It saves no vector
-    /// register: Win64 has its callee preserve XMM6-XMM15 as well, so a
-    /// template that uses one of those requires the entry stub to save
-    /// them first.
+    /// so a body may use the rest of them freely. Their float registers
+    /// differ: Win64 has its callee preserve `xmm6` to `xmm15`, which the
+    /// entry stub saves, and System V none, so a leaf call keeps a float
+    /// only under Win64.
     ///
     /// Two registers play no role and are no scratch registers, `r13` and
     /// `rbp`: preserved by both conventions and saved by the entry stub,
@@ -393,6 +412,18 @@ impl Roles {
                 allocatable: &[R13, RBP, R12, RSI, RDI, R8, R9, R10],
                 survive_leaf_calls: if abi == Abi::Windows64 { 5 } else { 3 },
                 float_scratch: [XMM0, XMM1, XMM2],
+                float_allocatable: &[
+                    XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14,
+                    XMM15,
+                ],
+                float_survive_leaf_calls: if abi == Abi::Windows64 { 10 } else { 0 },
+                host_preserved_floats: if abi == Abi::Windows64 {
+                    &[
+                        XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15,
+                    ]
+                } else {
+                    &[]
+                },
                 entered_with: EnteredWith {
                     exit_program_counter: RCX,
                     exit_code_address: RDX,
@@ -432,6 +463,12 @@ impl Roles {
                 allocatable: &[X22, X23, X24, X25, X26, X27, X28, X3, X4, X5, X6, X7, X8],
                 survive_leaf_calls: 7,
                 float_scratch: [D0, D1, D2],
+                float_allocatable: &[
+                    D3, D4, D5, D6, D7, D16, D17, D18, D19, D20, D21, D22, D23, D24, D25, D26, D27,
+                    D28, D29, D30, D31, D8, D9, D10, D11, D12, D13, D14, D15,
+                ],
+                float_survive_leaf_calls: 8,
+                host_preserved_floats: &[D8, D9, D10, D11, D12, D13, D14, D15],
                 entered_with: EnteredWith {
                     exit_program_counter: X1,
                     exit_code_address: X2,
@@ -692,6 +729,26 @@ enum ColdPath {
     },
 }
 
+/// Where an exit's kind word holds the words of the raw area the exiting
+/// frame runs with, above the kind itself (`exit_kind_word`).
+pub(crate) const RAW_WORDS_SHIFT: u32 = 8;
+
+/// The bits of an exit's kind word that hold the raw area's words, as the
+/// exit stub tests them.
+pub(crate) const RAW_WORDS_MASK: i32 = -(1 << RAW_WORDS_SHIFT);
+
+/// The word an exit hands the exit stub: `kind`, and above it the words
+/// of the raw area the exiting frame runs with, which the stub's walk
+/// takes off (`materialize::materialize_stack`).
+pub(crate) fn exit_kind_word(kind: ExitKind, raw_words: u16) -> u64 {
+    kind as u64 | u64::from(raw_words) << RAW_WORDS_SHIFT
+}
+
+/// The bytes of a raw area of `words` words.
+fn raw_area_bytes(words: u16) -> i32 {
+    i32::from(words) * WORD_BYTES
+}
+
 /// The assembler of one piece of machine code, speaking in the VM's idioms.
 ///
 /// A template reaches the frame's registers, the entry block, a leaf, the
@@ -735,11 +792,17 @@ pub(crate) struct MacroAssembler {
     /// refuses as a temporary and across a leaf call that clobbers them.
     #[cfg(debug_assertions)]
     values_held: Vec<Register>,
-    /// For each cold path, by its index, the registers values were held
-    /// in where the straight line branches off to it, which its code is
-    /// checked against when `finish` emits it after the straight line.
+    /// The float registers optimized code holds `Float64`s in where the
+    /// code being emitted runs (`hold_values`), which a debug build
+    /// refuses across a leaf call that clobbers them.
     #[cfg(debug_assertions)]
-    cold_path_holds: Vec<Vec<Register>>,
+    floats_held: Vec<FloatRegister>,
+    /// For each cold path, by its index, the registers and float registers
+    /// values were held in where the straight line branches off to it,
+    /// which its code is checked against when `finish` emits it after the
+    /// straight line.
+    #[cfg(debug_assertions)]
+    cold_path_holds: Vec<(Vec<Register>, Vec<FloatRegister>)>,
     /// The interrupt point of optimized code the code being emitted
     /// belongs to, where it lies in an inlined scope (`set_site`): every
     /// address inside the code it hands a leaf or an exit, and every
@@ -749,9 +812,16 @@ pub(crate) struct MacroAssembler {
     /// Each address recorded so (`site`): a label bound at it, and its
     /// point.
     site_addresses: Vec<(Label, u32)>,
-    /// For each cold path, by its index, the site it was queued in, which
-    /// `finish` emits it in.
-    cold_path_sites: Vec<Option<u32>>,
+    /// For each cold path, by its index, the site it was queued in and
+    /// the raw area's words there (`raw_words`), which `finish` emits it
+    /// in and with: one list, so that a body pays one allocation for both.
+    cold_path_sites: Vec<(Option<u32>, u16)>,
+    /// The words of the raw area the code being emitted runs with
+    /// reserved below its frame's return address (`reserve_raw_area`):
+    /// what each exit hands the exit stub with its kind, so that the walk
+    /// finds the frame's return address above it
+    /// (`r[vm.machine.raw-area]`).
+    raw_words: u16,
     /// How many words the frame register stands above the physical
     /// frame's register 0 (`shift_frame`): optimized code moves it to an
     /// inlined scope's register 0 around that scope's frame nodes.
@@ -832,10 +902,13 @@ impl MacroAssembler {
             #[cfg(debug_assertions)]
             values_held: Vec::new(),
             #[cfg(debug_assertions)]
+            floats_held: Vec::new(),
+            #[cfg(debug_assertions)]
             cold_path_holds: Vec::new(),
             site: None,
             site_addresses: Vec::new(),
             cold_path_sites: Vec::new(),
+            raw_words: 0,
             frame_shift: 0,
             #[cfg(test)]
             small_integer_tag_tests: 0,
@@ -949,6 +1022,17 @@ impl MacroAssembler {
         self.assembler.store(Width::Word64, slot, source);
     }
 
+    /// `target :=` the frame word of the physical frame's register
+    /// `physical`, which optimized code wrote itself -- a `Float64`'s
+    /// shadow or the mark (`r[vm.machine.float-shadow]`) -- and so is never
+    /// dead, wherever the frame register stands. Unlike
+    /// `load_physical_register` it may load into the idioms' scratch
+    /// register. Keeps the flags.
+    pub(crate) fn load_physical_written_word(&mut self, target: Register, physical: u16) {
+        let slot = self.physical_slot(physical);
+        self.assembler.load(Width::Word64, target, slot);
+    }
+
     /// `target :=` the physical frame's header word `physical`, which is
     /// never dead, wherever the frame register stands. Keeps the flags.
     pub(crate) fn load_physical_header(&mut self, target: Register, physical: u16) {
@@ -992,15 +1076,17 @@ impl MacroAssembler {
     /// held in here, where the straight line branches off to it.
     fn push_cold_path(&mut self, cold_path: ColdPath) {
         #[cfg(debug_assertions)]
-        self.cold_path_holds.push(self.values_held.clone());
-        self.cold_path_sites.push(self.site);
+        self.cold_path_holds
+            .push((self.values_held.clone(), self.floats_held.clone()));
+        self.cold_path_sites.push((self.site, self.raw_words));
         self.cold_paths.push(cold_path);
     }
 
     /// Records that optimized code holds values in `registers`, all of
-    /// them `Roles::allocatable`, where the code emitted next runs, until
+    /// them `Roles::allocatable`, and `Float64`s in `floats`, all of them
+    /// `Roles::float_allocatable`, where the code emitted next runs, until
     /// the next `hold_values`; the baseline holds none, and a frame node's
-    /// template is emitted after `hold_values(&[])`, since every value is
+    /// template is emitted after `hold_values(&[], &[])`, since every value is
     /// written back before it. A cold path queued meanwhile keeps the set
     /// held where it was queued. Only a debug build keeps it, to refuse
     /// what would clobber one of them -- and only at the entry points that
@@ -1012,16 +1098,20 @@ impl MacroAssembler {
     /// emits between two frame nodes takes each register it writes,
     /// other than the one its own value is allocated to, through
     /// `temporary`.
-    pub(crate) fn hold_values(&mut self, registers: &[Register]) {
+    pub(crate) fn hold_values(&mut self, registers: &[Register], floats: &[FloatRegister]) {
         debug_assert!(
             registers
                 .iter()
-                .all(|register| self.roles.allocatable.contains(register)),
+                .all(|register| self.roles.allocatable.contains(register))
+                && floats
+                    .iter()
+                    .all(|register| self.roles.float_allocatable.contains(register)),
             "internal: values are held only in allocatable registers"
         );
         #[cfg(debug_assertions)]
         {
             self.values_held = registers.to_vec();
+            self.floats_held = floats.to_vec();
         }
     }
 
@@ -1215,6 +1305,104 @@ impl MacroAssembler {
         assembler.load(Width::Word64, scratch, entered_by_call);
         assembler.compare_immediate(scratch, 0);
         assembler.jump_if(Condition::Equal, entered_at_push);
+    }
+
+    /// Reserves the raw area of `words` words below the stack pointer, the
+    /// frame's raw slots (`store_float`), which every exit from here on
+    /// hands the exit stub (`exit_kind_word`). Keeps the flags.
+    pub(crate) fn reserve_raw_area(&mut self, words: u16) {
+        if words > 0 {
+            self.assembler.add_stack(-raw_area_bytes(words));
+        }
+        self.raw_words = words;
+    }
+
+    /// Gives back the raw area `reserve_raw_area` reserved, on a way that
+    /// leaves the frame -- its return, a transfer into its body's twin --
+    /// whose code after this point the raw area still holds for every
+    /// other way. Keeps the flags.
+    pub(crate) fn release_raw_area(&mut self) {
+        if self.raw_words > 0 {
+            self.assembler.add_stack(raw_area_bytes(self.raw_words));
+        }
+    }
+
+    /// The words of the raw area the code being emitted runs with.
+    pub(crate) fn raw_words(&self) -> u16 {
+        self.raw_words
+    }
+
+    /// Saves the float registers the host convention has its callee
+    /// preserve (`Roles::host_preserved_floats`) in room it reserves on the
+    /// native stack, right below the registers `Abi::callee_saved` an entry
+    /// stub has just pushed: each register's preserved bits
+    /// (`Assembler::store_preserved_float`), the room's base aligned to 16
+    /// bytes. Nothing under System V. So machine code may clobber every
+    /// float register (`r[vm.machine.host-float-registers-preserved]`).
+    /// Keeps the flags.
+    pub(crate) fn save_host_preserved_floats(&mut self) {
+        let (each, reserved) = self.host_preserved_floats_room();
+        if reserved == 0 {
+            return;
+        }
+        self.assembler.add_stack(-reserved);
+        let mut displacement = 0;
+        for register in self.roles.host_preserved_floats {
+            let slot = Memory {
+                base: self.roles.stack_pointer,
+                displacement,
+            };
+            self.assembler.store_preserved_float(slot, *register);
+            displacement += each;
+        }
+    }
+
+    /// Restores what `save_host_preserved_floats` saved and gives its room
+    /// back, the stack pointer where the save left it: on the entry
+    /// stubs' return and in the exit stub, once it reset the stack
+    /// pointer to the saved one. Keeps the flags.
+    pub(crate) fn restore_host_preserved_floats(&mut self) {
+        let (each, reserved) = self.host_preserved_floats_room();
+        if reserved == 0 {
+            return;
+        }
+        let mut displacement = 0;
+        for register in self.roles.host_preserved_floats {
+            let slot = Memory {
+                base: self.roles.stack_pointer,
+                displacement,
+            };
+            self.assembler.load_preserved_float(*register, slot);
+            displacement += each;
+        }
+        self.assembler.add_stack(reserved);
+    }
+
+    /// The bytes each host-preserved float register takes in the save's
+    /// room -- the whole `xmm` register on x64, the `d` view on AArch64 --
+    /// and the room's size, padded so that its base is 16-byte aligned:
+    /// the stub's caller called it with the stack aligned to 16, and the
+    /// return address and each register pushed since took a stack slot.
+    fn host_preserved_floats_room(&self) -> (i32, i32) {
+        /// The stack's alignment at a call under every convention the JIT
+        /// crosses, and the room's.
+        const STACK_ALIGNMENT: i32 = 16;
+        let each = match self.abi {
+            Abi::Windows64 | Abi::SystemV => 16,
+            Abi::Aapcs64 => 8,
+        };
+        let count = self.roles.host_preserved_floats.len();
+        let pushed = 1 + self.abi.callee_saved().len();
+        let (Ok(count), Ok(pushed)) = (i32::try_from(count), i32::try_from(pushed)) else {
+            unreachable!("internal: a convention preserves a few registers");
+        };
+        let saved = count * each;
+        if saved == 0 {
+            return (each, 0);
+        }
+        let misaligned = (pushed * self.abi.stack_slot_bytes()) % STACK_ALIGNMENT;
+        let padding = (STACK_ALIGNMENT - (misaligned + saved) % STACK_ALIGNMENT) % STACK_ALIGNMENT;
+        (each, saved + padding)
     }
 
     /// The address of the frame's register `register`.
@@ -1737,6 +1925,16 @@ impl MacroAssembler {
         {
             panic!("internal: a leaf call clobbers {register:?}, which holds a value");
         }
+        // The float registers a leaf call keeps are the last of the
+        // allocatable ones: the convention's callee-saved ones.
+        #[cfg(debug_assertions)]
+        if let Some(register) = self.floats_held.iter().find(|register| {
+            !roles.float_allocatable
+                [roles.float_allocatable.len() - roles.float_survive_leaf_calls..]
+                .contains(register)
+        }) {
+            panic!("internal: a leaf call clobbers {register:?}, which holds a value");
+        }
         let stack_pointer = roles.stack_pointer;
         let layout = LeafCallLayout::of_abi(self.abi);
         for argument in arguments {
@@ -1902,7 +2100,7 @@ impl MacroAssembler {
     fn jump_to_the_exit_stub(&mut self, kind: ExitKind, program_counter: u32) {
         let roles = self.roles;
         self.assembler
-            .move_immediate(roles.exit_kind(), kind as u64);
+            .move_immediate(roles.exit_kind(), exit_kind_word(kind, self.raw_words));
         self.assembler
             .move_immediate(roles.exit_program_counter(), u64::from(program_counter));
         let stub = self.block_word(BlockWord::ExitStub);
@@ -2353,7 +2551,8 @@ impl MacroAssembler {
     /// eden through `bump_allocate`'s bump and count, its header the
     /// `FloatHeader` word and its class word the `Float` class's
     /// `BuiltinClassWord`, as
-    /// `Heap::allocate_float` writes it; or a jump to `slow`, nothing
+    /// `Heap::allocate_float` writes it, a NaN as the canonical NaN
+    /// (`canonical_nan_bits`); or a jump to `slow`, nothing
     /// written, when eden has no room under its limit. The object is new,
     /// so its stores need no barrier. `source` is kept; clobbers the
     /// flags, `scratch` and the idiom scratch register.
@@ -2401,13 +2600,21 @@ impl MacroAssembler {
                 scratch,
             );
         }
-        assembler.store_float(
-            Memory {
-                base: object,
-                displacement: layout.fields_displacement,
-            },
-            source,
-        );
+        // A NaN is boxed as the canonical NaN, as `allocate_float` boxes
+        // it: the payload an operation leaves differs by tier and platform.
+        let field = Memory {
+            base: object,
+            displacement: layout.fields_displacement,
+        };
+        let (ordered, stored) = (assembler.label(), assembler.label());
+        assembler.float_compare(source, source);
+        assembler.jump_if(Condition::Ordered, ordered);
+        assembler.move_immediate(scratch, layout.canonical_nan_bits);
+        assembler.store(Width::Word64, field, scratch);
+        assembler.jump(stored);
+        assembler.bind(ordered);
+        assembler.store_float(field, source);
+        assembler.bind(stored);
         assembler.subtract(object, object_space);
         self.count_machine_allocation(scratch);
     }
@@ -2431,6 +2638,93 @@ impl MacroAssembler {
         self.assembler.bind(boxed);
         self.box_float(source, target, scratch, decline);
         self.assembler.bind(done);
+    }
+
+    /// `target :=` the double in `source`; nothing where the two are one
+    /// register, so that an operation may name its working register
+    /// whether or not the double is already there. Keeps the flags.
+    pub(crate) fn move_float(&mut self, target: FloatRegister, source: FloatRegister) {
+        if target != source {
+            self.assembler.move_float(target, source);
+        }
+    }
+
+    /// The native stack's word `slot` words above the stack pointer :=
+    /// the double in `source`, its 64 bits unchanged: a raw double kept
+    /// in memory the collector never reads, across code that needs its
+    /// register. `source` is kept; keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn store_float(&mut self, slot: u16, source: FloatRegister) {
+        let slot = self.native_stack_slot(slot);
+        self.assembler.store_float(slot, source);
+    }
+
+    /// `target :=` the double `store_float` stored in the native stack's
+    /// word `slot` words above the stack pointer, its 64 bits unchanged.
+    /// Keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn load_float_raw(&mut self, target: FloatRegister, slot: u16) {
+        let slot = self.native_stack_slot(slot);
+        self.assembler.load_float(target, slot);
+    }
+
+    /// The native stack's word `slot` words above the stack pointer :=
+    /// the word in `source`: a value bound to no frame register, kept in
+    /// memory the collector never reads while no register is free for it
+    /// -- which it may be only because no collection runs before it is
+    /// loaded back (`allocate`'s "Where a value is"). `source` is kept;
+    /// keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn store_raw_word(&mut self, slot: u16, source: Register) {
+        let slot = self.native_stack_slot(slot);
+        self.assembler.store(Width::Word64, slot, source);
+    }
+
+    /// `target :=` the word `store_raw_word` stored in the native stack's
+    /// word `slot` words above the stack pointer. Keeps the flags.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    pub(crate) fn load_raw_word(&mut self, target: Register, slot: u16) {
+        let slot = self.native_stack_slot(slot);
+        self.assembler.load(Width::Word64, target, slot);
+    }
+
+    /// The native stack's word `slot` words above the stack pointer.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    fn native_stack_slot(&self, slot: u16) -> Memory {
+        Memory {
+            base: self.roles.stack_pointer,
+            displacement: i32::from(slot) * WORD_BYTES,
+        }
     }
 
     /// Writes `nil` into `count` fields of the object whose word is in
@@ -5025,15 +5319,15 @@ impl MacroAssembler {
         let mut sites = std::mem::take(&mut self.cold_path_sites).into_iter();
         for cold_path in std::mem::take(&mut self.cold_paths) {
             // A cold path's addresses are those of the site it was queued
-            // in.
-            self.site = sites
+            // in, and its exits leave the raw area reserved there.
+            (self.site, self.raw_words) = sites
                 .next()
-                .expect("internal: every cold path records its site");
+                .expect("internal: every cold path records its site and raw area");
             // A cold path runs where the straight line branched off to it,
             // so it is checked against the values held there.
             #[cfg(debug_assertions)]
             {
-                self.values_held = holds
+                (self.values_held, self.floats_held) = holds
                     .next()
                     .expect("internal: every cold path records what was held");
             }
@@ -5561,6 +5855,45 @@ mod encoding_tests {
         }
     }
 
+    /// Optimized code may keep a `Float64` in every float register but the
+    /// float operations' scratch ones, each once, and the registers a leaf
+    /// call keeps are exactly the last `float_survive_leaf_calls` of them:
+    /// the host-preserved ones, which the entry stub saves.
+    // spec: vm.machine.host-float-registers-preserved
+    #[test]
+    fn every_float_register_but_the_scratch_ones_is_allocatable_the_preserved_last() {
+        use ns_assembler::FloatRegister;
+
+        for (abi, registers, preserved) in [
+            (Abi::Windows64, 16, 6..16),
+            (Abi::SystemV, 16, 0..0),
+            (Abi::Aapcs64, 32, 8..16),
+        ] {
+            let roles = Roles::of_abi(abi);
+            let expected: Vec<FloatRegister> = (0..registers)
+                .map(FloatRegister)
+                .filter(|register| !roles.float_scratch.contains(register))
+                .collect();
+            let mut allocatable = roles.float_allocatable.to_vec();
+            assert_eq!(allocatable.len(), expected.len(), "{abi:?}");
+            let host_preserved: Vec<FloatRegister> = preserved.clone().map(FloatRegister).collect();
+            assert_eq!(roles.host_preserved_floats, host_preserved, "{abi:?}");
+            assert_eq!(
+                roles.float_survive_leaf_calls,
+                host_preserved.len(),
+                "{abi:?}"
+            );
+            let survivors = allocatable.split_off(allocatable.len() - host_preserved.len());
+            assert_eq!(survivors, host_preserved, "{abi:?}: the preserved last");
+            for register in &allocatable {
+                assert!(!preserved.contains(&register.0), "{abi:?} {register:?}");
+            }
+            allocatable.extend(survivors);
+            allocatable.sort_by_key(|register| register.0);
+            assert_eq!(allocatable, expected, "{abi:?}: every one once");
+        }
+    }
+
     /// No register a value is allocated to is one an idiom between two
     /// frame nodes needs as it is -- a pinned role, the idioms' scratch,
     /// a leaf's answer, a division's, the exit's or the encoder's own --
@@ -5656,10 +5989,11 @@ mod encoding_tests {
     }
 
     /// The floating-point registers templates and nodes compute in are
-    /// ones every convention has its callee clobber, so that the entry
-    /// stub, which saves no vector register, owes the host none: Win64's
-    /// `xmm6`-`xmm15` and AAPCS64's `d8`-`d15` are preserved, so none of
-    /// them may be among them.
+    /// ones every convention has its callee clobber -- none of Win64's
+    /// `xmm6`-`xmm15` or AAPCS64's `d8`-`d15` -- since no float value
+    /// lives in a scratch register across a leaf call, so that the
+    /// host-preserved registers, which survive one, stay free for the
+    /// values that must.
     #[test]
     fn float_scratch_registers_are_volatile_under_every_convention() {
         use ns_assembler::aarch64::{D8, D15};
@@ -5687,13 +6021,33 @@ mod encoding_tests {
         }
     }
 
+    /// Every convention's entry stub frame -- its return address, the
+    /// registers it pushes, the float registers' room and its call's
+    /// return address -- fits the room an entry asks for it
+    /// (`jit::ENTRY_STUB_BYTES`).
+    #[test]
+    fn every_entry_stub_frame_fits_its_room() {
+        for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
+            let macro_assembler = super::MacroAssembler::new(abi);
+            let slots = 1 + abi.callee_saved().len() + 1;
+            let slot = usize::try_from(abi.stack_slot_bytes()).expect("a slot's size is positive");
+            let (_, room) = macro_assembler.host_preserved_floats_room();
+            let room = usize::try_from(room).expect("a room's size is positive");
+            assert!(
+                slots * slot + room <= crate::jit::ENTRY_STUB_BYTES,
+                "{abi:?}: {}",
+                slots * slot + room
+            );
+        }
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "cannot be a temporary")]
     fn a_debug_build_refuses_a_held_register_as_a_temporary() {
         let mut macro_assembler = super::MacroAssembler::new(Abi::Windows64);
         let held = Roles::of_abi(Abi::Windows64).allocatable[3];
-        macro_assembler.hold_values(&[held]);
+        macro_assembler.hold_values(&[held], &[]);
         macro_assembler.temporary(held);
     }
 
@@ -5703,7 +6057,28 @@ mod encoding_tests {
     fn a_debug_build_refuses_a_leaf_call_over_a_value_past_the_survivors() {
         let roles = Roles::of_abi(Abi::SystemV);
         let mut macro_assembler = super::MacroAssembler::new(Abi::SystemV);
-        macro_assembler.hold_values(&roles.allocatable[..=roles.survive_leaf_calls]);
+        macro_assembler.hold_values(&roles.allocatable[..=roles.survive_leaf_calls], &[]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "clobbers")]
+    fn a_debug_build_refuses_a_leaf_call_over_a_float_past_the_survivors() {
+        // System V keeps no float register across a call.
+        let roles = Roles::of_abi(Abi::SystemV);
+        let mut macro_assembler = super::MacroAssembler::new(Abi::SystemV);
+        macro_assembler.hold_values(&[], &roles.float_allocatable[..1]);
+        macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_lets_a_float_live_across_a_leaf_call_in_a_survivor() {
+        let roles = Roles::of_abi(Abi::Windows64);
+        let mut macro_assembler = super::MacroAssembler::new(Abi::Windows64);
+        let survivors = roles.float_allocatable.len() - roles.float_survive_leaf_calls;
+        macro_assembler.hold_values(&[], &roles.float_allocatable[survivors..]);
         macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
     }
 
@@ -5717,7 +6092,7 @@ mod encoding_tests {
         let rejoin = macro_assembler.assembler().label();
         // r8, not a survivor, holds a value where the slow path branches
         // off; nothing is held by the time `finish` emits it.
-        macro_assembler.hold_values(&[roles.allocatable[roles.survive_leaf_calls]]);
+        macro_assembler.hold_values(&[roles.allocatable[roles.survive_leaf_calls]], &[]);
         macro_assembler.call_leaf_out_of_line(
             label,
             super::LeafIndex(0),
@@ -5725,7 +6100,7 @@ mod encoding_tests {
             roles.leaf_result,
             rejoin,
         );
-        macro_assembler.hold_values(&[]);
+        macro_assembler.hold_values(&[], &[]);
         macro_assembler.assembler().bind(rejoin);
         let _ = macro_assembler.finish();
     }
@@ -5739,7 +6114,7 @@ mod encoding_tests {
         let label = macro_assembler.assembler().label();
         let rejoin = macro_assembler.assembler().label();
         let held = roles.allocatable[0];
-        macro_assembler.hold_values(&[held]);
+        macro_assembler.hold_values(&[held], &[]);
         macro_assembler.call_leaf_out_of_line(
             label,
             super::LeafIndex(0),
@@ -5747,7 +6122,7 @@ mod encoding_tests {
             held,
             rejoin,
         );
-        macro_assembler.hold_values(&[]);
+        macro_assembler.hold_values(&[], &[]);
         macro_assembler.assembler().bind(rejoin);
         let _ = macro_assembler.finish();
     }
@@ -5759,7 +6134,7 @@ mod encoding_tests {
             let mut macro_assembler = super::MacroAssembler::new(abi);
             let label = macro_assembler.assembler().label();
             let rejoin = macro_assembler.assembler().label();
-            macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls]);
+            macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls], &[]);
             macro_assembler.call_leaf_out_of_line(
                 label,
                 super::LeafIndex(0),
@@ -5777,7 +6152,7 @@ mod encoding_tests {
         for abi in [Abi::Windows64, Abi::SystemV, Abi::Aapcs64] {
             let roles = Roles::of_abi(abi);
             let mut macro_assembler = super::MacroAssembler::new(abi);
-            macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls]);
+            macro_assembler.hold_values(&roles.allocatable[..roles.survive_leaf_calls], &[]);
             macro_assembler.call_leaf(super::LeafIndex(0), [super::Operand::Immediate(0); 3]);
             let unheld = roles.allocatable[roles.survive_leaf_calls];
             assert_eq!(macro_assembler.temporary(unheld), unheld);
@@ -5816,6 +6191,46 @@ mod tests {
         let (exit, _) = machine.run(body, &mut frame, 0, false, &mut (), &[]);
         assert_eq!(exit, MachineExit::Reexecute { program_counter: 1 });
         assert_eq!(frame, [10, 11, 12, 13, 14, 12, 16, 17]);
+    }
+
+    /// A double stored into a native stack slot loads back bit for bit,
+    /// a NaN's payload and a negative zero's sign included, and moves
+    /// between float registers unchanged.
+    #[test]
+    fn a_raw_double_round_trips_through_a_native_stack_slot() {
+        let [word] = scratch();
+        let floats = Roles::of_abi(Abi::host()).float_allocatable;
+        let (first, second, third) = (floats[0], floats[1], floats[2]);
+        let mut machine = Machine::new();
+        let body = machine.body(|macro_assembler| {
+            macro_assembler.load_frame_register(word, 0);
+            macro_assembler.assembler().move_to_float(first, word);
+            macro_assembler.assembler().add_stack(-16);
+            macro_assembler.store_float(1, first);
+            macro_assembler.assembler().move_immediate(word, 0);
+            macro_assembler.assembler().move_to_float(first, word);
+            macro_assembler.load_float_raw(second, 1);
+            macro_assembler.assembler().add_stack(16);
+            macro_assembler.move_float(third, second);
+            macro_assembler.move_float(third, third);
+            macro_assembler.assembler().move_from_float(word, third);
+            macro_assembler.store_frame_register(1, word);
+            macro_assembler.assembler().move_from_float(word, first);
+            macro_assembler.store_frame_register(2, word);
+            macro_assembler.exit(ExitKind::Reexecute, 1);
+        });
+        for bits in [
+            (-0.0f64).to_bits(),
+            1.5f64.to_bits(),
+            0x7FF4_0000_0000_0001,
+            0xFFF8_0000_0000_0000,
+            1,
+        ] {
+            let mut frame = [bits, 0, 7, 0];
+            let (exit, _) = machine.run(body, &mut frame, 0, false, &mut (), &[]);
+            assert_eq!(exit, MachineExit::Reexecute { program_counter: 1 });
+            assert_eq!(frame, [bits, bits, 0, 0], "{bits:#x}");
+        }
     }
 
     #[test]

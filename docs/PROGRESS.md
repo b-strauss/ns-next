@@ -9601,21 +9601,22 @@ design sections named.
 - **The optimized twin** ([execution.md](design/execution.md), "A
   reified frame enters the copy's twin"; the user's choice of
   2026-12-05): a reified frame switching at a loop's head enters its
-  copy's optimized twin, compiled at the first such switch from the
-  copy's own plan and never planned again, so that it is the copy's plan,
-  graph and polls by construction; its returns divorce the frame, its
-  `MakeClosure`s close over it and it stores its program counter
-  wherever the interpreter does (`vm.machine.reify-only-in-twin`); it is
-  freed with its copy, named by no cell or row, traced and listed as the
-  tier `optimized-twin` (`[optimize] optimized-twin`,
-  `optimized-twin-held`), counted by `--jit-statistics` and shown in the
-  plugin's Methods tab in a column of its own; a twin the full zone holds
-  keeps its own need and asks for the safepoint that compacts, and a
-  reified frame its copy can never take waits without an exit. Each copy
-  keeps for it the plan and the snapshots the plan laid out, not the
-  tree the plan read (the user's choice of 2026-12-06): the recipes CD's
-  live copies hold fell from 2.08 to 0.63 MB, DeltaBlue's from 1.42 to
-  0.79 MB and Havlak's from 1.23 to 0.61 MB.
+  copy's optimized twin, an optimizing compile of its own made at the
+  first such switch from a tree of the copy's body taken then and
+  planned afresh (the user's choice of 2026-12-09), since with unboxed
+  floats a twin may inline what its copy's repair folds away; its
+  returns divorce the frame, its `MakeClosure`s close over it and it
+  stores its program counter wherever the interpreter does
+  (`vm.machine.reify-only-in-twin`); it records its own dependencies,
+  which free it alone when its copy did not rely on them, and is freed
+  with its copy, named by no cell or row, traced and listed as the tier
+  `optimized-twin` (`[optimize] optimized-twin`, `optimized-twin-held`),
+  counted by `--jit-statistics` and shown in the plugin's Methods tab in
+  a column of its own; a twin the full zone holds keeps its own need and
+  asks for the safepoint that compacts, and a reified frame its copy can
+  never take waits without an exit. A copy keeps nothing of its tree or
+  plan for its twin: what it would keep measured CD's live copies at
+  0.63 MB, DeltaBlue's at 0.79 MB and Havlak's at 0.61 MB.
 - **The inlined blocks' lifetimes** ([compiler.md](design/compiler.md),
   "Control-flow inlining"; [memory.md](design/memory.md), "What the
   collector traces"): the final review found a loop keeping the last
@@ -9795,3 +9796,116 @@ the performance issues the allocating row stubs left.
   faster, the builds apart, the twenty-five sources' geometric mean
   0.52% faster; no other Are We Fast Yet program frees a copy, traps or retires
   differently but CD, one trap more. Issues 412 and 414 are closed.
+
+## Unboxed floats, road step 9's fifth stage (2026-12-08)
+
+Plan: [unboxed-floats](superpowers/plans/2026-12-07-2322-unboxed-floats.md).
+Branch `feature/numbers-unboxed`. Designed with the user on 2026-12-07 in
+seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md),
+"The optimizing JIT", "Numbers"); issue 46 is closed.
+
+- **Every NaN object is the canonical NaN** (decision 7): `Mutator::new_float`
+  and machine code's box write `0x7FF8000000000000` for every NaN, so no tier,
+  platform or libm leaf shows a payload; issue 220 is closed.
+- **The host's float registers saved at the entry into machine code**
+  (decision 4): the entry, call and closure call stubs save Win64's `xmm6` to
+  `xmm15` and AArch64's `d8` to `d15`, so every float register is
+  caller-saved in machine code (`vm.machine.host-float-registers-preserved`);
+  measured at no cost ("What saving the host's float registers moved").
+- **Representations** (decisions 1 to 3): every optimized value tagged or
+  `Float64`, chosen by `represent::choose_representations` -- float
+  operations and `Float` constants define `Float64`s, a phi is one where
+  every input is, a loop's tagged entry input checked once before the loop,
+  a trapped entry recorded per loop so that the next copy leaves it tagged,
+  type-cases on a `Float64` folded, a `Float64` tagged lazily at its first
+  use that needs a word -- each step verified (`verify::check_representations`).
+  `SmallInteger`s stay tagged.
+- **Float registers and the raw area** (decisions 4 to 6): the linear scan's
+  float register class; `Node::FloatOperation` on raw registers; a `Float64`
+  live across an interrupt point kept in its frame's raw area on the native
+  stack below its return address (`vm.machine.raw-area`), the graph repaired
+  where it lives across a frame node; the exit's walk copies each area and
+  boxes its values into the frame words; a poll's entry and the switch at a
+  loop's head decode them again.
+- **The shadow** (decision 8): a `Float64` keeps its tagged word in its
+  frame words, so that no tagging and no exit boxes a `Float` the program
+  has seen twice -- found through a `Float` a `WeakArray` held
+  (`vm.machine.float-shadow`).
+- **Differential tests** (`tests/number_differential.rs`): 240 generated
+  methods over `SmallInteger`, `LargeInteger`, `SmallFloat64` and boxed
+  `Float` at the representations' bounds, 60 of loop-carried `Float`s and
+  80 probes in the shapes the reviews' probes found wrong results in,
+  optimized and interpreted -- two modules, one holding an instance of
+  each of the four shapes, which fails the run with that fix taken
+  out -- and a sweep of thousands of probes with
+  `NS_NEXT_DIFFERENTIAL_SWEEP`.
+- **A copy computing no `Float` pays nothing** for them: the first
+  measurement found integer programs 2 to 11% slower in compile time, the
+  representations pass costing as much as building the graph; a graph
+  without a `Float64` is now left as built and allocated over no float
+  register.
+- **What it moved** ([execution.md](design/execution.md), "What unboxed
+  floats moved"), at `1a8bf036` against `master`, three builds a side,
+  ten rounds in one sitting: Mandelbrot 74.3%, NBody 51.2% and CD 22.9%
+  faster, the twenty-five sources' geometric mean 8.64% faster;
+  `bench_signal` 2.9%, Bounce and Richards 2.1%, Towers 1.0% and
+  `bench_send` 0.7% slower with their builds apart. `bench_signal`'s was
+  the exit's walk looking each frame up twice, fixed in `3149ee22`.
+  Measured again at `3149ee22`, Richards, Bounce, Towers and
+  `bench_send` are within noise of `master`; `bench_signal` and Havlak,
+  separated in that sitting, are not slower once the executable's path
+  varies, which alone moves `master`'s `bench_signal` between 17.5 and
+  18.6 ms: over 24 builds a side, three layouts at eight path lengths,
+  `bench_signal` is 0.44% faster (-0.9 to +0.4%) and Havlak 0.07%
+  slower (-1.5 to +2.2%). Pooled over the path sweep, neither `master`'s
+  exit walk nor dropping the entry stubs' float saves moves either; in
+  layout a alone `master`'s walk took 0.55% off the branch's
+  `bench_signal` (-1.0 to -0.1%) and the float saves nothing (+0.07%).
+  The
+  representations pass's own compile cost was cut in two commits
+  (`16df53d1`, `1a8bf036`): no float bookkeeping in a float-free graph's
+  liveness and allocation, the repair walking a block again only where
+  its inputs changed, and the bindings' fixed point carried on from one
+  step of the pass to the next rather than found afresh -- CD's pass
+  17.8 ms at `a9c97356`, then 7.8 and 5.5 ms against the graph's 8.5
+  and 8.6 ms in one sitting.
+- **The final review's fixes**: an edge's moves made at once, a loop's
+  floats that take one another's values each taking the value of the turn
+  before (`allocate::parallel`); any number of live taggings and floats
+  compiled, a value no register is free for waiting in a raw slot of its
+  own; an inlined scope's `Float` receiver at an exit and a loop entry's
+  conversion the repair made redundant, found by the differential
+  generator's new loop-carried programs; an optimizing compile's internal
+  failure refusing the copy in a release build
+  (`vm.machine.internal-failure-refuses`), which the release checks hold
+  to none by panicking under `NS_NEXT_INTERNAL_FAILURES_PANIC`; and
+  `native_stack::machine_word` bounded by the stack pointer machine code
+  stores at every leaf call, which costs the leaf shim nothing.
+- **The re-review's fixes**: a frame node of an inlined scope never keeps
+  the scope's receiver or current class raw, which its template reads
+  from the header (`represent::keeps`); a copy of a loop entry's
+  decoding into a register bound to its word not yet written back
+  stores that word as the shadow (`liveness::stored_shadow`); a
+  release build refuses at the checks it makes, the allocation's replay
+  a debug build's alone for its 15 to 19% of the optimizer's time.
+  The second re-review's fixes: a constant's tagging after an earlier
+  block of the round was laid again reads the definitions of its own
+  block, placed as each block is laid (`represent::place_block_values`),
+  which `Graph::defining_node` checks in a debug build; the generated
+  probes (`number_differential.rs`) in the shapes the reviews found,
+  their default modules chosen so that each fix taken out fails them, a
+  sweep of 4,000 methods agreeing in debug and in a build without debug
+  assertions; a node 80 bytes again and
+  the step starts handed only to a graph with a `Float64`; the leaf
+  shim `master`'s again, the bound on the native stack the stack pointer
+  machine code stores at every leaf call; a graph the builder made
+  without a float candidate paying the optimizer nothing for floats
+  (`Graph::float_candidates`). Measured at `2d5a65d4`: the geometric
+  mean 8.82% faster, CD 23.2%, Mandelbrot 74.6% and NBody 51.3%;
+  DeltaBlueTon80 +0.2 to +1.3% by the sitting, its nine compiles 1.0%
+  shorter than `master`'s and its steady state level.
+- **Left open**: NBody's loop temporaries in indirection vectors (issue 49);
+  a value past a fast path's merge with its taken fallback, CD's
+  `index * 3.0` -- the batch's seventh task, dropped with the user for
+  splitting, the next work (issue 75); untagged `SmallInteger` chains
+  (issue 415).

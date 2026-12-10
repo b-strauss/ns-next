@@ -1,0 +1,35 @@
+/// A loop with a `Float` accumulator that allocates enough that the
+/// nursery fills while its optimized code runs: a poll finds the
+/// scavenge requested, the frame leaves there, its accumulator boxed
+/// into its frame word, and once the safepoint is served it goes back
+/// into the code at that poll, the accumulator decoded again. The sum
+/// and the arrays kept are the interpreter's.
+class AFloatLoopLeftAtAPollAndEnteredAgain = Object new () (
+  run: count = (
+    |
+      sum ::= 0.0.
+      index ::= 1.
+      last
+    |
+    [index <= count] whileTrue: [
+      last:: {index. index. index. index. index. index. index. index}.
+      sum:: sum + 0.25.
+      index:: index + 1.
+    ].
+    ^{sum. last at: 8}.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      result ::= nil.
+    |
+    1 to: 20 do: [:round | result:: self run: 30000].
+    transcript
+        show: (result at: 1) printString;
+        newLine.
+    transcript
+        show: (result at: 2) printString;
+        newLine.
+  )
+)

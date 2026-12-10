@@ -1,0 +1,38 @@
+/// A `Float` loop accumulator, the receiver of an `==` the caller's copy
+/// inlines, at an exit inside the inlined scope: the exit computes the
+/// scope's class from its receiver before it boxes the `Float`s its raw
+/// slots hold, so it takes a `Float`'s class for a receiver that is one,
+/// whose word holds no value yet.
+class AFloatReceiverOfAnInlinedSendAtAnExit = Object new () (
+  same: start = (
+    |
+      accumulator ::= start.
+      turn ::= 0.
+    |
+    [turn < 6] whileTrue: [
+      accumulator:: accumulator + 0.5.
+      turn:: turn + 1.
+    ].
+    ^(accumulator == accumulator) printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      last ::= nil.
+    |
+    {{1.5. 3000}. {Float nan. 3000}} do: [:case |
+      1 to: (case at: 2) do: [:round |
+        |
+          text = self same: (case at: 1).
+        |
+        text = last ifFalse: [
+          transcript
+              show: text;
+              newLine.
+          last:: text.
+        ].
+      ].
+    ].
+  )
+)

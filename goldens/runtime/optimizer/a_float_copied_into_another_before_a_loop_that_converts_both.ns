@@ -1,0 +1,41 @@
+/// A `Float` outside the range an immediate holds, copied from one local
+/// into another before a loop that changes the copy: the loop's entry
+/// converts each `Float` phi's start, and the copy's register keeps the
+/// word it was converted from, so that an exit at the second conversion
+/// finds the one `Float` both locals hold rather than box a second.
+class AFloatCopiedIntoAnotherBeforeALoopThatConvertsBoth = Object new () (
+  run: limit = (
+    |
+      changed ::= 1.0e300.
+      step ::= 2.25.
+      other ::= 3.0e-310.
+      kept ::= 1.0e300.
+      index ::= 0.
+    |
+    changed:: kept.
+    [index < limit] whileTrue: [
+      other:: other + 2.0.
+      changed:: step + changed.
+      index:: index + 1.
+    ].
+    ^changed printString , ' ' , other printString , ' ' , kept printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      last ::= nil.
+    |
+    1 to: 400 do: [:round |
+      |
+        text = self run: 37.
+      |
+      text = last ifFalse: [
+        transcript
+            show: text;
+            newLine.
+        last:: text.
+      ].
+    ].
+  )
+)

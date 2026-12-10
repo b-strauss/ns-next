@@ -22,9 +22,25 @@
 //! back on its way in, since no later write-back knows its value, unless
 //! the leftover analysis taints the register there (`Binding::STALE`).
 //! Each write-back is a use of its value, so the value lives until it.
+//!
+//! **A `Float64`'s shadow** (`r[vm.machine.float-shadow]`). The tagged
+//! word a `Float64` has -- the `Float` it was decoded from
+//! (`Node::TaggedToFloat`), or the one its first tagging made
+//! (`Node::FloatToTagged`) -- is its shadow, and lives in the frame word
+//! of each register bound to it: a binding of a `Float64` is *clean* where
+//! its frame word holds the shadow, *shadow or mark* where it holds the
+//! shadow or the mark that says the value has none yet -- where ways that
+//! bring a shadow meet ways that bring none, the mark stored on the
+//! latter -- and dirty where it holds nothing of the value. A tagging
+//! takes the shadow and stores the word it answers into every register
+//! bound to the value, a `Copy` of a value with a shadow copies the word,
+//! and a register the leftover analysis taints keeps no shadow, since the
+//! collector's pre-pass may nil its word.
+use std::cell::{OnceCell, RefCell};
 use std::ops::Range;
+use std::rc::Rc;
 
-use super::graph::{Block, BlockId, End, Graph, Node, ValueId};
+use super::graph::{Block, BlockId, End, Graph, Node, Place, ValueId};
 
 /// The blocks reachable from block 0 in reverse postorder: every block
 /// after each predecessor it has that is not reached through it, so that
@@ -34,18 +50,26 @@ pub(crate) fn block_order(graph: &Graph) -> Vec<BlockId> {
     if count == 0 {
         return Vec::new();
     }
-    let successors: Vec<Vec<BlockId>> = graph.blocks.iter().map(Block::successors).collect();
+    // Every block's successors in one list, each block's from its start
+    // on: the order is asked for after every change to the graph.
+    let mut successors: Vec<BlockId> = Vec::with_capacity(count * 2);
+    let mut starts: Vec<usize> = Vec::with_capacity(count + 1);
+    for block in &graph.blocks {
+        starts.push(successors.len());
+        block.successors_into(&mut successors);
+    }
+    starts.push(successors.len());
     let mut visited = vec![false; count];
     let mut postorder = Vec::with_capacity(count);
     // Each block on the walk's path with the index of its next successor.
-    let mut path: Vec<(usize, usize)> = vec![(0, 0)];
+    let mut path: Vec<(usize, usize)> = vec![(0, starts[0])];
     visited[0] = true;
     while let Some(&mut (block, ref mut next)) = path.last_mut() {
-        if let Some(successor) = successors[block].get(*next) {
+        if *next < starts[block + 1] {
+            let successor = successors[*next].index();
             *next += 1;
-            let successor = successor.index();
             if !std::mem::replace(&mut visited[successor], true) {
-                path.push((successor, 0));
+                path.push((successor, starts[successor]));
             }
         } else {
             postorder.push(BlockId::of_index(block));
@@ -137,17 +161,21 @@ impl Positions {
 
 /// What a bytecode register holds: the value bound to it, or `None` for
 /// what its frame word holds, and whether the frame word holds the value
-/// -- always for `None`.
+/// -- always for `None`; for a `Float64`, its shadow -- and, for a
+/// `Float64` whose frame word does not hold its shadow for certain,
+/// whether it holds the shadow or the mark (`r[vm.machine.float-shadow]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Binding {
     pub(crate) value: Option<ValueId>,
     pub(crate) clean: bool,
+    pub(crate) shadow_or_mark: bool,
 }
 
 impl Binding {
     pub(crate) const FRAME_WORD: Binding = Binding {
         value: None,
         clean: true,
+        shadow_or_mark: false,
     };
 
     /// A register whose frame word holds what no one may read: one the
@@ -158,7 +186,238 @@ impl Binding {
     pub(crate) const STALE: Binding = Binding {
         value: None,
         clean: false,
+        shadow_or_mark: false,
     };
+
+    /// `value` bound, its frame word holding it -- for a `Float64`, its
+    /// shadow.
+    pub(crate) const fn clean(value: ValueId) -> Binding {
+        Binding {
+            value: Some(value),
+            clean: true,
+            shadow_or_mark: false,
+        }
+    }
+
+    /// `value` bound, its frame word holding nothing of it yet.
+    pub(crate) const fn dirty(value: ValueId) -> Binding {
+        Binding {
+            value: Some(value),
+            clean: false,
+            shadow_or_mark: false,
+        }
+    }
+
+    /// Whether the frame word holds the bound `Float64`'s shadow, or the
+    /// shadow or the mark: what a tagging may take the word for.
+    pub(crate) fn holds_shadow_or_mark(self) -> bool {
+        self.clean || self.shadow_or_mark
+    }
+
+    /// This binding of the same value with the shadow state `state` -- what
+    /// a register bound to a `Float64` gets from a way or a sibling.
+    fn with_shadow(self, state: Shadow) -> Binding {
+        match state {
+            Shadow::Holds => Binding {
+                clean: true,
+                shadow_or_mark: false,
+                ..self
+            },
+            Shadow::OrMark => Binding {
+                clean: false,
+                shadow_or_mark: true,
+                ..self
+            },
+            Shadow::None => Binding {
+                clean: false,
+                shadow_or_mark: false,
+                ..self
+            },
+        }
+    }
+
+    /// What this binding's frame word holds of its value's shadow.
+    pub(crate) fn shadow(self) -> Shadow {
+        if self.clean {
+            Shadow::Holds
+        } else if self.shadow_or_mark {
+            Shadow::OrMark
+        } else {
+            Shadow::None
+        }
+    }
+}
+
+/// What a frame word holds of a `Float64`'s shadow: the shadow, the
+/// shadow or the mark, or nothing of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shadow {
+    Holds,
+    OrMark,
+    None,
+}
+
+impl Shadow {
+    /// What a merge holds where ways that hold `self` and `other` meet:
+    /// the shadow where both hold it, nothing where neither holds anything
+    /// of it, and otherwise the shadow or the mark, a way that holds
+    /// nothing storing the mark (`allocate`'s `edge_moves`).
+    fn meet(self, other: Shadow) -> Shadow {
+        match (self, other) {
+            (Shadow::Holds, Shadow::Holds) => Shadow::Holds,
+            (Shadow::None, Shadow::None) => Shadow::None,
+            _ => Shadow::OrMark,
+        }
+    }
+}
+
+/// What a way's frame word, bound as `held`, holds of the shadow of the
+/// `Float64` `brought` it brings into a merge: what the binding holds,
+/// where it is bound to `brought` or to a value of the same word
+/// (`word_of`), and otherwise nothing. `join` and the allocator's moves
+/// into a merge both judge a way by it.
+pub(crate) fn brought_shadow(graph: &Graph, held: Binding, brought: ValueId) -> Shadow {
+    let same_word = held
+        .value
+        .is_some_and(|value| value == brought || word_of(graph, value) == word_of(graph, brought));
+    if same_word {
+        held.shadow()
+    } else {
+        Shadow::None
+    }
+}
+
+/// The value whose word `value` is: past every tagging (`Node::FloatToTagged`,
+/// whose word is its input's shadow) and every decoding
+/// (`Node::TaggedToFloat`, whose shadow is the word it decoded) to the
+/// value that has the word first. Two values whose words are one value's
+/// are one word wherever both are bound -- a frame word that holds one
+/// holds the other. A value whose definition is not placed yet, as a pass
+/// that inserts nodes leaves it, is its own.
+pub(crate) fn word_of(graph: &Graph, value: ValueId) -> ValueId {
+    let mut value = value;
+    loop {
+        let Some(definition) = graph.values.get(value.index()) else {
+            return value;
+        };
+        let Place::Node(index) = definition.place else {
+            return value;
+        };
+        let node = graph
+            .blocks
+            .get(definition.block.index())
+            .and_then(|block| block.nodes.get(index));
+        match node {
+            Some(
+                Node::FloatToTagged {
+                    value: defined,
+                    input,
+                    ..
+                }
+                | Node::TaggedToFloat {
+                    value: defined,
+                    input,
+                    ..
+                },
+            ) if *defined == value => value = *input,
+            _ => return value,
+        }
+    }
+}
+
+/// The register whose frame word a `Copy` of `source` into
+/// `destination` copies, under `bindings` before the copy: none where the
+/// destination's frame word holds the source's word already -- it is
+/// bound to the source, or clean to a value of the same word
+/// (`word_of`) -- or where the source is no `Float64`, or one no register
+/// holds the shadow of, or the shadow or the mark of; otherwise the
+/// register that holds the shadow, or the shadow or the mark, with what it
+/// holds, which the destination then holds too.
+pub(crate) fn copied_shadow(
+    graph: &Graph,
+    bindings: &[Binding],
+    destination: u16,
+    source: ValueId,
+) -> Option<u16> {
+    let held = bindings.get(usize::from(destination))?;
+    if held.value == Some(source) || !graph.is_float(source) {
+        return None;
+    }
+    if held.clean
+        && held
+            .value
+            .is_some_and(|value| word_of(graph, value) == word_of(graph, source))
+    {
+        return None;
+    }
+    let word = word_of(graph, source);
+    // The shadow is asked first: it is a bit of the binding, where the
+    // word is a walk of the value's definitions.
+    let sibling = |wanted: Shadow| {
+        bindings.iter().position(|binding| {
+            binding.shadow() == wanted
+                && binding
+                    .value
+                    .is_some_and(|value| value == source || word_of(graph, value) == word)
+        })
+    };
+    let register = sibling(Shadow::Holds).or_else(|| sibling(Shadow::OrMark))?;
+    Some(u16::try_from(register).expect("internal: a register number fits a u16"))
+}
+
+/// The registers a frame node's write-back marks: each it keeps that is
+/// bound to a `Float64` whose frame word holds nothing of it -- so that
+/// the collector, which may run under the node, reads no word the
+/// interpreter's frame no longer holds -- but for one the leftover
+/// analysis taints there, whose word the pre-pass nils.
+pub(crate) fn marked_at_frame(graph: &Graph, bindings: &[Binding], node: &Node) -> Vec<u16> {
+    let Node::Frame { kept, .. } = node else {
+        return Vec::new();
+    };
+    let unmarked: Vec<u16> = kept
+        .iter()
+        .copied()
+        .filter(|register| {
+            bindings.get(usize::from(*register)).is_some_and(|binding| {
+                binding
+                    .value
+                    .is_some_and(|value| graph.is_float(value) && binding.shadow() == Shadow::None)
+            })
+        })
+        .collect();
+    if unmarked.is_empty() {
+        return unmarked;
+    }
+    let nilled = nilled_at_frame(graph, node);
+    unmarked
+        .into_iter()
+        .filter(|register| !nilled.iter().any(|range| range.contains(register)))
+        .collect()
+}
+
+/// The registers whose frame words the collector's pre-pass may nil while
+/// the frame node `node` runs: those the leftover analysis taints at its
+/// instruction, and those of the inlined blocks whose stretches have
+/// ended there.
+pub(crate) fn nilled_at_frame(graph: &Graph, node: &Node) -> Vec<Range<u16>> {
+    let Node::Frame {
+        scope,
+        program_counter,
+        ..
+    } = node
+    else {
+        return Vec::new();
+    };
+    if graph.scopes.is_empty() {
+        return Vec::new();
+    }
+    let mut nilled = graph.tainted_at(*scope, *program_counter);
+    nilled.extend(super::graph::ended_at(
+        &graph.scopes,
+        *scope,
+        *program_counter,
+    ));
+    nilled
 }
 
 /// The block a back edge's poll in `block` goes to, if `block` ends in
@@ -222,6 +481,9 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
                 | Node::IndexedSize { .. }
                 | Node::IndexedStore { .. }
                 | Node::TrapIfNil { .. }
+                | Node::FloatToTagged { .. }
+                | Node::TaggedToFloat { .. }
+                | Node::FloatConstant { .. }
                 | Node::EliminatedBlock { .. } => {}
             }
         }
@@ -230,26 +492,134 @@ pub(crate) fn named_registers(graph: &Graph) -> usize {
 }
 
 /// What `node` does to the bindings, past its code: the frame node's
-/// write-back and its leaving every register to its frame word, a frame
-/// read's clean binding, a `Copy`'s and a fast path's dirty one, and an
-/// overlay's ending its registers' bindings unwritten (`Binding::STALE`).
-pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
+/// write-back and its leaving every register but those it keeps to its
+/// frame word -- one it keeps that is bound to a `Float64` marked where
+/// its word held nothing of it (`marked_at_frame`), and holding nothing of
+/// it where the leftover analysis taints it there -- a frame read's clean
+/// binding, a `Copy`'s and a fast path's dirty one -- a `Copy`'s clean
+/// where the destination's word is the source's already, and holding
+/// what a sibling holds of a `Float64`'s shadow where it copies the
+/// sibling's word (`copied_shadow`) -- a tagging's leaving every register
+/// bound to its input holding the shadow, and an overlay's ending its
+/// registers' bindings unwritten (`Binding::STALE`).
+/// What a `Copy` of `source` into `destination` binds the register to,
+/// where it held another value: `source`, clean where the register's word
+/// already holds `source`'s word -- the word of the `Float64` it tags or
+/// untags (`word_of`) -- and otherwise dirty, holding the shadow a sibling
+/// register's word holds (`copied_shadow`), or clean where the copy
+/// stores the word the register is bound to as the shadow
+/// (`stored_shadow`). Kept out of `bind`, which every pass over the nodes
+/// runs, so that its common arms stay small.
+#[inline(never)]
+fn copied(graph: &Graph, bindings: &[Binding], destination: u16, source: ValueId) -> Binding {
+    let held = bindings[usize::from(destination)];
+    if held.clean
+        && held
+            .value
+            .is_some_and(|value| word_of(graph, value) == word_of(graph, source))
+    {
+        return Binding::clean(source);
+    }
+    match copied_shadow(graph, bindings, destination, source) {
+        Some(sibling) => {
+            Binding::dirty(source).with_shadow(bindings[usize::from(sibling)].shadow())
+        }
+        None if unwritten_shadow(graph, held, source).is_some() => Binding::clean(source),
+        None => Binding::dirty(source),
+    }
+}
+
+/// The tagged value a `Copy` of the `Float64` `source` into `destination`
+/// stores into the destination's frame word, under `bindings` before the
+/// copy, where no sibling's word holds the shadow (`copied_shadow`): the
+/// value the destination is bound to and has not written back, where its
+/// word is `source`'s -- the word `source` was decoded from
+/// (`Node::TaggedToFloat`), as a loop's entry converts the value a
+/// register brings, or the box a tagging of it answered. So a `Float64`
+/// bound to a register keeps the word the program has seen in the
+/// register's frame word, and an exit takes that `Float` rather than make
+/// a second one (`r[vm.machine.float-shadow]`). The copy reads the value,
+/// which lives until it (`intervals_knowing`) in a machine register (a
+/// frame node, past which no tagged value lives, would have bound the
+/// register to its frame word). `None` otherwise.
+pub(crate) fn stored_shadow(
+    graph: &Graph,
+    bindings: &[Binding],
+    destination: u16,
+    source: ValueId,
+) -> Option<ValueId> {
+    // Asked of every copy: a tagged source, every one of a graph without
+    // a `Float64`, is answered first.
+    if !graph.is_float(source) {
+        return None;
+    }
+    let held = *bindings.get(usize::from(destination))?;
+    if held.value == Some(source) || copied_shadow(graph, bindings, destination, source).is_some() {
+        return None;
+    }
+    unwritten_shadow(graph, held, source)
+}
+
+/// `stored_shadow`'s value, `held` the destination's binding, before
+/// the siblings are asked.
+fn unwritten_shadow(graph: &Graph, held: Binding, source: ValueId) -> Option<ValueId> {
+    let value = held.value?;
+    (!held.clean
+        && graph.is_float(source)
+        && !graph.is_float(value)
+        && word_of(graph, value) == word_of(graph, source))
+    .then_some(value)
+}
+
+/// `bind` at a frame node that keeps registers: a register the node
+/// keeps is one its instruction leaves alone -- its binding, and its frame
+/// word, stay as they are, but for the mark its write-back stores, and a
+/// shadow the collector's pre-pass may nil under it -- and every other is
+/// its frame word.
+#[inline(never)]
+fn bind_keeping_frame(graph: &Graph, bindings: &mut [Binding], node: &Node, kept: &[u16]) {
+    let marked = marked_at_frame(graph, bindings, node);
+    let keeps_a_shadow = kept.iter().any(|register| {
+        bindings
+            .get(usize::from(*register))
+            .is_some_and(|binding| binding.value.is_some_and(|value| graph.is_float(value)))
+    });
+    let nilled = if keeps_a_shadow {
+        nilled_at_frame(graph, node)
+    } else {
+        Vec::new()
+    };
+    for (register, binding) in bindings.iter_mut().enumerate() {
+        let number = u16::try_from(register).expect("internal: a register number fits a u16");
+        if !kept.contains(&number) {
+            *binding = Binding::FRAME_WORD;
+        } else if marked.contains(&number) {
+            *binding = binding.with_shadow(Shadow::OrMark);
+        } else if nilled.iter().any(|range| range.contains(&number))
+            && binding.value.is_some_and(|value| graph.is_float(value))
+        {
+            *binding = binding.with_shadow(Shadow::None);
+        }
+    }
+}
+
+pub(crate) fn bind(graph: &Graph, bindings: &mut [Binding], node: &Node) {
     match node {
         Node::FrameRead { register, value } => {
-            bindings[usize::from(*register)] = Binding {
-                value: Some(*value),
-                clean: true,
-            };
+            bindings[usize::from(*register)] = Binding::clean(*value);
         }
         Node::Copy {
             destination_register,
             source,
         } => {
-            let binding = &mut bindings[usize::from(*destination_register)];
-            if binding.value != Some(*source) {
-                *binding = Binding {
-                    value: Some(*source),
-                    clean: false,
+            let destination = usize::from(*destination_register);
+            if bindings[destination].value != Some(*source) {
+                // A graph without a `Float64` has no tagging, so no two
+                // values share a word and no binding a shadow.
+                bindings[destination] = if graph.float_free {
+                    Binding::dirty(*source)
+                } else {
+                    copied(graph, bindings, *destination_register, *source)
                 };
             }
         }
@@ -268,17 +638,32 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
             value,
             ..
         } => {
-            bindings[usize::from(*destination_register)] = Binding {
-                value: Some(*value),
-                clean: false,
-            };
+            bindings[usize::from(*destination_register)] = Binding::dirty(*value);
         }
-        Node::Frame { .. } => bindings.fill(Binding::FRAME_WORD),
+        // Most frame nodes keep nothing -- every one of a graph without a
+        // `Float64`, or of a twin's.
+        Node::Frame { kept, .. } => {
+            if kept.is_empty() {
+                bindings.fill(Binding::FRAME_WORD);
+            } else {
+                bind_keeping_frame(graph, bindings, node, kept);
+            }
+        }
         Node::Overlay { ranges } => {
             for range in ranges {
                 let end = usize::from(range.end).min(bindings.len());
                 for binding in bindings.iter_mut().take(end).skip(usize::from(range.start)) {
                     *binding = Binding::STALE;
+                }
+            }
+        }
+        // The tagging stores the word it answers -- the shadow, or the box
+        // it made -- into every register bound to its input
+        // (`allocate::Tagging`).
+        Node::FloatToTagged { input, .. } => {
+            for binding in bindings.iter_mut() {
+                if binding.value == Some(*input) {
+                    *binding = Binding::clean(*input);
                 }
             }
         }
@@ -297,6 +682,8 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
         | Node::IndexedSize { .. }
         | Node::IndexedStore { .. }
         | Node::TrapIfNil { .. }
+        | Node::TaggedToFloat { .. }
+        | Node::FloatConstant { .. }
         | Node::EliminatedBlock { .. } => {}
     }
 }
@@ -308,133 +695,512 @@ pub(crate) fn bind(bindings: &mut [Binding], node: &Node) {
 /// any other is its frame word, every dirty binding of it written back on
 /// its way in -- or, if `tainted` (the registers the leftover analysis
 /// taints at `successor`'s top) holds it, `Binding::STALE`, and nothing is
-/// written back.
+/// written back. A `Float64`'s binding holds what every way's holds of
+/// its shadow where they agree, and otherwise the shadow or the mark
+/// (`Shadow::meet`) -- a way that brings a phi's input in another
+/// register holding nothing of it -- but nothing of it in a register
+/// `tainted` or `ended` holds, whose word the collector's pre-pass may
+/// nil (`ended`: the inlined blocks' registers whose stretches have ended
+/// there). `floats` says whether the graph holds a `Float64`
+/// (`Graph::holds_float64`): without one, no binding has a shadow to meet,
+/// and a phi's is clean where every way brings its input clean.
+///
+/// The phis are joined after the other registers rather than looked up
+/// for each: a join is the fixed point's step, made at every top in every
+/// round of every liveness the compile asks for.
 pub(crate) fn join(
     graph: &Graph,
     successor: BlockId,
     incoming: &[Option<&[Binding]>],
     register_count: usize,
-    tainted: &[Range<u16>],
+    tops: &LazyTops,
+    floats: bool,
 ) -> Vec<Binding> {
     let block = graph.block(successor);
-    let mut joined = vec![Binding::FRAME_WORD; register_count];
-    for (register, slot) in joined.iter_mut().enumerate() {
-        if let Some(phi) = block
-            .phis
+    // A loop's head is entered besides at a poll's entry -- a frame
+    // switching in from the interpreter or going back in after the
+    // poll's exit -- whose frame words hold what the interpreter's frame
+    // holds: the shadow of every `Float64` the code restores from them, a
+    // way in that holds it (`r[vm.machine.float-shadow]`).
+    // A block no poll enters has no such way: nothing to meet.
+    let switched_in = (floats
+        && block
+            .predecessors
             .iter()
-            .find(|phi| usize::from(phi.register) == register)
-        {
+            .any(|predecessor| poll_target(graph, *predecessor) == Some(successor)))
+    .then_some(Shadow::Holds);
+    let with_switched_in = |shadow: Shadow| switched_in.map_or(shadow, |entry| shadow.meet(entry));
+    let mut joined = vec![Binding::FRAME_WORD; register_count];
+    if floats {
+        join_registers::<true>(graph, incoming, &mut joined, tops, switched_in);
+    } else {
+        join_registers::<false>(graph, incoming, &mut joined, tops, switched_in);
+    }
+    // The phis' registers, the first phi of a register deciding it.
+    for phi in block.phis.iter().rev() {
+        let register = usize::from(phi.register);
+        let Some(slot) = joined.get_mut(register) else {
+            continue;
+        };
+        if !floats {
             let clean = incoming.iter().zip(&phi.inputs).all(|(bindings, input)| {
-                bindings.is_none_or(|bindings| {
-                    bindings[register]
-                        == Binding {
-                            value: Some(*input),
-                            clean: true,
-                        }
-                })
+                bindings.is_none_or(|bindings| bindings[register] == Binding::clean(*input))
             });
             *slot = Binding {
                 value: Some(phi.value),
                 clean,
+                shadow_or_mark: false,
             };
             continue;
         }
+        // What each way's frame word holds of the input it brings.
+        let mut ways = incoming
+            .iter()
+            .zip(&phi.inputs)
+            .filter_map(|(bindings, input)| {
+                Some(brought_shadow(graph, (*bindings)?[register], *input))
+            });
+        let met = with_switched_in(
+            ways.next()
+                .map_or(Shadow::Holds, |first| ways.fold(first, Shadow::meet)),
+        );
+        *slot = if graph.is_float(phi.value) {
+            Binding::dirty(phi.value).with_shadow(if tops.get().nilled(register) {
+                Shadow::None
+            } else {
+                met
+            })
+        } else {
+            Binding {
+                value: Some(phi.value),
+                clean: met == Shadow::Holds,
+                shadow_or_mark: false,
+            }
+        };
+    }
+    joined
+}
+
+/// `join`'s registers but the phis': each holds what every way agrees on,
+/// a `Float64`'s binding met over the ways' shadows (`FLOATS`), and is
+/// stale where the ways disagree and the register is tainted. Instantiated
+/// apart for a graph without a `Float64`, whose loop then meets no shadow
+/// and keeps its bindings in registers as it did before shadows were.
+fn join_registers<const FLOATS: bool>(
+    graph: &Graph,
+    incoming: &[Option<&[Binding]>],
+    joined: &mut [Binding],
+    tops: &LazyTops,
+    switched_in: Option<Shadow>,
+) {
+    // A block of one way in takes what the way brings, a `Float64`'s
+    // binding but for its shadow: no register disagrees, so the top's
+    // taint is asked of a `Float64`'s registers alone.
+    let mut ways = incoming.iter().flatten();
+    if let (Some(only), None) = (ways.next(), ways.next()) {
+        joined.copy_from_slice(only);
+        if !FLOATS {
+            return;
+        }
+        let Some(entry) = switched_in else {
+            // Without a way in at a poll's entry, a binding keeps the
+            // shadow its way brings, but in a register the pre-pass may
+            // nil: only those are asked after, not every register.
+            let count = joined.len();
+            for range in tops.get().nilled_ranges() {
+                let end = usize::from(range.end).min(count);
+                for slot in joined.iter_mut().take(end).skip(usize::from(range.start)) {
+                    if let Some(value) = slot.value
+                        && graph.is_float(value)
+                    {
+                        *slot = slot.with_shadow(Shadow::None);
+                    }
+                }
+            }
+            return;
+        };
+        for (register, slot) in joined.iter_mut().enumerate() {
+            if let Some(value) = slot.value
+                && graph.is_float(value)
+            {
+                *slot = slot.with_shadow(if tops.get().nilled(register) {
+                    Shadow::None
+                } else {
+                    slot.shadow().meet(entry)
+                });
+            }
+        }
+        return;
+    }
+    for (register, slot) in joined.iter_mut().enumerate() {
         let mut seen = incoming.iter().flatten().map(|bindings| bindings[register]);
         let Some(first) = seen.next() else {
             continue;
         };
         let mut agreed = first;
         let mut agree = true;
+        let mut shadow = first.shadow();
         for binding in seen {
             if binding.value != agreed.value {
                 agree = false;
                 break;
             }
             agreed.clean &= binding.clean;
+            if FLOATS {
+                shadow = shadow.meet(binding.shadow());
+            }
         }
         if agree {
-            *slot = agreed;
-        } else if u16::try_from(register)
-            .is_ok_and(|register| tainted.iter().any(|range| range.contains(&register)))
-        {
+            *slot = match agreed.value {
+                // Asked only of a `Float64`'s binding: every other
+                // binding's shadow is its frame word's, which the
+                // pre-pass nils only where `tops.tainted` says.
+                Some(value) if FLOATS && graph.is_float(value) => {
+                    agreed.with_shadow(if tops.get().nilled(register) {
+                        Shadow::None
+                    } else {
+                        switched_in.map_or(shadow, |entry| shadow.meet(entry))
+                    })
+                }
+                _ => agreed,
+            };
+        } else if tops.get().tainted(register) {
             *slot = Binding::STALE;
         }
     }
-    joined
+}
+
+/// What the leftover analysis says of the registers at a block's top:
+/// the ranges it taints there, and those of the inlined blocks whose
+/// stretches have ended there (`Graph::ended_at_top`), which only a
+/// `Float64`'s shadow asks after. Found once a block: the fixed point
+/// joins at each top many times.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Tops {
+    tainted: Vec<Range<u16>>,
+    ended: Vec<Range<u16>>,
+}
+
+impl Tops {
+    /// The registers the leftover analysis taints at the top.
+    pub(crate) fn tainted_ranges(&self) -> &[Range<u16>] {
+        &self.tainted
+    }
+
+    /// Whether `register` is tainted at the top.
+    fn tainted(&self, register: usize) -> bool {
+        u16::try_from(register)
+            .is_ok_and(|register| self.tainted.iter().any(|range| range.contains(&register)))
+    }
+
+    /// Whether the collector's pre-pass may nil `register`'s word at the
+    /// top: tainted, or of an ended stretch.
+    fn nilled(&self, register: usize) -> bool {
+        u16::try_from(register)
+            .is_ok_and(|register| self.nilled_ranges().any(|range| range.contains(&register)))
+    }
+
+    /// The registers whose words the collector's pre-pass may nil at the
+    /// top, as ranges that may overlap.
+    pub(crate) fn nilled_ranges(&self) -> impl Iterator<Item = &Range<u16>> {
+        self.tainted.iter().chain(&self.ended)
+    }
+
+    /// The top of `block`, reading the leftover analysis only where
+    /// `knowing`, and the ended stretches only where `floats`.
+    pub(crate) fn of_block(graph: &Graph, block: BlockId, knowing: bool, floats: bool) -> Tops {
+        if !knowing {
+            return Tops::default();
+        }
+        Tops {
+            tainted: graph.tainted_at_top(block),
+            ended: if floats {
+                graph.ended_at_top(block)
+            } else {
+                Vec::new()
+            },
+        }
+    }
+}
+
+/// The `Tops` of the blocks a pass has asked after, by the point the
+/// leftover analysis is read at (`Block::taint_point`) and whether the
+/// ended stretches were: what a top holds depends on that point and the
+/// graph's scopes alone, which no pass after the build changes, so that
+/// the fixed points a pass asks for one after another -- after each fold,
+/// for each round of write-backs -- read the analysis once a top.
+#[derive(Default)]
+pub(crate) struct TopsCache {
+    /// By the point's scope, then its program counter, then whether the
+    /// ended stretches were read: an index, since every join asks.
+    found: RefCell<Vec<Vec<TopsAtPoint>>>,
+}
+
+/// A point's `Tops`, found without and with the ended stretches, each
+/// once asked for.
+type TopsAtPoint = [Option<Rc<Tops>>; 2];
+
+impl TopsCache {
+    /// `block`'s top, read as `Tops::of_block` reads it.
+    pub(crate) fn of_block(
+        &self,
+        graph: &Graph,
+        block: BlockId,
+        knowing: bool,
+        floats: bool,
+    ) -> Rc<Tops> {
+        if !knowing {
+            return Rc::new(Tops::default());
+        }
+        let (scope, program_counter) = graph.block(block).taint_point;
+        let (scope, program_counter) = (scope.0 as usize, program_counter as usize);
+        let mut found = self.found.borrow_mut();
+        if found.len() <= scope {
+            found.resize_with(scope + 1, Vec::new);
+        }
+        let points = &mut found[scope];
+        if points.len() <= program_counter {
+            points.resize_with(program_counter + 1, Default::default);
+        }
+        Rc::clone(
+            points[program_counter][usize::from(floats)]
+                .get_or_insert_with(|| Rc::new(Tops::of_block(graph, block, knowing, floats))),
+        )
+    }
+}
+
+/// A block's `Tops`, found the first time a join asks: a join whose ways
+/// agree on every register and bind no `Float64` there -- every block of
+/// one way in without one -- never asks, and the leftover analysis is
+/// read at a merge's top only.
+pub(crate) struct LazyTops<'graph> {
+    graph: &'graph Graph,
+    block: BlockId,
+    knowing: bool,
+    floats: bool,
+    cache: &'graph TopsCache,
+    found: OnceCell<Rc<Tops>>,
+}
+
+impl<'graph> LazyTops<'graph> {
+    /// The top of `block`, read as `Tops::of_block` reads it, through
+    /// `cache`.
+    pub(crate) fn of_block(
+        graph: &'graph Graph,
+        block: BlockId,
+        (knowing, floats): (bool, bool),
+        cache: &'graph TopsCache,
+    ) -> LazyTops<'graph> {
+        LazyTops {
+            graph,
+            block,
+            knowing,
+            floats,
+            cache,
+            found: OnceCell::new(),
+        }
+    }
+
+    fn get(&self) -> &Tops {
+        self.found.get_or_init(|| {
+            self.cache
+                .of_block(self.graph, self.block, self.knowing, self.floats)
+        })
+    }
 }
 
 /// The bindings at each block's top, `None` for a block not in the
 /// order, found by iterating the joins to their fixed point: a loop's
 /// head is first joined from its ways in from before it. `knowing` says
-/// whether the leftover analysis the graph's scopes carry is read.
+/// whether the leftover analysis the graph's scopes carry is read, its
+/// tops kept in `tops` for the next fixed point over the same graph.
 pub(crate) fn entry_bindings(
     graph: &Graph,
     positions: &Positions,
     register_count: usize,
     knowing: bool,
+    tops: &TopsCache,
 ) -> Vec<Option<Vec<Binding>>> {
-    let count = graph.blocks.len();
-    // Each block's top's tainted registers, found once: the fixed point
-    // joins at each top many times.
-    let tainted_at_top: Vec<Vec<Range<u16>>> = graph
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            if knowing {
-                graph.tainted_at_top(BlockId::of_index(index))
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-    let mut entries: Vec<Option<Vec<Binding>>> = vec![None; count];
-    // For each block, what it leaves each successor with.
-    let mut exits: Vec<Vec<(BlockId, Vec<Binding>)>> = vec![Vec::new(); count];
-    // Whether a way into each block changed since it was last joined: one
-    // none of whose ways in changed joins to the entry it has, and leaves
-    // its successors what it left them, so it is passed over in its round.
-    let mut stale = vec![true; count];
-    loop {
-        let mut changed = false;
-        for block in &positions.order {
-            if !std::mem::replace(&mut stale[block.index()], false) {
-                continue;
-            }
-            let entry = if block.index() == 0 {
-                vec![Binding::FRAME_WORD; register_count]
-            } else {
-                let incoming: Vec<Option<&[Binding]>> = graph
-                    .block(*block)
-                    .predecessors
-                    .iter()
-                    .map(|predecessor| {
-                        exits[predecessor.index()]
-                            .iter()
-                            .find(|(successor, _)| successor == block)
-                            .map(|(_, bindings)| bindings.as_slice())
-                    })
-                    .collect();
-                join(
-                    graph,
-                    *block,
-                    &incoming,
-                    register_count,
-                    &tainted_at_top[block.index()],
-                )
-            };
-            if entries[block.index()].as_ref() == Some(&entry) {
-                continue;
-            }
-            changed = true;
-            exits[block.index()] = block_exits(graph, *block, &entry);
-            for (successor, _) in &exits[block.index()] {
-                stale[successor.index()] = true;
-            }
-            entries[block.index()] = Some(entry);
+    FixedPoint::of_graph(graph, positions, (register_count, knowing), tops).entries
+}
+
+/// The bindings' fixed point over a graph (`entry_bindings`), kept so
+/// that the fixed point over the graph changed in some of its blocks --
+/// a pass's next round -- starts from it (`FixedPoint::after`).
+pub(crate) struct FixedPoint {
+    /// The bindings at each block's top, `None` for a block not in the
+    /// order.
+    pub(crate) entries: Vec<Option<Vec<Binding>>>,
+    /// For each block, what it leaves each successor with.
+    exits: Vec<Vec<(BlockId, Vec<Binding>)>>,
+    /// Whether each block's entry changed after its first join: a block
+    /// whose did not left its successors, from the first, what it leaves
+    /// them at the fixed point.
+    revised: Vec<bool>,
+    order: Vec<BlockId>,
+    register_count: usize,
+    knowing: bool,
+    floats: bool,
+}
+
+impl FixedPoint {
+    /// The fixed point over `graph`, from no block's bindings known.
+    pub(crate) fn of_graph(
+        graph: &Graph,
+        positions: &Positions,
+        (register_count, knowing): (usize, bool),
+        tops: &TopsCache,
+    ) -> FixedPoint {
+        let count = graph.blocks.len();
+        let mut fixed = FixedPoint {
+            entries: vec![None; count],
+            exits: vec![Vec::new(); count],
+            revised: vec![false; count],
+            order: positions.order.clone(),
+            register_count,
+            knowing,
+            // The ended stretches decide only a `Float64`'s shadow
+            // (`join`), so a graph without one finds none.
+            floats: graph.holds_float64(),
+        };
+        fixed.iterate(graph, tops, vec![true; count]);
+        fixed
+    }
+
+    /// The fixed point over `graph`, which is the graph this one was
+    /// found over but for the blocks `changed` marks -- their nodes, phis
+    /// and ends -- its blocks, ways and order the same: what `of_graph`
+    /// finds, joining again only the blocks a changed one reaches.
+    ///
+    /// Every other block's ways in come from blocks a changed one does
+    /// not reach either, so that its joins run as they ran before, round
+    /// for round, to the bindings this one holds. A block a changed one
+    /// reaches is joined afresh from no bindings known, as `of_graph`
+    /// joins it, and gets the same bindings wherever every way into it
+    /// from a block not joined again brings, from that block's first
+    /// join, what it brings at the end -- which a way back cannot, since
+    /// its block is reached from the block it leads to. Where one does
+    /// not, the joins in `of_graph`'s rounds would read bindings this one
+    /// no longer holds, and the fixed point is found afresh. A debug build
+    /// holds the answer to `of_graph`'s.
+    pub(crate) fn after(
+        mut self,
+        graph: &Graph,
+        positions: &Positions,
+        register_count: usize,
+        tops: &TopsCache,
+        changed: &[bool],
+    ) -> FixedPoint {
+        let knowing = self.knowing;
+        let count = graph.blocks.len();
+        if self.order != positions.order
+            || self.register_count != register_count
+            || self.floats != graph.holds_float64()
+            || self.entries.len() != count
+        {
+            return FixedPoint::of_graph(graph, positions, (register_count, knowing), tops);
         }
-        if !changed {
-            return entries;
+        // The blocks a changed one reaches, itself among them.
+        let mut joined_again = vec![false; count];
+        let mut pending: Vec<usize> = (0..count)
+            .filter(|index| changed.get(*index).copied().unwrap_or(false))
+            .collect();
+        for index in &pending {
+            joined_again[*index] = true;
+        }
+        let mut successors = Vec::new();
+        while let Some(index) = pending.pop() {
+            successors.clear();
+            graph.blocks[index].successors_into(&mut successors);
+            for successor in &successors {
+                if !std::mem::replace(&mut joined_again[successor.index()], true) {
+                    pending.push(successor.index());
+                }
+            }
+        }
+        for block in &self.order {
+            let index = block.index();
+            if joined_again[index] || !self.revised[index] {
+                continue;
+            }
+            successors.clear();
+            graph.blocks[index].successors_into(&mut successors);
+            if successors
+                .iter()
+                .any(|successor| joined_again[successor.index()])
+            {
+                return FixedPoint::of_graph(graph, positions, (register_count, knowing), tops);
+            }
+        }
+        for (index, again) in joined_again.iter().enumerate() {
+            if *again {
+                self.entries[index] = None;
+                self.exits[index].clear();
+                self.revised[index] = false;
+            }
+        }
+        self.iterate(graph, tops, joined_again);
+        debug_assert!(
+            self.entries
+                == FixedPoint::of_graph(graph, positions, (register_count, knowing), tops).entries,
+            "internal: the fixed point joined again where blocks changed is the one found afresh"
+        );
+        self
+    }
+
+    /// Joins the blocks `stale` marks, and every block a way into which
+    /// changes meanwhile, until none changes.
+    fn iterate(&mut self, graph: &Graph, tops: &TopsCache, mut stale: Vec<bool>) {
+        let register_count = self.register_count;
+        loop {
+            let mut changed = false;
+            for block in &self.order {
+                // A block none of whose ways in changed since it was last
+                // joined joins to the entry it has, and leaves its
+                // successors what it left them, so it is passed over in
+                // its round.
+                if !std::mem::replace(&mut stale[block.index()], false) {
+                    continue;
+                }
+                let entry = if block.index() == 0 {
+                    vec![Binding::FRAME_WORD; register_count]
+                } else {
+                    let incoming: Vec<Option<&[Binding]>> = graph
+                        .block(*block)
+                        .predecessors
+                        .iter()
+                        .map(|predecessor| {
+                            self.exits[predecessor.index()]
+                                .iter()
+                                .find(|(successor, _)| successor == block)
+                                .map(|(_, bindings)| bindings.as_slice())
+                        })
+                        .collect();
+                    join(
+                        graph,
+                        *block,
+                        &incoming,
+                        register_count,
+                        &LazyTops::of_block(graph, *block, (self.knowing, self.floats), tops),
+                        self.floats,
+                    )
+                };
+                let index = block.index();
+                match &self.entries[index] {
+                    Some(previous) if *previous == entry => continue,
+                    Some(_) => self.revised[index] = true,
+                    None => {}
+                }
+                changed = true;
+                self.exits[index] = block_exits(graph, *block, &entry);
+                for (successor, _) in &self.exits[index] {
+                    stale[successor.index()] = true;
+                }
+                self.entries[index] = Some(entry);
+            }
+            if !changed {
+                return;
+            }
         }
     }
 }
@@ -451,10 +1217,15 @@ fn block_exits(graph: &Graph, block: BlockId, entry: &[Binding]) -> Vec<(BlockId
         {
             exits.push((fallback, bindings.clone()));
         }
-        bind(&mut bindings, node);
+        bind(graph, &mut bindings, node);
     }
-    for successor in graph.block(block).end.successors() {
-        exits.push((successor, bindings.clone()));
+    // The last way out takes the bindings themselves.
+    let successors = graph.block(block).end.successors();
+    if let Some((last, others)) = successors.split_last() {
+        for successor in others {
+            exits.push((*successor, bindings.clone()));
+        }
+        exits.push((*last, bindings));
     }
     exits
 }
@@ -571,7 +1342,13 @@ pub(crate) fn intervals_knowing(graph: &Graph, order: &[BlockId]) -> Intervals {
 fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals {
     let positions = Positions::of_graph(graph, order);
     let register_count = named_registers(graph);
-    let entry_bindings = entry_bindings(graph, &positions, register_count, knowing);
+    let entry_bindings = entry_bindings(
+        graph,
+        &positions,
+        register_count,
+        knowing,
+        &TopsCache::default(),
+    );
     let value_count = graph.values.len();
 
     // Every read of a value in each block, write-backs included, and the
@@ -592,6 +1369,7 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
                     if let Binding {
                         value: Some(value),
                         clean: false,
+                        ..
                     } = binding
                     {
                         reads.push((position, *value, Need::Anywhere));
@@ -610,6 +1388,17 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
                 for operand in node.uses() {
                     reads.push((position, operand, Need::Register));
                 }
+                // A copy that stores its register's word as the shadow
+                // reads it (`stored_shadow`).
+                if let Node::Copy {
+                    destination_register,
+                    source,
+                } = node
+                    && let Some(shadow) =
+                        stored_shadow(graph, &bindings, *destination_register, *source)
+                {
+                    reads.push((position, shadow, Need::Register));
+                }
             }
             // A trap leaves the frame as the interpreter's, as a frame
             // node does, on the way its fast path fails.
@@ -619,7 +1408,7 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
             if node.calls_leaf() {
                 leaf_calls.push(position);
             }
-            bind(&mut bindings, node);
+            bind(graph, &mut bindings, node);
         }
         let end_use = positions.end_use(*block);
         if let Some(value) = graph.block(*block).end.uses() {
@@ -655,6 +1444,7 @@ fn intervals_with(graph: &Graph, order: &[BlockId], knowing: bool) -> Intervals 
                 if let Binding {
                     value: Some(value),
                     clean: false,
+                    ..
                 } = binding
                     && *joined == Binding::FRAME_WORD
                 {
@@ -813,7 +1603,7 @@ fn live_in_to_fixed_point(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{block_order, intervals, intervals_with};
     use crate::bytecode::{Instruction, Literal};
     use crate::jit::optimizing::build::build_speculating as build;
@@ -825,10 +1615,10 @@ mod tests {
     /// reads and its successors' in every round, every bit of every word
     /// tested, and every block joined again in every round of the
     /// bindings' fixed point.
-    mod reference {
+    pub(crate) mod reference {
         use super::super::{
-            Binding, Intervals, Need, Positions, bind, block_exits, join, named_registers,
-            poll_target,
+            Binding, Intervals, Need, Positions, Shadow, bind, block_exits, brought_shadow,
+            named_registers, poll_target,
         };
         use crate::jit::optimizing::graph::{BlockId, Graph, Node, ValueId};
         use std::ops::Range;
@@ -837,27 +1627,16 @@ mod tests {
         /// order, found by iterating the joins to their fixed point: a loop's
         /// head is first joined from its ways in from before it. `knowing` says
         /// whether the leftover analysis the graph's scopes carry is read.
-        fn entry_bindings(
+        pub(crate) fn entry_bindings(
             graph: &Graph,
             positions: &Positions,
             register_count: usize,
             knowing: bool,
         ) -> Vec<Option<Vec<Binding>>> {
             let count = graph.blocks.len();
-            // Each block's top's tainted registers, found once: the fixed point
-            // joins at each top many times.
-            let tainted_at_top: Vec<Vec<Range<u16>>> = graph
-                .blocks
-                .iter()
-                .enumerate()
-                .map(|(index, _)| {
-                    if knowing {
-                        graph.tainted_at_top(BlockId::of_index(index))
-                    } else {
-                        Vec::new()
-                    }
-                })
-                .collect();
+            // Each block's top's tainted registers, and those of the inlined
+            // blocks whose stretches have ended there, found once: the fixed
+            // point joins at each top many times.
             let mut entries: Vec<Option<Vec<Binding>>> = vec![None; count];
             // For each block, what it leaves each successor with.
             let mut exits: Vec<Vec<(BlockId, Vec<Binding>)>> = vec![Vec::new(); count];
@@ -878,12 +1657,24 @@ mod tests {
                                     .map(|(_, bindings)| bindings.as_slice())
                             })
                             .collect();
-                        join(
+                        let floats = graph.holds_float64();
+                        let (tainted, ended) = if knowing {
+                            let ended = if floats {
+                                graph.ended_at_top(*block)
+                            } else {
+                                Vec::new()
+                            };
+                            (graph.tainted_at_top(*block), ended)
+                        } else {
+                            (Vec::new(), Vec::new())
+                        };
+                        plain_join(
                             graph,
                             *block,
                             &incoming,
                             register_count,
-                            &tainted_at_top[block.index()],
+                            (&tainted, &ended),
+                            floats,
                         )
                     };
                     if entries[block.index()].as_ref() != Some(&entry) {
@@ -896,6 +1687,137 @@ mod tests {
                     return entries;
                 }
             }
+        }
+
+        /// The bindings at the top of `successor` from those its predecessors
+        /// leave it with, `None` for a predecessor not yet seen: a phi's register
+        /// is bound to the phi, dirty unless every way in brings its input
+        /// clean; a register every way in binds to one value stays bound to it;
+        /// any other is its frame word, every dirty binding of it written back on
+        /// its way in -- or, if `tainted` (the registers the leftover analysis
+        /// taints at `successor`'s top) holds it, `Binding::STALE`, and nothing is
+        /// written back. A `Float64`'s binding holds what every way's holds of
+        /// its shadow where they agree, and otherwise the shadow or the mark
+        /// (`Shadow::meet`) -- a way that brings a phi's input in another
+        /// register holding nothing of it -- but nothing of it in a register
+        /// `tainted` or `ended` holds, whose word the collector's pre-pass may
+        /// nil (`ended`: the inlined blocks' registers whose stretches have ended
+        /// there). `floats` says whether the graph holds a `Float64`
+        /// (`Graph::holds_float64`): without one, no binding has a shadow to meet,
+        /// and a phi's is clean where every way brings its input clean.
+        fn plain_join(
+            graph: &Graph,
+            successor: BlockId,
+            incoming: &[Option<&[Binding]>],
+            register_count: usize,
+            (tainted, ended): (&[Range<u16>], &[Range<u16>]),
+            floats: bool,
+        ) -> Vec<Binding> {
+            let block = graph.block(successor);
+            // A loop's head is entered besides at a poll's entry -- a frame
+            // switching in from the interpreter or going back in after the
+            // poll's exit -- whose frame words hold what the interpreter's frame
+            // holds: the shadow of every `Float64` the code restores from them, a
+            // way in that holds it (`r[vm.machine.float-shadow]`).
+            // A block no poll enters has no such way: nothing to meet.
+            let switched_in = (floats
+                && block
+                    .predecessors
+                    .iter()
+                    .any(|predecessor| poll_target(graph, *predecessor) == Some(successor)))
+            .then_some(Shadow::Holds);
+            let with_switched_in =
+                |shadow: Shadow| switched_in.map_or(shadow, |entry| shadow.meet(entry));
+            let mut joined = vec![Binding::FRAME_WORD; register_count];
+            for (register, slot) in joined.iter_mut().enumerate() {
+                // Asked only of a `Float64`'s binding: the ranges are many, the
+                // registers more, and every other binding's shadow is its frame
+                // word's, which the pre-pass nils only where `tainted` says.
+                let nilled = || {
+                    u16::try_from(register).is_ok_and(|register| {
+                        tainted
+                            .iter()
+                            .chain(ended)
+                            .any(|range| range.contains(&register))
+                    })
+                };
+                if let Some(phi) = block
+                    .phis
+                    .iter()
+                    .find(|phi| usize::from(phi.register) == register)
+                {
+                    if !floats {
+                        let clean = incoming.iter().zip(&phi.inputs).all(|(bindings, input)| {
+                            bindings
+                                .is_none_or(|bindings| bindings[register] == Binding::clean(*input))
+                        });
+                        *slot = Binding {
+                            value: Some(phi.value),
+                            clean,
+                            shadow_or_mark: false,
+                        };
+                        continue;
+                    }
+                    // What each way's frame word holds of the input it brings.
+                    let mut ways =
+                        incoming
+                            .iter()
+                            .zip(&phi.inputs)
+                            .filter_map(|(bindings, input)| {
+                                Some(brought_shadow(graph, (*bindings)?[register], *input))
+                            });
+                    let met = with_switched_in(
+                        ways.next()
+                            .map_or(Shadow::Holds, |first| ways.fold(first, Shadow::meet)),
+                    );
+                    *slot = if graph.is_float(phi.value) {
+                        Binding::dirty(phi.value).with_shadow(if nilled() {
+                            Shadow::None
+                        } else {
+                            met
+                        })
+                    } else {
+                        Binding {
+                            value: Some(phi.value),
+                            clean: met == Shadow::Holds,
+                            shadow_or_mark: false,
+                        }
+                    };
+                    continue;
+                }
+                let mut seen = incoming.iter().flatten().map(|bindings| bindings[register]);
+                let Some(first) = seen.next() else {
+                    continue;
+                };
+                let mut agreed = first;
+                let mut agree = true;
+                let mut shadow = first.shadow();
+                for binding in seen {
+                    if binding.value != agreed.value {
+                        agree = false;
+                        break;
+                    }
+                    agreed.clean &= binding.clean;
+                    shadow = shadow.meet(binding.shadow());
+                }
+                if agree {
+                    *slot = match agreed.value {
+                        Some(value) if floats && graph.is_float(value) => {
+                            agreed.with_shadow(if nilled() {
+                                Shadow::None
+                            } else {
+                                with_switched_in(shadow)
+                            })
+                        }
+                        _ => agreed,
+                    };
+                } else if u16::try_from(register)
+                    .is_ok_and(|register| tainted.iter().any(|range| range.contains(&register)))
+                {
+                    *slot = Binding::STALE;
+                }
+            }
+            joined
         }
 
         /// A set of values, one bit each, every bit of every word tested.
@@ -953,6 +1875,7 @@ mod tests {
                             if let Binding {
                                 value: Some(value),
                                 clean: false,
+                                ..
                             } = binding
                             {
                                 reads.push((position, *value, Need::Anywhere));
@@ -980,7 +1903,7 @@ mod tests {
                     if node.calls_leaf() {
                         leaf_calls.push(position);
                     }
-                    bind(&mut bindings, node);
+                    bind(graph, &mut bindings, node);
                 }
                 let end_use = positions.end_use(*block);
                 if let Some(value) = graph.block(*block).end.uses() {
@@ -1016,6 +1939,7 @@ mod tests {
                         if let Binding {
                             value: Some(value),
                             clean: false,
+                            ..
                         } = binding
                             && *joined == Binding::FRAME_WORD
                         {
@@ -1147,14 +2071,16 @@ mod tests {
 
     /// Over every body the JIT's and the shipped modules' snapshots hold
     /// and every graph the inlining corpus's trees plan, speculating and
-    /// not, the intervals a compile allocates over, knowing the leftover
-    /// analysis, are those the reference computes: every block's bindings
-    /// and live-in values, in the same ascending order, every range and
-    /// every use.
+    /// not, as built and with its representations chosen, the intervals a
+    /// compile allocates over, knowing the leftover analysis, are those
+    /// the reference computes: every block's bindings and live-in values,
+    /// in the same ascending order, every range and every use. The
+    /// represented graphs hold the `Float64`s whose shadows the join
+    /// meets.
     // spec: vm.machine.optimized-frame-is-interpreters
     #[test]
     fn the_intervals_are_the_reference_computation_s() {
-        use crate::jit::optimizing::build::build_inlined;
+        use crate::jit::optimizing::build::{build_inlined, build_represented};
         use crate::jit::optimizing::plan::plan_with;
         use crate::jit::optimizing::{SWEEP_LIMITS, Speculation, inlining_corpus, shipped_bodies};
 
@@ -1167,6 +2093,7 @@ mod tests {
             );
         };
         let mut graphs = 0usize;
+        let mut floats = 0usize;
         for snapshot in corpus_of_bodies().iter().chain(&shipped_bodies()) {
             for speculation in [Speculation::Traps, Speculation::None] {
                 compare(&crate::jit::optimizing::build::build(snapshot, speculation));
@@ -1177,10 +2104,14 @@ mod tests {
             for speculation in [Speculation::Traps, Speculation::None] {
                 let plan = plan_with(&tree, &SWEEP_LIMITS, speculation);
                 compare(&build_inlined(&tree, &plan, speculation));
-                graphs += 1;
+                let represented = build_represented(&tree, &plan, speculation);
+                floats += usize::from(represented.holds_float64());
+                compare(&represented);
+                graphs += 2;
             }
         }
         assert!(graphs > 100, "{graphs} graphs compared");
+        assert!(floats > 0, "a represented graph holds a Float64");
     }
 
     #[test]

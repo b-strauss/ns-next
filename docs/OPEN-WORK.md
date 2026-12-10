@@ -8,6 +8,32 @@ piece of work.
 
 ## Next
 
+**The grammar checked by a formal model** (decided with the user on
+2026-12-08; [issue
+417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)):
+the lexical structure and the grammar of the specification book as a
+relation in Lean 4, proved unambiguous, and a reference parser proved
+sound and complete that `ns-syntax`'s parser is tested against on the
+corpus, the goldens and generated programs -- the first layer of
+verification-guided development, each later one on it. It needs its
+design questions and a plan of its own.
+
+**Splitting at a fast path's merge** (decided with the user on 2026-12-08,
+after road step 9's stage 5; [issue
+75](issues/0075-an-integerbinary-with-a-mixed-operation-answers-no.md),
+which takes [issue
+53](issues/0053-a-fast-paths-merge-writes-back-and-reloads.md)
+with it): wherever a fast path meets its taken fallback, or a type-case's
+arms meet, every node after the merge tests again what one way knew. The
+builder builds the steps after such a merge once per way in, up to the
+next frame node, an outside merge, a loop head or a fixed budget, where a
+way knows something a later node tests. It needs its design questions
+-- the budget, what counts as a benefit, loop-carried values -- and a plan
+of its own. It is planned together with keeping a value and its kind
+across a send where no send and no block can write its register -- stage
+5's repair for raw floats widened to tagged values -- since both recover
+what one cause loses, at a merge and at a frame node (issue 75's body).
+
 **Hot swap in the debugger, the second of hot swap's three batches** (batch B,
 [issue 1](issues/0001-a-saved-modules-text-cannot-be-hot-swapped.md), split with
 the user on 2026-11-22;
@@ -109,9 +135,16 @@ sixth stage, on-stack replacement into optimized code, is built ahead of its
 turn (2026-12-05 and 2026-12-06; "On-stack replacement into optimized code"): a
 frame interpreted at a loop's backward jump enters its copy at the poll of the
 loop's head once every fact the code past the poll assumes holds, a reified
-frame the copy's optimized twin ("A reified frame enters the copy's twin").
+frame the copy's optimized twin ("A reified frame enters the copy's twin"). Its
+fifth stage, unboxed floats, is built (2026-12-08; "Numbers"): a `Float64` in a
+float register between interrupt points and in the frame's raw area on the
+native stack across them, tagged only where a use needs its word, its tagged
+word kept as its shadow; measured -8.82% on the geometric mean against
+`master`, Mandelbrot 74.6%, NBody 51.3% and CD 23.2% faster, DeltaBlueTon80
++0.2 to +1.3% by the sitting, its compiles 1.0% shorter than `master`'s and
+its steady state level ("What unboxed floats moved").
 
-When the work returns to road step 9, its next stage is the **fourth, inlined
+After splitting (above), road step 9's next stage is the **fourth, inlined
 frame objects and the non-local return into an inlined home**, with
 `NS_NEXT_STRESS_INLINED_FRAMES` ("The optimizing JIT", "Closures, frames and
 non-local return in inlined scopes", "Stages"), which lifts the plan's rule that

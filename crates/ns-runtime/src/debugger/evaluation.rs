@@ -15,7 +15,7 @@
 //! signal, unwound from the top, which its base ends.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::PoisonError;
 
@@ -382,7 +382,7 @@ fn compile_against(
 ) -> Result<(Compiled, Vec<FrameVariable>), String> {
     // Decided before the metadata is asked for, which compiles the body
     // again: a shipped frame is refused whatever its body.
-    let origin = stack::origin(&mutator.heap, stack_frame).ok_or(NO_SOURCE)?;
+    let origin = stack::origin(mutator, stack_frame).ok_or(NO_SOURCE)?;
     if module_is_shipped(mutator, &origin.mixin).ok_or(NO_SOURCE)? {
         return Err(String::from(SHIPPED_FRAME));
     }
@@ -390,15 +390,6 @@ fn compile_against(
     let metadata = metadata.ok_or(NO_SOURCE)?;
     let in_scope = stack::shown_variables(mutator, stack_frame, &metadata);
     let mut expression = body(&in_scope)?;
-    let chain: Vec<(Symbol, HashSet<Symbol>)> =
-        declaration_chain(mutator, &origin.mixin).ok_or(NO_SOURCE)?;
-    let classes: Vec<EnclosingClass<'_>> = chain
-        .iter()
-        .map(|(name, members)| EnclosingClass {
-            name: *name,
-            members,
-        })
-        .collect();
     let assignabilities = assignabilities(mutator, stack_frame, &code, &in_scope);
     let available = stack::available(
         &mutator.heap,
@@ -419,6 +410,18 @@ fn compile_against(
     if let Some(compiled) = earlier(&variables) {
         return Ok((compiled, variables));
     }
+    // Asked only for a compilation made now: the pause stress mode's
+    // evaluations, taken from an earlier stop's compilation, need no chain,
+    // and reading it compares the module's whole text with the one its
+    // kept chain was read from, at every stop.
+    let chain = declaration_chain(mutator, &origin.mixin).ok_or(NO_SOURCE)?;
+    let classes: Vec<EnclosingClass<'_>> = chain
+        .iter()
+        .map(|(name, members)| EnclosingClass {
+            name: *name,
+            members,
+        })
+        .collect();
     let declared: Vec<&str> = expression
         .temporaries
         .iter()

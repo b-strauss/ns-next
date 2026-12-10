@@ -1,0 +1,141 @@
+/// A NaN's payload is not kept: every NaN a Float holds is the canonical
+/// quiet positive NaN, whose bits are 16r7FF8000000000000, whichever tier
+/// computed it. Two NaNs with other payloads -- one quiet with a payload, one
+/// signalling -- are written as bits into a ByteArray and read back through a
+/// `Float64Array`, and a binary32 NaN with a payload through a
+/// `Float32Array`; each reads back as the canonical NaN, and so does every
+/// NaN an operation answers -- `+` and `*` of the two, `sin`, `negated` and
+/// `abs` of one, and the NaNs that `-` of two infinities and `/` of two
+/// zeros make. A typed array's bytes are the one place a payload could
+/// show, since `=`, `==` and `hash` treat every NaN alike. Each is computed
+/// 10000 times in a loop of its own, so that the baseline and the optimizing
+/// JIT compile the loop and the operation in it, and the bits of the last
+/// are printed beside the number of results that were not the canonical
+/// NaN.
+class NanPayloadIsCanonical = Object new (
+  |
+    transcript ::= nil.
+    floats ::= nil.
+    words ::= nil.
+    singles ::= nil.
+    halfWords ::= nil.
+    last ::= nil.
+    strays ::= 0.
+  |
+) (
+  /// The bits of `float`, written into a Float64Array and read back as an
+  /// unsigned 64-bit integer, in hexadecimal.
+  bitsOf: float = (
+    floats at: 1 put: float.
+    ^(words at: 1) asStringRadix: 16.
+  )
+
+  /// The Float whose bits are `bits`, read through a Float64Array.
+  floatOfBits: bits = (
+    words at: 1 put: bits.
+    ^floats at: 1.
+  )
+
+  /// The Float a binary32 whose bits are `bits` widens to, read through a
+  /// Float32Array.
+  singleOfBits: bits = (
+    halfWords at: 1 put: bits.
+    ^singles at: 1.
+  )
+
+  quiet = (
+    ^floatOfBits: 16r7FF8000000000001.
+  )
+
+  signalling = (
+    ^floatOfBits: 16r7FF0000000000001.
+  )
+
+  /// Notes the bits of `float`: the last, and one stray more when they are
+  /// not the canonical NaN's.
+  record: float = (
+    last:: bitsOf: float.
+    last = '7FF8000000000000' ifFalse: [strays:: strays + 1].
+  )
+
+  /// Prints `label`, the last bits noted and the number of strays, and
+  /// starts the count afresh.
+  report: label = (
+    transcript
+        show: label;
+        show: ' ';
+        show: last;
+        show: ' ';
+        print: strays;
+        newLine.
+    strays:: 0.
+  )
+
+  quietLoop = (
+    1 to: 10000 do: [:index | record: quiet].
+    report: 'quiet'.
+  )
+
+  signallingLoop = (
+    1 to: 10000 do: [:index | record: signalling].
+    report: 'signalling'.
+  )
+
+  singleLoop = (
+    1 to: 10000 do: [:index | record: (singleOfBits: 16r7FC00001)].
+    report: 'single'.
+  )
+
+  sumLoop = (
+    1 to: 10000 do: [:index | record: quiet + signalling].
+    report: 'sum'.
+  )
+
+  productLoop = (
+    1 to: 10000 do: [:index | record: signalling * quiet].
+    report: 'product'.
+  )
+
+  sineLoop = (
+    1 to: 10000 do: [:index | record: signalling sin].
+    report: 'sine'.
+  )
+
+  negationLoop = (
+    1 to: 10000 do: [:index | record: quiet negated].
+    report: 'negation'.
+  )
+
+  absoluteLoop = (
+    1 to: 10000 do: [:index | record: (floatOfBits: 16rFFF8000000000001) abs].
+    report: 'absolute'.
+  )
+
+  differenceLoop = (
+    1 to: 10000 do: [:index | record: (1.0 / 0.0) - (1.0 / 0.0)].
+    report: 'difference'.
+  )
+
+  quotientLoop = (
+    1 to: 10000 do: [:index | record: 0.0 / 0.0].
+    report: 'quotient'.
+  )
+
+  public main: platform args: arguments = (
+    transcript:: platform transcript.
+    floats:: platform typedArrays Float64Array new: 1.
+    words:: platform typedArrays Uint64Array on: floats bytes.
+    singles:: platform typedArrays Float32Array new: 1.
+    halfWords:: platform typedArrays Uint32Array on: singles bytes.
+    quietLoop.
+    signallingLoop.
+    singleLoop.
+    sumLoop.
+    productLoop.
+    sineLoop.
+    negationLoop.
+    absoluteLoop.
+    differenceLoop.
+    quotientLoop.
+  )
+)

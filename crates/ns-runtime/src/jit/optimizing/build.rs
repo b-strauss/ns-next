@@ -68,7 +68,8 @@ use crate::types::BuiltinClass;
 use super::Speculation;
 use super::graph::{
     Block, BlockId, ClassRecipe, ClassStart, End, FRAME_BOUND, Graph, GraphScope, HeaderBinding,
-    IndexedKind, LoadKind, Node, Phi, ScopeId, SizedKind, ValueId, ValueKind, tainted_at,
+    IndexedKind, KeptRegisters, LoadKind, Node, Phi, ScopeId, SizedKind, StepStarts, ValueId,
+    ValueKind, tainted_at,
 };
 use super::plan::{AlwaysInlined, ArmPlan, BlockPlan, EliminatedId, FallThrough, InliningPlan};
 use super::snapshot::{Snapshot, SnapshotInstruction};
@@ -132,6 +133,28 @@ pub(crate) fn build_inlined(
     build_inlined_copy(tree, plan, speculation, false)
 }
 
+/// `build_inlined` with every value's representation chosen
+/// (`represent::choose_representations`): a `Float` constant a
+/// `Node::FloatConstant`, a float operation's result and the phis every
+/// input of which is one -- a loop's checked at its entry -- `Float64`,
+/// and a conversion before every use that needs a tagged word, as every
+/// compile chooses them (`docs/design/execution.md`, "Numbers").
+#[cfg(test)]
+pub(crate) fn build_represented(
+    tree: &SnapshotTree,
+    plan: &InliningPlan,
+    speculation: Speculation,
+) -> Graph {
+    let mut graph = build_inlined(tree, plan, speculation);
+    super::represent::choose_representations(&mut graph, speculation);
+    debug_assert!(
+        super::verify::verify(&graph).is_ok(),
+        "internal: the represented graph is refused: {:?}",
+        super::verify::verify(&graph)
+    );
+    graph
+}
+
 /// `build_inlined`, or, where `reifying` says, the graph of the copy's
 /// optimized twin, whose frame is reified (`docs/design/execution.md`, "A
 /// reified frame enters the copy's twin"): the body's own returns --
@@ -165,7 +188,10 @@ pub(crate) fn build_inlined_copy(
     );
     let mut flat = Flat::of_plan(tree, plan, speculation);
     flat.reifying = reifying;
-    build_flat(&flat, speculation)
+    let mut graph = build_flat(&flat, speculation);
+    graph.float_guard = tree.float_guard();
+    graph.reifying = reifying;
+    graph
 }
 
 /// The graph of `flat`, built as `build` says.
@@ -1207,6 +1233,7 @@ fn graph_scope_of(
             .expect("internal: a body names at most u16::MAX registers"),
         tainted_before: snapshot.tainted_before.clone(),
         inlined_lifetimes: snapshot.inlined_lifetimes.clone(),
+        entries_trapped: snapshot.entries_trapped.clone(),
         block,
         eliminated_before,
         class: None,
@@ -2508,6 +2535,14 @@ struct Builder<'flat> {
     /// The block each run of steps begins, by its first step.
     block_at: HashMap<usize, usize>,
     blocks: Vec<Block>,
+    /// Each step's first node in the blocks, by its block, its position
+    /// and its flat step's index: the graph's `built_step_starts`, which
+    /// only a graph with a float candidate is given, its program counters
+    /// read off the flat steps then.
+    step_starts: Vec<(usize, usize, usize)>,
+    /// Whether a node made so far may define a `Float64`
+    /// (`Graph::float_candidates`).
+    float_candidates: bool,
     live_in: Vec<RegisterSet>,
     /// For each loop head, what a pass around a loop through it may do
     /// to its registers.
@@ -2608,6 +2643,8 @@ impl<'flat> Builder<'flat> {
             shapes,
             block_at,
             blocks: Vec::with_capacity(block_count),
+            step_starts: Vec::with_capacity(flat.steps.len()),
+            float_candidates: false,
             live_in: Vec::new(),
             loops: Vec::new(),
             exits: vec![State::default(); block_count],
@@ -2671,6 +2708,21 @@ impl<'flat> Builder<'flat> {
             .arm_applications
             .clone_from(&self.flat.arm_applications);
         graph.inlined_sites = self.flat.inlined_sites;
+        if self.float_candidates {
+            graph.built_step_starts = self
+                .step_starts
+                .iter()
+                .filter_map(|&(block, start, index)| {
+                    let (step_scope, program_counter) = self.flat.taint_point(index);
+                    (step_scope == graph.blocks[block].scope).then_some((
+                        block,
+                        start,
+                        program_counter,
+                    ))
+                })
+                .collect();
+        }
+        graph.float_candidates = self.float_candidates;
         Ok(graph)
     }
 
@@ -2696,6 +2748,8 @@ impl<'flat> Builder<'flat> {
                 end: End::Frame,
                 predecessors,
                 loop_head,
+                step_starts: StepStarts::default(),
+                end_is_step: false,
             });
         }
     }
@@ -3187,8 +3241,11 @@ impl<'flat> Builder<'flat> {
         let instructions = shape.instructions.clone();
         let mut end = None;
         for index in instructions {
+            let start = self.blocks[block].nodes.len();
+            self.step_starts.push((block, start, index));
             end = self.lower(block, index, &mut state, next, target);
         }
+        self.blocks[block].end_is_step = end.is_some();
         self.blocks[block].end = end.unwrap_or_else(|| {
             End::Jump(next.expect("internal: a block that does not stop goes on"))
         });
@@ -3224,6 +3281,7 @@ impl<'flat> Builder<'flat> {
         }
         match kind {
             Kind::Constant { destination, word } => {
+                self.float_candidates |= Immediate::small_float_bits(word).is_some();
                 let value = self.new_value(None);
                 let nodes = &mut self.blocks[block].nodes;
                 nodes.push(Node::Constant { value, word });
@@ -3359,7 +3417,7 @@ impl<'flat> Builder<'flat> {
                     .copied()
                     .filter(|register| own.contains(register))
                     .collect();
-                let reads = registers
+                let reads: Box<[(u16, ValueId)]> = registers
                     .into_iter()
                     .map(|register| (register, self.read(block, state, register)))
                     .collect();
@@ -3370,6 +3428,7 @@ impl<'flat> Builder<'flat> {
                     instruction: original.clone(),
                     reads,
                     written: self.written[index].first().copied(),
+                    kept: KeptRegisters::default(),
                 });
                 // What the instruction ran may have written any of the
                 // frame's registers by reference, or moved what a value
@@ -3525,6 +3584,7 @@ impl<'flat> Builder<'flat> {
                 receiver
             }
             Expressed::Constant(word) => {
+                self.float_candidates |= Immediate::small_float_bits(word).is_some();
                 let value = self.new_value(None);
                 self.blocks[block]
                     .nodes
@@ -3650,6 +3710,7 @@ impl<'flat> Builder<'flat> {
                 value
             }
             Expressed::Float(operation) => {
+                self.float_candidates |= operation.answers_float();
                 let value = self.new_value(None);
                 self.blocks[block].nodes.push(Node::FloatOperation {
                     operation,
@@ -4173,6 +4234,7 @@ mod tests {
                 .collect(),
             tainted_before: tainted_before_each(&code),
             inlined_lifetimes: code.inlined_lifetimes.clone(),
+            entries_trapped: Vec::new(),
             fallback_taken: vec![false; code.instructions().len()],
             sites: vec![None; code.instructions().len()],
             customization: None,
@@ -5829,6 +5891,7 @@ pub(crate) mod inlining_tests {
                     instruction,
                     reads,
                     written,
+                    ..
                 } => Some((block, scope, program_counter, instruction, reads, written)),
                 _ => None,
             })

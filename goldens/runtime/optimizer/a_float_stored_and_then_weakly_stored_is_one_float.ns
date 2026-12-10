@@ -1,0 +1,41 @@
+/// A `Float` outside the range an immediate holds is stored into an
+/// `Array`, whose store calls a leaf for its barrier, and then into a
+/// `WeakArray`: both stores take the one `Float` the variable holds, its
+/// shadow, rather than a box made again past the leaf call, so once the
+/// `Array` lets go of it the variable's frame word still keeps the
+/// element the `WeakArray` holds, as the interpreter's does.
+class AFloatStoredAndThenWeaklyStoredIsOneFloat = Object new () (
+  run: count weak: weak array: array kernel: kernel = (
+    |
+      x ::= 1.0e300 * 2.0.
+      sum ::= 0.0.
+      index ::= 1.
+    |
+    [index <= count] whileTrue: [
+      sum:: sum + 1.0.
+      index:: index + 1.
+    ].
+    array at: 1 put: x.
+    weak at: 1 put: x.
+    array at: 1 put: nil.
+    kernel garbageCollect.
+    ^(weak at: 1) isNil.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+      kernel = platform kernel.
+      cleared ::= 0.
+    |
+    1 to: 100 do: [:round |
+      (self run: 2000
+          weak: (kernel WeakArray new: 1)
+          array: (Array new: 1)
+          kernel: kernel) ifTrue: [cleared:: cleared + 1].
+    ].
+    transcript
+        show: 'cleared in ' , cleared printString , ' rounds';
+        newLine.
+  )
+)

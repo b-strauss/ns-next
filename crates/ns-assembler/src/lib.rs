@@ -167,7 +167,8 @@ pub struct Memory {
 ///   `add_stack`, `load_code_address`, `load_labelled`, `load_label_address`, `jump`, `jump_if`,
 ///   `jump_register`, `enter_called`, `jump_into_called`, `return_`, `trap`,
 ///   `move_to_float`, `move_from_float`, `move_float`, `load_float`,
-///   `store_float`, `float_arithmetic` and `float_square_root` -- so a
+///   `store_float`, `store_preserved_float`, `load_preserved_float`,
+///   `float_arithmetic` and `float_square_root` -- so a
 ///   compare may be separated from its branch by moves, loads and stores.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Condition {
@@ -326,6 +327,21 @@ pub enum Operation {
     StoreFloat {
         target: Memory,
         source: FloatRegister,
+    },
+    /// The bits of `source` a callee of the architecture's conventions
+    /// preserves, stored at `target`: on x64 the whole 128-bit register,
+    /// 16 bytes, as Win64 preserves `xmm6` to `xmm15`; on AArch64 its low
+    /// 64 bits, 8 bytes, as AAPCS64 preserves `d8` to `d15`. Neither
+    /// requires `target` to be aligned.
+    StorePreservedFloat {
+        target: Memory,
+        source: FloatRegister,
+    },
+    /// `target :=` the bits [`Operation::StorePreservedFloat`] stored at
+    /// `source`.
+    LoadPreservedFloat {
+        target: FloatRegister,
+        source: Memory,
     },
     /// `target := target operation source`, doubles.
     FloatArithmetic {
@@ -879,6 +895,19 @@ impl<E: Encoder> Assembler<E> {
     /// flags.
     pub fn store_float(&mut self, target: Memory, source: FloatRegister) {
         self.emit(Operation::StoreFloat { target, source });
+    }
+
+    /// The bits of `source` a callee of the architecture's conventions
+    /// preserves, stored at `target`: x64's whole 128-bit register, 16
+    /// bytes, AArch64's low 64 bits, 8 bytes. Keeps the flags.
+    pub fn store_preserved_float(&mut self, target: Memory, source: FloatRegister) {
+        self.emit(Operation::StorePreservedFloat { target, source });
+    }
+
+    /// `target :=` the bits `store_preserved_float` stored at `source`.
+    /// Keeps the flags.
+    pub fn load_preserved_float(&mut self, target: FloatRegister, source: Memory) {
+        self.emit(Operation::LoadPreservedFloat { target, source });
     }
 
     /// `target := target operation source`, doubles, IEEE 754's result

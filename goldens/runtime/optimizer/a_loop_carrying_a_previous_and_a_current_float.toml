@@ -1,0 +1,5 @@
+rules = ["semantics.number.exact", "vm.machine.raw-area", "vm.machine.optimized-frame-is-interpreters"]
+stdout = '''
+-10005.5 -10005.0 0.0 
+-10005.5 -10005.0 0.0 
+'''

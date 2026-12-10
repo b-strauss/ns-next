@@ -63,10 +63,20 @@ returns, a value object made and used at once -- as a pass of its own, built
 with escape analysis.
 
 From "The deoptimization contract", "Optimized frames": not built is a constant,
-an indirection vector or a box to materialize, which only a value held outside
-its frame word across an interrupt point needs -- an unboxed number (stage 5,
-[issue 46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)) or an
-object escape analysis left virtual (stage 9).
+an indirection vector or an object escape analysis left virtual to materialize;
+an unboxed `Float64` is materialized already, boxed into its frame words by the
+exit (stage 5, [issue
+46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md), closed).
+
+Learned from stage 5's measurement (2026-12-08, branch
+feature/numbers-unboxed): a method's temporary that a `to:do:` or `do:` loop's
+block captures lives in the block's indirection vector, whose fields hold words,
+so a `Float` stored there is tagged, boxed outside the `SmallFloat64` range, and
+decoded at its next read. NBody's `energy` -- `total` and the deltas the outer
+loop's block captures -- is that case, and NBody, 51.2% faster with the floats
+unboxed, keeps it until the vector is replaced by its values
+([execution.md](../design/execution.md), "Numbers", "What it does not
+reach").
 
 ### Prior art
 

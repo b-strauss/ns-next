@@ -331,8 +331,8 @@ pub enum TraceEventKind {
         eliminated_blocks: u64,
     },
     /// The optimized twin of the body's copy, which a reified frame
-    /// switches into, was compiled from the copy's own plan and
-    /// installed, taking `bytes` of the code zone (`optimized-twin`).
+    /// switches into, was compiled from a tree of its own and installed,
+    /// taking `bytes` of the code zone (`optimized-twin`).
     OptimizedTwin {
         key: Option<String>,
         entered: Option<String>,
@@ -559,6 +559,10 @@ pub enum CompileRefusal {
     /// The code exits before it reaches a return, a compiled send or a
     /// backward jump.
     ExitsAtOnce,
+    /// An optimizing compile failed a check of its own, which a build
+    /// without debug assertions refuses the copy for rather than stop:
+    /// the check's source file and line (`check`).
+    Internal(&'static str),
 }
 
 impl CompileRefusal {
@@ -572,6 +576,7 @@ impl CompileRefusal {
             crate::jit::Refusal::ZoneFull => CompileRefusal::ZoneFull,
             crate::jit::Refusal::TooLarge => CompileRefusal::TooLarge,
             crate::jit::Refusal::ExitsAtOnce => CompileRefusal::ExitsAtOnce,
+            crate::jit::Refusal::Internal(check) => CompileRefusal::Internal(check),
         }
     }
 
@@ -584,6 +589,17 @@ impl CompileRefusal {
             CompileRefusal::ZoneFull => "zone-full",
             CompileRefusal::TooLarge => "too-large",
             CompileRefusal::ExitsAtOnce => "exits-at-once",
+            CompileRefusal::Internal(_) => "internal",
+        }
+    }
+
+    /// The check an internal failure failed, `file:line`, which the
+    /// event's line names beside the reason; `None` for every other
+    /// refusal.
+    pub fn check(self) -> Option<&'static str> {
+        match self {
+            CompileRefusal::Internal(check) => Some(check),
+            _ => None,
         }
     }
 }
@@ -963,7 +979,8 @@ impl CodeTier {
 
 /// Why machine code was freed. A copy freed by its retirement or its
 /// invalidation is the `deoptimize` category's `Retired` or `Invalidated`
-/// event, and no `Freed` one.
+/// event, and no `Freed` one; an optimized twin freed alone, its copy
+/// staying, is a `Freed` one with the invalidation's cause.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FreeCause {
     /// A compaction freed it: little used, or no longer what its body's
@@ -981,6 +998,9 @@ pub enum FreeCause {
     /// Its body was refused for good once the compiler refused its twin,
     /// since every frame that reifies would exit.
     RefusedForItsTwin,
+    /// It was an optimized twin, and something it relied on that its copy
+    /// did not changed, for the cause given: the line spells the cause.
+    Invalidated(InvalidationCause),
 }
 
 impl FreeCause {
@@ -993,6 +1013,7 @@ impl FreeCause {
             FreeCause::Breakpoint => "breakpoint",
             FreeCause::Abandoned => "abandoned",
             FreeCause::RefusedForItsTwin => "refused-for-its-twin",
+            FreeCause::Invalidated(cause) => cause.name(),
         }
     }
 }

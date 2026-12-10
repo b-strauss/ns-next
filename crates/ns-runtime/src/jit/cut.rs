@@ -192,10 +192,12 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 }
 
 /// `Leaf::CutFrame`: one step of the walk `cut` set out on, handed the
-/// return address of the frame the walk stands at, `arguments[0]`, the
-/// native stack's word it lies in, `arguments[1]`, and the word above it,
-/// `arguments[2]`, the next return address down -- the caller's own, when
-/// the caller is the home. The return address names the caller and the
+/// native stack's word the raw area of the frame the walk stands at begins
+/// at, `arguments[0]`: above the area lies the frame's return address,
+/// and above that the caller's raw area and the caller's own return
+/// address -- the one the cut resumes at, when the caller is the home
+/// (`r[vm.machine.raw-area]`). A frame passed sets the walk's cursor at
+/// its caller's raw area. The return address names the caller and the
 /// send it is stopped at (`JitState::return_site`), whose callee lies on
 /// the send's argument slots, a block past them (`materialize`'s
 /// `Callee`). A caller that is the home and catches a return -- a method's
@@ -209,9 +211,13 @@ pub(crate) fn cut(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
 /// handler the interpreter's unwinder decides; `CONTINUE` for any other
 /// caller, which the walk passes.
 pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    let [return_address, slot, home_return_address] = arguments;
+    let [raw_area, _, _] = arguments;
     let Some((current_base, current)) = mutator.jit.cut.current.take() else {
         unreachable!("internal: the cut's walk stands at a frame");
+    };
+    let slot = raw_area + u64::from(current.raw_words) * register_bytes();
+    let Some(return_address) = ns_memory::native_stack::machine_word(slot) else {
+        unreachable!("internal: a compiled frame's return address lies on the native stack");
     };
     let Some((caller, program_counter)) = usize::try_from(return_address)
         .ok()
@@ -279,9 +285,15 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
             mutator.jit.cut.reset();
             return u64::from(EXIT);
         }
+        // The home's own return address, above its raw area.
+        let home_slot =
+            slot + return_address_bytes() + u64::from(caller.raw_words) * register_bytes();
+        let Some(home_return_address) = ns_memory::native_stack::machine_word(home_slot) else {
+            unreachable!("internal: a compiled frame's return address lies on the native stack");
+        };
         let answer = CutAnswer {
             resume_address: home_return_address,
-            stack_pointer: slot + 2 * return_address_bytes(),
+            stack_pointer: home_slot + return_address_bytes(),
             frame_register: mutator.heap.activation_stack_base_address() as u64
                 + u64::from(caller_base) * register_bytes(),
         };
@@ -302,6 +314,10 @@ pub(crate) fn cut_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
         program_counter,
     });
     walk.current = Some((caller_base, caller));
+    mutator
+        .jit
+        .block
+        .set(BlockWord::WalkCursor.index(), slot + return_address_bytes());
     u64::from(CONTINUE)
 }
 

@@ -155,6 +155,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         optimized_exits: after.optimized_exits - before.optimized_exits,
         abandoned_optimized_bodies: after.abandoned_optimized_bodies
             - before.abandoned_optimized_bodies,
+        internal_refusals: after.internal_refusals - before.internal_refusals,
         optimize_nanoseconds: after.optimize_nanoseconds - before.optimize_nanoseconds,
         optimized_frames_materialized: after.optimized_frames_materialized
             - before.optimized_frames_materialized,
@@ -176,6 +177,7 @@ fn since(after: JitStatistics, before: JitStatistics) -> JitStatistics {
         made_not_entrant: after.made_not_entrant - before.made_not_entrant,
         refused_for_good: after.refused_for_good - before.refused_for_good,
         invalidated_copies: after.invalidated_copies - before.invalidated_copies,
+        invalidated_twins: after.invalidated_twins - before.invalidated_twins,
         budget_exits: after.budget_exits - before.budget_exits,
         recompilees_above: after.recompilees_above - before.recompilees_above,
         poll_reentries: after.poll_reentries - before.poll_reentries,
@@ -1172,6 +1174,132 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `run`, sent once, a loop of 100,000 turns adding `0.5` to a `Float`
+/// accumulator, which the copy keeps unboxed: `run` answers the sum
+/// as an integer, 50,000.
+const FLOAT_SUM_LOOP: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.0.
+          index ::= 1.
+        |
+        [index <= 100000] whileTrue: [
+          sum:: sum + 0.5.
+          index:: index + 1.
+        ].
+        ^sum asInteger.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A body sent once whose loop keeps a `Float` accumulator unboxed
+    /// switches into its optimized copy within that one call: the poll at
+    /// the loop's head holds the accumulator in a float register, its
+    /// entry decodes it from the frame word the switch checked to hold a
+    /// `Float`, and no switch is refused. The answer is the interpreter's.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_float_loop_sent_once_switches_into_its_optimized_copy(lowering) {
+        let (answers, statistics, _) = run_optimizing(FLOAT_SUM_LOOP, lowering, 1);
+        assert_eq!(answers, vec![50_000]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
+            assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        }
+    }
+}
+
+/// `run`, sent once, a loop of 100,000 turns adding `1.0e300` to a
+/// `Float` accumulator that starts at `0.0` and leaves the `SmallFloat64`
+/// range at its first turn, so that its frame word holds a boxed `Float`
+/// from then on: `run` answers the sum over `1.0e300`, 100,000.
+const BOXED_FLOAT_SUM_LOOP: &str = indoc! {"
+    class Subject = Object new () (
+      public run = (
+        |
+          sum ::= 0.0.
+          index ::= 1.
+        |
+        [index <= 100000] whileTrue: [
+          sum:: sum + 1.0e300.
+          index:: index + 1.
+        ].
+        ^(sum / 1.0e300 + 0.5) floor asInteger.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A loop whose `Float` accumulator no way in brings a shadow of --
+    /// `0.0` in, a computed sum on the back edge -- switches into its
+    /// optimized copy all the same when its frame word holds a boxed
+    /// `Float`: the switch is a way into the loop's head whose frame word
+    /// holds the value's shadow, so the head takes the word for the
+    /// shadow or the mark and the switch accepts any `Float` there.
+    // spec: vm.machine.switch-into-optimized-code
+    // spec: vm.machine.float-shadow
+    fn a_boxed_float_loop_sent_once_switches_into_its_optimized_copy(lowering) {
+        let (answers, statistics, _) = run_optimizing(BOXED_FLOAT_SUM_LOOP, lowering, 1);
+        assert_eq!(answers, vec![100_000]);
+        if pins_the_tiers(lowering) {
+            assert_eq!(statistics.optimized_bodies, 1, "{statistics:?}");
+            assert!(statistics.optimized_switches >= 1, "{statistics:?}");
+            assert_eq!(statistics.optimized_switch_refusals, 0, "{statistics:?}");
+        }
+    }
+}
+
+/// `sumFrom:by:count:` adds `step` to `start` `count` times: `warm`
+/// sends it with `Float`s, so that its copy keeps the sum unboxed, and
+/// `run` with `SmallInteger`s, the sum staying one, answering 100,000.
+const A_SUM_OF_EITHER_KIND: &str = indoc! {"
+    class Subject = Object new () (
+      sumFrom: start by: step count: count = (
+        |
+          sum ::= start.
+          index ::= 1.
+        |
+        [index <= count] whileTrue: [
+          sum:: sum + step.
+          index:: index + 1.
+        ].
+        ^sum.
+      )
+
+      public warm = (
+        1 to: 50 do: [:round | self sumFrom: 0.0 by: 0.5 count: 1000].
+      )
+
+      public run = (
+        ^self sumFrom: 0 by: 1 count: 100000.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A frame whose word holds a `SmallInteger` where the copy keeps a
+    /// `Float64` is refused the switch at the loop's head, as a value of
+    /// another kind -- the poll's entry decodes the word unchecked -- and
+    /// goes on in baseline code, answering the interpreter's sum.
+    // spec: vm.machine.switch-into-optimized-code
+    fn a_frame_holding_an_integer_where_the_copy_keeps_a_float_is_refused(lowering) {
+        let (mut interpreter, class) = load_spending_with(A_SUM_OF_EITHER_KIND, lowering);
+        interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+        interpreter.set_jit_stress(true);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        expect_ok(interpreter.send(&subject, Symbol::intern("warm"), &[]), "warm");
+        let before = interpreter.jit_statistics();
+        assert_eq!(send_unary(&mut interpreter, &subject, "run"), 100_000);
+        let done = since(interpreter.jit_statistics(), before);
+        if pins_the_tiers(lowering) {
+            assert_eq!(done.optimized_switches, 0, "{done:?}");
+            assert!(done.optimized_switch_refusals >= 1, "{done:?}");
+        }
+    }
+}
+
 /// `run`, sent once, whose loop sends `count:` 4,000 times, each a loop
 /// of 100 turns: `count:`'s budget runs out first, inside one of its
 /// calls, and the walk up the stack asks for `run`'s copy, which inlines
@@ -1474,6 +1602,207 @@ ns_runtime::for_each_lowering! {
             // The frame switches into the twin again after the exit.
             assert!(statistics.optimized_switches_into_twins >= 1, "{statistics:?}");
             assert!(statistics.inlined_frames_materialized >= 1, "{statistics:?}");
+        }
+    }
+}
+
+/// `twice:`'s `+` sees a `Float` at every turn of `accumulate:reifying:`'s
+/// loop but the last, which hands it the `Vec` in `vec`. `runUnreified`
+/// makes no block, so that its frame runs in the copy, which is compiled
+/// mid-loop, before the `+` saw a `Vec`, and no optimized twin is
+/// compiled; `run` makes a block before the loop, which reifies its
+/// frame, so that once the copy is installed the frame switches into the
+/// copy's optimized twin, compiled then from a tree of its own, whose
+/// `+` saw the `Vec` and which inlines `Vec>>+` in a type-case arm its
+/// copy does not have. Each answers 41, and 42 once `edit` gives
+/// `Vec>>+` another body.
+const AN_ARM_ONLY_THE_TWIN_INLINES: &str = indoc! {"
+    class Subject usingPlatform: platform = Object new (
+      |
+        ClassMirror = platform mirrors ClassMirror.
+        vec
+        kept
+      |
+    ) (
+      class Vec = Object new () (
+        public + other = (
+          | result ::= 40. |
+          ^result + 1.
+        )
+      )
+
+      twice: value = (
+        ^value + value.
+      )
+
+      accumulate: start reifying: reifying = (
+        |
+          sum ::= 0.0.
+          index ::= 1.
+          total ::= 0.0.
+        |
+        reifying ifTrue: [kept:: [index]].
+        [index <= 100000] whileTrue: [
+          sum:: start * 1.0.
+          total:: self twice: (index = 100000 ifTrue: [vec] ifFalse: [sum]).
+          index:: index + 1.
+        ].
+        ^total.
+      )
+
+      public run = (
+        vec:: Vec new.
+        ^self accumulate: 0.5 reifying: true.
+      )
+
+      public runUnreified = (
+        vec:: Vec new.
+        ^self accumulate: 0.5 reifying: false.
+      )
+
+      public edit = (
+        | builder |
+        builder:: (ClassMirror reflecting: Vec) mixin declaration asBuilder.
+        builder instanceSide methods
+          addFromSource: 'public + other = ( | result ::= 40. | ^result + 2 )'.
+        builder install.
+        ^0.
+      )
+    ) : ()
+"};
+
+/// A step `twin_steps` takes: a unary send to the subject, or a full
+/// collection between runs.
+enum TwinStep {
+    Send(&'static str),
+    // Only a debug build collects between runs (`collect_now`).
+    #[cfg(debug_assertions)]
+    Collect,
+}
+
+/// `AN_ARM_ONLY_THE_TWIN_INLINES` under `lowering`, as `send_optimizing`
+/// runs its programs, its subject made with the platform, taking `steps`
+/// in order: answers each send's answer, and what the JIT did in each
+/// step. Also whether the copies are pinned and `accumulate:reifying:`
+/// has its one copy after the last step.
+fn twin_steps(lowering: Lowering, steps: &[TwinStep]) -> (Vec<i64>, Vec<JitStatistics>, bool) {
+    let (mut interpreter, class) = load_spending_with(AN_ARM_ONLY_THE_TWIN_INLINES, lowering);
+    interpreter.set_optimization_budget(OPTIMIZING_BUDGET);
+    interpreter.set_jit_stress(true);
+    interpreter.set_jit_counting(true);
+    let subject = subject_using_platform(&mut interpreter, &class);
+    let mut answers = Vec::new();
+    let mut statistics = Vec::new();
+    for step in steps {
+        let before = interpreter.jit_statistics();
+        match step {
+            TwinStep::Send(selector) => {
+                answers.push(send_unary(&mut interpreter, &subject, selector));
+            }
+            #[cfg(debug_assertions)]
+            TwinStep::Collect => interpreter.collect_now(),
+        }
+        statistics.push(since(interpreter.jit_statistics(), before));
+    }
+    let copy_stays = interpreter.jit_customized_copies(
+        &class,
+        MethodSide::Instance,
+        Symbol::intern("accumulate:reifying:"),
+    ) == 1;
+    (answers, statistics, copy_stays)
+}
+
+ns_runtime::for_each_lowering! {
+    /// An edit of a method only the optimized twin inlined frees the twin
+    /// alone, its copy staying, and the next switch of a reified frame
+    /// compiles a fresh twin from a tree of its own, which runs the edited
+    /// method: `run` answers 42 after the edit.
+    // spec: vm.machine.stale-copies-freed
+    // spec: vm.machine.reify-only-in-twin
+    fn an_edit_of_what_only_the_twin_inlined_frees_the_twin_alone(lowering) {
+        let (answers, statistics, copy_stays) = twin_steps(
+            lowering,
+            &[
+                TwinStep::Send("runUnreified"),
+                TwinStep::Send("run"),
+                TwinStep::Send("edit"),
+                TwinStep::Send("run"),
+            ],
+        );
+        assert_eq!(answers, vec![41, 41, 0, 42]);
+        if pins_the_tiers(lowering) {
+            let (first, edited, second) = (&statistics[1], &statistics[2], &statistics[3]);
+            assert_eq!(first.optimized_twins, 1, "{first:?}");
+            assert!(first.optimized_switches_into_twins >= 1, "{first:?}");
+            assert_eq!(edited.invalidated_twins, 1, "{edited:?}");
+            assert_eq!(edited.invalidated_copies, 0, "{edited:?}");
+            assert!(copy_stays, "the copy stays");
+            assert_eq!(second.optimized_twins, 1, "{second:?}");
+            assert!(second.optimized_switches_into_twins >= 1, "{second:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// An edit before the optimized twin's first compile: the twin
+    /// compiled at the first switch after it, the copy kept, the program
+    /// runs the edited method under either lowering, and `run` answers 42.
+    /// The answer alone cannot tell a stale twin from a fresh one -- a
+    /// stale arm's guard names the application the edit rebuilt and
+    /// misses -- so that the twin inlines the edited body, never the
+    /// replaced one, is held by `jit::inlining_tests`'
+    /// `a_twin_first_compiled_after_an_edit_inlines_the_edited_method`.
+    // spec: vm.machine.stale-copies-freed
+    // spec: vm.machine.reify-only-in-twin
+    fn a_twin_compiled_after_an_edit_runs_the_edited_method(lowering) {
+        let (answers, statistics, copy_stays) = twin_steps(
+            lowering,
+            &[
+                TwinStep::Send("runUnreified"),
+                TwinStep::Send("edit"),
+                TwinStep::Send("run"),
+            ],
+        );
+        assert_eq!(answers, vec![41, 0, 42]);
+        if pins_the_tiers(lowering) {
+            let (unreified, edited, reified) = (&statistics[0], &statistics[1], &statistics[2]);
+            assert_eq!(unreified.optimized_twins, 0, "{unreified:?}");
+            assert_eq!(edited.invalidated_copies, 0, "{edited:?}");
+            assert!(copy_stays, "the copy stays");
+            assert_eq!(reified.optimized_twins, 1, "{reified:?}");
+            assert!(reified.optimized_switches_into_twins >= 1, "{reified:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A full collection keeps named the code ids the optimized twin
+    /// inlined and its copy did not, `Vec>>+`'s among them, which no
+    /// activation runs -- a debug build's collection checks that every
+    /// live copy's and twin's inlined ids still name their bodies
+    /// (`verify_inlined_code_ids`) -- frees neither, and `run` answers 41
+    /// again after it.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.code-ids-kept-with-code
+    // spec: vm.heap.id-reclaimed-only-when-unnamed
+    fn a_full_collection_keeps_what_only_the_twin_inlined(lowering) {
+        let (answers, statistics, copy_stays) = twin_steps(
+            lowering,
+            &[
+                TwinStep::Send("runUnreified"),
+                TwinStep::Send("run"),
+                TwinStep::Collect,
+                TwinStep::Send("run"),
+            ],
+        );
+        assert_eq!(answers, vec![41, 41, 41]);
+        if pins_the_tiers(lowering) {
+            let (first, collected) = (&statistics[1], &statistics[2]);
+            assert_eq!(first.optimized_twins, 1, "{first:?}");
+            assert_eq!(collected.invalidated_twins, 0, "{collected:?}");
+            assert_eq!(collected.invalidated_copies, 0, "{collected:?}");
+            assert_eq!(collected.freed_bodies, 0, "{collected:?}");
+            assert!(copy_stays, "the copy stays");
         }
     }
 }
@@ -3272,9 +3601,14 @@ ns_runtime::for_each_lowering! {
     /// A compaction of the code zone moves the copies a body's
     /// dispatching rows name, and the rows move with them: under the zone
     /// stress mode, which compacts at its safepoints, the program's answer
-    /// holds at every run, and after a compaction between runs the rows
-    /// still name exactly the copies the zone holds. Debug builds only,
-    /// where the zone stress mode exists.
+    /// holds at every run, and after a compaction between runs that frees
+    /// the lean bodies and slides the optimized code down into their room
+    /// the rows name the same copies at their new addresses. The second
+    /// half runs in an interpreter of its own, without the mode: which
+    /// bodies the first half's compactions left optimized, and which of
+    /// them inlined `sum`, depends on where the mode's schedule fell, and
+    /// the body must have copies before the compaction for the check to
+    /// say anything. Debug builds only, where the zone stress mode exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.dispatching-rows
     // spec: vm.machine.compaction-remaps-every-holder
@@ -3286,16 +3620,32 @@ ns_runtime::for_each_lowering! {
         for _ in 0..4 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         }
+        let (mut interpreter, class) =
+            load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
         interpreter.set_stress_zone(false);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         let base_class = class_answered(&mut interpreter, &subject, "aClass");
         let before = dispatching_entries(&mut interpreter, &base_class, "sum");
-        interpreter.compact_jit_zone();
+        let copy_count = interpreter.jit_customized_copies(
+            &base_class,
+            MethodSide::Instance,
+            Symbol::intern("sum"),
+        );
+        interpreter.compact_jit_zone_sparing_optimized();
         let (rows, copies) = dispatching_entries(&mut interpreter, &base_class, "sum");
+        let copies_kept = interpreter.jit_customized_copies(
+            &base_class,
+            MethodSide::Instance,
+            Symbol::intern("sum"),
+        );
         assert_eq!(rows, copies, "the rows name the copies where they lie now");
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         if counts_the_copies() {
             assert!(!before.1.is_empty(), "the body had copies before the compaction");
+            assert_eq!(copies_kept, copy_count, "the compaction kept every copy");
+            assert_eq!(before.0.len(), rows.len(), "a row for each copy still");
+            assert_ne!(before.0, rows, "the compaction moved the copies the rows name");
         }
     }
 }
@@ -5918,33 +6268,164 @@ fn an_optimized_array_new_with_eden_full_exits_without_a_trap() {
     assert_eq!(answer, 1999 * 2000 / 2 + 3 * 2000);
 }
 
-/// An optimized `Float` operation whose result is boxed with eden past
-/// its scavenge threshold leaves its copy by an exit that is no trap, as
-/// `Array new:`'s node does: no site trapped for it, no copy retired, and
-/// the answers are the interpreter's. Debug builds only, where a test
-/// sets the scavenge threshold.
+/// An optimized `Float` sum stored into a slot -- the addition answers a
+/// raw `Float64`, which boxes nothing, and the tagging before the store
+/// (`Node::FloatToTagged`) boxes it -- with eden past its scavenge
+/// threshold leaves its copy by an exit that is no trap, as `Array new:`'s
+/// node does: no site trapped for it, no copy retired, and the answers
+/// are the interpreter's. Debug builds only, where a test sets the
+/// scavenge threshold.
 #[cfg(debug_assertions)]
 // spec: vm.machine.float-rows-as-leaf
 // spec: vm.machine.allocation-as-interpreter
 #[test]
 fn an_optimized_float_box_with_eden_full_exits_without_a_trap() {
-    let answer = assert_eden_full_exits_trap_nothing(FLOAT_BOXES);
+    let answer = assert_eden_full_exits_trap_nothing(FLOAT_BOXES_STORED);
     assert!(answer > 10_000_000_000, "{answer}");
 }
+
+/// A loop whose `Float` power runs through one arm of a conditional while
+/// the copy is compiled -- the other arm's send never ran, so the copy
+/// traps there -- and through the other later: the trap at the end of
+/// the arm's block stores the power and the arm's `2.0` raw before it
+/// leaves.
+const POWER_THROUGH_A_TRAPPED_ARM: &str = indoc! {"
+    class Subject = Object new () (
+      twoRaisedTo: exponent = (
+        |
+          power ::= 1.0.
+          count ::= 0.
+        |
+        [count < exponent abs] whileTrue: [
+          power:: exponent < 0 ifTrue: [power / 2.0] ifFalse: [power * 2.0].
+          count:: count + 1.
+        ].
+        ^power.
+      )
+      public run = (
+        ^(((twoRaisedTo: 5) + (twoRaisedTo: -3)) * 8.0) asInteger.
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// Optimized code that traps at the end of a block whose `Float64`
+    /// registers are dirty writes them into the raw area first, which the
+    /// exit boxes into their frame words: every run answers the
+    /// interpreter's.
+    // spec: vm.machine.raw-area
+    fn a_trap_at_a_block_s_end_stores_its_floats_raw(lowering) {
+        let (compiled, _, _) =
+            run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, true, 4);
+        let (interpreted, _, _) =
+            run_optimize_stressed(POWER_THROUGH_A_TRAPPED_ARM, lowering, false, 4);
+        assert_eq!(compiled, interpreted);
+        assert_eq!(interpreted, vec![257; 4]);
+    }
+}
+
+/// A loop whose inlined `scaled:` holds its `y`, a `Float64`, across a
+/// conditional whose arm never ran while the copy was compiled: from the
+/// fourth run on the copy traps there, inside the inlined scope, with `y`
+/// live, which the trap stores raw and the exit writes into the inlined
+/// frame's word.
+const RAW_FLOAT_IN_AN_INLINED_SCOPE: &str = indoc! {"
+    class Subject = Object new (
+      |
+        calls ::= 0.
+      |
+    ) (
+      scaled: x = (
+        |
+          y ::= x * 2.0.
+        |
+        calls > 40 ifTrue: [y:: y + 0.25].
+        ^y + 1.0
+      )
+      public run = (
+        |
+          sum ::= 0.0.
+          index ::= 0.
+        |
+        calls:: calls + 1.
+        [index < 100] whileTrue: [
+          sum:: sum + (scaled: index * 0.5).
+          index:: index + 1.
+        ].
+        ^sum asInteger
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A trap inside an inlined scope while a `Float64` of the scope is
+    /// live stores it raw, and the exit writes it into the frame word the
+    /// scope's own register names, past the inlined frame's header and
+    /// arguments: every run answers the interpreter's.
+    // spec: vm.machine.raw-area
+    fn a_trap_in_an_inlined_scope_writes_its_raw_float_into_the_scope_s_frame(lowering) {
+        let (mut interpreter, class) = load_spending_with(RAW_FLOAT_IN_AN_INLINED_SCOPE, lowering);
+        interpreter.set_optimization_budget(100);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let start = interpreter.jit_statistics();
+        let answers: Vec<i64> = (0..80)
+            .map(|_| send_unary(&mut interpreter, &subject, "run"))
+            .collect();
+        let statistics = since(interpreter.jit_statistics(), start);
+        let expected: Vec<i64> = (1..=80)
+            .map(|calls| if calls > 40 { 5075 } else { 5050 })
+            .collect();
+        assert_eq!(answers, expected);
+        if pins_the_tiers(lowering) {
+            assert!(statistics.traps >= 1, "{statistics:?}");
+            assert!(statistics.inlined_frames_materialized >= 1, "{statistics:?}");
+        }
+    }
+}
+
+/// `FLOAT_BOXES` with its sum in a slot, which every iteration stores and
+/// so boxes: optimized code keeps a local `Float` sum unboxed across the
+/// loop, allocating nothing.
+#[cfg(debug_assertions)]
+const FLOAT_BOXES_STORED: &str = indoc! {"
+    class Subject = Object new (
+      |
+        value ::= 1.0e300.
+      |
+    ) (
+      public run = (
+        |
+          index ::= 0.
+        |
+        value:: 1.0e300.
+        [index < 2000] whileTrue: [
+          value:: value + 1.0e290.
+          index:: index + 1.
+        ].
+        ^(value / 1.0e290) asInteger.
+      )
+    ) : ()
+"};
 
 /// A loop whose every product of a `SmallInteger` and a `Float` lies
 /// outside the `SmallFloat64` range, boxed in eden by the integer
 /// operation's mixed path: the product is a cascade's message, a send
 /// rather than an `IntegerBinary` instruction, whose inlined row is the
-/// integer fast path with its mixed operation.
+/// integer fast path with its mixed operation. The sum lies in a slot,
+/// which every iteration stores and so boxes too: optimized code keeps a
+/// local `Float` sum unboxed across the loop.
 #[cfg(debug_assertions)]
 const MIXED_BOXES: &str = indoc! {"
-    class Subject = Object new () (
+    class Subject = Object new (
+      |
+        value ::= 0.0.
+      |
+    ) (
       public run = (
         |
-          value ::= 0.0.
           index ::= 1.
         |
+        value:: 0.0.
         [index <= 2000] whileTrue: [
           value:: value + (index yourself; * 1.0e290).
           index:: index + 1.
@@ -12146,6 +12627,98 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// `add:`, whose sum starts at its argument and is added to `0.5` twenty
+/// times, run with a `Float` start while its copy is compiled: the sum's
+/// loop phi is a `Float64`, its entry checked (`Node::TaggedToFloat`),
+/// which a `SmallInteger` start fails. The addition's receiver is always
+/// the `Float`, so its site never sees another and a later compile would
+/// speculate on the entry again, but for the trap's record.
+const LOOP_ENTRY_TRAPS: &str = indoc! {"
+    class Subject = Object new () (
+      add: start = (
+        |
+          sum ::= start.
+          index ::= 1.
+        |
+        [index <= 20] whileTrue: [
+          sum:: 0.5 + sum.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public run: count = (
+        |
+          sum ::= 0.
+          index ::= 0.
+        |
+        [index < count] whileTrue: [
+          sum:: sum + (add: 1.5) asInteger.
+          index:: index + 1.
+        ].
+        ^sum
+      )
+      public probe: start = (
+        ^(add: start) asInteger
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A loop's entry check rests on no site, yet the copy counts it as
+    /// one (`jit::NO_SITE`): its first trap leaves the copy entrant, its
+    /// second, the check failing again, makes it not entrant.
+    // spec: vm.machine.raw-area
+    fn a_copy_whose_loop_entry_traps_twice_is_retired(lowering) {
+        let (mut interpreter, class) = load_spending_with(LOOP_ENTRY_TRAPS, lowering);
+        // The driver's frame never switches into its copy, which would
+        // inline `add:`: only `add:`'s copy is entered, once a call.
+        interpreter.set_optimized_switch(false);
+        interpreter.set_optimization_budget(100);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        assert_eq!(send_number(&mut interpreter, &subject, "run:", 2_000), 2_000 * 11);
+        let start = interpreter.jit_statistics();
+        assert_eq!(send_number(&mut interpreter, &subject, "probe:", 1), 11);
+        let first = since(interpreter.jit_statistics(), start);
+        assert_eq!(send_number(&mut interpreter, &subject, "probe:", 1), 11);
+        let second = since(interpreter.jit_statistics(), start);
+        if pins_the_tiers(lowering) {
+            assert_eq!((first.traps, first.made_not_entrant), (1, 0), "{first:?}");
+            assert_eq!((second.traps, second.made_not_entrant), (2, 1), "{second:?}");
+        }
+    }
+}
+
+ns_runtime::for_each_lowering! {
+    /// A loop whose entry brings a `Float` and then, again and again, a
+    /// `SmallInteger` retires its copy once: the trap is recorded on the
+    /// body (`JitSlot::entries_trapped`), so the copy compiled next leaves
+    /// the loop's phi tagged, converts nothing at its entry and traps
+    /// there no more.
+    // spec: vm.machine.raw-area
+    fn a_loop_entry_that_traps_retires_its_copy_at_most_once(lowering) {
+        let (mut interpreter, class) = load_spending_with(LOOP_ENTRY_TRAPS, lowering);
+        interpreter.set_optimized_switch(false);
+        interpreter.set_optimization_budget(100);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let start = interpreter.jit_statistics();
+        let mut halfway = start;
+        for round in 0..40 {
+            if round == 20 {
+                halfway = interpreter.jit_statistics();
+            }
+            assert_eq!(send_number(&mut interpreter, &subject, "run:", 200), 200 * 11);
+            assert_eq!(send_number(&mut interpreter, &subject, "probe:", 1), 11);
+        }
+        let all = since(interpreter.jit_statistics(), start);
+        let late = since(interpreter.jit_statistics(), halfway);
+        if pins_the_tiers(lowering) {
+            assert_eq!(all.made_not_entrant, 1, "{all:?}");
+            assert!(all.optimized_bodies >= 2, "a copy was compiled again: {all:?}");
+            assert_eq!(late.traps, 0, "{late:?}");
+        }
+    }
+}
+
 /// A module whose `make` answers an instance of a nested class whose
 /// application only that instance's class object names: once the
 /// instance is dropped, a full collection reclaims the application and
@@ -13871,6 +14444,61 @@ ns_runtime::for_each_lowering! {
         assert_eq!(done.back_edge_switches, 0, "{done:?}");
         assert!(rounds.poll_reentries >= 1, "{rounds:?}");
         assert_eq!(rounds.poll_deoptimizations, 0, "{rounds:?}");
+    }
+}
+
+/// A loop that allocates an `Array` and adds `1.0` to a `Float`
+/// accumulator at each turn: `run: count` answers `2 * count`, the sum
+/// as an integer and the last array's last element.
+#[cfg(debug_assertions)]
+const A_FLOAT_LOOP_THAT_ALLOCATES: &str = indoc! {"
+    class Subject = Object new () (
+      public run: count = (
+        |
+          sum ::= 0.0.
+          index ::= 1.
+          last
+        |
+        [index <= count] whileTrue: [
+          last:: {index. index. index. index. index. index. index. index}.
+          sum:: sum + 1.0.
+          index:: index + 1.
+        ].
+        ^sum asInteger + (last at: 8).
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A poll of optimized code that finds a scavenge requested while the
+    /// loop holds its `Float` accumulator unboxed leaves, the exit boxing
+    /// the accumulator into its frame word, and once the safepoint is
+    /// served the frame goes back in at that poll, the accumulator decoded
+    /// again: every poll exit goes back in, every poll has an entry, and
+    /// the answer is the interpreter's. Pinned only under no stress mode.
+    /// Debug builds only, where a test sets the scavenge threshold.
+    #[cfg(debug_assertions)]
+    // spec: vm.machine.back-into-optimized-code
+    fn a_scavenge_in_a_float_loop_goes_back_into_its_optimized_code(lowering) {
+        let (mut interpreter, class) = load_customizing(A_FLOAT_LOOP_THAT_ALLOCATES, lowering);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        for _ in 0..3 {
+            assert_eq!(send_integer(&mut interpreter, &subject, "run:", 100), 200);
+        }
+        interpreter.set_scavenge_threshold(64 * 1024);
+        let before = interpreter.jit_statistics();
+        assert_eq!(
+            send_integer(&mut interpreter, &subject, "run:", 20_000),
+            40_000
+        );
+        let done = since(interpreter.jit_statistics(), before);
+        if lowering != Lowering::Optimized || a_stress_mode_is_on() {
+            return;
+        }
+        assert!(done.poll_reentries >= 1, "{done:?}");
+        assert_eq!(done.poll_reentries, done.safepoint_exits, "{done:?}");
+        assert_eq!(done.polls_without_an_entry, 0, "{done:?}");
+        assert_eq!(done.poll_deoptimizations, 0, "{done:?}");
     }
 }
 

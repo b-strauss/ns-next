@@ -594,13 +594,13 @@ mod tests {
             );
         }
         let block = page.entry_block(64).expect("an entry block");
-        block.set(3, 9);
+        block.set(4, 9);
         words.words()[3].store(5, std::sync::atomic::Ordering::Relaxed);
         drop((cage, page));
         let elsewhere =
             std::thread::spawn(move || words.words()[3].load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(elsewhere.join().expect("the thread"), 5);
-        assert_eq!(block.get(3), 9);
+        assert_eq!(block.get(4), 9);
     }
 
     // spec: vm.heap.fixed-layout

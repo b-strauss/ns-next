@@ -1,0 +1,44 @@
+/// The previous and the current value of a `Float` carried around a loop
+/// that sends a message the copy does not inline: the previous takes the
+/// current's old value on the back edge, which the current's raw slot holds
+/// until the edge's moves write its new one.
+class ALoopCarryingAPreviousAndACurrentFloat = Object new () (
+  guarded: value = (
+    ^[value + 1] on: Error do: [:error | 0].
+  )
+
+  run: limit = (
+    |
+      current ::= -0.0.
+      previous ::= 0.5.
+      next ::= -0.0.
+      index ::= 0.
+    |
+    [index < limit] whileTrue: [
+      previous:: current.
+      next:: (previous + 1.0e-3) abs.
+      (index rem: 7) = 0 ifTrue: [current:: next] ifFalse: [current:: next].
+      next:: previous - 0.5.
+      current:: next.
+      next:: (current - next) abs.
+      next:: (next * 2.0) abs.
+      self guarded: index.
+      index:: index + 1.
+    ].
+    ^{current + 0.0. previous + 0.0. next + 0.0}.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 2 do: [:round |
+      (self run: 20011) do: [:each |
+        transcript
+            show: each printString;
+            show: ' '.
+      ].
+      transcript newLine.
+    ].
+  )
+)

@@ -1,0 +1,30 @@
+/// A `Float` live at the trap of a later `SmallInteger` operation that
+/// overflows into a `LargeInteger`: the trap writes the frame, the
+/// `Float` among it, and the interpreter goes on with its value.
+class AFloatThroughATrap = Object new () (
+  run: count start: start = (
+    |
+      sum ::= 0.25.
+      product ::= start.
+    |
+    1 to: count do: [:index |
+      sum:: sum + 1.5.
+      product:: product * 3.
+      sum:: sum * 1.0.
+    ].
+    ^sum printString , ' ' , product printString.
+  )
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    1 to: 50 do: [:round | self run: 20 start: 1].
+    transcript
+        show: (self run: 20 start: 1);
+        newLine.
+    transcript
+        show: (self run: 60 start: 1);
+        newLine.
+  )
+)

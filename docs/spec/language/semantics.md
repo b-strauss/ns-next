@@ -358,7 +358,11 @@ the appendix), and its exact decimal is the gap
 [`semantics.gap.decimal`](#r-semantics.gap.decimal). Float arithmetic is
 IEEE 754's, NaN, the infinities and signed zeros included, but for `=`:
 a float is a value object, whose `=` must be an equivalence, so every
-NaN equals every other and hashes alike.
+NaN equals every other and hashes alike. A NaN's payload is not kept:
+every NaN an operation answers, and every NaN read from a typed array's
+bytes, is the one canonical NaN, the quiet positive NaN with no payload,
+so the bytes a typed array stores for a NaN never depend on what computed
+it.
 
 r[semantics.number.exact]
 Arithmetic on integers and fractions is exact: dividing two integers that

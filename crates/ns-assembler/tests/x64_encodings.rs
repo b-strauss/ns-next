@@ -567,6 +567,23 @@ fn a_float_load_and_store_take_every_displacement_form() {
 }
 
 #[test]
+fn a_preserved_float_is_stored_and_loaded_whole() {
+    for register in float_registers() {
+        for memory in memories() {
+            let (float_text, operand) = (float_name(register), memory_text(memory));
+            assert_eq!(
+                text(|assembler| assembler.store_preserved_float(memory, register)),
+                format!("movups {operand},{float_text}")
+            );
+            assert_eq!(
+                text(|assembler| assembler.load_preserved_float(register, memory)),
+                format!("movups {float_text},{operand}")
+            );
+        }
+    }
+}
+
+#[test]
 #[should_panic(expected = "no float register 16")]
 fn a_float_register_beyond_xmm15_is_refused() {
     let _ = bytes(|assembler| assembler.move_float(x64::XMM0, FloatRegister(16)));

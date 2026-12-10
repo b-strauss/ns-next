@@ -104,14 +104,23 @@ Rust 1.100.0, edition 2024, seven crates:
   `execution.md`, "The baseline JIT's foundation", "Sends, returns and
   the exit that materializes", "The entry at a send", "Stage 4: closures,
   non-local return, allocation and the barrier", "The code zone"), the
-  optimizing JIT's first three stages and its on-stack replacement
-  beside it (`jit/optimizing/`: a body whose
+  optimizing JIT's first three stages, its unboxed floats and its
+  on-stack replacement (`jit/optimizing/`: a body whose
   budget -- a row per code id in `heap/optimization_budgets.rs`, which
   its baseline code spends through a data word of each copy's -- runs
   out is snapshotted at the next safepoint (`snapshot.rs`), built into
-  an SSA graph (`build.rs`), its values kept in machine registers by a
-  linear scan between interrupt points (`liveness.rs`, `allocate.rs`,
-  `metadata.rs`) and emitted through the baseline's templates
+  an SSA graph (`build.rs`), each value tagged or a raw `Float64`
+  (`represent.rs`: a float operation's `Float` and a constant, a phi
+  whose every input is one, a loop's entry checked once; a graph
+  without one left as built), its values kept in machine registers by a
+  linear scan between interrupt points, a `Float64` in a float register
+  -- every one caller-saved in machine code, the entry stubs saving the
+  host's -- and across an interrupt point in its frame's raw area on
+  the native stack below its return address, its tagged word kept as
+  its shadow in its frame words, which the exit boxes the rest into
+  (`liveness.rs`, `allocate.rs`, `metadata.rs`;
+  `r[vm.machine.raw-area]`, `r[vm.machine.float-shadow]`; `execution.md`,
+  "Numbers") and emitted through the baseline's templates
   (`emit.rs`), installed beside its baseline code, entered at a push or
   a compiled call and left for the baseline code wherever a frame goes
   on mid-body, but for a frame that left at a poll's safepoint, which
@@ -128,10 +137,12 @@ Rust 1.100.0, edition 2024, seven crates:
   (`metadata::entry_facts`), a refusal no trap but a retry a budget
   later, the install arming the budget so that a frame in baseline code
   exits to the interpreter at its next backward jump's spend, a reified
-  frame into the copy's optimized twin, compiled from the copy's own
-  plan on its first such switch, whose own returns divorce the frame,
-  whose own `MakeClosure`s close over it and which stores its program
-  counter wherever the interpreter does, freed with the copy (`jit::optimized_twin`,
+  frame into the copy's optimized twin, an optimizing compile of its
+  own from a tree taken at its first such switch, planned afresh, whose
+  own returns divorce the frame, whose own `MakeClosure`s close over it
+  and which stores its program counter wherever the interpreter does,
+  recording its own dependencies, freed with the copy and alone when
+  something only it relied on changes (`jit::optimized_twin`,
   `optimizing::compile_twin`; `execution.md`, "A reified frame enters
   the copy's twin")
   (`jit::switched_into_optimized`,
@@ -1003,9 +1014,10 @@ carries on from any exit (`r[vm.machine.observers-after-exit]`,
   a twin is freed, abandoned and replaced with its lean body, never alone, the
   lean body's transfer words written afresh wherever the twin moves; a reified
   frame switches into optimized code only through its copy's optimized twin,
-  freed with the copy and named by no cell or row
-  (`r[vm.machine.reify-only-in-twin]`; `execution.md`, "A frame reifies only in
-  its body's twin", "A reified frame enters the copy's twin").
+  freed with the copy and alone when something only it relied on changes,
+  named by no cell or row (`r[vm.machine.reify-only-in-twin]`;
+  `execution.md`, "A frame reifies only in its body's twin", "A reified
+  frame enters the copy's twin").
 - The cut (`cut.rs`), machine code's non-local return, is the one routine that
   reads and pops activations other than its own: it changes nothing before it
   has found the home among the current stretch's compiled frames, pops each as
@@ -1149,7 +1161,7 @@ share the machine's threads among them by their measured lengths
 
 | Group | Runs | When |
 |---|---|---|
-| `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; the issue files under `docs/issues/`, their headers, their numbers, every link to them and their index, `cargo xtask issues --check` (`xtask/src/issues.rs`); `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those and `corpus/modules`, the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
+| `commit` | `cargo fmt --all`; `cargo clippy --workspace --all-targets`, warning-free; `cargo check --workspace --all-targets --profile release-checks`, the workspace type-checked without debug assertions, where code under `cfg(not(debug_assertions))` compiles, which no debug step builds (about 3 s after a Rust edit, 0.2 s warm); `cargo nextest run --workspace`, the default profile, every golden under both lowerings, run with the reach record on (`NS_NEXT_RECORD_REACH`, `ns_memory::reach`) and failing, naming them, when a test `xtask/unreached-tests.txt` lists now reaches more than it says or, on Windows, where the list is measured, did not run, or when a golden of a program recorded no runtime (`cargo xtask unreached-tests` measures the list afresh; `xtask/src/unreached.rs`); `cargo test --workspace --doc`, since nextest runs no doctest; the specification's book, `cargo xtask spec`, its rules, the tests' references to them and its links checked and the book rendered; the issue files under `docs/issues/`, their headers, their numbers, every link to them and their index, `cargo xtask issues --check` (`xtask/src/issues.rs`); `parse-corpus corpus/modules`, "parsed 211, failed 0"; the plugin's `gradlew --no-daemon check`, six test tasks, each rerun by Gradle only when what it runs can change, never for a binary's bytes alone (`editors/jetbrains/build.gradle.kts`): `test`, the tests that start no binary, on the plugin and the `.ns` under `goldens/`, the core library and `benchmarks/`; `lexerComparisonTest`, on the plugin, the `.ns` under those and `corpus/modules`, the Rust sources `dump-tokens` runs and the workspace's build settings; and `dapSessionTest`, `debugProcessTest`, `breakpointTypesTest` and `traceFileTest`, which run the debug build of `ns-next`, on the plugin, the sources of `ns-cli`, `ns-runtime` (the core library included), `ns-tooling`, `ns-syntax`, `ns-memory` and `ns-assembler` and the build settings -- so a runtime change reruns those four and a change to the analyzer alone none of them -- up to date in a few seconds otherwise, most of them the start of Gradle's JVM, since no daemon outlives a gate run | every commit |
 | `analyzer` | the hints' behaviour oracle, profile `hints` | a commit touching `crates/ns-analyzer` |
 | `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
 | `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |

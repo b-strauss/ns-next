@@ -535,6 +535,9 @@ pub(crate) fn event_record(event: &TraceEvent) -> Value {
         } => {
             fields.key(key, entered);
             fields.value("reason", reason.name());
+            if let Some(check) = reason.check() {
+                fields.value("check", check);
+            }
         }
         TraceEventKind::Inlined {
             key,

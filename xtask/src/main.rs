@@ -48,7 +48,7 @@ usage: cargo xtask gates <group>... [--archive <file>] [--only <step>]
        cargo xtask references
 
 groups (CLAUDE.md, \"The gates\", says when each runs):
-  commit               fmt, clippy, the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, parse-corpus, the plugin's check
+  commit               fmt, clippy, a check without debug assertions (profile release-checks), the suite with the reach record checked against the list of unreached tests, the doctests, the specification's book, the issue files and their index, parse-corpus, the plugin's check
   analyzer             the hints' behaviour oracle (profile hints)
   images               every golden through build then load (profile images)
   caches               every golden with a two-entry global cache (profile caches)
@@ -150,6 +150,12 @@ fn stress_suite_arguments(
         .map(|argument| argument.to_string())
         .collect()
 }
+
+/// The variable under which a build without debug assertions panics at
+/// an optimizing compile's internal failure rather than refuse the copy
+/// (`ns_runtime`'s `jit::optimizing::internal_failures::PANIC_VARIABLE`,
+/// whose name a test holds this to).
+const INTERNAL_FAILURES_PANIC: &str = "NS_NEXT_INTERNAL_FAILURES_PANIC";
 
 /// How long each stress suite's tests ran, summed, in seconds, in the
 /// stress group's run of 2026-11-30 on the development machine's 24 cores
@@ -614,6 +620,20 @@ fn group(name: &str) -> Option<Vec<Part>> {
                     "warnings",
                 ],
             )]),
+            // Code under `cfg(not(debug_assertions))` compiles in no debug
+            // build, so a type check without debug assertions catches the
+            // release-only error the suite cannot: 3 s after a Rust edit,
+            // 0.2 s warm, where clippy in that profile took 3.7 and 1.1 s.
+            Part::Steps(vec![Step::cargo(
+                "release type check",
+                &[
+                    "check",
+                    "--workspace",
+                    "--all-targets",
+                    "--profile",
+                    "release-checks",
+                ],
+            )]),
             Part::RecordedSuite,
             Part::Steps(vec![Step::cargo(
                 "doctests",
@@ -687,7 +707,11 @@ fn group(name: &str) -> Option<Vec<Part>> {
         "stress-optimized" => stress_parts(Lowerings::OptimizedOnly),
         // The size tests are `cfg(not(debug_assertions))`, so only a build
         // without debug assertions runs them; the profile skips the release
-        // profile's fat LTO, which a test run does not need. Beside them,
+        // profile's fat LTO, which a test run does not need. Such a build
+        // refuses a copy whose optimizing compile fails a check of its own
+        // rather than stop, which the variable turns back into the panic a
+        // debug build makes, so that every test and every program the suite
+        // runs holds the compiles to no such refusal. Beside them,
         // `ns-runtime`'s lint for a target without a JIT, where no
         // `cfg(ns_jit)` code is compiled, and for Apple's JIT, whose code
         // zone no other gate builds.
@@ -701,7 +725,8 @@ fn group(name: &str) -> Option<Vec<Part>> {
                     "--cargo-profile",
                     "release-checks",
                 ],
-            ),
+            )
+            .with_environment(INTERNAL_FAILURES_PANIC, "1"),
             runtime_lint("lint without a JIT", "aarch64-pc-windows-msvc"),
             runtime_lint("lint for Apple's JIT", "aarch64-apple-darwin"),
         ]),
@@ -2133,7 +2158,10 @@ mod tests {
     #[test]
     fn the_commit_group_checks_the_reach_record() {
         let labels = labels_of(&group("commit").expect("a group")).join(",");
-        assert!(labels.contains("lint,suite,doctests"), "{labels}");
+        assert!(
+            labels.contains("lint,release type check,suite,doctests"),
+            "{labels}"
+        );
     }
 
     /// Every commit builds the specification's book, so that a broken rule,
@@ -2197,5 +2225,35 @@ mod tests {
                 "the corpus also runs under the {mode} stress mode"
             );
         }
+    }
+
+    /// The release checks' suite runs with the variable under which a
+    /// build without debug assertions replays every allocation and panics
+    /// at an optimizing compile's internal failure, named as the runtime
+    /// names it, so that no such refusal of a copy passes unseen.
+    #[test]
+    fn the_release_checks_panic_at_an_internal_failure() {
+        let parts = group("release-checks").expect("a group");
+        let Part::Steps(steps) = &parts[0] else {
+            panic!("the release checks are steps");
+        };
+        assert_eq!(
+            steps[0].environment,
+            [(INTERNAL_FAILURES_PANIC.to_string(), "1".to_string())]
+        );
+        let runtime = std::fs::read_to_string(
+            repository_root().join("crates/ns-runtime/src/jit/optimizing/internal_failures.rs"),
+        )
+        .expect("the runtime's guard of a compile");
+        assert!(
+            runtime.contains(&format!(
+                "PANIC_VARIABLE: &str = \"{INTERNAL_FAILURES_PANIC}\";"
+            )),
+            "the runtime reads the variable the release checks set"
+        );
+        assert!(
+            runtime.contains("cfg!(debug_assertions) || panics()"),
+            "a build without debug assertions replays its allocations under the variable"
+        );
     }
 }

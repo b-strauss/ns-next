@@ -7,7 +7,9 @@
 //! frame node may run Newspeak code, which can write this frame's
 //! registers by reference, move every object a value names, or reify the
 //! frame, so after one every register is read again from its frame word
-//! (`Node::FrameRead`). Every node but a frame node is register
+//! (`Node::FrameRead`) -- but for a raw `Float64` the representations
+//! pass lets the node keep in its raw slot (`represent::keeps`), which no
+//! object move reaches. Every node but a frame node is register
 //! arithmetic that runs no Newspeak code: none emits a call but a store's
 //! out of line, through the write barrier into its remembering leaf
 //! (`Node::calls_leaf`).
@@ -28,6 +30,11 @@ use super::snapshot::SnapshotInstruction;
 pub(crate) struct BlockId(pub(crate) u32);
 
 impl BlockId {
+    /// The block of a value whose defining block a pass removed
+    /// (`ValueDefinition::block`): no block of any graph, so that a lookup
+    /// by it fails rather than reading another block.
+    pub(crate) const REMOVED: BlockId = BlockId(u32::MAX);
+
     pub(crate) fn index(self) -> usize {
         usize::try_from(self.0).expect("internal: a block id fits a usize")
     }
@@ -66,6 +73,39 @@ pub(crate) struct Graph {
     /// arm, an inlined scope or a callee always inlined -- rather than
     /// sent: what `--jit-statistics` counts as inlined sites.
     pub(crate) inlined_sites: u32,
+    /// The guard of a `Float`'s sends in the heap the tree was taken from,
+    /// if any arm of the tree's sites was decided for it: the arm a
+    /// type-case on a `Float64` value goes to (`represent`'s folding).
+    /// `None` for a graph made by hand, whose type-cases fold to their
+    /// fall-through.
+    pub(crate) float_guard: Option<DispatchId>,
+    /// Whether `represent::choose_representations` ran on the graph: until
+    /// it does, every value is tagged, a float operation's result too.
+    pub(crate) representations_chosen: bool,
+    /// Whether the representations were chosen and none is a `Float64`:
+    /// set once by `represent::choose_representations`, after which no
+    /// pass changes a representation, so that the liveness and the
+    /// allocation, which ask at every join and copy, never walk the
+    /// values to find what the choice already found
+    /// (`Graph::holds_float64`).
+    pub(crate) float_free: bool,
+    /// Whether the graph is an optimized twin's, whose frame is reified
+    /// and read by its closures from its frame words: a frame node of it
+    /// keeps no register (`Node::Frame::kept`).
+    pub(crate) reifying: bool,
+    /// Each step's start as the builder recorded it -- the block, the index
+    /// of the step's first node and the program counter of its taint point
+    /// -- in order, which the representations pass hands to the blocks
+    /// (`Graph::place_step_starts`, `Block::step_starts`) only for a graph
+    /// holding a `Float64`, the one whose passes read them: a graph without
+    /// one makes no list of its own for each block.
+    pub(crate) built_step_starts: Vec<(usize, usize, u32)>,
+    /// Whether the graph may hold a `Float64`: false only for a graph the
+    /// builder made without a node that may define one -- a constant whose
+    /// word is a `SmallFloat64`, a float operation answering a `Float` --
+    /// whose representations the pass then chooses without a walk of its
+    /// nodes or values (`represent::choose_representations`).
+    pub(crate) float_candidates: bool,
 }
 
 /// One scope of a graph, where it lies in the physical frame
@@ -93,6 +133,10 @@ pub(crate) struct GraphScope {
     /// The stretches of the body's inlined blocks' registers
     /// (`Snapshot::inlined_lifetimes`).
     pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
+    /// The program counters of the scope's loop heads whose entry check
+    /// trapped in an earlier copy (`Snapshot::entries_trapped`), whose
+    /// phis stay tagged.
+    pub(crate) entries_trapped: Vec<u32>,
     /// For a block's scope, the eliminated block whose `value` it runs:
     /// its activation's closure is that block, made by the exit.
     pub(crate) block: Option<EliminatedId>,
@@ -167,13 +211,31 @@ impl GraphScope {
 }
 
 /// Where a value is defined: a phi or a node of a block, by its index in
-/// the block's `phis` or `nodes`; and what kind of value it is known to
-/// be wherever it is read.
+/// the block's `phis` or `nodes`; what kind of value it is known to be
+/// wherever it is read; and how it is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ValueDefinition {
+    /// The defining block; `BlockId::REMOVED` for a value whose block a
+    /// pass removed, which nothing reads and `verify` refuses a use of.
     pub(crate) block: BlockId,
     pub(crate) place: Place,
     pub(crate) kind: ValueKind,
+    pub(crate) representation: Representation,
+}
+
+/// How a value is held (`docs/design/execution.md`, "Numbers", decisions
+/// 1 to 3): a tagged word, as the interpreter's frame holds every value,
+/// or the raw bits of a double, which only a float operation, a `Float`
+/// constant, the checked conversion at a loop's entry and a phi of such
+/// values define. A `SmallInteger` stays tagged: on the 61-bit encoding
+/// its tagged operation's overflow flag is the exact range test. A
+/// `Float64` value's class is `Float`; its kind is `ValueKind::Unknown`,
+/// since no kind names a `Float`. Every value is `Tagged` until
+/// `represent::choose_representations` decides otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Representation {
+    Tagged,
+    Float64,
 }
 
 /// What a value is known to be, so that what it is is not tested again
@@ -262,6 +324,54 @@ pub(crate) enum Definition<'graph> {
     Node(&'graph Node),
 }
 
+/// Where each step of a block begins, by its first node's position and
+/// its instruction's program counter (`Block::step_starts`): one thin
+/// pointer, allocated only for a block given a start, so that a block of
+/// a graph without a `Float64`, which is given none, pays a word for it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StepStarts(Option<Box<StepList>>);
+
+/// `StepStarts`' list, boxed so that the block holds one pointer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct StepList(Vec<(usize, u32)>);
+
+impl StepStarts {
+    pub(crate) fn push(&mut self, start: (usize, u32)) {
+        self.0.get_or_insert_default().0.push(start);
+    }
+}
+
+impl From<Vec<(usize, u32)>> for StepStarts {
+    fn from(starts: Vec<(usize, u32)>) -> Self {
+        StepStarts((!starts.is_empty()).then(|| Box::new(StepList(starts))))
+    }
+}
+
+impl std::ops::Deref for StepStarts {
+    type Target = [(usize, u32)];
+
+    fn deref(&self) -> &[(usize, u32)] {
+        self.0.as_deref().map_or(&[], |list| list.0.as_slice())
+    }
+}
+
+impl std::ops::DerefMut for StepStarts {
+    fn deref_mut(&mut self) -> &mut [(usize, u32)] {
+        self.0
+            .as_deref_mut()
+            .map_or(&mut [], |list| list.0.as_mut_slice())
+    }
+}
+
+impl<'a> IntoIterator for &'a mut StepStarts {
+    type Item = &'a mut (usize, u32);
+    type IntoIter = std::slice::IterMut<'a, (usize, u32)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
 /// A straight run of nodes, entered only at its top.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Block {
@@ -288,6 +398,18 @@ pub(crate) struct Block {
     /// head of a loop, whose phis were made before their back edges were
     /// seen.
     pub(crate) loop_head: bool,
+    /// Each step of the block's own scope the builder lowered into it: the
+    /// index of the step's first node, and the instruction before which
+    /// the step's leftover analysis holds (`Block::taint_point`'s rule) --
+    /// the instruction an exit taken anywhere inside the step runs again,
+    /// since nothing of the step is done before its last node. In order;
+    /// empty for a block made by hand or by a pass, whose exits run its
+    /// first instruction again.
+    pub(crate) step_starts: StepStarts,
+    /// Whether the end is the last step's own -- a jump, a branch, a
+    /// return, a trap, a type-case -- rather than the fall into the next
+    /// block past a step that is done.
+    pub(crate) end_is_step: bool,
 }
 
 /// The value a register holds where control from several blocks meets:
@@ -300,6 +422,41 @@ pub(crate) struct Phi {
 }
 
 /// One node of a block.
+/// The registers a frame node keeps (`Node::Frame`'s `kept`), behind one
+/// thin pointer allocated only where the node keeps one: only a graph
+/// holding a `Float64` keeps any, and a wider field would widen every node
+/// of every graph, which the optimizer copies at every pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct KeptRegisters(Option<Box<KeptList>>);
+
+/// `KeptRegisters`' list, never empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeptList(Vec<u16>);
+
+impl KeptRegisters {
+    /// The registers `registers` names, none allocated for none.
+    pub(crate) fn from_registers(registers: Vec<u16>) -> Self {
+        Self((!registers.is_empty()).then(|| Box::new(KeptList(registers))))
+    }
+}
+
+impl<'a> IntoIterator for &'a KeptRegisters {
+    type Item = &'a u16;
+    type IntoIter = std::slice::Iter<'a, u16>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl std::ops::Deref for KeptRegisters {
+    type Target = [u16];
+
+    fn deref(&self) -> &[u16] {
+        self.0.as_ref().map_or(&[], |list| list.0.as_slice())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Node {
     /// The register's value as its frame word holds it: at entry, and
@@ -419,13 +576,22 @@ pub(crate) enum Node {
     /// collector traces the frame as the interpreter left it. After it, no
     /// value is read again: every register is its frame word. `reads`
     /// pairs each register `registers_read` names with the value it holds;
-    /// `written` is the register `register_written` names.
+    /// `written` is the register `register_written` names. `kept` names
+    /// the registers whose bindings the node leaves as they are, which the
+    /// representations pass decides (`represent::repair_across_frames`):
+    /// each bound to a `Float64` the code goes on reading after the node,
+    /// a register no instruction run there can write -- not the node's
+    /// own, not on or past its callee's argument slots, and none a closure
+    /// over the frame reaches, since a copy that makes one is no lean
+    /// copy's -- whose frame word the node leaves untouched, the value kept
+    /// in the frame's raw area across it (`r[vm.machine.raw-area]`).
     Frame {
         scope: ScopeId,
         program_counter: u32,
         instruction: SnapshotInstruction,
-        reads: Vec<(u16, ValueId)>,
+        reads: Box<[(u16, ValueId)]>,
         written: Option<u16>,
+        kept: KeptRegisters,
     },
     /// The current class of an inlined scope, as a compiled call computes
     /// its callee's (`sends::send_public`): `steps` superclass steps up
@@ -556,6 +722,59 @@ pub(crate) enum Node {
         value: ValueId,
         program_counter: u32,
     },
+    /// The tagged word of the `Float64` value `input`, made where a use
+    /// needs one -- a send, a store, a return, a test of its class -- once
+    /// for every use it dominates (`represent`), as Maglev's
+    /// `GetTaggedValue` caches its conversion: the value's shadow, the
+    /// tagged word a frame word of a register bound to it holds
+    /// (`r[vm.machine.float-shadow]`; `allocate::Tagging`), and otherwise a
+    /// `SmallFloat64`'s word, or a `Float` boxed in eden, which becomes the
+    /// shadow. A box that finds eden without room under
+    /// its limit takes the exit for a full eden, which runs the
+    /// instruction at `program_counter` -- the use's -- again, as a float
+    /// operation's does (`ExitKind::EdenFull`). It runs no Newspeak code.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    FloatToTagged {
+        program_counter: u32,
+        value: ValueId,
+        input: ValueId,
+    },
+    /// The double of the tagged value `input`, on the edge into a loop
+    /// whose phi it enters as a `Float64` (`docs/design/execution.md`,
+    /// "Numbers", decision 3) -- or into a head whose back edges a fold
+    /// removed --: checked, a trap that runs the loop head's instruction
+    /// at `program_counter` again for anything but a `Float`, a
+    /// `SmallInteger` included, since `1` and `1.0` are two objects of two
+    /// classes.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    TaggedToFloat {
+        program_counter: u32,
+        value: ValueId,
+        input: ValueId,
+    },
+    /// A `Float` literal whose word is a `SmallFloat64`'s, as the raw
+    /// `bits` of its double: a `Float64`. A boxed literal stays a load of
+    /// its body's literal row.
+    #[cfg_attr(
+        not(any(ns_jit, test)),
+        expect(
+            dead_code,
+            reason = "without a JIT only the optimizing compiler's tests build a graph"
+        )
+    )]
+    FloatConstant { value: ValueId, bits: u64 },
     /// A block the compile never creates (`plan::BlockPlan::Eliminated`):
     /// a value no machine code reads -- every use of it is an inlined
     /// `value` send of it or a move -- whose frame words hold `nil` until
@@ -691,6 +910,9 @@ impl Node {
             | Node::BuiltinClass { value, .. }
             | Node::IndexedLoad { value, .. }
             | Node::IndexedSize { value, .. }
+            | Node::FloatToTagged { value, .. }
+            | Node::TaggedToFloat { value, .. }
+            | Node::FloatConstant { value, .. }
             | Node::EliminatedBlock { value, .. } => Some(*value),
             Node::Copy { .. }
             | Node::Frame { .. }
@@ -742,6 +964,9 @@ impl Node {
             }
             | Node::IndexedStore { .. }
             | Node::TrapIfNil { .. }
+            | Node::FloatToTagged { .. }
+            | Node::TaggedToFloat { .. }
+            | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => ValueKind::Unknown,
         }
     }
@@ -749,8 +974,11 @@ impl Node {
     /// The program counter of the trap the node takes when its fast path
     /// fails, if it takes one: an integer fast path with no fallback, and
     /// every check of a callee always inlined, each of which runs the send
-    /// again. An allocation's exit for a full eden runs the send again
-    /// from the same interrupt point, its write-back the trap's.
+    /// again, and the checked conversion at a loop's entry. An
+    /// allocation's exit for a full eden -- a float operation's box, a new
+    /// Array's, a tagging's (`FloatToTagged`) -- runs its instruction again
+    /// from the same interrupt point, its write-back the trap's, but is no
+    /// trap: it counts nothing against the copy (`ExitKind::EdenFull`).
     pub(crate) fn trap(&self) -> Option<u32> {
         match self {
             Node::IntegerBinary {
@@ -777,6 +1005,12 @@ impl Node {
                 program_counter, ..
             }
             | Node::TrapIfNil {
+                program_counter, ..
+            }
+            | Node::FloatToTagged {
+                program_counter, ..
+            }
+            | Node::TaggedToFloat {
                 program_counter, ..
             } => Some(*program_counter),
             _ => None,
@@ -820,6 +1054,9 @@ impl Node {
                 ..
             }
             | Node::TrapIfNil { .. }
+            | Node::FloatToTagged { .. }
+            | Node::TaggedToFloat { .. }
+            | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => false,
         }
     }
@@ -834,13 +1071,16 @@ impl Node {
             | Node::ResetOwnSlotGuard
             | Node::StoreProgramCounter { .. }
             | Node::BuiltinClass { .. }
+            | Node::FloatConstant { .. }
             | Node::EliminatedBlock { .. } => Vec::new(),
             Node::Copy { source, .. }
             | Node::CurrentClass { from: source, .. }
             | Node::FieldLoad { object: source, .. }
             | Node::ClassOf { object: source, .. }
             | Node::IndexedSize { object: source, .. }
-            | Node::TrapIfNil { value: source, .. } => vec![*source],
+            | Node::TrapIfNil { value: source, .. }
+            | Node::FloatToTagged { input: source, .. }
+            | Node::TaggedToFloat { input: source, .. } => vec![*source],
             Node::OwnSlotLoad { receiver, .. } => vec![*receiver],
             Node::IntegerBinary { left, right, .. } => {
                 [Some(*left), *right].into_iter().flatten().collect()
@@ -862,6 +1102,53 @@ impl Node {
         }
     }
 
+    /// The values the node reads, in operand order, to be replaced: a
+    /// frame node's are the values its reads pair with its registers.
+    pub(crate) fn uses_mut(&mut self) -> Vec<&mut ValueId> {
+        match self {
+            Node::FrameRead { .. }
+            | Node::Constant { .. }
+            | Node::Receiver { .. }
+            | Node::Overlay { .. }
+            | Node::ResetOwnSlotGuard
+            | Node::StoreProgramCounter { .. }
+            | Node::BuiltinClass { .. }
+            | Node::FloatConstant { .. }
+            | Node::EliminatedBlock { .. } => Vec::new(),
+            Node::Copy { source, .. }
+            | Node::CurrentClass { from: source, .. }
+            | Node::FieldLoad { object: source, .. }
+            | Node::ClassOf { object: source, .. }
+            | Node::IndexedSize { object: source, .. }
+            | Node::TrapIfNil { value: source, .. }
+            | Node::FloatToTagged { input: source, .. }
+            | Node::TaggedToFloat { input: source, .. }
+            | Node::OwnSlotLoad {
+                receiver: source, ..
+            } => vec![source],
+            Node::IntegerBinary { left, right, .. } => {
+                [Some(left), right.as_mut()].into_iter().flatten().collect()
+            }
+            Node::IdentityCompare { left, right, .. } => vec![left, right],
+            Node::NewArray { class, size, .. } => vec![class, size],
+            Node::FloatOperation {
+                receiver, argument, ..
+            } => [Some(receiver), argument.as_mut()]
+                .into_iter()
+                .flatten()
+                .collect(),
+            Node::FieldStore { object, source, .. } => vec![object, source],
+            Node::IndexedLoad { object, index, .. } => vec![object, index],
+            Node::IndexedStore {
+                object,
+                index,
+                source,
+                ..
+            } => vec![object, index, source],
+            Node::Frame { reads, .. } => reads.iter_mut().map(|(_, value)| value).collect(),
+        }
+    }
+
     /// The block the node's failure goes to, if it goes to one rather
     /// than to a trap or nowhere: an integer fast path's fallback.
     pub(crate) fn fallback(&self) -> Option<BlockId> {
@@ -875,34 +1162,105 @@ impl Node {
 impl End {
     /// The blocks the end leads to, each once.
     pub(crate) fn successors(&self) -> Vec<BlockId> {
-        let listed = match self {
-            End::Jump(target) | End::ReturnUnlessNil { next: target, .. } => vec![*target],
+        let mut successors = Vec::new();
+        self.successors_into(&mut successors);
+        successors
+    }
+
+    /// `successors`, appended to `successors`: the block order and the
+    /// bindings' fixed point ask every block's in every pass, so that a
+    /// list of their own for each would be most of their cost.
+    pub(crate) fn successors_into(&self, successors: &mut Vec<BlockId>) {
+        let start = successors.len();
+        let mut add = |block: BlockId| {
+            if !successors[start..].contains(&block) {
+                successors.push(block);
+            }
+        };
+        match self {
+            End::Jump(target) | End::ReturnUnlessNil { next: target, .. } => add(*target),
             End::Branch {
                 if_true,
                 if_false,
                 not_boolean,
                 ..
-            } => [Some(*if_true), Some(*if_false), *not_boolean]
+            } => {
+                add(*if_true);
+                add(*if_false);
+                if let Some(not_boolean) = not_boolean {
+                    add(*not_boolean);
+                }
+            }
+            End::Return { .. } | End::Frame | End::Trap { .. } => {}
+            End::FrameJump { next, target } => {
+                add(*next);
+                add(*target);
+            }
+            End::TypeCase {
+                arms, fall_through, ..
+            } => {
+                for (_, block) in arms {
+                    add(*block);
+                }
+                if let Some(fall_through) = fall_through {
+                    add(*fall_through);
+                }
+            }
+        }
+    }
+
+    /// Whether the end leads to `block`.
+    pub(crate) fn leads_to(&self, block: BlockId) -> bool {
+        match self {
+            End::Jump(target) | End::ReturnUnlessNil { next: target, .. } => *target == block,
+            End::Branch {
+                if_true,
+                if_false,
+                not_boolean,
+                ..
+            } => *if_true == block || *if_false == block || *not_boolean == Some(block),
+            End::Return { .. } | End::Frame | End::Trap { .. } => false,
+            End::FrameJump { next, target } => *next == block || *target == block,
+            End::TypeCase {
+                arms, fall_through, ..
+            } => arms.iter().any(|(_, arm)| *arm == block) || *fall_through == Some(block),
+        }
+    }
+
+    /// The value the end reads, if it reads one, to be replaced.
+    pub(crate) fn uses_mut(&mut self) -> Option<&mut ValueId> {
+        match self {
+            End::Branch { condition, .. } => Some(condition),
+            End::TypeCase { receiver, .. } => Some(receiver),
+            End::Return { value, .. } | End::ReturnUnlessNil { value, .. } => Some(value),
+            End::Jump(_) | End::Frame | End::FrameJump { .. } | End::Trap { .. } => None,
+        }
+    }
+
+    /// Every block the end names, to be replaced: each target once per
+    /// mention, so that a block named twice is replaced in both places.
+    pub(crate) fn targets_mut(&mut self) -> Vec<&mut BlockId> {
+        match self {
+            End::Jump(target) | End::ReturnUnlessNil { next: target, .. } => vec![target],
+            End::Branch {
+                if_true,
+                if_false,
+                not_boolean,
+                ..
+            } => [Some(if_true), Some(if_false), not_boolean.as_mut()]
                 .into_iter()
                 .flatten()
                 .collect(),
             End::Return { .. } | End::Frame | End::Trap { .. } => Vec::new(),
-            End::FrameJump { next, target } => vec![*next, *target],
+            End::FrameJump { next, target } => vec![next, target],
             End::TypeCase {
                 arms, fall_through, ..
             } => arms
-                .iter()
-                .map(|(_, block)| *block)
-                .chain(*fall_through)
+                .iter_mut()
+                .map(|(_, block)| block)
+                .chain(fall_through.as_mut())
                 .collect(),
-        };
-        let mut successors = Vec::with_capacity(listed.len());
-        for block in listed {
-            if !successors.contains(&block) {
-                successors.push(block);
-            }
         }
-        successors
     }
 
     /// The value the end reads, if it reads one.
@@ -920,15 +1278,22 @@ impl Block {
     /// The blocks control goes to from this one, each once: the end's,
     /// then an integer fast path's fallback.
     pub(crate) fn successors(&self) -> Vec<BlockId> {
-        let mut successors = self.end.successors();
+        let mut successors = Vec::new();
+        self.successors_into(&mut successors);
+        successors
+    }
+
+    /// `successors`, appended to `successors` (`End::successors_into`).
+    pub(crate) fn successors_into(&self, successors: &mut Vec<BlockId>) {
+        let start = successors.len();
+        self.end.successors_into(successors);
         for node in &self.nodes {
             if let Some(fallback) = node.fallback()
-                && !successors.contains(&fallback)
+                && !successors[start..].contains(&fallback)
             {
                 successors.push(fallback);
             }
         }
-        successors
     }
 
     /// Where in this block control leaves for `successor`: past every
@@ -936,7 +1301,7 @@ impl Block {
     /// integer fast path's fallback does, since the fallback is taken
     /// with the fast path's result unbound. `None` if no edge leads there.
     pub(crate) fn exit_position(&self, successor: BlockId) -> Option<usize> {
-        if self.end.successors().contains(&successor) {
+        if self.end.leads_to(successor) {
             return Some(self.nodes.len());
         }
         self.nodes
@@ -956,7 +1321,12 @@ impl Graph {
             if found.len() <= index {
                 found.resize(index + 1, None);
             }
-            found[index].get_or_insert(ValueDefinition { block, place, kind });
+            found[index].get_or_insert(ValueDefinition {
+                block,
+                place,
+                kind,
+                representation: Representation::Tagged,
+            });
         };
         for (block_index, block) in blocks.iter().enumerate() {
             let block_id = BlockId::of_index(block_index);
@@ -981,9 +1351,25 @@ impl Graph {
             scopes: Vec::new(),
             arm_applications: Vec::new(),
             inlined_sites: 0,
+            float_guard: None,
+            representations_chosen: false,
+            float_free: false,
+            reifying: false,
+            built_step_starts: Vec::new(),
+            float_candidates: true,
         };
         graph.find_phi_kinds();
         graph
+    }
+
+    /// Hands each step start the builder recorded to its block
+    /// (`built_step_starts`).
+    pub(crate) fn place_step_starts(&mut self) {
+        for (block, start, program_counter) in std::mem::take(&mut self.built_step_starts) {
+            self.blocks[block]
+                .step_starts
+                .push((start, program_counter));
+        }
     }
 
     /// `from_blocks`, its blocks belonging to `scopes`.
@@ -1104,6 +1490,28 @@ impl Graph {
         self.values[value.index()].kind
     }
 
+    /// How `value` is held.
+    pub(crate) fn representation(&self, value: ValueId) -> Representation {
+        self.values[value.index()].representation
+    }
+
+    /// Whether any value is a `Float64`: the passes and the allocation
+    /// spend nothing on the float representation where none is.
+    pub(crate) fn holds_float64(&self) -> bool {
+        !self.float_free
+            && self
+                .values
+                .iter()
+                .any(|value| value.representation == Representation::Float64)
+    }
+
+    /// Whether `value` is a `Float64`, whose class is `Float`.
+    pub(crate) fn is_float(&self, value: ValueId) -> bool {
+        // A float-free graph answers without reading the value's
+        // definition: the liveness and the allocation ask at every operand.
+        !self.float_free && self.representation(value) == Representation::Float64
+    }
+
     /// The program counter of the trap `block`'s end takes, if it takes
     /// one: a send never executed, or a conditional with no third way
     /// whose condition is not known to be a Boolean, which any other value
@@ -1144,8 +1552,26 @@ impl Graph {
     pub(crate) fn defining_node(&self, value: ValueId) -> Option<&Node> {
         let ValueDefinition { block, place, .. } = self.values[value.index()];
         match place {
-            Place::Node(index) => Some(&self.block(block).nodes[index]),
-            Place::Phi(_) => None,
+            Place::Node(index) => {
+                let node = &self.block(block).nodes[index];
+                // A place a pass read before it laid the block again names
+                // another value's node, whose answer would be taken for
+                // this value's at exit status 0.
+                debug_assert_eq!(
+                    node.defined(),
+                    Some(value),
+                    "internal: the definition of {value:?} is placed where it lies"
+                );
+                Some(node)
+            }
+            Place::Phi(index) => {
+                debug_assert_eq!(
+                    self.block(block).phis.get(index).map(|phi| phi.value),
+                    Some(value),
+                    "internal: the definition of {value:?} is placed where it lies"
+                );
+                None
+            }
         }
     }
 
@@ -1242,4 +1668,20 @@ pub(crate) fn ended_at(
         stopped = owner.parent;
     }
     ended
+}
+
+#[cfg(test)]
+mod tests {
+    /// A node stays the size it had before frame nodes kept registers
+    /// (`KeptRegisters`): every pass copies nodes, and the 24 bytes a
+    /// `Vec` of them added to every node cost the optimizer 2 to 3% of its
+    /// time on programs that keep none. A block holds its step starts as
+    /// one pointer (`StepStarts`), which only a graph with a `Float64`
+    /// fills.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_node_stays_the_size_the_optimizer_was_measured_at() {
+        assert_eq!(std::mem::size_of::<super::Node>(), 80);
+        assert_eq!(std::mem::size_of::<super::Block>(), 152);
+    }
 }

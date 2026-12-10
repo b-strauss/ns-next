@@ -84,9 +84,9 @@ use space::{
 };
 pub use tables::{ApplicationIndex, CodeId, MixinId};
 pub(crate) use tables::{CodeEntry, CodeIdCache, MixinRow, Tables};
-pub(crate) use value::is_small_float_bits;
 #[cfg(ns_jit)]
 pub(crate) use value::machine as value_bits;
+pub(crate) use value::{CANONICAL_NAN_BITS, is_small_float_bits};
 pub use value::{
     Immediate, ImmediateKind, SMALL_INTEGER_MAX, SMALL_INTEGER_MIN, Value, ValueKind, Word,
     fits_small_integer,
@@ -910,6 +910,9 @@ pub(crate) struct MachineLayout {
     /// one field, the double's bits (`allocate_float`, `set_float_header`,
     /// `MacroAssembler::box_float`).
     pub(crate) boxed_float_words: usize,
+    /// The bits a boxed `Float` holds for every NaN (`CANONICAL_NAN_BITS`;
+    /// `allocate_float`, `MacroAssembler::box_float`).
+    pub(crate) canonical_nan_bits: u64,
     /// The header word's format bits of a `LargeInteger` and a boxed
     /// `Float`, under `instance_format_bits`, whose one field
     /// `Heap::float_value` reads for a boxed `Float`.
@@ -1732,6 +1735,15 @@ fn copy_registers_out(
             }
         }
     }
+    // A mark is no value: every exit of optimized code writes nil over
+    // the marks it leaves (`Heap::clear_shadow_marks`), so no divorce
+    // copies one into a frame object a mirror or the image encoder reads
+    // (`r[vm.machine.float-shadow]`).
+    #[cfg(all(ns_jit, debug_assertions))]
+    debug_assert!(
+        !fields.contains(&Word::NO_SHADOW_BITS),
+        "internal: a divorce copies a shadow's mark into a frame object"
+    );
     fields.iter().any(|word| {
         Word::from_bits(*word)
             .object_offset()
@@ -3480,14 +3492,22 @@ impl<'gc> Heap<'gc> {
         object
     }
 
-    /// A boxed `Float` of `class` holding `value`. `Mutator::new_float` is
-    /// the one caller, and decides that `value` lies outside the immediate
+    /// A boxed `Float` of `class` holding `value`, or the canonical NaN
+    /// (`CANONICAL_NAN_BITS`) for every NaN. `Mutator::new_float` is the
+    /// one caller, and decides that `value` lies outside the immediate
     /// range, so each float has one representation.
     pub(crate) fn allocate_float(
         &mut self,
         class: ClassReference<'gc>,
         value: f64,
     ) -> ObjectReference<'gc> {
+        // A NaN's payload differs by tier, platform and libm; the object
+        // keeps none, so that no program sees which computed it.
+        let bits = if value.is_nan() {
+            CANONICAL_NAN_BITS
+        } else {
+            value.to_bits()
+        };
         let class_word = self.store(Value::object(class));
         let header = Header::new(
             self.immediate_dispatch_ids[FLOAT_DISPATCH_INDEX],
@@ -3498,12 +3518,12 @@ impl<'gc> Heap<'gc> {
         debug_assert_eq!(header.guard(), self.header_dispatch_id(class));
         if let Some((offset, block)) = self.space.bump_object_array::<3>(header, class_word.bits())
         {
-            block[FIELDS] = value.to_bits();
+            block[FIELDS] = bits;
             self.count_young_allocation();
             return self.object_handle(offset);
         }
         let (object, fields) = self.allocate_object(class, Format::SixtyFourBit, 0, false, 1);
-        self.space.words_mut()[fields].fill(value.to_bits());
+        self.space.words_mut()[fields].fill(bits);
         object
     }
 
@@ -10226,6 +10246,94 @@ impl<'gc> Heap<'gc> {
             .committed_word(base.index as usize + index as usize)
     }
 
+    /// The value of physical register `index` of `activation`, or, past its
+    /// arguments, of its header's receiver word: the words an exit's walk
+    /// boxes a `Float64` into (`jit::materialize`'s `materialize_floats`),
+    /// an inlined scope's receiver among them, which the scope's
+    /// description names as a register of its own.
+    #[cfg(ns_jit)]
+    pub(crate) fn walked_register(
+        &self,
+        activation: ActivationReference,
+        index: u16,
+    ) -> Value<'gc> {
+        self.load(Word::from_bits(self.walked_register_slot(
+            activation,
+            index,
+            |slot| self.stack.frames.committed_word(slot),
+        )))
+    }
+
+    /// Writes `value` into the word `walked_register` reads.
+    #[cfg(ns_jit)]
+    pub(crate) fn set_walked_register(
+        &mut self,
+        activation: ActivationReference,
+        index: u16,
+        value: Value<'gc>,
+    ) {
+        let word = self.store(value).bits();
+        let slot = self.walked_register_slot(activation, index, |slot| slot);
+        self.stack.frames.set_committed_word(slot, word);
+    }
+
+    /// The stack word of `walked_register`'s register, handed to `read`:
+    /// a register `register_slot` takes, or the receiver word, never
+    /// another of the header's.
+    #[cfg(ns_jit)]
+    fn walked_register_slot<T>(
+        &self,
+        activation: ActivationReference,
+        index: u16,
+        read: impl Fn(usize) -> T,
+    ) -> T {
+        let base = self.activation_register_base(activation);
+        let argument_count = self.stack.flags(activation.offset).argument_count;
+        if index == Self::receiver_register(argument_count) {
+            read(activation.offset as usize + frame_header::RECEIVER)
+        } else {
+            #[cfg(debug_assertions)]
+            self.check_register(base, index);
+            read(base.index as usize + index as usize)
+        }
+    }
+
+    /// Writes `nil` over every mark (`Word::NO_SHADOW_BITS`) in the
+    /// registers of `activation`, a frame an exit of optimized code just
+    /// materialized: a mark the exit did not box in its place lies in a
+    /// register no instruction reads before it writes it, which the
+    /// collector's pre-pass would nil, and no reader of an interpreter's
+    /// frame -- a reification, a mirror, the image encoder -- may find a
+    /// word no value is (`r[vm.machine.float-shadow]`).
+    #[cfg(ns_jit)]
+    pub(crate) fn clear_shadow_marks(&mut self, activation: ActivationReference) {
+        self.check_activation(activation);
+        let offset = activation.offset as usize;
+        let base = self.activation_register_base(activation).index as usize;
+        // The arguments below the header and the registers above it, never
+        // the header's own words.
+        let registers = (base..offset)
+            .chain(offset + frame_header::COUNT..self.stack.window_end(activation.offset));
+        for word_index in registers {
+            if self.stack.frames.committed_word(word_index) == Word::NO_SHADOW_BITS {
+                let nil = self.store(Value::nil()).bits();
+                self.stack.frames.set_word(word_index, nil);
+            }
+        }
+    }
+
+    /// Whether physical register `index` of the frame whose registers
+    /// start at `base` holds a `Float` -- a `SmallFloat64` by its tag, or
+    /// a boxed `Float` by its format and its class word, as `float_value`
+    /// reads one -- which optimized code entered at a loop's head decodes
+    /// unchecked (`jit::switch_into_optimized`). The register is one the
+    /// collector traces, so its word is a value.
+    #[cfg(ns_jit)]
+    pub(crate) fn frame_word_is_float(&self, base: RegisterBase, index: u16) -> bool {
+        let value = self.load(Word::from_bits(self.frame_word_bits(base, index)));
+        self.float_value(value).is_some()
+    }
+
     /// Whether `activation` delivers its value to its caller's send, as
     /// an interpreted send's callee does, rather than to a continuation.
     #[cfg(ns_jit)]
@@ -11414,6 +11522,7 @@ impl<'gc> Heap<'gc> {
             tag_bits: small_count(value::machine::TAG_BITS),
             small_float_exponent_offset: value::machine::SMALL_FLOAT_EXPONENT_OFFSET,
             boxed_float_words: BOXED_FLOAT_WORDS,
+            canonical_nan_bits: CANONICAL_NAN_BITS,
             sixty_four_bit_format: small(header::SIXTY_FOUR_BIT_BITS),
             instance_format_bits: small(header::FORMAT_BITS),
             word_count_shift: small_count(header::WORD_COUNT_SHIFT),
@@ -17339,6 +17448,7 @@ mod tests {
             reifies: false,
             optimized: false,
             described: None,
+            raw_words: 0,
         };
         let frame = crate::jit::materialize::machine_frame(
             &mut heap,
@@ -18831,6 +18941,50 @@ mod tests {
         assert!(
             heap.frame_local(unretained_frame, first_above_header(1))
                 .is_nil()
+        );
+    }
+
+    /// A mark an exit of optimized code leaves in a register no description
+    /// names is written over with `nil` before the frame goes on, so the
+    /// divorce of its reified frame copies no word that is no value into
+    /// the frame object, where a mirror or the image encoder would read it;
+    /// a debug build's divorce refuses a mark.
+    #[cfg(ns_jit)]
+    // spec: vm.machine.float-shadow
+    #[test]
+    fn a_frame_divorced_after_an_exit_holds_no_mark() {
+        let mut heap = frame_heap();
+        let class = named_class(&mut heap, "Marked");
+        top_level_frame(&mut heap, 2);
+        let activation = heap
+            .push_activation(
+                suspendable_header(class, 1, first_above_header(1) + 1),
+                Arguments::Values(&[Value::small_integer(7)].as_slice()),
+                1,
+            )
+            .expect("the stack holds the frame");
+        let frame = heap.reify(activation);
+        heap.retain_registers(activation);
+        let slot = heap.register_slot(activation.offset, first_above_header(1));
+        heap.stack.frames.set_word(slot, Word::NO_SHADOW_BITS);
+        let mut root = Value::object(heap.frame_object(frame));
+
+        heap.clear_shadow_marks(activation);
+        heap.pop_activation(activation);
+
+        heap.collect_for_test(&mut [&mut root]);
+        let frame = heap
+            .object_frame(root.as_object().expect("an object"))
+            .expect("a frame");
+        assert!(heap.frame_registers_kept(frame));
+        assert_eq!(
+            heap.frame_local(frame, 0).as_small_integer(),
+            Some(7),
+            "a value stays"
+        );
+        assert!(
+            heap.frame_local(frame, first_above_header(1)).is_nil(),
+            "the mark is nil"
         );
     }
 

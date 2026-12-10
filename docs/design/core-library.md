@@ -1689,6 +1689,23 @@ whichever the argument, `=`, the orderings, `hash` and the arithmetic
 answer alike (decided with the user on 2026-10-06, the rules on
 2026-10-11; "Decisions" below).
 
+**A NaN's bits are the canonical NaN's.** A NaN is always boxed, and the
+box -- `Heap::allocate_float`, behind `Mutator::new_float`, and machine
+code's `MacroAssembler::box_float` -- writes the quiet positive NaN
+`0x7FF8000000000000` (`heap::CANONICAL_NAN_BITS`) for every NaN, whatever
+payload the operation left: the leaf's, the libm functions', SSE's and
+AArch64's differ, and a typed array's bytes, the one place a payload
+could show, would otherwise tell which tier computed it. A NaN read from
+a `Float64Array` or a `Float32Array` becomes the canonical one the same
+way (`r[vm.heap.number-one-representation]`,
+`r[semantics.literal.float]`; decided with the user on 2026-12-07,
+[execution.md](execution.md), "The optimizing JIT", "Numbers", decision
+7; pinned by `goldens/library/number/float/nan_payload_is_canonical`).
+
+Open: [issue 419](../issues/0419-a-float-s-transcendental-functions-answer-per-platform.md)
+`sin`, `ln`, `raisedTo:` and the other transcendental functions answer
+the platform's C library's last bit, so the platforms differ.
+
 **This is a library question, which the specification leaves open.** The
 specification mentions `Number` exactly twice -- §3.1.1, listing it among
 the value objects, and §5.1.1, on non-integral *literals* -- and fixes no

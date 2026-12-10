@@ -1,0 +1,6 @@
+rules = ["semantics.number.exact", "vm.machine.optimized-frame-is-interpreters"]
+stdout = '''
+3e-310 7.0 2.25 0.5 3e-310 0.5 1e+300 2.25 0.5 3e-310 0.5 6 1 2 3 4 5 0 0 nil 
+3e-310 7.0 2.25 0.5 3e-310 0.5 1e+300 2.25 0.5 3e-310 0.5 6 1 2 3 4 5 0 0 nil 
+3e-310 7.0 2.25 0.5 3e-310 0.5 1e+300 2.25 0.5 3e-310 0.5 6 1 2 3 4 5 0 0 nil 
+'''

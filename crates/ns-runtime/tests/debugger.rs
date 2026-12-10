@@ -8318,6 +8318,66 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A nested class whose superclass clause's message hands its
+/// superclass's factory a block, which the superclass's slot initializer
+/// evaluates.
+const CLAUSE_BLOCK: &str = indoc! {"
+    class ClauseBlock = Object new () (
+      public run = (
+        ^Outer new make
+      )
+      class Base with: block = Object new (
+        | number = block value. |
+      ) (
+        public answer = (
+          ^number
+        )
+      )
+      class Outer = Object new () (
+        public make = (
+          ^Inner new answer
+        )
+        base = (
+          ^Base
+        )
+        class Inner =
+          self base with: [
+            3 + 4
+          ] () ()
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop in a block written in a superclass clause's message is
+    /// placed in the initializer of the class the clause belongs to, where
+    /// the message's arguments are lowered: the clause itself evaluates
+    /// only its receiver's name and creates no block (`stack::origin_of`).
+    fn a_block_of_a_superclass_clause_s_message_is_placed_in_the_initializer(lowering) {
+        let offset = line_start(CLAUSE_BLOCK, "3 + 4");
+        let (stood, answer) = stepped(
+            CLAUSE_BLOCK,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "ClauseBlock", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "ClauseBlock");
+                let stood = standing(remote, CLAUSE_BLOCK);
+                continue_stopped(remote);
+                stood
+            },
+        );
+        assert_eq!(
+            stood,
+            (
+                String::from("[] in ClauseBlock/Outer.Inner initializer"),
+                String::from("3 + 4")
+            )
+        );
+        assert_eq!(answer, 7);
+    }
+}
+
 /// A nested class whose superclass clause answers no class, which a
 /// handler in the method that sends the accessor takes.
 const REFUSED: &str = indoc! {"
@@ -12993,6 +13053,66 @@ mod evaluation {
                 |remote| value_label(remote, 0, "secret"),
             );
             assert_eq!(label, "5");
+        }
+    }
+
+    /// A module whose `addHelper`, run by an evaluation at a stop in its
+    /// nested class, gives its root class a method `helper`.
+    const CHAINED: &str = indoc! {"
+        class Chained usingPlatform: platform = Object new (
+          | mirrors = platform mirrors. |
+        ) (
+          public class Subject = Object new () (
+            public sink: value = (
+              ^value
+            )
+          )
+          public run = (
+            ^Subject new sink: 1
+          )
+          public addHelper = (
+            | builder = (mirrors ClassMirror reflecting: self class) mixin declaration asBuilder. |
+            builder instanceSide methods addFromSource: 'public helper = ( ^42 )'.
+            builder install.
+            ^0
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// The enclosing declarations an evaluation resolves an implicit
+        /// receiver send against are read from the module's current text:
+        /// kept between evaluations, they are read again after an install
+        /// changed the text, so that a method the install gave the root
+        /// class is reached as an outer send, which before it was sent to
+        /// the receiver, which does not understand it.
+        fn an_evaluation_after_an_install_resolves_against_the_edited_text(lowering) {
+            let offset = line_start(CHAINED, "^value");
+            let (mut interpreter, class) = interpreted(CHAINED, lowering);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                "usingPlatform:",
+            );
+            let ((before, after), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "Chained", vec![offset]),
+                move |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "Chained"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let before = error_description(remote, 0, "helper");
+                    assert_eq!(value_label(remote, 0, "addHelper"), "0");
+                    let after = value_label(remote, 0, "helper");
+                    set_breakpoints(remote, "Chained", Vec::new());
+                    expect_breakpoints(remote, "Chained");
+                    continue_stopped(remote);
+                    (before, after)
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 1);
+            assert!(before.contains("helper"), "{before}");
+            assert_eq!(after, "42");
         }
     }
 
@@ -19513,6 +19633,81 @@ mod memory_view {
         );
         assert_eq!(answered(&mut interpreter, result), 4);
         assert_eq!(frames, [true], "{found:?}");
+    }
+}
+
+/// `loop:` keeps `scaled`, a `Float` its optimized copy holds unboxed,
+/// across its send of `helper:`, whose breakpoint stands on a statement
+/// only the 900th call runs.
+const FLOATING: &str = indoc! {"
+    class Floating = Object new () (
+      public helper: value = (
+        | answer |
+        answer:: value + 1.
+        value = 900 ifTrue: [
+          answer:: answer + 0].
+        ^answer
+      )
+      public loop: turns = (
+        |
+          total ::= 0.5.
+          scaled ::= 0.0.
+          index ::= 0.
+        |
+        [index < turns] whileTrue: [
+          scaled:: index asFloat * 0.5 + total.
+          index:: self helper: index.
+          total:: scaled * 1.0].
+        ^index
+      )
+      public noop = (
+        ^0
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop in a callee of an optimized frame reads the caller's
+    /// `Float`, which its code held unboxed across the send -- in a float
+    /// register or its raw area -- as the interpreter would hold it.
+    // spec: vm.machine.optimized-frame-is-interpreters
+    // spec: vm.machine.raw-area
+    fn a_float64_below_a_stop_reads_as_its_value(lowering) {
+        let (mut interpreter, class) = load(FLOATING, lowering);
+        interpreter.set_jit_stress(true);
+        interpreter.set_optimize_stress(true);
+        let instance = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
+        let remote = interpreter.attach_debugger();
+        set_breakpoints(&remote, "Floating", vec![line_start(FLOATING, "answer:: answer + 0]")]);
+        assert_eq!(send_answered(&mut interpreter, &instance, "noop"), 0);
+        let (id, _) = resolved(&expect_breakpoints(&remote, "Floating"));
+        let (label, result, _) = debugged_by(
+            remote,
+            move |remote| {
+                assert_eq!(expect_breakpoint_stop(remote), [id]);
+                let (_, variables) = frame_and_variables(remote, "Floating>>loop:");
+                let label = value_of(&variables, "scaled").label.clone();
+                continue_stopped(remote);
+                label
+            },
+            || send_loop(&mut interpreter, &instance, 1000),
+        );
+        assert_eq!(answered(&mut interpreter, result), 1000);
+        // `scaled` at the 900th call, as the interpreter computes it.
+        let mut total = 0.5_f64;
+        let mut scaled = 0.0_f64;
+        for index in 0..=900_u32 {
+            scaled = f64::from(index) * 0.5 + total;
+            total = scaled * 1.0;
+        }
+        assert_eq!(label, format!("{scaled:?}"));
+        if runs_in_machine_code(lowering) {
+            assert!(
+                interpreter.jit_customized_copies(&class, MethodSide::Instance, Symbol::intern("loop:"))
+                    >= 1,
+                "`loop:` runs as an optimized copy"
+            );
+        }
     }
 }
 

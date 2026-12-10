@@ -928,6 +928,16 @@ impl InlineCaches {
         self.sites.len()
     }
 
+    /// How many cells a walk of every cell reads -- each site's, each
+    /// polymorphic block slot's and each global row, vacant or not --
+    /// which a compaction of the code zone remaps and a debug build's
+    /// check after it verifies: the zone stress mode's schedule is fed it
+    /// (`World::code_zone_work`).
+    #[cfg(debug_assertions)]
+    pub(crate) fn cell_count(&self) -> usize {
+        self.sites.len() + self.pool.len() * POLYMORPHIC_WIDTH + self.global.entries.len()
+    }
+
     /// The address of site 0's cell, which machine code finds a send's
     /// cell from (`jit::stubs::BlockWord::Cells`): fixed for the
     /// reservation's life.

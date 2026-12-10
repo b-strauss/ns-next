@@ -110,6 +110,9 @@ pub(crate) enum Leaf {
     /// The budget leaf for the spend at a body's entry, where the frame
     /// stands at no loop's backward jump (`entry_budget`).
     EntryBudget = 20,
+    /// Finds the return addresses of the compiled frames an exit leaves,
+    /// stepping over their raw areas (`materialize::walk_exit`).
+    WalkExit = 21,
 }
 
 impl Leaf {
@@ -119,7 +122,7 @@ impl Leaf {
     }
 
     /// Every leaf, in index order.
-    const ALL: [Leaf; 21] = [
+    const ALL: [Leaf; 22] = [
         Leaf::Step,
         Leaf::Miss,
         Leaf::MaterializeFrame,
@@ -141,6 +144,7 @@ impl Leaf {
         Leaf::Twin,
         Leaf::Budget,
         Leaf::EntryBudget,
+        Leaf::WalkExit,
     ];
 
     /// The leaf's name, as a machine-code listing names a call of it:
@@ -168,6 +172,7 @@ impl Leaf {
             Leaf::Twin => "twin",
             Leaf::Budget => "budget",
             Leaf::EntryBudget => "entry-budget",
+            Leaf::WalkExit => "walk-exit",
         }
     }
 
@@ -188,7 +193,7 @@ const _: () = {
         assert!(Leaf::ALL[index] as usize == index);
         index += 1;
     }
-    assert!(Leaf::EntryBudget as usize + 1 == Leaf::ALL.len());
+    assert!(Leaf::WalkExit as usize + 1 == Leaf::ALL.len());
 };
 
 /// `leaf`, behind the count every call through the table takes
@@ -208,7 +213,7 @@ macro_rules! counted {
 /// The leaves, in `Leaf` order, each counted and handed the mutator the
 /// code was entered with: one table for the process, a constant the
 /// compiler promotes to a static, so that no entry builds it.
-pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] {
+pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 22] {
     // Each cast on its own: an array's elements meet at one type only by
     // the first element's, and a fn item generic over the mutator's brand
     // does not meet the pointer of one brand that way.
@@ -234,6 +239,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] {
         counted!(twin),
         counted!(budget),
         counted!(entry_budget),
+        counted!(walk_exit),
     ]
 }
 
@@ -247,7 +253,7 @@ pub(crate) fn table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] {
 /// and no inner function called from a second place, which the compiler
 /// would no longer inline into them. The miss leaf, whose count needs
 /// what its decision found, is a copy of its own instead.
-pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] {
+pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 22] {
     &[
         counting::<{ Leaf::Step as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counted!(counting_miss),
@@ -270,6 +276,7 @@ pub(crate) fn counting_table<'gc>() -> &'gc [ns_memory::Leaf<Mutator<'gc>>; 21] 
         counting::<{ Leaf::Twin as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::Budget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
         counting::<{ Leaf::EntryBudget as usize }> as ns_memory::Leaf<Mutator<'gc>>,
+        counting::<{ Leaf::WalkExit as usize }> as ns_memory::Leaf<Mutator<'gc>>,
     ]
 }
 
@@ -325,6 +332,7 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
         // Handed no program counter: counted by kind alone.
         Leaf::MaterializeFrame => (ProfileKind::MaterializeFrame, None),
         Leaf::MaterializeInnermost => (ProfileKind::MaterializeInnermost, None),
+        Leaf::WalkExit => (ProfileKind::WalkExit, None),
         Leaf::OuterLocalSite => (ProfileKind::OuterLocalSite, None),
         Leaf::Cut => (ProfileKind::Cut, None),
         Leaf::CutFrame => (ProfileKind::CutFrame, None),
@@ -333,6 +341,7 @@ fn count_before(mutator: &mut Mutator<'_>, leaf: Leaf, arguments: [u64; 3]) -> O
         Leaf::Budget | Leaf::EntryBudget => (ProfileKind::Budget, None),
         // Counted after the leaf, by what it answered.
         Leaf::Allocate | Leaf::Remember => return None,
+
         Leaf::Miss => unreachable!("internal: the miss leaf counts in its own copy"),
     };
     crate::trace_events::profile::count(mutator, kind, site, None);
@@ -1348,11 +1357,19 @@ fn outer_local_site(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
     DONE
 }
 
-/// The exit stub's call for each return address of a compiled frame,
-/// `arguments[0]`, outermost first (`materialize::materialize_frame`).
-fn materialize_frame(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
-    materialize::materialize_frame(mutator, arguments[0]);
+/// The exit stub's call for each compiled frame its walk found, outermost
+/// first (`materialize::materialize_frame`).
+fn materialize_frame(mutator: &mut Mutator<'_>, _arguments: [u64; 3]) -> u64 {
+    materialize::materialize_frame(mutator);
     0
+}
+
+/// The exit stub's walk from the stack pointer it left at,
+/// `arguments[0]`, the exit's kind word, `arguments[1]`, with the raw
+/// area's words above the kind (`materialize::walk_exit`).
+fn walk_exit(mutator: &mut Mutator<'_>, arguments: [u64; 3]) -> u64 {
+    let [stack_pointer, kind_word, _] = arguments;
+    materialize::walk_exit(mutator, stack_pointer, kind_word)
 }
 
 /// The exit stub's last call of its walk: the exit's code address, kind

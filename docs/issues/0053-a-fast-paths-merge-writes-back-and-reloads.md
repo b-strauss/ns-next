@@ -6,7 +6,7 @@ priority: P3
 status: open
 opened: 2026-11-05
 origin: "Road step 9's first stage, 2026-11-05"
-related: [47]
+related: [47, 75]
 ---
 
 ### What is slow or unexplained
@@ -37,6 +37,13 @@ A phi of the optimizer's own for a dead dirty register, or the merge's state
 chosen from the way the counts of stage 7 say is taken ([issue
 47](0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md)),
 would remove them.
+
+Decided with the user on 2026-12-08: splitting at such merges, a stage
+of its own after stage 5 ([issue
+75](0075-an-integerbinary-with-a-mixed-operation-answers-no.md)), builds
+the steps after the merge once per way, so the fast way keeps its
+registers bound and the merge whose write-backs and reloads this issue
+describes is gone on it; this issue is closed with that stage.
 
 ### Where
 

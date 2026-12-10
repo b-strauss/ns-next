@@ -24,7 +24,6 @@ copy.
 |---|---|---|---|---|
 | [130](0130-application-lists-declared-slots-of-its-whole-chain.md) | An application lists the declared slots of its whole chain, quadratic in its depth | bug | interpreter, memory | P1 |
 | [194](0194-mirror-on-future-program-resolved-answers-by-when.md) | A mirror on a future the program resolved answers by when the collector ran | bug, wrong-output | library, memory | P1 |
-| [220](0220-a-nan-payload-after-arithmetic-depends-on-the-tier.md) | A NaN's payload after arithmetic on two NaNs depends on the tier | bug, wrong-output | jit, library | P1 |
 | [276](0276-started-stopwatch-carried-across-snapshot-reads-wrong-time.md) | A started `Stopwatch` carried across a snapshot reads a wrong time in another process | bug, wrong-output | library, image | P1 |
 | [277](0277-valid-method-whose-body-is-one-long-chain.md) | A valid method whose body is one long chain of messages aborts `ns-next run` | bug | compiler, debugger | P1 |
 | [279](0279-read-only-local-closure-captures-before-its-initializer.md) | A read-only local a closure captures before its initializer runs reads nil under the optimized lowering | bug, wrong-output | compiler | P1 |
@@ -50,7 +49,6 @@ copy.
 | [35](0035-the-miss-leaf-counts-an-entry-the-interpreter.md) | The miss leaf counts an entry the interpreter counts again | bug | jit | P2 |
 | [36](0036-the-cells-and-the-application-ids-verification-is.md) | The cells' and the application ids' verification is loose in two places | missing-test | jit | P2 |
 | [41](0041-road-step-8s-third-stage-left-the-overflow.md) | Road step 8's third stage left the overflow depth, transfers, safepoints at compiled pushes and the miss leaf's stack use untested | missing-test | jit | P2 |
-| [46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md) | The optimizing tier keeps no number unboxed and has no raw area | enhancement | jit, memory | P2 |
 | [47](0047-polymorphic-and-megamorphic-sites-count-no-receiver-frequencies.md) | Polymorphic and megamorphic sites count no receiver frequencies | enhancement | jit, interpreter | P2 |
 | [48](0048-the-optimizing-compiler-runs-synchronously-at-the-safepoint.md) | The optimizing compiler runs synchronously at the safepoint, on no thread of its own | enhancement | jit | P2 |
 | [49](0049-the-optimizing-tier-has-no-escape-analysis-and.md) | The optimizing tier has no escape analysis and no late inlining, so a value object is always allocated | enhancement | jit, memory | P2 |
@@ -189,6 +187,9 @@ copy.
 | [405](0405-no-test-installs-from-inside-a-clause-of.md) | No test installs from inside a clause of a creation in progress | missing-test | interpreter, library | P2 |
 | [406](0406-no-test-re-parents-a-class-onto-or.md) | No test re-parents a class onto or off a builtin with a native representation | missing-test | interpreter, library, memory | P2 |
 | [409](0409-machine-code-lands-in-the-code-zone-wherever.md) | Machine code lands in the code zone wherever the bytes before it end | enhancement | jit, tooling | P2 |
+| [417](0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md) | The grammar and the semantics are checked by no formal model | enhancement | syntax, tooling | P2 |
+| [418](0418-a-plugin-test-fails-when-windows-locks-its-temporary-directory.md) | A plugin test fails when Windows still locks its temporary directory | bug | plugin | P2 |
+| [419](0419-a-float-s-transcendental-functions-answer-per-platform.md) | A `Float`'s transcendental functions answer the platform's last bit | bug | library | P2 |
 | [4](0004-grammar-peg-stands-in-text-blocks-no-test.md) | The grammar's PEG stands in `text` blocks no test holds to the parser | specification | syntax, tooling | P3 |
 | [5](0005-libtest-mimic-trial-cannot-name-rule-of-book.md) | A `libtest-mimic` trial cannot name a rule of the book | specification | tooling, image | P3 |
 | [7](0007-book-has-no-chapter-on-core-library.md) | The book has no chapter on the core library | specification | library | P3 |
@@ -430,4 +431,6 @@ copy.
 | [410](0410-code-placement-takes-no-account-of-the-processor.md) | Code placement takes no account of the processor it runs on | research | jit | P3 |
 | [411](0411-a-loop-head-is-aligned-however-rarely-it.md) | A loop head is aligned however rarely its loop runs a second time | enhancement | jit | P3 |
 | [413](0413-print-inlining-lists-a-checked-arm-at-a.md) | `--print-inlining` lists a checked arm at a trapped site as `always` | code-quality | devtool, jit | P3 |
+| [415](0415-optimized-code-computes-every-smallinteger-chain-tagged.md) | Optimized code computes every `SmallInteger` chain tagged | performance | jit | P3 |
+| [416](0416-the-emitter-and-the-metadata-take-untyped-words-and-program-counters.md) | The emitter and the metadata take untyped words and program counters | code-quality | jit | P3 |
 <!-- end index -->

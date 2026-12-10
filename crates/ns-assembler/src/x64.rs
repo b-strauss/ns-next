@@ -342,6 +342,20 @@ const LOAD_SCALAR_DOUBLE: [u8; 2] = [0x0F, 0x10];
 /// Floating-Point Value.
 const STORE_SCALAR_DOUBLE: [u8; 2] = [0x0F, 0x11];
 
+/// `MOVUPS xmm1, m128` (`0F 10 /r`) — load a whole `xmm` register from
+/// memory of any alignment: the restore of a register Win64 has its
+/// callee preserve, all 128 bits of it.
+///
+/// Intel SDM Vol. 2B, MOVUPS—Move Unaligned Packed Single Precision
+/// Floating-Point Values.
+const LOAD_UNALIGNED_PACKED_SINGLE: [u8; 2] = [0x0F, 0x10];
+
+/// `MOVUPS m128, xmm1` (`0F 11 /r`) — store a whole `xmm` register.
+///
+/// Intel SDM Vol. 2B, MOVUPS—Move Unaligned Packed Single Precision
+/// Floating-Point Values.
+const STORE_UNALIGNED_PACKED_SINGLE: [u8; 2] = [0x0F, 0x11];
+
 /// `ADDSD xmm1, xmm2/m64` (`F2 0F 58 /r`).
 ///
 /// Intel SDM Vol. 2A, ADDSD—Add Scalar Double Precision Floating-Point
@@ -1295,6 +1309,26 @@ impl Encoder for X64 {
                     &STORE_SCALAR_DOUBLE,
                     float_number(source),
                     target,
+                );
+            }
+            Operation::StorePreservedFloat { target, source } => {
+                register_memory(
+                    code,
+                    false,
+                    false,
+                    &STORE_UNALIGNED_PACKED_SINGLE,
+                    float_number(source),
+                    target,
+                );
+            }
+            Operation::LoadPreservedFloat { target, source } => {
+                register_memory(
+                    code,
+                    false,
+                    false,
+                    &LOAD_UNALIGNED_PACKED_SINGLE,
+                    float_number(target),
+                    source,
                 );
             }
             Operation::FloatArithmetic {

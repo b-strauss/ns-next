@@ -454,6 +454,8 @@ dependencies = [
  "ns-assembler",
  "ns-memory",
  "ns-syntax",
+ "yaxpeax-arch",
+ "yaxpeax-arm",
 ]
 
 [[package]]

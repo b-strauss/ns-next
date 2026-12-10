@@ -69,6 +69,16 @@ the re-entries moved", has the full measurement protocol and its history.
    `--target-dir`: the release profile's fat LTO ends in a pass on one
    core, so builds one after another leave most cores idle. Nothing is
    timed while they build.
+   **The executable's path is a layout factor too.** The same bytes copied
+   into directories whose names differ in length ran `bench_signal`
+   between 17.5 and 18.6 ms (2026-12-08, road step 9's stage 5), and a
+   two-character difference between the sides' target names moved
+   `master` by up to 5.6%. Give both sides' binaries paths of the same
+   length (`.temp/targets/base-a` and `.temp/targets/head-a`, never
+   `branch-a` beside `base-a`), and before calling a small difference a
+   regression, copy each build into directories of eight different name
+   lengths and pool over them: a difference the path sweep does not
+   separate is layout.
 4. **Interim and final measurements differ.** Each step of a batch's work,
    a bisection probe or an experiment, is an *interim* measurement: one
    pinned build a side, only the sources the change can move (the micro

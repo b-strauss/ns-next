@@ -34,6 +34,14 @@ pub(crate) const fn is_small_float_bits(bits: u64) -> bool {
     }
 }
 
+/// The bits of the one NaN a `Float` object holds: the quiet positive NaN
+/// with no payload. Every NaN is boxed, never a `SmallFloat64`, and the box
+/// writes these bits for every NaN -- `Heap::allocate_float` and machine
+/// code's `MacroAssembler::box_float` -- so that the payload an operation
+/// leaves, which differs by tier, platform and libm, never reaches a program
+/// (`r[vm.heap.number-one-representation]`).
+pub(crate) const CANONICAL_NAN_BITS: u64 = 0x7FF8_0000_0000_0000;
+
 /// One tagged word, Spur's: the low three bits say what the rest is
 /// (`docs/design/object-model.md`, "Values and objects"). An object is its
 /// byte offset, a multiple of 8, so its low three bits are the object tag;
@@ -93,6 +101,20 @@ impl Word {
     /// nothing (`jit::leaves`).
     #[cfg(ns_jit)]
     pub(crate) const NO_VALUE_BITS: u64 = 0b110;
+
+    /// The mark optimized code stores into the frame word of a register
+    /// bound to a `Float64` that has no shadow yet, where ways that bring
+    /// a shadow meet ways that bring none (`r[vm.machine.float-shadow]`):
+    /// a word no `Value` is in any build -- the never-made tag `0b110` over
+    /// a payload of 1, neither `NO_VALUE_BITS` nor the debug build's dead
+    /// register -- so that no `Float` is ever taken for it, and that every
+    /// tracer passes over as a word that names no object. Only optimized
+    /// code and the exit that boxes the value in its place read it; the
+    /// exit writes `nil` over every mark it leaves
+    /// (`Heap::clear_shadow_marks`), so no reader of an interpreter's frame
+    /// finds one.
+    #[cfg(ns_jit)]
+    pub(crate) const NO_SHADOW_BITS: u64 = (1 << TAG_BITS) | 0b110;
 
     /// What a debug build writes into a register no instruction has
     /// written since its frame was pushed or its callee returned
@@ -250,6 +272,18 @@ impl Immediate {
     /// `None` outside 61 bits, where the integer is a `LargeInteger` object.
     pub fn small_integer(value: i64) -> Option<Immediate> {
         fits_small_integer(value).then(|| Immediate(Value::<'static>::small_integer(value).word))
+    }
+
+    /// The bits of the double `word` holds, if it is a `SmallFloat64`'s:
+    /// what the optimizing compiler holds a `Float` constant as, raw
+    /// (`Node::FloatConstant`).
+    pub(crate) fn small_float_bits(word: u64) -> Option<u64> {
+        (word & TAG_MASK == SMALL_FLOAT_TAG).then(|| {
+            match Value::<'static>::immediate(word).kind() {
+                ValueKind::SmallFloat(float) => float.to_bits(),
+                _ => unreachable!("internal: a word tagged as a SmallFloat64 is one"),
+            }
+        })
     }
 
     /// `None` outside the `SmallFloat64` range, where the float is boxed.

@@ -56,15 +56,22 @@ below that applies:
    names the open issues of the areas it reviews, from the index
    `docs/issues/README.md`, so that it reports a known defect as "known,
    issue 42" rather than as a new finding.
-6. **Names.** Every code sample in the brief follows the written-out names
+6. **Design questions.** An investigator, fixer or reviewer that finds the
+   fix needs a choice between designs stops and reports, and before it
+   reports it prepares the options by the `making-design-decisions` skill:
+   the prior art with citations, and the reasons of every earlier decision
+   the question leans on checked against the circumstances now, an option
+   that drops such a decision among the options where a reason fell. The
+   brief says so in one line.
+7. **Names.** Every code sample in the brief follows the written-out names
    (`mutator`, not `m`; `program_counter`, not `pc`). Subagents copy
    samples verbatim.
-7. **Where to work.** An implementer or fixer works on the checked-out
+8. **Where to work.** An implementer or fixer works on the checked-out
    feature branch in the main working directory, no worktree. A reviewer
    is read-only: it works in a detached worktree under `.temp/` it creates
    and removes, builds there only with a target directory inside it, and
    writes nothing but its report file.
-8. **Measurements.** By the `measuring-performance` skill, release builds
+9. **Measurements.** By the `measuring-performance` skill, release builds
    only. While a measurement runs, nothing else builds or runs tests on the
    machine: a reviewer dispatched beside it is told to read only.
 

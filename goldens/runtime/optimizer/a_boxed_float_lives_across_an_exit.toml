@@ -1,0 +1,8 @@
+rules = ["runtime.send", "vm.machine.optimized-frame-is-interpreters", "vm.machine.raw-area"]
+stdout = '''
+1e+300 1e-300 4501500
+1e+300 1e-300 4501500
+1e+300 1e-300 4501500
+1e+300 1e-300 4501500
+1e+300 1e-300 4501500
+'''

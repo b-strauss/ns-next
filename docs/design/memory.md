@@ -1172,6 +1172,61 @@ safepoint, and a run that makes no send and closes no loop — a host's send of
 `answer = ( ^42 )` — passes none, so a test made only of such runs is not
 moved at all.
 
+**Each paced mode is fed what its firing costs.** The collect, suspend,
+zone, pause and step stress modes take `Pacing::STANDARD`, floor and
+budget 1,000. The collect and suspend stress modes are fed the traced
+size, the pause and the step stress modes the traced size with the
+stack's words counted eight times more (`PAUSE_STACK_WEIGHT`). The zone
+stress mode ([execution.md](execution.md), "The code zone") is fed what a
+compaction walks instead (`code_zone_size`): every cell -- each site's,
+each polymorphic block slot's and each global row, which it remaps and a
+debug build's check verifies after it -- and every body the zone records,
+which it marks, plans and slides or frees (`World::code_zone_work`), each
+counted four traced units (`CODE_ZONE_WEIGHT`), and the stack's words once
+each, since it walks every activation for the bodies they run. Decided
+with the user on 2026-12-09: the traced size had stood in for the program's size, and
+the generated number differentials (`tests/number_differential.rs`), 342
+KB of source under a 4 KiB eden, broke that premise -- heavy in code,
+light in heap, their traced size stayed at the floor, so the mode
+compacted at nearly every safepoint: 836,183 compactions and 240 s in the
+arithmetic test alone, 43 % of it the check walking every cell, 32 % the
+recompiles of the copies each compaction freed, whose compiles ask for
+the next safepoint, where the schedule compacted again. Fed its own work,
+the same test compacts about 57,000 times in 21 s, and the four generated
+tests take 26 s on four threads. The weight is measured in a debug build
+on those tests, as `PAUSE_STACK_WEIGHT` was: a firing costs 16 to 29 ns
+per cell and body -- the compaction itself 11 to 15, the rest the
+recompiles and the safepoints they ask for -- and a move of the same
+program 8 to 9 ns per traced unit, 13 counting what follows it, so 1.2 to
+3.3 times; the budget bounds each safepoint's work, so the weight takes
+the costliest ratio, rounded up. The compaction's walk of the stack costs
+1.6 ns a word, below a move's per unit, so a word counts once; without
+it, a recursion a million words deep would compact at every safepoint,
+each compaction walking all of it.
+
+**No program lies within the zone stress mode's floor.** The global
+cache's 1,024 rows alone weigh 4,096, past `STANDARD`'s floor of 1,000,
+so a small program compacts at about every fifth safepoint and never at
+every one. That is deliberate (decided with the user on 2026-12-10): a
+compaction at every safepoint frees every baseline body no activation
+runs before it spends its optimization budget -- a freed body's next
+compile arms its budget afresh -- so nothing in a loop would ever be
+optimized, and the mode would lose the optimized code it exists to free,
+slide and remap. The floor's reason, a small program's whole coverage,
+holds for the modes that free nothing and not for this one. Measured with
+the ZONE gate (`cargo xtask gates stress-optimized --only "stress
+ZONE"`, locally): with this floor the suite takes 124 s and passes. A
+floor of 2,000 cells and bodies, weighted, which held 677 of the 701
+goldens that compact at every safepoint, took 278 s and failed
+`a_frame_returned_to_resumes_in_baseline_code`, whose body never got
+optimized, a heap-heavy golden compacting 3.5 million times
+(`fallback_block_writes_its_home_s_local`, over 240 s); a budget of 250
+took 60 s but failed the same test, its optimized code freed before it
+ran; and the traced size's pacing took 274 s, the arithmetic
+differential alone about 240 of them. No second rule spares the
+safepoints a compaction's own recompiles ask for: the schedule fed the
+compaction's cost already bounds that loop.
+
 What it costs is time. The whole suite, test binaries already built, takes
 190.3 s under the variable against 13.1 s without it, measured at 691 tests
 either way (2026-09-14, after step 2c). Almost
@@ -2952,7 +3007,24 @@ and an interpreter, which holds `Rc`s throughout, is not `Send` either.
   `memory` gate). The bounds of the running thread's
   native stack are read there too (`native_stack.rs`), for the entry's
   check of its room ([execution.md](execution.md), "The native stack
-  carries the return addresses").
+  carries the return addresses"), and the words of the frames machine
+  code pushed, a return address or a raw double, which a leaf walking
+  them reads through `machine_word`: only between the stack pointer of
+  the code's running leaf call and a marker of the innermost
+  `CodeZone::enter`, so that no word of a Rust frame -- the shim's and
+  the leaf's lie below that stack pointer -- is ever read, whoever calls
+  it. The stack pointer is the entry block's word
+  `LEAF_STACK_POINTER_WORD`, which machine code stores at every leaf call
+  to restore its stack pointer from after it, so that the bound costs a
+  leaf call nothing: a marker the shim wrote, a local kept alive across
+  the leaf's call, cost DeltaBlueTon80, whose iterations make 32,000
+  leaf calls each, about 1% in two of three layouts; `EntryBlock::set` refuses that word, so that
+  no safe code moves the bound, and `enter` clears it and puts it back
+  for an entry it runs inside of. It refuses the four words `enter`
+  writes too -- the context, the shim, the leaf table and its length --
+  which the shim dereferences, so that writing an entry block's words
+  is sound whoever writes them; the caller's words name what the JIT's
+  own machine code reads, under `CodeZone::enter`'s one trust.
 
 Open: [issue 26](../issues/0026-mapcode-is-an-unsafe-fn-its-safety-section.md),
 `map_code` is an `unsafe fn` its safety section does not need, and two

@@ -27,8 +27,13 @@ and the leaves.
 Only the optimizing JIT, which keeps floats unboxed in registers ([issue
 46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md)), makes the
 comparison fair, so it is decided then, from the heap composition of real
-programs, not before; a large homogeneous run of numbers is served meanwhile by
-the typed arrays of the kernel's fifth sub-project.
+programs, not before. That condition is met since 2026-12-08: optimized code
+keeps a `Float64` in a float register or its frame's raw area and tags it only
+where an object's field, an array, a send or the frame takes its word, so a
+boxed `Float` would cost only at those stores, the ones that remain in NBody's
+bodies and its indirection vectors ([execution.md](../design/execution.md),
+"Numbers", "What unboxed floats moved"); a large homogeneous run of numbers
+is served meanwhile by the typed arrays of the kernel's fifth sub-project.
 
 ### Where
 

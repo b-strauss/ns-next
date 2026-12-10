@@ -1052,6 +1052,10 @@ pub(crate) struct Snapshot {
     /// pre-pass nils those registers too, so a frame keeps no word of
     /// theirs there (`metadata::kept_at`).
     pub(crate) inlined_lifetimes: Box<[InlinedLifetime]>,
+    /// The program counters of the loop heads whose entry check trapped
+    /// in an earlier copy (`JitSlot::entries_trapped`): the compile leaves
+    /// those loops' phis tagged (`represent::converted_at_entry`).
+    pub(crate) entries_trapped: Vec<u32>,
     /// For each instruction, whether it is an `IntegerBinary` whose
     /// fallback send's site has cached `Float` receivers and no other
     /// (`InlineCaches::saw_only_receivers_of`): float arithmetic, which
@@ -1188,6 +1192,7 @@ impl Snapshot {
                 .collect(),
             tainted_before: tainted_before_each(code),
             inlined_lifetimes: code.inlined_lifetimes.clone(),
+            entries_trapped: code.jit.entries_trapped(),
             fallback_taken,
             sites: Self::sites_of(&instructions, code.family_size, caches, feedback_base),
             customization,

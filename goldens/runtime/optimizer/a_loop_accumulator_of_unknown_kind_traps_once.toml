@@ -1,0 +1,7 @@
+rules = ["runtime.send", "vm.machine.optimized-frame-is-interpreters", "vm.machine.switch-into-optimized-code"]
+stdout = '''
+100000.0
+500.0
+200000.0
+300000.0
+'''

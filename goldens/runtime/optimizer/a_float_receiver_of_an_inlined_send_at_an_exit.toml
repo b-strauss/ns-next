@@ -1,0 +1,4 @@
+rules = ["semantics.number.exact", "vm.machine.exit-writes-every-scope", "vm.machine.float-shadow"]
+stdout = '''
+true
+'''

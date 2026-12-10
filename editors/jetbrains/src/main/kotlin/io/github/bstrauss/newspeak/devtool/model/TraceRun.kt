@@ -652,6 +652,10 @@ class TraceRun(
                 "retired", "invalidated" -> uncount()
                 "freed" -> when (event.text("tier")) {
                     "optimized" -> uncount()
+                    // An optimized twin freed -- with its copy, whose own event tells that, or alone since
+                    // something only it relied on changed -- leaves the copies and the baseline code as they
+                    // were: a twin runs only reified frames and is compiled again at need.
+                    "optimized-twin" -> {}
                     // Its baseline code gone, the body runs interpreted until it is compiled again.
                     else -> {
                         base = MethodState.INTERPRETED

@@ -43,7 +43,7 @@ pub(crate) struct BodyOrigin {
 }
 
 /// The member of a mixin a body belongs to.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Member {
     /// A method, or a lazy slot's getter, of the mixin's side.
     Method(Symbol),
@@ -375,16 +375,41 @@ pub(crate) fn declaration_path(
 /// metadata is compiled again from it. `None` for a mixin no heap
 /// registered, and for a module without a text or whose text no longer
 /// parses or holds the declaration.
+///
+/// Kept in the debugger's cache for the module's text it was read from
+/// (`Cache::kept_chain`), so that a module is parsed for it at most once
+/// per text it has: every evaluation at a stop reads it, and parsing a
+/// long module's text again for each would cost a stop the module rather
+/// than its frames.
 pub(crate) fn declaration_chain(
-    mutator: &Mutator<'_>,
+    mutator: &mut Mutator<'_>,
     running: &Rc<Mixin>,
-) -> Option<Vec<(Symbol, HashSet<Symbol>)>> {
+) -> Option<Rc<DeclarationChain>> {
     let (module_root, path) = mutator.path_from_module_root(declaration_id(mutator, running)?);
     let text = mutator.heap.module_source(module_root)?;
-    let module = ns_syntax::parse(&text).ok()?;
+    if let Some(kept) = mutator.debug_metadata.kept_chain(module_root, &path, &text) {
+        return kept;
+    }
+    let chain = chain_in(&text, &path).map(Rc::new);
+    let text = mutator.debug_metadata.module_text(module_root, text);
+    mutator
+        .debug_metadata
+        .keep_chain(module_root, path, text, chain.clone());
+    chain
+}
+
+/// The declarations an implicit receiver send resolves against, innermost
+/// first, each named with its members: the root's and those `path` names
+/// from it.
+pub(crate) type DeclarationChain = Vec<(Symbol, HashSet<Symbol>)>;
+
+/// `declaration_chain` read from `text`, the declaration at `path` below
+/// the module's root.
+fn chain_in(text: &str, path: &[Symbol]) -> Option<DeclarationChain> {
+    let module = ns_syntax::parse(text).ok()?;
     let mut declaration = &module.root_class;
     let mut chain = vec![declared_members(declaration)];
-    for name in &path {
+    for name in path {
         declaration = find_declaration(declaration, std::slice::from_ref(name))?;
         chain.push(declared_members(declaration));
     }

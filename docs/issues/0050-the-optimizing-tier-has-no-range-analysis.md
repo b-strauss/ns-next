@@ -20,8 +20,12 @@ From "Numbers": **range analysis**, which removes overflow and bounds checks a
 range proves unnecessary, is a later pass; Strongtalk's `optimizeIntegerLoop`
 shows how easily one goes wrong ("fix this: must check upper bound against
 maxInt", `compiler/loopOpt.cpp:385-405`). It gets its design questions and its
-plan when it comes up. The numbers' representations it works on are [issue
-46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md).
+plan when it comes up. The numbers' representations it works on are built
+(stage 5, [issue 46](0046-the-optimizing-tier-keeps-no-number-unboxed-and.md),
+closed): a `SmallInteger` stays tagged, its overflow flag the exact range test,
+so a range proven here removes that test and the bounds checks; an untagged
+chain is [issue
+415](0415-optimized-code-computes-every-smallinteger-chain-tagged.md).
 
 ### Prior art
 

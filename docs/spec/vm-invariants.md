@@ -374,9 +374,10 @@ module's tree of mixin ids, a superseded mixin version, a code id, a
 cache range -- only between marking and compaction and only once nothing
 names it: no marked object, header, cache entry or recorded guard, no
 running or suspended activation (its entered level counted), no reified
-mixin or host holder, no live customized optimized copy that relied on
-the application while the copy's key lives without it, no optimized copy
-that inlined the body and no breakpoint that patched it; a superseded
+mixin or host holder, no live customized optimized copy or twin that
+relied on the application while its key lives without it, no optimized
+copy or optimized twin that inlined the body and no breakpoint that
+patched it; a superseded
 version stays while a closure,
 a frame or an activation runs its code, and a class's change of
 application restamps every instance before its old guard can be freed.
@@ -762,8 +763,11 @@ r[vm.heap.number-one-representation]
 Each integer and float has exactly one representation: an integer in the
 small-integer range is always immediate and never an arbitrary-size
 integer object, which is canonical (no zero top digit, zero never
-negative), and a finite float in the immediate range is never boxed; one
-function makes each kind of number from a computed one.
+negative), a finite float in the immediate range is never boxed, and
+every NaN a float object holds is the one canonical NaN, the quiet
+positive NaN with no payload, whatever payload its computation left; one
+function makes each kind of number from a computed one, and machine
+code's box of a float writes what that function writes.
 
 Protects:
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
@@ -2438,7 +2442,10 @@ word is stored, its receiver and current class written back like
 registers, where control meets a binding that does not carry on is
 stored on its way in unless the register is dead there, and the point's
 metadata names, for every register the leftover analysis does not taint,
-its frame word or an eliminated block, a tainted register becoming nil.
+its frame word, an eliminated block or a raw slot -- a `Float64` the
+point stored into its frame's raw area (`vm.machine.raw-area`), which an
+exit writes into its frame word, boxed where it is no `SmallFloat64`,
+before anything reads the frame -- a tainted register becoming nil.
 
 Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`runtime.memory.ephemeron`](runtime.md#r-runtime.memory.ephemeron),
@@ -2452,7 +2459,21 @@ frame nodes, since a frame node may run code that writes the frame's
 registers by reference, moves every object or reifies the frame; after
 one every register is read again from its frame word, a phi is made only
 for a register some path still reads, and between two frame nodes
-nothing writes a register a value is held in but that value's own.
+nothing writes a register a value is held in but that value's own. The
+one exception is a `Float64` a frame node keeps: a raw double, which no
+object move reaches, bound to a register the node cannot write -- not
+its destination, not on or past its callee's argument slots, not one
+the leftover analysis taints after it, at a node that falls through and
+is no `MakeClosure`, whose frame goes on in the reifying twin, nor one
+the node reads without naming it: no header binding of the node's
+inlined scope, its receiver or its current class, which a template
+reads from the scope's header -- a send to `self`, a lexical, `super`
+or outer send, an own slot's access -- so that the header holds the
+tagged word the interpreter's would -- in a graph that is no twin's,
+whose frame is reified; it lives across the node in its raw slot
+(`vm.machine.raw-area`), the reads of the register after the node read
+the value, and the node's metadata name the raw slot. Every other
+`Float64` bound at a frame node is tagged and written back before it.
 
 Protects:
 [`semantics.block.closure`](language/semantics.md#r-semantics.block.closure),
@@ -2500,7 +2521,10 @@ first -- its code, program counter, caller and top, flags, feedback
 base, continuation, guard and entered level, register count and an empty
 reified word -- from metadata kept by offset within the body so a
 compaction moves it with the code, and the depth count then holds every
-scope.
+scope. A scope's current class is computed from its receiver, or from a
+scope further out, before the `Float`s the walk found in raw slots are
+written: a receiver that is one of them is a `Float`, whose word no
+class is read from.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
@@ -2559,10 +2583,40 @@ Every entry into machine code compares the room left on the thread's
 native stack with what the depth limit and its reserve need -- a
 return-address slot per counted activation and a margin for the deepest
 leaf -- and a thread with less runs the body interpreted, so machine
-code reaches the depth limit before the native stack ends.
+code reaches the depth limit before the native stack ends; an entry
+into optimized code with a raw area asks for the area's room besides,
+and the prologue of such code refuses the push whose area would reach
+below that room (`vm.machine.raw-area`).
 
 Protects: [`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
 [`semantics.depth-limit`](language/semantics.md#r-semantics.depth-limit)
+
+r[vm.machine.raw-area]
+Optimized code whose `Float64` values live across an interrupt point
+reserves a raw area of that many words on the native stack, directly
+below its frame's return address: its prologue -- after refusing a push
+whose area would reach below the native stack's limit -- and its entry
+at a push or at a poll reserve it, and every way out of the frame gives
+it back before it leaves: a return, the transfer into the reifying twin,
+the exit, whose stub resets the stack pointer, and the cut, which pops
+each frame with its area as its return would. Each such value is stored
+raw into its slot before the interrupt point, and nothing but the
+exit's walk reads the area: it finds every compiled frame's return
+address past the areas below it, and writes each value into its frame
+word through the heap's store, boxed where it is no `SmallFloat64`,
+before any block the exit makes copies a register or anything else
+reads the frame. A value bound to no frame register that no machine
+register is free for between two frame nodes waits in a raw slot of its
+own as its tagged word, which no interrupt point's description names
+and no collection reads, since none runs before the next frame node.
+The moves on a way into a merge are one parallel move: each reads what
+its place -- a register, a frame word or a raw slot -- held before any
+of them wrote, so that a loop's phis that take one another's values on
+its back edge each take the value of the turn before.
+
+Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
+[`runtime.depth-limit`](runtime.md#r-runtime.depth-limit),
+[`runtime.unwind`](runtime.md#r-runtime.unwind)
 
 r[vm.machine.entered-only-at-entries]
 Optimized code is entered only at its prologue, just past it at a push,
@@ -2585,8 +2639,10 @@ twin -- its code is the same copy, or the same copy's twin, by install
 serial, its feedback base unchanged,
 and the native stack, the depth limit and the stack's end leave room;
 the poll's entry restores every value the code past it reads from a
-frame word the frame kept or a constant, and a poll that cannot restore
-one has no entry.
+frame word the frame kept or a constant -- a `Float64` decoded from the
+word its exit boxed it into, or from its constant's `SmallFloat64`, into
+its float register and its raw slot, never read from the raw area the
+frame left -- and a poll that cannot restore one has no entry.
 
 Protects: [`runtime.unwind`](runtime.md#r-runtime.unwind),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
@@ -2607,7 +2663,10 @@ application and current class are those the copy was compiled for, the
 copy is the one the outermost frame's key names, or the uncustomized
 one where the body has no customized copy installed for any key, every
 frame word bound to a value the copy took for a `SmallInteger`, a
-Boolean or a constant holds one, and every two words bound to one value
+Boolean or a constant holds one, every frame word bound to a `Float64`
+holds a `Float` -- a `SmallFloat64` by its tag or a boxed `Float` by its
+class word, checked without running Newspeak -- which the poll's entry
+decodes into the value unchecked, and every two words bound to one value
 hold the same word, and the room the copy's frame needs is there; a
 poll whose scopes hold a block the compile eliminated, or run one,
 takes no such frame; a poll at a loop's head describes the looping
@@ -2621,7 +2680,8 @@ longer one value, or no room -- but a
 frame reified among the activations a copy would inline, which none
 takes while it lives, is not sent to try, nor a reified frame its own
 copy can never take -- the copy's twin refused for good, or no poll of
-the copy's own scope taking frames --, nor a frame at its body's
+its own scope taking frames in the twin, or in the copy while no twin
+is compiled --, nor a frame at its body's
 entry, which stands at no loop's head, nor a frame whose facts the
 poll fails for a reason that lasts as long as the frames live --
 another scope chain, receiver class or feedback base, a reified frame,
@@ -2693,8 +2753,9 @@ transfers the frame into the body's reifying twin -- optimized code's
 after its write-back, a block escaping an inlined scope having its
 callee sent instead -- no leaf reifies a frame, and a frame the
 interpreter reified runs only twin code: the baseline twin, or, switched
-at a loop's head, the optimized twin of its copy, compiled from the
-copy's own plan, whose own scope's returns -- its own, an inlined
+at a loop's head, the optimized twin of its copy, an optimizing compile
+of its own from a tree taken at its first switch, whose own scope's
+returns -- its own, an inlined
 block's `^` to it -- divorce the frame, whose own `MakeClosure`s make
 the closure over it and which stores its program counter at every
 instruction of its own at which the interpreter stores it on every path
@@ -2704,8 +2765,10 @@ instruction of its own at which the interpreter stores it on every path
 makes leaves its frame reified, a twin's lazy slot's return from a
 reified frame being left to the interpreter; no
 cell, no dispatching row and no machine entry row names a twin, a twin
-is freed whenever its lean body -- or, for an optimized twin, its copy
--- is and never alone, and the lean body's transfer words are written
+is freed whenever its lean body is and never alone, an optimized twin
+whenever its copy is and alone whenever something it relied on changes,
+its copy's link to it cleared then, a live optimized twin naming a live
+copy that names it back, and the lean body's transfer words are written
 afresh wherever the twin moves.
 
 Protects:
@@ -2763,7 +2826,10 @@ copy and no freed one, the bulk forward every
 copy, a full collection that reclaims an application id every key row
 and copy naming it, a slide of a feedback base every copy that inlined a
 body against it, and a breakpoint set or removed every copy naming the
-body; each runs where no return address into the code zone exists.
+body; an optimized twin, whose plan is its own, records its own
+dependencies at its install and is freed by each of these as a copy is,
+alone where its copy did not rely on what changed, and with its copy
+otherwise; each runs where no return address into the code zone exists.
 
 Protects: [`runtime.install`](runtime.md#r-runtime.install),
 [`runtime.forward-identity`](runtime.md#r-runtime.forward-identity),
@@ -2774,8 +2840,9 @@ Protects: [`runtime.install`](runtime.md#r-runtime.install),
 r[vm.machine.code-ids-kept-with-code]
 A body with machine code keeps a code id -- and its rows in the machine
 entry table, the optimization budgets and the dispatching rows -- for as
-long as its code lives, a body a live optimized copy inlined included
-even when no activation runs it; a full collection that frees the id of
+long as its code lives, a body a live optimized copy or optimized twin
+inlined included even when no activation runs it; a full collection that
+frees the id of
 a body nothing runs mints one again for each body whose code lives, and
 the zone frees a copy's metadata, dependencies and poll entries with the
 copy.
@@ -2835,6 +2902,95 @@ Protects: [`runtime.vm-mirror`](runtime.md#r-runtime.vm-mirror),
 [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
 [`semantics.send.evaluation-order`](language/semantics.md#r-semantics.send.evaluation-order)
+
+r[vm.machine.leaf-call-survivors]
+A value optimized code holds live across a leaf call -- a store's
+barrier -- is held, during the call, in a register the call preserves
+or, bound to a frame register, in that register's frame word, which the
+code stores it into before the call; a `Float64` in a float register the
+call preserves or in its raw slot; and a value bound to no frame
+register, a constant or the receiver on its way to its `Copy`, in a
+register the call preserves or, in a graph that holds a `Float64`, in a
+raw slot of its own. A tagging never lives across a leaf call: the
+representations pass makes a tagging again past the call rather than
+reuse one made before it, which takes the value's shadow from the
+frame word the first stored it into
+([`vm.machine.float-shadow`](#r-vm.machine.float-shadow)). The
+allocation refuses a value it can
+hold neither way, its assertion in `keep_across_leaf_call` an internal
+failure of the compile
+([`vm.machine.internal-failure-refuses`](#r-vm.machine.internal-failure-refuses)),
+so that no value is read after the call from a register the call
+clobbered.
+
+Protects: [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact),
+[`runtime.slot.write`](runtime.md#r-runtime.slot.write)
+
+r[vm.machine.internal-failure-refuses]
+An optimizing compile that finds a check of its own failed stops a
+build with debug assertions where the check fails; such a build makes
+every check, the graph's verification after each pass and the
+allocation's replay (`metadata::verify_allocation`) among them. A build
+without them makes every check that is no debug assertion -- every
+panic of the pipeline's own code: the allocator finding no register and
+no value to put aside, a value it cannot keep across a leaf call, and
+every other `assert!`, `expect`, `unwrap`, `unreachable!`, `panic!`
+and index or slice out of bounds -- but not the graph's verification,
+and the allocation's
+replay only where `NS_NEXT_INTERNAL_FAILURES_PANIC` is set, read once;
+where one of its checks fails it refuses the copy as any other refusal
+does: no code of the compile is installed, the body runs
+on in its baseline code, its budget parked, and the refusal is counted
+(`JitStatistics::internal_refusals`) and traced in the `optimize`
+category with the reason `internal` and the check's source file and
+line. The compile writes nothing but what it owns until its code is
+installed, so that a refusal leaves nothing half changed. The release
+checks run their suite with `NS_NEXT_INTERNAL_FAILURES_PANIC` set, under
+which a build without debug assertions also replays every allocation
+and stops at a failed check as a debug build does, so that no refusal
+hides a fault and no allocation the replay would refuse passes them.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`runtime.invoke`](runtime.md#r-runtime.invoke)
+
+r[vm.machine.float-shadow]
+A `Float64` optimized code holds raw that has a tagged word -- the word
+it was decoded from, or the one its first tagging answered -- keeps that
+word, its shadow, in the frame words of the registers bound to it, and
+every later tagging answers the shadow, so that optimized code makes no
+second `Float` of a value the program has seen one of. Every tagging
+takes the shadow from a frame word or leaves the word it answers in one,
+and a copy of a `Float64` into a register bound to its shadow not yet
+written back -- the word a loop's entry decodes -- writes that word
+into the register's frame word first.
+A frame word of a register bound to a `Float64` holds the shadow, the
+shadow or the mark -- a word no value is, stored where ways with and
+without the shadow meet, on a back edge before its poll and before a
+frame node that keeps the register -- or nothing of the value, and the
+metadata say which. A loop's head takes a frame entering at a poll's
+entry as a way in whose words hold the shadows, so that a frame
+switching in or going back in keeps the `Float`s it holds. An exit boxes
+a value only where no frame word described among its registers holds
+its shadow, once for every register its raw slot stands for, and writes
+`nil` over every mark left in a register no description names, in every
+frame of optimized code it walks, a point no site describes among them;
+a frame of baseline code holds none in a register it reads before it
+writes it, a mark a popped frame left in a dead register being nilled
+by the collector's pre-pass and by a divorce's copy. A
+register the collector's pre-pass may nil -- one no instruction reads
+before it writes it -- holds nothing of its value from there on, and
+every other register keeps its shadow: since the code reads a value
+only through a register bound to it, a `Float64` live past a frame node
+whose shadow a frame word held before the node keeps a frame word that
+holds it after. A debug build asserts that in the allocation and its
+replay (`metadata::verify_allocation`), which also refuses a tagging
+whose source does not hold the shadow or that keeps its word nowhere, a
+mark over a shadow, and an exit that would box a value a register
+described by its frame word holds the shadow of; and a debug build's
+divorce refuses to copy a mark into a frame object.
+
+Protects: [`runtime.memory.weak`](runtime.md#r-runtime.memory.weak),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
 
 r[vm.machine.own-slot-access-guarded]
 Machine code's own-slot access compares the receiver's guard with the
@@ -2926,13 +3082,32 @@ Undetected: a native frame skipped without returning through it is
 undefined behaviour no processor reports, and no sanitizer runs machine
 code.
 
+r[vm.machine.host-float-registers-preserved]
+Every entry into machine code -- the entry stub, the call stub and the
+closure call stub -- saves every float register the host convention has
+its callee preserve, Win64's `xmm6` to `xmm15` whole and AAPCS64's `d8`
+to `d15`, before it calls a body, and restores each on every way out:
+the body's return, a non-local return the cut carries to the entry's
+body, and the exit stub, through which every exit leaves. So machine
+code may clobber every float register, and the Rust frames below an
+entry find their floats as they left them.
+
+Protects: [`runtime.send`](runtime.md#r-runtime.send),
+[`semantics.literal.float`](language/semantics.md#r-semantics.literal.float),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
+
 r[vm.machine.entry-block-current]
 The entry block's lasting words -- the object space's, activation
 stack's, machine words' and bump cursor's addresses, the exit stub, the
 site cells, the polymorphic stub and blocks, the global cache's rows and
 mask -- are written only when what they name changes, every such change
 marking the block stale so the next entry writes them all; they name
-only stubs at the zone's base, which never move, and no handle.
+only stubs at the zone's base, which never move, and no handle. The
+words the entry writes and the leaf shim dereferences -- the context,
+the shim, the leaf table and its length -- and the stack pointer of the
+running leaf call, which bounds what a leaf reads of the native stack,
+are written by the entry and the code it enters alone, every other
+writer refused.
 
 Protects: [`runtime.send`](runtime.md#r-runtime.send),
 [`runtime.invoke`](runtime.md#r-runtime.invoke)
@@ -3125,12 +3300,29 @@ A float operation machine code computes, in a row stub or an optimized
 node, answers bit for bit what its row's leaf answers, or declines to
 the leaf -- an optimized node by a trap, or, for a result to box with
 eden full, by its exit for a full eden, both running the send again; a
-double lives in machine code only in registers every
-convention lets a callee clobber, never across a leaf call, an exit or a
-node's end.
+double lives only in a float register or a raw slot
+(`vm.machine.raw-area`), never in a frame word or an object's field.
 
 Protects:
 [`semantics.literal.float`](language/semantics.md#r-semantics.literal.float),
+[`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
+
+r[vm.machine.float-free-graph]
+An optimized compile whose representation choice finds no `Float64`
+marks its graph float-free and leaves it as it was built -- without
+looking, where the builder recorded that it made no node that may
+define one, a `Float` constant or a float operation answering a
+`Float` -- and the
+liveness and the allocation of such a graph know no float register, no
+raw slot and no raw area, holding every value as a tagged word; so no
+pass marks a graph float-free that holds a `Float64`, nor gives one a
+`Float64` after, or its raw bits are read as a tagged word. A debug
+build's verifier refuses a `Float64` in a float-free graph, its
+representation choice asserts that a graph the builder recorded without
+such a node holds none, and its allocation asserts that a graph it
+allocates without the float register class holds none.
+
+Protects:
 [`semantics.number.exact`](language/semantics.md#r-semantics.number.exact)
 
 r[vm.machine.row-stub-as-leaf]
@@ -3539,7 +3731,7 @@ rules whose breach it finds.
 | EXIT | stress | Makes every poll in machine code -- every backward jump it takes -- take its exit as if a safepoint were requested, so machine code hands its frames to the interpreter far more often than a run does. | `vm.activation.program-counter-before-observation`, `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.dispatch.declining-leaf-changes-nothing`, `vm.machine.observers-after-exit`, `vm.machine.baseline-frame-current`, `vm.machine.exited-frame-returns-through-loop`, `vm.machine.decline-before-write`, `vm.machine.switch-is-safepoint`, `vm.machine.frame-records-kind`, `vm.machine.safepoint-request-bits` |
 | ZONE | stress | Compacts the code zone at the safepoints its schedule picks, freeing every body no activation runs, so every program runs with its bodies freed, compiled again and moved. | `vm.machine.back-into-optimized-code`, `vm.machine.reify-only-in-twin`, `vm.machine.dispatching-rows`, `vm.machine.code-ids-kept-with-code`, `vm.machine.cells-follow-entries`, `vm.machine.zone-keeps-no-body-alive`, `vm.machine.no-return-address-at-safepoint`, `vm.machine.zone-compacted-at-safepoint`, `vm.machine.compaction-remaps-every-holder`, `vm.machine.frame-names-body-by-code`, `vm.machine.code-ids-read-from-sites`, `vm.machine.machine-entry-rows`, `vm.machine.bounds-lowered-before-decommit`, `vm.machine.code-holds-no-handle` |
 | OPTIMIZE | stress | Arms every body's optimization budget at 0, so its first spend requests an optimized copy the next safepoint compiles and installs. | `vm.compiler.mixin-relative-slot-index`, `vm.machine.depth-count-agrees`, `vm.machine.entered-only-at-entries`, `vm.machine.feedback-decides-layout`, `vm.machine.copy-per-receiver-and-level`, `vm.machine.code-ids-kept-with-code`, `vm.machine.observed-never-inlined`, `vm.machine.budget-words-name-own-row`, `vm.machine.float-rows-as-leaf`, `vm.machine.row-stub-as-leaf` |
-| DEOPT | stress | Implies OPTIMIZE; optimized code leaves at every n-th interrupt point it passes, n drawn afresh at every safepoint from a fixed rotation, so every interrupt point's metadata and write-back are used. | `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.machine.observers-after-exit`, `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-scope-current-class`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.exit-writes-every-scope`, `vm.machine.eliminated-block-made-once`, `vm.machine.entered-only-at-entries`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.feedback-decides-layout` |
+| DEOPT | stress | Implies OPTIMIZE; optimized code leaves at every n-th interrupt point it passes, n drawn afresh at every safepoint from a fixed rotation, so every interrupt point's metadata and write-back are used. | `vm.activation.reexecuted-instruction-wrote-nothing`, `vm.machine.observers-after-exit`, `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-scope-current-class`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.exit-writes-every-scope`, `vm.machine.eliminated-block-made-once`, `vm.machine.entered-only-at-entries`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.feedback-decides-layout`, `vm.machine.raw-area` |
 | INVALIDATE | stress | Implies OPTIMIZE; after a fixed number of interrupt points optimized code leaves for a safepoint that frees every copy, so copies are freed while frames still run them and bodies are optimized afresh. | `vm.compiler.mixin-relative-slot-index`, `vm.machine.copy-per-receiver-and-level`, `vm.machine.unguarded-slot-reads-verified`, `vm.machine.stale-copies-freed`, `vm.machine.own-slot-access-guarded` |
 | PAUSE | stress | Stops the run as for a debugger's pause at the safepoints its schedule picks, reads the whole stack and every value one level deep, evaluates in the top frame, and continues. | `vm.heap.stop-runs-no-code`, `vm.handle.debugger-holds-no-bare-handle`, `vm.activation.debugger-reads-no-dead-register`, `vm.activation.evaluation-above-every-window`, `vm.compiler.debug-tables-describe-their-body`, `vm.machine.observers-after-exit`, `vm.machine.written-frame-goes-on-interpreted`, `vm.machine.safepoint-request-bits`, `vm.machine.no-return-address-at-safepoint` |
 | BREAKPOINTS | stress | At every safepoint patches every statement start of each running body not yet patched with a breakpoint that never stops, so every golden runs through the breakpoint arm and patched bodies. | `vm.compiler.patched-slot-runs-original-once`, `vm.compiler.patch-kept-with-its-body`, `vm.compiler.slot-readers-see-original`, `vm.dispatch.method-never-changed-in-place` |
@@ -3569,17 +3761,18 @@ rules whose breach it finds.
 | declaration code check | debug | Every lexical send asserts that its code's declaration-code mark agrees with the frame's captured chain. | `vm.dispatch.lexical-origin-from-code` |
 | read-only local assertions | debug | The lowering of an assignment asserts that its target is not one of the read-only locals, and the reference lowering's shape check holds the oracle's form. | `vm.compiler.value-register`, `vm.compiler.read-only-locals`, `vm.compiler.simultaneous-temporary-writable` |
 | code id cache check | debug | A hit of a body's code id cache asserts that it names the body's own row. | `vm.compiler.code-id-cache-current` |
-| dependency index check | debug | Every install's invalidation of optimized copies checks that the list per application of the copies depending on it holds exactly the installed copies, each under exactly the applications its key and its recorded dependencies name. | `vm.machine.stale-copies-freed` |
+| dependency index check | debug | Every install's invalidation of optimized copies checks that the list per application of the copies depending on it holds exactly the installed copies and optimized twins, each under exactly the applications its key and its recorded dependencies name. | `vm.machine.stale-copies-freed` |
 | cell verification | debug | Every cell is compared with its entry, whole, after every compaction of the code zone and at every SCAVENGE scavenge. | `vm.dispatch.reserved-guards`, `vm.machine.cells-follow-entries`, `vm.machine.cell-addresses-fixed`, `vm.machine.compaction-remaps-every-holder` |
 | machine entry row check | debug | A machine entry row whose bit is set must be current when recorded, and every row is checked after a compaction. | `vm.machine.compaction-remaps-every-holder`, `vm.machine.machine-entry-rows` |
 | dispatching row check | debug | Every dispatching row is checked against the copies of its body after every compaction and slide. | `vm.machine.dispatching-rows` |
 | dispatching word check | debug | Before rows are given back, every dispatching word is checked to name a block of an id the table holds. | `vm.machine.code-ids-kept-with-code` |
 | twin pair check | debug | After every compaction and slide, every lean body and twin pair, every transfer word, and that no cell or row names a twin, are checked. | `vm.machine.reify-only-in-twin` |
+| optimized twin pair check | debug | After every compaction, slide and invalidation, every live optimized twin is checked to name a live copy that names it back, and every copy to name no freed twin and none of another copy. | `vm.machine.reify-only-in-twin`, `vm.machine.stale-copies-freed` |
 | leaf view check | debug | As a leaf's view of the run's state is released, it is asserted that no leaf reified a frame running lean code. | `vm.machine.reify-only-in-twin`, `vm.machine.leaf-contract` |
 | machine return check | debug | At every return of machine code to the run loop, and of a body an interpreter's send called through the call stub or the closure call stub, it is asserted that the frame it returned from is not reified: its code divorced it. | `vm.machine.reify-only-in-twin`, `vm.activation.divorce-on-pop` |
 | entry block check | debug | At every entry into machine code, every lasting word of the entry block is compared with what it names. | `vm.machine.entry-block-current` |
-| optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary` |
-| held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, and the SSA graph is verified. | `vm.machine.registers-held-between-frame-nodes` |
+| optimized code replay | debug | Every optimized body's allocation, write-backs and interrupt-point metadata, and every poll's entry, are replayed and checked against the frame words the interpreter would hold. | `vm.machine.optimized-frame-is-interpreters`, `vm.machine.inlined-callee-ends-sender-bindings`, `vm.machine.back-into-optimized-code`, `vm.machine.scope-resumes-at-boundary`, `vm.machine.raw-area` |
+| held register check | debug | Every temporary register optimized code uses is checked against the registers holding values, a leaf call against every general and float register holding a value across it, and the SSA graph is verified: only a `Float64` lives across a frame node, only one the node keeps, only in a graph that is no twin's, none in a graph said to hold none, no node that may define one in a graph built without one, and the replay finds no dirty `Float64` binding at a frame node that does not keep it. | `vm.machine.registers-held-between-frame-nodes`, `vm.machine.float-free-graph` |
 | eliminated block check | debug | A graph that reads an eliminated block from a frame node, return, operand or type-case is refused. | `vm.machine.eliminated-block-made-once` |
 | scope order check | debug | The exit's walk asserts that each scope's current class is computed before its header is written. | `vm.machine.inlined-scope-current-class` |
 | zone entry check | debug | A compaction of the code zone asserts that no entry into machine code is in progress. | `vm.machine.zone-compacted-at-safepoint` |

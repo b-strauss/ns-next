@@ -15,6 +15,10 @@ ns-syntax = { path = "../ns-syntax" }
 # hot path it was designed as, read back by the disassembler
 # `ns-assembler`'s encodings are held to.
 iced-x86.workspace = true
+# The entry stubs' saves of the host's float registers are read back on
+# AArch64 by the decoder `ns-assembler`'s AArch64 encodings are held to.
+yaxpeax-arm.workspace = true
+yaxpeax-arch.workspace = true
 indoc.workspace = true
 libtest-mimic.workspace = true
 

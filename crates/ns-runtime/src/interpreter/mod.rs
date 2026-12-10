@@ -1558,6 +1558,30 @@ impl Interpreter {
         }
     }
 
+    /// Compacts the code zone now, between runs, as the zone stress mode
+    /// does at a safepoint where it spares optimized code: every body no
+    /// activation runs freed but those with optimized code, which slide
+    /// into the room the others left. Unlike `compact_jit_zone`, which
+    /// frees nothing while a quarter of the zone is free, it moves what
+    /// it spares whenever a freed body lay below it. A test hook, in
+    /// debug builds, where the zone stress mode exists.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn compact_jit_zone_sparing_optimized(&mut self) {
+        assert!(
+            !self.running,
+            "compact_jit_zone_sparing_optimized is for between runs"
+        );
+        self.enter(|mutator| {
+            mutator.compact_code_zone_for_stress(true);
+            // As `compact_jit_zone`'s: the compaction's events, recorded
+            // between runs, are delivered before the hook returns.
+            if mutator.jit.tracer.flush_due() {
+                crate::trace_events::flush(mutator);
+            }
+        });
+    }
+
     /// The machine entries the dispatching rows of `method`'s body name, in
     /// the rows' order, and those of the customized copies of it this
     /// interpreter's zone holds, sorted: what a `super` or private lexical

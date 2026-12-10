@@ -9,9 +9,11 @@ use std::rc::{Rc, Weak};
 use ns_syntax::Span;
 
 use super::again::{
-    BodyOrigin, Member, PairedBodies, compile_level, compile_level_in, member_code,
+    BodyOrigin, DeclarationChain, Member, PairedBodies, compile_level, compile_level_in,
+    member_code,
 };
 use super::{BodyMetadata, address};
+use crate::Symbol;
 use crate::bytecode::CompiledCode;
 use crate::compiler::Lowering;
 use crate::hash::{IdentityBuildHasher, IdentityMap};
@@ -30,6 +32,14 @@ pub(crate) struct Cache {
     /// A shipped module's text is the binary's, shared already
     /// (`shipped_module_text`).
     texts: IdentityMap<MixinId, Rc<str>>,
+    /// Each declaration's chain an evaluation resolved against
+    /// (`again::declaration_chain`), by its module's root, each with the
+    /// declaration's path from the root and the text it was read from,
+    /// `None` where that text did not give one.
+    chains: IdentityMap<MixinId, Vec<KeptChain>>,
+    /// The member holding each body of each mixin version a closure frame
+    /// was placed in (`stack::origin_of`).
+    pub(crate) members: crate::debugger::stack::MemberIndexes,
     /// Where each body a trace described stands as it was compiled
     /// (`own_placement`), keyed by the body's address, held weakly as
     /// `bodies` is.
@@ -44,6 +54,13 @@ pub(crate) struct Cache {
     /// compile; emptied at the flush's end (`end_placements`), since its
     /// pairs hold every running body of the level.
     levels: Vec<SharedLevel>,
+}
+
+/// A declaration's chain as one text of its module gave it.
+struct KeptChain {
+    path: Vec<Symbol>,
+    text: Rc<str>,
+    chain: Option<Rc<DeclarationChain>>,
 }
 
 /// A level compiled again from the module's current text, and the side it
@@ -209,12 +226,15 @@ impl Cache {
             .collect()
     }
 
-    /// Forgets every body's metadata and every module's text: an install
+    /// Forgets every body's metadata, every module's text and every index
+    /// of members: an install
     /// changes the module's text, which every span counts in, and may
     /// replace what the bodies pair with.
     pub(crate) fn clear(&mut self) {
         self.bodies.clear();
         self.texts.clear();
+        self.chains.clear();
+        self.members.clear();
         self.placements.clear();
         self.levels.clear();
     }
@@ -396,6 +416,38 @@ impl Cache {
         let text: Rc<str> = Rc::from(text);
         self.texts.insert(root, Rc::clone(&text));
         text
+    }
+
+    /// The chain of the declaration at `path` below the module root `root`
+    /// kept for `text`, the module's current text -- `Some(None)` where
+    /// that text gave none -- or `None` where none is kept for it.
+    /// Compared with the text rather than trusted, as `module_text` is:
+    /// a full collection may reclaim a root's id for another module.
+    pub(crate) fn kept_chain(
+        &self,
+        root: MixinId,
+        path: &[Symbol],
+        text: &str,
+    ) -> Option<Option<Rc<DeclarationChain>>> {
+        self.chains
+            .get(&root)?
+            .iter()
+            .find(|kept| kept.path == path && *kept.text == *text)
+            .map(|kept| kept.chain.clone())
+    }
+
+    /// Keeps `chain`, read from `text`, for the declaration at `path`
+    /// below the module root `root`, in place of one an earlier text gave.
+    pub(crate) fn keep_chain(
+        &mut self,
+        root: MixinId,
+        path: Vec<Symbol>,
+        text: Rc<str>,
+        chain: Option<Rc<DeclarationChain>>,
+    ) {
+        let kept = self.chains.entry(root).or_default();
+        kept.retain(|earlier| earlier.path != path);
+        kept.push(KeptChain { path, text, chain });
     }
 
     /// Records `pairs`, compiled from `text`, a body's tables never

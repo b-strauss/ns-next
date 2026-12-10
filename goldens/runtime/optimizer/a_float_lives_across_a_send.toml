@@ -1,0 +1,8 @@
+rules = ["runtime.send", "vm.machine.optimized-frame-is-interpreters", "vm.machine.raw-area"]
+stdout = '''
+667166750.0 9783.0
+667166750.0 9783.0
+667166750.0 9783.0
+667166750.0 9783.0
+667166750.0 9783.0
+'''
