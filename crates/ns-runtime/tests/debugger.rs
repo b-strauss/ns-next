@@ -8318,6 +8318,66 @@ ns_runtime::for_each_lowering! {
     }
 }
 
+/// A nested class whose superclass clause's message hands its
+/// superclass's factory a block, which the superclass's slot initializer
+/// evaluates.
+const CLAUSE_BLOCK: &str = indoc! {"
+    class ClauseBlock = Object new () (
+      public run = (
+        ^Outer new make
+      )
+      class Base with: block = Object new (
+        | number = block value. |
+      ) (
+        public answer = (
+          ^number
+        )
+      )
+      class Outer = Object new () (
+        public make = (
+          ^Inner new answer
+        )
+        base = (
+          ^Base
+        )
+        class Inner =
+          self base with: [
+            3 + 4
+          ] () ()
+      )
+    ) : ()
+"};
+
+ns_runtime::for_each_lowering! {
+    /// A stop in a block written in a superclass clause's message is
+    /// placed in the initializer of the class the clause belongs to, where
+    /// the message's arguments are lowered: the clause itself evaluates
+    /// only its receiver's name and creates no block (`stack::origin_of`).
+    fn a_block_of_a_superclass_clause_s_message_is_placed_in_the_initializer(lowering) {
+        let offset = line_start(CLAUSE_BLOCK, "3 + 4");
+        let (stood, answer) = stepped(
+            CLAUSE_BLOCK,
+            lowering,
+            "run",
+            |remote| set_breakpoints(remote, "ClauseBlock", vec![offset]),
+            |remote| {
+                expect_first_stop(remote, "ClauseBlock");
+                let stood = standing(remote, CLAUSE_BLOCK);
+                continue_stopped(remote);
+                stood
+            },
+        );
+        assert_eq!(
+            stood,
+            (
+                String::from("[] in ClauseBlock/Outer.Inner initializer"),
+                String::from("3 + 4")
+            )
+        );
+        assert_eq!(answer, 7);
+    }
+}
+
 /// A nested class whose superclass clause answers no class, which a
 /// handler in the method that sends the accessor takes.
 const REFUSED: &str = indoc! {"

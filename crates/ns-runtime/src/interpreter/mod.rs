@@ -1572,7 +1572,14 @@ impl Interpreter {
             !self.running,
             "compact_jit_zone_sparing_optimized is for between runs"
         );
-        self.enter(|mutator| mutator.compact_code_zone_for_stress(true));
+        self.enter(|mutator| {
+            mutator.compact_code_zone_for_stress(true);
+            // As `compact_jit_zone`'s: the compaction's events, recorded
+            // between runs, are delivered before the hook returns.
+            if mutator.jit.tracer.flush_due() {
+                crate::trace_events::flush(mutator);
+            }
+        });
     }
 
     /// The machine entries the dispatching rows of `method`'s body name, in
