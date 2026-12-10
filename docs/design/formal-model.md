@@ -382,9 +382,9 @@ Lean; `.gitattributes` keeps their bytes and no formatter or formatting
 test reads them.
 
 The last run, on 2026-12-10: the sources and the fixtures, 1,110 files,
-846,669 tokens and 37 refusals; the generated texts and the plugin's
-set, 649,321 files, about 2.23 million tokens and 266,000 refusals, the
-counts of the random ones varying with the seed; no disagreement. The
+846,672 tokens and 34 refusals; the generated texts and the plugin's
+set, 649,321 files, 2,237,993 tokens and 265,993 refusals, the counts of
+the random ones varying with the seed; no disagreement. The
 whole gate took 2 minutes 5 seconds on the development machine, the
 generated texts 93 seconds of it, their writing 52 and their comparison
 39.

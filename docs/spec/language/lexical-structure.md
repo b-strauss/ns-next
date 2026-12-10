@@ -158,12 +158,14 @@ the delimiter of simultaneous slots by where it stands, and where it
 expects a binary selector it reads `||` and the special characters
 directly after it as one selector, `|||` and `||=` among them, as
 Bracha's `binSel` does
-([`syntax.gap.double-bar-selector`](grammar.md#r-syntax.gap.double-bar-selector)). A single `|`
-begins a binary selector only when a special character other than `|`
-follows it, and not the start of `///`: `|>` is a selector; otherwise it
-is the punctuation `|`. Directly after a `#` no token `||` is read, so a
-symbol's binary selector may begin with `||`: `#||`, `#|||` and `#||>`
-are symbols ([`lex.symbol`](#r-lex.symbol)).
+([`syntax.gap.double-bar-selector`](grammar.md#r-syntax.gap.double-bar-selector)).
+A single `|` begins a binary selector only when a special character
+other than `|` follows it, and not the start of `///`: `|>` is a
+selector; otherwise it is the punctuation `|`. None of these punctuation
+readings applies directly after a `#`: there a symbol's binary selector
+may be a lone `=`, `<`, `>` or `|`, so `#=` and `#|` are symbols, and
+may begin with `||`, so `#||`, `#|||` and `#||>` are symbols
+([`lex.symbol`](#r-lex.symbol)).
 
 ```text
 binarySelector → !"||" symbolSelector
@@ -250,9 +252,11 @@ A symbol literal is `#` followed directly by one of: a single-quoted
 string, `#'a symbol'`; an identifier, `#size`; one or more keywords,
 `#at:put:`, where an identifier after the last keyword's `:` belongs to
 the symbol only when its own `:` follows, so `#at:put` is `#at:` followed
-by the identifier `put`; or a binary selector, `#+`, which may begin with
-`||` and ends before `///` as every binary selector does: `#||` is a
-symbol, and `#||/// x` is the symbol `#||` and a comment. A keyword's `:`
+by the identifier `put`; or a binary selector, `#+`, which may be a lone
+`=`, `<`, `>` or `|` and may begin with `||`, since no punctuation token
+is read after the `#`, and ends before `///` as every binary selector
+does: `#=`, `#|` and `#||` are symbols, and `#||/// x` is the symbol
+`#||` and a comment. A keyword's `:`
 inside a symbol is one that [`lex.keyword`](#r-lex.keyword) allows, so
 `#at:=` is the symbol `#at` and the refused `:=`. A `#` that none of
 these follows is refused, `` expected symbol after `#` ``, a `#` before

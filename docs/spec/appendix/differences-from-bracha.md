@@ -48,7 +48,7 @@ follows, inside a symbol as everywhere else, so `#at:=` is the symbol
 **Why:** one rule for a keyword wherever it stands. Bracha's own grammar
 notes that a lexer reads `x:=` as a keyword, and that the special
 handling Strongtalk's parser gives it is "In the longterm, … probably the
-way to go" (`prior-art/newspeak/NewspeakGrammar.ns`, lines 478-487).
+way to go" (`prior-art/newspeak/NewspeakGrammar.ns`, lines 475-485).
 Decided with the user on 2026-12-10 (`docs/design/formal-model.md`,
 decision 17).
 
@@ -187,7 +187,7 @@ only through mirrors. Decided with the user on 2026-11-25
   ([`syntax.gap.class-expression`](../language/grammar.md#r-syntax.gap.class-expression)).
 - **A binary selector beginning with `||`** and longer than it (Bracha
   §4.2, `binSel` and `specialCharacter`), `|||`, `||>` or `||=`, is one
-  selector, and the parser refuses it yet: the lexer reads `||` and the
+  selector, and the parser still refuses it: the lexer reads `||` and the
   rest as tokens of their own
   ([`lex.binary-selector`](../language/lexical-structure.md#r-lex.binary-selector)),
   which the parser does not join where it expects a binary selector

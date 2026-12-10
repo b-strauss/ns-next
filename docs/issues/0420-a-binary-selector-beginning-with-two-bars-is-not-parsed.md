@@ -50,7 +50,7 @@ class Bars = Object new () (
 
   public main: platform args: arguments = (
     platform transcript
-        show: (self ||> 1) printString;
+        show: (self ||| 1) printString;
         newLine.
   )
 )

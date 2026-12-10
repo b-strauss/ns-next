@@ -95,7 +95,7 @@ first.
 | The open work as issue files -- 408 issue files under `docs/issues/`, each an item of the former open-work list or, issues 404 to 408, one the design documents left open beside it, checked and indexed by `cargo xtask issues`; the road in `docs/ROADMAP.md`; the design documents' planned sections moved into their issues, a design decided with the user but not built staying in its document and naming its issue, each mechanism naming its issues in an `Open:` paragraph; the skills that file, work on and close an issue | Complete | 2026-12-06 | [open-work-as-issue-files](superpowers/plans/2026-12-06-1830-open-work-as-issue-files.md) |
 | The allocating row stubs -- `Array new:` of a size from 0 to 253 and `String`'s `,` of a result of at most 253 words allocated in eden by row stubs, `Array new:` an optimized node too, a builtin class's accessor its class's machine word, a full eden an exit and no trap, and a decline of `Array new:` recorded at its site -- Storage 66.6%, Havlak 13.4%, DeltaBlue 12.9% and CD 6.3% faster | Complete | 2026-12-07 | [allocating-row-stubs](superpowers/plans/2026-12-07-0900-allocating-row-stubs.md) |
 | Copies across a reclamation, and a trap's repeat per copy -- a full collection keeping every application a live optimized copy relied on once the copy's key lives without it, so that a nested class's application, made per enclosing object, keeps its id and the copies that tested it; a trap counted as a repeat only where its own copy trapped before -- Havlak 8.8% faster | Complete | 2026-12-07 | — |
-| The formal model's first batch, the lexer -- a Lean 4 project, `formal-model/`, of Lean's core, Batteries and Plausible; the book's lexical structure as a declarative segmentation proved deterministic, and a lexer proved to compute its one solution, 1,552 theorems on the standard axioms only; every lexer diagnostic naming its rule; `ns-syntax`'s lexer and the plugin's held to the proved one over every source, fixtures and 649,321 generated texts by `cargo xtask gates lean` and a CI job; four departures of the Rust and Kotlin lexers from the book fixed | Complete | 2026-12-10 | [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md) |
+| The formal model's first batch, the lexer -- a Lean 4 project, `formal-model/`, of Lean's core, Batteries and Plausible; the book's lexical structure as a declarative segmentation proved deterministic, and a lexer proved to compute its one solution, 1,569 theorems on the standard axioms only; every lexer diagnostic naming its rule; `ns-syntax`'s lexer and the plugin's held to the proved one over every source, fixtures and 649,321 generated texts by `cargo xtask gates lean` and a CI job; four departures of the Rust and Kotlin lexers from the book found, three fixed in the lexers, and `#||`, a symbol in both lexers that the book refused, decided with the user for Bracha's `binSel`, so that the book now reads `#||` as a symbol | Complete | 2026-12-10 | [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9945,7 +9945,13 @@ designed with the user on 2026-12-08 and 2026-12-09
   stands, and after a `#` the start of a symbol's selector, so `#||` is
   a symbol (`lex.binary-selector`, `lex.symbol`). `lex.keyword` holds
   inside a symbol too, so `#at:=` is `#at` and the refused `:=`, a
-  difference from Bracha's `kws` the appendix records.
+  difference from Bracha's `kws` the appendix records. A binary selector
+  that begins with `||` and goes on, `|||` or `||>`, is one selector, as
+  Bracha's greedy `binSel` reads it: the lexer keeps `||` and the rest
+  apart, and the parser is to join them wherever the grammar expects a
+  binary selector, which it does not yet -- the gap
+  `syntax.gap.double-bar-selector`, [issue
+  420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md).
 - **The lexers held to it** ([formal-model.md](design/formal-model.md),
   "The differential run"): every lexer diagnostic names its rule, and
   `dump-tokens` writes the tokens' bytes and the refusals; the compiled
@@ -9961,7 +9967,11 @@ designed with the user on 2026-12-08 and 2026-12-09
   keyword's colon (`#at:=`, `#at::`); a symbol's further keyword
   beginning as an identifier (`#at:1x:`); a metadata comment's
   whitespace the lexical whitespace -- each in `ns-syntax` and in the
-  plugin's lexer. Its fourth finding, `#||`, read as a symbol by both
-  lexers, was decided for the book instead (above).
+  plugin's lexer. Its fourth finding, `#||`, a symbol in both lexers
+  that the book refused, was decided with the user for Bracha's
+  `binSel`, so that the book now reads `#||` as a symbol (above).
 - **Left open**: the second batch, the grammar
-  ([OPEN-WORK.md](OPEN-WORK.md), "Next").
+  ([OPEN-WORK.md](OPEN-WORK.md), "Next"), which takes up [issue
+  420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md),
+  a binary selector beginning with `||` and longer than it, not parsed
+  yet.
