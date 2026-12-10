@@ -1,0 +1,244 @@
+# The formal model
+
+The grammar of ns-next is modelled in Lean 4 and proved: the lexical
+structure and the grammar of the specification book as a declarative
+grammar, a parser of the book's PEG proved to accept exactly what that
+grammar derives, with exactly the tree it derives, and differential tests
+that hold `ns-syntax` to the model on every program the repository has
+and on programs the model generates. The model is the grammar's one
+source: the book's grammar blocks are generated from it. This is the
+first layer of [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
+the static and the dynamic semantics, algorithms of the runtime and a
+type checker are its later layers.
+
+None of it is built. The design below was decided with the user on
+2026-12-08 and 2026-12-09, one question at a time; each section names
+the decision's reasons and the options it was chosen over.
+
+## Why
+
+What ns-next guarantees about its syntax is checked by examples: the
+goldens, the corpus, the core library, the benchmarks, the lexer
+comparison with the plugin and the formatting gate. They show that the
+programs the repository has are read as intended; they say nothing of
+the programs it does not have. The book states the grammar as a PEG in
+`text` blocks nothing holds to the parser
+([issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md)),
+and a PEG decides every ambiguity silently by the order of its choices,
+so an ordered-choice artefact -- `lazy public = 1.` refused because the
+choice that reads `lazy` as a modifier comes first -- is a rule of the
+language that no one chose.
+
+The approach is verification-guided development, as AWS Cedar's: the
+grammar is modelled and proved in Lean, `ns-syntax` follows it, and
+differential tests between the executable model and Rust bind the two --
+the proof does not cover the Rust code, the tests find where it departs.
+No Rust is translated to Lean, and no crate depends on Lean.
+
+## The model
+
+**A declarative grammar and the PEG, proved to agree.** The model holds
+two forms of the grammar. The declarative one -- a context-free grammar
+with its side conditions -- states what valid Newspeak is. The PEG is
+the procedure the book and `ns-syntax` follow. The theorem is CakeML's:
+the PEG parser is sound and strongly complete for the declarative
+grammar -- it accepts exactly the texts the grammar derives and that are
+well formed, and answers the one tree they derive -- and the grammar's
+unambiguity follows from it. Where the proof fails, at an ordered-choice
+artefact, the case is decided explicitly: a side condition of the
+grammar, or a change to the book (decision 1). A PEG is deterministic by
+construction, so a proof of the PEG's determinism alone says nothing
+about whether it reads what is meant.
+
+**The alphabet: tokens with an adjacency bit.** The grammar's terminals
+are tokens that carry whether they touch the token before, as Rust's
+`Spacing::Joint` and `Alone`: `-4` is a `-` joined to `4`, `>>` a `>`
+joined to a `>`, so the grammar splits no token -- a negative literal is
+a `-` joined to digits where a primary stands, a binary selector a run
+of joined operator characters. `ns-syntax`'s lexer keeps its tokens; a
+projection, joined tokens merged, is tested to map the model's tokens
+onto Rust's (decision 2).
+
+**The lexer in two levels.** Lexically, a declarative segmentation of a
+text into tokens, whitespace and comments -- maximal munch, the book's
+exceptions (`|`, `///`, `""""`, a number's optional parts taken only
+when complete) as explicit clauses, nested comments as a recursive rule
+-- and a lexer function proved to compute its unique solution;
+syntactically, the grammar over tokens; a small theorem composes them.
+The prior art is Ausaf, Dyckhoff and Urban's POSIX lexing (ITP 2016) and
+Verbatim++ (CPP 2022) (decision 3).
+
+**Side conditions by kind**, as ECMA-262 states its own: the token-local
+ones -- a reserved word as a name, a radix's validity, `lazy` and
+`where` by their text -- as "but not" predicates on terminals; the
+context-dependent ones -- at most one message in an inheritance clause,
+no access modifier on a module's class, no cascade of an implicit
+keyword send, a cascade's primary and message -- as a well-formedness
+relation over the tree (decision 4).
+
+**Type annotations follow the canonical type grammar.** The
+specification has no productions for types; the canonical
+implementation's `NewspeakGrammar.ns` has a full one (type expressions
+with `|`, `;` and `/`, type arguments, tuple and block types, type
+parameter declarations, `where` clauses, generic keywords), and where
+the specification is silent the canonical implementation decides. The
+book, the model and `ns-syntax` take it, and the abstract syntax carries
+structured types, the ground of the later type checker. Today's parser
+reads balanced token runs instead; before it changes, the corpus, the
+core library, the goldens and the benchmarks are checked against the
+canonical grammar, and each source that does not conform goes to the
+user, to be changed or to widen the grammar (decision 5, revised
+2026-12-09: the first answer, balanced runs, rested on an inventory that
+had missed the canonical grammar's type productions).
+
+**Two trees.** The relation speaks of derivation trees, and unambiguity
+is proved on them. A function proved in Lean maps a derivation tree to
+an abstract syntax -- declarations, sends, cascades, literals, blocks,
+patterns, types; no parentheses or separators -- on which the
+differential tests compare and on which the later layers work, as
+CakeML's verified parser answers a parse tree and a verified translation
+the abstract syntax (decision 6).
+
+**Pattern literals structured**, in the model and in `ns-syntax`'s AST:
+the parser keeps the structure it already recognizes, the spellings
+kept for the printer, and the abstract syntax has pattern nodes;
+their run-time construction stays unbuilt
+(decision 21).
+
+**Limits and gaps in two stages.** The model first states the language
+without the nesting limit and with the gaps' productions -- object
+literals, class expressions, chains -- as the specification and Bracha
+state it; ns-next's language is that language with depth at most 128 for
+each of the four kinds `r[syntax.nesting-limit]` names, depth defined
+exactly on the derivation tree, and without the gaps, each a side
+condition whose refusal names its rule. Building a gap later drops its
+condition and changes no production (decisions 14 and 22). Whether
+`ns-syntax` refuses a source past its `u32` offsets is checked while
+modelling; if it does, that limit becomes a rule of the book and of the
+model in the same way.
+
+**What the model covers.** Metadata comments are comments to the grammar
+-- the lexer model holds them -- and their payload, their attachment to
+a target and the checks of `:module:` belong to the next layer, modules
+and the resolver (decision 12). The debugger's code body is a second
+start symbol of the same grammar, proved sound and complete too and
+tested through `parse_code_body` (decision 15). `parse_for_editor`'s
+recovery is outside the model and held to two properties over the same
+programs: an input the model accepts gets exactly `parse`'s tree and no
+error, an input it refuses at least one error (decision 16).
+
+## The reference parser
+
+The PEG is data: a table of expressions, interpreted by one generic
+function `parse`, proved equal to the recognition relation. It
+terminates without fuel, by Ford's admissibility -- no left recursion, no
+repetition that consumes nothing -- the table's admissibility a
+certificate the kernel checks. Because the grammar is data, the book's
+blocks are generated from it and the enumeration of short programs runs
+over it. Packrat memoization is optional, for the generated tests' speed,
+and proved equal to the plain interpreter (decision 18).
+
+## Trust
+
+No theorem uses `native_decide`: every exported theorem depends only on
+Lean's standard axioms and on no `sorry`, which the CI checks with
+`#print axioms`. The differential tests are tests, run as a compiled Lean
+program; theorems and tests are never mixed (decision 19).
+
+## The differential tests
+
+What they compare: on acceptance the abstract tree; on refusal the
+reason -- no derivation, or which side condition, by its book rule.
+`ns-syntax`'s errors name the rule that refuses. Error positions are not
+compared (decision 7).
+
+How they run: `ns-next-analyzer dump-syntax <files>`, a new command
+beside `dump-tokens`, writes for each file the projection of the AST
+onto the abstract syntax as JSON, or the refusal with its rule; a Lean
+program built by `lake` parses the same files, reads the dump through
+`Lean.Data.Json` and compares (decision 20).
+
+On which programs: the corpus, the goldens, the core library and the
+benchmarks; random derivations of the declarative grammar printed as
+programs, with near-miss mutations -- a token deleted or swapped, a
+reserved word as a name -- built on Plausible; and every short token
+sequence over a reduced alphabet, enumerated exhaustively, since the
+cases a PEG decides silently are short (the small-scope hypothesis;
+SmallCheck) (decision 8). Chains as long as
+[issue 277](../issues/0277-valid-method-whose-body-is-one-long-chain.md)'s
+are among the generated programs.
+
+The plugin's lexer stays compared with `dump-tokens`, transitively held
+to the model; the generated programs, the exhaustive short sequences
+among them, join its inputs as a fixed set the Lean job writes and
+checks current, so that Gradle needs no Lean (decision 23).
+
+**When they disagree**, the cause decides: where the model's rule follows
+the specification, or the canonical grammar where the specification is
+silent, and only the parser departs, it is a defect of the parser, fixed
+with a golden or a test; where the rule itself is in question -- against
+the specification, the canonical grammar or evident intent -- it is a
+language question for the user, its answer a rule of the book and, where
+it departs from Bracha, an entry in the appendix of differences
+(decision 17). The first such question is known: the book's production
+of a class header writes `[messagePattern]`, which as a PEG never
+retries `class A = B () ()` without a factory pattern, where the prose
+and the parser's checkpoint try both readings.
+
+## The book
+
+Lean is the grammar's one source. The book shows both forms, generated
+from it: the declarative grammar with its side conditions as the
+normative text, each production carrying its rule's identifier, and the
+PEG beside it as the procedure proved to recognize the same. The
+generated blocks are checked in and the Lean job checks them current, so
+that the book builds without Lean. This closes issue 4. The normative
+form departs from Bracha's, whose grammar is a PEG, and the content does
+not, which the proof secures; that is an entry in the appendix of
+differences (decision 9). The book stays mdBook; Verso, Lean's
+documentation system, is not used -- its precompiled libraries did not
+link on Windows when the specification's tooling was chosen, and one
+book is enough (decision 24; [specification.md](specification.md),
+decision 5).
+
+## The project and its gate
+
+The project lives in the repository, in a directory of its own, its
+toolchain pinned by `lean-toolchain` to a stable release, its
+dependencies by `lake-manifest.json`, an upgrade a commit of its own. It
+uses Lean's core, Batteries and Plausible; Mathlib is not used now, and a
+later layer that needs it decides that then (decisions 10 and 11).
+
+A CI job builds the proofs, checks the book's generated blocks and the
+plugin's input set current and runs the differential tests, at every
+pull request that changes the model, `docs/spec/` or `crates/ns-syntax`.
+Locally the group `cargo xtask gates lean` runs the same and is required
+for a commit touching those paths, as `analyzer` and `memory` are; the
+`commit` group needs no Lean (decision 10).
+
+
+## Prior art
+
+- CakeML: a verified parser answering a parse tree, a verified
+  translation to the abstract syntax, soundness and completeness against
+  a declarative grammar.
+- Ford, "Parsing Expression Grammars" (POPL 2004): admissibility and
+  termination; Koprowski and Binsztok's TRX (Coq) and Blaudeau and
+  Shankar's verified packrat parser (PVS); Mascarenhas, Medeiros and
+  Ierusalimschy, "On the relation between context-free grammars and
+  parsing expression grammars" (2014).
+- Jourdan, Pottier and Leroy's validated LR(1) parser (CompCert);
+  Vermillion and CoStar, verified LL parsers.
+- Ausaf, Dyckhoff and Urban, POSIX lexing (ITP 2016); Verbatim++
+  (CPP 2022).
+- AWS Cedar: Lean model, Rust implementation, differential random
+  testing.
+- ECMA-262's "but not" and early errors; the JLS's splitting of `>>`
+  (§3.2); Rust's `Spacing::Joint`.
+- JSCert, KJS, λJS and λπ: mechanized semantics of dynamically typed
+  languages, the later layers' precedents.
+
+Open: [issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+the grammar and the semantics are checked by no formal model;
+[issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md),
+the grammar's PEG stands in `text` blocks no test holds to the parser.
