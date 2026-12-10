@@ -27,6 +27,7 @@ identifiers; the four words with tokens of their own are not. -/
 -- spec: lex.punctuation
 -- spec: lex.number
 -- spec: lex.number.radix
+-- spec: lex.number.sign
 -- spec: lex.string.single-quoted
 -- spec: lex.string.double-quoted
 -- spec: lex.symbol
@@ -80,9 +81,14 @@ inductive TokenKind where
   | mixinOperator
   /-- `<-:`, the asynchronous send operator. -/
   | eventualSendOperator
-  /-- A decimal number, without a sign. -/
+  /-- A decimal number, without a sign: a number's sign
+  (`lex.number.sign`) is a `-` token joined to it, which the projection
+  onto `ns-syntax`'s tokens merges into one negative number (decision
+  2). -/
   | decimalNumber
-  /-- A radix number, which never has a leading sign. -/
+  /-- A radix number, which never follows a `-` that is a number's sign
+  (`lex.number.sign`, `lex.number.radix`): `-16rFF` is `-`, the decimal
+  number `16` and the identifier `rFF`. -/
   | radixNumber
   | singleQuotedString
   /-- A double-quoted string, the one-character string `"""` among

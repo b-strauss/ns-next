@@ -83,7 +83,7 @@ def isExtendedDigit (character : Char) : Bool :=
 
 /-- The value of an extended digit: `0` to `9` for the digits, `10` to
 `35` for `A` to `Z`, and none for any other character. -/
--- spec: lex.number.radix
+-- spec: syntax.literal.number
 def digitValue (character : Char) : Option Nat :=
   if isDigit character then
     some (character.toNat - '0'.toNat)
@@ -173,7 +173,7 @@ theorem whitespace_is_five_characters :
 /-- A vertical tab and a no-break space are not whitespace. -/
 -- spec: lex.whitespace
 theorem vertical_tab_and_no_break_space_are_not_whitespace :
-    isWhitespace '\x0b' = false ∧ isWhitespace ' ' = false := by decide
+    isWhitespace '\x0b' = false ∧ isWhitespace '\u00a0' = false := by decide
 
 -- spec: lex.identifier
 theorem a_letter_outside_ascii_is_no_letter :
