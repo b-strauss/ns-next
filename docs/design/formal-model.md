@@ -343,14 +343,14 @@ executable `lake exe generate-lexical --random <count> --seed <seed>
 --exhaustive <length> <out-dir>`, `xtask/src/generated_texts.rs`), in
 three families. Random sequences of *atoms* -- a token, a run of
 whitespace or a comment, each spelled concretely -- drawn with
-Plausible's `Gen` from a catalogue of 123 that holds every kind of token
+Plausible's `Gen` from a catalogue of 125 that holds every kind of token
 the book names, every punctuation token, the reserved words and the
 words with tokens of their own, whitespace of each of the book's five
 characters, a carriage return and a line feed together among them,
 block, nested, metadata and line comments, characters outside ASCII of
 two, three and four bytes in strings and comments, and the near
-ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `"""`, `'it''s'` and
-`(*)*)`; each atom states by a boundary which first characters may
+ties `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `|||` as `||` and `|`,
+`#||` as one symbol, `"""`, `'it''s'` and `(*)*)`; each atom states by a boundary which first characters may
 follow it without changing how it is read, and `arrange` puts a space, a
 line break or an empty comment between two atoms that may not touch, so
 that two identifiers never fuse, `a` before `:` never becomes a keyword

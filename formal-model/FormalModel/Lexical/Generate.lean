@@ -252,6 +252,11 @@ def catalogue : List Atom :=
   wordAtoms ++ keywordAtoms ++ selectorAtoms ++ punctuationAtoms ++ numberAtoms ++ stringAtoms ++
     whitespaceAtoms ++ commentAtoms
 
+/-- The catalogue's size, which `docs/design/formal-model.md` states
+("The differential run"): an atom added or removed fails this line, so
+that the document is corrected with it. -/
+theorem catalogue_length : catalogue.length = 125 := rfl
+
 /-- The first characters of the catalogue's atoms, each once: whatever
 follows an atom in a sequence begins with one of them. -/
 def firstCharacters : List Char :=
