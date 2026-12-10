@@ -1,0 +1,1280 @@
+import FormalModel.Lexical.Segmentation
+
+/-!
+# The segmentation is deterministic
+
+Two lexemes at one position are one (`Lexeme.deterministic`), and a text
+has one segmentation (`Segments.unique`). The lexemes' determinism rests
+on the maximal munch premise, which makes their stops equal, and on the
+clauses' disjointness, which makes two candidates over one span one
+piece; each production's determinism, below, is an induction over its
+forced steps.
+-/
+
+namespace FormalModel.Lexical
+
+/-! ## Facts about positions -/
+
+theorem standsAt_head {text : String} {position : Nat} {character : Char} {rest : List Char}
+    (stands : standsAt text position (character :: rest) = true) :
+    characterAt text position = some character := by
+  unfold standsAt at stands
+  unfold characterAt
+  split at stands
+  · rename_i suffix equation
+    rw [equation]
+    cases suffix with
+    | nil => simp [List.isPrefixOf] at stands
+    | cons head tail =>
+      simp only [List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at stands
+      simp [stands.1]
+  · simp at stands
+
+theorem isEnd_no_character {text : String} {position : Nat}
+    (ends : isEnd text position = true) : characterAt text position = none := by
+  unfold isEnd at ends
+  unfold characterAt
+  split at ends
+  · rename_i equation
+    simp [equation]
+  · simp at ends
+
+theorem characterIs_of {text : String} {position : Nat} {character : Char} {holds : Char → Bool}
+    (first : characterAt text position = some character) :
+    characterIs text position holds = holds character := by
+  simp [characterIs, first]
+
+theorem standsAt_not_end {text : String} {position : Nat} {character : Char} {rest : List Char}
+    (stands : standsAt text position (character :: rest) = true)
+    (ends : isEnd text position = true) : False := by
+  have := standsAt_head stands
+  rw [isEnd_no_character ends] at this
+  cases this
+
+/-- Two characters at one position are one. -/
+theorem same_character {text : String} {position : Nat} {first second : Char}
+    (atFirst : characterAt text position = some first)
+    (atSecond : characterAt text position = some second) : first = second := by
+  rw [atFirst] at atSecond
+  cases atSecond
+  rfl
+
+/-- Past a character that begins at `position`, the characters after it
+begin. -/
+theorem suffixAt_step : ∀ (characters : List Char) (position : Nat) (character : Char)
+    (rest : List Char), suffixAt characters position = some (character :: rest) →
+    suffixAt characters (position + character.utf8Size) = some rest
+  | [], 0, _, _, equation => by simp [suffixAt] at equation
+  | [], _ + 1, _, _, equation => by simp [suffixAt] at equation
+  | head :: tail, 0, character, rest, equation => by
+    simp [suffixAt] at equation
+    obtain ⟨rfl, rfl⟩ := equation
+    have positive := Char.utf8Size_pos head
+    obtain ⟨size, sized⟩ : ∃ size, head.utf8Size = size + 1 := ⟨head.utf8Size - 1, by omega⟩
+    rw [Nat.zero_add, sized]
+    simp [suffixAt, sized]
+  | head :: tail, position + 1, character, rest, equation => by
+    simp only [suffixAt] at equation
+    split at equation
+    · cases equation
+    · have stepped := suffixAt_step tail _ character rest equation
+      have positive := Char.utf8Size_pos character
+      obtain ⟨size, sized⟩ : ∃ size, position + 1 + character.utf8Size = size + 1 :=
+        ⟨position + character.utf8Size, by omega⟩
+      rw [sized]
+      simp only [suffixAt]
+      split
+      · exfalso; omega
+      · have shift : size + 1 - head.utf8Size =
+            position + 1 - head.utf8Size + character.utf8Size := by omega
+        rw [shift]
+        exact stepped
+
+/-- Where a spelling stands, its rest stands past its first character. -/
+theorem standsAt_tail {text : String} {position : Nat} {character : Char} {rest : List Char}
+    (stands : standsAt text position (character :: rest) = true) :
+    standsAt text (position + character.utf8Size) rest = true := by
+  unfold standsAt at stands ⊢
+  unfold restAt at stands ⊢
+  split at stands
+  · rename_i suffix equation
+    cases suffix with
+    | nil => simp [List.isPrefixOf] at stands
+    | cons head tail =>
+      simp only [List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at stands
+      obtain ⟨same, prefixed⟩ := stands
+      cases same
+      rw [suffixAt_step _ _ _ _ equation]
+      exact prefixed
+  · simp at stands
+
+/-- Two spellings that stand at one position and begin alike go on
+alike. -/
+theorem standsAt_second {text : String} {position : Nat} {first second other : Char}
+    {rest otherRest : List Char}
+    (stands : standsAt text position (first :: second :: rest) = true)
+    (otherStands : standsAt text position (first :: other :: otherRest) = true) :
+    second = other := by
+  have tail := standsAt_head (standsAt_tail stands)
+  have otherTail := standsAt_head (standsAt_tail otherStands)
+  exact same_character tail otherTail
+
+/-! ## Productions -/
+
+theorem Run.deterministic {text : String} {holds : Char → Bool} {position stop otherStop : Nat}
+    (first : Run text holds position stop) (second : Run text holds position otherStop) :
+    stop = otherStop := by
+  induction first generalizing otherStop with
+  | stop ends =>
+    cases second with
+    | stop => rfl
+    | step atFirst holding _ => simp [characterIs_of atFirst, holding] at ends
+  | step atFirst holding _ inductionHypothesis =>
+    cases second with
+    | stop ends => simp [characterIs_of atFirst, holding] at ends
+    | step atSecond _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem Run.monotone {text : String} {holds : Char → Bool} {position stop : Nat}
+    (run : Run text holds position stop) : position ≤ stop := by
+  induction run with
+  | stop => exact Nat.le_refl _
+  | step _ _ _ inductionHypothesis => omega
+
+theorem NonemptyRun.deterministic {text : String} {holds : Char → Bool} {start stop otherStop : Nat}
+    (first : NonemptyRun text holds start stop) (second : NonemptyRun text holds start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro atFirst _ rest =>
+    cases second with
+    | intro atSecond _ otherRest =>
+      cases same_character atFirst atSecond
+      exact rest.deterministic otherRest
+
+theorem NonemptyRun.first {text : String} {holds : Char → Bool} {start stop : Nat}
+    (run : NonemptyRun text holds start stop) :
+    ∃ character, characterAt text start = some character ∧ holds character = true := by
+  cases run with
+  | intro atFirst holding _ => exact ⟨_, atFirst, holding⟩
+
+theorem NonemptyRun.longer {text : String} {holds : Char → Bool} {start stop : Nat}
+    (run : NonemptyRun text holds start stop) : start < stop := by
+  cases run with
+  | intro _ _ rest =>
+    have := rest.monotone
+    have := Char.utf8Size_pos ‹Char›
+    omega
+
+theorem Identifier.deterministic {text : String} {start stop otherStop : Nat}
+    (first : Identifier text start stop) (second : Identifier text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro atFirst _ rest =>
+    cases second with
+    | intro atSecond _ otherRest =>
+      cases same_character atFirst atSecond
+      exact rest.deterministic otherRest
+
+theorem Identifier.first {text : String} {start stop : Nat} (name : Identifier text start stop) :
+    ∃ character, characterAt text start = some character ∧ isIdentifierStart character = true := by
+  cases name with
+  | intro atFirst begins _ => exact ⟨_, atFirst, begins⟩
+
+theorem SelectorRest.deterministic {text : String} {position stop otherStop : Nat}
+    (first : SelectorRest text position stop) (second : SelectorRest text position otherStop) :
+    stop = otherStop := by
+  induction first generalizing otherStop with
+  | stop ends =>
+    cases second with
+    | stop => rfl
+    | step goesOn _ => simp [ends] at goesOn
+  | step goesOn _ inductionHypothesis =>
+    cases second with
+    | stop ends => simp [ends] at goesOn
+    | step _ rest => exact inductionHypothesis rest
+
+theorem SelectorRest.monotone {text : String} {position stop : Nat}
+    (rest : SelectorRest text position stop) : position ≤ stop := by
+  induction rest with
+  | stop => exact Nat.le_refl _
+  | step _ _ inductionHypothesis => omega
+
+theorem BinarySelector.deterministic {text : String} {start stop otherStop : Nat}
+    (first : BinarySelector text start stop) (second : BinarySelector text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro _ _ _ _ rest =>
+    cases second with
+    | intro _ _ _ _ otherRest => exact rest.deterministic otherRest
+
+theorem BinarySelector.first {text : String} {start stop : Nat}
+    (selector : BinarySelector text start stop) :
+    ∃ character, characterAt text start = some character ∧
+      startsBinarySelector character = true := by
+  cases selector with
+  | intro atFirst begins _ _ _ => exact ⟨_, atFirst, begins⟩
+
+theorem OptionalMinus.deterministic {text : String} {position stop otherStop : Nat}
+    (first : OptionalMinus text position stop) (second : OptionalMinus text position otherStop) :
+    stop = otherStop := by
+  cases first with
+  | taken minus =>
+    cases second with
+    | taken => rfl
+    | absent noMinus => simp [characterIs_of minus] at noMinus
+  | absent noMinus =>
+    cases second with
+    | taken minus => simp [characterIs_of minus] at noMinus
+    | absent => rfl
+
+theorem Fraction.deterministic {text : String} {isDigitOf : Char → Bool}
+    {position stop otherStop : Nat}
+    (first : Fraction text isDigitOf position stop)
+    (second : Fraction text isDigitOf position otherStop) : stop = otherStop := by
+  cases first with
+  | taken dot digits =>
+    cases second with
+    | taken _ otherDigits => exact digits.deterministic otherDigits
+    | absent incomplete =>
+      obtain ⟨_, atDigit, holding⟩ := digits.first
+      simp [fractionFollows, characterIs_of dot, characterIs_of atDigit, holding] at incomplete
+  | absent incomplete =>
+    cases second with
+    | taken dot digits =>
+      obtain ⟨_, atDigit, holding⟩ := digits.first
+      simp [fractionFollows, characterIs_of dot, characterIs_of atDigit, holding] at incomplete
+    | absent => rfl
+
+theorem Fraction.monotone {text : String} {isDigitOf : Char → Bool} {position stop : Nat}
+    (fraction : Fraction text isDigitOf position stop) : position ≤ stop := by
+  cases fraction with
+  | taken _ digits => have := digits.longer; omega
+  | absent => exact Nat.le_refl _
+
+theorem Exponent.complete {text : String} {position digitsStart stop : Nat}
+    (letter : characterAt text position = some 'e')
+    (sign : OptionalMinus text (position + 1) digitsStart)
+    (digits : NonemptyRun text isDigit digitsStart stop) :
+    exponentFollows text position = true := by
+  obtain ⟨_, atDigit, holding⟩ := digits.first
+  cases sign with
+  | taken minus =>
+    simp [exponentFollows, characterIs_of letter, characterIs_of minus, characterIs_of atDigit,
+      holding]
+  | absent => simp [exponentFollows, characterIs_of letter, characterIs_of atDigit, holding]
+
+theorem Exponent.deterministic {text : String} {position stop otherStop : Nat}
+    (first : Exponent text position stop) (second : Exponent text position otherStop) :
+    stop = otherStop := by
+  cases first with
+  | taken letter sign digits =>
+    cases second with
+    | taken _ otherSign otherDigits =>
+      cases sign.deterministic otherSign
+      exact digits.deterministic otherDigits
+    | absent incomplete => simp [Exponent.complete letter sign digits] at incomplete
+  | absent incomplete =>
+    cases second with
+    | taken letter sign digits => simp [Exponent.complete letter sign digits] at incomplete
+    | absent => rfl
+
+theorem Exponent.monotone {text : String} {position stop : Nat}
+    (exponent : Exponent text position stop) : position ≤ stop := by
+  cases exponent with
+  | taken _ sign digits =>
+    have := digits.longer
+    cases sign <;> omega
+  | absent => exact Nat.le_refl _
+
+theorem DecimalNumber.deterministic {text : String} {start stop otherStop : Nat}
+    (first : DecimalNumber text start stop) (second : DecimalNumber text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro digits fraction exponent =>
+    cases second with
+    | intro otherDigits otherFraction otherExponent =>
+      cases digits.deterministic otherDigits
+      cases fraction.deterministic otherFraction
+      exact exponent.deterministic otherExponent
+
+theorem RadixNumber.deterministic {text : String} {start stop otherStop : Nat}
+    (first : RadixNumber text start stop) (second : RadixNumber text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro radix _ sign digits fraction exponent =>
+    cases second with
+    | intro otherRadix _ otherSign otherDigits otherFraction otherExponent =>
+      cases radix.deterministic otherRadix
+      cases sign.deterministic otherSign
+      cases digits.deterministic otherDigits
+      cases fraction.deterministic otherFraction
+      exact exponent.deterministic otherExponent
+
+/-- A decimal number and a radix number never span the same text: the
+decimal number ends at its digits wherever an `r` follows them, and the
+radix number goes past the `r`. -/
+theorem DecimalNumber.not_radix {text : String} {start stop : Nat}
+    (decimal : DecimalNumber text start stop) (radix : RadixNumber text start stop) : False := by
+  cases decimal with
+  | intro digits fraction exponent =>
+    cases radix with
+    | intro radixDigits letter sign extendedDigits radixFraction radixExponent =>
+      cases digits.deterministic radixDigits
+      cases fraction with
+      | taken dot _ => rw [letter] at dot; cases dot
+      | absent =>
+        cases exponent with
+        | taken otherLetter _ _ => rw [letter] at otherLetter; cases otherLetter
+        | absent =>
+          have := extendedDigits.longer
+          have := radixFraction.monotone
+          have := radixExponent.monotone
+          cases sign <;> omega
+
+theorem DecimalNumber.first {text : String} {start stop : Nat}
+    (number : DecimalNumber text start stop) :
+    ∃ character, characterAt text start = some character ∧ isDigit character = true := by
+  cases number with
+  | intro digits _ _ => exact digits.first
+
+theorem RadixNumber.first {text : String} {start stop : Nat}
+    (number : RadixNumber text start stop) :
+    ∃ character, characterAt text start = some character ∧ isDigit character = true := by
+  cases number with
+  | intro radix _ _ _ _ _ => exact radix.first
+
+theorem SingleQuotedRest.deterministic {text : String} {position stop otherStop : Nat}
+    (first : SingleQuotedRest text position stop) (second : SingleQuotedRest text position otherStop) :
+    stop = otherStop := by
+  induction first generalizing otherStop with
+  | close quote single =>
+    cases second with
+    | close => rfl
+    | doubled quotes _ => simp [single] at quotes
+    | character atFirst notQuote _ => cases same_character quote atFirst; exact absurd rfl notQuote
+  | doubled quotes _ inductionHypothesis =>
+    cases second with
+    | close _ single => simp [single] at quotes
+    | doubled _ rest => exact inductionHypothesis rest
+    | character atFirst notQuote _ =>
+      cases same_character (standsAt_head quotes) atFirst
+      exact absurd rfl notQuote
+  | character atFirst notQuote _ inductionHypothesis =>
+    cases second with
+    | close quote _ => cases same_character quote atFirst; exact absurd rfl notQuote
+    | doubled quotes _ =>
+      cases same_character (standsAt_head quotes) atFirst
+      exact absurd rfl notQuote
+    | character atSecond _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+/-- A single-quoted string either closes or reaches the end unclosed,
+never both. -/
+theorem SingleQuotedRest.not_unclosed {text : String} {position stop : Nat}
+    (closed : SingleQuotedRest text position stop) (unclosed : SingleQuotedUnclosed text position) :
+    False := by
+  induction closed with
+  | close quote single =>
+    cases unclosed with
+    | atEnd ends => rw [isEnd_no_character ends] at quote; cases quote
+    | doubled quotes _ => simp [single] at quotes
+    | character atFirst notQuote _ => cases same_character quote atFirst; exact notQuote rfl
+  | doubled quotes _ inductionHypothesis =>
+    cases unclosed with
+    | atEnd ends => exact standsAt_not_end quotes ends
+    | doubled _ rest => exact inductionHypothesis rest
+    | character atFirst notQuote _ =>
+      cases same_character (standsAt_head quotes) atFirst
+      exact notQuote rfl
+  | character atFirst notQuote _ inductionHypothesis =>
+    cases unclosed with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | doubled quotes _ =>
+      cases same_character (standsAt_head quotes) atFirst
+      exact notQuote rfl
+    | character atSecond _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem DoubleQuotedRest.deterministic {text : String} {position stop otherStop : Nat}
+    (first : DoubleQuotedRest text position stop) (second : DoubleQuotedRest text position otherStop) :
+    stop = otherStop := by
+  induction first generalizing otherStop with
+  | close quote =>
+    cases second with
+    | close => rfl
+    | character atFirst notQuote _ => cases same_character quote atFirst; exact absurd rfl notQuote
+  | character atFirst notQuote _ inductionHypothesis =>
+    cases second with
+    | close quote => cases same_character quote atFirst; exact absurd rfl notQuote
+    | character atSecond _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem DoubleQuotedRest.not_unclosed {text : String} {position stop : Nat}
+    (closed : DoubleQuotedRest text position stop) (unclosed : DoubleQuotedUnclosed text position) :
+    False := by
+  induction closed with
+  | close quote =>
+    cases unclosed with
+    | atEnd ends => rw [isEnd_no_character ends] at quote; cases quote
+    | character atFirst notQuote _ => cases same_character quote atFirst; exact notQuote rfl
+  | character atFirst notQuote _ inductionHypothesis =>
+    cases unclosed with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | character atSecond _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis rest
+
+theorem DoubleQuoted.oneCharacter_stands {text : String} {start : Nat} {character : Char}
+    (inner : characterAt text (start + 1) = some character)
+    (closes : characterAt text (start + 1 + character.utf8Size) = some '"') :
+    oneCharacterStringAt text start = true := by
+  simp [oneCharacterStringAt, inner, closes]
+
+theorem DoubleQuoted.deterministic {text : String} {start stop otherStop : Nat}
+    (first : DoubleQuoted text start stop) (second : DoubleQuoted text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | oneCharacter _ inner closes =>
+    cases second with
+    | oneCharacter _ otherInner _ => cases same_character inner otherInner; rfl
+    | general _ notOneCharacter _ =>
+      simp [DoubleQuoted.oneCharacter_stands inner closes] at notOneCharacter
+  | general _ notOneCharacter rest =>
+    cases second with
+    | oneCharacter _ inner closes =>
+      simp [DoubleQuoted.oneCharacter_stands inner closes] at notOneCharacter
+    | general _ _ otherRest => exact rest.deterministic otherRest
+
+/-- The opening and the closing of a block comment never stand at one
+position. -/
+theorem opening_not_closing {text : String} {position : Nat}
+    (opens : standsAt text position commentOpening = true)
+    (closes : standsAt text position commentClosing = true) : False := by
+  cases same_character (standsAt_head opens) (standsAt_head closes)
+
+/-- A comment's items that end at a `*)` end at the first one outside
+the comments nested in them. -/
+theorem CommentItems.deterministic {text : String} {position stop otherStop : Nat}
+    (first : CommentItems text position stop) (closes : standsAt text stop commentClosing = true)
+    (second : CommentItems text position otherStop)
+    (otherCloses : standsAt text otherStop commentClosing = true) : stop = otherStop := by
+  induction first generalizing otherStop with
+  | empty =>
+    cases second with
+    | empty => rfl
+    | nested opens _ _ _ => exact (opening_not_closing opens closes).elim
+    | character _ _ closesNothing _ => simp [closes] at closesNothing
+  | nested opens _ innerCloses _ innerHypothesis restHypothesis =>
+    cases second with
+    | empty => exact (opening_not_closing opens otherCloses).elim
+    | nested _ otherInner otherInnerCloses otherRest =>
+      cases innerHypothesis innerCloses otherInner otherInnerCloses
+      exact restHypothesis closes otherRest otherCloses
+    | character _ opensNothing _ _ => simp [opens] at opensNothing
+  | character atFirst opensNothing closesNothing _ inductionHypothesis =>
+    cases second with
+    | empty => simp [otherCloses] at closesNothing
+    | nested opens _ _ _ => simp [opens] at opensNothing
+    | character atSecond _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis closes rest otherCloses
+
+/-- A comment's items that end at a `*)` never also reach the end of the
+text unclosed. -/
+theorem CommentItems.not_unclosed {text : String} {position stop : Nat}
+    (items : CommentItems text position stop) (closes : standsAt text stop commentClosing = true)
+    (unclosed : CommentUnclosed text position) : False := by
+  induction items with
+  | empty =>
+    cases unclosed with
+    | atEnd ends => exact standsAt_not_end closes ends
+    | nestedClosed opens _ _ _ => exact opening_not_closing opens closes
+    | nestedUnclosed opens _ => exact opening_not_closing opens closes
+    | character _ _ closesNothing _ => simp [closes] at closesNothing
+  | nested opens inner innerCloses _ innerHypothesis restHypothesis =>
+    cases unclosed with
+    | atEnd ends => exact standsAt_not_end opens ends
+    | nestedClosed _ otherInner otherInnerCloses otherRest =>
+      cases inner.deterministic innerCloses otherInner otherInnerCloses
+      exact restHypothesis closes otherRest
+    | nestedUnclosed _ innerUnclosed => exact innerHypothesis innerCloses innerUnclosed
+    | character _ opensNothing _ _ => simp [opens] at opensNothing
+  | character atFirst opensNothing closesNothing _ inductionHypothesis =>
+    cases unclosed with
+    | atEnd ends => rw [isEnd_no_character ends] at atFirst; cases atFirst
+    | nestedClosed opens _ _ _ => simp [opens] at opensNothing
+    | nestedUnclosed opens _ => simp [opens] at opensNothing
+    | character atSecond _ _ rest =>
+      cases same_character atFirst atSecond
+      exact inductionHypothesis closes rest
+
+theorem BlockComment.deterministic {text : String} {start stop otherStop : Nat}
+    (first : BlockComment text start stop) (second : BlockComment text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro _ items closes =>
+    cases second with
+    | intro _ otherItems otherCloses => rw [items.deterministic closes otherItems otherCloses]
+
+theorem BlockComment.not_unclosed {text : String} {start stop : Nat}
+    (comment : BlockComment text start stop) (unclosed : CommentUnclosed text (start + 2)) :
+    False := by
+  cases comment with
+  | intro _ items closes => exact items.not_unclosed closes unclosed
+
+theorem LineComment.deterministic {text : String} {start stop otherStop : Nat}
+    (first : LineComment text start stop) (second : LineComment text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro _ body =>
+    cases second with
+    | intro _ otherBody => exact body.deterministic otherBody
+
+theorem Keyword.deterministic {text : String} {start stop otherStop : Nat}
+    (first : Keyword text start stop) (second : Keyword text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro name _ _ =>
+    cases second with
+    | intro otherName _ _ => rw [name.deterministic otherName]
+
+theorem Keywords.first {text : String} {start stop : Nat} (keywords : Keywords text start stop) :
+    ∃ nameStop, Identifier text start nameStop := by
+  cases keywords with
+  | one keyword => cases keyword with | intro name _ _ => exact ⟨_, name⟩
+  | more keyword _ => cases keyword with | intro name _ _ => exact ⟨_, name⟩
+
+/-! ## Candidates -/
+
+/-- The characters a token of `kind` may begin with: what tells two
+candidates at one position apart. -/
+def tokenStart : TokenKind → Char → Bool
+  | .identifier | .keyword | .setterKeyword | .classWord | .publicWord | .protectedWord
+  | .privateWord => isIdentifierStart
+  | .binarySelector => startsBinarySelector
+  | .leftParenthesis => (· == '(')
+  | .rightParenthesis => (· == ')')
+  | .leftBracket => (· == '[')
+  | .rightBracket => (· == ']')
+  | .leftBrace => (· == '{')
+  | .rightBrace => (· == '}')
+  | .caret => (· == '^')
+  | .dot => (· == '.')
+  | .semicolon => (· == ';')
+  | .colon | .colonColonEquals => (· == ':')
+  | .bar | .doubleBar => (· == '|')
+  | .equals => (· == '=')
+  | .lessThan | .mixinOperator | .eventualSendOperator => (· == '<')
+  | .greaterThan => (· == '>')
+  | .decimalNumber | .radixNumber => isDigit
+  | .singleQuotedString => (· == '\'')
+  | .doubleQuotedString => (· == '"')
+  | .symbol => (· == '#')
+  | .endOfInput => fun _ => false
+
+/-- The characters a piece may begin with. -/
+def pieceStart : Piece → Char → Bool
+  | .whitespace _ _ => isWhitespace
+  | .comment _ _ _ => fun character => character == '(' || character == '/'
+  | .token token => tokenStart token.kind
+
+theorem tokenStart_wordKind (text : String) (start stop : Nat) :
+    tokenStart (wordKind text start stop) = isIdentifierStart := by
+  unfold wordKind wordToken wordsWithTokens
+  generalize String.ofList _ = word
+  simp only [List.find?]
+  split <;> (try split) <;> (try split) <;> (try split) <;> rfl
+
+/-- Splits a membership of the punctuation list into its eighteen
+rows. -/
+syntax "punctuation_cases " ident : tactic
+set_option hygiene false in
+macro_rules
+  | `(tactic| punctuation_cases $listed) =>
+    `(tactic| (
+      simp only [_root_.FormalModel.Lexical.punctuation, List.mem_cons, Prod.mk.injEq,
+        List.not_mem_nil, or_false] at $listed:ident
+      rcases ($listed : _) with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+        ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+        ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+        ⟨rfl, rfl⟩ <;>
+      (try simp only [String.reduceToList, String.length, Char.isValue] at *)))
+
+/-- Decides a contradiction between facts about one character's
+classes by its code point. -/
+syntax "character_classes" : tactic
+macro_rules
+  | `(tactic| character_classes) =>
+    `(tactic| (
+      (try simp only [pieceStart, tokenStart_wordKind] at *)
+      simp [pieceStart, tokenStart, isWhitespace, isIdentifierStart, isLetter,
+        isDigit, startsBinarySelector, isSpecialCharacter, specialCharacters, beginsSomething,
+        Char.le_def, Char.ext_iff, UInt32.le_iff_toNat_le, ← UInt32.toNat_inj] at * <;> omega))
+
+
+theorem Candidate.first_character {text : String} {previous : Option Piece}
+    {start stop : Nat} {piece : Piece} (candidate : Candidate text previous start piece stop) :
+    ∃ character, characterAt text start = some character ∧ pieceStart piece character = true := by
+  cases candidate with
+  | whitespace run => exact run.first
+  | blockComment comment =>
+    cases comment with
+    | intro opens _ _ => exact ⟨'(', standsAt_head (character := '(') (rest := ['*']) opens,
+        by simp [pieceStart]⟩
+  | lineComment comment =>
+    cases comment with
+    | intro opens _ =>
+      exact ⟨'/', standsAt_head (character := '/') (rest := ['/', '/']) opens,
+        by simp [pieceStart]⟩
+  | identifier name =>
+    obtain ⟨character, atFirst, begins⟩ := name.first
+    exact ⟨character, atFirst, by simp [pieceStart, tokenStart_wordKind, begins]⟩
+  | keyword keyword =>
+    cases keyword with
+    | intro name _ _ => exact name.first
+  | setterKeyword keyword =>
+    cases keyword with
+    | intro name _ _ => exact name.first
+  | binarySelector selector _ _ => exact selector.first
+  | punctuation listed stands _ =>
+    punctuation_cases listed <;>
+      exact ⟨_, standsAt_head stands, by simp [pieceStart, tokenStart]⟩
+  | decimalNumber number => exact number.first
+  | radixNumber number _ => exact number.first
+  | singleQuotedString quote _ => exact ⟨_, quote, by simp [pieceStart, tokenStart]⟩
+  | doubleQuotedString string =>
+    cases string with
+    | oneCharacter opens _ _ => exact ⟨_, opens, by simp [pieceStart, tokenStart]⟩
+    | general opens _ _ => exact ⟨_, opens, by simp [pieceStart, tokenStart]⟩
+  | symbol hash _ => exact ⟨_, hash, by simp [pieceStart, tokenStart]⟩
+
+/-- The rows of the punctuation list, as alternatives. -/
+theorem punctuation_rows {spelling : String} {kind : TokenKind}
+    (listed : (spelling, kind) ∈ punctuation) :
+    spelling = "(" ∧ kind = .leftParenthesis ∨ spelling = ")" ∧ kind = .rightParenthesis ∨
+    spelling = "[" ∧ kind = .leftBracket ∨ spelling = "]" ∧ kind = .rightBracket ∨
+    spelling = "{" ∧ kind = .leftBrace ∨ spelling = "}" ∧ kind = .rightBrace ∨
+    spelling = "^" ∧ kind = .caret ∨ spelling = "." ∧ kind = .dot ∨
+    spelling = ";" ∧ kind = .semicolon ∨ spelling = ":" ∧ kind = .colon ∨
+    spelling = "|" ∧ kind = .bar ∨ spelling = "||" ∧ kind = .doubleBar ∨
+    spelling = "=" ∧ kind = .equals ∨ spelling = "<" ∧ kind = .lessThan ∨
+    spelling = ">" ∧ kind = .greaterThan ∨ spelling = "::=" ∧ kind = .colonColonEquals ∨
+    spelling = "<:" ∧ kind = .mixinOperator ∨ spelling = "<-:" ∧ kind = .eventualSendOperator := by
+  simpa [punctuation] using listed
+
+/-- Two punctuation tokens over one span are one: no two spellings of
+the list have one length and one first character. -/
+theorem punctuation_same {text : String} {start : Nat} {spelling otherSpelling : String}
+    {kind otherKind : TokenKind} (listed : (spelling, kind) ∈ punctuation)
+    (stands : standsAt text start spelling.toList = true)
+    (otherListed : (otherSpelling, otherKind) ∈ punctuation)
+    (otherStands : standsAt text start otherSpelling.toList = true)
+    (same : start + spelling.toList.length = start + otherSpelling.toList.length) :
+    kind = otherKind ∧ spelling = otherSpelling := by
+  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+  rcases punctuation_rows otherListed with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+  simp only [String.reduceToList, List.length_cons, List.length_nil, Char.isValue] at stands otherStands same <;>
+  first
+    | exact ⟨rfl, rfl⟩
+    | omega
+    | (have := same_character (standsAt_head stands) (standsAt_head otherStands); simp at this)
+
+theorem Identifier.not_keyword {text : String} {start stop otherStop : Nat}
+    (name : Identifier text start stop) (keyword : Keyword text start otherStop)
+    (same : stop = otherStop) : False := by
+  cases keyword with
+  | intro keywordName _ _ => have := name.deterministic keywordName; omega
+
+theorem Identifier.not_setterKeyword {text : String} {start stop otherStop : Nat}
+    (name : Identifier text start stop) (keyword : SetterKeyword text start otherStop)
+    (same : stop = otherStop) : False := by
+  cases keyword with
+  | intro keywordName _ _ => have := name.deterministic keywordName; omega
+
+theorem Keyword.not_setterKeyword {text : String} {start stop otherStop : Nat}
+    (keyword : Keyword text start stop) (setter : SetterKeyword text start otherStop)
+    (same : stop = otherStop) : False := by
+  cases keyword with
+  | intro name _ _ =>
+    cases setter with
+    | intro setterName _ _ => have := name.deterministic setterName; omega
+
+theorem DecimalNumber.not_radixNumber {text : String} {start stop otherStop : Nat}
+    (decimal : DecimalNumber text start stop) (radix : RadixNumber text start otherStop)
+    (same : stop = otherStop) : False := by
+  subst same
+  exact decimal.not_radix radix
+
+theorem BlockComment.first {text : String} {start stop : Nat}
+    (comment : BlockComment text start stop) : characterAt text start = some '(' := by
+  cases comment with
+  | intro opens _ _ => exact standsAt_head (character := '(') (rest := ['*']) opens
+
+theorem LineComment.first {text : String} {start stop : Nat}
+    (comment : LineComment text start stop) : characterAt text start = some '/' := by
+  cases comment with
+  | intro opens _ => exact standsAt_head (character := '/') (rest := ['/', '/']) opens
+
+theorem BlockComment.not_lineComment {text : String} {start stop otherStop : Nat}
+    (comment : BlockComment text start stop) (line : LineComment text start otherStop) : False := by
+  cases same_character comment.first line.first
+
+theorem BlockComment.not_punctuation {text : String} {start stop : Nat} {spelling : String}
+    {kind : TokenKind} (comment : BlockComment text start stop)
+    (listed : (spelling, kind) ∈ punctuation) (stands : standsAt text start spelling.toList = true)
+    (notGivingWay : punctuationGivesWay text start spelling = false) : False := by
+  have opens : standsAt text start commentOpening = true := by
+    cases comment with
+    | intro opens _ _ => exact opens
+  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+  simp only [String.reduceToList, Char.isValue] at stands <;>
+  first
+    | (simp [punctuationGivesWay, opens] at notGivingWay; done)
+    | (have := same_character comment.first (standsAt_head stands); simp at this)
+
+theorem LineComment.not_selector {text : String} {start stop otherStop : Nat}
+    (comment : LineComment text start stop) (selector : BinarySelector text start otherStop) :
+    False := by
+  cases comment with
+  | intro opens _ =>
+    cases selector with
+    | intro _ _ noComment _ _ => simp [opens] at noComment
+
+theorem LineComment.not_punctuation {text : String} {start stop : Nat} {spelling : String}
+    {kind : TokenKind} (comment : LineComment text start stop)
+    (listed : (spelling, kind) ∈ punctuation) (stands : standsAt text start spelling.toList = true) :
+    False := by
+  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+  simp only [String.reduceToList, Char.isValue] at stands <;>
+  (have := same_character comment.first (standsAt_head stands); simp at this)
+
+/-- A selector's rest that is not empty begins with a character that
+continues it. -/
+theorem SelectorRest.goes_on {text : String} {position stop : Nat}
+    (rest : SelectorRest text position stop) (longer : position < stop) :
+    continuesSelector text position = true := by
+  cases rest with
+  | stop => omega
+  | step goesOn _ => exact goesOn
+
+theorem BinarySelector.not_punctuation {text : String} {start stop : Nat} {character : Char}
+    {spelling : String} {kind : TokenKind} (selector : BinarySelector text start stop)
+    (first : characterAt text start = some character)
+    (notPunctuation : (stop == start + 1 && isPunctuationAlone character) = false)
+    (listed : (spelling, kind) ∈ punctuation) (stands : standsAt text start spelling.toList = true)
+    (same : stop = start + spelling.toList.length) : False := by
+  cases selector with
+  | intro selectorFirst begins _ noBars rest =>
+    cases same_character first selectorFirst
+    rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+    simp only [String.reduceToList, List.length_cons, List.length_nil, Char.isValue] at stands same <;>
+    have atFirst := same_character first (standsAt_head stands) <;>
+    subst atFirst <;>
+    first
+      | (simp [startsBinarySelector, isSpecialCharacter, specialCharacters] at begins; done)
+      | (simp [same, isPunctuationAlone] at notPunctuation; done)
+      | (simp [stands] at noBars; done)
+      | (have goesOn := rest.goes_on (by omega)
+         have second : characterAt text (start + 1) = some _ := standsAt_head (standsAt_tail stands)
+         simp [continuesSelector, characterIs_of second, isSpecialCharacter,
+           specialCharacters] at goesOn)
+
+/-- Two candidates over one span are one piece: the clauses that share
+a first character are disjoint where they would span the same text. -/
+theorem Candidate.same_span {text : String} {previous : Option Piece} {start stop otherStop : Nat}
+    {piece other : Piece} (first : Candidate text previous start piece stop)
+    (second : Candidate text previous start other otherStop) (same : stop = otherStop) :
+    piece = other := by
+  obtain ⟨character, atFirst, firstClass⟩ := first.first_character
+  obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character
+  cases same_character atFirst atSecond
+  cases first <;> cases second
+  all_goals first
+    | (subst same; rfl)
+    | (exfalso; character_classes)
+    | (have := punctuation_same ‹_› ‹_› ‹_› ‹_› same
+       obtain ⟨rfl, rfl⟩ := this
+       rfl)
+    | exact (Identifier.not_keyword ‹_› ‹_› same).elim
+    | exact (Identifier.not_keyword ‹_› ‹_› same.symm).elim
+    | exact (Identifier.not_setterKeyword ‹_› ‹_› same).elim
+    | exact (Identifier.not_setterKeyword ‹_› ‹_› same.symm).elim
+    | exact (Keyword.not_setterKeyword ‹_› ‹_› same).elim
+    | exact (Keyword.not_setterKeyword ‹_› ‹_› same.symm).elim
+    | exact (DecimalNumber.not_radixNumber ‹_› ‹_› same).elim
+    | exact (DecimalNumber.not_radixNumber ‹_› ‹_› same.symm).elim
+    | exact (BlockComment.not_lineComment ‹_› ‹_›).elim
+    | exact (BlockComment.not_punctuation ‹_› ‹_› ‹_› ‹_›).elim
+    | exact (LineComment.not_selector ‹_› ‹_›).elim
+    | exact (LineComment.not_punctuation ‹_› ‹_› ‹_›).elim
+    | exact (BinarySelector.not_punctuation ‹_› ‹_› ‹_› ‹_› ‹_› same).elim
+    | exact (BinarySelector.not_punctuation ‹_› ‹_› ‹_› ‹_› ‹_› same.symm).elim
+    | (exfalso
+       have := same_character atFirst (BlockComment.first ‹_›)
+       character_classes)
+    | (exfalso
+       have := same_character atFirst (LineComment.first ‹_›)
+       character_classes)
+    | (exfalso
+       rcases punctuation_rows ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+       character_classes)
+
+/-- Two lexemes at one position are one: the maximal munch premise makes
+their stops equal, and two candidates over one span are one piece. -/
+-- spec: lex.longest-token
+theorem Lexeme.deterministic {text : String} {previous : Option Piece} {start stop otherStop : Nat}
+    {piece other : Piece} (first : Lexeme text previous start piece stop)
+    (second : Lexeme text previous start other otherStop) : piece = other ∧ stop = otherStop := by
+  cases first with
+  | longest candidate noLonger =>
+    cases second with
+    | longest otherCandidate otherNoLonger =>
+      have same : stop = otherStop :=
+        Nat.le_antisymm (otherNoLonger _ _ candidate) (noLonger _ _ otherCandidate)
+      exact ⟨candidate.same_span otherCandidate same, same⟩
+
+/-! ## Refusals -/
+
+/-- The characters a refusal at `position` may stand on, by its rule. -/
+def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool :=
+  if refused.rule == "lex.source" then !beginsSomething character
+  else if refused.rule == "lex.comment.block" then character == '('
+  else if refused.rule == "lex.string.single-quoted" then
+    if refused.position == position then character == '\'' else character == '#'
+  else if refused.rule == "lex.string.double-quoted" then character == '"'
+  else if refused.rule == "lex.assignment-refused" then character == ':'
+  else character == '#'
+
+theorem LexicalRefusal.first_character {text : String} {position : Nat} {refused : Refusal}
+    (within : text.utf8ByteSize ≤ maximumSourceBytes)
+    (refusal : LexicalRefusal text position refused) :
+    ∃ character, characterAt text position = some character ∧
+      refusalStart refused position character = true := by
+  cases refusal with
+  | sourceTooLong long => exact absurd within (Nat.not_le.mpr long)
+  | unexpectedCharacter first unexpected =>
+    exact ⟨_, first, by simp [refusalStart, unexpected]⟩
+  | unterminatedComment opens _ =>
+    exact ⟨_, standsAt_head (character := '(') (rest := ['*']) opens, by simp [refusalStart]⟩
+  | unterminatedSingleQuoted quote _ => exact ⟨_, quote, by simp [refusalStart]⟩
+  | unterminatedSymbolString hash _ _ => exact ⟨_, hash, by simp [refusalStart]⟩
+  | unterminatedDoubleQuoted quote _ _ => exact ⟨_, quote, by simp [refusalStart]⟩
+  | assignment stands => exact ⟨_, standsAt_head stands, by simp [refusalStart]⟩
+  | literalArray stands => exact ⟨_, standsAt_head stands, by simp [refusalStart]⟩
+  | symbolExpected hash _ _ => exact ⟨_, hash, by simp [refusalStart]⟩
+
+theorem symbolString_not_literalArray {text : String} {position : Nat}
+    (quote : characterAt text (position + 1) = some '\'')
+    (stands : standsAt text position ['#', '('] = true) : False := by
+  have parenthesis : characterAt text (position + 1) = some '(' :=
+    standsAt_head (standsAt_tail stands)
+  cases same_character quote parenthesis
+
+theorem symbolString_not_symbolExpected {text : String} {position : Nat}
+    (quote : characterAt text (position + 1) = some '\'')
+    (noForm : symbolFormBegins text (position + 1) = false) : False := by
+  simp [symbolFormBegins, characterIs_of quote] at noForm
+
+theorem literalArray_not_symbolExpected {text : String} {position : Nat}
+    (stands : standsAt text position ['#', '('] = true)
+    (noParenthesis : characterIs text (position + 1) (· == '(') = false) : False := by
+  have parenthesis : characterAt text (position + 1) = some '(' :=
+    standsAt_head (standsAt_tail stands)
+  simp [characterIs_of parenthesis] at noParenthesis
+
+/-- Decides a contradiction between a refusal's and a candidate's or
+another refusal's first characters. -/
+syntax "refusal_classes" : tactic
+macro_rules
+  | `(tactic| refusal_classes) =>
+    `(tactic| (
+      (try simp only [pieceStart, tokenStart_wordKind] at *)
+      simp [refusalStart, pieceStart, tokenStart, isWhitespace, isIdentifierStart, isLetter,
+        isDigit, startsBinarySelector, isSpecialCharacter, specialCharacters, beginsSomething,
+        Char.le_def, Char.ext_iff, UInt32.le_iff_toNat_le, ← UInt32.toNat_inj] at * <;> omega))
+
+/-- One position is refused for one reason. -/
+-- spec: lex.source
+-- spec: lex.literal-array-refused
+-- spec: lex.symbol
+theorem LexicalRefusal.deterministic {text : String} {position : Nat} {refused other : Refusal}
+    (within : text.utf8ByteSize ≤ maximumSourceBytes)
+    (first : LexicalRefusal text position refused) (second : LexicalRefusal text position other) :
+    refused = other := by
+  obtain ⟨character, atFirst, firstClass⟩ := first.first_character within
+  obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character within
+  cases same_character atFirst atSecond
+  cases first <;> cases second
+  all_goals first
+    | rfl
+    | (exfalso; omega)
+    | (exfalso; refusal_classes)
+    | exact (symbolString_not_literalArray ‹_› ‹_›).elim
+    | exact (symbolString_not_symbolExpected ‹_› ‹_›).elim
+    | exact (literalArray_not_symbolExpected ‹_› ‹_›).elim
+
+theorem SymbolBody.not_unclosed_string {text : String} {position stop : Nat}
+    (quote : characterAt text position = some '\'') (body : SymbolBody text position stop)
+    (unclosed : SingleQuotedUnclosed text (position + 1)) : False := by
+  cases body with
+  | string _ rest => exact rest.not_unclosed unclosed
+  | keywords keywords =>
+    obtain ⟨_, name⟩ := keywords.first
+    obtain ⟨_, atFirst, begins⟩ := name.first
+    cases same_character quote atFirst
+    simp [isIdentifierStart, isLetter] at begins
+  | identifier name =>
+    obtain ⟨_, atFirst, begins⟩ := name.first
+    cases same_character quote atFirst
+    simp [isIdentifierStart, isLetter] at begins
+  | selector selector =>
+    obtain ⟨_, atFirst, begins⟩ := selector.first
+    cases same_character quote atFirst
+    simp [startsBinarySelector, isSpecialCharacter, specialCharacters] at begins
+
+theorem SymbolBody.form_begins {text : String} {position stop : Nat}
+    (body : SymbolBody text position stop) : symbolFormBegins text position = true := by
+  cases body with
+  | string quote _ => simp [symbolFormBegins, characterIs_of quote]
+  | keywords keywords =>
+    obtain ⟨_, name⟩ := keywords.first
+    obtain ⟨_, atFirst, begins⟩ := name.first
+    simp [symbolFormBegins, characterIs_of atFirst, begins]
+  | identifier name =>
+    obtain ⟨_, atFirst, begins⟩ := name.first
+    simp [symbolFormBegins, characterIs_of atFirst, begins]
+  | selector selector =>
+    cases selector with
+    | intro atFirst begins noComment noBars _ =>
+      simp [symbolFormBegins, characterIs_of atFirst, begins, noComment, noBars]
+
+theorem SymbolBody.not_parenthesis {text : String} {position stop : Nat}
+    (body : SymbolBody text position stop)
+    (parenthesis : characterAt text position = some '(') : False := by
+  have begins := body.form_begins
+  simp [symbolFormBegins, characterIs_of parenthesis, isIdentifierStart, isLetter,
+    startsBinarySelector, isSpecialCharacter, specialCharacters] at begins
+
+theorem SymbolBody.not_literalArray {text : String} {position stop : Nat}
+    (stands : standsAt text position ['#', '('] = true)
+    (body : SymbolBody text (position + 1) stop) : False := by
+  have parenthesis : characterAt text (position + 1) = some '(' :=
+    standsAt_head (standsAt_tail stands)
+  exact body.not_parenthesis parenthesis
+
+theorem punctuation_not_assignment {text : String} {start : Nat} {spelling : String}
+    {kind : TokenKind} (listed : (spelling, kind) ∈ punctuation)
+    (stands : standsAt text start spelling.toList = true)
+    (notGivingWay : punctuationGivesWay text start spelling = false)
+    (assignment : standsAt text start [':', '='] = true) : False := by
+  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+  simp only [String.reduceToList, Char.isValue] at stands <;>
+  first
+    | (simp [punctuationGivesWay, assignment] at notGivingWay; done)
+    | (have := same_character (standsAt_head stands) (standsAt_head assignment)
+       simp at this
+       done)
+    | (have := standsAt_second stands assignment; simp at this)
+
+theorem punctuation_not_unterminatedComment {text : String} {start : Nat} {spelling : String}
+    {kind : TokenKind} (listed : (spelling, kind) ∈ punctuation)
+    (stands : standsAt text start spelling.toList = true)
+    (notGivingWay : punctuationGivesWay text start spelling = false)
+    (opens : standsAt text start commentOpening = true) : False := by
+  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+  simp only [String.reduceToList, Char.isValue] at stands <;>
+  first
+    | (simp [punctuationGivesWay, opens] at notGivingWay; done)
+    | (have := same_character (standsAt_head stands)
+         (standsAt_head (character := '(') (rest := ['*']) opens)
+       simp at this)
+
+theorem DoubleQuoted.not_unclosed {text : String} {start stop : Nat}
+    (string : DoubleQuoted text start stop)
+    (notOneCharacter : oneCharacterStringAt text start = false)
+    (unclosed : DoubleQuotedUnclosed text (start + 1)) : False := by
+  cases string with
+  | oneCharacter _ inner closes =>
+    simp [DoubleQuoted.oneCharacter_stands inner closes] at notOneCharacter
+  | general _ _ rest => exact rest.not_unclosed unclosed
+
+/-- No candidate begins where the text is refused: every refusal stands
+where no production derives a piece. -/
+-- spec: lex.source
+-- spec: lex.comment.block
+-- spec: lex.string.single-quoted
+-- spec: lex.string.double-quoted
+-- spec: lex.assignment-refused
+-- spec: lex.literal-array-refused
+-- spec: lex.symbol
+theorem Candidate.not_refused {text : String} {previous : Option Piece} {start stop : Nat}
+    {piece : Piece} {refused : Refusal} (within : text.utf8ByteSize ≤ maximumSourceBytes)
+    (candidate : Candidate text previous start piece stop)
+    (refusal : LexicalRefusal text start refused) : False := by
+  obtain ⟨character, atFirst, firstClass⟩ := candidate.first_character
+  obtain ⟨otherCharacter, atSecond, secondClass⟩ := refusal.first_character within
+  cases same_character atFirst atSecond
+  cases refusal <;> cases candidate
+  all_goals first
+    | omega
+    | refusal_classes
+    | (rcases punctuation_rows ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› with ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ |
+      ⟨rfl, rfl⟩ <;>
+       refusal_classes)
+    | exact BlockComment.not_unclosed ‹_› ‹_›
+    | exact punctuation_not_unterminatedComment ‹_› ‹_› ‹_› ‹_›
+    | exact punctuation_not_assignment ‹_› ‹_› ‹_› ‹_›
+    | exact SingleQuotedRest.not_unclosed ‹_› ‹_›
+    | exact SymbolBody.not_unclosed_string ‹_› ‹_› ‹_›
+    | exact DoubleQuoted.not_unclosed ‹_› ‹_› ‹_›
+    | exact SymbolBody.not_literalArray ‹_› ‹_›
+    | (have := SymbolBody.form_begins ‹_›; simp_all)
+    | (have := same_character atFirst (BlockComment.first ‹_›); refusal_classes)
+    | (have := same_character atFirst (LineComment.first ‹_›); refusal_classes)
+
+theorem Lexeme.not_refused {text : String} {previous : Option Piece} {start stop : Nat}
+    {piece : Piece} {refused : Refusal} (within : text.utf8ByteSize ≤ maximumSourceBytes)
+    (lexeme : Lexeme text previous start piece stop)
+    (refusal : LexicalRefusal text start refused) : False := by
+  cases lexeme with
+  | longest candidate _ => exact candidate.not_refused within refusal
+
+/-! ## The segmentation -/
+
+theorem Lexeme.not_at_end {text : String} {previous : Option Piece} {position next : Nat}
+    {piece : Piece} (ends : isEnd text position = true)
+    (lexeme : Lexeme text previous position piece next) : False := by
+  cases lexeme with
+  | longest candidate _ =>
+    obtain ⟨_, atFirst, _⟩ := candidate.first_character
+    rw [isEnd_no_character ends] at atFirst
+    cases atFirst
+
+theorem LexicalRefusal.not_at_end {text : String} {position : Nat} {refused : Refusal}
+    (within : text.utf8ByteSize ≤ maximumSourceBytes) (ends : isEnd text position = true)
+    (refusal : LexicalRefusal text position refused) : False := by
+  obtain ⟨_, atFirst, _⟩ := refusal.first_character within
+  rw [isEnd_no_character ends] at atFirst
+  cases atFirst
+
+theorem SegmentsFrom.unique {text : String} {position : Nat} {previous : Option Piece}
+    {result other : Except Refusal (List Piece)}
+    (within : text.utf8ByteSize ≤ maximumSourceBytes)
+    (first : SegmentsFrom text position previous result)
+    (second : SegmentsFrom text position previous other) : result = other := by
+  induction first generalizing other with
+  | finish ends =>
+    cases second with
+    | finish => rfl
+    | read lexeme _ => exact (Lexeme.not_at_end ends lexeme).elim
+    | readThenRefused lexeme _ => exact (Lexeme.not_at_end ends lexeme).elim
+    | refuse refusal => exact (LexicalRefusal.not_at_end within ends refusal).elim
+  | read lexeme _ inductionHypothesis =>
+    cases second with
+    | finish ends => exact (Lexeme.not_at_end ends lexeme).elim
+    | read otherLexeme otherRest =>
+      obtain ⟨samePiece, sameNext⟩ := lexeme.deterministic otherLexeme
+      subst samePiece
+      subst sameNext
+      cases inductionHypothesis otherRest
+      rfl
+    | readThenRefused otherLexeme otherRest =>
+      obtain ⟨samePiece, sameNext⟩ := lexeme.deterministic otherLexeme
+      subst samePiece
+      subst sameNext
+      cases inductionHypothesis otherRest
+    | refuse refusal => exact (lexeme.not_refused within refusal).elim
+  | readThenRefused lexeme _ inductionHypothesis =>
+    cases second with
+    | finish ends => exact (Lexeme.not_at_end ends lexeme).elim
+    | read otherLexeme otherRest =>
+      obtain ⟨samePiece, sameNext⟩ := lexeme.deterministic otherLexeme
+      subst samePiece
+      subst sameNext
+      cases inductionHypothesis otherRest
+    | readThenRefused otherLexeme otherRest =>
+      obtain ⟨samePiece, sameNext⟩ := lexeme.deterministic otherLexeme
+      subst samePiece
+      subst sameNext
+      exact inductionHypothesis otherRest
+    | refuse refusal => exact (lexeme.not_refused within refusal).elim
+  | refuse refusal =>
+    cases second with
+    | finish ends => exact (LexicalRefusal.not_at_end within ends refusal).elim
+    | read lexeme _ => exact (lexeme.not_refused within refusal).elim
+    | readThenRefused lexeme _ => exact (lexeme.not_refused within refusal).elim
+    | refuse otherRefusal => rw [refusal.deterministic within otherRefusal]
+
+/-- A text has one segmentation: its pieces, or the one refusal that
+ends them. -/
+-- spec: lex.longest-token
+-- spec: lex.source
+theorem Segments.unique {text : String} {result other : Except Refusal (List Piece)}
+    (first : Segments text result) (second : Segments text other) : result = other := by
+  cases first with
+  | tooLong long _ =>
+    cases second with
+    | tooLong => rfl
+    | read within _ => exact absurd within (Nat.not_le.mpr long)
+  | read within pieces =>
+    cases second with
+    | tooLong long _ => exact absurd within (Nat.not_le.mpr long)
+    | read _ otherPieces => exact pieces.unique within otherPieces
+
+end FormalModel.Lexical

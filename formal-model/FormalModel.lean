@@ -1,5 +1,8 @@
 import FormalModel.Lexical.Characters
 import FormalModel.Lexical.Token
+import FormalModel.Lexical.Segmentation
+import FormalModel.Lexical.Determinism
+import FormalModel.Lexical.Examples
 
 /-!
 # The formal model of ns-next

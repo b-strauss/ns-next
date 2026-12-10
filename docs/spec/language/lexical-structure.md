@@ -18,8 +18,11 @@ r[lex.source]
 A module's source is Unicode text, encoded as UTF-8. Every token is
 written in ASCII characters; a character outside ASCII may stand only
 inside a comment, a string literal or a symbol quoted as a string,
-`#'é'`. Any other character outside both
-is refused, one diagnostic per character, `unexpected character 'é'`.
+`#'é'`. Every character outside a comment and a string literal that
+begins no token, no whitespace and no comment, ASCII or not, is refused,
+one diagnostic per character, `unexpected character 'é'`: `é`, `$`, a
+backtick, a vertical tab, and every other control character but the
+whitespace of [`lex.whitespace`](#r-lex.whitespace).
 
 r[lex.whitespace]
 Whitespace is a space, a horizontal tab, a line feed, a form feed or a
@@ -236,7 +239,10 @@ string, `#'a symbol'`; an identifier, `#size`; one or more keywords,
 the symbol only when its own `:` follows, so `#at:put` is `#at:` followed
 by the identifier `put`; or a binary selector, `#+`. A `#` that none of
 these follows is refused, `` expected symbol after `#` ``, a `#` before
-`///` among them: `#/// x` is a refused `#` and a comment.
+`///` among them: `#/// x` is a refused `#` and a comment. A `#'` whose
+string reaches the end of the source unclosed is refused as that string
+is, `unterminated string literal`, under
+[`lex.string.single-quoted`](#r-lex.string.single-quoted).
 
 ```text
 symbol → "#" (singleQuotedString | keyword+ | identifier | binarySelector)
