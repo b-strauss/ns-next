@@ -41,6 +41,10 @@ directory:
 - `Differential/Lexer.lean`, `lake exe lexer-differential <dump.jsonl>`:
   the differential run, which compares `ns-next-analyzer dump-tokens`'
   documents with the compiled `lex` and fails on any disagreement.
+- `fixtures/lexical/`, texts the differential run compares beside the
+  repository's modules: the near ties the book decides and every
+  lexical refusal, byte for byte (`.gitattributes`), formatted by no
+  one.
 - `LexFile.lean`, `lake exe lex-file <path>`: the lexer compiled, which
   prints the pieces of a file one a line -- `token <kind> <start>
   <stop> joined|alone`, `whitespace <start> <stop>`, `comment <start>

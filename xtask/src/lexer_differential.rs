@@ -13,12 +13,15 @@ use std::process::Command;
 
 /// The directories whose sources are compared, relative to the
 /// repository's root: every module the repository runs, parses or
-/// ships.
-pub const SOURCE_DIRECTORIES: [&str; 4] = [
+/// ships, and the formal model's lexical fixtures.
+pub const SOURCE_DIRECTORIES: [&str; 5] = [
     "corpus",
     "goldens",
     "crates/ns-runtime/core-library",
     "benchmarks",
+    // Near ties and refused texts, which no source above has: the
+    // refusal comparison runs at every gate.
+    "formal-model/fixtures/lexical",
 ];
 
 /// The dump, relative to the repository's root.

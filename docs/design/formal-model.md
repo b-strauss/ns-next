@@ -160,7 +160,8 @@ text begins -- and both lexers stop reading there.
 
 The lexer's comparison is built. `cargo xtask gates lean` runs
 `ns-next-analyzer dump-tokens` over every `.ns` under `corpus`,
-`goldens`, `crates/ns-runtime/core-library` and `benchmarks` into
+`goldens`, `crates/ns-runtime/core-library`, `benchmarks` and
+`formal-model/fixtures/lexical` into
 `target/formal-model/dump-tokens.jsonl`, one JSON document a file, and
 then the compiled `lexer-differential` over it
 (`formal-model/Differential/Lexer.lean`,
@@ -192,8 +193,14 @@ reading changes a token. A radix number's digits beyond its radix are
 the grammar's (`syntax.literal.number`) and refused by neither lexer.
 Every disagreement is printed with the file, the byte and both sides,
 and any fails the gate; the last line counts the files, tokens and
-refusals compared. No source of the repository has a lexical error, so
-over them the run compares tokens only.
+refusals compared. No module of the repository has a lexical error, so
+`formal-model/fixtures/lexical` holds short texts that do -- every
+lexical refusal -- beside the book's near ties, `a:=`, `#at:1x:`,
+`16rZZ`, `""""` and their like, a byte-order mark, a carriage return
+alone and characters outside ASCII among them, so that the refusal
+comparison runs at every gate. They are test inputs, not sources:
+neither `ns-next-analyzer fmt` nor a formatting test reads them, and
+`.gitattributes` keeps their bytes.
 
 How they run: `ns-next-analyzer dump-syntax <files>`, a new command
 beside `dump-tokens`, writes for each file the projection of the AST
