@@ -23,10 +23,11 @@ directory:
   one whose compiled code an `implemented_by` or an `extern` replaces,
   but the `ctorIdx` Lean generates for an inductive type, and every file
   under `FormalModel/` that `FormalModel.lean` does not import;
-- `lake exe lex-file` over two long texts, and the differential run,
-  `ns-next-analyzer dump-tokens` over every source compared by
-  `lexer-differential`, both from the repository's root
-  (`xtask/src/long_inputs.rs`, `xtask/src/lexer_differential.rs`);
+- `lex-file` over three long texts, then the differential run over
+  them, each run refused after 60 seconds (`xtask/src/long_inputs.rs`);
+- the differential run, `ns-next-analyzer dump-tokens` over every source
+  compared by `lexer-differential`, from the repository's root
+  (`xtask/src/lexer_differential.rs`);
 - the generated texts, written by `generate-lexical` -- random ones from
   a seed fresh at every run, which the log prints and the variable
   `NS_NEXT_LEXICAL_SEED` repeats, and every text of up to four

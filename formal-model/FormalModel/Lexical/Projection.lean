@@ -274,6 +274,149 @@ comments dropped, a number's sign merged with its number
 def projectToRust (text : String) (pieces : List Piece) : List RustToken :=
   mergeSigns text [] (tokensOf pieces)
 
+/-! ## The projection in one pass over the text
+
+`signsNumber` reads the sign's character through `characterAt`, which
+walks the text from its start, so that `projectToRust` takes time
+quadratic in a text of many signed numbers. The compiled projection
+reads the characters from a cursor it carries forward instead, as
+`lexFrom` carries the text's rest, and `@[csimp]` makes the compiled
+code run it, the two proved equal on every input. -/
+
+/-- Characters past a suffix found at `position` are found from that
+suffix: `more` bytes on from it are `position + more` bytes on from the
+start. -/
+theorem suffixAt_add : ∀ {characters rest : List Char} {position : Nat},
+    suffixAt characters position = some rest → ∀ more : Nat,
+    suffixAt characters (position + more) = suffixAt rest more
+  | characters, rest, 0, found, more => by
+    simp only [suffixAt, Option.some.injEq] at found
+    subst found
+    simp
+  | [], _, _ + 1, found, _ => by simp [suffixAt] at found
+  | character :: after, rest, position + 1, found, more => by
+    simp only [suffixAt] at found
+    split at found
+    · cases found
+    · rename_i outside
+      rw [show position + 1 + more = (position + more) + 1 by omega]
+      simp only [suffixAt]
+      split
+      · omega
+      · rw [show position + more + 1 - character.utf8Size =
+          (position + 1 - character.utf8Size) + more by omega]
+        exact suffixAt_add found more
+
+/-- The text's characters from `position` on, read from a cursor: `rest`,
+the characters from `cursor` on, walked forward where `position` lies at
+or past `cursor`, the text walked from its start otherwise. -/
+def restFrom (text : String) (cursor : Nat) (rest : List Char) (position : Nat) :
+    Option (List Char) :=
+  if cursor ≤ position then suffixAt rest (position - cursor) else restAt text position
+
+theorem restFrom_eq {text : String} {cursor : Nat} {rest : List Char}
+    (located : restAt text cursor = some rest) (position : Nat) :
+    restFrom text cursor rest position = restAt text position := by
+  unfold restFrom
+  split
+  · rename_i before
+    unfold restAt at located ⊢
+    rw [← suffixAt_add located, Nat.add_sub_cancel' before]
+  · rfl
+
+/-- `signsNumber`, the sign's characters read from `atSign`, the text
+from the sign's start on. -/
+def signsNumberFrom (atSign : Option (List Char)) (sign number : Token) : Bool :=
+  number.kind == .decimalNumber && sign.kind == .binarySelector &&
+    sign.stop == number.start && sign.start + 1 == number.start &&
+    match atSign with
+    | some ('-' :: next :: _) => isDigit next
+    | _ => false
+
+theorem signsNumberFrom_eq (text : String) (sign number : Token) :
+    signsNumberFrom (restAt text sign.start) sign number = signsNumber text sign number := by
+  unfold signsNumberFrom signsNumber isSignBefore
+  by_cases adjacent : sign.start + 1 = number.start
+  · rw [← adjacent]
+    cases located : restAt text sign.start with
+    | none => simp [characterAt, located]
+    | some rest =>
+      match rest, located with
+      | [], located => simp [characterAt, located]
+      | character :: after, located =>
+        by_cases minus : character = '-'
+        · subst minus
+          have next := restAt_one located rfl
+          cases after with
+          | nil => simp [characterIs, characterAt, located, next]
+          | cons following more => simp [characterIs, characterAt, located, next, Bool.and_assoc]
+        · simp [characterAt, located, minus]
+  · have notAdjacent : (sign.start + 1 == number.start) = false := by simpa using adjacent
+    simp [notAdjacent]
+
+/-- `mergeSigns`, each sign's characters read from a cursor carried
+forward: `rest`, the text's characters from `cursor` on. A token that
+begins before the cursor -- never one of a reading, whose tokens stand
+in the text's order -- is read from the text's start. -/
+def mergeSignsFrom (text : String) (cursor : Nat) (rest : List Char) (done : List RustToken) :
+    List Token → List RustToken
+  | [] => done.reverse
+  | [token] => (token.toRust :: done).reverse
+  | sign :: number :: tokens =>
+    match restFrom text cursor rest sign.start with
+    | some fromSign =>
+      if signsNumberFrom (some fromSign) sign number then
+        mergeSignsFrom text sign.start fromSign (⟨.number, sign.start, number.stop⟩ :: done)
+          tokens
+      else mergeSignsFrom text sign.start fromSign (sign.toRust :: done) (number :: tokens)
+    | none =>
+      if signsNumberFrom none sign number then
+        mergeSignsFrom text cursor rest (⟨.number, sign.start, number.stop⟩ :: done) tokens
+      else mergeSignsFrom text cursor rest (sign.toRust :: done) (number :: tokens)
+
+theorem mergeSignsFrom_eq (text : String) :
+    ∀ (cursor : Nat) (rest : List Char), restAt text cursor = some rest →
+    ∀ (done : List RustToken) (tokens : List Token),
+    mergeSignsFrom text cursor rest done tokens = mergeSigns text done tokens
+  | _, _, _, done, [] => by simp [mergeSignsFrom, mergeSigns]
+  | _, _, _, done, [token] => by simp [mergeSignsFrom, mergeSigns]
+  | cursor, rest, located, done, sign :: number :: tokens => by
+    have reads := restFrom_eq located sign.start
+    unfold mergeSignsFrom
+    split
+    · rename_i fromSign atSign
+      have here : restAt text sign.start = some fromSign := reads ▸ atSign
+      have signs := signsNumberFrom_eq text sign number
+      rw [here] at signs
+      unfold mergeSigns
+      rw [signs]
+      split
+      · exact mergeSignsFrom_eq text _ _ here _ tokens
+      · exact mergeSignsFrom_eq text _ _ here _ (number :: tokens)
+    · rename_i atSign
+      have here : restAt text sign.start = none := reads ▸ atSign
+      have signs := signsNumberFrom_eq text sign number
+      rw [here] at signs
+      unfold mergeSigns
+      rw [signs]
+      split
+      · exact mergeSignsFrom_eq text _ _ located _ tokens
+      · exact mergeSignsFrom_eq text _ _ located _ (number :: tokens)
+termination_by _ _ _ _ tokens => tokens.length
+
+/-- `projectToRust` in one pass over the text: the cursor starts at the
+text's start. -/
+def projectToRustLoop (text : String) (pieces : List Piece) : List RustToken :=
+  mergeSignsFrom text 0 text.toList [] (tokensOf pieces)
+
+/-- The compiled code projects by the loop; `projectToRust` states what
+the projection is. -/
+@[csimp]
+theorem projectToRust_eq_projectToRustLoop : @projectToRust = @projectToRustLoop := by
+  funext text pieces
+  exact (mergeSignsFrom_eq text 0 text.toList (by simp [restAt, suffixAt]) []
+    (tokensOf pieces)).symm
+
 /-! ## What is merged -/
 
 /-- The projection of `tokens` is `projected`, `merges` pairs merged: each

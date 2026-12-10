@@ -9,7 +9,8 @@
 //! last line, the counts compared, is printed.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// The directories whose sources are compared, relative to the
 /// repository's root: every module the repository runs, parses or
@@ -91,18 +92,74 @@ fn failure(what: &str, output: &std::process::Output) -> String {
 /// in the repository's root so that the dump's relative names resolve.
 pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     let names = sources(root)?;
-    compare(root, formal_model, &names, DUMP)
+    compare(root, formal_model, &names, DUMP, None)
+}
+
+/// `command`'s output, the command killed and refused once it has run for
+/// `limit`: a run that takes longer is answered as an error naming
+/// `what`, rather than holding the gate for as long as it takes.
+pub fn output_within(command: &mut Command, limit: Duration, what: &str) -> Result<Output, String> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("start {what}: {error}"))?;
+    // Both streams are read while the child runs, so that a full pipe
+    // never stops it before its end.
+    let mut stdout = child.stdout.take().expect("a piped standard output");
+    let mut stderr = child.stderr.take().expect("a piped standard error");
+    let read_stdout = std::thread::spawn(move || {
+        let mut read = Vec::new();
+        std::io::Read::read_to_end(&mut stdout, &mut read).map(|_| read)
+    });
+    let read_stderr = std::thread::spawn(move || {
+        let mut read = Vec::new();
+        std::io::Read::read_to_end(&mut stderr, &mut read).map(|_| read)
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("wait for {what}: {error}"))?
+        {
+            break status;
+        }
+        if started.elapsed() >= limit {
+            // The child is killed and reaped before the error is answered,
+            // so that no process outlives the gate; the readers end with it.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "{what} did not finish within {} s",
+                limit.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let collect = |reader: std::thread::JoinHandle<std::io::Result<Vec<u8>>>| {
+        reader
+            .join()
+            .expect("a reader does not panic")
+            .map_err(|error| format!("read the output of {what}: {error}"))
+    };
+    Ok(Output {
+        status,
+        stdout: collect(read_stdout)?,
+        stderr: collect(read_stderr)?,
+    })
 }
 
 /// The analyzer built, each of `names` dumped into `dump`, both relative
 /// to `root`, and the runner built and run over the dump, in the
-/// repository's root so that the dump's relative names resolve; the
-/// runner's lines are printed.
+/// repository's root so that the dump's relative names resolve, and
+/// refused once it has run for `limit` where one is given; the runner's
+/// lines are printed.
 pub fn compare(
     root: &Path,
     formal_model: &Path,
     names: &[String],
     dump: &str,
+    limit: Option<Duration>,
 ) -> Result<(), String> {
     let built = Command::new("cargo")
         .args([
@@ -154,11 +211,14 @@ pub fn compare(
             "lexer-differential{}",
             std::env::consts::EXE_SUFFIX
         ));
-    let output = Command::new(&runner)
-        .arg(dump)
-        .current_dir(root)
-        .output()
-        .map_err(|error| format!("start {}: {error}", runner.display()))?;
+    let mut command = Command::new(&runner);
+    command.arg(dump).current_dir(root);
+    let output = match limit {
+        Some(limit) => output_within(&mut command, limit, "lexer-differential")?,
+        None => command
+            .output()
+            .map_err(|error| format!("start {}: {error}", runner.display()))?,
+    };
     let printed = String::from_utf8_lossy(&output.stdout);
     print!("{printed}");
     if !output.status.success() {

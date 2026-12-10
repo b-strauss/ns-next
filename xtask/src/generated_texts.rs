@@ -260,7 +260,7 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     }
     let compared = Instant::now();
     let names = lexer_differential::names_under(root, &[GENERATED, PLUGIN_SET])?;
-    lexer_differential::compare(root, formal_model, &names, DUMP)?;
+    lexer_differential::compare(root, formal_model, &names, DUMP, None)?;
     println!("compared in {:.1?}", compared.elapsed());
     Ok(())
 }

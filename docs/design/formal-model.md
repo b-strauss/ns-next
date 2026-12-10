@@ -188,13 +188,17 @@ named by the declarations that state it in a `-- spec:` line, about
   (`kindTable_is_toRust`, `TokenKind.toRust_reaches_every_kind`,
   `TokenKind.toRust_merges_only_numbers_and_strings`), proved to hide
   no token (`lexReading_projection_covers`) and to merge only a sign
-  with its number (`projectToRust_merges_only_signs`); `lexReading`
-  is `lex` with the pieces before a refusal kept
-  (`lexReading_result`).
+  with its number (`projectToRust_merges_only_signs`); the compiled
+  code projects in one pass over the text, reading each sign's
+  characters from a cursor it carries forward rather than through
+  `characterAt`, which walks the text from its start
+  (`projectToRustLoop`, made the compiled code by the `@[csimp]`
+  theorem `projectToRust_eq_projectToRustLoop`); `lexReading` is `lex`
+  with the pieces before a refusal kept (`lexReading_result`).
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
   `GenerateProofs.lean`): "The differential run", below.
 
-Every one of the 1,569 theorems the model declares depends on Lean's
+Every one of the 1,590 theorems the model declares depends on Lean's
 standard axioms only.
 
 What the first batch decided, beside the design above:
@@ -286,7 +290,8 @@ runs:
   compiled code is another function than the one the proofs speak of,
   so that `lex-file` and the differential run would run a lexer nothing
   proved; a compiled replacement is a `@[csimp]` theorem that the two
-  are equal, as `takeBytes_eq_takeBytesLoop` is, and the one `implemented_by`
+  are equal, as `takeBytes_eq_takeBytesLoop` and
+  `projectToRust_eq_projectToRustLoop` are, and the one `implemented_by`
   allowed is the one Lean generates for every inductive type's
   `ctorIdx`, the compiler's own reading of the constructor's index;
 - a file under `formal-model/FormalModel/` that the root,
@@ -480,10 +485,13 @@ library `FormalModel` holds the model, and four executables run it:
 
 The group `cargo xtask gates lean` runs, in this order: `lake build`;
 `lake exe check-axioms` ("Trust"); the compiled lexer, `lake exe
-lex-file`, over a comment nested 10,000 deep and an identifier of one
-mebibyte, their pieces checked -- the proofs say nothing of the stack,
-and a lexer that recursed as deep as its input would overflow it on one
-of them (`xtask/src/long_inputs.rs`); the lexer's differential run over
+lex-file`, over a comment nested 10,000 deep, an identifier of one
+mebibyte and a mebibyte of signed numbers, `-1` again and again, their
+pieces checked, and the differential run over the three, every run
+refused after 60 seconds -- the proofs say nothing of the stack or of
+time, and a lexer that recursed as deep as its input would overflow the
+stack on one of them, a lexer or a projection quadratic in its input
+take hours on one (`xtask/src/long_inputs.rs`); the lexer's differential run over
 the sources and the fixtures; and the generated texts, the plugin's set
 written again and required byte for byte ("The differential run").
 Locally it is required for a commit touching the model or what it is
