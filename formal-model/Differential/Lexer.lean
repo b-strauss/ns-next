@@ -18,6 +18,8 @@ and compares:
 
 - where the model accepts the text: every token, kind and bytes, and
   that `ns-syntax` refuses nothing;
+- that every lexer diagnostic `ns-syntax` reports names its rule, the
+  dump's `diagnostics` count the length of its `refusals`;
 - where the model refuses it: the first refusal, by its rule's
   identifier and its byte, and the tokens before it -- the model's
   every token before its refusal, `ns-syntax`'s every token that ends
@@ -44,6 +46,8 @@ structure Dumped where
   file : String
   tokens : Array (String × Nat × Nat)
   refusals : Array (String × Nat)
+  /-- How many diagnostics the lexer reported, a rule or none. -/
+  diagnostics : Nat
 
 /-- A `[start, end]` pair of byte offsets. -/
 def readBytes (value : Json) : Except String (Nat × Nat) := do
@@ -62,7 +66,8 @@ def readDumped (line : String) : Except String Dumped := do
     return (kind, start, stop)
   let refusals ← (← (← document.getObjVal? "refusals").getArr?).mapM fun refusal => do
     return (← refusal.getObjValAs? String "rule", ← refusal.getObjValAs? Nat "bytes")
-  return { file, tokens, refusals }
+  let diagnostics ← document.getObjValAs? Nat "diagnostics"
+  return { file, tokens, refusals, diagnostics }
 
 /-- A token as both sides print it. -/
 def showToken (kind : String) (start stop : Nat) : String :=
@@ -132,7 +137,15 @@ def compare (dumped : Dumped) (text : String) : Outcome :=
   let refusalDifference :=
     if modelRefused == rustRefused then none
     else some s!"model {showRefusal modelRefused}, ns-syntax {showRefusal rustRefused}"
-  let disagreements := [firstTokenDifference model rust, refusalDifference].filterMap id
+  -- The dump lists a diagnostic as a refusal only when it names its
+  -- rule, so one without a rule would pass unseen: every lexer
+  -- diagnostic must name the book's rule that refuses.
+  let unnamed :=
+    if dumped.diagnostics == dumped.refusals.size then none
+    else some s!"ns-syntax reported {dumped.diagnostics} lexer diagnostics, \
+      {dumped.refusals.size} of them under a rule"
+  let disagreements :=
+    [firstTokenDifference model rust, refusalDifference, unnamed].filterMap id
   { disagreements := disagreements.map (s!"{dumped.file}: " ++ ·),
     tokens := model.length,
     refusals := if modelRefused.isSome then 1 else 0 }
