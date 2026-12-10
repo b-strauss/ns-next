@@ -274,6 +274,61 @@ comments dropped, a number's sign merged with its number
 def projectToRust (text : String) (pieces : List Piece) : List RustToken :=
   mergeSigns text [] (tokensOf pieces)
 
+/-! ## What is merged -/
+
+/-- The projection of `tokens` is `projected`, `merges` pairs merged: each
+model token becomes its own `ns-syntax` token, but for a sign and the
+number it signs (`signsNumber`), which become one number. -/
+-- spec: lex.number.sign
+inductive Projects (text : String) : List Token → List RustToken → Nat → Prop
+  | nil : Projects text [] [] 0
+  | one (token : Token) (rest : Projects text tokens projected merges) :
+      Projects text (token :: tokens) (token.toRust :: projected) merges
+  | merged (signs : signsNumber text sign number = true)
+      (rest : Projects text tokens projected merges) :
+      Projects text (sign :: number :: tokens)
+        (⟨.number, sign.start, number.stop⟩ :: projected) (merges + 1)
+
+theorem mergeSigns_projects (text : String) (done : List RustToken) (tokens : List Token) :
+    ∃ projected merges, mergeSigns text done tokens = done.reverse ++ projected ∧
+      Projects text tokens projected merges := by
+  induction done, tokens using mergeSigns.induct text with
+  | case1 done => exact ⟨[], 0, by simp [mergeSigns], .nil⟩
+  | case2 done token => exact ⟨[token.toRust], 0, by simp [mergeSigns], .one token .nil⟩
+  | case3 done sign number rest signs inductionHypothesis =>
+    obtain ⟨projected, merges, merged, projects⟩ := inductionHypothesis
+    refine ⟨_ :: projected, merges + 1, ?_, .merged signs projects⟩
+    simp only [mergeSigns, signs, ↓reduceIte, merged]
+    simp
+  | case4 done sign number rest notSigns inductionHypothesis =>
+    obtain ⟨projected, merges, merged, projects⟩ := inductionHypothesis
+    refine ⟨_ :: projected, merges, ?_, .one sign projects⟩
+    simp only [mergeSigns, notSigns, Bool.false_eq_true, ↓reduceIte, merged]
+    simp
+
+/-- Each merge takes two model tokens into one, every other token one
+into one, so the model's tokens are the projected ones and the merges. -/
+theorem Projects.length {text : String} {tokens : List Token} {projected : List RustToken}
+    {merges : Nat} (projects : Projects text tokens projected merges) :
+    tokens.length = projected.length + merges := by
+  induction projects with
+  | nil => rfl
+  | one _ _ inductionHypothesis => simp [inductionHypothesis]; omega
+  | merged _ _ inductionHypothesis => simp [inductionHypothesis]; omega
+
+/-- The projection merges only a sign with the number it signs: its
+tokens are the model's, one for one, but for pairs that `signsNumber`
+holds of, each counted, so that the projected tokens' count is the
+model's less the merges -- no token is hidden by being merged away. -/
+-- spec: lex.number.sign
+theorem projectToRust_merges_only_signs (text : String) (pieces : List Piece) :
+    ∃ merges, Projects text (tokensOf pieces) (projectToRust text pieces) merges ∧
+      (tokensOf pieces).length = (projectToRust text pieces).length + merges := by
+  obtain ⟨projected, merges, merged, projects⟩ := mergeSigns_projects text [] (tokensOf pieces)
+  have same : projectToRust text pieces = projected := by simpa [projectToRust] using merged
+  rw [same]
+  exact ⟨merges, projects, projects.length⟩
+
 /-! ## Coverage -/
 
 /-- The bytes a token covers. -/
