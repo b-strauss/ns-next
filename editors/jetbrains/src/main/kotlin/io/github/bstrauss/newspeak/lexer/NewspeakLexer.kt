@@ -287,6 +287,8 @@ class NewspeakLexer : LexerBase() {
                 while (keywordColonAt(0)) {
                     position += 1
                     val afterColon = position
+                    // `starts_identifier`: a further keyword begins with a letter or `_`.
+                    if (peek()?.let { after -> after == '_' || isAsciiLetter(after) } != true) break
                     eatWord()
                     if (position == afterColon || !keywordColonAt(0)) {
                         position = afterColon

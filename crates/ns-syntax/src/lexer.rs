@@ -496,12 +496,17 @@ impl<'a> Lexer<'a> {
             // follows, so `#at:put` is `#at:` followed by `put`. A colon
             // ends a keyword only where `lex.keyword` lets it, with no
             // second `:` and no `=` after it: `#at:=` is `#at` and the
-            // refused `:=`, `#at::` is `#at`, `:` and `:`.
+            // refused `:=`, `#at::` is `#at`, `:` and `:`. A further keyword
+            // is an identifier first, so it begins with a letter or `_`:
+            // `#at:1x:` is `#at:`, `1` and `x:`.
             Some(byte) if byte == b'_' || byte.is_ascii_alphabetic() => {
                 self.eat_word();
                 while self.keyword_colon_at(0) {
                     self.position += 1;
                     let after_colon = self.position;
+                    if !self.peek().is_some_and(starts_identifier) {
+                        break;
+                    }
                     self.eat_word();
                     if self.position == after_colon || !self.keyword_colon_at(0) {
                         self.position = after_colon;
@@ -570,6 +575,11 @@ impl<'a> Lexer<'a> {
             self.position += 1;
         }
     }
+}
+
+/// Whether `byte` begins an identifier, a letter or `_` (`lex.identifier`).
+fn starts_identifier(byte: u8) -> bool {
+    byte == b'_' || byte.is_ascii_alphabetic()
 }
 
 /// §4.2's `extendedDigits`: a digit or an uppercase letter.
@@ -1108,6 +1118,42 @@ mod tests {
                 vec![]
             )
         );
+    }
+
+    /// A symbol's further keyword is an identifier and a colon, so it
+    /// begins with a letter or `_`, never a digit: `#at:1x:` is `#at:`, the
+    /// number `1` and the keyword `x:`.
+    // spec: lex.symbol
+    // spec: lex.identifier
+    #[test]
+    fn a_symbols_further_keyword_begins_as_an_identifier() {
+        let read = |source: &'static str| {
+            let (tokens, diagnostics) = Lexer::new(source).run();
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            tokens
+                .iter()
+                .map(|token| (token.kind, token.span.text(source)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read("#at:1x:"),
+            [
+                (Symbol, "#at:"),
+                (Number, "1"),
+                (Keyword, "x:"),
+                (EndOfInput, "")
+            ]
+        );
+        assert_eq!(
+            read("#at:put:1x:"),
+            [
+                (Symbol, "#at:put:"),
+                (Number, "1"),
+                (Keyword, "x:"),
+                (EndOfInput, "")
+            ]
+        );
+        assert_eq!(read("#at:_x:"), [(Symbol, "#at:_x:"), (EndOfInput, "")]);
     }
 
     /// `||` is the punctuation wherever it stands, so it begins no binary
