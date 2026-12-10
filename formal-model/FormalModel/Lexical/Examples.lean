@@ -112,10 +112,7 @@ macro_rules
         | done
         | ((first
             | invert_known
-            | rcases punctuation_rows ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› with
-                ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
-                ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
-                ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩) <;>
+            | punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation›) <;>
            invert)))
 
 /-- Proves the maximal munch premise: no candidate at the position ends
@@ -271,7 +268,7 @@ is not followed by `=`. -/
 -- spec: lex.keyword
 -- spec: lex.assignment-refused
 theorem identifier_then_assignment :
-    Segments "a:=" (.error ⟨"lex.assignment-refused", 1⟩) := by
+    Segments "a:=" (.error ⟨.assignment, 1⟩) := by
   refine Segments.read (by decide) ?_
   lexeme_then .token ⟨.identifier, 0, 1, false⟩
   apply SegmentsFrom.refuse
@@ -384,7 +381,7 @@ which reaches the end unclosed. -/
 -- spec: lex.string.one-character
 -- spec: lex.string.double-quoted
 theorem four_double_quotes :
-    Segments "\"\"\"\"" (.error ⟨"lex.string.double-quoted", 3⟩) := by
+    Segments "\"\"\"\"" (.error ⟨.doubleQuotedString, 3⟩) := by
   refine Segments.read (by decide) ?_
   lexeme_then .token ⟨.doubleQuotedString, 0, 3, false⟩
   apply SegmentsFrom.refuse
@@ -402,7 +399,7 @@ theorem four_double_quotes_and_another_string :
 closes, and the outer one reaches the end unclosed. -/
 -- spec: lex.comment.block
 theorem nested_comment_unclosed :
-    Segments "(* (* *)" (.error ⟨"lex.comment.block", 0⟩) := by
+    Segments "(* (* *)" (.error ⟨.blockComment, 0⟩) := by
   segments
 
 /-- `'it''s'` is one string: a doubled quote is taken whenever it
@@ -417,12 +414,12 @@ theorem doubled_quote :
 
 -- spec: lex.string.single-quoted
 theorem single_quoted_string_unclosed :
-    Segments "'abc" (.error ⟨"lex.string.single-quoted", 0⟩) := by
+    Segments "'abc" (.error ⟨.singleQuotedString, 0⟩) := by
   segments
 
 -- spec: lex.string.double-quoted
 theorem double_quoted_string_unclosed :
-    Segments "\"abc" (.error ⟨"lex.string.double-quoted", 0⟩) := by
+    Segments "\"abc" (.error ⟨.doubleQuotedString, 0⟩) := by
   segments
 
 /-- `37r1` is one radix number: a radix past 36 is refused by the
@@ -442,11 +439,11 @@ theorem digit_beyond_the_radix :
   segments
 
 -- spec: lex.assignment-refused
-theorem assignment_refused : Segments ":=" (.error ⟨"lex.assignment-refused", 0⟩) := by
+theorem assignment_refused : Segments ":=" (.error ⟨.assignment, 0⟩) := by
   segments
 
 -- spec: lex.literal-array-refused
-theorem literal_array_refused : Segments "#(" (.error ⟨"lex.literal-array-refused", 0⟩) := by
+theorem literal_array_refused : Segments "#(" (.error ⟨.literalArray, 0⟩) := by
   segments
 
 /-- `#'abc` is refused as its string is, under the string's rule, at the
@@ -454,30 +451,30 @@ string's quote. -/
 -- spec: lex.symbol
 -- spec: lex.string.single-quoted
 theorem symbol_string_unclosed :
-    Segments "#'abc" (.error ⟨"lex.string.single-quoted", 1⟩) := by
+    Segments "#'abc" (.error ⟨.singleQuotedString, 1⟩) := by
   segments
 
 /-- `#///` is a refused `#`: no binary selector begins at `///`. -/
 -- spec: lex.symbol
 -- spec: lex.comment.line
-theorem symbol_before_a_line_comment : Segments "#///" (.error ⟨"lex.symbol", 0⟩) := by
+theorem symbol_before_a_line_comment : Segments "#///" (.error ⟨.symbol, 0⟩) := by
   segments
 
 /-- `$` begins no token, whitespace or comment. -/
 -- spec: lex.source
-theorem dollar_refused : Segments "$" (.error ⟨"lex.source", 0⟩) := by
+theorem dollar_refused : Segments "$" (.error ⟨.source, 0⟩) := by
   segments
 
 /-- A character outside ASCII outside a comment and a string. -/
 -- spec: lex.source
-theorem non_ascii_refused : Segments "é" (.error ⟨"lex.source", 0⟩) := by
+theorem non_ascii_refused : Segments "é" (.error ⟨.source, 0⟩) := by
   segments
 
 /-- A text longer than a source may be is refused at its start. -/
 -- spec: lex.source
 theorem source_too_long {text : String} (long : maximumSourceBytes < text.utf8ByteSize) :
-    Segments text (.error ⟨"lex.source", 0⟩) :=
-  Segments.tooLong long (LexicalRefusal.sourceTooLong long)
+    Segments text (.error ⟨.source, 0⟩) :=
+  Segments.tooLong long
 
 /-! ## Further rules -/
 

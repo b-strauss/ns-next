@@ -128,7 +128,7 @@ inductive CommentItems (text : String) : Nat → Nat → Prop
       CommentItems text position stop
 
 /-- A block comment from `start` to past its matching `*)`:
-`blockComment → "(*" (blockComment | !"*)" any)* "*)"`. -/
+`blockComment → "(*" (blockComment | !("*)" | "(*") any)* "*)"`. -/
 -- spec: lex.comment.block
 inductive BlockComment (text : String) : Nat → Nat → Prop
   | intro (opens : standsAt text start commentOpening = true)
@@ -203,6 +203,7 @@ inductive Identifier (text : String) : Nat → Nat → Prop
 
 /-- Whether a character that follows a keyword's `:` makes it no
 keyword: a second `:` or `=`. -/
+-- spec: lex.keyword
 def isColonOrEquals (character : Char) : Bool :=
   character == ':' || character == '='
 
@@ -249,10 +250,9 @@ inductive SelectorRest (text : String) : Nat → Nat → Prop
       SelectorRest text position stop
 
 /-- A binary selector,
-`binarySelector → !"||" ("-" | specialCharacter) (!"///" specialCharacter)*`.
-Its first character does not begin `///` either: a line comment begins
-wherever `///` stands, so no binary selector contains `///`
-(`lex.comment.line`). -/
+`binarySelector → !("||" | "///") ("-" | specialCharacter) (!"///" specialCharacter)*`:
+a line comment begins wherever `///` stands (`lex.comment.line`), so no
+binary selector contains `///`, at its start or later. -/
 -- spec: lex.binary-selector
 -- spec: lex.comment.line
 inductive BinarySelector (text : String) : Nat → Nat → Prop
@@ -299,7 +299,9 @@ inductive OptionalMinus (text : String) : Nat → Nat → Prop
       OptionalMinus text position position
 
 /-- Whether a fraction of digits that `isDigitOf` holds for is complete
-at `position`: `.` and a digit. -/
+at `position`: `.` and a digit. A number's fraction is taken only when
+it is complete. -/
+-- spec: lex.number
 def fractionFollows (text : String) (isDigitOf : Char → Bool) (position : Nat) : Bool :=
   characterIs text position (· == '.') && characterIs text (position + 1) isDigitOf
 
@@ -315,7 +317,8 @@ inductive Fraction (text : String) (isDigitOf : Char → Bool) : Nat → Nat →
       Fraction text isDigitOf position position
 
 /-- Whether an exponent is complete at `position`: `e`, an optional `-`
-and a digit. -/
+and a digit. A number's exponent is taken only when it is complete. -/
+-- spec: lex.number
 def exponentFollows (text : String) (position : Nat) : Bool :=
   characterIs text position (· == 'e') &&
     (characterIs text (position + 1) isDigit ||
@@ -596,48 +599,45 @@ its position. -/
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
 inductive LexicalRefusal (text : String) : Nat → Refusal → Prop
-  /-- `lex.source`: a source past `u32` offsets is refused whole. -/
-  | sourceTooLong (long : maximumSourceBytes < text.utf8ByteSize) :
-      LexicalRefusal text 0 ⟨"lex.source", 0⟩
   /-- `lex.source`: a character that begins no token, no whitespace and
   no comment, ASCII or not. -/
   | unexpectedCharacter (first : characterAt text position = some character)
       (unexpected : beginsSomething character = false) :
-      LexicalRefusal text position ⟨"lex.source", position⟩
+      LexicalRefusal text position ⟨.source, position⟩
   /-- `lex.comment.block`: a block comment that reaches the end
   unclosed. -/
   | unterminatedComment (opens : standsAt text position commentOpening = true)
       (unclosed : CommentUnclosed text (position + 2)) :
-      LexicalRefusal text position ⟨"lex.comment.block", position⟩
+      LexicalRefusal text position ⟨.blockComment, position⟩
   /-- `lex.string.single-quoted`: a single-quoted string that reaches the
   end unclosed. -/
   | unterminatedSingleQuoted (quote : characterAt text position = some '\'')
       (unclosed : SingleQuotedUnclosed text (position + 1)) :
-      LexicalRefusal text position ⟨"lex.string.single-quoted", position⟩
+      LexicalRefusal text position ⟨.singleQuotedString, position⟩
   /-- `lex.symbol` and `lex.string.single-quoted`: a `#'` whose string
   reaches the end unclosed is refused as that string is. -/
   | unterminatedSymbolString (hash : characterAt text position = some '#')
       (quote : characterAt text (position + 1) = some '\'')
       (unclosed : SingleQuotedUnclosed text (position + 2)) :
-      LexicalRefusal text position ⟨"lex.string.single-quoted", position + 1⟩
+      LexicalRefusal text position ⟨.singleQuotedString, position + 1⟩
   /-- `lex.string.double-quoted`: a double-quoted string that reaches the
   end unclosed; the one-character form never does. -/
   | unterminatedDoubleQuoted (quote : characterAt text position = some '"')
       (notOneCharacter : oneCharacterStringAt text position = false)
       (unclosed : DoubleQuotedUnclosed text (position + 1)) :
-      LexicalRefusal text position ⟨"lex.string.double-quoted", position⟩
+      LexicalRefusal text position ⟨.doubleQuotedString, position⟩
   /-- `lex.assignment-refused`: `:=`. -/
   | assignment (stands : standsAt text position [':', '='] = true) :
-      LexicalRefusal text position ⟨"lex.assignment-refused", position⟩
+      LexicalRefusal text position ⟨.assignment, position⟩
   /-- `lex.literal-array-refused`: `#(`, which the rule names rather than
   `lex.symbol`'s general refusal. -/
   | literalArray (stands : standsAt text position ['#', '('] = true) :
-      LexicalRefusal text position ⟨"lex.literal-array-refused", position⟩
+      LexicalRefusal text position ⟨.literalArray, position⟩
   /-- `lex.symbol`: a `#` that no symbol's form follows, `(` aside. -/
   | symbolExpected (hash : characterAt text position = some '#')
       (noForm : symbolFormBegins text (position + 1) = false)
       (noParenthesis : characterIs text (position + 1) (· == '(') = false) :
-      LexicalRefusal text position ⟨"lex.symbol", position⟩
+      LexicalRefusal text position ⟨.symbol, position⟩
 
 /-! ## The segmentation -/
 
@@ -646,19 +646,26 @@ inductive LexicalRefusal (text : String) : Nat → Refusal → Prop
 first refusal. -/
 -- spec: lex.longest-token
 inductive SegmentsFrom (text : String) : Nat → Option Piece → Except Refusal (List Piece) → Prop
-  /-- The sequence ends with an end-of-input token. -/
+  /-- `lex.longest-token`: the reading ends at the end of the text with
+  an end-of-input token, joined when a token stands directly before
+  it. -/
   | finish (ends : isEnd text position = true) :
       SegmentsFrom text position previous
         (.ok [.token ⟨.endOfInput, position, position, joins previous⟩])
-  /-- A lexeme, then the pieces after it. -/
+  /-- `lex.longest-token`: a lexeme, the longest piece at the position,
+  then the pieces after it. -/
   | read (lexeme : Lexeme text previous position piece next)
       (rest : SegmentsFrom text next (some piece) (.ok pieces)) :
       SegmentsFrom text position previous (.ok (piece :: pieces))
-  /-- A lexeme, then a refusal after it, which ends the reading. -/
+  /-- `lex.longest-token`: a lexeme, then a refusal after it, which ends
+  the reading. -/
   | readThenRefused (lexeme : Lexeme text previous position piece next)
       (rest : SegmentsFrom text next (some piece) (.error refused)) :
       SegmentsFrom text position previous (.error refused)
-  /-- A refusal ends the reading. -/
+  /-- A refusal, under the rule its `LexicalRefusal` names
+  (`lex.source`, `lex.comment.block`, `lex.string.single-quoted`,
+  `lex.string.double-quoted`, `lex.assignment-refused`,
+  `lex.literal-array-refused` or `lex.symbol`), ends the reading. -/
   | refuse (refusal : LexicalRefusal text position refused) :
       SegmentsFrom text position previous (.error refused)
 
@@ -667,9 +674,12 @@ longer than a source may be, read from its start otherwise. -/
 -- spec: lex.source
 -- spec: lex.longest-token
 inductive Segments (text : String) : Except Refusal (List Piece) → Prop
-  | tooLong (long : maximumSourceBytes < text.utf8ByteSize)
-      (refusal : LexicalRefusal text 0 ⟨"lex.source", 0⟩) :
-      Segments text (.error ⟨"lex.source", 0⟩)
+  /-- `lex.source`: a text past `u32` offsets is refused whole, at its
+  start. -/
+  | tooLong (long : maximumSourceBytes < text.utf8ByteSize) :
+      Segments text (.error ⟨.source, 0⟩)
+  /-- `lex.source` and `lex.longest-token`: a text within the bound is
+  read from its start. -/
   | read (within : text.utf8ByteSize ≤ maximumSourceBytes)
       (pieces : SegmentsFrom text 0 none result) :
       Segments text result

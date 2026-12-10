@@ -124,14 +124,66 @@ inductive Piece where
   | comment (start stop : Nat) (metadata : Bool)
   deriving DecidableEq, Repr
 
-/-- A text refused: the identifier of the book's rule that refuses it,
-`lex.assignment-refused` for example, and the byte offset at which the
-refusal stands. -/
+/-- The rules of the book the lexer refuses a text under, one
+constructor each, so that a refusal's rule is decided by its constructor
+and every case analysis over the rules is exhaustive. -/
+-- spec: lex.source
+-- spec: lex.comment.block
+-- spec: lex.string.single-quoted
+-- spec: lex.string.double-quoted
+-- spec: lex.assignment-refused
+-- spec: lex.literal-array-refused
+-- spec: lex.symbol
+inductive RefusalRule where
+  /-- `lex.source`: a character that begins nothing. -/
+  | source
+  /-- `lex.comment.block`: an unterminated comment. -/
+  | blockComment
+  /-- `lex.string.single-quoted`: an unterminated single-quoted
+  string. -/
+  | singleQuotedString
+  /-- `lex.string.double-quoted`: an unterminated double-quoted
+  string. -/
+  | doubleQuotedString
+  /-- `lex.assignment-refused`: `:=`. -/
+  | assignment
+  /-- `lex.literal-array-refused`: `#(`. -/
+  | literalArray
+  /-- `lex.symbol`: a `#` that no symbol's form follows. -/
+  | symbol
+  deriving DecidableEq, Repr
+
+/-- The book's identifier of a refusal's rule, the name `ns-syntax`
+reports a lexer diagnostic under. -/
+-- spec: lex.source
+-- spec: lex.comment.block
+-- spec: lex.string.single-quoted
+-- spec: lex.string.double-quoted
+-- spec: lex.assignment-refused
+-- spec: lex.literal-array-refused
+-- spec: lex.symbol
+def RefusalRule.identifier : RefusalRule → String
+  | .source => "lex.source"
+  | .blockComment => "lex.comment.block"
+  | .singleQuotedString => "lex.string.single-quoted"
+  | .doubleQuotedString => "lex.string.double-quoted"
+  | .assignment => "lex.assignment-refused"
+  | .literalArray => "lex.literal-array-refused"
+  | .symbol => "lex.symbol"
+
+/-- No two rules share an identifier, so a refusal's identifier names
+its rule. -/
+theorem RefusalRule.identifier_injective {rule other : RefusalRule}
+    (same : rule.identifier = other.identifier) : rule = other := by
+  cases rule <;> cases other <;> first | rfl | (simp [RefusalRule.identifier] at same)
+
+/-- A text refused: the book's rule that refuses it and the byte offset
+at which the refusal stands. -/
 -- spec: lex.source
 -- spec: lex.assignment-refused
 -- spec: lex.literal-array-refused
 structure Refusal where
-  rule : String
+  rule : RefusalRule
   position : Nat
   deriving DecidableEq, Repr
 

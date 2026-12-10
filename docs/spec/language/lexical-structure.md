@@ -45,7 +45,7 @@ the outer one does. Inside a block comment no other token is recognized,
 source unclosed is refused, `unterminated comment`.
 
 ```text
-blockComment → "(*" (blockComment | !"*)" any)* "*)"
+blockComment → "(*" (blockComment | !("*)" | "(*") any)* "*)"
 ```
 
 r[lex.comment.line]
@@ -154,7 +154,7 @@ character other than `|` follows it, and not the start of `///`: `|>` is a
 selector; otherwise it is the punctuation `|`.
 
 ```text
-binarySelector → !"||" ("-" | specialCharacter) (!"///" specialCharacter)*
+binarySelector → !("||" | "///") ("-" | specialCharacter) (!"///" specialCharacter)*
 ```
 
 r[lex.punctuation]
@@ -242,7 +242,9 @@ these follows is refused, `` expected symbol after `#` ``, a `#` before
 `///` among them: `#/// x` is a refused `#` and a comment. A `#'` whose
 string reaches the end of the source unclosed is refused as that string
 is, `unterminated string literal`, under
-[`lex.string.single-quoted`](#r-lex.string.single-quoted).
+[`lex.string.single-quoted`](#r-lex.string.single-quoted). A `#(` is
+refused under [`lex.literal-array-refused`](#r-lex.literal-array-refused),
+not as a `#` that no symbol follows.
 
 ```text
 symbol → "#" (singleQuotedString | keyword+ | identifier | binarySelector)

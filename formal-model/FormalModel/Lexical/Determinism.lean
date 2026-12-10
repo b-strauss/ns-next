@@ -589,20 +589,30 @@ theorem tokenStart_wordKind (text : String) (start stop : Nat) :
   simp only [List.find?]
   split <;> (try split) <;> (try split) <;> (try split) <;> rfl
 
-/-- Splits a membership of the punctuation list into its eighteen
-rows. -/
-syntax "punctuation_cases " ident : tactic
+/-- The rows of the punctuation list, as alternatives. -/
+theorem punctuation_rows {spelling : String} {kind : TokenKind}
+    (listed : (spelling, kind) ∈ punctuation) :
+    spelling = "(" ∧ kind = .leftParenthesis ∨ spelling = ")" ∧ kind = .rightParenthesis ∨
+    spelling = "[" ∧ kind = .leftBracket ∨ spelling = "]" ∧ kind = .rightBracket ∨
+    spelling = "{" ∧ kind = .leftBrace ∨ spelling = "}" ∧ kind = .rightBrace ∨
+    spelling = "^" ∧ kind = .caret ∨ spelling = "." ∧ kind = .dot ∨
+    spelling = ";" ∧ kind = .semicolon ∨ spelling = ":" ∧ kind = .colon ∨
+    spelling = "|" ∧ kind = .bar ∨ spelling = "||" ∧ kind = .doubleBar ∨
+    spelling = "=" ∧ kind = .equals ∨ spelling = "<" ∧ kind = .lessThan ∨
+    spelling = ">" ∧ kind = .greaterThan ∨ spelling = "::=" ∧ kind = .colonColonEquals ∨
+    spelling = "<:" ∧ kind = .mixinOperator ∨ spelling = "<-:" ∧ kind = .eventualSendOperator := by
+  simpa [punctuation] using listed
+
+/-- Splits a membership of the punctuation list into its eighteen rows,
+substituting each row's spelling and kind. -/
+syntax "punctuation_cases " term : tactic
 set_option hygiene false in
 macro_rules
   | `(tactic| punctuation_cases $listed) =>
-    `(tactic| (
-      simp only [_root_.FormalModel.Lexical.punctuation, List.mem_cons, Prod.mk.injEq,
-        List.not_mem_nil, or_false] at $listed:ident
-      rcases ($listed : _) with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
+    `(tactic| rcases _root_.FormalModel.Lexical.punctuation_rows $listed with
         ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
         ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ |
-        ⟨rfl, rfl⟩ <;>
-      (try simp only [String.reduceToList, String.length, Char.isValue] at *)))
+        ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩)
 
 /-- Decides a contradiction between facts about one character's
 classes by its code point. -/
@@ -642,6 +652,7 @@ theorem Candidate.first_character {text : String} {previous : Option Piece}
   | binarySelector selector _ _ => exact selector.first
   | punctuation listed stands _ =>
     punctuation_cases listed <;>
+      (try simp only [String.reduceToList, Char.isValue] at *) <;>
       exact ⟨_, standsAt_head stands, by simp [pieceStart, tokenStart]⟩
   | decimalNumber number => exact number.first
   | radixNumber number _ => exact number.first
@@ -652,20 +663,6 @@ theorem Candidate.first_character {text : String} {previous : Option Piece}
     | general opens _ _ => exact ⟨_, opens, by simp [pieceStart, tokenStart]⟩
   | symbol hash _ => exact ⟨_, hash, by simp [pieceStart, tokenStart]⟩
 
-/-- The rows of the punctuation list, as alternatives. -/
-theorem punctuation_rows {spelling : String} {kind : TokenKind}
-    (listed : (spelling, kind) ∈ punctuation) :
-    spelling = "(" ∧ kind = .leftParenthesis ∨ spelling = ")" ∧ kind = .rightParenthesis ∨
-    spelling = "[" ∧ kind = .leftBracket ∨ spelling = "]" ∧ kind = .rightBracket ∨
-    spelling = "{" ∧ kind = .leftBrace ∨ spelling = "}" ∧ kind = .rightBrace ∨
-    spelling = "^" ∧ kind = .caret ∨ spelling = "." ∧ kind = .dot ∨
-    spelling = ";" ∧ kind = .semicolon ∨ spelling = ":" ∧ kind = .colon ∨
-    spelling = "|" ∧ kind = .bar ∨ spelling = "||" ∧ kind = .doubleBar ∨
-    spelling = "=" ∧ kind = .equals ∨ spelling = "<" ∧ kind = .lessThan ∨
-    spelling = ">" ∧ kind = .greaterThan ∨ spelling = "::=" ∧ kind = .colonColonEquals ∨
-    spelling = "<:" ∧ kind = .mixinOperator ∨ spelling = "<-:" ∧ kind = .eventualSendOperator := by
-  simpa [punctuation] using listed
-
 /-- Two punctuation tokens over one span are one: no two spellings of
 the list have one length and one first character. -/
 theorem punctuation_same {text : String} {start : Nat} {spelling otherSpelling : String}
@@ -675,42 +672,8 @@ theorem punctuation_same {text : String} {start : Nat} {spelling otherSpelling :
     (otherStands : standsAt text start otherSpelling.toList = true)
     (same : start + spelling.toList.length = start + otherSpelling.toList.length) :
     kind = otherKind ∧ spelling = otherSpelling := by
-  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
-  rcases punctuation_rows otherListed with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
+  punctuation_cases listed <;>
+  punctuation_cases otherListed <;>
   simp only [String.reduceToList, List.length_cons, List.length_nil, Char.isValue] at stands otherStands same <;>
   first
     | exact ⟨rfl, rfl⟩
@@ -764,24 +727,7 @@ theorem BlockComment.not_punctuation {text : String} {start stop : Nat} {spellin
   have opens : standsAt text start commentOpening = true := by
     cases comment with
     | intro opens _ _ => exact opens
-  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
+  punctuation_cases listed <;>
   simp only [String.reduceToList, Char.isValue] at stands <;>
   first
     | (simp [punctuationGivesWay, opens] at notGivingWay; done)
@@ -799,24 +745,7 @@ theorem LineComment.not_punctuation {text : String} {start stop : Nat} {spelling
     {kind : TokenKind} (comment : LineComment text start stop)
     (listed : (spelling, kind) ∈ punctuation) (stands : standsAt text start spelling.toList = true) :
     False := by
-  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
+  punctuation_cases listed <;>
   simp only [String.reduceToList, Char.isValue] at stands <;>
   (have := same_character comment.first (standsAt_head stands); simp at this)
 
@@ -838,24 +767,7 @@ theorem BinarySelector.not_punctuation {text : String} {start stop : Nat} {chara
   cases selector with
   | intro selectorFirst begins _ noBars rest =>
     cases same_character first selectorFirst
-    rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
+    punctuation_cases listed <;>
     simp only [String.reduceToList, List.length_cons, List.length_nil, Char.isValue] at stands same <;>
     have atFirst := same_character first (standsAt_head stands) <;>
     subst atFirst <;>
@@ -905,24 +817,7 @@ theorem Candidate.same_span {text : String} {previous : Option Piece} {start sto
        have := same_character atFirst (LineComment.first ‹_›)
        character_classes)
     | (exfalso
-       rcases punctuation_rows ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
+       punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› <;>
        character_classes)
 
 /-- Two lexemes at one position are one: the maximal munch premise makes
@@ -943,21 +838,20 @@ theorem Lexeme.deterministic {text : String} {previous : Option Piece} {start st
 
 /-- The characters a refusal at `position` may stand on, by its rule. -/
 def refusalStart (refused : Refusal) (position : Nat) (character : Char) : Bool :=
-  if refused.rule == "lex.source" then !beginsSomething character
-  else if refused.rule == "lex.comment.block" then character == '('
-  else if refused.rule == "lex.string.single-quoted" then
+  match refused.rule with
+  | .source => !beginsSomething character
+  | .blockComment => character == '('
+  | .singleQuotedString =>
     if refused.position == position then character == '\'' else character == '#'
-  else if refused.rule == "lex.string.double-quoted" then character == '"'
-  else if refused.rule == "lex.assignment-refused" then character == ':'
-  else character == '#'
+  | .doubleQuotedString => character == '"'
+  | .assignment => character == ':'
+  | .literalArray | .symbol => character == '#'
 
 theorem LexicalRefusal.first_character {text : String} {position : Nat} {refused : Refusal}
-    (within : text.utf8ByteSize ≤ maximumSourceBytes)
     (refusal : LexicalRefusal text position refused) :
     ∃ character, characterAt text position = some character ∧
       refusalStart refused position character = true := by
   cases refusal with
-  | sourceTooLong long => exact absurd within (Nat.not_le.mpr long)
   | unexpectedCharacter first unexpected =>
     exact ⟨_, first, by simp [refusalStart, unexpected]⟩
   | unterminatedComment opens _ =>
@@ -1004,11 +898,10 @@ macro_rules
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
 theorem LexicalRefusal.deterministic {text : String} {position : Nat} {refused other : Refusal}
-    (within : text.utf8ByteSize ≤ maximumSourceBytes)
     (first : LexicalRefusal text position refused) (second : LexicalRefusal text position other) :
     refused = other := by
-  obtain ⟨character, atFirst, firstClass⟩ := first.first_character within
-  obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character within
+  obtain ⟨character, atFirst, firstClass⟩ := first.first_character
+  obtain ⟨otherCharacter, atSecond, secondClass⟩ := second.first_character
   cases same_character atFirst atSecond
   cases first <;> cases second
   all_goals first
@@ -1073,24 +966,7 @@ theorem punctuation_not_assignment {text : String} {start : Nat} {spelling : Str
     (stands : standsAt text start spelling.toList = true)
     (notGivingWay : punctuationGivesWay text start spelling = false)
     (assignment : standsAt text start [':', '='] = true) : False := by
-  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
+  punctuation_cases listed <;>
   simp only [String.reduceToList, Char.isValue] at stands <;>
   first
     | (simp [punctuationGivesWay, assignment] at notGivingWay; done)
@@ -1104,24 +980,7 @@ theorem punctuation_not_unterminatedComment {text : String} {start : Nat} {spell
     (stands : standsAt text start spelling.toList = true)
     (notGivingWay : punctuationGivesWay text start spelling = false)
     (opens : standsAt text start commentOpening = true) : False := by
-  rcases punctuation_rows listed with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
+  punctuation_cases listed <;>
   simp only [String.reduceToList, Char.isValue] at stands <;>
   first
     | (simp [punctuationGivesWay, opens] at notGivingWay; done)
@@ -1148,34 +1007,17 @@ where no production derives a piece. -/
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
 theorem Candidate.not_refused {text : String} {previous : Option Piece} {start stop : Nat}
-    {piece : Piece} {refused : Refusal} (within : text.utf8ByteSize ≤ maximumSourceBytes)
+    {piece : Piece} {refused : Refusal}
     (candidate : Candidate text previous start piece stop)
     (refusal : LexicalRefusal text start refused) : False := by
   obtain ⟨character, atFirst, firstClass⟩ := candidate.first_character
-  obtain ⟨otherCharacter, atSecond, secondClass⟩ := refusal.first_character within
+  obtain ⟨otherCharacter, atSecond, secondClass⟩ := refusal.first_character
   cases same_character atFirst atSecond
   cases refusal <;> cases candidate
   all_goals first
     | omega
     | refusal_classes
-    | (rcases punctuation_rows ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› with ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ |
-      ⟨rfl, rfl⟩ <;>
+    | (punctuation_cases ‹(_, _) ∈ _root_.FormalModel.Lexical.punctuation› <;>
        refusal_classes)
     | exact BlockComment.not_unclosed ‹_› ‹_›
     | exact punctuation_not_unterminatedComment ‹_› ‹_› ‹_› ‹_›
@@ -1189,11 +1031,11 @@ theorem Candidate.not_refused {text : String} {previous : Option Piece} {start s
     | (have := same_character atFirst (LineComment.first ‹_›); refusal_classes)
 
 theorem Lexeme.not_refused {text : String} {previous : Option Piece} {start stop : Nat}
-    {piece : Piece} {refused : Refusal} (within : text.utf8ByteSize ≤ maximumSourceBytes)
+    {piece : Piece} {refused : Refusal}
     (lexeme : Lexeme text previous start piece stop)
     (refusal : LexicalRefusal text start refused) : False := by
   cases lexeme with
-  | longest candidate _ => exact candidate.not_refused within refusal
+  | longest candidate _ => exact candidate.not_refused refusal
 
 /-! ## The segmentation -/
 
@@ -1207,15 +1049,14 @@ theorem Lexeme.not_at_end {text : String} {previous : Option Piece} {position ne
     cases atFirst
 
 theorem LexicalRefusal.not_at_end {text : String} {position : Nat} {refused : Refusal}
-    (within : text.utf8ByteSize ≤ maximumSourceBytes) (ends : isEnd text position = true)
+    (ends : isEnd text position = true)
     (refusal : LexicalRefusal text position refused) : False := by
-  obtain ⟨_, atFirst, _⟩ := refusal.first_character within
+  obtain ⟨_, atFirst, _⟩ := refusal.first_character
   rw [isEnd_no_character ends] at atFirst
   cases atFirst
 
 theorem SegmentsFrom.unique {text : String} {position : Nat} {previous : Option Piece}
     {result other : Except Refusal (List Piece)}
-    (within : text.utf8ByteSize ≤ maximumSourceBytes)
     (first : SegmentsFrom text position previous result)
     (second : SegmentsFrom text position previous other) : result = other := by
   induction first generalizing other with
@@ -1224,7 +1065,7 @@ theorem SegmentsFrom.unique {text : String} {position : Nat} {previous : Option 
     | finish => rfl
     | read lexeme _ => exact (Lexeme.not_at_end ends lexeme).elim
     | readThenRefused lexeme _ => exact (Lexeme.not_at_end ends lexeme).elim
-    | refuse refusal => exact (LexicalRefusal.not_at_end within ends refusal).elim
+    | refuse refusal => exact (LexicalRefusal.not_at_end ends refusal).elim
   | read lexeme _ inductionHypothesis =>
     cases second with
     | finish ends => exact (Lexeme.not_at_end ends lexeme).elim
@@ -1239,7 +1080,7 @@ theorem SegmentsFrom.unique {text : String} {position : Nat} {previous : Option 
       subst samePiece
       subst sameNext
       cases inductionHypothesis otherRest
-    | refuse refusal => exact (lexeme.not_refused within refusal).elim
+    | refuse refusal => exact (lexeme.not_refused refusal).elim
   | readThenRefused lexeme _ inductionHypothesis =>
     cases second with
     | finish ends => exact (Lexeme.not_at_end ends lexeme).elim
@@ -1253,13 +1094,13 @@ theorem SegmentsFrom.unique {text : String} {position : Nat} {previous : Option 
       subst samePiece
       subst sameNext
       exact inductionHypothesis otherRest
-    | refuse refusal => exact (lexeme.not_refused within refusal).elim
+    | refuse refusal => exact (lexeme.not_refused refusal).elim
   | refuse refusal =>
     cases second with
-    | finish ends => exact (LexicalRefusal.not_at_end within ends refusal).elim
-    | read lexeme _ => exact (lexeme.not_refused within refusal).elim
-    | readThenRefused lexeme _ => exact (lexeme.not_refused within refusal).elim
-    | refuse otherRefusal => rw [refusal.deterministic within otherRefusal]
+    | finish ends => exact (LexicalRefusal.not_at_end ends refusal).elim
+    | read lexeme _ => exact (lexeme.not_refused refusal).elim
+    | readThenRefused lexeme _ => exact (lexeme.not_refused refusal).elim
+    | refuse otherRefusal => rw [refusal.deterministic otherRefusal]
 
 /-- A text has one segmentation: its pieces, or the one refusal that
 ends them. -/
@@ -1268,13 +1109,123 @@ ends them. -/
 theorem Segments.unique {text : String} {result other : Except Refusal (List Piece)}
     (first : Segments text result) (second : Segments text other) : result = other := by
   cases first with
-  | tooLong long _ =>
+  | tooLong long =>
     cases second with
     | tooLong => rfl
     | read within _ => exact absurd within (Nat.not_le.mpr long)
   | read within pieces =>
     cases second with
-    | tooLong long _ => exact absurd within (Nat.not_le.mpr long)
-    | read _ otherPieces => exact pieces.unique within otherPieces
+    | tooLong long => exact absurd within (Nat.not_le.mpr long)
+    | read _ otherPieces => exact pieces.unique otherPieces
+
+/-! ## Every lexeme advances -/
+
+theorem SingleQuotedRest.longer {text : String} {position stop : Nat}
+    (rest : SingleQuotedRest text position stop) : position < stop := by
+  induction rest with
+  | close => omega
+  | doubled _ _ inductionHypothesis => omega
+  | character _ _ _ inductionHypothesis => omega
+
+theorem DoubleQuotedRest.longer {text : String} {position stop : Nat}
+    (rest : DoubleQuotedRest text position stop) : position < stop := by
+  induction rest with
+  | close => omega
+  | character _ _ _ inductionHypothesis => omega
+
+theorem CommentItems.monotone {text : String} {position stop : Nat}
+    (items : CommentItems text position stop) : position ≤ stop := by
+  induction items with
+  | empty => exact Nat.le_refl _
+  | nested _ _ _ _ innerHypothesis restHypothesis => omega
+  | character _ _ _ _ inductionHypothesis => omega
+
+theorem Identifier.longer {text : String} {start stop : Nat} (name : Identifier text start stop) :
+    start < stop := by
+  cases name with
+  | intro _ _ rest =>
+    have := rest.monotone
+    have := Char.utf8Size_pos ‹Char›
+    omega
+
+theorem Keyword.longer {text : String} {start stop : Nat} (keyword : Keyword text start stop) :
+    start < stop := by
+  cases keyword with
+  | intro name _ _ => have := name.longer; omega
+
+theorem Keywords.longer {text : String} {start stop : Nat} (keywords : Keywords text start stop) :
+    start < stop := by
+  induction keywords with
+  | one keyword => exact keyword.longer
+  | more keyword _ inductionHypothesis => have := keyword.longer; omega
+
+theorem BinarySelector.longer {text : String} {start stop : Nat}
+    (selector : BinarySelector text start stop) : start < stop := by
+  cases selector with
+  | intro _ _ _ _ rest => have := rest.monotone; omega
+
+theorem DecimalNumber.longer {text : String} {start stop : Nat}
+    (number : DecimalNumber text start stop) : start < stop := by
+  cases number with
+  | intro digits fraction exponent =>
+    have := digits.longer
+    have := fraction.monotone
+    have := exponent.monotone
+    omega
+
+theorem RadixNumber.longer {text : String} {start stop : Nat}
+    (number : RadixNumber text start stop) : start < stop := by
+  cases number with
+  | intro radix _ sign digits fraction exponent =>
+    have := radix.longer
+    have := digits.longer
+    have := fraction.monotone
+    have := exponent.monotone
+    cases sign <;> omega
+
+theorem SymbolBody.longer {text : String} {start stop : Nat} (body : SymbolBody text start stop) :
+    start < stop := by
+  cases body with
+  | string _ rest => have := rest.longer; omega
+  | keywords keywords => exact keywords.longer
+  | identifier name => exact name.longer
+  | selector selector => exact selector.longer
+
+/-- Every candidate covers at least one byte. -/
+theorem Candidate.longer {text : String} {previous : Option Piece} {start stop : Nat}
+    {piece : Piece} (candidate : Candidate text previous start piece stop) : start < stop := by
+  cases candidate with
+  | whitespace run => exact run.longer
+  | blockComment comment =>
+    cases comment with
+    | intro _ items _ => have := items.monotone; omega
+  | lineComment comment =>
+    cases comment with
+    | intro _ body => have := body.monotone; omega
+  | identifier name => exact name.longer
+  | keyword keyword => exact keyword.longer
+  | setterKeyword keyword =>
+    cases keyword with
+    | intro name _ _ => have := name.longer; omega
+  | binarySelector selector _ _ => exact selector.longer
+  | punctuation listed _ _ =>
+    punctuation_cases listed <;> simp only [String.reduceToList, List.length_cons] <;> omega
+  | decimalNumber number => exact number.longer
+  | radixNumber number _ => exact number.longer
+  | singleQuotedString _ rest => have := rest.longer; omega
+  | doubleQuotedString string =>
+    cases string with
+    | oneCharacter => omega
+    | general _ _ rest => have := rest.longer; omega
+  | symbol _ body => have := body.longer; omega
+
+/-- Every lexeme advances: a reading from a position goes on from a
+later one, so the segmentation of a text is read in at most as many
+steps as the text has bytes. -/
+-- spec: lex.longest-token
+theorem Lexeme.advances {text : String} {previous : Option Piece} {start stop : Nat}
+    {piece : Piece} (lexeme : Lexeme text previous start piece stop) : start < stop := by
+  cases lexeme with
+  | longest candidate _ => exact candidate.longer
 
 end FormalModel.Lexical
