@@ -128,6 +128,14 @@ val DEBUG_PROCESS_TEST = "io.github.bstrauss.newspeak.debugger.NewspeakDebugProc
 val BREAKPOINT_TYPES_TEST = "io.github.bstrauss.newspeak.debugger.NewspeakBreakpointTypesTest"
 val TRACED_RUN_END_TO_END_TEST = "io.github.bstrauss.newspeak.devtool.TracedRunEndToEndTest"
 
+// The generated lexer inputs are read from the checkout by
+// `LexerComparisonTest`, never as classpath resources: copied, their
+// 25,440 files would join the classpath of every test task, so that a
+// change to the set reran the tests that cannot read it.
+tasks.processTestResources {
+    exclude("generated-lexer-inputs/**")
+}
+
 // A failing test's whole exception, its message and stack, in the build's
 // output: a CI log is all a failure on another platform leaves.
 tasks.withType<Test>().configureEach {
