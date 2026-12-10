@@ -28,7 +28,7 @@ fn tracked_sources_outside_the_corpus(root: &Path) -> Vec<String> {
     let listing = String::from_utf8(output.stdout).expect("file names are UTF-8");
     listing
         .lines()
-        .filter(|name| !name.starts_with("corpus/") && !name.starts_with("formal-model/"))
+        .filter(|name| !name.starts_with("corpus/") && !name.starts_with("formal-model/fixtures/"))
         .map(str::to_string)
         .collect()
 }

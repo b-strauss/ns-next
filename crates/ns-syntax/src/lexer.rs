@@ -499,7 +499,7 @@ impl<'a> Lexer<'a> {
             // refused `:=`, `#at::` is `#at`, `:` and `:`. A further keyword
             // is an identifier first, so it begins with a letter or `_`:
             // `#at:1x:` is `#at:`, `1` and `x:`.
-            Some(byte) if byte == b'_' || byte.is_ascii_alphabetic() => {
+            Some(byte) if starts_identifier(byte) => {
                 self.eat_word();
                 while self.keyword_colon_at(0) {
                     self.position += 1;
