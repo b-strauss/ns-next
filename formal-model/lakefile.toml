@@ -3,7 +3,7 @@
 # `lake-manifest.json`; each is raised in a commit of its own, Batteries
 # and Plausible at the tags made for that toolchain.
 name = "formal-model"
-defaultTargets = ["FormalModel", "check-axioms", "lex-file"]
+defaultTargets = ["FormalModel", "check-axioms", "lex-file", "lexer-differential"]
 
 [[require]]
 name = "batteries"
@@ -37,4 +37,14 @@ leanOptions = { warningAsError = true }
 [[lean_exe]]
 name = "lex-file"
 root = "LexFile"
+leanOptions = { warningAsError = true }
+
+# The differential run (`docs/design/formal-model.md`, "The differential
+# run"): `lake exe lexer-differential <dump.jsonl>` holds `ns-syntax`'s
+# lexer, through the lines `ns-next-analyzer dump-tokens` prints, to the
+# compiled `lex`. A default target, so that the gate's `lake build`
+# compiles it.
+[[lean_exe]]
+name = "lexer-differential"
+root = "Differential.Lexer"
 leanOptions = { warningAsError = true }

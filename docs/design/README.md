@@ -486,7 +486,11 @@ depends on an axiom beyond `propext`, `Classical.choice` and
 `Quot.sound` -- a `sorry` or a `native_decide` among them ([formal-model.md](formal-model.md), "Trust") --
 and then the compiled lexer, `lake exe lex-file`, over a comment nested
 10,000 deep and an identifier of one mebibyte, its pieces checked
-(`xtask/src/long_inputs.rs`); the commit
+(`xtask/src/long_inputs.rs`), and the lexer's differential run, which
+holds `ns-syntax`'s lexer to the proved one over every source of the
+corpus, the goldens, the core library and the benchmarks
+([formal-model.md](formal-model.md), "The differential run";
+`xtask/src/lexer_differential.rs`); the commit
 group needs no Lean, so it is a group of its own, run at a commit
 touching the model or what it is held to. The stress modes run the suite again, each with one of the
 runtime's own stress switches set, and the stress gate runs it once more

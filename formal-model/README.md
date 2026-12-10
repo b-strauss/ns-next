@@ -19,7 +19,11 @@ directory:
   the model declares, whatever its namespace and `private` ones
   included, that depends on an axiom other than `propext`,
   `Classical.choice` and `Quot.sound` -- a `sorry` the build let through
-  or a `native_decide` among them.
+  or a `native_decide` among them;
+- `lake exe lex-file` over two long texts, and the differential run,
+  `ns-next-analyzer dump-tokens` over every source compared by
+  `lexer-differential`, both from the repository's root
+  (`xtask/src/long_inputs.rs`, `xtask/src/lexer_differential.rs`).
 
 ## The layout
 
@@ -31,6 +35,12 @@ directory:
   and the lexer `lex` (`Lexer.lean`), proved to compute the one
   segmentation (`LexerProofs.lean`).
 - `CheckAxioms.lean`, the trust check.
+- `FormalModel/Lexical/Projection.lean`, the projection of the model's
+  pieces onto `ns-syntax`'s tokens, proved to hide no token, and
+  `lexReading`, `lex` with the pieces before a refusal kept.
+- `Differential/Lexer.lean`, `lake exe lexer-differential <dump.jsonl>`:
+  the differential run, which compares `ns-next-analyzer dump-tokens`'
+  documents with the compiled `lex` and fails on any disagreement.
 - `LexFile.lean`, `lake exe lex-file <path>`: the lexer compiled, which
   prints the pieces of a file one a line -- `token <kind> <start>
   <stop> joined|alone`, `whitespace <start> <stop>`, `comment <start>

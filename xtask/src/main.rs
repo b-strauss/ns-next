@@ -25,6 +25,7 @@
 mod archive;
 mod codegen;
 mod issues;
+mod lexer_differential;
 mod long_inputs;
 mod mcp;
 mod references;
@@ -59,7 +60,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
-  lean                 the formal model: its proofs built (lake build), then every theorem held to the standard axioms (lake exe check-axioms)
+  lean                 the formal model: its proofs built (lake build), then every theorem held to the standard axioms (lake exe check-axioms), then the compiled lexer over long inputs and against ns-syntax's over every source
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
@@ -595,6 +596,10 @@ enum Part {
     /// the long texts `long_inputs.rs` writes and its pieces checked, so
     /// that a lexer that recurses as deep as its input fails the gate.
     LongInputs,
+    /// The lexer's differential run (`lexer_differential.rs`): every
+    /// source of the repository lexed by `ns-syntax` and by the formal
+    /// model's compiled lexer, and compared.
+    LexerDifferential,
 }
 
 /// `cargo xtask shipped-code`, run as a fresh process built in a target
@@ -752,13 +757,15 @@ fn group(name: &str) -> Option<Vec<Part>> {
         ]),
         "codegen" => vec![Part::Codegen],
         // The proofs first, then the trust check over what they built,
-        // then the compiled lexer over the long inputs.
+        // then the compiled lexer over the long inputs and against
+        // `ns-syntax`'s over every source.
         "lean" => vec![
             Part::Steps(vec![
                 Step::lake("lean build", &["build"]),
                 Step::lake("axiom check", &["exe", "check-axioms"]),
             ]),
             Part::LongInputs,
+            Part::LexerDifferential,
         ],
         "plugin-verification" => steps(vec![Step::gradle(
             "plugin verification",
@@ -1013,6 +1020,7 @@ fn main() -> ExitCode {
             Part::Spec => run_spec(&root, &mut times),
             Part::Issues => run_issues(&root, &mut times),
             Part::LongInputs => run_long_inputs(&root, &mut times),
+            Part::LexerDifferential => run_lexer_differential(&root, &mut times),
             Part::ExtractArchive(file) => run_extraction(&root, file, &mut times),
         };
         if let Err(failure) = outcome {
@@ -1245,6 +1253,7 @@ fn part_labels(part: &Part) -> Vec<String> {
         Part::Spec => vec!["spec book".to_string()],
         Part::Issues => vec!["issues".to_string()],
         Part::LongInputs => vec!["long inputs".to_string()],
+        Part::LexerDifferential => vec!["lexer differential".to_string()],
         Part::ExtractArchive(_) => vec!["extract the archive".to_string()],
     }
 }
@@ -1419,7 +1428,11 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
                     .collect::<Result<_, _>>()?,
             )),
             Part::StressSuites(..) | Part::ExtractArchive(_) | Part::Issues => converted.push(part),
-            Part::RecordedSuite | Part::Codegen | Part::Spec | Part::LongInputs => {
+            Part::RecordedSuite
+            | Part::Codegen
+            | Part::Spec
+            | Part::LongInputs
+            | Part::LexerDifferential => {
                 return Err(format!(
                     "`{}` builds, and a gate run from an archive builds nothing",
                     part_labels(&part).join(", ")
@@ -1484,6 +1497,19 @@ fn run_long_inputs(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(
     let started = Instant::now();
     let outcome = long_inputs::check(root, &root.join(FORMAL_MODEL));
     times.push(("long inputs".to_string(), started.elapsed()));
+    outcome
+}
+
+/// The lexer's differential run (`lexer_differential.rs`), timed as a
+/// step is.
+fn run_lexer_differential(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+    println!(
+        "
+==> lexer differential"
+    );
+    let started = Instant::now();
+    let outcome = lexer_differential::check(root, &root.join(FORMAL_MODEL));
+    times.push(("lexer differential".to_string(), started.elapsed()));
     outcome
 }
 
@@ -1647,6 +1673,7 @@ mod tests {
                 | Part::Spec
                 | Part::Issues
                 | Part::LongInputs
+                | Part::LexerDifferential
                 | Part::ExtractArchive(_) => None,
             })
             .flatten()
@@ -1794,13 +1821,19 @@ mod tests {
 
     /// The formal model's group builds the proofs, then checks their
     /// axioms, both in the model's directory, then runs the compiled lexer
-    /// over the long inputs, and is no part of a batch's end: a commit
-    /// touching the model runs it, as `analyzer` and `memory`.
+    /// over the long inputs and against `ns-syntax`'s over every source,
+    /// and is no part of a batch's end: a commit touching the model runs
+    /// it, as `analyzer` and `memory`.
     #[test]
     fn the_lean_group_builds_the_proofs_checks_their_axioms_and_lexes_long_inputs() {
         let mut parts = group("lean").expect("a group");
-        let [Part::Steps(steps), Part::LongInputs] = parts.as_slice() else {
-            panic!("lean is one run of steps, then the long inputs");
+        let [
+            Part::Steps(steps),
+            Part::LongInputs,
+            Part::LexerDifferential,
+        ] = parts.as_slice()
+        else {
+            panic!("lean is one run of steps, then the long inputs, then the differential run");
         };
         assert!(steps.iter().all(|step| step.program == Program::Lake));
         let arguments: Vec<&[String]> = steps.iter().map(|step| &step.arguments[..]).collect();
@@ -1815,18 +1848,24 @@ mod tests {
         place_shipped_code(&mut parts);
         assert_eq!(
             labels_of(&parts),
-            ["shipped code", "lean build", "axiom check", "long inputs"]
+            [
+                "shipped code",
+                "lean build",
+                "axiom check",
+                "long inputs",
+                "lexer differential"
+            ]
         );
         let kept = only(parts.clone(), "axiom check").expect("a step of the group");
         assert_eq!(labels_of(&kept), ["shipped code", "axiom check"]);
-        let kept = only(parts, "long inputs").expect("a part of the group");
+        let kept = only(parts.clone(), "long inputs").expect("a part of the group");
         assert_eq!(labels_of(&kept), ["shipped code", "long inputs"]);
+        let kept = only(parts, "lexer differential").expect("a part of the group");
+        assert_eq!(labels_of(&kept), ["shipped code", "lexer differential"]);
         let batch = labels_of(&group("end-of-batch").expect("a group"));
-        assert!(
-            !batch
-                .iter()
-                .any(|label| label == "lean build" || label == "long inputs")
-        );
+        assert!(!batch.iter().any(|label| {
+            label == "lean build" || label == "long inputs" || label == "lexer differential"
+        }));
     }
 
     /// The end of a batch runs no Docker group: `linux` and `aarch64` run

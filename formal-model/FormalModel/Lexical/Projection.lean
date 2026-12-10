@@ -1,0 +1,473 @@
+import FormalModel.Lexical.LexerProofs
+
+/-!
+# The projection onto `ns-syntax`'s tokens
+
+The differential run (`Differential/Lexer.lean`) holds `ns-syntax`'s
+lexer to `lex` over every source of the repository. The two answer in
+different vocabularies: the model keeps whitespace and comments as
+pieces, has a kind for each kind of number and of string, and reads a
+number's sign as a `-` token joined to it (`lex.number.sign`), where
+`ns-syntax` drops whitespace and comments, has one kind of number and of
+string, and reads a `-` directly followed by a digit as part of the
+number. `projectToRust` maps the model's pieces into `ns-syntax`'s
+tokens, and the theorems below say that it hides nothing: every model
+kind has its one `ns-syntax` kind and every `ns-syntax` kind is reached
+(`TokenKind.toRust`), and the projected tokens cover exactly the bytes
+the model's tokens cover (`projectToRust_covers`), so a token the model
+reads and `ns-syntax` does not, or the other way round, shows as a
+difference in the tokens compared.
+
+`lex` drops the pieces before a refusal, as the segmentation does, while
+`ns-syntax` keeps the tokens before its first diagnostic; the run
+compares those too, so `lexReading` reads a text as `lex` does but keeps
+them, and `lexReading_result` proves that it answers what `lex` answers.
+-/
+
+namespace FormalModel.Lexical
+
+/-! ## `ns-syntax`'s token kinds -/
+
+/-- `ns-syntax`'s token kinds (`crates/ns-syntax/src/token.rs`), one
+constructor each. The four words with tokens of their own are named
+after their words, which Lean reserves. -/
+inductive RustTokenKind where
+  | identifier
+  | keyword
+  | setterKeyword
+  | binarySelector
+  | classWord
+  | privateWord
+  | publicWord
+  | protectedWord
+  | leftParenthesis
+  | rightParenthesis
+  | leftBracket
+  | rightBracket
+  | leftBrace
+  | rightBrace
+  | bar
+  | doubleBar
+  | caret
+  | dot
+  | semicolon
+  | colon
+  | equals
+  | colonColonEquals
+  | lessThan
+  | greaterThan
+  | mixinOperator
+  | eventualSendOperator
+  | number
+  | string
+  | symbol
+  | endOfInput
+  deriving DecidableEq, Repr
+
+/-- The name `ns-syntax` gives a kind, as its token dump spells it
+(`format!("{:?}", kind)` in `crates/ns-analyzer/src/token_dump.rs`), so
+that a kind the dump names is read back by its name. -/
+def RustTokenKind.name : RustTokenKind → String
+  | .identifier => "Identifier"
+  | .keyword => "Keyword"
+  | .setterKeyword => "SetterKeyword"
+  | .binarySelector => "BinarySelector"
+  | .classWord => "Class"
+  | .privateWord => "Private"
+  | .publicWord => "Public"
+  | .protectedWord => "Protected"
+  | .leftParenthesis => "LeftParenthesis"
+  | .rightParenthesis => "RightParenthesis"
+  | .leftBracket => "LeftBracket"
+  | .rightBracket => "RightBracket"
+  | .leftBrace => "LeftBrace"
+  | .rightBrace => "RightBrace"
+  | .bar => "Bar"
+  | .doubleBar => "DoubleBar"
+  | .caret => "Caret"
+  | .dot => "Dot"
+  | .semicolon => "Semicolon"
+  | .colon => "Colon"
+  | .equals => "Equals"
+  | .colonColonEquals => "ColonColonEquals"
+  | .lessThan => "LessThan"
+  | .greaterThan => "GreaterThan"
+  | .mixinOperator => "MixinOperator"
+  | .eventualSendOperator => "EventualSendOperator"
+  | .number => "Number"
+  | .string => "String"
+  | .symbol => "Symbol"
+  | .endOfInput => "EndOfInput"
+
+/-- No two kinds share a name, so a name the dump prints names one
+kind. -/
+theorem RustTokenKind.name_injective {kind other : RustTokenKind} (same : kind.name = other.name) :
+    kind = other := by
+  cases kind <;> cases other <;> first | rfl | (simp [RustTokenKind.name] at same)
+
+/-! ## The table of kinds -/
+
+/-- The `ns-syntax` kind of a model kind: the same kind, but that the
+two kinds of number are one `Number` and the two kinds of string one
+`String`. A total function, so that no kind is left unmapped. -/
+-- spec: lex.number
+-- spec: lex.number.radix
+-- spec: lex.string.single-quoted
+-- spec: lex.string.double-quoted
+def TokenKind.toRust : TokenKind → RustTokenKind
+  | .identifier => .identifier
+  | .keyword => .keyword
+  | .setterKeyword => .setterKeyword
+  | .binarySelector => .binarySelector
+  | .classWord => .classWord
+  | .publicWord => .publicWord
+  | .protectedWord => .protectedWord
+  | .privateWord => .privateWord
+  | .leftParenthesis => .leftParenthesis
+  | .rightParenthesis => .rightParenthesis
+  | .leftBracket => .leftBracket
+  | .rightBracket => .rightBracket
+  | .leftBrace => .leftBrace
+  | .rightBrace => .rightBrace
+  | .caret => .caret
+  | .dot => .dot
+  | .semicolon => .semicolon
+  | .colon => .colon
+  | .bar => .bar
+  | .doubleBar => .doubleBar
+  | .equals => .equals
+  | .lessThan => .lessThan
+  | .greaterThan => .greaterThan
+  | .colonColonEquals => .colonColonEquals
+  | .mixinOperator => .mixinOperator
+  | .eventualSendOperator => .eventualSendOperator
+  | .decimalNumber => .number
+  | .radixNumber => .number
+  | .singleQuotedString => .string
+  | .doubleQuotedString => .string
+  | .symbol => .symbol
+  | .endOfInput => .endOfInput
+
+/-- The table of kinds, every model kind once with its `ns-syntax` kind,
+in `TokenKind`'s order: the rows a reader checks against `token.rs`. -/
+def kindTable : List (TokenKind × RustTokenKind) :=
+  [(.identifier, .identifier), (.keyword, .keyword), (.setterKeyword, .setterKeyword),
+    (.binarySelector, .binarySelector), (.classWord, .classWord), (.publicWord, .publicWord),
+    (.protectedWord, .protectedWord), (.privateWord, .privateWord),
+    (.leftParenthesis, .leftParenthesis), (.rightParenthesis, .rightParenthesis),
+    (.leftBracket, .leftBracket), (.rightBracket, .rightBracket), (.leftBrace, .leftBrace),
+    (.rightBrace, .rightBrace), (.caret, .caret), (.dot, .dot), (.semicolon, .semicolon),
+    (.colon, .colon), (.bar, .bar), (.doubleBar, .doubleBar), (.equals, .equals),
+    (.lessThan, .lessThan), (.greaterThan, .greaterThan),
+    (.colonColonEquals, .colonColonEquals), (.mixinOperator, .mixinOperator),
+    (.eventualSendOperator, .eventualSendOperator), (.decimalNumber, .number),
+    (.radixNumber, .number), (.singleQuotedString, .string), (.doubleQuotedString, .string),
+    (.symbol, .symbol), (.endOfInput, .endOfInput)]
+
+/-- Every row of the table is the function's: the projection maps each
+model kind as the table says, and the table names every model kind. -/
+theorem kindTable_is_toRust (kind : TokenKind) : kindTable.lookup kind = some kind.toRust := by
+  cases kind <;> rfl
+
+/-- The table has one row a model kind, none twice, so its rows are all
+of it. -/
+theorem kindTable_rows_are_every_kind_once :
+    kindTable.length = 32 ∧ (kindTable.map Prod.fst).Nodup := by
+  decide
+
+/-- Every `ns-syntax` kind is some model kind's, so the projection can
+answer every token `ns-syntax` emits. -/
+theorem TokenKind.toRust_reaches_every_kind (rustKind : RustTokenKind) :
+    ∃ kind : TokenKind, kind.toRust = rustKind := by
+  cases rustKind
+  case identifier => exact ⟨.identifier, rfl⟩
+  case keyword => exact ⟨.keyword, rfl⟩
+  case setterKeyword => exact ⟨.setterKeyword, rfl⟩
+  case binarySelector => exact ⟨.binarySelector, rfl⟩
+  case classWord => exact ⟨.classWord, rfl⟩
+  case privateWord => exact ⟨.privateWord, rfl⟩
+  case publicWord => exact ⟨.publicWord, rfl⟩
+  case protectedWord => exact ⟨.protectedWord, rfl⟩
+  case leftParenthesis => exact ⟨.leftParenthesis, rfl⟩
+  case rightParenthesis => exact ⟨.rightParenthesis, rfl⟩
+  case leftBracket => exact ⟨.leftBracket, rfl⟩
+  case rightBracket => exact ⟨.rightBracket, rfl⟩
+  case leftBrace => exact ⟨.leftBrace, rfl⟩
+  case rightBrace => exact ⟨.rightBrace, rfl⟩
+  case bar => exact ⟨.bar, rfl⟩
+  case doubleBar => exact ⟨.doubleBar, rfl⟩
+  case caret => exact ⟨.caret, rfl⟩
+  case dot => exact ⟨.dot, rfl⟩
+  case semicolon => exact ⟨.semicolon, rfl⟩
+  case colon => exact ⟨.colon, rfl⟩
+  case equals => exact ⟨.equals, rfl⟩
+  case colonColonEquals => exact ⟨.colonColonEquals, rfl⟩
+  case lessThan => exact ⟨.lessThan, rfl⟩
+  case greaterThan => exact ⟨.greaterThan, rfl⟩
+  case mixinOperator => exact ⟨.mixinOperator, rfl⟩
+  case eventualSendOperator => exact ⟨.eventualSendOperator, rfl⟩
+  case number => exact ⟨.decimalNumber, rfl⟩
+  case string => exact ⟨.singleQuotedString, rfl⟩
+  case symbol => exact ⟨.symbol, rfl⟩
+  case endOfInput => exact ⟨.endOfInput, rfl⟩
+
+/-- Only the kinds of number and of string share an `ns-syntax` kind:
+every other model kind is told apart after the projection. -/
+theorem TokenKind.toRust_merges_only_numbers_and_strings {kind other : TokenKind}
+    (same : kind.toRust = other.toRust) :
+    kind = other ∨ (kind.toRust = .number ∧ other.toRust = .number) ∨
+      (kind.toRust = .string ∧ other.toRust = .string) := by
+  cases kind <;> cases other <;> simp_all [TokenKind.toRust]
+
+/-! ## The projection -/
+
+/-- An `ns-syntax` token: its kind and the UTF-8 byte offsets of its
+first byte and past its last, as the token dump's `bytes` gives them. -/
+structure RustToken where
+  kind : RustTokenKind
+  start : Nat
+  stop : Nat
+  deriving DecidableEq, Repr
+
+/-- The tokens of a list of pieces, whitespace and comments dropped. -/
+def tokensOf (pieces : List Piece) : List Token :=
+  pieces.filterMap fun piece =>
+    match piece with
+    | .token token => some token
+    | _ => none
+
+theorem mem_tokensOf_cons {token : Token} {piece : Piece} {pieces : List Piece} :
+    token ∈ tokensOf (piece :: pieces) ↔ piece = .token token ∨ token ∈ tokensOf pieces := by
+  cases piece <;> simp [tokensOf, eq_comm]
+
+theorem mem_tokensOf_reverse {token : Token} {pieces : List Piece} :
+    token ∈ tokensOf pieces.reverse ↔ token ∈ tokensOf pieces := by
+  simp [tokensOf, List.filterMap_reverse]
+
+/-- A model token as `ns-syntax`'s, its kind mapped by the table. -/
+def Token.toRust (token : Token) : RustToken :=
+  ⟨token.kind.toRust, token.start, token.stop⟩
+
+/-- Whether `sign` is the `-` that is the sign of the decimal number
+`number` (`lex.number.sign`, `isSignBefore`): `ns-syntax` reads the two
+as one number. -/
+-- spec: lex.number.sign
+def signsNumber (text : String) (sign number : Token) : Bool :=
+  number.kind == .decimalNumber && isSignBefore text (some (.token sign)) number.start
+
+/-- The tokens projected, each sign merged with the number it signs,
+the tokens done so far in `done`, reversed. A loop, so that a long
+source needs no stack. -/
+def mergeSigns (text : String) (done : List RustToken) : List Token → List RustToken
+  | [] => done.reverse
+  | [token] => (token.toRust :: done).reverse
+  | sign :: number :: rest =>
+    if signsNumber text sign number then
+      mergeSigns text (⟨.number, sign.start, number.stop⟩ :: done) rest
+    else mergeSigns text (sign.toRust :: done) (number :: rest)
+
+/-- The model's pieces of `text` as `ns-syntax`'s tokens: whitespace and
+comments dropped, a number's sign merged with its number
+(`lex.number.sign`), every kind mapped by the table. -/
+-- spec: lex.number.sign
+-- spec: lex.whitespace
+def projectToRust (text : String) (pieces : List Piece) : List RustToken :=
+  mergeSigns text [] (tokensOf pieces)
+
+/-! ## Coverage -/
+
+/-- The bytes a token covers. -/
+def Token.bytes (token : Token) : List Nat := List.range' token.start (token.stop - token.start)
+
+/-- The bytes an `ns-syntax` token covers. -/
+def RustToken.bytes (token : RustToken) : List Nat :=
+  List.range' token.start (token.stop - token.start)
+
+/-- A token ends at or after its start. -/
+def Token.ordered (token : Token) : Prop := token.start ≤ token.stop
+
+theorem signsNumber_adjacent {text : String} {sign number : Token}
+    (signs : signsNumber text sign number = true) :
+    number.start = sign.start + 1 ∧ sign.stop = sign.start + 1 := by
+  simp only [signsNumber, isSignBefore, Bool.and_eq_true, beq_iff_eq] at signs
+  omega
+
+theorem mergeSigns_covers (text : String) (done : List RustToken) (tokens : List Token)
+    (ordered : ∀ token ∈ tokens, token.ordered) :
+    (mergeSigns text done tokens).flatMap RustToken.bytes =
+      done.reverse.flatMap RustToken.bytes ++ tokens.flatMap Token.bytes := by
+  induction done, tokens using mergeSigns.induct text with
+  | case1 done => simp [mergeSigns]
+  | case2 done token => simp [mergeSigns, Token.toRust, RustToken.bytes, Token.bytes]
+  | case3 done sign number rest signs inductionHypothesis =>
+    simp only [mergeSigns, signs, ↓reduceIte]
+    rw [inductionHypothesis (fun token member => ordered token (by simp [member]))]
+    obtain ⟨numberStart, signStop⟩ := signsNumber_adjacent signs
+    have numberOrdered : number.start ≤ number.stop := ordered number (by simp)
+    have merged : List.range' sign.start (number.stop - sign.start) =
+        List.range' sign.start (sign.stop - sign.start) ++
+          List.range' number.start (number.stop - number.start) := by
+      rw [numberStart, signStop, Nat.add_sub_cancel_left, List.range'_append_1]
+      congr 1
+      omega
+    simp [RustToken.bytes, Token.bytes, merged]
+  | case4 done sign number rest notSigns inductionHypothesis =>
+    simp only [mergeSigns, notSigns, Bool.false_eq_true, ↓reduceIte]
+    rw [inductionHypothesis (fun token member => ordered token (List.mem_cons_of_mem _ member))]
+    simp [Token.toRust, RustToken.bytes, Token.bytes]
+
+/-- The projection hides no token: the projected tokens cover, in order,
+exactly the bytes the model's tokens cover, each merged sign and number
+covering the bytes of both. So the comparison of the projected tokens
+with `ns-syntax`'s sees every token the model reads. -/
+-- spec: lex.number.sign
+theorem projectToRust_covers (text : String) (pieces : List Piece)
+    (ordered : ∀ token ∈ tokensOf pieces, token.ordered) :
+    (projectToRust text pieces).flatMap RustToken.bytes = (tokensOf pieces).flatMap Token.bytes := by
+  unfold projectToRust
+  simpa using mergeSigns_covers text [] (tokensOf pieces) ordered
+
+/-! ## The pieces before a refusal -/
+
+/-- What `lex` reads of a text: its pieces, and the refusal that ends
+them if one does. Unlike `lex`'s answer, it keeps the pieces read before
+a refusal. -/
+structure Reading where
+  pieces : List Piece
+  refused : Option Refusal
+
+/-- `lex`'s answer from a reading: its pieces, or its refusal, which
+drops them. -/
+def Reading.result : Reading → Except Refusal (List Piece)
+  | ⟨pieces, none⟩ => .ok pieces
+  | ⟨_, some refused⟩ => .error refused
+
+-- The hypothesis `chosen` is read by `decreasing_by`, which the linter
+-- for unused variables does not see.
+set_option linter.unusedVariables false in
+/-- `lexFrom`, the pieces read before a refusal kept. -/
+def readFrom (previous : Option Piece) (previousFirst : Option Char) (rest : List Char)
+    (position : Nat) (read : List Piece) : Reading :=
+  match rest with
+  | [] => ⟨(.token ⟨.endOfInput, position, position, joins previous⟩ :: read).reverse, none⟩
+  | first :: others =>
+    match chosen : longest (candidatesAt previous previousFirst (first :: others) position) with
+    | some found =>
+      readFrom (some found.piece) (some first) found.after found.stop (found.piece :: read)
+    | none => ⟨read.reverse, some (refusalAt (first :: others) position)⟩
+termination_by bytesOf rest
+decreasing_by exact (candidatesAt_advance found (longest_mem chosen)).fewer_bytes
+
+/-- `lex`, the pieces read before a refusal kept: a text past `u32`
+offsets is refused before any piece is read. -/
+-- spec: lex.source
+def lexReading (text : String) : Reading :=
+  if maximumSourceBytes < text.utf8ByteSize then ⟨[], some ⟨.source, 0⟩⟩
+  else readFrom none none text.toList 0 []
+
+theorem readFrom_result (previous : Option Piece) (previousFirst : Option Char) (rest : List Char)
+    (position : Nat) (read : List Piece) :
+    (readFrom previous previousFirst rest position read).result =
+      lexFrom previous previousFirst rest position read := by
+  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+  | case1 previous previousFirst position read =>
+    simp [readFrom, lexFrom, Reading.result]
+  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
+    rw [lexFrom_found chosen, ← inductionHypothesis, readFrom.eq_2]
+    split <;> simp_all
+  | case3 previous previousFirst position read first others none =>
+    rw [lexFrom_refused none, readFrom.eq_2]
+    split
+    · simp_all
+    · rfl
+
+/-- The reading answers what `lex` answers: its refusal where `lex`
+refuses, its pieces where `lex` accepts. -/
+-- spec: lex.source
+-- spec: lex.longest-token
+theorem lexReading_result (text : String) : (lexReading text).result = lex text := by
+  unfold lexReading lex
+  split
+  · rfl
+  · exact readFrom_result none none text.toList 0 []
+
+/-- Every token a candidate is ends where the candidate stops. -/
+theorem Candidate.token_stop {text : String} {previous : Option Piece} {position stop : Nat}
+    {piece : Piece} (candidate : Candidate text previous position piece stop) {token : Token}
+    (same : piece = .token token) : token.stop = stop := by
+  cases candidate <;> cases same <;> rfl
+
+theorem readFrom_ordered {text : String} (previous : Option Piece) (previousFirst : Option Char)
+    (rest : List Char) (position : Nat) (read : List Piece)
+    (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst)
+    (readOrdered : ∀ token ∈ tokensOf read, token.ordered) :
+    ∀ token ∈ tokensOf (readFrom previous previousFirst rest position read).pieces,
+      token.ordered := by
+  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+  | case1 previous previousFirst position read =>
+    intro token member
+    rw [readFrom.eq_1, mem_tokensOf_reverse, mem_tokensOf_cons] at member
+    rcases member with same | member
+    · cases same
+      exact Nat.le_refl _
+    · exact readOrdered token member
+  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
+    have candidate := candidatesAt_sound located firstOfPrevious (longest_mem chosen)
+    have advances := candidatesAt_advance found (longest_mem chosen)
+    have next := restAt_advances located advances
+    have firstOfFound : ∀ token, some found.piece = some (.token token) →
+        characterAt text token.start = some first := by
+      intro token same
+      simp only [Option.some.injEq] at same
+      rw [candidate.token_start same, characterAt_of located]
+      rfl
+    have foundOrdered : ∀ token ∈ tokensOf (found.piece :: read), token.ordered := by
+      intro token member
+      rcases mem_tokensOf_cons.mp member with same | member
+      · have starts := candidate.token_start same
+        have stops := candidate.token_stop same
+        have := advances.2
+        simp only [Token.ordered]
+        omega
+      · exact readOrdered token member
+    have reads := inductionHypothesis next firstOfFound foundOrdered
+    rw [readFrom.eq_2]
+    split
+    · rename_i found' chosen'
+      rw [chosen] at chosen'
+      cases chosen'
+      exact reads
+    · rename_i none
+      rw [chosen] at none
+      cases none
+  | case3 previous previousFirst position read first others none =>
+    rw [readFrom.eq_2]
+    split
+    · rename_i found chosen
+      rw [none] at chosen
+      cases chosen
+    · intro token member
+      exact readOrdered token (mem_tokensOf_reverse.mp member)
+
+/-- Every token a reading has ends at or after its start, so that the
+coverage theorem holds of every reading the run compares. -/
+theorem lexReading_ordered (text : String) :
+    ∀ token ∈ tokensOf (lexReading text).pieces, token.ordered := by
+  unfold lexReading
+  split
+  · intro token member
+    simp [tokensOf] at member
+  · exact readFrom_ordered (text := text) none none text.toList 0 [] (by simp [restAt, suffixAt])
+      (fun _ same => by cases same) (by simp [tokensOf])
+
+/-- The projection of every reading hides no token
+(`projectToRust_covers`, `lexReading_ordered`). -/
+-- spec: lex.number.sign
+theorem lexReading_projection_covers (text : String) :
+    (projectToRust text (lexReading text).pieces).flatMap RustToken.bytes =
+      (tokensOf (lexReading text).pieces).flatMap Token.bytes :=
+  projectToRust_covers text _ (lexReading_ordered text)
+
+end FormalModel.Lexical

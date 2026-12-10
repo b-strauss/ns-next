@@ -149,8 +149,51 @@ program; theorems and tests are never mixed (decision 19).
 
 What they compare: on acceptance the abstract tree; on refusal the
 reason -- no derivation, or which side condition, by its book rule.
-`ns-syntax`'s errors name the rule that refuses. Error positions are not
-compared (decision 7).
+`ns-syntax`'s errors name the rule that refuses. The grammar's error
+positions are not compared (decision 7): a PEG and a recovering parser
+may report one error at different tokens, both right. The lexer's
+comparison, below, compares the first refusal's byte as well, since the
+book places every lexical refusal at one character -- where the refused
+text begins -- and both lexers stop reading there.
+
+### The differential run
+
+The lexer's comparison is built. `cargo xtask gates lean` runs
+`ns-next-analyzer dump-tokens` over every `.ns` under `corpus/modules`,
+`goldens`, `crates/ns-runtime/core-library` and `benchmarks` into
+`target/formal-model/dump-tokens.jsonl`, one JSON document a file, and
+then the compiled `lexer-differential` over it
+(`formal-model/Differential/Lexer.lean`,
+`xtask/src/lexer_differential.rs`). The runner reads of each document
+the file's name, its tokens' kinds and `"bytes": [start, end]` -- UTF-8
+byte offsets, `EndOfInput` left out -- and its `"refusals"`, each lexer
+diagnostic's `rule` and `bytes`; it lexes the file itself with
+`lexReading`, which is `lex` with the pieces before a refusal kept
+(`lexReading_result`), and projects the pieces onto `ns-syntax`'s
+tokens with `projectToRust` (`formal-model/FormalModel/Lexical/Projection.lean`):
+whitespace and comments dropped, a `-` that is a number's sign merged
+with its number as `lex.number.sign` reads it, the two kinds of number
+and of string each mapped to `ns-syntax`'s one by a total table. The
+projection is proved to hide no token: the projected tokens cover, in
+order, exactly the bytes the model's tokens cover
+(`lexReading_projection_covers`), and every `ns-syntax` kind is some
+model kind's.
+
+What it compares: where the model accepts a text, every token, its kind
+and its bytes, and that `ns-syntax` refuses nothing. Where the model
+refuses it, the first refusal, by its rule's identifier and its byte,
+and the tokens before it: the model's reading ends at its first refusal,
+while `ns-syntax` reads on and may report several, and what it reads
+past its first refusal -- a token reaching past it among them, such as
+the symbol of an unterminated `#'` -- is recovery, which the book does
+not state. Comments are not compared: `ns-syntax` merges consecutive
+`///` lines into one comment, which the model keeps apart, and neither
+reading changes a token. A radix number's digits beyond its radix are
+the grammar's (`syntax.literal.number`) and refused by neither lexer.
+Every disagreement is printed with the file, the byte and both sides,
+and any fails the gate; the last line counts the files, tokens and
+refusals compared. No source of the repository has a lexical error, so
+over them the run compares tokens only.
 
 How they run: `ns-next-analyzer dump-syntax <files>`, a new command
 beside `dump-tokens`, writes for each file the projection of the AST

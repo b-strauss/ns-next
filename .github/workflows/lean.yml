@@ -1,9 +1,11 @@
 # Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
 # gates") on Linux: the proofs built and every theorem held to Lean's
 # standard axioms (`docs/design/formal-model.md`, "The project and its
-# gate", "Trust"). A pull request runs it when it changes the model, what
-# the model is held to -- the book, the parser and the token dump the
-# differential tests read -- or the tasks that run the gate and read the
+# gate", "Trust") and the lexer's differential run over every source
+# ("The differential run"). A pull request runs it when it changes the
+# model, what the model is held to -- the book, the parser, the token dump
+# the differential run reads and the sources it compares -- or the tasks
+# that run the gate and read the
 # model's references to the book (xtask/), and every push to master runs
 # it, so that a
 # change that reached master another way is checked and master's caches
@@ -21,6 +23,11 @@ on:
       - "docs/spec/**"
       - "crates/ns-syntax/**"
       - "crates/ns-analyzer/src/token_dump.rs"
+      - "crates/ns-analyzer/src/commands/dump_tokens.rs"
+      - "crates/ns-runtime/core-library/**"
+      - "corpus/modules/**"
+      - "goldens/**"
+      - "benchmarks/**"
       - "xtask/**"
       - ".github/workflows/lean.yml"
   workflow_dispatch:

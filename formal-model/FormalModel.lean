@@ -5,6 +5,7 @@ import FormalModel.Lexical.Determinism
 import FormalModel.Lexical.Examples
 import FormalModel.Lexical.Lexer
 import FormalModel.Lexical.LexerProofs
+import FormalModel.Lexical.Projection
 
 /-!
 # The formal model of ns-next
