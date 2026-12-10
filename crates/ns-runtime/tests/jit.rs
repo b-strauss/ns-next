@@ -3605,8 +3605,12 @@ ns_runtime::for_each_lowering! {
     /// dispatching rows name, and the rows move with them: under the zone
     /// stress mode, which compacts at its safepoints, the program's answer
     /// holds at every run, and after a compaction between runs the rows
-    /// still name exactly the copies the zone holds. Debug builds only,
-    /// where the zone stress mode exists.
+    /// still name exactly the copies the zone holds. The second half runs
+    /// in an interpreter of its own, without the mode: which bodies the
+    /// first half's compactions left optimized, and which of them inlined
+    /// `sum`, depends on where the mode's schedule fell, and the body must
+    /// have copies before the compaction for the check to say anything.
+    /// Debug builds only, where the zone stress mode exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.dispatching-rows
     // spec: vm.machine.compaction-remaps-every-holder
@@ -3618,7 +3622,10 @@ ns_runtime::for_each_lowering! {
         for _ in 0..4 {
             assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         }
+        let (mut interpreter, class) =
+            load_customizing(A_PRIVATE_METHOD_ON_TWO_APPLICATIONS, lowering);
         interpreter.set_stress_zone(false);
+        let subject = expect_ok(interpreter.instantiate(&class, &[]), "instantiate");
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         let base_class = class_answered(&mut interpreter, &subject, "aClass");
         let before = dispatching_entries(&mut interpreter, &base_class, "sum");

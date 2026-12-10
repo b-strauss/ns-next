@@ -1173,8 +1173,9 @@ safepoint, and a run that makes no send and closes no loop — a host's send of
 moved at all.
 
 **Each paced mode is fed what its firing costs.** The collect, suspend,
-pause and step stress modes take `Pacing::STANDARD`, floor and budget
-1,000, fed the traced size, the pause and the step stress modes' with the
+zone, pause and step stress modes take `Pacing::STANDARD`, floor and
+budget 1,000. The collect and suspend stress modes are fed the traced
+size, the pause and the step stress modes the traced size with the
 stack's words counted eight times more (`PAUSE_STACK_WEIGHT`). The zone
 stress mode ([execution.md](execution.md), "The code zone") is fed what a
 compaction walks instead (`code_zone_size`): every cell -- each site's,
@@ -1182,10 +1183,8 @@ each polymorphic block slot's and each global row, which it remaps and a
 debug build's check verifies after it -- and every body the zone records,
 which it marks, plans and slides or frees (`World::code_zone_work`), each
 counted four traced units (`CODE_ZONE_WEIGHT`), and the stack's words once
-each, since it walks every activation for the bodies they run. Its pacing,
-`Pacing::CODE_ZONE`, fires at every safepoint up to 2,000 cells and bodies,
-weighted, and spends `STANDARD`'s budget above it. Decided with the user
-on 2026-12-09: the traced size had stood in for the program's size, and
+each, since it walks every activation for the bodies they run. Decided
+with the user on 2026-12-09: the traced size had stood in for the program's size, and
 the generated number differentials (`tests/number_differential.rs`), 342
 KB of source under a 4 KiB eden, broke that premise -- heavy in code,
 light in heap, their traced size stayed at the floor, so the mode
@@ -1202,13 +1201,31 @@ program 8 to 9 ns per traced unit, 13 counting what follows it, so 1.2 to
 3.3 times; the budget bounds each safepoint's work, so the weight takes
 the costliest ratio, rounded up. The compaction's walk of the stack costs
 1.6 ns a word, below a move's per unit, so a word counts once; without
-it, a recursion a million words deep compacts at every safepoint. The
-floor's 2,000 lies above the global cache's 1,024 rows and a small
-program's sites and bodies: over the goldens, 677 of the 701 that compact
-do so at every safepoint, where the traced size under `STANDARD` held
-615 so, and of the other 24, 23 recurse a million words deep. No second
-rule spares the safepoints a compaction's own recompiles ask for: the
-schedule fed the compaction's cost already bounds that loop.
+it, a recursion a million words deep would compact at every safepoint,
+each compaction walking all of it.
+
+**No program lies within the zone stress mode's floor.** The global
+cache's 1,024 rows alone weigh 4,096, past `STANDARD`'s floor of 1,000,
+so a small program compacts at about every fifth safepoint and never at
+every one. That is deliberate (decided with the user on 2026-12-10): a
+compaction at every safepoint frees every baseline body no activation
+runs before it spends its optimization budget -- a freed body's next
+compile arms its budget afresh -- so nothing in a loop would ever be
+optimized, and the mode would lose the optimized code it exists to free,
+slide and remap. The floor's reason, a small program's whole coverage,
+holds for the modes that free nothing and not for this one. Measured with
+the ZONE gate (`cargo xtask gates stress-optimized --only "stress
+ZONE"`, locally): with this floor the suite takes 124 s and passes. A
+floor of 2,000 cells and bodies, weighted, which held 677 of the 701
+goldens that compact at every safepoint, took 278 s and failed
+`a_frame_returned_to_resumes_in_baseline_code`, whose body never got
+optimized, a heap-heavy golden compacting 3.5 million times
+(`fallback_block_writes_its_home_s_local`, over 240 s); a budget of 250
+took 60 s but failed the same test, its optimized code freed before it
+ran; and the traced size's pacing took 274 s, the arithmetic
+differential alone about 240 of them. No second rule spares the
+safepoints a compaction's own recompiles ask for: the schedule fed the
+compaction's cost already bounds that loop.
 
 What it costs is time. The whole suite, test binaries already built, takes
 190.3 s under the variable against 13.1 s without it, measured at 691 tests
