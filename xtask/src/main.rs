@@ -58,6 +58,7 @@ groups (CLAUDE.md, \"The gates\", says when each runs):
   stress-optimized     the stress group with each suite's tests under the optimized lowering only, as a pull request's CI runs it
   release-checks       the suite without debug assertions (cargo profile release-checks), ns-runtime's clippy for aarch64-pc-windows-msvc, a target without a JIT, and for aarch64-apple-darwin, Apple's JIT
   codegen              the hot path's machine code against its budgets (cargo asm, release)
+  lean                 the formal model: its proofs built (lake build), then every theorem held to the standard axioms (lake exe check-axioms)
   plugin-verification  the plugin against several IDEs (verifyPlugin buildPlugin)
   linux                in Docker: clippy, the platform-dependent tests, the doctests and the Newspeak benchmark programs for x86_64-unknown-linux-gnu
   aarch64              in Docker: clippy for aarch64-unknown-linux-gnu, and the platform-dependent tests under the image's qemu-aarch64
@@ -423,7 +424,14 @@ enum Program {
     Docker,
     /// The `ns-next` of the archive a gate runs from (`archive.rs`).
     ArchivedNsNext,
+    /// Lean's `lake`, run in the formal model's directory, `FORMAL_MODEL`,
+    /// whose `lean-toolchain` makes `elan` pick the pinned toolchain.
+    Lake,
 }
+
+/// The formal model's Lean project (`docs/design/formal-model.md`, "The
+/// project and its gate"), relative to the repository's root.
+const FORMAL_MODEL: &str = "formal-model";
 
 /// One command of a gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,6 +459,13 @@ impl Step {
     fn gradle(label: &str, arguments: &[&str]) -> Step {
         Step {
             program: Program::Gradle,
+            ..Step::cargo(label, arguments)
+        }
+    }
+
+    fn lake(label: &str, arguments: &[&str]) -> Step {
+        Step {
+            program: Program::Lake,
             ..Step::cargo(label, arguments)
         }
     }
@@ -731,6 +746,11 @@ fn group(name: &str) -> Option<Vec<Part>> {
             runtime_lint("lint for Apple's JIT", "aarch64-apple-darwin"),
         ]),
         "codegen" => vec![Part::Codegen],
+        // The proofs first, then the trust check over what they built.
+        "lean" => steps(vec![
+            Step::lake("lean build", &["build"]),
+            Step::lake("axiom check", &["exe", "check-axioms"]),
+        ]),
         "plugin-verification" => steps(vec![Step::gradle(
             "plugin verification",
             &["-p", "editors/jetbrains", "verifyPlugin", "buildPlugin"],
@@ -1348,8 +1368,14 @@ fn command_of(step: &Step, root: &Path) -> Command {
         }
         Program::Docker => Command::new("docker"),
         Program::ArchivedNsNext => Command::new(archive::ns_next(root)),
+        Program::Lake => Command::new("lake"),
     };
-    command.args(&step.arguments).current_dir(root);
+    let directory = if step.program == Program::Lake {
+        root.join(FORMAL_MODEL)
+    } else {
+        root.to_path_buf()
+    };
+    command.args(&step.arguments).current_dir(directory);
     for (name, value) in &step.environment {
         command.env(name, value);
     }
@@ -1742,6 +1768,36 @@ mod tests {
         assert!(labels.contains(
             "release checks,lint without a JIT,lint for Apple's JIT,codegen,stress suites"
         ));
+    }
+
+    /// The formal model's group builds the proofs, then checks their
+    /// axioms, both in the model's directory, and is no part of a batch's
+    /// end: a commit touching the model runs it, as `analyzer` and `memory`.
+    #[test]
+    fn the_lean_group_builds_the_proofs_then_checks_their_axioms() {
+        let mut parts = group("lean").expect("a group");
+        let [Part::Steps(steps)] = parts.as_slice() else {
+            panic!("lean is one run of steps");
+        };
+        assert!(steps.iter().all(|step| step.program == Program::Lake));
+        let arguments: Vec<&[String]> = steps.iter().map(|step| &step.arguments[..]).collect();
+        assert_eq!(arguments, [&["build"][..], &["exe", "check-axioms"][..]]);
+        for step in steps {
+            let command = command_of(step, Path::new("/repository"));
+            assert_eq!(
+                command.get_current_dir(),
+                Some(Path::new("/repository").join(FORMAL_MODEL).as_path())
+            );
+        }
+        place_shipped_code(&mut parts);
+        assert_eq!(
+            labels_of(&parts),
+            ["shipped code", "lean build", "axiom check"]
+        );
+        let kept = only(parts, "axiom check").expect("a step of the group");
+        assert_eq!(labels_of(&kept), ["shipped code", "axiom check"]);
+        let batch = labels_of(&group("end-of-batch").expect("a group"));
+        assert!(!batch.iter().any(|label| label == "lean build"));
     }
 
     /// The end of a batch runs no Docker group: `linux` and `aarch64` run

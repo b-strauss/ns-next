@@ -10,6 +10,10 @@ Cargo.lock.orig
 /crates/ns-runtime/core-library/shipped-code.bin
 /crates/ns-runtime/core-library/shipped-code.bin.tmp
 
+# Lake's builds and the formal model's dependencies, which
+# `lake-manifest.json` pins and `lake` fetches.
+/formal-model/.lake/
+
 # Python bytecode the benchmark harness leaves beside its sources.
 __pycache__/
 

@@ -1,0 +1,26 @@
+# The formal model of ns-next's grammar (`docs/design/formal-model.md`).
+# The toolchain is pinned by `lean-toolchain`, the dependencies by
+# `lake-manifest.json`; each is raised in a commit of its own, Batteries
+# and Plausible at the tags made for that toolchain.
+name = "formal-model"
+defaultTargets = ["FormalModel", "check-axioms"]
+
+[[require]]
+name = "batteries"
+git = "https://github.com/leanprover-community/batteries"
+rev = "v4.36.0"
+
+[[require]]
+name = "plausible"
+git = "https://github.com/leanprover-community/plausible"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "FormalModel"
+
+# The trust check (`docs/design/formal-model.md`, "Trust"): every theorem
+# of the model depends on Lean's standard axioms only.
+[[lean_exe]]
+name = "check-axioms"
+root = "CheckAxioms"
+supportInterpreter = true

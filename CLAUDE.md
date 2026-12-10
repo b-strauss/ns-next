@@ -625,6 +625,23 @@ which is the book's source and no longer its measure (`docs/design/specification
 `CLAUDE.md` and the documents under `docs/` point at a rule as `` `r[image.bound.sizing]` ``,
 and `cargo xtask spec` refuses a pointer that names no rule of the book.
 
+`formal-model/` — the formal model, a Lean 4 project no crate depends on
+(`docs/design/formal-model.md`): the grammar modelled and proved, held
+to `ns-syntax` by differential tests, the book's grammar generated from
+it -- today the project alone, the library `FormalModel` whose root
+`FormalModel.lean` imports every module of the model, and
+`CheckAxioms.lean`, the executable `lake exe check-axioms`, which fails
+naming every theorem of the namespace `FormalModel` that depends on an
+axiom beyond `propext`, `Classical.choice` and `Quot.sound`, a `sorry`
+or a `native_decide` among them (formal-model.md, "Trust"). Its
+toolchain is pinned by `lean-toolchain` to a stable release, Batteries
+and Plausible by `lake-manifest.json` at the tags made for it, an
+upgrade a commit of its own; Lake's directory `.lake/` is gitignored. A
+declaration that states a rule names it in a line `-- spec: <rule>`
+directly above its `theorem`, `def`, `inductive`, `structure`, `abbrev`
+or `example`, attributes and modifiers allowed before the keyword, which
+`cargo xtask spec` holds to the book as a test's `// spec:` line.
+
 `editors/jetbrains/` — the JetBrains plugin (Kotlin, Gradle wrapper inside): a
 lexer mirroring `ns-syntax`'s, compared against it token by token over every
 module (`LexerComparisonTest`), the connection to `ns-next-analyzer` (Reformat
@@ -1114,7 +1131,8 @@ and the commit gate builds the specification with mdBook 0.5.4
 The gates need, beyond that, the rustup targets of `memory`
 (`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `aarch64-pc-windows-msvc`) and `release-checks`
 (`aarch64-pc-windows-msvc`, `aarch64-apple-darwin`), `cargo-show-asm` for
-`codegen` and a JDK and a `python` on `PATH` for `benchmarks`. `linux` and `aarch64` need Docker
+`codegen`, a JDK and a `python` on `PATH` for `benchmarks`, and `elan`
+for `lean`. `linux` and `aarch64` need Docker
 (Docker Desktop, or a Docker engine on x86_64); everything else they need,
 QEMU included, is the pinned image `xtask/docker/Dockerfile` describes,
 which the groups build themselves, so nothing is set up by hand.
@@ -1165,6 +1183,7 @@ share the machine's threads among them by their measured lengths
 | `analyzer` | the hints' behaviour oracle, profile `hints` | a commit touching `crates/ns-analyzer` |
 | `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
 | `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |
+| `lean` | in `formal-model/`, `lake build`, the proofs checked, then `lake exe check-axioms`, every theorem of the namespace `FormalModel` held to Lean's three standard axioms; needs `elan`, which installs the toolchain `lean-toolchain` pins | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax` or `crates/ns-analyzer/src/token_dump.rs`; in the CI at a pull request touching those or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
 | `memory` | `ns-memory`'s clippy for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-pc-windows-msvc`, a target whose tests take no code zone measurement | a commit touching `crates/ns-memory` |
 | `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | a pull request that changes the runtime, in the CI; when benchmarking |
 | `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime and every push to `master`, in the CI on Linux; nightly on macOS |
@@ -1175,7 +1194,7 @@ share the machine's threads among them by their measured lengths
 | `plugin-verification` | `gradlew --no-daemon verifyPlugin buildPlugin`, which downloads several IDEs | a pull request that changes `editors/jetbrains/`, in the CI |
 
 Locally the development machine runs the `commit` group at every commit
-and `analyzer` and `memory` at the commits the table names; every other
+and `analyzer`, `memory` and `lean` at the commits the table names; every other
 group runs in the CI (decided with the user 2026-11-29 and 2026-11-30),
 and `end-of-batch` -- `images`, `caches`, `benchmarks`, `release-checks`,
 `codegen` and `stress` together -- stays a group one may run by hand.
@@ -1229,9 +1248,11 @@ bytecode, the image format and the VM invariants. A new test names the
 rules it checks: a golden in its `.toml`, `rules = ["syntax.outer.alone"]`,
 a Rust test in a comment line `// spec: syntax.outer.alone` directly above
 its `#[test]`, or, for a test written inside `for_each_lowering!`,
-directly above its `fn`;
-a reference to a rule the book does not declare, and a `// spec:` line
-above no test, fail the suite (`xtask/src/spec.rs`).
+directly above its `fn`, and a declaration of the formal model in a line
+`-- spec: syntax.outer.alone` directly above it;
+a reference to a rule the book does not declare, a `// spec:` line
+above no test and a `-- spec:` line above no declaration fail the suite
+(`xtask/src/spec.rs`).
 
 Never judge performance from a debug build (the `measuring-performance` skill).
 Only a build without debug assertions runs the size tests

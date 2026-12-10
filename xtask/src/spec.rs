@@ -20,7 +20,8 @@ pub struct Rule {
 }
 
 /// A test's reference to a rule: the file, and for a Rust test the name of
-/// the test function, empty for a golden, whose file is its test.
+/// the test function, for a declaration of the formal model its name
+/// (`example` for an example), empty for a golden, whose file is its test.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
     pub identifier: String,
@@ -34,6 +35,35 @@ pub const MDBOOK_VERSION: &str = "0.5.4";
 
 /// The line that tells a test's reference to a rule in a Rust source.
 const RUST_REFERENCE: &str = "// spec:";
+
+/// The line that tells a declaration's reference to a rule in a Lean
+/// source of the formal model (`docs/design/formal-model.md`, "The book").
+const LEAN_REFERENCE: &str = "-- spec:";
+
+/// The directory of the formal model, whose Lean sources refer to rules.
+const FORMAL_MODEL: &str = "formal-model";
+
+/// The Lean declarations a `-- spec:` line may stand above: those that
+/// state a rule -- a theorem, an example, or the definition of what the
+/// rule is about.
+const LEAN_DECLARATIONS: [&str; 6] = [
+    "theorem",
+    "def",
+    "inductive",
+    "structure",
+    "abbrev",
+    "example",
+];
+
+/// The modifiers Lean allows before a declaration's keyword.
+const LEAN_MODIFIERS: [&str; 6] = [
+    "private",
+    "protected",
+    "noncomputable",
+    "partial",
+    "nonrec",
+    "unsafe",
+];
 
 /// Whether `identifier` is one: segments joined by `.`, each a lowercase
 /// letter followed by lowercase letters, digits and `-`.
@@ -455,6 +485,65 @@ fn within_lowering_macro(lines: &[&str], index: usize) -> bool {
         .is_some_and(|opening| opening.trim_end().ends_with(LOWERING_MACRO))
 }
 
+/// `line` without the attributes `@[...]` it begins with, or `None` when
+/// one is not closed on the line.
+fn without_lean_attributes(line: &str) -> Option<&str> {
+    let mut rest = line.trim_start();
+    while let Some(inside) = rest.strip_prefix("@[") {
+        let mut depth = 1usize;
+        let mut end = None;
+        for (offset, character) in inside.char_indices() {
+            match character {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(offset);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = inside[end? + 1..].trim_start();
+    }
+    Some(rest)
+}
+
+/// The name of the declaration the run of `-- spec:` lines at `index`
+/// stands directly above -- `example` for an example, which has none --
+/// or `None` when none of `LEAN_DECLARATIONS` follows it. Lines that hold
+/// only attributes may stand between.
+fn lean_declaration_below(lines: &[&str], index: usize) -> Option<String> {
+    let mut below = index;
+    while lines.get(below)?.trim().starts_with(LEAN_REFERENCE) {
+        below += 1;
+    }
+    let mut rest = without_lean_attributes(lines.get(below)?)?;
+    while rest.is_empty() && lines.get(below)?.trim().starts_with("@[") {
+        below += 1;
+        rest = without_lean_attributes(lines.get(below)?)?;
+    }
+    let mut words = rest.split_whitespace().peekable();
+    while words
+        .next_if(|word| LEAN_MODIFIERS.contains(word))
+        .is_some()
+    {}
+    let keyword = words.next()?;
+    if !LEAN_DECLARATIONS.contains(&keyword) {
+        return None;
+    }
+    if keyword == "example" {
+        return Some(keyword.to_string());
+    }
+    let name = words
+        .next()?
+        .split(['(', '{', '[', ':', '⦃'])
+        .next()
+        .filter(|name| !name.is_empty())?;
+    Some(name.to_string())
+}
+
 /// Every reference the tests below `root` make to a rule.
 pub fn references_in(root: &Path) -> Result<Vec<Reference>, String> {
     let mut references = Vec::new();
@@ -492,6 +581,34 @@ pub fn references_in(root: &Path) -> Result<Vec<Reference>, String> {
                     "{}:{}: a `// spec:` line stands directly above a `#[test]`",
                     display(&relative),
                     index + 1
+                )),
+            }
+        }
+    }
+    let mut models = Vec::new();
+    if root.join(FORMAL_MODEL).is_dir() {
+        files_below(&root.join(FORMAL_MODEL), ".lean", &mut models)?;
+    }
+    for model in models {
+        let relative = model.strip_prefix(root).unwrap_or(&model).to_path_buf();
+        let text = read(&model)?;
+        let lines: Vec<&str> = lines_of(&text).collect();
+        for (index, line) in lines.iter().enumerate() {
+            let Some(rest) = line.trim().strip_prefix(LEAN_REFERENCE) else {
+                continue;
+            };
+            match lean_declaration_below(&lines, index) {
+                Some(name) => references.push(Reference {
+                    identifier: rest.trim().to_string(),
+                    test: relative.clone(),
+                    name,
+                    line: index + 1,
+                }),
+                None => refusals.push(format!(
+                    "{}:{}: a `-- spec:` line stands directly above a `{}`",
+                    display(&relative),
+                    index + 1,
+                    LEAN_DECLARATIONS.join("`, `")
                 )),
             }
         }
@@ -1241,6 +1358,116 @@ pub(crate) mod tests {
         );
         let refusal = references_in(&scratch.0).expect_err("no test below");
         assert!(refusal.contains("b.rs:2"), "{refusal}");
+    }
+
+    /// The names the references in the Lean source `text` find, or the
+    /// refusal, read through `references_in` from a scratch formal model.
+    fn lean_references(name: &str, text: &str) -> Result<Vec<(String, String)>, String> {
+        let scratch = Scratch::new(name);
+        scratch.write("formal-model/FormalModel/Lexer.lean", text);
+        Ok(references_in(&scratch.0)?
+            .into_iter()
+            .map(|reference| (reference.identifier, reference.name))
+            .collect())
+    }
+
+    /// A `-- spec:` line belongs to the declaration right below it --
+    /// attributes and modifiers before its keyword allowed -- which the
+    /// book names beside its file.
+    #[test]
+    fn a_lean_reference_stands_directly_above_a_declaration() {
+        let text = "namespace FormalModel\n\n-- spec: lex.a\n-- spec: lex.b\ntheorem lexes_uniquely (text : String) : True := trivial\n\n-- spec: lex.c\n@[simp] private def tokens : List Nat := []\n\n-- spec: lex.d\n@[reducible]\nprotected abbrev Spacing := Bool\n\n-- spec: lex.e\ninductive Token where\n  | joined\n\n-- spec: lex.f\nstructure Piece where\n  length : Nat\n\n-- spec: lex.g\nexample : 1 + 1 = 2 := rfl\n\n-- spec: lex.h\nnoncomputable def choose: Nat := 0\n\nend FormalModel\n";
+        let found = lean_references("lean-references", text).expect("readable");
+        let expected = [
+            ("lex.a", "lexes_uniquely"),
+            ("lex.b", "lexes_uniquely"),
+            ("lex.c", "tokens"),
+            ("lex.d", "Spacing"),
+            ("lex.e", "Token"),
+            ("lex.f", "Piece"),
+            ("lex.g", "example"),
+            ("lex.h", "choose"),
+        ]
+        .map(|(identifier, name)| (identifier.to_string(), name.to_string()));
+        assert_eq!(found, expected);
+    }
+
+    /// A `-- spec:` line above anything else -- a comment, a blank line,
+    /// a `namespace`, an instance, an unclosed attribute -- refers to nothing
+    /// the book could name, and is refused at its line.
+    #[test]
+    fn a_lean_reference_above_no_declaration_is_refused() {
+        for (name, text, line) in [
+            (
+                "lean-blank",
+                "-- spec: lex.a\n\ntheorem named : True := trivial\n",
+                1,
+            ),
+            (
+                "lean-comment",
+                "theorem first : True := trivial\n-- spec: lex.a\n-- a comment\ndef named := 0\n",
+                2,
+            ),
+            (
+                "lean-namespace",
+                "-- spec: lex.a\nnamespace FormalModel\n",
+                1,
+            ),
+            (
+                "lean-instance",
+                "-- spec: lex.a\ninstance : Inhabited Nat := ⟨0⟩\n",
+                1,
+            ),
+            ("lean-end", "def named := 0\n-- spec: lex.a\n", 2),
+            (
+                "lean-unclosed",
+                "-- spec: lex.a\n@[simp theorem named : True := trivial\n",
+                1,
+            ),
+        ] {
+            let refusal = lean_references(name, text).expect_err(name);
+            assert!(
+                refusal.contains(&format!("Lexer.lean:{line}")) && refusal.contains("`theorem`"),
+                "{name}: {refusal}"
+            );
+        }
+    }
+
+    /// A Lean reference is held to the book as every other is: a malformed
+    /// identifier is refused while reading, an unknown rule by the check.
+    #[test]
+    fn a_lean_reference_to_no_rule_is_refused() {
+        let refusal = lean_references("lean-malformed", "-- spec: Lex.a\ndef named := 0\n")
+            .expect_err("a malformed identifier");
+        assert!(refusal.contains("Lexer.lean:1"), "{refusal}");
+        let scratch = Scratch::new("lean-unknown");
+        scratch.write(
+            "formal-model/FormalModel.lean",
+            "-- spec: lex.gone\ntheorem named : True := trivial\n",
+        );
+        let references = references_in(&scratch.0).expect("readable");
+        let rules = [Rule {
+            identifier: "lex.here".to_string(),
+            chapter: PathBuf::from("lexical.md"),
+            line: 3,
+        }];
+        let refusal = check_references(&rules, &references).expect_err("no such rule");
+        assert!(
+            refusal.contains("lex.gone") && refusal.contains("FormalModel.lean:1"),
+            "{refusal}"
+        );
+    }
+
+    /// Lake's directory holds the dependencies' sources, which refer to no
+    /// rule of the book, and is not read.
+    #[test]
+    fn lakes_directory_is_not_read() {
+        let scratch = Scratch::new("lean-lake");
+        scratch.write(
+            "formal-model/.lake/packages/batteries/Batteries.lean",
+            "-- spec: anything\n",
+        );
+        assert_eq!(references_in(&scratch.0).expect("readable"), []);
     }
 
     #[test]

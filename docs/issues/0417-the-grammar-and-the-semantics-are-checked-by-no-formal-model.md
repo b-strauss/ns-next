@@ -92,13 +92,14 @@ What does not fit: the moving collector and `ns-memory`'s `unsafe`
 stubs (an instruction set model), IEEE doubles bit for bit (Lean has no
 complete formalisation), concurrency.
 
-Each lemma names the book's rule it proves, as a test's `// spec:` line
-does. The project lives in a directory of its own, built by `lake build`
-in a CI job of its own; the cargo suites need no Lean toolchain, the
-differential tests' expected outputs checked in or compared in that job.
-Its design questions -- among them whether the Lean grammar becomes the
-book's normative source, the EBNF generated from it or checked against it
--- are decided when it is taken up.
+Each lemma names the book's rule it proves in a `-- spec:` line, as a
+test's `// spec:` line does. The project lives in `formal-model/`, built
+and checked by `cargo xtask gates lean` in a CI job of its own
+(`.github/workflows/lean.yml`); the cargo suites need no Lean toolchain.
+The first layer's design questions -- among them that the Lean grammar is
+the book's one source, its blocks generated from it -- are decided in
+[formal-model.md](../design/formal-model.md), with the user on
+2026-12-08 and 2026-12-09.
 
 ### Prior art
 
@@ -116,6 +117,9 @@ book's normative source, the EBNF generated from it or checked against it
   optimizing tier's speculation and exits as a proved model.
 - Bracha's pluggable types and Strongtalk's optional type system, for
   layer 6.
+- CakeML: a verified parser answering a parse tree, a verified
+  translation to the abstract syntax, and soundness and completeness
+  against a declarative grammar -- the first layer's theorem.
 
 ### Where
 
@@ -125,3 +129,4 @@ book's normative source, the EBNF generated from it or checked against it
 - `crates/ns-syntax` (`parse`, the lexer, the printer),
   `crates/ns-analyzer` (`parse`, the dump), `crates/ns-runtime`'s resolver
 - `prior-art/newspeak/NewspeakGrammar.ns`
+- `formal-model/`, [formal-model.md](../design/formal-model.md)
