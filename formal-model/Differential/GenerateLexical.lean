@@ -53,20 +53,21 @@ def readArguments : List String → Option Arguments
              exhaustive := ← exhaustive.toNat?, directory }
   | _ => none
 
-/-- The random texts and their near misses, written; the number of files. -/
-def writeRandom (directory : System.FilePath) (seed count : Nat) : IO Nat := do
+/-- The random texts and their near misses, written; how many of each. -/
+def writeRandom (directory : System.FilePath) (seed count : Nat) : IO (Nat × Nat) := do
   let into := directory / "random"
   IO.FS.createDirAll into
   let width := widthFor count
-  let mut written := 0
+  let mut texts := 0
+  let mut nearMisses := 0
   for (text, index) in (randomTextsFrom seed count).zipIdx do
     let name := padded width index
     writeText (into / s!"{name}.ns") (spellingOf text.sequence)
-    written := written + 1
+    texts := texts + 1
     for mutation in text.mutations do
       writeText (into / s!"{name}-{mutation.name}.ns") mutation.text
-      written := written + 1
-  return written
+      nearMisses := nearMisses + 1
+  return (texts, nearMisses)
 
 /-- Every text up to `length` characters over the reduced alphabet,
 written; the number of files. -/
@@ -88,9 +89,9 @@ open GenerateLexical in
 def main (arguments : List String) : IO UInt32 := do
   match readArguments arguments with
   | some read =>
-    let random ← writeRandom read.directory read.seed read.random
+    let (texts, nearMisses) ← writeRandom read.directory read.seed read.random
     let exhaustive ← writeExhaustive read.directory read.exhaustive
-    IO.println s!"{random} random texts and near misses from seed {read.seed}, \
+    IO.println s!"{texts} random texts and {nearMisses} near misses from seed {read.seed}, \
       {exhaustive} texts up to {read.exhaustive} characters"
     return 0
   | none =>
