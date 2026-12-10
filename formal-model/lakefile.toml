@@ -17,6 +17,10 @@ rev = "v4.36.0"
 
 [[lean_lib]]
 name = "FormalModel"
+# A warning fails the build, so that a `sorry`, which Lean reports only as
+# a warning, never builds; `lake exe check-axioms` refuses what reaches a
+# nonstandard axiom another way.
+leanOptions = { warningAsError = true }
 
 # The trust check (`docs/design/formal-model.md`, "Trust"): every theorem
 # of the model depends on Lean's standard axioms only.

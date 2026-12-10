@@ -13,7 +13,11 @@ any other axiom and fails. Only the three are allowed, rather than those
 two refused, so that no new way of trusting more slips through.
 
 It reads the compiled environment rather than running `#print axioms`
-in a file, so that no theorem can escape by being left out of a list.
+in a file, so that no theorem can escape by being left out of a list,
+and selects the theorems by the module that declares them rather than by
+their names, so that a `private` one and one in another namespace are
+checked too. An `example` never reaches the environment, so a rule is
+stated by a named theorem.
 -/
 
 open Lean
@@ -23,15 +27,26 @@ namespace CheckAxioms
 /-- The axioms every theorem may depend on: Lean's standard three. -/
 def standardAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- The namespace whose theorems are checked: the model's own. -/
-def modelNamespace : Name := `FormalModel
+/-- The library whose modules are the model: `FormalModel` and every
+module below it. -/
+def modelLibrary : Name := `FormalModel
 
-/-- The theorems of the model's namespace in `environment`, sorted by
-name so that the report reads alike on every run. -/
+/-- Whether `module` is one of the model's. -/
+def isModelModule (module : Name) : Bool :=
+  modelLibrary.isPrefixOf module
+
+/-- The theorems the model's modules declare in `environment`, whatever
+their namespace -- a `private` one is stored under a mangled name, and
+a module may extend another namespace -- sorted by name so that the
+report reads alike on every run. -/
 def modelTheorems (environment : Environment) : Array Name :=
+  let declaredByModel (name : Name) : Bool :=
+    match environment.getModuleIdxFor? name with
+    | some index => (environment.header.moduleNames[index.toNat]?).any isModelModule
+    | none => false
   let theorems := environment.constants.fold (init := #[]) fun found name information =>
     match information with
-    | .thmInfo _ => if modelNamespace.isPrefixOf name then found.push name else found
+    | .thmInfo _ => if declaredByModel name then found.push name else found
     | _ => found
   theorems.qsort Name.lt
 
@@ -55,8 +70,8 @@ def main : IO UInt32 := do
   for (declaration, axioms) in offenders do
     IO.eprintln s!"{declaration} depends on {axioms.toList}"
   if offenders.isEmpty then
-    IO.println s!"{theorems.size} theorems of {modelNamespace} depend on the standard axioms only"
+    IO.println s!"{theorems.size} theorems of the model depend on the standard axioms only"
     return 0
   else
-    IO.eprintln s!"{offenders.size} of {theorems.size} theorems of {modelNamespace} depend on other axioms"
+    IO.eprintln s!"{offenders.size} of {theorems.size} theorems of the model depend on other axioms"
     return 1

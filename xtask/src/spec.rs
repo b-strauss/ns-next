@@ -20,8 +20,8 @@ pub struct Rule {
 }
 
 /// A test's reference to a rule: the file, and for a Rust test the name of
-/// the test function, for a declaration of the formal model its name
-/// (`example` for an example), empty for a golden, whose file is its test.
+/// the test function, for a declaration of the formal model its name, empty
+/// for a golden, whose file is its test.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
     pub identifier: String,
@@ -44,16 +44,14 @@ const LEAN_REFERENCE: &str = "-- spec:";
 const FORMAL_MODEL: &str = "formal-model";
 
 /// The Lean declarations a `-- spec:` line may stand above: those that
-/// state a rule -- a theorem, an example, or the definition of what the
-/// rule is about.
-const LEAN_DECLARATIONS: [&str; 6] = [
-    "theorem",
-    "def",
-    "inductive",
-    "structure",
-    "abbrev",
-    "example",
-];
+/// state a rule -- a theorem, or the definition of what the rule is about.
+/// Not an `example`: it never reaches the environment, so neither the book
+/// could name it nor `lake exe check-axioms` check what its proof trusts.
+const LEAN_DECLARATIONS: [&str; 5] = ["theorem", "def", "inductive", "structure", "abbrev"];
+
+/// The extension of a Lean source, by which the book tells a declaration
+/// of the formal model from a test.
+const LEAN_EXTENSION: &str = ".lean";
 
 /// The modifiers Lean allows before a declaration's keyword.
 const LEAN_MODIFIERS: [&str; 6] = [
@@ -511,9 +509,8 @@ fn without_lean_attributes(line: &str) -> Option<&str> {
 }
 
 /// The name of the declaration the run of `-- spec:` lines at `index`
-/// stands directly above -- `example` for an example, which has none --
-/// or `None` when none of `LEAN_DECLARATIONS` follows it. Lines that hold
-/// only attributes may stand between.
+/// stands directly above, or `None` when none of `LEAN_DECLARATIONS`
+/// follows it. Lines that hold only attributes may stand between.
 fn lean_declaration_below(lines: &[&str], index: usize) -> Option<String> {
     let mut below = index;
     while lines.get(below)?.trim().starts_with(LEAN_REFERENCE) {
@@ -533,15 +530,51 @@ fn lean_declaration_below(lines: &[&str], index: usize) -> Option<String> {
     if !LEAN_DECLARATIONS.contains(&keyword) {
         return None;
     }
-    if keyword == "example" {
-        return Some(keyword.to_string());
-    }
     let name = words
         .next()?
         .split(['(', '{', '[', ':', '⦃'])
         .next()
         .filter(|name| !name.is_empty())?;
     Some(name.to_string())
+}
+
+/// For each line of a Lean source, whether it begins inside a block comment
+/// `/- ... -/` -- a doc comment `/-- ... -/` and a module doc `/-! ... -/`
+/// among them, nested ones counted -- so that a `-- spec:` line quoted in
+/// a comment refers to nothing. A line comment's text, and a string's,
+/// opens nothing.
+fn inside_lean_block_comments(lines: &[&str]) -> Vec<bool> {
+    let mut depth = 0usize;
+    let mut inside = Vec::with_capacity(lines.len());
+    for line in lines {
+        inside.push(depth > 0);
+        let characters: Vec<char> = line.chars().collect();
+        let mut position = 0;
+        let mut in_string = false;
+        while position < characters.len() {
+            let current = characters[position];
+            let next = characters.get(position + 1).copied();
+            if depth == 0 && in_string {
+                match current {
+                    '\\' => position += 1,
+                    '"' => in_string = false,
+                    _ => {}
+                }
+            } else if current == '/' && next == Some('-') {
+                depth += 1;
+                position += 1;
+            } else if depth > 0 && current == '-' && next == Some('/') {
+                depth -= 1;
+                position += 1;
+            } else if depth == 0 && current == '-' && next == Some('-') {
+                break;
+            } else if depth == 0 && current == '"' {
+                in_string = true;
+            }
+            position += 1;
+        }
+    }
+    inside
 }
 
 /// Every reference the tests below `root` make to a rule.
@@ -587,13 +620,17 @@ pub fn references_in(root: &Path) -> Result<Vec<Reference>, String> {
     }
     let mut models = Vec::new();
     if root.join(FORMAL_MODEL).is_dir() {
-        files_below(&root.join(FORMAL_MODEL), ".lean", &mut models)?;
+        files_below(&root.join(FORMAL_MODEL), LEAN_EXTENSION, &mut models)?;
     }
     for model in models {
         let relative = model.strip_prefix(root).unwrap_or(&model).to_path_buf();
         let text = read(&model)?;
         let lines: Vec<&str> = lines_of(&text).collect();
+        let commented = inside_lean_block_comments(&lines);
         for (index, line) in lines.iter().enumerate() {
+            if commented[index] {
+                continue;
+            }
             let Some(rest) = line.trim().strip_prefix(LEAN_REFERENCE) else {
                 continue;
             };
@@ -773,9 +810,10 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The tests that name `identifier`, each once, in order, as their file and
-/// their name: a Rust test's function, or nothing for a golden, whose file
-/// is the test.
+/// The tests and the formal model's declarations that name `identifier`,
+/// each once, in order, as their file and their name: a Rust test's
+/// function, a declaration's name, or nothing for a golden, whose file is
+/// the test.
 fn tests_of(identifier: &str, references: &[Reference]) -> Vec<(String, String)> {
     let mut tests: Vec<(String, String)> = Vec::new();
     for reference in references {
@@ -787,13 +825,15 @@ fn tests_of(identifier: &str, references: &[Reference]) -> Vec<(String, String)>
     tests
 }
 
-/// A rule's tests and detectors as its anchor shows them: a list folded
-/// shut by default, since a rule may name dozens of tests and the prose
-/// around it is what a reader reads first, or `none yet`, or, for a rule
-/// marked undetected, `none, undetected`. A Rust test shows its name and,
-/// beneath it, its file; a golden its file alone; a detector its name and
-/// its kind. The HTML stays on one line, so that Markdown takes it as one
-/// HTML block.
+/// A rule's tests, the formal model's declarations and the detectors as
+/// its anchor shows them: a list folded shut by default, since a rule may
+/// name dozens of tests and the prose around it is what a reader reads
+/// first, or `none yet`, or, for a rule marked undetected, `none,
+/// undetected`. A Rust test and a declaration show their name and, beneath
+/// it, their file; a golden its file alone; a detector its name and its
+/// kind. A declaration is counted apart from the tests, since a theorem
+/// proves its rule where a test checks examples of it. The HTML stays on
+/// one line, so that Markdown takes it as one HTML block.
 fn listed_checks(tests: &[(String, String)], detectors: &[&Detector], undetected: bool) -> String {
     if tests.is_empty() && detectors.is_empty() {
         let text = if undetected {
@@ -807,9 +847,16 @@ fn listed_checks(tests: &[(String, String)], detectors: &[&Detector], undetected
         let plural = if number == 1 { "" } else { "s" };
         format!("{number} {noun}{plural}")
     };
+    let declarations = tests
+        .iter()
+        .filter(|(file, _)| file.ends_with(LEAN_EXTENSION))
+        .count();
     let mut counts = Vec::new();
-    if !tests.is_empty() {
-        counts.push(count(tests.len(), "test"));
+    if tests.len() > declarations {
+        counts.push(count(tests.len() - declarations, "test"));
+    }
+    if declarations > 0 {
+        counts.push(count(declarations, "declaration"));
     }
     if !detectors.is_empty() {
         counts.push(count(detectors.len(), "detector"));
@@ -1376,7 +1423,7 @@ pub(crate) mod tests {
     /// book names beside its file.
     #[test]
     fn a_lean_reference_stands_directly_above_a_declaration() {
-        let text = "namespace FormalModel\n\n-- spec: lex.a\n-- spec: lex.b\ntheorem lexes_uniquely (text : String) : True := trivial\n\n-- spec: lex.c\n@[simp] private def tokens : List Nat := []\n\n-- spec: lex.d\n@[reducible]\nprotected abbrev Spacing := Bool\n\n-- spec: lex.e\ninductive Token where\n  | joined\n\n-- spec: lex.f\nstructure Piece where\n  length : Nat\n\n-- spec: lex.g\nexample : 1 + 1 = 2 := rfl\n\n-- spec: lex.h\nnoncomputable def choose: Nat := 0\n\nend FormalModel\n";
+        let text = "namespace FormalModel\n\n-- spec: lex.a\n-- spec: lex.b\ntheorem lexes_uniquely (text : String) : True := trivial\n\n-- spec: lex.c\n@[simp] private def tokens : List Nat := []\n\n-- spec: lex.d\n@[reducible]\nprotected abbrev Spacing := Bool\n\n-- spec: lex.e\ninductive Token where\n  | joined\n\n-- spec: lex.f\nstructure Piece where\n  length : Nat\n\n-- spec: lex.h\nnoncomputable def choose: Nat := 0\n\nend FormalModel\n";
         let found = lean_references("lean-references", text).expect("readable");
         let expected = [
             ("lex.a", "lexes_uniquely"),
@@ -1385,7 +1432,6 @@ pub(crate) mod tests {
             ("lex.d", "Spacing"),
             ("lex.e", "Token"),
             ("lex.f", "Piece"),
-            ("lex.g", "example"),
             ("lex.h", "choose"),
         ]
         .map(|(identifier, name)| (identifier.to_string(), name.to_string()));
@@ -1420,6 +1466,11 @@ pub(crate) mod tests {
             ),
             ("lean-end", "def named := 0\n-- spec: lex.a\n", 2),
             (
+                "lean-example",
+                "-- spec: lex.a\nexample : True := trivial\n",
+                1,
+            ),
+            (
                 "lean-unclosed",
                 "-- spec: lex.a\n@[simp theorem named : True := trivial\n",
                 1,
@@ -1431,6 +1482,48 @@ pub(crate) mod tests {
                 "{name}: {refusal}"
             );
         }
+    }
+
+    /// A `-- spec:` line inside a block comment -- a doc comment, a module
+    /// doc, nested comments counted -- is quoted text and refers to
+    /// nothing; one after the comment closes is read, and neither a line
+    /// comment's `/-` nor a string's opens one.
+    #[test]
+    fn a_lean_reference_inside_a_block_comment_is_text() {
+        let text = "/-! A module doc.\n-- spec: lex.module\n-/\n/-- A doc comment.\n-- spec: lex.doc -/\ndef documented := 0\n/- outer /- inner -/\n-- spec: lex.nested\n-/\n-- spec: lex.after\ntheorem after : True := trivial\n-- not opened: /-\ndef quoted := \"/-\"\n-- spec: lex.last\ndef last := 0\n";
+        let found = lean_references("lean-block-comments", text).expect("readable");
+        let expected = [("lex.after", "after"), ("lex.last", "last")]
+            .map(|(identifier, name)| (identifier.to_string(), name.to_string()));
+        assert_eq!(found, expected);
+    }
+
+    /// The book counts a declaration of the formal model apart from the
+    /// tests, and shows it as a Rust test, its name above its file.
+    #[test]
+    fn a_rules_declarations_are_listed_beside_its_tests() {
+        let references = [
+            Reference {
+                identifier: "lex.a".to_string(),
+                test: PathBuf::from("crates/a/tests/b.rs"),
+                name: "checked".to_string(),
+                line: 1,
+            },
+            Reference {
+                identifier: "lex.a".to_string(),
+                test: PathBuf::from("formal-model/FormalModel/Lexer.lean"),
+                name: "lexes_uniquely".to_string(),
+                line: 1,
+            },
+        ];
+        let processed = processed_chapter("r[lex.a]\n", Path::new("lexical.md"), &references, &[]);
+        assert!(
+            processed.contains(
+                "<summary>1 test, 1 declaration</summary><ul>\
+                 <li><code>checked</code><span class=\"test-file\">crates/a/tests/b.rs</span></li>\
+                 <li><code>lexes_uniquely</code><span class=\"test-file\">formal-model/FormalModel/Lexer.lean</span></li>"
+            ),
+            "{processed}"
+        );
     }
 
     /// A Lean reference is held to the book as every other is: a malformed

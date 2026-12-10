@@ -1,9 +1,11 @@
 # Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
 # gates") on Linux: the proofs built and every theorem held to Lean's
 # standard axioms (`docs/design/formal-model.md`, "The project and its
-# gate", "Trust"). A pull request runs it when it changes the model or
-# what the model is held to -- the book, the parser and the token dump the
-# differential tests read -- and every push to master runs it, so that a
+# gate", "Trust"). A pull request runs it when it changes the model, what
+# the model is held to -- the book, the parser and the token dump the
+# differential tests read -- or the tasks that run the gate and read the
+# model's references to the book (xtask/), and every push to master runs
+# it, so that a
 # change that reached master another way is checked and master's caches
 # are written. The commit gate needs no Lean, so a contributor without it
 # passes `tests.yml`; this job is where Lean is required.
@@ -19,6 +21,7 @@ on:
       - "docs/spec/**"
       - "crates/ns-syntax/**"
       - "crates/ns-analyzer/src/token_dump.rs"
+      - "xtask/**"
       - ".github/workflows/lean.yml"
   workflow_dispatch:
 
@@ -42,7 +45,13 @@ jobs:
   lean:
     name: formal model
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The gate itself ran 8 s cold on the development machine (2026-12-10:
+    # Lake's directory deleted, the dependencies cloned, the model and the
+    # trust check built and run). The job's length is its other steps --
+    # installing the toolchains and building xtask, and with it the
+    # runtime, from the shared cache -- which the CI's first run measures;
+    # about three times an estimated five minutes until then.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 

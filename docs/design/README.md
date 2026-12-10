@@ -477,12 +477,13 @@ issue files to their header, their body's headings and width, every
 fence to a close, their numbers, every link to them and every path to
 them in a file git does not ignore, an `Open:` paragraph to beginning after a blank line and naming only open
 issues, every open issue to a link from a document outside `docs/issues/`,
-and the index to the files. The group `lean` builds the formal model's
-proofs (`lake build` in `formal-model/`) and runs `lake exe
-check-axioms`, which fails naming every theorem of the namespace
-`FormalModel` that depends on an axiom beyond `propext`,
-`Classical.choice` and `Quot.sound` -- a `sorry` or a `native_decide`
-among them ([formal-model.md](formal-model.md), "Trust"); the commit
+and the index to the files. The group `lean` builds the formal model
+(`lake build` in `formal-model/`, which elaborates it, the kernel
+checking every declaration, and refuses a `sorry` through
+`warningAsError`) and runs `lake exe check-axioms`, which fails naming
+every theorem the model's modules declare, whatever its namespace, that
+depends on an axiom beyond `propext`, `Classical.choice` and
+`Quot.sound` -- a `sorry` or a `native_decide` among them ([formal-model.md](formal-model.md), "Trust"); the commit
 group needs no Lean, so it is a group of its own, run at a commit
 touching the model or what it is held to. The stress modes run the suite again, each with one of the
 runtime's own stress switches set, and the stress gate runs it once more
@@ -613,7 +614,8 @@ once, and a broken build reached `master`.
   `plugin-verification`.
 - **A pull request that changes the formal model or what it is held to**
   -- `formal-model/`, `docs/spec/`, `crates/ns-syntax/`,
-  `crates/ns-analyzer/src/token_dump.rs` or the workflow itself -- **and
+  `crates/ns-analyzer/src/token_dump.rs`, `xtask/` or the workflow
+  itself -- **and
   every push to `master`** (`.github/workflows/lean.yml`): `lean` on
   Linux, the pinned elan and Lean toolchain installed and Lake's
   directory cached, saved on `master` only.

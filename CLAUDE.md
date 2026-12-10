@@ -631,16 +631,21 @@ to `ns-syntax` by differential tests, the book's grammar generated from
 it -- today the project alone, the library `FormalModel` whose root
 `FormalModel.lean` imports every module of the model, and
 `CheckAxioms.lean`, the executable `lake exe check-axioms`, which fails
-naming every theorem of the namespace `FormalModel` that depends on an
-axiom beyond `propext`, `Classical.choice` and `Quot.sound`, a `sorry`
-or a `native_decide` among them (formal-model.md, "Trust"). Its
+naming every theorem a module of the model declares -- whatever its
+namespace, `private` ones included -- that depends on an axiom beyond
+`propext`, `Classical.choice` and `Quot.sound`, a `sorry` or a
+`native_decide` among them (formal-model.md, "Trust"); the library
+builds with `warningAsError`, so a `sorry` already fails `lake build`. Its
 toolchain is pinned by `lean-toolchain` to a stable release, Batteries
 and Plausible by `lake-manifest.json` at the tags made for it, an
 upgrade a commit of its own; Lake's directory `.lake/` is gitignored. A
 declaration that states a rule names it in a line `-- spec: <rule>`
-directly above its `theorem`, `def`, `inductive`, `structure`, `abbrev`
-or `example`, attributes and modifiers allowed before the keyword, which
-`cargo xtask spec` holds to the book as a test's `// spec:` line.
+directly above its `theorem`, `def`, `inductive`, `structure` or
+`abbrev` -- never an `example`, which no check sees -- attributes and
+modifiers allowed before the keyword and a line inside a block comment
+not read, which `cargo xtask spec` holds to the book as a test's
+`// spec:` line, the book listing the declaration beside the rule's
+tests.
 
 `editors/jetbrains/` — the JetBrains plugin (Kotlin, Gradle wrapper inside): a
 lexer mirroring `ns-syntax`'s, compared against it token by token over every
@@ -1183,7 +1188,7 @@ share the machine's threads among them by their measured lengths
 | `analyzer` | the hints' behaviour oracle, profile `hints` | a commit touching `crates/ns-analyzer` |
 | `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
 | `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |
-| `lean` | in `formal-model/`, `lake build`, the proofs checked, then `lake exe check-axioms`, every theorem of the namespace `FormalModel` held to Lean's three standard axioms; needs `elan`, which installs the toolchain `lean-toolchain` pins | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax` or `crates/ns-analyzer/src/token_dump.rs`; in the CI at a pull request touching those or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
+| `lean` | in `formal-model/`, `lake build`, which elaborates the model, the kernel checking every declaration, and refuses a `sorry` (`warningAsError`), then `lake exe check-axioms`, every theorem the model's modules declare held to Lean's three standard axioms; needs `elan`, which installs the toolchain `lean-toolchain` pins | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax`, `crates/ns-analyzer/src/token_dump.rs` or the `lean` group and the book's reader in `xtask/`; in the CI at a pull request touching those, any of `xtask/` or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
 | `memory` | `ns-memory`'s clippy for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-pc-windows-msvc`, a target whose tests take no code zone measurement | a commit touching `crates/ns-memory` |
 | `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | a pull request that changes the runtime, in the CI; when benchmarking |
 | `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime and every push to `master`, in the CI on Linux; nightly on macOS |

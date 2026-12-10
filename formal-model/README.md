@@ -12,12 +12,14 @@ Batteries and Plausible, at the tags made for that toolchain -- by
 From the repository's root, `cargo xtask gates lean` runs, in this
 directory:
 
-- `lake build`, which builds the library `FormalModel` and checks every
-  proof;
-- `lake exe check-axioms`, which fails naming every theorem of the
-  namespace `FormalModel` that depends on an axiom other than
-  `propext`, `Classical.choice` and `Quot.sound` -- a `sorry` or a
-  `native_decide` among them.
+- `lake build`, which elaborates the library `FormalModel`, the kernel
+  checking every declaration, and with `warningAsError` refuses a
+  `sorry`, which Lean reports only as a warning;
+- `lake exe check-axioms`, which fails naming every theorem a module of
+  the model declares, whatever its namespace and `private` ones
+  included, that depends on an axiom other than `propext`,
+  `Classical.choice` and `Quot.sound` -- a `sorry` the build let through
+  or a `native_decide` among them.
 
 ## The layout
 
@@ -30,9 +32,11 @@ directory:
 A theorem or definition that states a rule of the specification names
 it in a line `-- spec: <rule>` directly above its declaration, as a Rust
 test does; `cargo xtask spec` refuses a rule the book does not declare
-and a line above no `theorem`, `def`, `inductive`, `structure`,
-`abbrev` or `example`, and the book lists the declaration beside the
-rule's tests.
+and a line above no `theorem`, `def`, `inductive`, `structure` or
+`abbrev`, reads no such line inside a block comment, and the book lists
+the declaration beside the rule's tests, counted apart from them. An
+`example` states no rule: it never reaches the environment, so neither
+the book nor the axiom check could see it.
 
 ## Raising the toolchain
 
