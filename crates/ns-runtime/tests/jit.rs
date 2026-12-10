@@ -1849,6 +1849,7 @@ ns_runtime::for_each_lowering! {
 /// live only within their stretches, so at the loop's head, past the
 /// turn's last read of them, the collector's pre-pass nils their frame
 /// words.
+#[cfg(debug_assertions)]
 const A_SPLIT_LOOP_BODY: &str = indoc! {"
     class Subject = Object new () (
       class Truthy = () (
@@ -2997,6 +2998,7 @@ fn sum_of(interpreter: &mut Interpreter, subject: &Root, cell: &Root) -> i64 {
 /// loop: its copy, keyed on the `Subject`, inlines `step` behind a
 /// type-case arm on the cell's application -- Havlak's `Dictionary`
 /// copies and their `IdentityEntry` in small.
+#[cfg(debug_assertions)]
 const A_COPY_OVER_A_CLASS_PER_INSTANCE: &str = indoc! {"
     class Subject = Object new () (
       class Narrow = Object new () ()

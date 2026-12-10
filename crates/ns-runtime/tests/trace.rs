@@ -405,7 +405,8 @@ fn a_frame_refused_a_callers_copy_for_good_is_optimized_on_its_own() {
     let events = traced_spending(
         source,
         &[TraceCategory::Osr, TraceCategory::Optimize],
-        |interpreter| {
+        // The stress switch exists in a debug build only.
+        |#[cfg_attr(not(debug_assertions), expect(unused_variables))] interpreter| {
             #[cfg(debug_assertions)]
             interpreter.set_stress_suspend(false);
         },
