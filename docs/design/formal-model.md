@@ -214,7 +214,11 @@ plugin's input set current and runs the differential tests, at every
 pull request that changes the model, `docs/spec/` or `crates/ns-syntax`.
 Locally the group `cargo xtask gates lean` runs the same and is required
 for a commit touching those paths, as `analyzer` and `memory` are; the
-`commit` group needs no Lean (decision 10).
+`commit` group needs no Lean (decision 10). The group also runs the
+compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep
+and an identifier of one mebibyte, and checks their pieces: the proofs
+say nothing of the stack, and a lexer that recursed as deep as its input
+would overflow it on one of them (`xtask/src/long_inputs.rs`).
 
 
 ## Prior art

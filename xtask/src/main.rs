@@ -25,6 +25,7 @@
 mod archive;
 mod codegen;
 mod issues;
+mod long_inputs;
 mod mcp;
 mod references;
 mod runtime_paths;
@@ -590,6 +591,10 @@ enum Part {
     /// The issue files under `docs/issues/`, every link to them and
     /// their index checked (`issues.rs`), in this process as the book is.
     Issues,
+    /// The formal model's compiled lexer, `lake exe lex-file`, run over
+    /// the long texts `long_inputs.rs` writes and its pieces checked, so
+    /// that a lexer that recurses as deep as its input fails the gate.
+    LongInputs,
 }
 
 /// `cargo xtask shipped-code`, run as a fresh process built in a target
@@ -746,11 +751,15 @@ fn group(name: &str) -> Option<Vec<Part>> {
             runtime_lint("lint for Apple's JIT", "aarch64-apple-darwin"),
         ]),
         "codegen" => vec![Part::Codegen],
-        // The proofs first, then the trust check over what they built.
-        "lean" => steps(vec![
-            Step::lake("lean build", &["build"]),
-            Step::lake("axiom check", &["exe", "check-axioms"]),
-        ]),
+        // The proofs first, then the trust check over what they built,
+        // then the compiled lexer over the long inputs.
+        "lean" => vec![
+            Part::Steps(vec![
+                Step::lake("lean build", &["build"]),
+                Step::lake("axiom check", &["exe", "check-axioms"]),
+            ]),
+            Part::LongInputs,
+        ],
         "plugin-verification" => steps(vec![Step::gradle(
             "plugin verification",
             &["-p", "editors/jetbrains", "verifyPlugin", "buildPlugin"],
@@ -1003,6 +1012,7 @@ fn main() -> ExitCode {
             Part::Codegen => run_codegen(&root, &mut times),
             Part::Spec => run_spec(&root, &mut times),
             Part::Issues => run_issues(&root, &mut times),
+            Part::LongInputs => run_long_inputs(&root, &mut times),
             Part::ExtractArchive(file) => run_extraction(&root, file, &mut times),
         };
         if let Err(failure) = outcome {
@@ -1234,6 +1244,7 @@ fn part_labels(part: &Part) -> Vec<String> {
         Part::Codegen => vec!["codegen".to_string()],
         Part::Spec => vec!["spec book".to_string()],
         Part::Issues => vec!["issues".to_string()],
+        Part::LongInputs => vec!["long inputs".to_string()],
         Part::ExtractArchive(_) => vec!["extract the archive".to_string()],
     }
 }
@@ -1408,7 +1419,7 @@ fn from_archive(parts: Vec<Part>, file: &Path, root: &Path) -> Result<Vec<Part>,
                     .collect::<Result<_, _>>()?,
             )),
             Part::StressSuites(..) | Part::ExtractArchive(_) | Part::Issues => converted.push(part),
-            Part::RecordedSuite | Part::Codegen | Part::Spec => {
+            Part::RecordedSuite | Part::Codegen | Part::Spec | Part::LongInputs => {
                 return Err(format!(
                     "`{}` builds, and a gate run from an archive builds nothing",
                     part_labels(&part).join(", ")
@@ -1463,6 +1474,16 @@ fn run_codegen(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), S
     let started = Instant::now();
     let outcome = codegen::check(root);
     times.push(("codegen".to_string(), started.elapsed()));
+    outcome
+}
+
+/// The compiled lexer over the long inputs (`long_inputs.rs`), timed as a
+/// step is.
+fn run_long_inputs(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
+    println!("\n==> long inputs");
+    let started = Instant::now();
+    let outcome = long_inputs::check(root, &root.join(FORMAL_MODEL));
+    times.push(("long inputs".to_string(), started.elapsed()));
     outcome
 }
 
@@ -1625,6 +1646,7 @@ mod tests {
                 | Part::Codegen
                 | Part::Spec
                 | Part::Issues
+                | Part::LongInputs
                 | Part::ExtractArchive(_) => None,
             })
             .flatten()
@@ -1771,13 +1793,14 @@ mod tests {
     }
 
     /// The formal model's group builds the proofs, then checks their
-    /// axioms, both in the model's directory, and is no part of a batch's
-    /// end: a commit touching the model runs it, as `analyzer` and `memory`.
+    /// axioms, both in the model's directory, then runs the compiled lexer
+    /// over the long inputs, and is no part of a batch's end: a commit
+    /// touching the model runs it, as `analyzer` and `memory`.
     #[test]
-    fn the_lean_group_builds_the_proofs_then_checks_their_axioms() {
+    fn the_lean_group_builds_the_proofs_checks_their_axioms_and_lexes_long_inputs() {
         let mut parts = group("lean").expect("a group");
-        let [Part::Steps(steps)] = parts.as_slice() else {
-            panic!("lean is one run of steps");
+        let [Part::Steps(steps), Part::LongInputs] = parts.as_slice() else {
+            panic!("lean is one run of steps, then the long inputs");
         };
         assert!(steps.iter().all(|step| step.program == Program::Lake));
         let arguments: Vec<&[String]> = steps.iter().map(|step| &step.arguments[..]).collect();
@@ -1792,12 +1815,18 @@ mod tests {
         place_shipped_code(&mut parts);
         assert_eq!(
             labels_of(&parts),
-            ["shipped code", "lean build", "axiom check"]
+            ["shipped code", "lean build", "axiom check", "long inputs"]
         );
-        let kept = only(parts, "axiom check").expect("a step of the group");
+        let kept = only(parts.clone(), "axiom check").expect("a step of the group");
         assert_eq!(labels_of(&kept), ["shipped code", "axiom check"]);
+        let kept = only(parts, "long inputs").expect("a part of the group");
+        assert_eq!(labels_of(&kept), ["shipped code", "long inputs"]);
         let batch = labels_of(&group("end-of-batch").expect("a group"));
-        assert!(!batch.iter().any(|label| label == "lean build"));
+        assert!(
+            !batch
+                .iter()
+                .any(|label| label == "lean build" || label == "long inputs")
+        );
     }
 
     /// The end of a batch runs no Docker group: `linux` and `aarch64` run
