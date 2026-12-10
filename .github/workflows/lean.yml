@@ -1,17 +1,17 @@
 # Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
-# gates") on Linux: the proofs built and every theorem held to Lean's
-# standard axioms (`docs/design/formal-model.md`, "The project and its
-# gate", "Trust") and the lexer's differential run over every source and
-# over generated texts ("The differential run"). A pull request runs it
-# when it changes the model, what the model is held to -- the book, the
-# parser, the token dump the differential run reads, the sources it
-# compares and the plugin's generated set it checks current -- or the tasks
-# that run the gate and read the
-# model's references to the book (xtask/), and every push to master runs
-# it, so that a
-# change that reached master another way is checked and master's caches
-# are written. The commit gate needs no Lean, so a contributor without it
-# passes `tests.yml`; this job is where Lean is required.
+# gates") on Linux: the proofs built and every constant of the model held
+# to Lean's standard axioms (`docs/design/formal-model.md`, "The project
+# and its gate", "Trust"), the compiled lexer over long inputs, and the
+# lexer's differential run over every source and over generated texts
+# ("The differential run"). A pull request runs it when it changes the
+# model, what the model is held to -- the book, the parser, the token
+# dump the differential run reads, the sources it compares and the
+# plugin's generated set it checks current -- or the tasks that run the
+# gate and read the model's references to the book (xtask/); every push
+# to master runs it, so that a change that reached master another way is
+# checked and master's caches are written. The commit gate needs no Lean,
+# so a contributor without it passes `tests.yml`; this job is where Lean
+# is required.
 
 name: Lean
 
