@@ -3,7 +3,7 @@
 # `lake-manifest.json`; each is raised in a commit of its own, Batteries
 # and Plausible at the tags made for that toolchain.
 name = "formal-model"
-defaultTargets = ["FormalModel", "check-axioms"]
+defaultTargets = ["FormalModel", "check-axioms", "lex-file"]
 
 [[require]]
 name = "batteries"
@@ -28,3 +28,10 @@ leanOptions = { warningAsError = true }
 name = "check-axioms"
 root = "CheckAxioms"
 supportInterpreter = true
+
+# The lexer compiled: `lake exe lex-file <path>` prints the pieces `lex`
+# reads the file into, one a line. A default target, so that the gate's
+# `lake build` compiles it; the differential tests run the lexer.
+[[lean_exe]]
+name = "lex-file"
+root = "LexFile"

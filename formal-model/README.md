@@ -25,7 +25,17 @@ directory:
 
 - `FormalModel.lean`, the library's root, imports every module of the
   model.
+- `FormalModel/Lexical/`, the lexical structure: the characters and the
+  tokens, the declarative segmentation (`Segmentation.lean`), its
+  determinism (`Determinism.lean`) and its examples (`Examples.lean`),
+  and the lexer `lex` (`Lexer.lean`), proved to compute the one
+  segmentation (`LexerProofs.lean`).
 - `CheckAxioms.lean`, the trust check.
+- `LexFile.lean`, `lake exe lex-file <path>`: the lexer compiled, which
+  prints the pieces of a file one a line -- `token <kind> <start>
+  <stop> joined|alone`, `whitespace <start> <stop>`, `comment <start>
+  <stop> metadata|plain` -- or `refused <rule> <position>`, every offset
+  a UTF-8 byte offset.
 
 ## References to the book
 

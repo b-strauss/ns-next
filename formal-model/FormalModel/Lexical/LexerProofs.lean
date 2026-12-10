@@ -1,0 +1,1768 @@
+import FormalModel.Lexical.Determinism
+import FormalModel.Lexical.Lexer
+
+/-!
+# The lexer computes the one segmentation
+
+`lex_sound` shows that what `lex` answers is a segmentation of the text
+(`Segments`), `lex_complete` that it is the only one, through
+`Segments.unique`, and `segmentation_exists_unique` that every text has
+exactly one.
+
+Soundness is proved scanner by scanner: under the invariant that `rest`
+is the text's characters from `position` on (`restAt`), what a scanner
+answers is derived by the production it follows, and where it answers
+nothing, no derivation of that production exists -- or, for a comment
+or a string, the production that reaches the end unclosed does. Every
+candidate the lexer lists is then a `Candidate`, every `Candidate` stops
+at or before one the lexer lists, so the longest it lists is the
+`Lexeme`; where it lists none, the refusal it names is a
+`LexicalRefusal`.
+-/
+
+namespace FormalModel.Lexical
+
+/-! ## The text from a position on -/
+
+section Bridge
+
+variable {text : String} {position : Nat} {rest : List Char}
+
+theorem characterAt_of (located : restAt text position = some rest) :
+    characterAt text position = rest.head? := by
+  simp [characterAt, located]
+
+theorem standsAt_of (located : restAt text position = some rest) (spelling : List Char) :
+    standsAt text position spelling = spelling.isPrefixOf rest := by
+  simp [standsAt, located]
+
+theorem characterIs_of_rest (located : restAt text position = some rest) (holds : Char → Bool) :
+    characterIs text position holds = rest.head?.any holds := by
+  simp [characterIs, characterAt_of located]
+
+theorem isEnd_of (located : restAt text position = some rest) :
+    isEnd text position = rest.isEmpty := by
+  unfold isEnd
+  rw [located]
+  cases rest <;> rfl
+
+theorem restAt_step {character : Char} {after : List Char}
+    (located : restAt text position = some (character :: after)) :
+    restAt text (position + character.utf8Size) = some after :=
+  suffixAt_step _ _ _ _ located
+
+theorem restAt_one {character : Char} {after : List Char}
+    (located : restAt text position = some (character :: after)) (single : character.utf8Size = 1) :
+    restAt text (position + 1) = some after := by
+  rw [← single]
+  exact restAt_step located
+
+theorem restAt_consumes {stop : Nat} {after : List Char}
+    (located : restAt text position = some rest) (consumes : Consumes rest position stop after) :
+    restAt text stop = some after := by
+  obtain ⟨consumed, split, stops⟩ := consumes
+  subst split stops
+  induction consumed generalizing position with
+  | nil => simpa [bytesOf] using located
+  | cons character others inductionHypothesis =>
+    have stepped := inductionHypothesis (restAt_step located)
+    simp only [bytesOf]
+    rwa [Nat.add_assoc] at stepped
+
+end Bridge
+
+/-- A scanner that answers what a deterministic production derives, and
+nothing only where the production derives nothing, answers every
+derivation's stop. -/
+theorem scanned_of {scanned : Option Scan} {Derives : Nat → Prop} {stop : Nat}
+    (derived : Derives stop) (sound : ∀ scan, scanned = some scan → Derives scan.1)
+    (refuted : scanned = none → Derives stop → False)
+    (deterministic : ∀ {first second}, Derives first → Derives second → first = second) :
+    ∃ after, scanned = some (stop, after) := by
+  cases scanning : scanned with
+  | none => exact (refuted scanning derived).elim
+  | some scan =>
+    obtain ⟨scanStop, scanAfter⟩ := scan
+    have same : scanStop = stop := deterministic (sound _ scanning) derived
+    subst same
+    exact ⟨scanAfter, rfl⟩
+
+/-! ## Repetitions -/
+
+section Productions
+
+variable {text : String}
+
+theorem runEnd_sound (holds : Char → Bool) (rest : List Char) {position : Nat}
+    (located : restAt text position = some rest) :
+    Run text holds position (runEnd holds rest position).1 := by
+  induction rest generalizing position with
+  | nil => exact Run.stop (by simp [characterIs_of_rest located])
+  | cons character after inductionHypothesis =>
+    simp only [runEnd]
+    split
+    · rename_i holding
+      exact Run.step (by simp [characterAt_of located]) holding
+        (inductionHypothesis (restAt_step located))
+    · rename_i notHolding
+      exact Run.stop (by simp [characterIs_of_rest located, notHolding])
+
+theorem nonemptyRunEnd_sound {holds : Char → Bool} {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : nonemptyRunEnd holds rest position = some scan) :
+    NonemptyRun text holds position scan.1 := by
+  cases rest with
+  | nil => simp [nonemptyRunEnd] at scanned
+  | cons character after =>
+    simp only [nonemptyRunEnd] at scanned
+    split at scanned
+    · rename_i holding
+      cases scanned
+      exact NonemptyRun.intro (by simp [characterAt_of located]) holding
+        (runEnd_sound holds after (restAt_step located))
+    · cases scanned
+
+theorem nonemptyRunEnd_none {holds : Char → Bool} {rest : List Char} {position : Nat}
+    (located : restAt text position = some rest)
+    (scanned : nonemptyRunEnd holds rest position = none) :
+    characterIs text position holds = false := by
+  rw [characterIs_of_rest located]
+  cases rest with
+  | nil => rfl
+  | cons character after =>
+    simp only [nonemptyRunEnd] at scanned
+    split at scanned
+    · cases scanned
+    · simp_all
+
+theorem NonemptyRun.holds_first {holds : Char → Bool} {start stop : Nat}
+    (run : NonemptyRun text holds start stop) : characterIs text start holds = true := by
+  obtain ⟨_, atFirst, holding⟩ := run.first
+  simp [characterIs_of atFirst, holding]
+
+theorem nonemptyRunEnd_complete {holds : Char → Bool} {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (run : NonemptyRun text holds position stop) :
+    ∃ after, nonemptyRunEnd holds rest position = some (stop, after) :=
+  scanned_of run (fun _ scanned => nonemptyRunEnd_sound located scanned)
+    (fun scanned derived => by
+      have holding := derived.holds_first
+      rw [nonemptyRunEnd_none located scanned] at holding
+      cases holding)
+    NonemptyRun.deterministic
+
+/-- Where a scanner advanced, the text from where it stopped is what it
+left. -/
+theorem restAt_advances {rest after : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (advances : Advances rest position stop after) :
+    restAt text stop = some after :=
+  restAt_consumes located advances.1
+
+/-! ## Names -/
+
+theorem identifierEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : identifierEnd rest position = some scan) : Identifier text position scan.1 := by
+  cases rest with
+  | nil => simp [identifierEnd] at scanned
+  | cons character after =>
+    simp only [identifierEnd] at scanned
+    split at scanned
+    · rename_i begins
+      cases scanned
+      exact Identifier.intro (by simp [characterAt_of located]) begins
+        (runEnd_sound isIdentifierPart after (restAt_step located))
+    · cases scanned
+
+theorem identifierEnd_none {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (scanned : identifierEnd rest position = none) : ¬ Identifier text position stop := by
+  intro name
+  obtain ⟨character, atFirst, begins⟩ := name.first
+  rw [characterAt_of located] at atFirst
+  cases rest with
+  | nil => cases atFirst
+  | cons first after =>
+    simp only [List.head?_cons, Option.some.injEq] at atFirst
+    subst atFirst
+    simp [identifierEnd, begins] at scanned
+
+theorem identifierEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (name : Identifier text position stop) :
+    ∃ after, identifierEnd rest position = some (stop, after) :=
+  scanned_of name (fun _ scanned => identifierEnd_sound located scanned)
+    (fun scanned derived => identifierEnd_none located scanned derived) Identifier.deterministic
+
+theorem keywordEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : keywordEnd rest position = some scan) : Keyword text position scan.1 := by
+  unfold keywordEnd at scanned
+  split at scanned
+  · rename_i nameStop after named
+    split at scanned
+    · cases scanned
+    · rename_i alone
+      cases scanned
+      have colonAt := restAt_advances located (identifierEnd_advances named)
+      exact Keyword.intro (identifierEnd_sound located named) (by simp [characterAt_of colonAt])
+        (by simpa [characterIs_of_rest (restAt_one colonAt rfl)] using alone)
+  · cases scanned
+
+theorem keywordEnd_none {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (scanned : keywordEnd rest position = none) : ¬ Keyword text position stop := by
+  intro keyword
+  cases keyword with
+  | intro name colon alone =>
+    obtain ⟨after, named⟩ := identifierEnd_complete located name
+    have nameAt := restAt_advances located (identifierEnd_advances named)
+    rw [characterAt_of nameAt] at colon
+    cases after with
+    | nil => cases colon
+    | cons first others =>
+      simp only [List.head?_cons, Option.some.injEq] at colon
+      subst colon
+      rw [characterIs_of_rest (restAt_one nameAt rfl)] at alone
+      simp [keywordEnd, named, alone] at scanned
+
+theorem keywordEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (keyword : Keyword text position stop) :
+    ∃ after, keywordEnd rest position = some (stop, after) :=
+  scanned_of keyword (fun _ scanned => keywordEnd_sound located scanned)
+    (fun scanned derived => keywordEnd_none located scanned derived) Keyword.deterministic
+
+theorem setterKeywordEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : setterKeywordEnd rest position = some scan) : SetterKeyword text position scan.1 := by
+  unfold setterKeywordEnd at scanned
+  split at scanned
+  · rename_i nameStop after named
+    split at scanned
+    · cases scanned
+    · rename_i noEquals
+      cases scanned
+      have colonsAt := restAt_advances located (identifierEnd_advances named)
+      exact SetterKeyword.intro (identifierEnd_sound located named)
+        (by simp [standsAt_of colonsAt])
+        (by simpa [characterIs_of_rest (restAt_one (restAt_one colonsAt rfl) rfl)] using noEquals)
+  · cases scanned
+
+theorem setterKeywordEnd_none {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (scanned : setterKeywordEnd rest position = none) : ¬ SetterKeyword text position stop := by
+  intro keyword
+  cases keyword with
+  | intro name colons noEquals =>
+    obtain ⟨after, named⟩ := identifierEnd_complete located name
+    have nameAt := restAt_advances located (identifierEnd_advances named)
+    rw [standsAt_of nameAt] at colons
+    rcases after with _ | ⟨first, _ | ⟨second, others⟩⟩
+    · simp [List.isPrefixOf] at colons
+    · simp [List.isPrefixOf] at colons
+    · simp only [List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at colons
+      obtain ⟨rfl, rfl, -⟩ := colons
+      rw [characterIs_of_rest (restAt_one (restAt_one nameAt rfl) rfl)] at noEquals
+      simp [setterKeywordEnd, named, noEquals] at scanned
+
+theorem setterKeywordEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (keyword : SetterKeyword text position stop) :
+    ∃ after, setterKeywordEnd rest position = some (stop, after) := by
+  refine scanned_of keyword (fun _ scanned => setterKeywordEnd_sound located scanned)
+    (fun scanned derived => setterKeywordEnd_none located scanned derived) ?_
+  intro first second firstKeyword secondKeyword
+  cases firstKeyword with
+  | intro name _ _ =>
+    cases secondKeyword with
+    | intro otherName _ _ => rw [name.deterministic otherName]
+
+/-- The run of keywords after one answers where it stops: where none
+follows, or where the last of the keywords it read stops. -/
+theorem keywordsEnd_sound (rest : List Char) (position : Nat)
+    (located : restAt text position = some rest) :
+    (keywordsEnd rest position).1 = position ∨
+      Keywords text position (keywordsEnd rest position).1 := by
+  induction rest, position using keywordsEnd.induct with
+  | case1 rest position next scanned inductionHypothesis =>
+    rw [keywordsEnd, scanned]
+    have keyword := keywordEnd_sound located scanned
+    rcases inductionHypothesis (restAt_advances located (keywordEnd_advances scanned)) with
+      same | more
+    · rw [same]; exact Or.inr (Keywords.one keyword)
+    · exact Or.inr (Keywords.more keyword more)
+  | case2 rest position scanned =>
+    rw [keywordsEnd, scanned]
+    exact Or.inl rfl
+
+/-- The run of keywords stops at or past every run of keywords that
+begins where it reads. -/
+theorem keywordsEnd_longest {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (keywords : Keywords text position stop) :
+    stop ≤ (keywordsEnd rest position).1 := by
+  induction keywords generalizing rest with
+  | one keyword =>
+    obtain ⟨after, scanned⟩ := keywordEnd_complete located keyword
+    rw [keywordsEnd, scanned]
+    exact (keywordsEnd_consumes after _).monotone
+  | more keyword _ inductionHypothesis =>
+    obtain ⟨after, scanned⟩ := keywordEnd_complete located keyword
+    rw [keywordsEnd, scanned]
+    exact inductionHypothesis (restAt_advances located (keywordEnd_advances scanned))
+
+/-! ## Operators -/
+
+theorem selectorRestEnd_sound (rest : List Char) {position : Nat}
+    (located : restAt text position = some rest) :
+    SelectorRest text position (selectorRestEnd rest position).1 := by
+  induction rest generalizing position with
+  | nil =>
+    exact SelectorRest.stop (by simp [continuesSelector, characterIs_of_rest located])
+  | cons character after inductionHypothesis =>
+    simp only [selectorRestEnd]
+    split
+    · rename_i continues
+      have single : character.utf8Size = 1 := by
+        simp only [Bool.and_eq_true] at continues
+        exact utf8Size_of_isSpecialCharacter continues.1
+      exact SelectorRest.step
+        (by
+          simpa [continuesSelector, characterIs_of_rest located, standsAt_of located] using
+            continues)
+        (inductionHypothesis (restAt_one located single))
+    · rename_i stops
+      exact SelectorRest.stop
+        (by simpa [continuesSelector, characterIs_of_rest located, standsAt_of located] using stops)
+
+theorem binarySelectorEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : binarySelectorEnd rest position = some scan) :
+    BinarySelector text position scan.1 := by
+  cases rest with
+  | nil => simp [binarySelectorEnd] at scanned
+  | cons character after =>
+    simp only [binarySelectorEnd] at scanned
+    split at scanned
+    · rename_i begins
+      cases scanned
+      simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at begins
+      obtain ⟨⟨starts, noComment⟩, noBars⟩ := begins
+      exact BinarySelector.intro (by simp [characterAt_of located]) starts
+        (by rw [standsAt_of located]; exact noComment) (by rw [standsAt_of located]; exact noBars)
+        (selectorRestEnd_sound after
+          (restAt_one located (utf8Size_of_startsBinarySelector starts)))
+    · cases scanned
+
+theorem binarySelectorEnd_none {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (scanned : binarySelectorEnd rest position = none) : ¬ BinarySelector text position stop := by
+  intro selector
+  cases selector with
+  | intro first begins noComment noBars _ =>
+    rw [characterAt_of located] at first
+    rw [standsAt_of located] at noComment noBars
+    cases rest with
+    | nil => cases first
+    | cons character after =>
+      simp only [List.head?_cons, Option.some.injEq] at first
+      subst first
+      simp [binarySelectorEnd, begins, noComment, noBars] at scanned
+
+theorem binarySelectorEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (selector : BinarySelector text position stop) :
+    ∃ after, binarySelectorEnd rest position = some (stop, after) :=
+  scanned_of selector (fun _ scanned => binarySelectorEnd_sound located scanned)
+    (fun scanned derived => binarySelectorEnd_none located scanned derived)
+    BinarySelector.deterministic
+
+/-! ## Numbers -/
+
+theorem optionalMinusEnd_sound (rest : List Char) {position : Nat}
+    (located : restAt text position = some rest) :
+    OptionalMinus text position (optionalMinusEnd rest position).1 := by
+  unfold optionalMinusEnd
+  split
+  · exact OptionalMinus.taken (by simp [characterAt_of located])
+  · rename_i notMinus
+    refine OptionalMinus.absent ?_
+    rw [characterIs_of_rest located]
+    cases rest with
+    | nil => rfl
+    | cons character after =>
+      simp only [List.head?_cons, Option.any_some, beq_eq_false_iff_ne, ne_eq]
+      rintro rfl
+      exact notMinus after rfl
+
+theorem fractionEnd_sound (isDigitOf : Char → Bool) (rest : List Char) {position : Nat}
+    (located : restAt text position = some rest) :
+    Fraction text isDigitOf position (fractionEnd isDigitOf rest position).1 := by
+  unfold fractionEnd
+  split
+  · rename_i after
+    split
+    · rename_i scan scanned
+      exact Fraction.taken (by simp [characterAt_of located])
+        (nonemptyRunEnd_sound (restAt_one located rfl) scanned)
+    · rename_i scanned
+      refine Fraction.absent ?_
+      simp [fractionFollows, nonemptyRunEnd_none (restAt_one located rfl) scanned]
+  · rename_i notDot
+    refine Fraction.absent ?_
+    simp only [fractionFollows, Bool.and_eq_false_iff]
+    left
+    rw [characterIs_of_rest located]
+    cases rest with
+    | nil => rfl
+    | cons character after =>
+      simp only [List.head?_cons, Option.any_some, beq_eq_false_iff_ne, ne_eq]
+      rintro rfl
+      exact notDot after rfl
+
+theorem exponentEnd_sound (rest : List Char) {position : Nat}
+    (located : restAt text position = some rest) :
+    Exponent text position (exponentEnd rest position).1 := by
+  unfold exponentEnd
+  split
+  · rename_i after
+    have afterLetter := restAt_one located rfl
+    have sign := optionalMinusEnd_sound after afterLetter
+    have signRest := restAt_consumes afterLetter (optionalMinusEnd_consumes after (position + 1))
+    split
+    · rename_i scan scanned
+      exact Exponent.taken (by simp [characterAt_of located]) sign
+        (nonemptyRunEnd_sound signRest scanned)
+    · rename_i scanned
+      refine Exponent.absent ?_
+      have noDigit := nonemptyRunEnd_none signRest scanned
+      simp only [exponentFollows, characterIs_of_rest located, characterIs_of_rest afterLetter,
+        List.head?_cons, Option.any_some, beq_self_eq_true, Bool.true_and]
+      unfold optionalMinusEnd at noDigit
+      split at noDigit
+      · rename_i others
+        simp only at noDigit
+        simp [characterIs_of_rest (restAt_one afterLetter rfl), isDigit] at noDigit ⊢
+        exact noDigit
+      · rename_i notMinus
+        simp only at noDigit
+        rw [characterIs_of_rest afterLetter] at noDigit
+        cases after with
+        | nil => rfl
+        | cons character others =>
+          have : character ≠ '-' := by rintro rfl; exact notMinus others rfl
+          simp_all
+  · rename_i notLetter
+    refine Exponent.absent ?_
+    simp only [exponentFollows, Bool.and_eq_false_iff]
+    left
+    rw [characterIs_of_rest located]
+    cases rest with
+    | nil => rfl
+    | cons character after =>
+      simp only [List.head?_cons, Option.any_some, beq_eq_false_iff_ne, ne_eq]
+      rintro rfl
+      exact notLetter after rfl
+
+theorem decimalNumberEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : decimalNumberEnd rest position = some scan) : DecimalNumber text position scan.1 := by
+  unfold decimalNumberEnd at scanned
+  split at scanned
+  · rename_i integer integerScanned
+    cases scanned
+    have integerRest := restAt_advances located (nonemptyRunEnd_advances integerScanned)
+    exact DecimalNumber.intro (nonemptyRunEnd_sound located integerScanned)
+      (fractionEnd_sound isDigit integer.2 integerRest)
+      (exponentEnd_sound _ (restAt_consumes integerRest (fractionEnd_consumes _ _ _)))
+  · cases scanned
+
+theorem decimalNumberEnd_none {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (scanned : decimalNumberEnd rest position = none) : ¬ DecimalNumber text position stop := by
+  intro number
+  cases number with
+  | intro digits _ _ =>
+    obtain ⟨after, integerScanned⟩ := nonemptyRunEnd_complete located digits
+    simp [decimalNumberEnd, integerScanned] at scanned
+
+theorem decimalNumberEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (number : DecimalNumber text position stop) :
+    ∃ after, decimalNumberEnd rest position = some (stop, after) :=
+  scanned_of number (fun _ scanned => decimalNumberEnd_sound located scanned)
+    (fun scanned derived => decimalNumberEnd_none located scanned derived)
+    DecimalNumber.deterministic
+
+theorem radixNumberEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : radixNumberEnd rest position = some scan) : RadixNumber text position scan.1 := by
+  unfold radixNumberEnd at scanned
+  split at scanned
+  · rename_i radixStop afterLetter radixScanned
+    split at scanned
+    · rename_i integer integerScanned
+      cases scanned
+      have letterAt := restAt_advances located (nonemptyRunEnd_advances radixScanned)
+      have signAt := restAt_one letterAt rfl
+      have digitsAt := restAt_consumes signAt (optionalMinusEnd_consumes afterLetter (radixStop + 1))
+      have integerAt := restAt_advances digitsAt (nonemptyRunEnd_advances integerScanned)
+      exact RadixNumber.intro (nonemptyRunEnd_sound located radixScanned)
+        (by simp [characterAt_of letterAt]) (optionalMinusEnd_sound afterLetter signAt)
+        (nonemptyRunEnd_sound digitsAt integerScanned)
+        (fractionEnd_sound isExtendedDigit integer.2 integerAt)
+        (exponentEnd_sound _ (restAt_consumes integerAt (fractionEnd_consumes _ _ _)))
+    · cases scanned
+  · cases scanned
+
+theorem radixNumberEnd_none {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (scanned : radixNumberEnd rest position = none) : ¬ RadixNumber text position stop := by
+  intro number
+  cases number with
+  | intro radix letter sign digits _ _ =>
+    obtain ⟨after, radixScanned⟩ := nonemptyRunEnd_complete located radix
+    have letterAt := restAt_advances located (nonemptyRunEnd_advances radixScanned)
+    rw [characterAt_of letterAt] at letter
+    cases after with
+    | nil => cases letter
+    | cons character afterLetter =>
+      simp only [List.head?_cons, Option.some.injEq] at letter
+      subst letter
+      have signAt := restAt_one letterAt rfl
+      have sameSign := (optionalMinusEnd_sound afterLetter signAt).deterministic sign
+      have digitsAt := restAt_consumes signAt (optionalMinusEnd_consumes afterLetter _)
+      rw [sameSign] at digitsAt
+      obtain ⟨_, integerScanned⟩ := nonemptyRunEnd_complete digitsAt digits
+      simp only [radixNumberEnd, radixScanned] at scanned
+      rw [sameSign, integerScanned] at scanned
+      cases scanned
+
+theorem radixNumberEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (number : RadixNumber text position stop) :
+    ∃ after, radixNumberEnd rest position = some (stop, after) :=
+  scanned_of number (fun _ scanned => radixNumberEnd_sound located scanned)
+    (fun scanned derived => radixNumberEnd_none located scanned derived)
+    RadixNumber.deterministic
+
+/-- Two characters that do not begin a list do not prefix it. -/
+theorem pair_not_prefix {first second character : Char} {after : List Char}
+    (absent : ∀ others, character = first → after = second :: others → False) :
+    [first, second].isPrefixOf (character :: after) = false := by
+  cases after with
+  | nil => simp [List.isPrefixOf]
+  | cons next others =>
+    simp only [List.isPrefixOf, Bool.and_eq_false_iff, beq_eq_false_iff_ne, ne_eq]
+    by_cases same : first = character
+    · by_cases sameNext : second = next
+      · subst same sameNext; exact (absent others rfl rfl).elim
+      · right; left; exact sameNext
+    · left; exact same
+
+/-! ## Strings -/
+
+theorem singleQuotedRestEnd_sound (rest : List Char) (position : Nat)
+    (located : restAt text position = some rest) :
+    (∀ scan, singleQuotedRestEnd rest position = some scan →
+      SingleQuotedRest text position scan.1) ∧
+    (singleQuotedRestEnd rest position = none → SingleQuotedUnclosed text position) := by
+  induction rest, position using singleQuotedRestEnd.induct with
+  | case1 position =>
+    exact ⟨fun _ scanned => by simp [singleQuotedRestEnd] at scanned,
+      fun _ => SingleQuotedUnclosed.atEnd (by simp [isEnd_of located])⟩
+  | case2 afterDoubled position inductionHypothesis =>
+    have doubled : standsAt text position doubledQuote = true := by
+      simp [standsAt_of located, doubledQuote, List.isPrefixOf]
+    obtain ⟨sound, unclosed⟩ := inductionHypothesis (restAt_one (restAt_one located rfl) rfl)
+    simp only [singleQuotedRestEnd]
+    exact ⟨fun scan scanned => SingleQuotedRest.doubled doubled (sound scan scanned),
+      fun scanned => SingleQuotedUnclosed.doubled doubled (unclosed scanned)⟩
+  | case3 after position notDoubled =>
+    rw [singleQuotedRestEnd.eq_3 _ _ notDoubled]
+    refine ⟨fun scan scanned => ?_, fun scanned => by cases scanned⟩
+    cases scanned
+    exact SingleQuotedRest.close (by simp [characterAt_of located])
+      (by rw [standsAt_of located]; exact pair_not_prefix (fun others _ same => notDoubled others same))
+  | case4 character after position notDoubled notQuote inductionHypothesis =>
+    rw [singleQuotedRestEnd.eq_4 _ _ _ notDoubled notQuote]
+    obtain ⟨sound, unclosed⟩ := inductionHypothesis (restAt_step located)
+    have first : characterAt text position = some character := by simp [characterAt_of located]
+    exact ⟨fun scan scanned => SingleQuotedRest.character first notQuote (sound scan scanned),
+      fun scanned => SingleQuotedUnclosed.character first notQuote (unclosed scanned)⟩
+
+theorem singleQuotedRestEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (string : SingleQuotedRest text position stop) :
+    ∃ after, singleQuotedRestEnd rest position = some (stop, after) :=
+  scanned_of string (singleQuotedRestEnd_sound rest position located).1
+    (fun scanned derived =>
+      derived.not_unclosed ((singleQuotedRestEnd_sound rest position located).2 scanned))
+    SingleQuotedRest.deterministic
+
+theorem doubleQuotedRestEnd_sound (rest : List Char) (position : Nat)
+    (located : restAt text position = some rest) :
+    (∀ scan, doubleQuotedRestEnd rest position = some scan →
+      DoubleQuotedRest text position scan.1) ∧
+    (doubleQuotedRestEnd rest position = none → DoubleQuotedUnclosed text position) := by
+  induction rest generalizing position with
+  | nil =>
+    exact ⟨fun _ scanned => by simp [doubleQuotedRestEnd] at scanned,
+      fun _ => DoubleQuotedUnclosed.atEnd (by simp [isEnd_of located])⟩
+  | cons character after inductionHypothesis =>
+    have first : characterAt text position = some character := by simp [characterAt_of located]
+    simp only [doubleQuotedRestEnd]
+    split
+    · rename_i quote
+      simp only [beq_iff_eq] at quote
+      subst quote
+      exact ⟨fun scan scanned => by cases scanned; exact DoubleQuotedRest.close first,
+        fun scanned => by cases scanned⟩
+    · rename_i notQuote
+      simp only [beq_iff_eq] at notQuote
+      obtain ⟨sound, unclosed⟩ := inductionHypothesis _ (restAt_step located)
+      exact ⟨fun scan scanned => DoubleQuotedRest.character first notQuote (sound scan scanned),
+        fun scanned => DoubleQuotedUnclosed.character first notQuote (unclosed scanned)⟩
+
+/-- Where no one-character string stands after a `"`, the characters
+after it say so. -/
+theorem oneCharacterStringAt_false {position : Nat} {after : List Char}
+    (located : restAt text position = some ('"' :: after))
+    (general : ∀ inner others, after = inner :: '"' :: others → False) :
+    oneCharacterStringAt text position = false := by
+  have afterQuote := restAt_one located rfl
+  unfold oneCharacterStringAt
+  rw [characterAt_of afterQuote]
+  cases after with
+  | nil => rfl
+  | cons inner others =>
+    simp only [List.head?_cons, characterAt_of (restAt_step afterQuote), beq_eq_false_iff_ne, ne_eq]
+    cases others with
+    | nil => simp
+    | cons next rest =>
+      simp only [List.head?_cons, Option.some.injEq]
+      rintro rfl
+      exact general inner rest rfl
+
+theorem doubleQuotedEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : doubleQuotedEnd rest position = some scan) : DoubleQuoted text position scan.1 := by
+  unfold doubleQuotedEnd at scanned
+  split at scanned
+  · rename_i inner after
+    cases scanned
+    have innerAt := restAt_one located rfl
+    exact DoubleQuoted.oneCharacter (by simp [characterAt_of located])
+      (by simp [characterAt_of innerAt]) (by simp [characterAt_of (restAt_step innerAt)])
+  · rename_i after general
+    exact DoubleQuoted.general (by simp [characterAt_of located])
+      (oneCharacterStringAt_false located general)
+      ((doubleQuotedRestEnd_sound after _ (restAt_one located rfl)).1 scan scanned)
+  · cases scanned
+
+theorem doubleQuotedEnd_none {after : List Char} {position : Nat}
+    (located : restAt text position = some ('"' :: after))
+    (scanned : doubleQuotedEnd ('"' :: after) position = none) :
+    oneCharacterStringAt text position = false ∧ DoubleQuotedUnclosed text (position + 1) := by
+  have general : ∀ inner others, after = inner :: '"' :: others → False := by
+    rintro inner others rfl
+    simp [doubleQuotedEnd] at scanned
+  rw [doubleQuotedEnd.eq_2 _ _ general] at scanned
+  exact ⟨oneCharacterStringAt_false located general,
+    (doubleQuotedRestEnd_sound _ _ (restAt_one located rfl)).2 scanned⟩
+
+theorem doubleQuotedEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (string : DoubleQuoted text position stop) :
+    ∃ after, doubleQuotedEnd rest position = some (stop, after) := by
+  refine scanned_of string (fun _ scanned => doubleQuotedEnd_sound located scanned)
+    (fun scanned derived => ?_) DoubleQuoted.deterministic
+  have opens : characterAt text position = some '"' := by
+    cases derived with
+    | oneCharacter opens => exact opens
+    | general opens => exact opens
+  rw [characterAt_of located] at opens
+  cases rest with
+  | nil => cases opens
+  | cons character after =>
+    simp only [List.head?_cons, Option.some.injEq] at opens
+    subst opens
+    obtain ⟨notOneCharacter, unclosed⟩ := doubleQuotedEnd_none located scanned
+    exact derived.not_unclosed notOneCharacter unclosed
+
+/-! ## Comments -/
+
+/-- A comment's items from `position` to past the `*)` that closes the
+comment `depth` levels out: what `commentEnd` reads. -/
+inductive CommentClosing (text : String) : Nat → Nat → Nat → Prop
+  | last (items : CommentItems text position middle)
+      (closes : standsAt text middle commentClosing = true) :
+      CommentClosing text position 0 (middle + 2)
+  | enclosed (items : CommentItems text position middle)
+      (closes : standsAt text middle commentClosing = true)
+      (rest : CommentClosing text (middle + 2) depth stop) :
+      CommentClosing text position (depth + 1) stop
+
+/-- The text ends before the comment `depth` levels out from `position`
+closes. -/
+inductive CommentUnclosedAt (text : String) : Nat → Nat → Prop
+  | unclosed (unclosed : CommentUnclosed text position) : CommentUnclosedAt text position depth
+  | enclosed (items : CommentItems text position middle)
+      (closes : standsAt text middle commentClosing = true)
+      (rest : CommentUnclosedAt text (middle + 2) depth) :
+      CommentUnclosedAt text position (depth + 1)
+
+theorem CommentItems.append {position middle stop : Nat}
+    (first : CommentItems text position middle) (second : CommentItems text middle stop) :
+    CommentItems text position stop := by
+  induction first with
+  | empty => exact second
+  | nested opens inner closes _ _ restHypothesis =>
+    exact CommentItems.nested opens inner closes (restHypothesis second)
+  | character atFirst opensNothing closesNothing _ inductionHypothesis =>
+    exact CommentItems.character atFirst opensNothing closesNothing (inductionHypothesis second)
+
+theorem CommentUnclosed.prepend {position middle : Nat}
+    (items : CommentItems text position middle) (unclosed : CommentUnclosed text middle) :
+    CommentUnclosed text position := by
+  induction items with
+  | empty => exact unclosed
+  | nested opens inner closes _ _ restHypothesis =>
+    exact CommentUnclosed.nestedClosed opens inner closes (restHypothesis unclosed)
+  | character atFirst opensNothing closesNothing _ inductionHypothesis =>
+    exact CommentUnclosed.character atFirst opensNothing closesNothing
+      (inductionHypothesis unclosed)
+
+theorem CommentClosing.prepend {position middle depth stop : Nat}
+    (items : CommentItems text position middle) (closing : CommentClosing text middle depth stop) :
+    CommentClosing text position depth stop := by
+  cases closing with
+  | last others closes => exact CommentClosing.last (items.append others) closes
+  | enclosed others closes rest => exact CommentClosing.enclosed (items.append others) closes rest
+
+theorem CommentUnclosedAt.prepend {position middle depth : Nat}
+    (items : CommentItems text position middle) (unclosed : CommentUnclosedAt text middle depth) :
+    CommentUnclosedAt text position depth := by
+  cases unclosed with
+  | unclosed unclosed => exact CommentUnclosedAt.unclosed (CommentUnclosed.prepend items unclosed)
+  | enclosed others closes rest =>
+    exact CommentUnclosedAt.enclosed (items.append others) closes rest
+
+/-- A nested comment is one item. -/
+theorem CommentItems.nestedOne {position middle : Nat}
+    (opens : standsAt text position commentOpening = true)
+    (inner : CommentItems text (position + 2) middle)
+    (closes : standsAt text middle commentClosing = true) :
+    CommentItems text position (middle + 2) :=
+  CommentItems.nested opens inner closes CommentItems.empty
+
+theorem commentEnd_sound (rest : List Char) (position depth : Nat)
+    (located : restAt text position = some rest) :
+    (∀ scan, commentEnd rest position depth = some scan →
+      CommentClosing text position depth scan.1) ∧
+    (commentEnd rest position depth = none → CommentUnclosedAt text position depth) := by
+  induction rest, position, depth using commentEnd.induct with
+  | case1 position depth =>
+    exact ⟨fun _ scanned => by simp [commentEnd] at scanned,
+      fun _ => CommentUnclosedAt.unclosed (CommentUnclosed.atEnd (by simp [isEnd_of located]))⟩
+  | case2 after position =>
+    have closes : standsAt text position commentClosing = true := by
+      simp [standsAt_of located, commentClosing, List.isPrefixOf]
+    simp only [commentEnd]
+    exact ⟨fun scan scanned => by cases scanned; exact CommentClosing.last CommentItems.empty closes,
+      fun scanned => by cases scanned⟩
+  | case3 after position enclosing inductionHypothesis =>
+    have closes : standsAt text position commentClosing = true := by
+      simp [standsAt_of located, commentClosing, List.isPrefixOf]
+    obtain ⟨sound, unclosed⟩ := inductionHypothesis (restAt_one (restAt_one located rfl) rfl)
+    simp only [commentEnd]
+    exact ⟨fun scan scanned => CommentClosing.enclosed CommentItems.empty closes (sound scan scanned),
+      fun scanned => CommentUnclosedAt.enclosed CommentItems.empty closes (unclosed scanned)⟩
+  | case4 after position depth inductionHypothesis =>
+    have opens : standsAt text position commentOpening = true := by
+      simp [standsAt_of located, commentOpening, List.isPrefixOf]
+    obtain ⟨sound, unclosed⟩ := inductionHypothesis (restAt_one (restAt_one located rfl) rfl)
+    simp only [commentEnd]
+    refine ⟨fun scan scanned => ?_, fun scanned => ?_⟩
+    · obtain ⟨scanStop, scanAfter⟩ := scan
+      cases sound _ scanned with
+      | enclosed inner closes rest =>
+        exact CommentClosing.prepend (CommentItems.nestedOne opens inner closes) rest
+    · cases unclosed scanned with
+      | unclosed innerUnclosed =>
+        exact CommentUnclosedAt.unclosed (CommentUnclosed.nestedUnclosed opens innerUnclosed)
+      | enclosed inner closes rest =>
+        exact CommentUnclosedAt.prepend (CommentItems.nestedOne opens inner closes) rest
+  | case5 character after position depth notClosing notOpening inductionHypothesis =>
+    rw [commentEnd.eq_5 _ _ _ _ notClosing notOpening]
+    obtain ⟨sound, unclosed⟩ := inductionHypothesis (restAt_step located)
+    have item : CommentItems text position (position + character.utf8Size) :=
+      CommentItems.character (by simp [characterAt_of located])
+        (by rw [standsAt_of located]; exact pair_not_prefix notOpening)
+        (by rw [standsAt_of located]; exact pair_not_prefix notClosing) CommentItems.empty
+    exact ⟨fun scan scanned => CommentClosing.prepend item (sound scan scanned),
+      fun scanned => CommentUnclosedAt.prepend item (unclosed scanned)⟩
+
+/-- A block comment from `position`, whose characters are `(*` and
+`after`, stops where `commentEnd` says, and is unclosed where it says
+nothing. -/
+theorem blockComment_sound {after : List Char} {position : Nat}
+    (located : restAt text position = some ('(' :: '*' :: after)) :
+    (∀ scan, commentEnd after (position + 2) 0 = some scan → BlockComment text position scan.1) ∧
+    (commentEnd after (position + 2) 0 = none → CommentUnclosed text (position + 2)) := by
+  have opens : standsAt text position commentOpening = true := by
+    simp [standsAt_of located, commentOpening, List.isPrefixOf]
+  obtain ⟨sound, unclosed⟩ := commentEnd_sound after (position + 2) 0
+    (restAt_one (restAt_one located rfl) rfl)
+  refine ⟨fun scan scanned => ?_, fun scanned => ?_⟩
+  · obtain ⟨scanStop, scanAfter⟩ := scan
+    cases sound _ scanned with
+    | last items closes => exact BlockComment.intro opens items closes
+  · cases unclosed scanned with
+    | unclosed unclosed => exact unclosed
+
+theorem blockComment_complete {after : List Char} {position stop : Nat}
+    (located : restAt text position = some ('(' :: '*' :: after))
+    (comment : BlockComment text position stop) :
+    ∃ left, commentEnd after (position + 2) 0 = some (stop, left) :=
+  scanned_of comment (blockComment_sound located).1
+    (fun scanned derived => derived.not_unclosed ((blockComment_sound located).2 scanned))
+    BlockComment.deterministic
+
+end Productions
+
+/-! ## The candidates the lexer lists are candidates -/
+
+section Candidates
+
+variable {text : String}
+
+theorem wordKindOf_eq {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) :
+    wordKindOf rest (stop - position) = wordKind text position stop := by
+  simp [wordKindOf, wordKind, charactersBetween, located]
+
+theorem signBefore_eq {previous : Option Piece} {previousFirst : Option Char} {rest : List Char}
+    {position : Nat} (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst) :
+    signBefore previous previousFirst rest position = isSignBefore text previous position := by
+  cases previous with
+  | none => rfl
+  | some piece =>
+    cases piece with
+    | token token =>
+      simp only [signBefore, isSignBefore, firstOfPrevious token rfl, characterIs_of_rest located]
+    | whitespace => rfl
+    | comment => rfl
+
+theorem givesWay_eq {rest : List Char} {position : Nat} (located : restAt text position = some rest)
+    (spelling : String) : givesWay rest spelling = punctuationGivesWay text position spelling := by
+  simp [givesWay, punctuationGivesWay, standsAt_of located]
+
+/-- Every candidate the lexer lists is a `Candidate`. -/
+theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Char}
+    {rest : List Char} {position : Nat} (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst)
+    {found : Found} (member : found ∈ candidatesAt previous previousFirst rest position) :
+    Candidate text previous position found.piece found.stop := by
+  simp only [candidatesAt, List.mem_append] at member
+  rcases member with
+    ((((((((whitespace | block) | line) | word) | selector) | punctuated) | number) | string) |
+      symbol)
+  · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp whitespace
+    exact Candidate.whitespace (nonemptyRunEnd_sound located scanned)
+  · unfold blockCommentCandidates at block
+    split at block
+    · rename_i after
+      obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp block
+      have metadata : isMetadataComment text position scan.1 =
+          isMetadataText (takeBytes after (scan.1 - 2 - (position + 2))) := by
+        simp [isMetadataComment, charactersBetween, restAt_one (restAt_one located rfl) rfl]
+      have candidate := Candidate.blockComment (previous := previous)
+        ((blockComment_sound located).1 scan scanned)
+      rw [metadata] at candidate
+      exact candidate
+    · cases block
+  · unfold lineCommentCandidates at line
+    split at line
+    · rename_i after
+      simp only [List.mem_singleton] at line
+      subst line
+      exact Candidate.lineComment (LineComment.intro
+        (by simp [standsAt_of located, lineCommentOpening, List.isPrefixOf])
+        (runEnd_sound _ after (restAt_one (restAt_one (restAt_one located rfl) rfl) rfl)))
+    · cases line
+  · simp only [wordCandidates, List.mem_append] at word
+    rcases word with (name | keyword) | setter
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp name
+      simp only [tokenFound, wordKindOf_eq located]
+      exact Candidate.identifier (identifierEnd_sound located scanned)
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp keyword
+      exact Candidate.keyword (keywordEnd_sound located scanned)
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp setter
+      exact Candidate.setterKeyword (setterKeywordEnd_sound located scanned)
+  · unfold selectorCandidates at selector
+    split at selector
+    · rename_i scan scanned
+      split at selector
+      · cases selector
+      · rename_i notPunctuation
+        simp only [List.mem_singleton] at selector
+        subst selector
+        cases rest with
+        | nil => simp [binarySelectorEnd] at scanned
+        | cons character after =>
+          exact Candidate.binarySelector (character := character)
+            (binarySelectorEnd_sound located scanned)
+            (by simp [characterAt_of located]) (by simpa using notPunctuation)
+    · cases selector
+  · simp only [punctuationCandidates, List.mem_filterMap] at punctuated
+    obtain ⟨⟨spelling, kind⟩, listed, made⟩ := punctuated
+    split at made
+    · rename_i stands
+      simp only [Option.some.injEq] at made
+      subst made
+      simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at stands
+      exact Candidate.punctuation listed (by rw [standsAt_of located]; exact stands.1)
+        (by rw [← givesWay_eq located]; exact stands.2)
+    · cases made
+  · simp only [numberCandidates, List.mem_append] at number
+    rcases number with decimal | radix
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp decimal
+      exact Candidate.decimalNumber (decimalNumberEnd_sound located scanned)
+    · split at radix
+      · cases radix
+      · rename_i noSign
+        obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp radix
+        exact Candidate.radixNumber (radixNumberEnd_sound located scanned)
+          (by rw [← signBefore_eq located firstOfPrevious]; simpa using noSign)
+  · simp only [stringCandidates, List.mem_append] at string
+    rcases string with single | double
+    · split at single
+      · rename_i after
+        obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp single
+        exact Candidate.singleQuotedString (by simp [characterAt_of located])
+          ((singleQuotedRestEnd_sound after _ (restAt_one located rfl)).1 scan scanned)
+      · cases single
+    · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp double
+      exact Candidate.doubleQuotedString (doubleQuotedEnd_sound located scanned)
+  · unfold symbolCandidates at symbol
+    split at symbol
+    · rename_i after
+      have hash : characterAt text position = some '#' := by simp [characterAt_of located]
+      have afterHash := restAt_one located rfl
+      simp only [List.mem_append] at symbol
+      rcases symbol with ((string | keywords) | name) | selector
+      · split at string
+        · rename_i afterQuote
+          obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp string
+          exact Candidate.symbol hash (SymbolBody.string (by simp [characterAt_of afterHash])
+            ((singleQuotedRestEnd_sound afterQuote _ (restAt_one afterHash rfl)).1 scan scanned))
+        · cases string
+      · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp keywords
+        obtain ⟨first, firstScanned, rfl⟩ := Option.map_eq_some_iff.mp scanned
+        have keyword := keywordEnd_sound afterHash firstScanned
+        refine Candidate.symbol hash (SymbolBody.keywords ?_)
+        rcases keywordsEnd_sound first.2 first.1
+            (restAt_advances afterHash (keywordEnd_advances firstScanned)) with same | more
+        · rw [same]
+          exact Keywords.one keyword
+        · exact Keywords.more keyword more
+      · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp name
+        exact Candidate.symbol hash (SymbolBody.identifier (identifierEnd_sound afterHash scanned))
+      · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp selector
+        exact Candidate.symbol hash
+          (SymbolBody.selector (binarySelectorEnd_sound afterHash scanned))
+    · cases symbol
+
+end Candidates
+
+/-! ## Every candidate stops at or before one the lexer lists -/
+
+section Complete
+
+variable {text : String}
+
+theorem mem_fromScan_of {scanned : Option Scan} {scan : Scan} {make : Scan → Found}
+    (scanning : scanned = some scan) : make scan ∈ fromScan scanned make :=
+  mem_fromScan.mpr ⟨scan, scanning, rfl⟩
+
+theorem rest_of_characterAt {position : Nat} {rest : List Char} {character : Char}
+    (located : restAt text position = some rest) (first : characterAt text position = some character) :
+    ∃ after, rest = character :: after := by
+  rw [characterAt_of located] at first
+  cases rest with
+  | nil => cases first
+  | cons head after =>
+    simp only [List.head?_cons, Option.some.injEq] at first
+    exact ⟨after, by rw [first]⟩
+
+theorem rest_of_standsAt_two {position : Nat} {rest : List Char} {first second : Char}
+    (located : restAt text position = some rest)
+    (stands : standsAt text position [first, second] = true) :
+    ∃ after, rest = first :: second :: after := by
+  rw [standsAt_of located] at stands
+  rcases rest with _ | ⟨head, _ | ⟨next, after⟩⟩
+  · simp [List.isPrefixOf] at stands
+  · simp [List.isPrefixOf] at stands
+  · simp only [List.isPrefixOf, Bool.and_eq_true, beq_iff_eq] at stands
+    obtain ⟨rfl, rfl, -⟩ := stands
+    exact ⟨after, rfl⟩
+
+section Families
+
+variable {previous : Option Piece} {previousFirst : Option Char} {rest : List Char}
+  {position : Nat} {found : Found}
+
+theorem whitespace_mem (member : found ∈ whitespaceCandidates rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+theorem blockComment_mem (member : found ∈ blockCommentCandidates rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+theorem lineComment_mem (member : found ∈ lineCommentCandidates rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+theorem word_mem (member : found ∈ wordCandidates (joins previous) rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+theorem selector_mem (member : found ∈ selectorCandidates (joins previous) rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+theorem punctuation_mem (member : found ∈ punctuationCandidates (joins previous) rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+theorem number_mem (member : found ∈ numberCandidates (joins previous)
+      (signBefore previous previousFirst rest position) rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+theorem string_mem (member : found ∈ stringCandidates (joins previous) rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+theorem symbol_mem (member : found ∈ symbolCandidates (joins previous) rest position) :
+    found ∈ candidatesAt previous previousFirst rest position := by
+  simp [candidatesAt, member]
+
+end Families
+
+/-- Every `Candidate` stops at or before a candidate the lexer lists. -/
+theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option Char}
+    {rest : List Char} {position : Nat} (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst)
+    {piece : Piece} {stop : Nat} (candidate : Candidate text previous position piece stop) :
+    ∃ found ∈ candidatesAt previous previousFirst rest position, stop ≤ found.stop := by
+  cases candidate with
+  | whitespace run =>
+    obtain ⟨after, scanned⟩ := nonemptyRunEnd_complete located run
+    exact ⟨_, whitespace_mem (mem_fromScan_of scanned), Nat.le_refl _⟩
+  | blockComment comment =>
+    have opens : standsAt text position ['(', '*'] = true := by
+      cases comment with
+      | intro opens _ _ => exact opens
+    obtain ⟨after, rfl⟩ := rest_of_standsAt_two located opens
+    obtain ⟨left, scanned⟩ := blockComment_complete located comment
+    exact ⟨_, blockComment_mem (by
+      simp only [blockCommentCandidates]
+      exact mem_fromScan_of (make := fun scan => ⟨.comment position scan.1
+        (isMetadataText (takeBytes after (scan.1 - 2 - (position + 2)))), scan.1, scan.2⟩)
+        scanned), Nat.le_refl stop⟩
+  | lineComment comment =>
+    cases comment with
+    | intro opens body =>
+      rw [standsAt_of located] at opens
+      rcases rest with _ | ⟨first, _ | ⟨second, _ | ⟨third, after⟩⟩⟩
+      all_goals simp only [lineCommentOpening, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq,
+        Bool.false_eq_true, and_false] at opens
+      obtain ⟨rfl, rfl, rfl, -⟩ := opens
+      have same := body.deterministic
+        (runEnd_sound _ after (restAt_one (restAt_one (restAt_one located rfl) rfl) rfl))
+      refine ⟨_, lineComment_mem (by
+        simp only [lineCommentCandidates]
+        exact List.mem_singleton_self _), ?_⟩
+      simp only
+      omega
+  | identifier name =>
+    obtain ⟨after, scanned⟩ := identifierEnd_complete located name
+    exact ⟨_, word_mem (by
+      simp only [wordCandidates, List.mem_append]
+      exact Or.inl (Or.inl (mem_fromScan_of (make := fun scan =>
+        tokenFound (wordKindOf rest (scan.1 - position)) position (joins previous) scan) scanned))),
+      Nat.le_refl stop⟩
+  | keyword keyword =>
+    obtain ⟨after, scanned⟩ := keywordEnd_complete located keyword
+    exact ⟨_, word_mem (by
+      simp only [wordCandidates, List.mem_append]
+      exact Or.inl (Or.inr (mem_fromScan_of (make := tokenFound .keyword position (joins previous))
+        scanned))), Nat.le_refl stop⟩
+  | setterKeyword keyword =>
+    obtain ⟨after, scanned⟩ := setterKeywordEnd_complete located keyword
+    exact ⟨_, word_mem (by
+      simp only [wordCandidates, List.mem_append]
+      exact Or.inr (mem_fromScan_of (make := tokenFound .setterKeyword position (joins previous))
+        scanned)), Nat.le_refl stop⟩
+  | binarySelector selector first notPunctuation =>
+    obtain ⟨after, scanned⟩ := binarySelectorEnd_complete located selector
+    obtain ⟨others, rfl⟩ := rest_of_characterAt located first
+    refine ⟨tokenFound .binarySelector position (joins previous) (stop, after),
+      selector_mem ?_, Nat.le_refl stop⟩
+    simp [selectorCandidates, scanned, notPunctuation]
+  | punctuation listed stands notGivingWay =>
+    rename_i spelling kind
+    refine ⟨⟨.token ⟨kind, position, position + spelling.toList.length, joins previous⟩,
+      position + spelling.toList.length, rest.drop spelling.toList.length⟩,
+      punctuation_mem ?_, Nat.le_refl _⟩
+    simp only [punctuationCandidates, List.mem_filterMap]
+    refine ⟨_, listed, ?_⟩
+    rw [standsAt_of located] at stands
+    rw [← givesWay_eq located] at notGivingWay
+    simp [stands, notGivingWay]
+  | decimalNumber number =>
+    obtain ⟨after, scanned⟩ := decimalNumberEnd_complete located number
+    exact ⟨_, number_mem (by
+      simp only [numberCandidates, List.mem_append]
+      exact Or.inl (mem_fromScan_of (make := tokenFound .decimalNumber position (joins previous))
+        scanned)), Nat.le_refl stop⟩
+  | radixNumber number notAfterSign =>
+    obtain ⟨after, scanned⟩ := radixNumberEnd_complete located number
+    exact ⟨_, number_mem (by
+      simp only [numberCandidates, List.mem_append, signBefore_eq located firstOfPrevious,
+        notAfterSign, Bool.false_eq_true, ite_false]
+      exact Or.inr (mem_fromScan_of (make := tokenFound .radixNumber position (joins previous))
+        scanned)), Nat.le_refl stop⟩
+  | singleQuotedString quote string =>
+    obtain ⟨after, rfl⟩ := rest_of_characterAt located quote
+    obtain ⟨left, scanned⟩ := singleQuotedRestEnd_complete (restAt_one located rfl) string
+    exact ⟨_, string_mem (by
+      simp only [stringCandidates, List.mem_append]
+      exact Or.inl (mem_fromScan_of
+        (make := tokenFound .singleQuotedString position (joins previous)) scanned)),
+      Nat.le_refl stop⟩
+  | doubleQuotedString string =>
+    obtain ⟨after, scanned⟩ := doubleQuotedEnd_complete located string
+    exact ⟨_, string_mem (by
+      simp only [stringCandidates, List.mem_append]
+      exact Or.inr (mem_fromScan_of
+        (make := tokenFound .doubleQuotedString position (joins previous)) scanned)),
+      Nat.le_refl stop⟩
+  | symbol hash body =>
+    obtain ⟨after, rfl⟩ := rest_of_characterAt located hash
+    have afterHash := restAt_one located rfl
+    cases body with
+    | string quote string =>
+      obtain ⟨afterQuote, rfl⟩ := rest_of_characterAt afterHash quote
+      obtain ⟨left, scanned⟩ := singleQuotedRestEnd_complete (restAt_one afterHash rfl) string
+      exact ⟨_, symbol_mem (by
+        simp only [symbolCandidates, List.mem_append]
+        exact Or.inl (Or.inl (Or.inl (mem_fromScan_of
+          (make := tokenFound .symbol position (joins previous)) scanned)))), Nat.le_refl stop⟩
+    | keywords keywords =>
+      have longest := keywordsEnd_longest afterHash keywords
+      have firstKeyword : ∃ firstStop, Keyword text (position + 1) firstStop := by
+        cases keywords with
+        | one keyword => exact ⟨_, keyword⟩
+        | more keyword _ => exact ⟨_, keyword⟩
+      obtain ⟨firstStop, keyword⟩ := firstKeyword
+      obtain ⟨left, scanned⟩ := keywordEnd_complete afterHash keyword
+      rw [keywordsEnd, scanned] at longest
+      refine ⟨tokenFound .symbol position (joins previous) (keywordsEnd left firstStop),
+        symbol_mem ?_, longest⟩
+      simp only [symbolCandidates, List.mem_append]
+      refine Or.inl (Or.inl (Or.inr (mem_fromScan_of ?_)))
+      simp [scanned]
+    | identifier name =>
+      obtain ⟨left, scanned⟩ := identifierEnd_complete afterHash name
+      exact ⟨_, symbol_mem (by
+        simp only [symbolCandidates, List.mem_append]
+        exact Or.inl (Or.inr (mem_fromScan_of
+          (make := tokenFound .symbol position (joins previous)) scanned))), Nat.le_refl stop⟩
+    | selector selector =>
+      obtain ⟨left, scanned⟩ := binarySelectorEnd_complete afterHash selector
+      exact ⟨_, symbol_mem (by
+        simp only [symbolCandidates, List.mem_append]
+        exact Or.inr (mem_fromScan_of
+          (make := tokenFound .symbol position (joins previous)) scanned)), Nat.le_refl stop⟩
+
+end Complete
+
+/-! ## The lexeme and the refusal -/
+
+section Reading
+
+variable {text : String}
+
+/-- The longest candidate the lexer lists is the lexeme. -/
+theorem longest_lexeme {previous : Option Piece} {previousFirst : Option Char}
+    {rest : List Char} {position : Nat} {found : Found}
+    (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst)
+    (chosen : longest (candidatesAt previous previousFirst rest position) = some found) :
+    Lexeme text previous position found.piece found.stop :=
+  Lexeme.longest (candidatesAt_sound located firstOfPrevious (longest_mem chosen))
+    (fun _ _ candidate => by
+      obtain ⟨listed, member, shorter⟩ := candidatesAt_complete located firstOfPrevious candidate
+      exact Nat.le_trans shorter (longest_stops_last chosen listed member))
+
+/-- Where the lexer lists no candidate, there is none. -/
+theorem no_candidate {previous : Option Piece} {previousFirst : Option Char}
+    {rest : List Char} {position : Nat}
+    (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst)
+    (none : longest (candidatesAt previous previousFirst rest position) = none) :
+    ∀ piece stop, ¬ Candidate text previous position piece stop := by
+  intro piece stop candidate
+  obtain ⟨_, member, _⟩ := candidatesAt_complete located firstOfPrevious candidate
+  rw [longest_none none] at member
+  cases member
+
+/-- A punctuation token of one character that stands and does not give
+way is a candidate. -/
+theorem single_punctuation {previous : Option Piece} {position : Nat} {spelling : String}
+    {kind : TokenKind} {character : Char} {others : List Char}
+    (located : restAt text position = some (character :: others))
+    (listed : (spelling, kind) ∈ punctuation) (spelled : spelling.toList = [character])
+    (notGivingWay : punctuationGivesWay text position spelling = false) :
+    Candidate text previous position
+      (.token ⟨kind, position, position + spelling.toList.length, joins previous⟩)
+      (position + spelling.toList.length) :=
+  Candidate.punctuation listed (by rw [standsAt_of located, spelled]; simp [List.isPrefixOf])
+    notGivingWay
+
+/-- Where no candidate stands, the text is refused as `refusalAt` says. -/
+theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char}
+    {others : List Char} (located : restAt text position = some (first :: others))
+    (noCandidate : ∀ piece stop, ¬ Candidate text previous position piece stop) :
+    LexicalRefusal text position (refusalAt (first :: others) position) := by
+  have atFirst : characterAt text position = some first := by simp [characterAt_of located]
+  unfold refusalAt
+  split
+  · -- `(*`: the comment reaches the end unclosed.
+    rename_i opens
+    obtain ⟨after, equation⟩ := rest_of_standsAt_two located (by rwa [standsAt_of located])
+    cases equation
+    refine LexicalRefusal.unterminatedComment (by rwa [standsAt_of located]) ?_
+    cases scanning : commentEnd after (position + 2) 0 with
+    | none => exact (blockComment_sound located).2 scanning
+    | some scan =>
+      exact (noCandidate _ _
+        (Candidate.blockComment ((blockComment_sound located).1 scan scanning))).elim
+  split
+  · -- `'`: the string reaches the end unclosed.
+    rename_i quote
+    simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at quote
+    subst quote
+    refine LexicalRefusal.unterminatedSingleQuoted atFirst ?_
+    cases scanning : singleQuotedRestEnd others (position + 1) with
+    | none => exact (singleQuotedRestEnd_sound others _ (restAt_one located rfl)).2 scanning
+    | some scan =>
+      exact (noCandidate _ _ (Candidate.singleQuotedString atFirst
+        ((singleQuotedRestEnd_sound others _ (restAt_one located rfl)).1 scan scanning))).elim
+  split
+  · -- `"`: the string reaches the end unclosed.
+    rename_i quote
+    simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at quote
+    subst quote
+    cases scanning : doubleQuotedEnd ('"' :: others) position with
+    | none =>
+      obtain ⟨notOneCharacter, unclosed⟩ := doubleQuotedEnd_none located scanning
+      exact LexicalRefusal.unterminatedDoubleQuoted atFirst notOneCharacter unclosed
+    | some scan =>
+      exact (noCandidate _ _
+        (Candidate.doubleQuotedString (doubleQuotedEnd_sound located scanning))).elim
+  split
+  · -- `#'`: the symbol's string reaches the end unclosed.
+    rename_i stands
+    obtain ⟨after, equation⟩ := rest_of_standsAt_two located (by rwa [standsAt_of located])
+    cases equation
+    have afterHash := restAt_one located rfl
+    have quote : characterAt text (position + 1) = some '\'' := by simp [characterAt_of afterHash]
+    refine LexicalRefusal.unterminatedSymbolString atFirst quote ?_
+    cases scanning : singleQuotedRestEnd after (position + 2) with
+    | none => exact (singleQuotedRestEnd_sound after _ (restAt_one afterHash rfl)).2 scanning
+    | some scan =>
+      exact (noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.string quote
+        ((singleQuotedRestEnd_sound after _ (restAt_one afterHash rfl)).1 scan scanning)))).elim
+  split
+  · -- `#(`.
+    rename_i stands
+    exact LexicalRefusal.literalArray (by rwa [standsAt_of located])
+  split
+  · -- `#` that no symbol's form follows.
+    rename_i notString notArray hash
+    simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at hash
+    subst hash
+    have afterHash := restAt_one located rfl
+    refine LexicalRefusal.symbolExpected atFirst ?_ ?_
+    · rw [Bool.eq_false_iff]
+      intro begins
+      simp only [symbolFormBegins, characterIs_of_rest afterHash, standsAt_of afterHash,
+        Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at begins
+      cases others with
+      | nil => simp at begins
+      | cons next after =>
+        simp only [List.head?_cons, Option.any_some] at begins
+        have nextAt : characterAt text (position + 1) = some next := by
+          simp [characterAt_of afterHash]
+        rcases begins with (quote | identifier) | ⟨⟨starts, noComment⟩, noBars⟩
+        · simp only [beq_iff_eq] at quote
+          subst quote
+          simp [List.isPrefixOf] at notString
+        · exact noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.identifier
+            (Identifier.intro nextAt identifier
+              (runEnd_sound isIdentifierPart after (restAt_step afterHash)))))
+        · exact noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.selector
+            (BinarySelector.intro nextAt starts (by rwa [standsAt_of afterHash])
+              (by rwa [standsAt_of afterHash])
+              (selectorRestEnd_sound after
+                (restAt_one afterHash (utf8Size_of_startsBinarySelector starts))))))
+    · rw [characterIs_of_rest afterHash]
+      cases others with
+      | nil => rfl
+      | cons next after =>
+        simp only [List.head?_cons, Option.any_some, beq_eq_false_iff_ne, ne_eq]
+        rintro rfl
+        simp [List.isPrefixOf] at notArray
+  split
+  · -- `:=`.
+    rename_i stands
+    exact LexicalRefusal.assignment (by rwa [standsAt_of located])
+  · -- Any other character that begins nothing.
+    rename_i notComment notQuote notDoubleQuote notString notArray notHash notAssignment
+    refine LexicalRefusal.unexpectedCharacter atFirst ?_
+    rw [Bool.eq_false_iff]
+    intro begins
+    simp only [beginsSomething, Bool.or_eq_true, List.contains_eq_mem, decide_eq_true_eq,
+      List.mem_cons, List.mem_nil_iff, or_false] at begins
+    simp only [List.head?_cons, beq_iff_eq, Option.some.injEq] at notQuote notDoubleQuote notHash
+    rcases begins with ((((whitespace | identifier) | digit) | selector) | listed)
+    · exact noCandidate _ _ (Candidate.whitespace (NonemptyRun.intro atFirst whitespace
+        (runEnd_sound isWhitespace others (restAt_step located))))
+    · exact noCandidate _ _ (Candidate.identifier (Identifier.intro atFirst identifier
+        (runEnd_sound isIdentifierPart others (restAt_step located))))
+    · cases scanning : decimalNumberEnd (first :: others) position with
+      | none => simp [decimalNumberEnd, nonemptyRunEnd, digit] at scanning
+      | some scan =>
+        exact noCandidate _ _ (Candidate.decimalNumber (decimalNumberEnd_sound located scanning))
+    · have single := utf8Size_of_startsBinarySelector selector
+      by_cases comment : lineCommentOpening.isPrefixOf (first :: others) = true
+      · rcases others with _ | ⟨second, _ | ⟨third, after⟩⟩
+        all_goals simp only [lineCommentOpening, List.isPrefixOf, Bool.and_eq_true, beq_iff_eq,
+          Bool.false_eq_true, and_false] at comment
+        obtain ⟨rfl, rfl, rfl, -⟩ := comment
+        exact noCandidate _ _ (Candidate.lineComment (LineComment.intro
+          (by simp [standsAt_of located, lineCommentOpening, List.isPrefixOf])
+          (runEnd_sound _ after (restAt_one (restAt_one (restAt_one located rfl) rfl) rfl))))
+      by_cases bars : ['|', '|'].isPrefixOf (first :: others) = true
+      · exact noCandidate _ _ (Candidate.punctuation (spelling := "||") (kind := .doubleBar)
+          (by simp [punctuation]) (by rw [standsAt_of located]; exact bars)
+          (by simp [punctuationGivesWay]))
+      have binary : BinarySelector text position (selectorRestEnd others (position + 1)).1 :=
+        BinarySelector.intro atFirst selector
+          (by rw [standsAt_of located]; exact Bool.eq_false_iff.mpr comment)
+          (by rw [standsAt_of located]; exact Bool.eq_false_iff.mpr bars)
+          (selectorRestEnd_sound others (restAt_one located single))
+      cases alone : ((selectorRestEnd others (position + 1)).1 == position + 1 &&
+          isPunctuationAlone first) with
+      | false => exact noCandidate _ _ (Candidate.binarySelector binary atFirst alone)
+      | true =>
+        simp only [Bool.and_eq_true, isPunctuationAlone, Bool.or_eq_true, beq_iff_eq] at alone
+        rcases alone.2 with ((rfl | rfl) | rfl) | rfl
+        · exact noCandidate _ _ (single_punctuation (spelling := "=") (kind := .equals) located
+            (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+        · exact noCandidate _ _ (single_punctuation (spelling := "<") (kind := .lessThan) located
+            (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+        · exact noCandidate _ _ (single_punctuation (spelling := ">") (kind := .greaterThan)
+            located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+        · exact noCandidate _ _ (single_punctuation (spelling := "|") (kind := .bar) located
+            (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+    · rcases listed with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      · exact noCandidate _ _ (single_punctuation (spelling := "(") (kind := .leftParenthesis)
+          located (by simp [punctuation]) rfl
+          (by
+            simp only [punctuationGivesWay, standsAt_of located]
+            rw [Bool.eq_false_iff.mpr notComment]
+            simp))
+      · exact noCandidate _ _ (single_punctuation (spelling := ")") (kind := .rightParenthesis)
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+      · exact noCandidate _ _ (single_punctuation (spelling := "[") (kind := .leftBracket)
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+      · exact noCandidate _ _ (single_punctuation (spelling := "]") (kind := .rightBracket)
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+      · exact noCandidate _ _ (single_punctuation (spelling := "{") (kind := .leftBrace)
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+      · exact noCandidate _ _ (single_punctuation (spelling := "}") (kind := .rightBrace)
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+      · exact noCandidate _ _ (single_punctuation (spelling := "^") (kind := .caret)
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+      · exact noCandidate _ _ (single_punctuation (spelling := ".") (kind := .dot)
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+      · exact noCandidate _ _ (single_punctuation (spelling := ";") (kind := .semicolon)
+          located (by simp [punctuation]) rfl (by simp [punctuationGivesWay]))
+      · exact noCandidate _ _ (single_punctuation (spelling := ":") (kind := .colon)
+          located (by simp [punctuation]) rfl
+          (by
+            simp only [punctuationGivesWay, standsAt_of located]
+            rw [Bool.eq_false_iff.mpr notAssignment]
+            simp))
+      · exact (notQuote rfl).elim
+      · exact (notDoubleQuote rfl).elim
+      · exact (notHash rfl).elim
+
+end Reading
+
+/-! ## The segmentation -/
+
+/-- The pieces read before, `read`, put in front of a reading's pieces;
+a refusal drops them. -/
+def prependRead (read : List Piece) : Except Refusal (List Piece) → Except Refusal (List Piece)
+  | .ok pieces => .ok (read ++ pieces)
+  | .error refused => .error refused
+
+/-- A token a candidate is begins where the candidate does. -/
+theorem Candidate.token_start {text : String} {previous : Option Piece} {position stop : Nat}
+    {piece : Piece} (candidate : Candidate text previous position piece stop) {token : Token}
+    (same : piece = .token token) : token.start = position := by
+  cases candidate <;> cases same <;> rfl
+
+theorem lexFrom_found {previous : Option Piece} {previousFirst : Option Char} {first : Char}
+    {others : List Char} {position : Nat} {read : List Piece} {found : Found}
+    (chosen : longest (candidatesAt previous previousFirst (first :: others) position) = some found) :
+    lexFrom previous previousFirst (first :: others) position read =
+      lexFrom (some found.piece) (some first) found.after found.stop (found.piece :: read) := by
+  rw [lexFrom.eq_2]
+  split <;> simp_all
+
+theorem lexFrom_refused {previous : Option Piece} {previousFirst : Option Char} {first : Char}
+    {others : List Char} {position : Nat} {read : List Piece}
+    (none : longest (candidatesAt previous previousFirst (first :: others) position) = none) :
+    lexFrom previous previousFirst (first :: others) position read =
+      .error (refusalAt (first :: others) position) := by
+  rw [lexFrom.eq_2]
+  split <;> simp_all
+
+/-- What `lexFrom` answers is the reading's one segmentation from
+`position`, after the pieces it has read. -/
+theorem lexFrom_sound {text : String} (previous : Option Piece) (previousFirst : Option Char)
+    (rest : List Char) (position : Nat) (read : List Piece)
+    (located : restAt text position = some rest)
+    (firstOfPrevious : ∀ token, previous = some (.token token) →
+      characterAt text token.start = previousFirst) :
+    ∃ result, SegmentsFrom text position previous result ∧
+      lexFrom previous previousFirst rest position read = prependRead read.reverse result := by
+  induction previous, previousFirst, rest, position, read using lexFrom.induct with
+  | case1 previous previousFirst position read =>
+    refine ⟨_, SegmentsFrom.finish (by simp [isEnd_of located]), ?_⟩
+    simp [lexFrom, prependRead]
+  | case2 previous previousFirst position read first others found chosen inductionHypothesis =>
+    have lexeme := longest_lexeme located firstOfPrevious chosen
+    have advances := candidatesAt_advance found (longest_mem chosen)
+    have next := restAt_advances located advances
+    have firstOfFound : ∀ token, some found.piece = some (.token token) →
+        characterAt text token.start = some first := by
+      intro token same
+      simp only [Option.some.injEq] at same
+      have starts := (candidatesAt_sound located firstOfPrevious (longest_mem chosen)).token_start
+        same
+      rw [starts, characterAt_of located]
+      rfl
+    obtain ⟨result, segments, reads⟩ := inductionHypothesis next firstOfFound
+    rw [lexFrom_found chosen, reads]
+    cases result with
+    | ok pieces =>
+      exact ⟨_, SegmentsFrom.read lexeme segments, by simp [prependRead]⟩
+    | error refused =>
+      exact ⟨_, SegmentsFrom.readThenRefused lexeme segments, rfl⟩
+  | case3 previous previousFirst position read first others none =>
+    rw [lexFrom_refused none]
+    exact ⟨_, SegmentsFrom.refuse (refusalAt_sound located
+      (no_candidate located firstOfPrevious none)), rfl⟩
+
+/-- What `lex` answers is a segmentation of the text. -/
+-- spec: lex.source
+-- spec: lex.longest-token
+theorem lex_sound {text : String} {result : Except Refusal (List Piece)} :
+    lex text = result → Segments text result := by
+  intro lexed
+  subst lexed
+  unfold lex
+  split
+  · rename_i long
+    exact Segments.tooLong long
+  · rename_i within
+    obtain ⟨result, segments, reads⟩ := lexFrom_sound (text := text) none none text.toList 0 []
+      (by simp [restAt, suffixAt]) (fun _ same => by cases same)
+    rw [reads]
+    cases result <;> exact Segments.read (Nat.le_of_not_lt within) segments
+
+/-- `lex` answers every segmentation of the text: there is only one. -/
+-- spec: lex.source
+-- spec: lex.longest-token
+theorem lex_complete {text : String} {result : Except Refusal (List Piece)} :
+    Segments text result → lex text = result :=
+  fun segments => Segments.unique (lex_sound rfl) segments
+
+/-- Every text has exactly one segmentation, the one `lex` computes:
+`∃! result, Segments text result` written out, since neither Lean's core
+nor Batteries declares `∃!`. -/
+-- spec: lex.source
+-- spec: lex.longest-token
+theorem segmentation_exists_unique (text : String) :
+    ∃ result, Segments text result ∧ ∀ other, Segments text other → other = result :=
+  ⟨lex text, lex_sound rfl, fun _ segments => (lex_complete segments).symm⟩
+
+/-! ## The examples, computed
+
+The segmentations `Examples.lean` derives, each computed by `lex` in the
+kernel (`decide +kernel`, which the kernel checks by evaluating `lex`,
+no compiled code trusted), so that the function and the relation are
+seen to agree on them apart from the proofs above. A text past `u32`
+offsets is too long to evaluate; its refusal follows from the
+theorems. -/
+
+-- The results are compared by `decide`, which needs equality of `Except`
+-- decided; Lean's core does not derive it.
+deriving instance DecidableEq for Except
+
+/-- `a:=` is the identifier `a`, then the refused `:=`: a keyword's `:`
+is not followed by `=`. -/
+-- spec: lex.keyword
+-- spec: lex.assignment-refused
+theorem lex_identifier_then_assignment :
+    lex "a:=" = .error ⟨.assignment, 1⟩ := by
+  decide +kernel
+
+/-- `x::=` is the identifier `x` and the punctuation `::=`: a setter
+keyword's `::` is not followed by `=`. -/
+-- spec: lex.setter-keyword
+-- spec: lex.punctuation
+theorem lex_identifier_then_colon_colon_equals :
+    lex "x::=" = .ok [.token ⟨.identifier, 0, 1, false⟩, .token ⟨.colonColonEquals, 1, 4, true⟩,
+      .token ⟨.endOfInput, 4, 4, true⟩] := by
+  decide +kernel
+
+/-- `x:: y` is the setter keyword `x::`, longer than the identifier and
+than the keyword, which a second `:` excludes. -/
+-- spec: lex.setter-keyword
+-- spec: lex.keyword
+-- spec: lex.longest-token
+theorem lex_setter_keyword :
+    lex "x:: y" = .ok [.token ⟨.setterKeyword, 0, 3, false⟩, .whitespace 3 4,
+      .token ⟨.identifier, 4, 5, false⟩, .token ⟨.endOfInput, 5, 5, true⟩] := by
+  decide +kernel
+
+/-- `16r1F` is one radix number, longer than the decimal number `16`. -/
+-- spec: lex.number.radix
+-- spec: lex.longest-token
+theorem lex_radix_number :
+    lex "16r1F" = .ok [.token ⟨.radixNumber, 0, 5, false⟩, .token ⟨.endOfInput, 5, 5, true⟩] := by
+  decide +kernel
+
+/-- `16rZZ` is one radix number: whether its digits are digits of its
+radix is the grammar's check (`syntax.literal.number`), not the
+lexer's. -/
+-- spec: lex.number.radix
+theorem lex_radix_number_with_digits_past_its_radix :
+    lex "16rZZ" = .ok [.token ⟨.radixNumber, 0, 5, false⟩, .token ⟨.endOfInput, 5, 5, true⟩] := by
+  decide +kernel
+
+/-- `2r` is the number `2` and the identifier `r`: no extended digit
+follows the `r`. -/
+-- spec: lex.number.radix
+theorem lex_radix_without_digits :
+    lex "2r" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 2, true⟩,
+      .token ⟨.endOfInput, 2, 2, true⟩] := by
+  decide +kernel
+
+/-- `1e` is the number `1` and the identifier `e`: an exponent is taken
+only when complete. -/
+-- spec: lex.number
+theorem lex_exponent_without_digits :
+    lex "1e" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.identifier, 1, 2, true⟩,
+      .token ⟨.endOfInput, 2, 2, true⟩] := by
+  decide +kernel
+
+/-- `1.` is the number `1` and the punctuation `.`: a fraction is taken
+only when complete. -/
+-- spec: lex.number
+theorem lex_fraction_without_digits :
+    lex "1." = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .token ⟨.dot, 1, 2, true⟩,
+      .token ⟨.endOfInput, 2, 2, true⟩] := by
+  decide +kernel
+
+/-- `3 -4`, a `-` before a digit after an operand: the binary selector
+`-` joined to the number `4`, which the grammar reads as a subtraction
+or a negative number. -/
+-- spec: lex.number.sign
+theorem lex_sign_after_an_operand :
+    lex "3 -4" = .ok [.token ⟨.decimalNumber, 0, 1, false⟩, .whitespace 1 2,
+      .token ⟨.binarySelector, 2, 3, false⟩, .token ⟨.decimalNumber, 3, 4, true⟩,
+      .token ⟨.endOfInput, 4, 4, true⟩] := by
+  decide +kernel
+
+/-- `-16rFF` is `-`, the number `16` and the identifier `rFF`: a radix
+number never follows a number's sign. -/
+-- spec: lex.number.sign
+-- spec: lex.number.radix
+theorem lex_no_radix_after_a_sign :
+    lex "-16rFF" = .ok [.token ⟨.binarySelector, 0, 1, false⟩, .token ⟨.decimalNumber, 1, 3, true⟩,
+      .token ⟨.identifier, 3, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩] := by
+  decide +kernel
+
+/-- `>>` is one binary selector, longer than the punctuation `>`. -/
+-- spec: lex.binary-selector
+theorem lex_two_greater_thans :
+    lex ">>" = .ok [.token ⟨.binarySelector, 0, 2, false⟩, .token ⟨.endOfInput, 2, 2, true⟩] := by
+  decide +kernel
+
+/-- `|||` is `||` and `|`: two bars are always the punctuation `||`. -/
+-- spec: lex.binary-selector
+-- spec: lex.punctuation
+theorem lex_three_bars :
+    lex "|||" = .ok [.token ⟨.doubleBar, 0, 2, false⟩, .token ⟨.bar, 2, 3, true⟩,
+      .token ⟨.endOfInput, 3, 3, true⟩] := by
+  decide +kernel
+
+/-- `////` is one line comment: a line comment begins wherever `///`
+stands. -/
+-- spec: lex.comment.line
+theorem lex_four_slashes :
+    lex "////" = .ok [.comment 0 4 false, .token ⟨.endOfInput, 4, 4, false⟩] := by
+  decide +kernel
+
+/-- `""""` is the one-character string `"""` and the start of another,
+which reaches the end unclosed. -/
+-- spec: lex.string.one-character
+-- spec: lex.string.double-quoted
+theorem lex_four_double_quotes :
+    lex "\"\"\"\"" = .error ⟨.doubleQuotedString, 3⟩ := by
+  decide +kernel
+
+/-- `"""" "` is the one-character string `"""` and the one-character
+string holding a space. -/
+-- spec: lex.string.one-character
+theorem lex_four_double_quotes_and_another_string :
+    lex "\"\"\"\" \"" = .ok [.token ⟨.doubleQuotedString, 0, 3, false⟩,
+      .token ⟨.doubleQuotedString, 3, 6, true⟩, .token ⟨.endOfInput, 6, 6, true⟩] := by
+  decide +kernel
+
+/-- `(* (* *)` is refused: the inner `(*` opens a comment the `*)`
+closes, and the outer one reaches the end unclosed. -/
+-- spec: lex.comment.block
+theorem lex_nested_comment_unclosed :
+    lex "(* (* *)" = .error ⟨.blockComment, 0⟩ := by
+  decide +kernel
+
+/-- `'it''s'` is one string: a doubled quote is taken whenever it
+stands. -/
+-- spec: lex.string.single-quoted
+theorem lex_doubled_quote :
+    lex "'it''s'" = .ok [.token ⟨.singleQuotedString, 0, 7, false⟩,
+      .token ⟨.endOfInput, 7, 7, true⟩] := by
+  decide +kernel
+
+-- spec: lex.string.single-quoted
+theorem lex_single_quoted_string_unclosed :
+    lex "'abc" = .error ⟨.singleQuotedString, 0⟩ := by
+  decide +kernel
+
+-- spec: lex.string.double-quoted
+theorem lex_double_quoted_string_unclosed :
+    lex "\"abc" = .error ⟨.doubleQuotedString, 0⟩ := by
+  decide +kernel
+
+/-- `37r1` is one radix number: a radix past 36 is refused by the
+grammar (`syntax.literal.number`), not by the lexer. -/
+-- spec: lex.number.radix
+theorem lex_radix_past_thirty_six :
+    lex "37r1" = .ok [.token ⟨.radixNumber, 0, 4, false⟩, .token ⟨.endOfInput, 4, 4, true⟩] := by
+  decide +kernel
+
+/-- `2r12` is one radix number: a digit beyond the radix is refused by
+the grammar (`syntax.literal.number`), not by the lexer. -/
+-- spec: lex.number.radix
+theorem lex_digit_beyond_the_radix :
+    lex "2r12" = .ok [.token ⟨.radixNumber, 0, 4, false⟩, .token ⟨.endOfInput, 4, 4, true⟩] := by
+  decide +kernel
+
+-- spec: lex.assignment-refused
+theorem lex_assignment_refused :
+    lex ":=" = .error ⟨.assignment, 0⟩ := by
+  decide +kernel
+
+-- spec: lex.literal-array-refused
+theorem lex_literal_array_refused :
+    lex "#(" = .error ⟨.literalArray, 0⟩ := by
+  decide +kernel
+
+/-- `#'abc` is refused as its string is, under the string's rule, at the
+string's quote. -/
+-- spec: lex.symbol
+-- spec: lex.string.single-quoted
+theorem lex_symbol_string_unclosed :
+    lex "#'abc" = .error ⟨.singleQuotedString, 1⟩ := by
+  decide +kernel
+
+/-- `#///` is a refused `#`: no binary selector begins at `///`. -/
+-- spec: lex.symbol
+-- spec: lex.comment.line
+theorem lex_symbol_before_a_line_comment :
+    lex "#///" = .error ⟨.symbol, 0⟩ := by
+  decide +kernel
+
+/-- `$` begins no token, whitespace or comment. -/
+-- spec: lex.source
+theorem lex_dollar_refused :
+    lex "$" = .error ⟨.source, 0⟩ := by
+  decide +kernel
+
+/-- A character outside ASCII outside a comment and a string. -/
+-- spec: lex.source
+theorem lex_non_ascii_refused :
+    lex "é" = .error ⟨.source, 0⟩ := by
+  decide +kernel
+
+/-- A metadata comment: past whitespace, `:`, a tag and `:`. -/
+-- spec: lex.comment.metadata
+theorem lex_metadata_comment :
+    lex "(* :module: a *)" = .ok [.comment 0 16 true, .token ⟨.endOfInput, 16, 16, false⟩] := by
+  decide +kernel
+
+/-- A comment nested in a comment closes before it. -/
+-- spec: lex.comment.block
+theorem lex_nested_comment :
+    lex "(*(**)*)" = .ok [.comment 0 8 false, .token ⟨.endOfInput, 8, 8, false⟩] := by
+  decide +kernel
+
+/-- `#at:put` is `#at:` and the identifier `put`. -/
+-- spec: lex.symbol
+theorem lex_symbol_of_keywords :
+    lex "#at:put" = .ok [.token ⟨.symbol, 0, 4, false⟩, .token ⟨.identifier, 4, 7, true⟩,
+      .token ⟨.endOfInput, 7, 7, true⟩] := by
+  decide +kernel
+
+/-- `a +/// x` is `a`, `+` and a line comment. -/
+-- spec: lex.binary-selector
+-- spec: lex.comment.line
+theorem lex_selector_before_a_line_comment :
+    lex "a +/// x" = .ok [.token ⟨.identifier, 0, 1, false⟩, .whitespace 1 2,
+      .token ⟨.binarySelector, 2, 3, false⟩, .comment 3 8 false,
+      .token ⟨.endOfInput, 8, 8, false⟩] := by
+  decide +kernel
+
+/-- `class` has a token of its own; `lazy` is an identifier. -/
+-- spec: lex.unreserved-words
+theorem lex_words_with_tokens :
+    lex "class lazy" = .ok [.token ⟨.classWord, 0, 5, false⟩, .whitespace 5 6,
+      .token ⟨.identifier, 6, 10, false⟩, .token ⟨.endOfInput, 10, 10, true⟩] := by
+  decide +kernel
+
+/-- A text longer than a source may be is refused at its start. -/
+-- spec: lex.source
+theorem lex_source_too_long {text : String} (long : maximumSourceBytes < text.utf8ByteSize) :
+    lex text = .error ⟨.source, 0⟩ :=
+  lex_complete (Segments.tooLong long)
+
+end FormalModel.Lexical

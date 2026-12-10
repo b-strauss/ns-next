@@ -3,6 +3,8 @@ import FormalModel.Lexical.Token
 import FormalModel.Lexical.Segmentation
 import FormalModel.Lexical.Determinism
 import FormalModel.Lexical.Examples
+import FormalModel.Lexical.Lexer
+import FormalModel.Lexical.LexerProofs
 
 /-!
 # The formal model of ns-next
