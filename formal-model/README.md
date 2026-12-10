@@ -23,7 +23,13 @@ directory:
 - `lake exe lex-file` over two long texts, and the differential run,
   `ns-next-analyzer dump-tokens` over every source compared by
   `lexer-differential`, both from the repository's root
-  (`xtask/src/long_inputs.rs`, `xtask/src/lexer_differential.rs`).
+  (`xtask/src/long_inputs.rs`, `xtask/src/lexer_differential.rs`);
+- the generated texts, written by `generate-lexical` -- random ones from
+  a seed fresh at every run, which the log prints and the variable
+  `NS_NEXT_LEXICAL_SEED` repeats, and every text of up to four
+  characters -- and compared the same way, and the plugin's fixed set
+  written again and required byte for byte
+  (`xtask/src/generated_texts.rs`).
 
 ## The layout
 
@@ -41,6 +47,23 @@ directory:
 - `Differential/Lexer.lean`, `lake exe lexer-differential <dump.jsonl>`:
   the differential run, which compares `ns-next-analyzer dump-tokens`'
   documents with the compiled `lex` and fails on any disagreement.
+- `FormalModel/Lexical/Generate.lean`, the generated texts: a catalogue
+  of atoms -- a token, whitespace or a comment, each spelled -- and
+  what may follow each, `arrange`, which separates atoms that may not
+  touch, the random sequences drawn with Plausible, their near misses,
+  and the reduced alphabet the exhaustive texts are spelled in;
+  `GenerateSteps.lean`, each atom read as itself before whatever may
+  follow it, and `GenerateProofs.lean`, every arranged sequence read
+  back as its pieces (`lex_print_arranged`).
+- `Differential/GenerateLexical.lean`, `lake exe generate-lexical
+  --random <count> --seed <seed> --exhaustive <length> <out-dir>`: the
+  random texts and their near misses into `random/`, every text of each
+  length up to `<length>` into `exhaustive/<length>/`, each a `.ns`
+  file of its exact bytes. The plugin's lexer test reads the set
+  `--random 1000 --seed 417 --exhaustive 3` writes, checked in under
+  `editors/jetbrains/src/test/resources/generated-lexer-inputs/`; after a
+  change to the generator it is written again there, the directory
+  deleted first.
 - `fixtures/lexical/`, texts the differential run compares beside the
   repository's modules: the near ties the book decides and every
   lexical refusal, byte for byte (`.gitattributes`), formatted by no

@@ -18,3 +18,7 @@ goldens/library/mirror-builder/a_module_is_declared_from_source.ns -text
 # carriage returns, a byte-order mark, no final line feed: keep them as
 # committed on every platform.
 formal-model/fixtures/** -text
+# The generated texts the plugin's lexer comparison reads, written by the
+# formal model's `generate-lexical` and compared byte for byte by its gate:
+# keep them as written on every platform.
+editors/jetbrains/src/test/resources/generated-lexer-inputs/** -text

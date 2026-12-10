@@ -1,0 +1,532 @@
+import Plausible.Gen
+import FormalModel.Lexical.Lexer
+
+/-!
+# Generated texts
+
+The differential run (`Differential/Lexer.lean`) compares `ns-syntax`'s
+lexer with `lex` over the repository's sources; this module writes the
+texts no source has (`docs/design/formal-model.md`, "The differential
+run"), in three families:
+
+- random sequences of *atoms* -- a token, a run of whitespace or a
+  comment, each spelled concretely -- printed one after another, drawn
+  with Plausible's `Gen` from a catalogue that holds every kind of token
+  the book names and the near ties between them;
+- near-miss mutations of each such text: a character deleted, doubled or
+  swapped at the boundary between two atoms, and a reserved word where a
+  name stands, texts about which nothing is claimed;
+- every text up to a length over a reduced alphabet, one character for
+  each class the book's lexical rules distinguish.
+
+A printed sequence reads back as the atoms it was printed from
+(`GenerateProofs.lean`, `lex_print_arranged`), so a failed comparison of
+one is never the generator's fault. Two atoms printed side by side can
+fuse -- two identifiers become one, `a` and `:` a keyword, a `-` before
+a radix number its sign -- so each atom states what may follow it
+(`Boundary`), and `arrange` puts whitespace or a comment between two
+atoms where nothing may.
+-/
+
+namespace FormalModel.Lexical
+
+/-! ## Atoms -/
+
+/-- What an atom is read as: a token of a kind, whitespace, or a comment
+that is a metadata comment or not. -/
+inductive AtomKind where
+  | token (kind : TokenKind)
+  | whitespace
+  | comment (metadata : Bool)
+  deriving DecidableEq, Repr
+
+/-- What may directly follow an atom without changing how it is read,
+by the first character of what follows: every scanner that could read
+past the atom's end decides by that one character, so that the reading
+of an atom depends on nothing after it once its boundary allows the
+character there. -/
+inductive Boundary where
+  /-- Nothing that follows changes the atom: punctuation that no longer
+  token extends, a closed comment, a closed string. -/
+  | anything
+  /-- An identifier, a word with a token of its own, or a symbol of one
+  word: a character that continues an identifier extends it, and `:`
+  makes it a keyword. -/
+  | word
+  /-- A keyword: `:` makes it a setter keyword, `=` the refused `:=`. -/
+  | keyword
+  /-- A symbol of keywords: a further keyword joins it, and its last
+  keyword is a keyword's. -/
+  | keywordSymbol
+  /-- A setter keyword: `=` makes it the identifier before `::=`. -/
+  | setterKeyword
+  /-- A binary selector, and `=`, `>` and `|`: a special character
+  extends it, and `|` makes `|` the punctuation `||`. -/
+  | selector
+  /-- `<`: a special character extends it into a binary selector, `:`
+  makes it `<:`, and `-` may begin `<-:`. -/
+  | lessThan
+  /-- `(`: `*` makes it a comment's opening. -/
+  | leftParenthesis
+  /-- `:`: `:` may begin `::=`, and `=` makes it the refused `:=`. -/
+  | colon
+  /-- A number: a digit or a letter extends it -- `e` begins an
+  exponent, `r` a radix number's digits, an uppercase letter is an
+  extended digit -- and `.` may begin a fraction. -/
+  | number
+  /-- A single-quoted string: `'` makes its closing quote a doubled
+  one. -/
+  | singleQuoted
+  /-- The empty double-quoted string `""`: `"` makes it the
+  one-character string `"""`. -/
+  | emptyDoubleQuoted
+  /-- Whitespace: more whitespace joins the run. -/
+  | whitespace
+  /-- A line comment: it runs to a line feed or a carriage return, so
+  only one of them may follow it. -/
+  | lineComment
+  deriving DecidableEq, Repr
+
+/-- Whether `character` may begin what directly follows an atom with
+this boundary. -/
+def Boundary.allows : Boundary → Char → Bool
+  | .anything, _ => true
+  | .word, character => !isIdentifierPart character && character != ':'
+  | .keyword, character => !isColonOrEquals character
+  | .keywordSymbol, character => !isIdentifierPart character && !isColonOrEquals character
+  | .setterKeyword, character => character != '='
+  | .selector, character => !isSpecialCharacter character
+  | .lessThan, character =>
+    !isSpecialCharacter character && character != ':' && character != '-'
+  | .leftParenthesis, character => character != '*'
+  | .colon, character => !isColonOrEquals character
+  | .number, character => !isIdentifierPart character && character != '.'
+  | .singleQuoted, character => character != '\''
+  | .emptyDoubleQuoted, character => character != '"'
+  | .whitespace, character => !isWhitespace character
+  | .lineComment, character => isLineBreak character
+
+/-- A piece spelled concretely: what it is read as, its characters and
+what may follow it. -/
+structure Atom where
+  kind : AtomKind
+  spelling : List Char
+  boundary : Boundary
+  deriving DecidableEq, Repr
+
+/-- A token's atom. -/
+def tokenAtom (kind : TokenKind) (spelling : String) (boundary : Boundary) : Atom :=
+  ⟨.token kind, spelling.toList, boundary⟩
+
+/-- Whitespace's atom. -/
+def whitespaceAtom (spelling : String) : Atom :=
+  ⟨.whitespace, spelling.toList, .whitespace⟩
+
+/-- A block comment's atom. -/
+def commentAtom (metadata : Bool) (spelling : String) : Atom :=
+  ⟨.comment metadata, spelling.toList, .anything⟩
+
+/-- A line comment's atom. -/
+def lineCommentAtom (spelling : String) : Atom :=
+  ⟨.comment false, spelling.toList, .lineComment⟩
+
+/-- Whether an atom is a radix number, which a number's sign before it
+would read as a decimal number and an identifier (`lex.number.sign`). -/
+def Atom.isRadix (atom : Atom) : Bool :=
+  atom.kind == .token .radixNumber
+
+/-- The piece an atom is read as when it begins at `position`, joined to
+the token before when `joined`. -/
+def Atom.pieceAt (atom : Atom) (position : Nat) (joined : Bool) : Piece :=
+  match atom.kind with
+  | .token kind => .token ⟨kind, position, position + bytesOf atom.spelling, joined⟩
+  | .whitespace => .whitespace position (position + bytesOf atom.spelling)
+  | .comment metadata => .comment position (position + bytesOf atom.spelling) metadata
+
+/-! ## The catalogue
+
+Every kind of token the book names, every punctuation token, the
+reserved words and the words with tokens of their own, whitespace of
+each of the book's five characters, and comments; the near ties the
+book decides -- `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `|||` as `||`
+and `|`, `"""`, `'it''s'`, `(*)*)` -- and characters outside ASCII where
+they may stand, in strings and comments. -/
+
+/-- Identifiers, words with tokens of their own, and symbols of one
+word. -/
+def wordAtoms : List Atom :=
+  [tokenAtom .identifier "a" .word, tokenAtom .identifier "zA9_" .word,
+    tokenAtom .identifier "_" .word, tokenAtom .identifier "self" .word,
+    tokenAtom .identifier "super" .word, tokenAtom .identifier "nil" .word,
+    tokenAtom .identifier "lazy" .word, tokenAtom .identifier "r" .word,
+    tokenAtom .identifier "e" .word, tokenAtom .identifier "rFF" .word,
+    tokenAtom .identifier "e1" .word, tokenAtom .identifier "classy" .word,
+    tokenAtom .classWord "class" .word, tokenAtom .publicWord "public" .word,
+    tokenAtom .protectedWord "protected" .word, tokenAtom .privateWord "private" .word,
+    tokenAtom .symbol "#a" .word, tokenAtom .symbol "#class" .word,
+    tokenAtom .symbol "#Zz_9" .word]
+
+/-- Keywords, setter keywords and symbols of keywords. -/
+def keywordAtoms : List Atom :=
+  [tokenAtom .keyword "a:" .keyword, tokenAtom .keyword "at:" .keyword,
+    tokenAtom .keyword "x1:" .keyword, tokenAtom .setterKeyword "x::" .setterKeyword,
+    tokenAtom .setterKeyword "value::" .setterKeyword, tokenAtom .symbol "#at:" .keywordSymbol,
+    tokenAtom .symbol "#at:put:" .keywordSymbol]
+
+/-- Binary selectors, and symbols of one. -/
+def selectorAtoms : List Atom :=
+  [tokenAtom .binarySelector "-" .selector, tokenAtom .binarySelector "+" .selector,
+    tokenAtom .binarySelector "->" .selector, tokenAtom .binarySelector ">>" .selector,
+    tokenAtom .binarySelector "<=" .selector, tokenAtom .binarySelector "==" .selector,
+    tokenAtom .binarySelector "=>" .selector, tokenAtom .binarySelector "/" .selector,
+    tokenAtom .binarySelector "//" .selector, tokenAtom .binarySelector "*" .selector,
+    tokenAtom .binarySelector "," .selector, tokenAtom .binarySelector "@" .selector,
+    tokenAtom .binarySelector "~~" .selector, tokenAtom .binarySelector "\\" .selector,
+    tokenAtom .binarySelector "&" .selector, tokenAtom .binarySelector "%" .selector,
+    tokenAtom .binarySelector "?!" .selector, tokenAtom .binarySelector "|>" .selector,
+    tokenAtom .symbol "#+" .selector, tokenAtom .symbol "#->" .selector,
+    tokenAtom .symbol "#//" .selector, tokenAtom .symbol "#|" .selector,
+    tokenAtom .symbol "#=" .selector]
+
+/-- Every punctuation token of the book's list. -/
+def punctuationAtoms : List Atom :=
+  [tokenAtom .leftParenthesis "(" .leftParenthesis, tokenAtom .rightParenthesis ")" .anything,
+    tokenAtom .leftBracket "[" .anything, tokenAtom .rightBracket "]" .anything,
+    tokenAtom .leftBrace "{" .anything, tokenAtom .rightBrace "}" .anything,
+    tokenAtom .caret "^" .anything, tokenAtom .dot "." .anything,
+    tokenAtom .semicolon ";" .anything, tokenAtom .colon ":" .colon,
+    tokenAtom .bar "|" .selector, tokenAtom .doubleBar "||" .anything,
+    tokenAtom .equals "=" .selector, tokenAtom .lessThan "<" .lessThan,
+    tokenAtom .greaterThan ">" .selector, tokenAtom .colonColonEquals "::=" .anything,
+    tokenAtom .mixinOperator "<:" .anything, tokenAtom .eventualSendOperator "<-:" .anything]
+
+/-- Decimal and radix numbers. -/
+def numberAtoms : List Atom :=
+  [tokenAtom .decimalNumber "0" .number, tokenAtom .decimalNumber "19" .number,
+    tokenAtom .decimalNumber "007" .number, tokenAtom .decimalNumber "1.5" .number,
+    tokenAtom .decimalNumber "2e10" .number, tokenAtom .decimalNumber "3e-1" .number,
+    tokenAtom .decimalNumber "1.0e9" .number, tokenAtom .radixNumber "16r1F" .number,
+    tokenAtom .radixNumber "2r-101" .number, tokenAtom .radixNumber "16rZZ" .number,
+    tokenAtom .radixNumber "36rA.B" .number, tokenAtom .radixNumber "37r1" .number,
+    tokenAtom .radixNumber "2r12" .number, tokenAtom .radixNumber "16r1Fe2" .number]
+
+/-- Strings, and symbols of a string. -/
+def stringAtoms : List Atom :=
+  [tokenAtom .singleQuotedString "''" .singleQuoted,
+    tokenAtom .singleQuotedString "'a'" .singleQuoted,
+    tokenAtom .singleQuotedString "'it''s'" .singleQuoted,
+    tokenAtom .singleQuotedString "'é'" .singleQuoted,
+    tokenAtom .singleQuotedString "'(* \" '" .singleQuoted,
+    tokenAtom .doubleQuotedString "\"\"" .emptyDoubleQuoted,
+    tokenAtom .doubleQuotedString "\"a\"" .anything,
+    tokenAtom .doubleQuotedString "\"\"\"" .anything,
+    tokenAtom .doubleQuotedString "\"ab\"" .anything,
+    tokenAtom .doubleQuotedString "\"é\"" .anything,
+    tokenAtom .doubleQuotedString "\"'\"" .anything,
+    tokenAtom .symbol "#'x y'" .singleQuoted, tokenAtom .symbol "#''" .singleQuoted]
+
+/-- Whitespace of each of the book's five characters, a carriage return
+and a line feed together among them. -/
+def whitespaceAtoms : List Atom :=
+  [whitespaceAtom " ", whitespaceAtom "\n", whitespaceAtom "   ", whitespaceAtom "\t",
+    whitespaceAtom "\r\n", whitespaceAtom "\r", whitespaceAtom "\x0c", whitespaceAtom " \n\t "]
+
+/-- Block comments, nested, metadata and not, and line comments. -/
+def commentAtoms : List Atom :=
+  [commentAtom false "(**)", commentAtom false "(* x *)", commentAtom false "(*(**)*)",
+    commentAtom true "(* :tag: x *)", commentAtom true "(*:module: a*)",
+    commentAtom false "(*é*)", commentAtom false "(* ' \" *)", commentAtom false "(*)*)",
+    commentAtom false "(* ** *)", lineCommentAtom "///", lineCommentAtom "/// x",
+    lineCommentAtom "////", lineCommentAtom "/// é", lineCommentAtom "///(*"]
+
+/-- Every atom a generated sequence is drawn from. -/
+def catalogue : List Atom :=
+  wordAtoms ++ keywordAtoms ++ selectorAtoms ++ punctuationAtoms ++ numberAtoms ++ stringAtoms ++
+    whitespaceAtoms ++ commentAtoms
+
+/-- The first characters of the catalogue's atoms, each once: whatever
+follows an atom in a sequence begins with one of them. -/
+def firstCharacters : List Char :=
+  ['a', 'z', '_', 's', 'n', 'l', 'r', 'e', 'c', 'p', '#', 'x', 'v', '-', '+', '<', '=', '/',
+    '*', ',', '@', '~', '\\', '&', '%', '?', '|', '(', ')', '[', ']', '{', '}', '^', '.', ';',
+    ':', '>', '0', '1', '2', '3', '\'', '"', ' ', '\n', '\t', '\r', '\x0c']
+
+/-! ## Printing and reading -/
+
+/-- The characters of a sequence of atoms, one after another. -/
+def spellingOf (atoms : List Atom) : List Char :=
+  atoms.flatMap Atom.spelling
+
+/-- The text a sequence of atoms prints as. -/
+def print (atoms : List Atom) : String :=
+  String.ofList (spellingOf atoms)
+
+/-- The pieces a sequence of atoms is read as from `position`, after the
+piece `previous`: each atom's piece, then the end-of-input token. -/
+def readingFrom : Option Piece → Nat → List Atom → List Piece
+  | previous, position, [] => [.token ⟨.endOfInput, position, position, joins previous⟩]
+  | previous, position, atom :: rest =>
+    atom.pieceAt position (joins previous) ::
+      readingFrom (some (atom.pieceAt position (joins previous)))
+        (position + bytesOf atom.spelling) rest
+
+/-- The pieces a printed sequence of atoms is read as. -/
+def reading (atoms : List Atom) : List Piece :=
+  readingFrom none 0 atoms
+
+/-! ## Arranging a sequence so that it prints as itself -/
+
+/-- Whether `atom` before `next` makes `next` a number after its sign:
+the binary selector `-` alone before a radix number, which would read as
+a decimal number and an identifier (`lex.number.sign`). -/
+def signs (atom next : Atom) : Bool :=
+  atom.kind == .token .binarySelector && bytesOf atom.spelling == 1 &&
+    atom.spelling.head? == some '-' && next.isRadix
+
+/-- Whether `next` may directly follow `atom`, each still read as
+itself. -/
+def joinable (atom next : Atom) : Bool :=
+  match next.spelling with
+  | first :: _ => atom.boundary.allows first && !signs atom next
+  | [] => false
+
+/-- Whether every atom of a sequence may directly follow the one
+before. -/
+def chainJoinable : List Atom → Bool
+  | atom :: next :: rest => joinable atom next && chainJoinable (next :: rest)
+  | _ => true
+
+/-- A space, a line break and the empty comment: what `arrange` puts
+between two atoms that may not touch. -/
+def space : Atom := whitespaceAtom " "
+def lineBreak : Atom := whitespaceAtom "\n"
+def emptyComment : Atom := commentAtom false "(**)"
+
+/-- The separators `arrange` tries, in order: a space; a line break, which
+ends a line comment; the empty comment, between two runs of whitespace;
+and a line break then the empty comment, between a line comment and
+whitespace. -/
+def separators : List (List Atom) :=
+  [[space], [lineBreak], [emptyComment], [lineBreak, emptyComment]]
+
+/-- What goes between `atom` and `next`: nothing where they may touch,
+the first separator that lets each touch its neighbour otherwise. -/
+def separatorBetween (atom next : Atom) : List Atom :=
+  if joinable atom next then []
+  else (separators.find? fun separator => chainJoinable (atom :: separator ++ [next])).getD []
+
+/-- A sequence with a separator put between every two atoms that may not
+touch, so that it prints as itself (`lex_print_arranged`). -/
+def arrange : List Atom → List Atom
+  | atom :: next :: rest => atom :: separatorBetween atom next ++ arrange (next :: rest)
+  | other => other
+
+/-! ## Random sequences -/
+
+open Plausible
+
+/-- The most atoms a random sequence holds: long enough for every pair
+of atoms to meet, short enough that a mutation lands near a near tie. -/
+def maximumAtoms : Nat := 40
+
+/-- Atoms drawn from the catalogue, each carrying its membership, so
+that every sequence the generator yields is one `lex_print_arranged`
+speaks of. -/
+def drawAtoms : Gen (List { atom // atom ∈ catalogue }) := do
+  let count ← Gen.chooseNatLt 1 (maximumAtoms + 1) (by decide)
+  (List.range count.val).mapM fun _ => do
+    let index ← Gen.chooseNatLt 0 catalogue.length (by decide)
+    return ⟨catalogue[index.val]'index.property.2, List.getElem_mem _⟩
+
+/-- A random sequence, arranged. -/
+def randomSequence : Gen (List Atom) := do
+  return arrange ((← drawAtoms).map Subtype.val)
+
+/-! ## Near-miss mutations -/
+
+/-- The character offsets at which one atom of a sequence ends and the
+next begins. -/
+def boundaries (atoms : List Atom) : List Nat :=
+  (atoms.dropLast.foldl (fun (offset, found) atom =>
+      let next := offset + atom.spelling.length
+      (next, next :: found)) (0, [])).2.reverse
+
+/-- The characters with the one at `index` deleted. -/
+def deleteAt (characters : List Char) (index : Nat) : List Char :=
+  characters.eraseIdx index
+
+/-- The characters with the one at `index` written twice. -/
+def doubleAt (characters : List Char) (index : Nat) : List Char :=
+  match characters[index]? with
+  | some character => characters.insertIdx index character
+  | none => characters
+
+/-- The characters with the ones at `index` and after it swapped. -/
+def swapAt (characters : List Char) (index : Nat) : List Char :=
+  match characters[index]?, characters[index + 1]? with
+  | some first, some second => (characters.set index second).set (index + 1) first
+  | _, _ => characters
+
+/-- The atom with its name replaced by `word`: an identifier becomes the
+word, a keyword or a setter keyword the word before its colons; any
+other atom stays. -/
+def withName (word : String) (atom : Atom) : Atom :=
+  match atom.kind with
+  | .token .identifier => { atom with spelling := word.toList }
+  | .token .keyword => { atom with spelling := word.toList ++ [':'] }
+  | .token .setterKeyword => { atom with spelling := word.toList ++ [':', ':'] }
+  | _ => atom
+
+/-- Whether an atom names something, so that a reserved word may stand in
+its place. -/
+def isName (atom : Atom) : Bool :=
+  match atom.kind with
+  | .token .identifier | .token .keyword | .token .setterKeyword => true
+  | _ => false
+
+/-- One near miss of a printed sequence, its file's suffix and its text:
+a character deleted, doubled or swapped at a boundary between two atoms,
+or a reserved word in place of a name. -/
+structure Mutation where
+  name : String
+  text : List Char
+
+/-- A boundary drawn among a sequence's, the character just before it or
+just after it: the offset a mutation acts at. -/
+def drawOffset (atoms : List Atom) : Gen Nat := do
+  let total := (spellingOf atoms).length
+  match boundaries atoms with
+  | [] => return 0
+  | first :: others =>
+    let index ← Gen.chooseNatLt 0 (others.length + 1) (by omega)
+    let boundary := (first :: others).getD index.val first
+    let before ← Gen.chooseNatLt 0 2 (by decide)
+    return if before.val == 1 && boundary > 0 then boundary - 1 else min boundary (total - 1)
+
+/-- The near misses of one sequence, each drawn afresh. -/
+def mutations (atoms : List Atom) : Gen (List Mutation) := do
+  let characters := spellingOf atoms
+  let deleted ← drawOffset atoms
+  let doubled ← drawOffset atoms
+  let swapped ← drawOffset atoms
+  let wordIndex ← Gen.chooseNatLt 0 reservedWords.length (by decide)
+  let word := reservedWords.getD wordIndex.val "self"
+  let reserved ← match atoms.zipIdx.filter (fun (atom, _) => isName atom) with
+    | [] => pure characters
+    | first :: others => do
+      let chosen ← Gen.chooseNatLt 0 (others.length + 1) (by omega)
+      let target := ((first :: others).getD chosen.val first).2
+      pure (spellingOf (atoms.mapIdx fun index atom =>
+        if index == target then withName word atom else atom))
+  return [⟨"deleted", deleteAt characters deleted⟩, ⟨"doubled", doubleAt characters doubled⟩,
+    ⟨"swapped", swapAt characters swapped⟩, ⟨"reserved", reserved⟩]
+
+/-- A random text and its near misses: the printed sequence, then each
+mutation. -/
+structure RandomText where
+  sequence : List Atom
+  mutations : List Mutation
+
+/-- `count` random texts, each with its near misses. -/
+def randomTexts (count : Nat) : Gen (List RandomText) :=
+  (List.range count).mapM fun _ => do
+    let sequence ← randomSequence
+    return ⟨sequence, ← mutations sequence⟩
+
+/-- `count` random texts drawn from `seed`: the same on every platform
+and run, so that the checked-in set is written again byte for byte. -/
+def randomTextsFrom (seed count : Nat) : List RandomText :=
+  match ReaderT.run (StateT.run (randomTexts count) (ULift.up (mkStdGen seed))) ⟨maximumAtoms⟩ with
+  | .ok (texts, _) => texts
+  | .error _ => []
+
+/-! ## Every short text over a reduced alphabet -/
+
+/-- The reduced alphabet: one character for each class the book's
+lexical rules tell apart, so that every short text over it meets every
+near tie a short text can hold. -/
+def reducedAlphabet : List Char :=
+  [ -- A lowercase letter, which begins and continues an identifier, and
+    -- which no number reads.
+    'a',
+    -- The last lowercase letter, the end of the range `lex.identifier`
+    -- reads as letters.
+    'z',
+    -- An uppercase letter: an identifier's letter, and an extended digit
+    -- of a radix number (`lex.number.radix`).
+    'A',
+    -- A digit that is a digit of every radix, binary included.
+    '1',
+    -- The largest decimal digit: beyond the radix of `2r9`, and a radix
+    -- of its own in `9r`.
+    '9',
+    -- Zero, a leading zero and a digit of every radix.
+    '0',
+    -- The radix letter of `lex.number.radix`.
+    'r',
+    -- The exponent letter of `lex.number`.
+    'e',
+    -- The one identifier character that is neither a letter nor a digit.
+    '_',
+    -- A keyword's and a setter keyword's colon, `:` alone, `::=`, `<:`,
+    -- `<-:`, and the refused `:=` (`lex.assignment-refused`).
+    ':',
+    -- A special character that is the punctuation `=` alone, and the end
+    -- of `::=` and `:=`.
+    '=',
+    -- The binary selector that is no special character: a number's sign,
+    -- an exponent's and a radix number's sign, and the middle of `<-:`.
+    '-',
+    -- A special character with no other role.
+    '+',
+    -- A special character that is the punctuation `<` alone, and begins
+    -- `<:` and `<-:`.
+    '<',
+    -- A special character that is the punctuation `>` alone.
+    '>',
+    -- A special character that is the punctuation `|` alone, and `||`.
+    '|',
+    -- A special character that begins a line comment, `///`.
+    '/',
+    -- A special character that opens and closes a block comment with
+    -- `(` and `)`.
+    '*',
+    -- The punctuation `(`, a block comment's opening, and the refused
+    -- literal array `#(` (`lex.literal-array-refused`).
+    '(',
+    -- The punctuation `)`, and a block comment's closing.
+    ')',
+    -- A single-quoted string's quote, doubled inside it, and a symbol's
+    -- string.
+    '\'',
+    -- A double-quoted string's quote, and the one-character string.
+    '"',
+    -- A symbol's `#`, refused where no symbol's form follows
+    -- (`lex.symbol`).
+    '#',
+    -- The punctuation `.`, and a fraction's point.
+    '.',
+    -- Whitespace that ends no line comment.
+    ' ',
+    -- Whitespace that ends a line comment.
+    '\n',
+    -- A character outside ASCII, of two bytes: refused outside a comment
+    -- and a string (`lex.source`), and an offset that is no character
+    -- count inside them.
+    'é']
+
+/-- How many texts of exactly `length` characters an alphabet spells. -/
+def textCount (alphabet : List Char) (length : Nat) : Nat :=
+  alphabet.length ^ length
+
+/-- The text of exactly `length` characters numbered `index` among those
+over `alphabet`: the index's digits in base `alphabet.length`, the first
+character the most significant, so that the texts are numbered in the
+alphabet's order and each is computed alone, without the others. -/
+def exhaustiveText (alphabet : List Char) (length index : Nat) : List Char :=
+  (List.range length).foldl
+    (fun (rest, text) _ =>
+      (rest / alphabet.length, alphabet.getD (rest % alphabet.length) ' ' :: text))
+    (index, []) |>.2
+
+end FormalModel.Lexical

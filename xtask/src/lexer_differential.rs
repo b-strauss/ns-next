@@ -27,12 +27,13 @@ pub const SOURCE_DIRECTORIES: [&str; 5] = [
 /// The dump, relative to the repository's root.
 pub const DUMP: &str = "target/formal-model/dump-tokens.jsonl";
 
-/// How many files one `dump-tokens` takes: few enough that the command
-/// line stays well inside Windows' 32,767 characters.
-const FILES_PER_DUMP: usize = 100;
+/// How many characters the file names one `dump-tokens` takes may
+/// span: well inside Windows' 32,767 characters of a command line, the
+/// analyzer's own path beside them.
+const NAME_CHARACTERS_PER_DUMP: usize = 28_000;
 
 /// The `.ns` files under `directory`, recursively.
-fn collect(directory: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
+pub fn collect(directory: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(directory)
         .map_err(|error| format!("read {}: {error}", directory.display()))?;
     for entry in entries {
@@ -52,23 +53,29 @@ fn collect(directory: &Path, found: &mut Vec<PathBuf>) -> Result<(), String> {
 /// components and sorted, so that the dump and the runner's lines read
 /// alike on every platform and run.
 pub fn sources(root: &Path) -> Result<Vec<String>, String> {
+    names_under(root, &SOURCE_DIRECTORIES)
+}
+
+/// The `.ns` files under each of `directories`, relative to `root`, with
+/// `/` between their components and sorted.
+pub fn names_under(root: &Path, directories: &[&str]) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
-    for directory in SOURCE_DIRECTORIES {
+    for directory in directories {
         collect(&root.join(directory), &mut found)?;
     }
-    let mut names: Vec<String> = found
-        .iter()
-        .map(|path| {
-            let relative = path.strip_prefix(root).unwrap_or(path);
-            relative
-                .components()
-                .map(|component| component.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/")
-        })
-        .collect();
+    let mut names: Vec<String> = found.iter().map(|path| relative_name(root, path)).collect();
     names.sort();
     Ok(names)
+}
+
+/// `path` relative to `root`, with `/` between its components.
+pub fn relative_name(root: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// A command's failure, with its status and its standard error.
@@ -83,6 +90,20 @@ fn failure(what: &str, output: &std::process::Output) -> String {
 /// The analyzer built, every source dumped, the runner built and run,
 /// in the repository's root so that the dump's relative names resolve.
 pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
+    let names = sources(root)?;
+    compare(root, formal_model, &names, DUMP)
+}
+
+/// The analyzer built, each of `names` dumped into `dump`, both relative
+/// to `root`, and the runner built and run over the dump, in the
+/// repository's root so that the dump's relative names resolve; the
+/// runner's lines are printed.
+pub fn compare(
+    root: &Path,
+    formal_model: &Path,
+    names: &[String],
+    dump: &str,
+) -> Result<(), String> {
     let built = Command::new("cargo")
         .args([
             "build",
@@ -102,26 +123,15 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
         .join("target")
         .join("debug")
         .join(format!("ns-next-analyzer{}", std::env::consts::EXE_SUFFIX));
-    let names = sources(root)?;
-    let mut dump = Vec::new();
-    for chunk in names.chunks(FILES_PER_DUMP) {
-        let output = Command::new(&analyzer)
-            .arg("dump-tokens")
-            .args(chunk)
-            .current_dir(root)
-            .output()
-            .map_err(|error| format!("start {}: {error}", analyzer.display()))?;
-        if !output.status.success() {
-            return Err(failure("ns-next-analyzer dump-tokens", &output));
-        }
-        dump.extend_from_slice(&output.stdout);
-    }
-    let path = root.join(DUMP);
+    let path = root.join(dump);
     if let Some(directory) = path.parent() {
         std::fs::create_dir_all(directory)
             .map_err(|error| format!("create {}: {error}", directory.display()))?;
     }
-    std::fs::write(&path, &dump).map_err(|error| format!("write {}: {error}", path.display()))?;
+    let chunks = chunks_by_length(names, NAME_CHARACTERS_PER_DUMP);
+    let dumped = dump_in_parallel(&analyzer, root, &chunks)?;
+    std::fs::write(&path, dumped.concat())
+        .map_err(|error| format!("write {}: {error}", path.display()))?;
     let lake = Command::new("lake")
         .args(["build", "lexer-differential"])
         .current_dir(formal_model)
@@ -142,7 +152,7 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
             std::env::consts::EXE_SUFFIX
         ));
     let output = Command::new(&runner)
-        .arg(DUMP)
+        .arg(dump)
         .current_dir(root)
         .output()
         .map_err(|error| format!("start {}: {error}", runner.display()))?;
@@ -152,6 +162,77 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
         return Err(failure("lexer-differential", &output));
     }
     Ok(())
+}
+
+/// Where one chunk's dump lands: empty until a thread has run it.
+type DumpSlot = std::sync::Mutex<Option<Result<Vec<u8>, String>>>;
+
+/// Each chunk's `dump-tokens` output, in the chunks' order, the chunks
+/// shared among as many processes at a time as the machine has threads:
+/// the generated texts run to more than a thousand chunks.
+fn dump_in_parallel(
+    analyzer: &Path,
+    root: &Path,
+    chunks: &[&[String]],
+) -> Result<Vec<Vec<u8>>, String> {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let outputs: Vec<DumpSlot> = chunks.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(chunks.len()) {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(chunk) = chunks.get(index) else {
+                        break;
+                    };
+                    let outcome = Command::new(analyzer)
+                        .arg("dump-tokens")
+                        .args(*chunk)
+                        .current_dir(root)
+                        .output()
+                        .map_err(|error| format!("start {}: {error}", analyzer.display()))
+                        .and_then(|output| {
+                            if output.status.success() {
+                                Ok(output.stdout)
+                            } else {
+                                Err(failure("ns-next-analyzer dump-tokens", &output))
+                            }
+                        });
+                    *outputs[index].lock().expect("no dump panics") = Some(outcome);
+                }
+            });
+        }
+    });
+    outputs
+        .into_iter()
+        .map(|output| {
+            output
+                .into_inner()
+                .expect("no dump panics")
+                .expect("every chunk dumped")
+        })
+        .collect()
+}
+
+/// `names` cut into runs whose names, a separator each, span at most
+/// `characters` characters -- a name longer than that a run of its own.
+fn chunks_by_length(names: &[String], characters: usize) -> Vec<&[String]> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut length = 0;
+    for (index, name) in names.iter().enumerate() {
+        if index > start && length + name.len() + 1 > characters {
+            chunks.push(&names[start..index]);
+            start = index;
+            length = 0;
+        }
+        length += name.len() + 1;
+    }
+    if start < names.len() {
+        chunks.push(&names[start..]);
+    }
+    chunks
 }
 
 #[cfg(test)]
@@ -177,5 +258,21 @@ mod tests {
         }
         assert!(names.iter().all(|name| !name.contains('\\')));
         assert!(names.is_sorted());
+    }
+
+    /// Every name lands in exactly one run, in order, and no run spans
+    /// more than its characters but one whose single name does.
+    #[test]
+    fn the_names_are_cut_into_runs_short_enough_for_a_command_line() {
+        let names: Vec<String> = ["ab", "cde", "f", "ghijklmnop", "q"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        let chunks = chunks_by_length(&names, 7);
+        assert_eq!(
+            chunks,
+            [&names[0..2], &names[2..3], &names[3..4], &names[4..5]]
+        );
+        assert!(chunks_by_length(&[], 7).is_empty());
     }
 }

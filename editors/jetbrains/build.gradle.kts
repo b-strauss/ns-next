@@ -230,7 +230,14 @@ val lexerComparisonTest = tasks.register<Test>("lexerComparisonTest") {
     )
     readsRustSources("binaryBuildSettings", binaryBuildSettings)
     // The directories `LexerComparisonTest` walks.
-    readsNewspeakSources("corpus/modules", "goldens", "crates/ns-runtime/core-library", "benchmarks")
+    readsNewspeakSources(
+        "corpus/modules",
+        "goldens",
+        "crates/ns-runtime/core-library",
+        "benchmarks",
+        "formal-model/fixtures/lexical",
+        "editors/jetbrains/src/test/resources/generated-lexer-inputs",
+    )
 }
 
 /** The runtime the DAP session test debugs, a debug build for the reason the server's is. */

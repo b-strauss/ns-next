@@ -3,7 +3,9 @@
 # `lake-manifest.json`; each is raised in a commit of its own, Batteries
 # and Plausible at the tags made for that toolchain.
 name = "formal-model"
-defaultTargets = ["FormalModel", "check-axioms", "lex-file", "lexer-differential"]
+defaultTargets = [
+  "FormalModel", "check-axioms", "lex-file", "lexer-differential", "generate-lexical",
+]
 
 [[require]]
 name = "batteries"
@@ -47,4 +49,15 @@ leanOptions = { warningAsError = true }
 [[lean_exe]]
 name = "lexer-differential"
 root = "Differential.Lexer"
+leanOptions = { warningAsError = true }
+
+# The generated texts (`docs/design/formal-model.md`, "The differential
+# run"): `lake exe generate-lexical --random <count> --seed <seed>
+# --exhaustive <length> <out-dir>` writes random sequences of atoms with
+# their near misses and every short text over the reduced alphabet, which
+# the gate compares and of which the plugin's lexer test reads a fixed
+# set. A default target, so that the gate's `lake build` compiles it.
+[[lean_exe]]
+name = "generate-lexical"
+root = "Differential.GenerateLexical"
 leanOptions = { warningAsError = true }

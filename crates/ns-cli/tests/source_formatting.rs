@@ -10,14 +10,19 @@ use std::process::Command;
 /// The one source that keeps a `(* … *)`: the golden that pins both forms.
 const BLOCK_COMMENT_GOLDEN: &str = "goldens/language/syntax/line_comment.ns";
 
+/// The texts the formal model's gate generates for the plugin's lexer
+/// comparison (`docs/design/formal-model.md`, "The differential run").
+const GENERATED_LEXER_INPUTS: &str = "editors/jetbrains/src/test/resources/generated-lexer-inputs/";
+
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Every tracked `.ns` file outside `corpus/` and the formal model's
-/// fixtures, relative to `root`: the fixtures are texts for the lexers'
-/// comparison, block comments and refused text among them, not
-/// sources in the house style.
+/// Every tracked `.ns` file outside `corpus/`, the formal model's
+/// fixtures and the plugin's generated lexer inputs, relative to `root`:
+/// the fixtures and the generated texts are texts for the lexers'
+/// comparison, block comments and refused text among them, not sources
+/// in the house style.
 fn tracked_sources_outside_the_corpus(root: &Path) -> Vec<String> {
     let output = Command::new("git")
         .current_dir(root)
@@ -28,7 +33,11 @@ fn tracked_sources_outside_the_corpus(root: &Path) -> Vec<String> {
     let listing = String::from_utf8(output.stdout).expect("file names are UTF-8");
     listing
         .lines()
-        .filter(|name| !name.starts_with("corpus/") && !name.starts_with("formal-model/fixtures/"))
+        .filter(|name| {
+            !name.starts_with("corpus/")
+                && !name.starts_with("formal-model/fixtures/")
+                && !name.starts_with(GENERATED_LEXER_INPUTS)
+        })
         .map(str::to_string)
         .collect()
 }

@@ -1,10 +1,11 @@
 # Runs the formal model's gate (`cargo xtask gates lean`; CLAUDE.md, "The
 # gates") on Linux: the proofs built and every theorem held to Lean's
 # standard axioms (`docs/design/formal-model.md`, "The project and its
-# gate", "Trust") and the lexer's differential run over every source
-# ("The differential run"). A pull request runs it when it changes the
-# model, what the model is held to -- the book, the parser, the token dump
-# the differential run reads and the sources it compares -- or the tasks
+# gate", "Trust") and the lexer's differential run over every source and
+# over generated texts ("The differential run"). A pull request runs it
+# when it changes the model, what the model is held to -- the book, the
+# parser, the token dump the differential run reads, the sources it
+# compares and the plugin's generated set it checks current -- or the tasks
 # that run the gate and read the
 # model's references to the book (xtask/), and every push to master runs
 # it, so that a
@@ -28,6 +29,7 @@ on:
       - "corpus/**"
       - "goldens/**"
       - "benchmarks/**"
+      - "editors/jetbrains/src/test/resources/generated-lexer-inputs/**"
       - "xtask/**"
       - ".github/workflows/lean.yml"
   workflow_dispatch:
@@ -52,13 +54,16 @@ jobs:
   lean:
     name: formal model
     runs-on: ubuntu-latest
-    # The gate itself ran 8 s cold on the development machine (2026-12-10:
-    # Lake's directory deleted, the dependencies cloned, the model and the
-    # trust check built and run). The job's length is its other steps --
-    # installing the toolchains and building xtask, and with it the
-    # runtime, from the shared cache -- which the CI's first run measures;
-    # about three times an estimated five minutes until then.
-    timeout-minutes: 15
+    # The gate's proofs built 8 s cold on the development machine
+    # (2026-12-10: Lake's directory deleted, the dependencies cloned, the
+    # model and the trust check built and run) before the generated texts'
+    # proofs joined them, which take about a minute more; the generated
+    # texts, written and compared, take about 90 s there, on 24 threads,
+    # several minutes on a runner's 4. The job's length is otherwise its
+    # other steps -- installing the toolchains and building xtask, and with
+    # it the runtime, from the shared cache -- which the CI's first run
+    # measures; about three times an estimated ten minutes until then.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 

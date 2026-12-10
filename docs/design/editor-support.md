@@ -2258,11 +2258,19 @@ The server's own tests are described under its section, above ("Testing").
 
 - the lexer comparison (`LexerComparisonTest`) — `ns-next-analyzer dump-tokens`
   against the Kotlin lexer over every `.ns` in `corpus/modules`, `goldens/`,
-  the core library (`crates/ns-runtime/core-library/`) and `benchmarks/`:
-  kind and span of every token must agree, and the Kotlin lexer's whitespace
-  and comment tokens must fill exactly the gaps between the Rust tokens.
-  `dump-tokens` runs in batches of 100 files, which keeps each command line
-  under Windows' length limit over the repository's more than 600 `.ns` files.
+  the core library (`crates/ns-runtime/core-library/`) and `benchmarks/`,
+  and over the texts no source has: the formal model's lexical fixtures
+  (`formal-model/fixtures/lexical/`) and the generated set
+  (`src/test/resources/generated-lexer-inputs/`), 1,000 random sequences
+  of tokens with four near misses each and every text of up to three
+  characters over the reduced alphabet, 25,440 files the formal model's
+  `generate-lexical` writes and its gate checks current
+  (`formal-model.md`, "The differential run"), so that Gradle needs no
+  Lean: kind and span of every token must agree, the tokens of a refused
+  text included, and the Kotlin lexer's whitespace and comment tokens must
+  fill exactly the gaps between the Rust tokens. `dump-tokens` runs in
+  batches of 100 files, which keeps each command line under Windows'
+  length limit.
   It is a test task of its own, `lexerComparisonTest`, which `check`
   depends on beside `test`: its inputs are those `.ns` files -- not a
   golden's `.toml`, which the comparison does not read -- and what

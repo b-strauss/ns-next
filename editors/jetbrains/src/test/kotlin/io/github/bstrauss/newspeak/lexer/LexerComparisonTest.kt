@@ -115,9 +115,22 @@ class LexerComparisonTest {
 
         /**
          * Every directory of the repository's own Newspeak sources, walked for
-         * `.ns` files. The build declares the same `.ns` files as the test's
-         * inputs (`build.gradle.kts`), so a change to any of them reruns it.
+         * `.ns` files, and the texts no source has: the formal model's lexical
+         * fixtures -- near ties and every lexical refusal -- and the generated
+         * texts the formal model's gate writes and checks current, random
+         * sequences of tokens with their near misses and every text of up to
+         * three characters over a reduced alphabet
+         * (`docs/design/formal-model.md`, "The differential run"). The build
+         * declares the same `.ns` files as the test's inputs
+         * (`build.gradle.kts`), so a change to any of them reruns it.
          */
-        private val MODULE_DIRECTORIES = listOf("corpus/modules", "goldens", "crates/ns-runtime/core-library", "benchmarks")
+        private val MODULE_DIRECTORIES = listOf(
+            "corpus/modules",
+            "goldens",
+            "crates/ns-runtime/core-library",
+            "benchmarks",
+            "formal-model/fixtures/lexical",
+            "editors/jetbrains/src/test/resources/generated-lexer-inputs",
+        )
     }
 }

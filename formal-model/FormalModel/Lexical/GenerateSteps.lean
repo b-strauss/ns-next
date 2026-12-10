@@ -1,0 +1,189 @@
+import FormalModel.Lexical.Generate
+import FormalModel.Lexical.Lexer
+
+/-!
+# Each generated atom reads as itself
+
+At an atom's start, followed by the end of the text or by any character
+its boundary allows, the lexer's longest candidate is the atom
+(`ReadsAsItself`, `catalogue_reads_as_itself`). It is computed for each
+atom of the catalogue (`Generate.lean`) by unfolding the lexer's
+scanners over the atom's concrete characters, the character after it
+left symbolic where the boundary's test decides every scanner that
+reaches it, and taken one first character of the catalogue at a time
+where it does not. `GenerateProofs.lean` builds the round trip of a
+whole sequence on it.
+-/
+
+namespace FormalModel.Lexical
+
+/-! ## One atom -/
+
+/-- At its start, followed by `rest`, the lexer's longest candidate is
+the atom's piece, ending where the atom ends -- after any piece before
+it, but the `-` that would make a radix number's digits a number after
+its sign. -/
+def ReadsAsItself (atom : Atom) (rest : List Char) : Prop :=
+  ∀ (previous : Option Piece) (previousFirst : Option Char) (position : Nat),
+    (atom.isRadix = true →
+      signBefore previous previousFirst (atom.spelling ++ rest) position = false) →
+    longest (candidatesAt previous previousFirst (atom.spelling ++ rest) position) =
+      some ⟨atom.pieceAt position (joins previous), position + bytesOf atom.spelling, rest⟩
+
+/-- `keywordsEnd`'s unfolding without the hypothesis its match names, so
+that `simp` reduces the match once the keyword is read. -/
+theorem keywordsEnd_unfold (rest : List Char) (position : Nat) :
+    keywordsEnd rest position =
+      match keywordEnd rest position with
+      | some next => keywordsEnd next.2 next.1
+      | none => (position, rest) := by
+  rw [keywordsEnd]
+  split <;> simp_all
+
+-- One simplification set serves every atom, and each atom uses part of
+-- it, so the linter that names a lemma one call does not use would
+-- name most of them.
+set_option linter.unusedSimpArgs false
+
+/-- The lexer's candidates at an atom computed over its characters: every
+scanner unfolded, the character classes decided, the offsets added. -/
+macro "lexer_simp" : tactic => `(tactic| (
+  simp [candidatesAt, whitespaceCandidates, blockCommentCandidates, lineCommentCandidates,
+    wordCandidates, selectorCandidates, punctuationCandidates, numberCandidates, stringCandidates,
+    symbolCandidates, nonemptyRunEnd, identifierEnd, runEnd, keywordEnd,
+    setterKeywordEnd, binarySelectorEnd, selectorRestEnd, decimalNumberEnd, radixNumberEnd,
+    doubleQuotedEnd, fromScan, longest, tokenFound, wordKindOf, punctuation, isWhitespace,
+    isIdentifierStart, isIdentifierPart, isLetter, isDigit, startsBinarySelector,
+    isSpecialCharacter, specialCharacters, takeBytes, wordToken, wordsWithTokens, Char.utf8Size,
+    Nat.add_assoc, Nat.add_sub_cancel_left, lineCommentOpening, commentOpening, givesWay,
+    fractionEnd, exponentEnd, optionalMinusEnd, singleQuotedRestEnd, doubleQuotedRestEnd,
+    isExtendedDigit, commentEnd, isPunctuationAlone, isColonOrEquals, List.isPrefixOf,
+    isMetadataText, isTagCharacter, isLineBreak, Atom.pieceAt, bytesOf, tokenAtom, whitespaceAtom,
+    commentAtom, lineCommentAtom, *]))
+
+/-- `ReadsAsItself` of a concrete atom: the candidates computed, a
+symbol's further keywords one at a time, since `keywordsEnd` recurses by
+a measure `simp` does not unfold on its own. -/
+macro "reads_as_itself" : tactic => `(tactic| (
+  unfold ReadsAsItself
+  intro previous previousFirst position sign
+  try simp [Atom.isRadix, tokenAtom, whitespaceAtom, commentAtom, lineCommentAtom] at sign
+  lexer_simp
+  all_goals repeat (rw [keywordsEnd_unfold]; lexer_simp)
+  all_goals decide))
+
+/-- `ReadsAsItself` of a concrete atom before any character its boundary
+allows: first with the character symbolic, the boundary's test split
+into the facts the scanners ask; where a scanner asks what those facts
+do not decide, one first character of the catalogue at a time. -/
+macro "reads_before" : tactic => `(tactic| (
+  first
+    | (intro character member allowed after
+       clear member
+       try simp only [Boundary.allows, tokenAtom, whitespaceAtom, commentAtom, lineCommentAtom,
+         isIdentifierPart, isLetter, isDigit, isSpecialCharacter, specialCharacters,
+         isColonOrEquals, isWhitespace, isLineBreak, Bool.and_eq_true, Bool.not_eq_true',
+         Bool.or_eq_false_iff, Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, List.contains_cons,
+         List.contains_nil, Bool.false_or, Bool.or_false, beq_eq_false_iff_ne] at allowed
+       reads_as_itself)
+    | (simp only [firstCharacters, List.forall_mem_cons, List.not_mem_nil, false_implies,
+         implies_true, and_true]
+       and_intros
+       all_goals
+         intro allowed after
+         first
+           | (exfalso; revert allowed; decide)
+           | reads_as_itself)))
+
+/-- Each atom of `group` reads as itself at the end of the text. -/
+macro "group_reads_at_end" group:ident : tactic => `(tactic| (
+  simp only [$group:ident, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true,
+    and_true]
+  and_intros
+  all_goals reads_as_itself))
+
+/-- Each atom of `group` reads as itself before every first character
+its boundary allows. -/
+macro "group_reads_before" group:ident : tactic => `(tactic| (
+  simp only [$group:ident, List.forall_mem_cons, List.not_mem_nil, false_implies, implies_true,
+    and_true]
+  and_intros
+  all_goals reads_before))
+
+/-- What every group of the catalogue is proved to do: each of its atoms
+reads as itself at the text's end and before every first character of
+the catalogue its boundary allows. -/
+def GroupReadsAsItself (group : List Atom) : Prop :=
+  (∀ atom ∈ group, ReadsAsItself atom []) ∧
+    ∀ atom ∈ group, ∀ character ∈ firstCharacters, atom.boundary.allows character = true →
+      ∀ after, ReadsAsItself atom (character :: after)
+
+set_option maxHeartbeats 0 in
+theorem wordAtoms_read_as_themselves : GroupReadsAsItself wordAtoms :=
+  ⟨by group_reads_at_end wordAtoms, by group_reads_before wordAtoms⟩
+
+set_option maxHeartbeats 0 in
+theorem keywordAtoms_read_as_themselves : GroupReadsAsItself keywordAtoms :=
+  ⟨by group_reads_at_end keywordAtoms, by group_reads_before keywordAtoms⟩
+
+set_option maxHeartbeats 0 in
+theorem selectorAtoms_read_as_themselves : GroupReadsAsItself selectorAtoms :=
+  ⟨by group_reads_at_end selectorAtoms, by group_reads_before selectorAtoms⟩
+
+set_option maxHeartbeats 0 in
+theorem punctuationAtoms_read_as_themselves : GroupReadsAsItself punctuationAtoms :=
+  ⟨by group_reads_at_end punctuationAtoms, by group_reads_before punctuationAtoms⟩
+
+set_option maxHeartbeats 0 in
+theorem numberAtoms_read_as_themselves : GroupReadsAsItself numberAtoms :=
+  ⟨by group_reads_at_end numberAtoms, by group_reads_before numberAtoms⟩
+
+set_option maxHeartbeats 0 in
+theorem stringAtoms_read_as_themselves : GroupReadsAsItself stringAtoms :=
+  ⟨by group_reads_at_end stringAtoms, by group_reads_before stringAtoms⟩
+
+set_option maxHeartbeats 0 in
+theorem whitespaceAtoms_read_as_themselves : GroupReadsAsItself whitespaceAtoms :=
+  ⟨by group_reads_at_end whitespaceAtoms, by group_reads_before whitespaceAtoms⟩
+
+set_option maxHeartbeats 0 in
+theorem commentAtoms_read_as_themselves : GroupReadsAsItself commentAtoms :=
+  ⟨by group_reads_at_end commentAtoms, by group_reads_before commentAtoms⟩
+
+theorem GroupReadsAsItself.append {group other : List Atom} (first : GroupReadsAsItself group)
+    (second : GroupReadsAsItself other) : GroupReadsAsItself (group ++ other) := by
+  refine ⟨fun atom member => ?_, fun atom member => ?_⟩
+  · rcases List.mem_append.mp member with inGroup | inOther
+    · exact first.1 atom inGroup
+    · exact second.1 atom inOther
+  · rcases List.mem_append.mp member with inGroup | inOther
+    · exact first.2 atom inGroup
+    · exact second.2 atom inOther
+
+/-- Every atom of the catalogue reads as itself at the text's end and
+before every first character of the catalogue its boundary allows. -/
+theorem catalogue_reads_as_itself : GroupReadsAsItself catalogue :=
+  wordAtoms_read_as_themselves.append keywordAtoms_read_as_themselves |>.append
+    selectorAtoms_read_as_themselves |>.append punctuationAtoms_read_as_themselves |>.append
+    numberAtoms_read_as_themselves |>.append stringAtoms_read_as_themselves |>.append
+    whitespaceAtoms_read_as_themselves |>.append commentAtoms_read_as_themselves
+
+/-- Every atom of the catalogue has characters, the first one of
+`firstCharacters`. -/
+theorem catalogue_spellings_begin :
+    ∀ atom ∈ catalogue, ∃ first rest, atom.spelling = first :: rest ∧ first ∈ firstCharacters := by
+  have checked : catalogue.all (fun atom => match atom.spelling with
+      | first :: _ => firstCharacters.contains first
+      | [] => false) = true := by
+    decide +kernel
+  intro atom member
+  have holds := List.all_eq_true.mp checked atom member
+  cases spelled : atom.spelling with
+  | nil =>
+    rw [spelled] at holds
+    cases holds
+  | cons first rest =>
+    rw [spelled] at holds
+    exact ⟨first, rest, rfl, by simpa using holds⟩
+
+end FormalModel.Lexical
