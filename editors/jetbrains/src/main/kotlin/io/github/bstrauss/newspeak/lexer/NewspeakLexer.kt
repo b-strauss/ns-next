@@ -149,6 +149,9 @@ class NewspeakLexer : LexerBase() {
     private fun startsLineComment(offset: Int): Boolean =
         peek(offset) == '/' && peek(offset + 1) == '/' && peek(offset + 2) == '/'
 
+    /** `starts_double_bar`: the punctuation `||`, read before any binary selector. */
+    private fun startsDoubleBar(offset: Int): Boolean = peek(offset) == '|' && peek(offset + 1) == '|'
+
     /** `continues_binary_selector`: a special character that starts no line comment. */
     private fun continuesBinarySelector(offset: Int): Boolean =
         peek(offset)?.let { next -> next in SPECIAL } == true && !startsLineComment(offset)
@@ -288,7 +291,7 @@ class NewspeakLexer : LexerBase() {
                     }
                 }
             }
-            next != null && startsBinarySelector(next) && !startsLineComment(0) -> {
+            next != null && startsBinarySelector(next) && !startsLineComment(0) && !startsDoubleBar(0) -> {
                 position += 1
                 while (continuesBinarySelector(0)) position += 1
             }

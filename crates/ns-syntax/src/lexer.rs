@@ -149,6 +149,13 @@ impl<'a> Lexer<'a> {
         self.bytes.get(start..start + 3) == Some(b"///".as_slice())
     }
 
+    /// Whether the punctuation `||` starts `offset` bytes ahead, which
+    /// is read before any binary selector (`lex.binary-selector`).
+    fn starts_double_bar(&self, offset: usize) -> bool {
+        let start = self.position + offset;
+        self.bytes.get(start..start + 2) == Some(b"||".as_slice())
+    }
+
     /// Whether the byte `offset` ahead continues a binary selector: a
     /// special character that does not start a line comment.
     fn continues_binary_selector(&self, offset: usize) -> bool {
@@ -496,7 +503,14 @@ impl<'a> Lexer<'a> {
                     }
                 }
             }
-            Some(byte) if starts_binary_selector(byte) && !self.starts_line_comment(0) => {
+            // Neither `///` nor `||` begins a binary selector, here as
+            // anywhere: the first is a line comment, the second always the
+            // punctuation `||`, so `#||` is a refused `#`.
+            Some(byte)
+                if starts_binary_selector(byte)
+                    && !self.starts_line_comment(0)
+                    && !self.starts_double_bar(0) =>
+            {
                 self.position += 1;
                 while self.continues_binary_selector(0) {
                     self.position += 1;
@@ -1025,6 +1039,26 @@ mod tests {
         let (_, diagnostics) = Lexer::new("#/// x").run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(diagnostics[0].message, "expected symbol after `#`");
+    }
+
+    /// `||` is the punctuation wherever it stands, so it begins no binary
+    /// selector after a `#` either: `#||` is a refused `#` and `||`, while
+    /// `#|` and `#|>` are symbols.
+    // spec: lex.symbol
+    // spec: lex.binary-selector
+    #[test]
+    fn a_hash_before_two_bars_names_no_symbol() {
+        let source = "#||";
+        let (tokens, diagnostics) = Lexer::new(source).run();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].message, "expected symbol after `#`");
+        assert_eq!(diagnostics[0].rule, Some("lex.symbol"));
+        let read: Vec<_> = tokens
+            .iter()
+            .map(|token| (token.kind, token.span.text(source)))
+            .collect();
+        assert_eq!(read, [(Symbol, "#"), (DoubleBar, "||"), (EndOfInput, "")]);
+        assert_eq!(kinds("#| #|>"), vec![Symbol, Symbol, EndOfInput]);
     }
 
     /// Neither form sees the other, and a string sees neither.
