@@ -570,11 +570,37 @@ fn inside_lean_block_comments(lines: &[&str]) -> Vec<bool> {
                 break;
             } else if depth == 0 && current == '"' {
                 in_string = true;
+            } else if depth == 0 && current == '\'' {
+                position = past_lean_character_literal(&characters, position);
+                continue;
             }
             position += 1;
         }
     }
     inside
+}
+
+/// The position past the `'` at `position` in a Lean line: past the whole
+/// character literal it opens -- `'x'`, or an escape such as `'\''`,
+/// `'\\'` or `'\u{41}'` -- so that a `'"'` opens no string, or just past
+/// the `'` itself where it opens none: after a name's character it is a
+/// prime, as in `x'`, a part of the name.
+fn past_lean_character_literal(characters: &[char], position: usize) -> usize {
+    let after_name = position > 0 && {
+        let before = characters[position - 1];
+        before.is_alphanumeric() || before == '_' || before == '\''
+    };
+    if after_name {
+        return position + 1;
+    }
+    match characters.get(position + 1) {
+        Some('\\') => characters
+            .get(position + 3..)
+            .and_then(|rest| rest.iter().position(|&character| character == '\''))
+            .map_or(position + 1, |offset| position + 3 + offset + 1),
+        Some(_) if characters.get(position + 2) == Some(&'\'') => position + 3,
+        _ => position + 1,
+    }
 }
 
 /// Every reference the tests below `root` make to a rule.
@@ -1495,6 +1521,29 @@ pub(crate) mod tests {
         let expected = [("lex.after", "after"), ("lex.last", "last")]
             .map(|(identifier, name)| (identifier.to_string(), name.to_string()));
         assert_eq!(found, expected);
+    }
+
+    /// A character literal opens no string -- `'"'` among them, and the
+    /// escapes `'\''` and `'\\'` -- so that a `/-` after it on its line
+    /// still opens a block comment; a prime in a name, as in `x'`, opens
+    /// no literal.
+    #[test]
+    fn a_lean_character_literal_opens_no_string() {
+        let text = indoc::indoc! {r#"
+            def quote := '"' /- a comment
+            -- spec: lex.hidden
+            -/
+            def escapes := ['\'', '\\', '\u{41}'] /- another
+            -- spec: lex.escaped
+            -/
+            def primed' := "a" /- a third
+            -- spec: lex.primed
+            -/
+            -- spec: lex.read
+            def read := 0
+        "#};
+        let found = lean_references("lean-character-literals", text).expect("readable");
+        assert_eq!(found, [("lex.read".to_string(), "read".to_string())]);
     }
 
     /// The book counts a declaration of the formal model apart from the
