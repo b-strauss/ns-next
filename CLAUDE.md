@@ -634,8 +634,9 @@ it -- today the project alone, the library `FormalModel` whose root
 naming every theorem a module of the model declares -- whatever its
 namespace, `private` ones included -- that depends on an axiom beyond
 `propext`, `Classical.choice` and `Quot.sound`, a `sorry` or a
-`native_decide` among them (formal-model.md, "Trust"); the library
-builds with `warningAsError`, so a `sorry` already fails `lake build`. Its
+`native_decide` among them (formal-model.md, "Trust"); the library and
+the executables build with `warningAsError`, so a `sorry` already fails
+`lake build`. Its
 toolchain is pinned by `lean-toolchain` to a stable release, Batteries
 and Plausible by `lake-manifest.json` at the tags made for it, an
 upgrade a commit of its own; Lake's directory `.lake/` is gitignored. A
@@ -1188,7 +1189,7 @@ share the machine's threads among them by their measured lengths
 | `analyzer` | the hints' behaviour oracle, profile `hints` | a commit touching `crates/ns-analyzer` |
 | `images` | every golden through `build` then `load`, profile `images` | a pull request that changes the runtime, in the CI |
 | `caches` | every golden with a two-entry global cache, profile `caches` | a pull request that changes the runtime, in the CI |
-| `lean` | in `formal-model/`, `lake build`, which elaborates the model, the kernel checking every declaration, and refuses a `sorry` (`warningAsError`), then `lake exe check-axioms`, every theorem the model's modules declare held to Lean's three standard axioms; needs `elan`, which installs the toolchain `lean-toolchain` pins | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax`, `crates/ns-analyzer/src/token_dump.rs`, or the code in `xtask/` that defines the `lean` group or reads the model's `-- spec:` lines; in the CI at a pull request touching any of those paths, any file under `xtask/` or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
+| `lean` | in `formal-model/`, `lake build`, which elaborates the model, the kernel checking every declaration, and refuses a `sorry` (`warningAsError`), then `lake exe check-axioms`, every theorem the model's modules declare held to Lean's three standard axioms, then the compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep and an identifier of one mebibyte that xtask writes into `target/formal-model/`, its pieces checked, so that a lexer recursing as deep as its input fails (`xtask/src/long_inputs.rs`); needs `elan`, which installs the toolchain `lean-toolchain` pins | a commit touching `formal-model/`, `docs/spec/`, `crates/ns-syntax`, `crates/ns-analyzer/src/token_dump.rs`, or the code in `xtask/` that defines the `lean` group or reads the model's `-- spec:` lines; in the CI at a pull request touching any of those paths, any file under `xtask/` or `.github/workflows/lean.yml`, and at every push to `master` (`.github/workflows/lean.yml`) |
 | `memory` | `ns-memory`'s clippy for `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `aarch64-pc-windows-msvc`, a target whose tests take no code zone measurement | a commit touching `crates/ns-memory` |
 | `benchmarks` | the benchmark programs verified at full size, and their Java and Python counterparts; needs a JDK (`JAVA_HOME` or `PATH`) and a `python` on `PATH`; profile `benchmarks-verify`; it measures nothing and never runs under a stress mode (`execution.md`, "The Are We Fast Yet benchmarks") | a pull request that changes the runtime, in the CI; when benchmarking |
 | `release-checks` | the suite built without debug assertions, profile `release-checks` of `Cargo.toml` (release without its fat LTO), which runs the size tests (below); `ns-runtime`'s clippy, warning-free, for `aarch64-pc-windows-msvc`, a target without a JIT, where no `cfg(ns_jit)` code is compiled, and for `aarch64-apple-darwin`, Apple's JIT (`rustup target add` both) | a pull request that changes the runtime and every push to `master`, in the CI on Linux; nightly on macOS |
