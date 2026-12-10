@@ -1503,10 +1503,7 @@ fn run_long_inputs(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(
 /// The lexer's differential run (`lexer_differential.rs`), timed as a
 /// step is.
 fn run_lexer_differential(root: &Path, times: &mut Vec<(String, Duration)>) -> Result<(), String> {
-    println!(
-        "
-==> lexer differential"
-    );
+    println!("\n==> lexer differential");
     let started = Instant::now();
     let outcome = lexer_differential::check(root, &root.join(FORMAL_MODEL));
     times.push(("lexer differential".to_string(), started.elapsed()));

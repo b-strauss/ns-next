@@ -101,7 +101,6 @@ object NewspeakDocComments {
     /** `lex.whitespace`: a space, a horizontal tab, a line feed, a form feed or a carriage return. */
     private fun isLexicalWhitespace(character: Char): Boolean = character in " \t\n\u000C\r"
 
-
     /**
      * Every summary of `file` by the 0-based line what its doc comment
      * documents starts on, computed once per change of the file, its
