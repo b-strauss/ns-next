@@ -1853,7 +1853,8 @@ mod tests {
         ] = parts.as_slice()
         else {
             panic!(
-                "lean is one run of steps, then the long inputs, then the differential run,                  then the generated texts"
+                "lean is one run of steps, then the long inputs, then the differential run, \
+                 then the generated texts"
             );
         };
         assert!(steps.iter().all(|step| step.program == Program::Lake));
