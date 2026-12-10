@@ -1868,7 +1868,7 @@ pub(crate) fn is_filtered(mutator: &Mutator<'_>, frame: &StackFrame) -> bool {
 
 /// `is_filtered`, decided afresh.
 fn decide_filtered(mutator: &Mutator<'_>, frame: &StackFrame, filters: &StepFilters) -> bool {
-    let Some(origin) = stack::origin(&mutator.heap, frame) else {
+    let Some(origin) = stack::origin(mutator, frame) else {
         return false;
     };
     let Some((root, path)) = declaration_path(mutator, &origin.mixin) else {
@@ -2434,7 +2434,7 @@ pub(crate) fn record(
         .filter(|returned| Rc::ptr_eq(&returned.call.code, &code));
     let origin = match same_body {
         Some(returned) => returned.call.origin,
-        None => stack::origin(&mutator.heap, &StackFrame::Running(activation)),
+        None => stack::origin(mutator, &StackFrame::Running(activation)),
     };
     let value = mutator.heap.activation_local(activation, register);
     let root = mutator.heap.stash(value);

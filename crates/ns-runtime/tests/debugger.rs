@@ -12996,6 +12996,66 @@ mod evaluation {
         }
     }
 
+    /// A module whose `addHelper`, run by an evaluation at a stop in its
+    /// nested class, gives its root class a method `helper`.
+    const CHAINED: &str = indoc! {"
+        class Chained usingPlatform: platform = Object new (
+          | mirrors = platform mirrors. |
+        ) (
+          public class Subject = Object new () (
+            public sink: value = (
+              ^value
+            )
+          )
+          public run = (
+            ^Subject new sink: 1
+          )
+          public addHelper = (
+            | builder = (mirrors ClassMirror reflecting: self class) mixin declaration asBuilder. |
+            builder instanceSide methods addFromSource: 'public helper = ( ^42 )'.
+            builder install.
+            ^0
+          )
+        ) : ()
+    "};
+
+    ns_runtime::for_each_lowering! {
+        /// The enclosing declarations an evaluation resolves an implicit
+        /// receiver send against are read from the module's current text:
+        /// kept between evaluations, they are read again after an install
+        /// changed the text, so that a method the install gave the root
+        /// class is reached as an outer send, which before it was sent to
+        /// the receiver, which does not understand it.
+        fn an_evaluation_after_an_install_resolves_against_the_edited_text(lowering) {
+            let offset = line_start(CHAINED, "^value");
+            let (mut interpreter, class) = interpreted(CHAINED, lowering);
+            let platform = interpreter.platform();
+            let instance = expect_ok(
+                interpreter.send(&class, Symbol::intern("usingPlatform:"), &[platform]),
+                "usingPlatform:",
+            );
+            let ((before, after), result) = debugged_in(
+                &mut interpreter,
+                &instance,
+                |remote| set_breakpoints(remote, "Chained", vec![offset]),
+                move |remote| {
+                    let (id, _) = resolved(&expect_breakpoints(remote, "Chained"));
+                    assert_eq!(expect_breakpoint_stop(remote), [id]);
+                    let before = error_description(remote, 0, "helper");
+                    assert_eq!(value_label(remote, 0, "addHelper"), "0");
+                    let after = value_label(remote, 0, "helper");
+                    set_breakpoints(remote, "Chained", Vec::new());
+                    expect_breakpoints(remote, "Chained");
+                    continue_stopped(remote);
+                    (before, after)
+                },
+            );
+            assert_eq!(answered(&mut interpreter, result), 1);
+            assert!(before.contains("helper"), "{before}");
+            assert_eq!(after, "42");
+        }
+    }
+
     ns_runtime::for_each_lowering! {
         /// An ordinary send of an expression to another object finds its
         /// public methods only: another object's private method is not

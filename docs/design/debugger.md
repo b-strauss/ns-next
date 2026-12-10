@@ -1149,7 +1149,16 @@ in the mixin carrying the body (`Heap::initializer_mixin`), a superclass
 clause's in the nested declaration whose clause it is, a factory's in its
 class's declaration, and a block's in the member of its current class's
 level -- or of a nested declaration's clause -- whose body creates it,
-walked transitively through `created_blocks`. The mixin is the version
+walked transitively through `created_blocks`. A block's member is read
+from an index of each mixin version, from every body of its members'
+families to the member holding it (`stack::MemberIndexes`), built at the
+version's first ask and kept in the metadata cache, the version held
+weakly so that the index goes with it, and cleared at every install with
+the rest: a stop costs its frames, not a walk of every method of the
+level and each method's blocks for each closure frame, which made a long
+module's every stop cost the module (2026-12-09). A version never
+changes once built -- an install builds a new one -- so its index is
+never stale. The mixin is the version
 whose member holds the frame's body (`stack::running_version`): the
 version its class names, or else the newest version of the same id an
 install superseded that the heap still holds (`Heap::superseded_mixins`,
@@ -1400,10 +1409,14 @@ stop stands (`header_pattern`). Every span is in the module's current text (deci
   once the family alone holds its body); a `Weak` still keeps the body's
   allocation, so that no other body takes its address while the entry
   lives, and the entries of dead bodies are dropped at the next miss. It
-  holds no mixin, so that a superseded version is dropped once nothing
-  runs it. Every install clears it (`interpreter/install.rs`): an
-  install changes the module's text, which every span counts in, and may
-  replace what the bodies pair with.
+  holds no mixin but weakly, so that a superseded version is dropped
+  once nothing runs it. Beside the bodies it keeps each declaration's
+  class chain an evaluation resolves against, with the text it was read
+  from ("Evaluation"), and each mixin version's index of the member
+  holding each of its bodies, the version held weakly ("Reading the
+  stack at a stop"). Every install clears it all
+  (`interpreter/install.rs`): an install changes the module's text,
+  which every span counts in, and may replace what the bodies pair with.
 - **Shipped bodies.** A shipped module's body -- its module's root
   decides (`r[vm.mirror.shipped-decided-by-root]`), since a class side
   synthesized for a shipped declaration is not marked shipped -- is compiled
@@ -1659,6 +1672,11 @@ in scope over its block alone, shadows another of its name, lives in its
 register in a split block's first copy and in its vector in the second,
 and is available only as the frame stands
 (`the_pause_stress_mode_reads_a_split_temporary_where_each_stop_holds_it`).
+A kept compilation is taken before the body's class chain is read
+(`metadata::again::declaration_chain`), which compares the module's
+whole text with the text its kept chain was read from: read at every
+stop, before the chain was kept it parsed a long module for each
+evaluation, nearly all of a stressed run's time.
 While the mode is on it holds the stress bit
 (`hold_safepoints_for_stress`), so that every poll comes to the
 safepoint. Every golden and the corpus run under it, so reading a stopped
@@ -4374,7 +4392,11 @@ parses it as a code body standing alone (`ns_syntax::parse_code_body`),
 block's parameter, a name of the frame's variable table
 `Binding::FrameVariable`, every other name resolved against the stopped
 body's class chain (`metadata::again::declaration_chain`, read from the
-module's current text as the frame's metadata is), an assignment to a
+module's current text as the frame's metadata is, and kept in the
+metadata cache beside the text it was read from, by the module's root
+and the declaration's path, compared with the current text at each ask
+and cleared at every install, so that a module is parsed for its chains
+at most once per text it has), an assignment to a
 parameter, an immutable local or a label refused as not assignable
 (`VariableEntry::assignable`, which both lowerings' collectors record),
 and every `^` refused, nested blocks included -- and both lowerings

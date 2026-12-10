@@ -422,7 +422,7 @@ pub(crate) fn hidden(
 /// The selector of the kernel's method `frame` runs; `None` for a frame
 /// that runs no method of the shipped `Kernel`.
 fn kernel_method(mutator: &Mutator<'_>, frame: &StackFrame) -> Option<Symbol> {
-    let origin = stack::origin(&mutator.heap, frame)?;
+    let origin = stack::origin(mutator, frame)?;
     let Member::Method(selector) = origin.member else {
         return None;
     };
