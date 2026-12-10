@@ -1,3 +1,6 @@
+-- Batteries decides equality of `Except`, which the examples' `decide`
+-- compares results by.
+import Batteries.Data.Except
 import FormalModel.Lexical.Determinism
 import FormalModel.Lexical.Lexer
 
@@ -1521,10 +1524,6 @@ no compiled code trusted), so that the function and the relation are
 seen to agree on them apart from the proofs above. A text past `u32`
 offsets is too long to evaluate; its refusal follows from the
 theorems. -/
-
--- The results are compared by `decide`, which needs equality of `Except`
--- decided; Lean's core does not derive it.
-deriving instance DecidableEq for Except
 
 /-- `a:=` is the identifier `a`, then the refused `:=`: a keyword's `:`
 is not followed by `=`. -/
