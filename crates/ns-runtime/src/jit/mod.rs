@@ -4923,6 +4923,7 @@ impl JitState {
     /// the same feedback lays out alike but where the copy's repair keeps
     /// a `Float64` across a frame node -- a difference in the facts the
     /// switch checks, not in which polls take frames.
+    #[cfg(ns_jit)]
     fn takes_reified_frames(&self, copy: &InstalledBody) -> bool {
         let twin = copy.optimized_twin.and_then(|twin| self.live_body(twin));
         if twin.is_none() && copy.twin_compile.is_none() {
