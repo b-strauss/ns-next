@@ -149,8 +149,9 @@ Every kind of token the book names, every punctuation token, the
 reserved words and the words with tokens of their own, whitespace of
 each of the book's five characters, and comments; the near ties the
 book decides -- `x::`, `16rZZ`, `37r1`, `2r12`, `2r-101`, `|||` as `||`
-and `|`, `"""`, `'it''s'`, `(*)*)` -- and characters outside ASCII where
-they may stand, in strings and comments. -/
+and `|`, `#||` as one symbol, `"""`, `'it''s'`, `(*)*)` -- and
+characters outside ASCII where they may stand, in strings and
+comments. -/
 
 /-- Identifiers, words with tokens of their own, and symbols of one
 word. -/
@@ -186,7 +187,8 @@ def selectorAtoms : List Atom :=
     tokenAtom .binarySelector "?!" .selector, tokenAtom .binarySelector "|>" .selector,
     tokenAtom .symbol "#+" .selector, tokenAtom .symbol "#->" .selector,
     tokenAtom .symbol "#//" .selector, tokenAtom .symbol "#|" .selector,
-    tokenAtom .symbol "#=" .selector]
+    tokenAtom .symbol "#=" .selector, tokenAtom .symbol "#||" .selector,
+    tokenAtom .symbol "#||>" .selector]
 
 /-- Every punctuation token of the book's list. -/
 def punctuationAtoms : List Atom :=

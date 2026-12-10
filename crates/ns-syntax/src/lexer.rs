@@ -155,13 +155,6 @@ impl<'a> Lexer<'a> {
         self.peek_at(offset) == Some(b':') && !matches!(self.peek_at(offset + 1), Some(b':' | b'='))
     }
 
-    /// Whether the punctuation `||` starts `offset` bytes ahead, which
-    /// is read before any binary selector (`lex.binary-selector`).
-    fn starts_double_bar(&self, offset: usize) -> bool {
-        let start = self.position + offset;
-        self.bytes.get(start..start + 2) == Some(b"||".as_slice())
-    }
-
     /// Whether the byte `offset` ahead continues a binary selector: a
     /// special character that does not start a line comment.
     fn continues_binary_selector(&self, offset: usize) -> bool {
@@ -514,14 +507,11 @@ impl<'a> Lexer<'a> {
                     }
                 }
             }
-            // Neither `///` nor `||` begins a binary selector, here as
-            // anywhere: the first is a line comment, the second always the
-            // punctuation `||`, so `#||` is a refused `#`.
-            Some(byte)
-                if starts_binary_selector(byte)
-                    && !self.starts_line_comment(0)
-                    && !self.starts_double_bar(0) =>
-            {
+            // §4.2's `binSel`: a run of special characters, `||` among its
+            // starts, since no token `||` is read after a `#` (`#||`,
+            // `#||>`); it ends before `///`, which begins a line comment
+            // wherever it stands.
+            Some(byte) if starts_binary_selector(byte) && !self.starts_line_comment(0) => {
                 self.position += 1;
                 while self.continues_binary_selector(0) {
                     self.position += 1;
@@ -1156,23 +1146,26 @@ mod tests {
         assert_eq!(read("#at:_x:"), [(Symbol, "#at:_x:"), (EndOfInput, "")]);
     }
 
-    /// `||` is the punctuation wherever it stands, so it begins no binary
-    /// selector after a `#` either: `#||` is a refused `#` and `||`, while
-    /// `#|` and `#|>` are symbols.
+    /// After a `#`, a binary selector may begin with `||`, as §4.2's
+    /// `binSel` lets it: `#||`, `#|||` and `#||>` are symbols, and
+    /// `#||///` is the symbol `#||` before a line comment.
     // spec: lex.symbol
     // spec: lex.binary-selector
     #[test]
-    fn a_hash_before_two_bars_names_no_symbol() {
-        let source = "#||";
-        let (tokens, diagnostics) = Lexer::new(source).run();
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(diagnostics[0].message, "expected symbol after `#`");
-        assert_eq!(diagnostics[0].rule, Some("lex.symbol"));
-        let read: Vec<_> = tokens
-            .iter()
-            .map(|token| (token.kind, token.span.text(source)))
-            .collect();
-        assert_eq!(read, [(Symbol, "#"), (DoubleBar, "||"), (EndOfInput, "")]);
+    fn a_hash_before_two_bars_names_a_symbol() {
+        let read = |source: &'static str| {
+            let (tokens, diagnostics) = Lexer::new(source).run();
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            tokens
+                .iter()
+                .map(|token| (token.kind, token.span.text(source)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(read("#||"), [(Symbol, "#||"), (EndOfInput, "")]);
+        assert_eq!(read("#|||"), [(Symbol, "#|||"), (EndOfInput, "")]);
+        assert_eq!(read("#||>"), [(Symbol, "#||>"), (EndOfInput, "")]);
+        assert_eq!(read("#||///"), [(Symbol, "#||"), (EndOfInput, "")]);
+        assert_eq!(read("#| |"), [(Symbol, "#|"), (Bar, "|"), (EndOfInput, "")]);
         assert_eq!(kinds("#| #|>"), vec![Symbol, Symbol, EndOfInput]);
     }
 

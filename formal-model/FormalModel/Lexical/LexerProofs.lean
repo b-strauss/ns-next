@@ -375,6 +375,47 @@ theorem binarySelectorEnd_complete {rest : List Char} {position stop : Nat}
     (fun scanned derived => binarySelectorEnd_none located scanned derived)
     BinarySelector.deterministic
 
+theorem symbolSelectorEnd_sound {rest : List Char} {position : Nat} {scan : Scan}
+    (located : restAt text position = some rest)
+    (scanned : symbolSelectorEnd rest position = some scan) :
+    SymbolSelector text position scan.1 := by
+  cases rest with
+  | nil => simp [symbolSelectorEnd] at scanned
+  | cons character after =>
+    simp only [symbolSelectorEnd] at scanned
+    split at scanned
+    · rename_i begins
+      cases scanned
+      simp only [Bool.and_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true] at begins
+      obtain ⟨starts, noComment⟩ := begins
+      exact SymbolSelector.intro (by simp [characterAt_of located]) starts
+        (by rw [standsAt_of located]; exact noComment)
+        (selectorRestEnd_sound after
+          (restAt_one located (utf8Size_of_startsBinarySelector starts)))
+    · cases scanned
+
+theorem symbolSelectorEnd_none {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest)
+    (scanned : symbolSelectorEnd rest position = none) : ¬ SymbolSelector text position stop := by
+  intro selector
+  cases selector with
+  | intro first begins noComment _ =>
+    rw [characterAt_of located] at first
+    rw [standsAt_of located] at noComment
+    cases rest with
+    | nil => cases first
+    | cons character after =>
+      simp only [List.head?_cons, Option.some.injEq] at first
+      subst first
+      simp [symbolSelectorEnd, begins, noComment] at scanned
+
+theorem symbolSelectorEnd_complete {rest : List Char} {position stop : Nat}
+    (located : restAt text position = some rest) (selector : SymbolSelector text position stop) :
+    ∃ after, symbolSelectorEnd rest position = some (stop, after) :=
+  scanned_of selector (fun _ scanned => symbolSelectorEnd_sound located scanned)
+    (fun scanned derived => symbolSelectorEnd_none located scanned derived)
+    SymbolSelector.deterministic
+
 /-! ## Numbers -/
 
 theorem optionalMinusEnd_sound (rest : List Char) {position : Nat}
@@ -968,7 +1009,7 @@ theorem candidatesAt_sound {previous : Option Piece} {previousFirst : Option Cha
         exact Candidate.symbol hash (SymbolBody.identifier (identifierEnd_sound afterHash scanned))
       · obtain ⟨scan, scanned, rfl⟩ := mem_fromScan.mp selector
         exact Candidate.symbol hash
-          (SymbolBody.selector (binarySelectorEnd_sound afterHash scanned))
+          (SymbolBody.selector (symbolSelectorEnd_sound afterHash scanned))
     · cases symbol
 
 end Candidates
@@ -1181,7 +1222,7 @@ theorem candidatesAt_complete {previous : Option Piece} {previousFirst : Option 
         exact Or.inl (Or.inr (mem_fromScan_of
           (make := tokenFound .symbol position (joins previous)) scanned))), Nat.le_refl stop⟩
     | selector selector =>
-      obtain ⟨left, scanned⟩ := binarySelectorEnd_complete afterHash selector
+      obtain ⟨left, scanned⟩ := symbolSelectorEnd_complete afterHash selector
       exact ⟨_, symbol_mem (by
         simp only [symbolCandidates, List.mem_append]
         exact Or.inr (mem_fromScan_of
@@ -1309,7 +1350,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
         simp only [List.head?_cons, Option.any_some] at begins
         have nextAt : characterAt text (position + 1) = some next := by
           simp [characterAt_of afterHash]
-        rcases begins with (quote | identifier) | ⟨⟨starts, noComment⟩, noBars⟩
+        rcases begins with (quote | identifier) | ⟨starts, noComment⟩
         · simp only [beq_iff_eq] at quote
           subst quote
           simp [List.isPrefixOf] at notString
@@ -1317,8 +1358,7 @@ theorem refusalAt_sound {previous : Option Piece} {position : Nat} {first : Char
             (Identifier.intro nextAt identifier
               (runEnd_sound isIdentifierPart after (restAt_step afterHash)))))
         · exact noCandidate _ _ (Candidate.symbol atFirst (SymbolBody.selector
-            (BinarySelector.intro nextAt starts (by rwa [standsAt_of afterHash])
-              (by rwa [standsAt_of afterHash])
+            (SymbolSelector.intro nextAt starts (by rwa [standsAt_of afterHash])
               (selectorRestEnd_sound after
                 (restAt_one afterHash (utf8Size_of_startsBinarySelector starts))))))
     · rw [characterIs_of_rest afterHash]
@@ -1616,12 +1656,30 @@ theorem lex_two_greater_thans :
     lex ">>" = .ok [.token ⟨.binarySelector, 0, 2, false⟩, .token ⟨.endOfInput, 2, 2, true⟩] := by
   decide +kernel
 
-/-- `|||` is `||` and `|`: two bars are always the punctuation `||`. -/
+/-- `|||` is `||` and `|`: outside a symbol, two bars are the token
+`||`. -/
 -- spec: lex.binary-selector
 -- spec: lex.punctuation
 theorem lex_three_bars :
     lex "|||" = .ok [.token ⟨.doubleBar, 0, 2, false⟩, .token ⟨.bar, 2, 3, true⟩,
       .token ⟨.endOfInput, 3, 3, true⟩] := by
+  decide +kernel
+
+/-- `#||` is one symbol: after `#`, a binary selector may begin with
+`||`, as §4.2's `binSel` lets it. -/
+-- spec: lex.symbol
+-- spec: lex.binary-selector
+theorem lex_symbol_of_two_bars :
+    lex "#||" = .ok [.token ⟨.symbol, 0, 3, false⟩, .token ⟨.endOfInput, 3, 3, true⟩] := by
+  decide +kernel
+
+/-- `#||///` is the symbol `#||` and a line comment: a symbol's binary
+selector ends before `///` too. -/
+-- spec: lex.symbol
+-- spec: lex.comment.line
+theorem lex_symbol_of_two_bars_before_a_line_comment :
+    lex "#||///" = .ok [.token ⟨.symbol, 0, 3, false⟩, .comment 3 6 false,
+      .token ⟨.endOfInput, 6, 6, false⟩] := by
   decide +kernel
 
 /-- `////` is one line comment: a line comment begins wherever `///`

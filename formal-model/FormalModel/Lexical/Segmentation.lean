@@ -249,10 +249,11 @@ inductive SelectorRest (text : String) : Nat → Nat → Prop
       (rest : SelectorRest text (position + 1) stop) :
       SelectorRest text position stop
 
-/-- A binary selector,
-`binarySelector → !("||" | "///") ("-" | specialCharacter) (!"///" specialCharacter)*`:
-a line comment begins wherever `///` stands (`lex.comment.line`), so no
-binary selector contains `///`, at its start or later. -/
+/-- A binary selector outside a symbol, `binarySelector → !"||" symbolSelector`:
+two `|` are the token `||`, which the grammar takes as a binary selector
+or as `doublevbar` by where it stands, and a line comment begins
+wherever `///` stands (`lex.comment.line`), so no binary selector
+contains `///`, at its start or later. -/
 -- spec: lex.binary-selector
 -- spec: lex.comment.line
 inductive BinarySelector (text : String) : Nat → Nat → Prop
@@ -262,6 +263,21 @@ inductive BinarySelector (text : String) : Nat → Nat → Prop
       (noBars : standsAt text start ['|', '|'] = false)
       (rest : SelectorRest text (start + 1) stop) :
       BinarySelector text start stop
+
+/-- A symbol's binary selector, §4.2's `binSel` but for `///`,
+`symbolSelector → !"///" ("-" | specialCharacter) (!"///" specialCharacter)*`:
+no token `||` is read after a `#`, so the selector may begin with `||`
+(`#||`, `#||>`), and it ends before `///` as every binary selector
+does. -/
+-- spec: lex.binary-selector
+-- spec: lex.symbol
+-- spec: lex.comment.line
+inductive SymbolSelector (text : String) : Nat → Nat → Prop
+  | intro (first : characterAt text start = some character)
+      (begins : startsBinarySelector character = true)
+      (noComment : standsAt text start lineCommentOpening = false)
+      (rest : SelectorRest text (start + 1) stop) :
+      SymbolSelector text start stop
 
 /-- The characters a binary selector cannot be alone: where it would be
 exactly `=`, `<`, `>` or `|`, the token is the punctuation of that
@@ -444,7 +460,7 @@ inductive Keywords (text : String) : Nat → Nat → Prop
       Keywords text start stop
 
 /-- What follows a symbol's `#`:
-`singleQuotedString | keyword+ | identifier | binarySelector`. -/
+`singleQuotedString | keyword+ | identifier | symbolSelector`. -/
 -- spec: lex.symbol
 inductive SymbolBody (text : String) : Nat → Nat → Prop
   | string (quote : characterAt text start = some '\'')
@@ -452,16 +468,15 @@ inductive SymbolBody (text : String) : Nat → Nat → Prop
       SymbolBody text start stop
   | keywords (keywords : Keywords text start stop) : SymbolBody text start stop
   | identifier (name : Identifier text start stop) : SymbolBody text start stop
-  | selector (selector : BinarySelector text start stop) : SymbolBody text start stop
+  | selector (selector : SymbolSelector text start stop) : SymbolBody text start stop
 
 /-- Whether one of a symbol's forms can begin at `position`, just after
 its `#`: a quote, a character an identifier begins with, or the start of
-a binary selector, which neither `///` nor `||` is. -/
+a symbol's binary selector, which `///` is not. -/
 -- spec: lex.symbol
 def symbolFormBegins (text : String) (position : Nat) : Bool :=
   characterIs text position (· == '\'') || characterIs text position isIdentifierStart ||
-    (characterIs text position startsBinarySelector &&
-      !standsAt text position lineCommentOpening && !standsAt text position ['|', '|'])
+    (characterIs text position startsBinarySelector && !standsAt text position lineCommentOpening)
 
 /-! ## Candidates and lexemes -/
 

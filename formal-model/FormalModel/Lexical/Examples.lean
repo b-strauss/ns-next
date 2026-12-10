@@ -72,7 +72,7 @@ macro_rules
 /-- The productions an inversion takes apart. -/
 def invertible : List Lean.Name :=
   [``Run, ``NonemptyRun, ``Identifier, ``Keyword, ``SetterKeyword, ``Keywords, ``SelectorRest,
-    ``BinarySelector, ``OptionalMinus, ``Fraction, ``Exponent, ``DecimalNumber, ``RadixNumber,
+    ``BinarySelector, ``SymbolSelector, ``OptionalMinus, ``Fraction, ``Exponent, ``DecimalNumber, ``RadixNumber,
     ``SingleQuotedRest, ``DoubleQuotedRest, ``DoubleQuoted, ``CommentItems, ``BlockComment,
     ``LineComment, ``SymbolBody]
 
@@ -146,6 +146,7 @@ macro_rules
       | (apply SelectorRest.step <;> close_premise)
       | (apply SelectorRest.stop <;> close_premise)
       | (apply BinarySelector.intro <;> close_premise)
+      | (apply SymbolSelector.intro <;> close_premise)
       | (apply OptionalMinus.taken <;> close_premise)
       | (apply OptionalMinus.absent <;> close_premise)
       | (apply Fraction.taken <;> close_premise)
@@ -361,12 +362,30 @@ theorem two_greater_thans :
       .token ⟨.endOfInput, 2, 2, true⟩]) := by
   segments
 
-/-- `|||` is `||` and `|`: two bars are always the punctuation `||`. -/
+/-- `|||` is `||` and `|`: outside a symbol, two bars are the token
+`||`. -/
 -- spec: lex.binary-selector
 -- spec: lex.punctuation
 theorem three_bars :
     Segments "|||" (.ok [.token ⟨.doubleBar, 0, 2, false⟩, .token ⟨.bar, 2, 3, true⟩,
       .token ⟨.endOfInput, 3, 3, true⟩]) := by
+  segments
+
+/-- `#||` is one symbol: after `#`, a binary selector may begin with
+`||`, as §4.2's `binSel` lets it. -/
+-- spec: lex.symbol
+-- spec: lex.binary-selector
+theorem symbol_of_two_bars :
+    Segments "#||" (.ok [.token ⟨.symbol, 0, 3, false⟩, .token ⟨.endOfInput, 3, 3, true⟩]) := by
+  segments
+
+/-- `#||///` is the symbol `#||` and a line comment: a symbol's binary
+selector ends before `///` too. -/
+-- spec: lex.symbol
+-- spec: lex.comment.line
+theorem symbol_of_two_bars_before_a_line_comment :
+    Segments "#||///" (.ok [.token ⟨.symbol, 0, 3, false⟩, .comment 3 6 false,
+      .token ⟨.endOfInput, 6, 6, false⟩]) := by
   segments
 
 /-- `////` is one line comment: a line comment begins wherever `///`

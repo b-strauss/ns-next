@@ -304,6 +304,34 @@ theorem binarySelectorEnd_advances {rest : List Char} {position : Nat} {scan : S
       exact Advances.step consumes
     · cases scanned
 
+/-- A symbol's binary selector (`SymbolSelector`): no `///` where it
+begins, and `||` may. -/
+def symbolSelectorEnd : List Char → Nat → Option Scan
+  | character :: after, position =>
+    if startsBinarySelector character && !lineCommentOpening.isPrefixOf (character :: after) then
+      some (selectorRestEnd after (position + 1))
+    else none
+  | [], _ => none
+
+theorem symbolSelectorEnd_advances {rest : List Char} {position : Nat} {scan : Scan}
+    (scanned : symbolSelectorEnd rest position = some scan) :
+    Advances rest position scan.1 scan.2 := by
+  cases rest with
+  | nil => simp [symbolSelectorEnd] at scanned
+  | cons character after =>
+    simp only [symbolSelectorEnd] at scanned
+    split at scanned
+    · rename_i begins
+      cases scanned
+      simp only [Bool.and_eq_true] at begins
+      have single := utf8Size_of_startsBinarySelector begins.1
+      have consumes : Consumes after (position + character.utf8Size)
+          (selectorRestEnd after (position + 1)).1 (selectorRestEnd after (position + 1)).2 := by
+        rw [single]
+        exact selectorRestEnd_consumes after (position + 1)
+      exact Advances.step consumes
+    · cases scanned
+
 /-! ## Numbers -/
 
 /-- An optional `-` (`OptionalMinus`). -/
@@ -673,7 +701,8 @@ def stringCandidates (joined : Bool) (rest : List Char) (position : Nat) : List 
     fromScan (doubleQuotedEnd rest position) (tokenFound .doubleQuotedString position joined)
 
 /-- A symbol, by each of its body's forms (`Candidate.symbol`,
-`SymbolBody`): a string, keywords, an identifier, a binary selector. -/
+`SymbolBody`): a string, keywords, an identifier, a symbol's binary
+selector. -/
 def symbolCandidates (joined : Bool) (rest : List Char) (position : Nat) : List Found :=
   match rest with
   | '#' :: after =>
@@ -684,7 +713,7 @@ def symbolCandidates (joined : Bool) (rest : List Char) (position : Nat) : List 
       fromScan ((keywordEnd after (position + 1)).map fun first => keywordsEnd first.2 first.1)
         (tokenFound .symbol position joined) ++
       fromScan (identifierEnd after (position + 1)) (tokenFound .symbol position joined) ++
-      fromScan (binarySelectorEnd after (position + 1)) (tokenFound .symbol position joined)
+      fromScan (symbolSelectorEnd after (position + 1)) (tokenFound .symbol position joined)
   | _ => []
 
 /-- Every piece the productions derive at `position`, `rest` the
@@ -813,7 +842,7 @@ theorem candidatesAt_advance {previous : Option Piece} {previousFirst : Option C
       · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩)
           (fun _ scanned => hash (identifierEnd_advances scanned)) _ name
       · exact fromScan_advances (fun _ => ⟨rfl, rfl⟩)
-          (fun _ scanned => hash (binarySelectorEnd_advances scanned)) _ selector
+          (fun _ scanned => hash (symbolSelectorEnd_advances scanned)) _ selector
     · cases symbol
 
 /-! ## The longest candidate -/

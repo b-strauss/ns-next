@@ -215,6 +215,21 @@ theorem BinarySelector.first {text : String} {start stop : Nat}
   cases selector with
   | intro atFirst begins _ _ _ => exact ⟨_, atFirst, begins⟩
 
+theorem SymbolSelector.deterministic {text : String} {start stop otherStop : Nat}
+    (first : SymbolSelector text start stop) (second : SymbolSelector text start otherStop) :
+    stop = otherStop := by
+  cases first with
+  | intro _ _ _ rest =>
+    cases second with
+    | intro _ _ _ otherRest => exact rest.deterministic otherRest
+
+theorem SymbolSelector.first {text : String} {start stop : Nat}
+    (selector : SymbolSelector text start stop) :
+    ∃ character, characterAt text start = some character ∧
+      startsBinarySelector character = true := by
+  cases selector with
+  | intro atFirst begins _ _ => exact ⟨_, atFirst, begins⟩
+
 theorem OptionalMinus.deterministic {text : String} {position stop otherStop : Nat}
     (first : OptionalMinus text position stop) (second : OptionalMinus text position otherStop) :
     stop = otherStop := by
@@ -944,8 +959,8 @@ theorem SymbolBody.form_begins {text : String} {position stop : Nat}
     simp [symbolFormBegins, characterIs_of atFirst, begins]
   | selector selector =>
     cases selector with
-    | intro atFirst begins noComment noBars _ =>
-      simp [symbolFormBegins, characterIs_of atFirst, begins, noComment, noBars]
+    | intro atFirst begins noComment _ =>
+      simp [symbolFormBegins, characterIs_of atFirst, begins, noComment]
 
 theorem SymbolBody.not_parenthesis {text : String} {position stop : Nat}
     (body : SymbolBody text position stop)
@@ -1163,6 +1178,11 @@ theorem BinarySelector.longer {text : String} {start stop : Nat}
     (selector : BinarySelector text start stop) : start < stop := by
   cases selector with
   | intro _ _ _ _ rest => have := rest.monotone; omega
+
+theorem SymbolSelector.longer {text : String} {start stop : Nat}
+    (selector : SymbolSelector text start stop) : start < stop := by
+  cases selector with
+  | intro _ _ _ rest => have := rest.monotone; omega
 
 theorem DecimalNumber.longer {text : String} {start stop : Nat}
     (number : DecimalNumber text start stop) : start < stop := by
