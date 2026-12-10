@@ -4915,6 +4915,26 @@ impl JitState {
         Some(body)
     }
 
+    /// Whether `copy` can take a reified frame of its own body at a
+    /// loop's head: through an optimized twin it has or can compile, one
+    /// of whose polls takes a frame of its own scope alone. The polls are
+    /// the twin's where it has one, which the switch enters and checks
+    /// the facts of, and its own until then, which a twin planned over
+    /// the same feedback lays out alike but where the copy's repair keeps
+    /// a `Float64` across a frame node -- a difference in the facts the
+    /// switch checks, not in which polls take frames.
+    fn takes_reified_frames(&self, copy: &InstalledBody) -> bool {
+        let twin = copy.optimized_twin.and_then(|twin| self.live_body(twin));
+        if twin.is_none() && copy.twin_compile.is_none() {
+            return false;
+        }
+        // A chain of one scope is the copy's own frame's alone.
+        twin.unwrap_or(copy)
+            .polls
+            .iter()
+            .any(|poll| !poll.facts.refused && poll.facts.scopes.len() == 1)
+    }
+
     /// The customized copy of `code`'s optimized code installed for
     /// `key` beside the baseline code `installed` answers for it, if it
     /// has one.
@@ -6525,15 +6545,7 @@ fn reified_beyond_its_copy<'gc>(
         Some(key) => mutator.jit.copy_of(code, key),
         None => mutator.jit.optimized(code),
     };
-    copy.is_some_and(|copy| {
-        let twin_possible = copy.optimized_twin.is_some() || copy.twin_compile.is_some();
-        // A chain of one scope is the copy's own frame's alone.
-        let takes_frames = copy
-            .polls
-            .iter()
-            .any(|poll| !poll.facts.refused && poll.facts.scopes.len() == 1);
-        !(twin_possible && takes_frames)
-    })
+    copy.is_some_and(|copy| !mutator.jit.takes_reified_frames(copy))
 }
 
 /// Arms `code`'s budget for the next try of a frame of it to switch into

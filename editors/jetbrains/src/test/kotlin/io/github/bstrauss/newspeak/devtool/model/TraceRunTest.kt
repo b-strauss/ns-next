@@ -27,6 +27,26 @@ class TraceRunTest {
         return run().also { traceRun -> traceRun.add(records(*lines.toTypedArray())) }
     }
 
+    @Test fun testAFreedOptimizedTwinLeavesTheCopyAndTheBaselineCode() {
+        val traceRun = run()
+        traceRun.add(records(event(3, "compile", "compiled", ""","trigger":"call","bytes":1216""")))
+        traceRun.add(records(event(3, "optimize", "optimized", ""","key":"Demo","entered":null,"bytes":900""")))
+        traceRun.add(records(event(3, "optimize", "optimized-twin", ""","key":"Demo","entered":null,"bytes":1000""")))
+        // Freed alone, since an edit changed what only the twin inlined: the copy stays.
+        traceRun.add(records(event(3, "code-zone", "freed", ""","key":"Demo","entered":null,"tier":"optimized-twin","cause":"edit"""")))
+        assertEquals(MethodState.OPTIMIZED, traceRun.state(3))
+        assertEquals(1, traceRun.copies(3))
+        // The copy's end, then its twin's free: the body is deoptimized, its baseline code still there.
+        traceRun.add(records(event(3, "deoptimize", "invalidated", ""","key":"Demo","entered":null,"cause":"edit"""")))
+        traceRun.add(records(event(3, "code-zone", "freed", ""","key":"Demo","entered":null,"tier":"optimized-twin","cause":"edit"""")))
+        assertEquals(MethodState.DEOPTIMIZED, traceRun.state(3))
+
+        // A copy whose install the filter hid: its twin's free leaves the body in its baseline code.
+        traceRun.add(records(event(4, "compile", "compiled", ""","trigger":"call","bytes":1216""")))
+        traceRun.add(records(event(4, "code-zone", "freed", ""","key":"Demo","entered":null,"tier":"optimized-twin","cause":"breakpoint"""")))
+        assertEquals(MethodState.BASELINE, traceRun.state(4))
+    }
+
     @Test fun testStateFollowsTheEvents() {
         val traceRun = run()
         assertEquals(MethodState.INTERPRETED, traceRun.state(3))

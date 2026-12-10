@@ -878,7 +878,7 @@ the braces holding the comma and the spaces.
 | `inlining` | `declined-no-body key= entered= count= reasons=<reason>:<count>,…` | Once per optimizing compile that declined a callee that is no body -- a leaf or primitive, or a body the heap no longer names -- `count=` the declines in all and `reasons=` each reason given with its count, in declaration order, as the `declined` row lists them, joined by commas (decision 16). |
 | `deoptimize` | `retired key= entered= reason= version=` | The copy retired for `traps` or `exits` (`jit::retire_optimized`), its version raised to `version=`, or `none` when it is refused for good. |
 | `deoptimize` | `invalidated key= entered= cause=` | The copy freed since what it was compiled against changed: `edit`, `bulk-forward`, `reclaimed-id`, `moved-feedback-base`, `breakpoint`, `stress` (the invalidate stress mode's round). |
-| `code-zone` | `freed key= entered= tier= cause=` | A body's `baseline` or `optimized` code freed, an optimized copy's key named as the optimizing tier's lines name it (`zone.rs`'s `mark_free`): `compaction`, `dead-body` (by a full collection; about no body, since its code died), `moved-feedback-base`, `breakpoint`, `abandoned`, `refused-for-its-twin`. A retired or invalidated copy's free is its `deoptimize` event alone, and an optimized twin's, freed with its copy, is its copy's line; an optimized twin freed alone, since something it relied on and its copy did not changed, is `tier=optimized-twin` with the invalidation's cause, `edit`, `reclaimed-id`, `moved-feedback-base` or `breakpoint` (`JitState::free_optimized_twins`). |
+| `code-zone` | `freed key= entered= tier= cause=` | A body's `baseline`, `optimized` or `optimized-twin` code freed, an optimized copy's key named as the optimizing tier's lines name it (`zone.rs`'s `mark_free`): `compaction`, `dead-body` (by a full collection; about no body, since its code died), `moved-feedback-base`, `breakpoint`, `abandoned`, `refused-for-its-twin`. A retired or invalidated copy's free is its `deoptimize` event alone, and an optimized twin's, freed with its copy, is its copy's line; an optimized twin freed alone, since something it relied on and its copy did not changed, is `tier=optimized-twin` with the invalidation's cause, `edit`, `reclaimed-id`, `moved-feedback-base` or `breakpoint` (`JitState::free_optimized_twins`). |
 | `code-zone` | `compacted freeing= bodies-freed=` | About no body: the zone compacted, freeing `to-a-quarter` or `every-inactive-body`, each body freed also its own `freed` event. |
 | `code-zone` | `replaced bodies-freed=` | About no body: the zone replaced -- its size set afresh, the JIT switched on or off -- dropping the code of `bodies-freed` bodies at once, none of them its own `freed` event. |
 | `caches` | `<before>-><after> selector=#<selector> site= receiver={}` | A miss moved a site `vacant->monomorphic`, `monomorphic->polymorphic` or `polymorphic->megamorphic` (`InlineCaches::advance` answers the transition; `global_found`, `decided_miss` and `fill` record it), the miss leaf's included; the body is the root of the family the site is in and `site=` its number within the family's range, `{}` for a site of no family's, a closure's an image decoded. A refill and a megamorphic site record nothing. |
@@ -1784,7 +1784,10 @@ read and changed on the event dispatch thread only, keeps the records
 by body number, the header's categories and the filters the run was
 started with, and decides each body's state from its events in order
 -- interpreted, baseline, twin, optimized with its copies counted,
-deoptimized once its last copy is gone, abandoned until revived --, a
+deoptimized once its last copy is gone, abandoned until revived, an
+optimized twin's free changing none of them, since a twin runs only
+reified frames, is compiled again at need, and its copy's end is the
+copy's own event --, a
 `code` record no event announced counted as its install. **A tier is
 shown only where its end can be heard**, never one that may be over:
 optimized, with its copies, only where `deoptimize` (a retirement, an

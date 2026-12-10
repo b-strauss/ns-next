@@ -1744,10 +1744,14 @@ ns_runtime::for_each_lowering! {
 }
 
 ns_runtime::for_each_lowering! {
-    /// A copy whose optimized twin was not compiled yet when an edit
-    /// changed a method keeps nothing of its compile the twin is compiled
-    /// from: the twin compiled at the first switch after the edit, from a
-    /// tree of its own, runs the edited method, and `run` answers 42.
+    /// An edit before the optimized twin's first compile: the twin
+    /// compiled at the first switch after it, the copy kept, the program
+    /// runs the edited method under either lowering, and `run` answers 42.
+    /// The answer alone cannot tell a stale twin from a fresh one -- a
+    /// stale arm's guard names the application the edit rebuilt and
+    /// misses -- so that the twin inlines the edited body, never the
+    /// replaced one, is held by `jit::inlining_tests`'
+    /// `a_twin_first_compiled_after_an_edit_inlines_the_edited_method`.
     // spec: vm.machine.stale-copies-freed
     // spec: vm.machine.reify-only-in-twin
     fn a_twin_compiled_after_an_edit_runs_the_edited_method(lowering) {
@@ -1778,35 +1782,28 @@ ns_runtime::for_each_lowering! {
     /// live copy's and twin's inlined ids still name their bodies
     /// (`verify_inlined_code_ids`) -- frees neither, and `run` answers 41
     /// again after it.
+    #[cfg(debug_assertions)]
     // spec: vm.machine.code-ids-kept-with-code
     // spec: vm.heap.id-reclaimed-only-when-unnamed
     fn a_full_collection_keeps_what_only_the_twin_inlined(lowering) {
-        #[cfg(debug_assertions)]
-        a_full_collection_keeps_what_only_the_twin_inlined_under(lowering);
-    }
-}
-
-/// The body of `a_full_collection_keeps_what_only_the_twin_inlined`, which
-/// only a debug build can run, since only it collects between runs.
-#[cfg(debug_assertions)]
-fn a_full_collection_keeps_what_only_the_twin_inlined_under(lowering: Lowering) {
-    let (answers, statistics, copy_stays) = twin_steps(
-        lowering,
-        &[
-            TwinStep::Send("runUnreified"),
-            TwinStep::Send("run"),
-            TwinStep::Collect,
-            TwinStep::Send("run"),
-        ],
-    );
-    assert_eq!(answers, vec![41, 41, 41]);
-    if pins_the_tiers(lowering) {
-        let (first, collected) = (&statistics[1], &statistics[2]);
-        assert_eq!(first.optimized_twins, 1, "{first:?}");
-        assert_eq!(collected.invalidated_twins, 0, "{collected:?}");
-        assert_eq!(collected.invalidated_copies, 0, "{collected:?}");
-        assert_eq!(collected.freed_bodies, 0, "{collected:?}");
-        assert!(copy_stays, "the copy stays");
+        let (answers, statistics, copy_stays) = twin_steps(
+            lowering,
+            &[
+                TwinStep::Send("runUnreified"),
+                TwinStep::Send("run"),
+                TwinStep::Collect,
+                TwinStep::Send("run"),
+            ],
+        );
+        assert_eq!(answers, vec![41, 41, 41]);
+        if pins_the_tiers(lowering) {
+            let (first, collected) = (&statistics[1], &statistics[2]);
+            assert_eq!(first.optimized_twins, 1, "{first:?}");
+            assert_eq!(collected.invalidated_twins, 0, "{collected:?}");
+            assert_eq!(collected.invalidated_copies, 0, "{collected:?}");
+            assert_eq!(collected.freed_bodies, 0, "{collected:?}");
+            assert!(copy_stays, "the copy stays");
+        }
     }
 }
 

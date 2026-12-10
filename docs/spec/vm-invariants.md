@@ -2680,7 +2680,8 @@ longer one value, or no room -- but a
 frame reified among the activations a copy would inline, which none
 takes while it lives, is not sent to try, nor a reified frame its own
 copy can never take -- the copy's twin refused for good, or no poll of
-the copy's own scope taking frames --, nor a frame at its body's
+its own scope taking frames in the twin, or in the copy while no twin
+is compiled --, nor a frame at its body's
 entry, which stands at no loop's head, nor a frame whose facts the
 poll fails for a reason that lasts as long as the frames live --
 another scope chain, receiver class or feedback base, a reified frame,

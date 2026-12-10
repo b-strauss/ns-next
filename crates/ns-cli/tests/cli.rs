@@ -471,7 +471,7 @@ fn jit_statistics_print_one_line_to_stderr() {
          # bodies optimized (# customized copies, # optimized twins) in # ms, \
          # optimized exits (# forced, # traps, # for a full eden), # abandoned, \
          # made not entrant, # refused for good, # internal refusals, \
-         # invalidated copies, \
+         # invalidated copies, # invalidated optimized twins, \
          # dispatched calls; inlining: # sites inlined, # scopes inlined, \
          # type-case arms, \
          # blocks eliminated, # blocks materialized, \

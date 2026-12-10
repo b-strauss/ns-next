@@ -13769,7 +13769,8 @@ compile arms afresh
 optimized and customized copies, the compile time, optimized exits, of
 them the deopt stress mode's forced exits and the traps, abandoned
 optimized bodies, copies made not entrant, keys refused for good,
-copies invalidated and, under `--jit-statistics` alone, which makes
+copies invalidated, optimized twins invalidated alone and, under
+`--jit-statistics` alone, which makes
 machine code count, the calls a dispatching entry entered a copy by.
 
 ### Verification
@@ -14723,8 +14724,10 @@ make; such a run-out arms the plain wait without an exit
 reified frame running its baseline twin runs out as any frame does and
 switches into its copy's optimized twin (below) -- but where its own copy
 can never take it, the copy holding neither a twin nor what to compile
-one under, its twin refused for good, or no poll of the copy's own
-scope taking frames, its run-out arms the plain wait without an exit
+one under, its twin refused for good, or no poll of its own scope
+taking frames -- the twin's polls once it is compiled, which the switch
+enters and checks, the copy's until then (`JitState::takes_reified_frames`)
+--, its run-out arms the plain wait without an exit
 (`reified_beyond_its_copy`, reading the frame's reified word, which only
 a twin's code writes), so that such a frame is not sent to the
 interpreter at every budget to be refused there. A frame below a
