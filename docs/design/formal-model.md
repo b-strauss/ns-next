@@ -162,8 +162,9 @@ named by the declarations that state it in a `-- spec:` line, about
   book an inductive over byte positions, its lookahead making it
   deterministic; `Candidate`, one constructor a token rule, the book's
   exceptions -- `(` before `(*`, `:` before `:=`, a lone `=`, `<`, `>`
-  or `|`, a selector at `///` or `||`, a radix number after a sign --
-  as premises; `Lexeme`, a candidate no other at its position outstops
+  or `|`, a selector at `///`, a selector outside a symbol at `||`, a
+  radix number after a sign -- as premises, a symbol's selector
+  (`SymbolSelector`) Bracha's `binSel` but for `///`; `Lexeme`, a candidate no other at its position outstops
   (`lex.longest-token`); `LexicalRefusal`, one constructor a lexical
   refusal; and `Segments text result`, the text read left to right
   into its pieces ending with the `endOfInput` token, or its first
@@ -171,8 +172,8 @@ named by the declarations that state it in a `-- spec:` line, about
   `LexicalRefusal.deterministic`, `Lexeme.not_refused`,
   `Lexeme.advances` and `Segments.unique`; `Examples.lean` states the
   book's near ties as named theorems -- `a:=`, `x::=`, `16rZZ`, `2r`,
-  `1e`, `1.`, `-16rFF`, `>>`, `|||`, `////`, `""""`, `(* (* *)`,
-  `'it''s'`, `#'abc`, `#(` among them.
+  `1e`, `1.`, `-16rFF`, `>>`, `|||`, `#||`, `#||///`, `////`, `""""`,
+  `(* (* *)`, `'it''s'`, `#'abc`, `#(` among them.
 - **The lexer** (`Lexer.lean`, `LexerProofs.lean`): `lex`, one total
   function, a scanner a production, every call a tail call, which
   terminates by the bytes left to read without fuel;
@@ -193,7 +194,7 @@ named by the declarations that state it in a `-- spec:` line, about
 - **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
   `GenerateProofs.lean`): "The differential run", below.
 
-Every one of the 1,552 theorems the model declares depends on Lean's
+Every one of the 1,569 theorems the model declares depends on Lean's
 standard axioms only.
 
 What the first batch decided, beside the design above:
@@ -207,7 +208,17 @@ What the first batch decided, beside the design above:
   bound above; the grammar lines of `r[lex.comment.block]` and
   `r[lex.binary-selector]` were corrected to the prose they stood
   under, a nested comment's `(*` and a selector's leading `///`; and
-  `r[lex.symbol]` refers `#(` to `r[lex.literal-array-refused]`.
+  `r[lex.symbol]` refers `#(` to `r[lex.literal-array-refused]`. Two
+  questions the comparison raised were decided as language questions
+  (decision 17): `||` is a binary selector wherever the grammar expects
+  one, as Bracha's §4.2 has it -- outside a symbol the lexer reads the
+  token `||`, which the grammar takes as a binary selector or as
+  `doublevbar` by where it stands, and after a `#` a symbol's binary
+  selector may begin with `||`, so that `#||`, `#|||` and `#||>` are
+  symbols (`r[lex.binary-selector]`, `r[lex.symbol]`); and
+  `r[lex.keyword]` holds inside a symbol as everywhere else, so that
+  `#at:=` is `#at` and the refused `:=` -- a difference from Bracha's
+  `kws`, which the appendix of differences records.
 - **A radix number's validity is the grammar's.** `16rZZ`, `37r1` and
   `2r12` are each one radix number token to the lexer, as the book
   states the radix's range and the digits' values under
@@ -229,8 +240,7 @@ What the first batch decided, beside the design above:
 - **`warningAsError` covers the library and the executables**, so that
   a `sorry` or an unused variable fails `lake build` in either.
 - **What the comparison found in Rust**, each fixed in `ns-syntax` and
-  in the plugin's lexer to the book: `#||` is a refused `#` followed by
-  `||`, since `||` begins no binary selector; a symbol's keyword ends
+  in the plugin's lexer to the book: a symbol's keyword ends
   only in a keyword's colon, one that no `:` and no `=` follows, so
   that `#at:=` is `#at` and the refused `:=`, and `#at::` is `#at`
   and two `:`; a symbol's further keyword begins as an identifier, so that

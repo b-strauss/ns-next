@@ -9932,14 +9932,20 @@ designed with the user on 2026-12-08 and 2026-12-09
   segmentation, proved deterministic (`Segments.unique`); and `lex`, one
   total function without fuel, proved to compute the one segmentation
   of every text (`lex_sound`, `lex_complete`,
-  `segmentation_exists_unique`). 1,552 theorems.
+  `segmentation_exists_unique`). 1,569 theorems.
 - **The language** (with the user, 2026-12-10): an unclosed `#'abc`
   refused under `lex.string.single-quoted`; `lex.source` refusing every
   character that begins nothing, ASCII or not, and stating the bound of
   4,294,967,295 bytes; the grammar lines of `lex.comment.block` and
   `lex.binary-selector` corrected to their prose; `#(` referred to
   `lex.literal-array-refused`. A radix number's validity is the
-  grammar's, `syntax.literal.number`.
+  grammar's, `syntax.literal.number`. `||` is a binary selector
+  wherever the grammar expects one, as Bracha's: outside a symbol the
+  token `||`, taken as a binary selector or as `doublevbar` by where it
+  stands, and after a `#` the start of a symbol's selector, so `#||` is
+  a symbol (`lex.binary-selector`, `lex.symbol`). `lex.keyword` holds
+  inside a symbol too, so `#at:=` is `#at` and the refused `:=`, a
+  difference from Bracha's `kws` the appendix records.
 - **The lexers held to it** ([formal-model.md](design/formal-model.md),
   "The differential run"): every lexer diagnostic names its rule, and
   `dump-tokens` writes the tokens' bytes and the refusals; the compiled
@@ -9951,10 +9957,11 @@ designed with the user on 2026-12-08 and 2026-12-09
   four characters over a reduced alphabet -- 649,321 files a run, the
   plugin's lexer compared over a fixed 27,440 of them. No disagreement
   remains.
-- **What the comparison fixed**: `#||` a refused `#`; a symbol's
-  keyword ending only in a keyword's colon (`#at:=`, `#at::`); a
-  symbol's further keyword beginning as an identifier (`#at:1x:`); a
-  metadata comment's whitespace the lexical whitespace -- each in
-  `ns-syntax` and in the plugin's lexer.
+- **What the comparison fixed**: a symbol's keyword ending only in a
+  keyword's colon (`#at:=`, `#at::`); a symbol's further keyword
+  beginning as an identifier (`#at:1x:`); a metadata comment's
+  whitespace the lexical whitespace -- each in `ns-syntax` and in the
+  plugin's lexer. Its fourth finding, `#||`, read as a symbol by both
+  lexers, was decided for the book instead (above).
 - **Left open**: the second batch, the grammar
   ([OPEN-WORK.md](OPEN-WORK.md), "Next").

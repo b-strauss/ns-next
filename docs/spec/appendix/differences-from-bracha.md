@@ -35,6 +35,23 @@ containing `///` is the price, and no module of the corpus has one.
 Decided with the user on 2026-11-23 (`docs/design/frontend.md`,
 "Comments").
 
+## A symbol's keyword ends as every keyword does
+
+**Bracha §4.2, §5.1.6:** `kw → id ":"` and `kws → kw+` take a colon
+whatever follows it, and `sym → str | kws | binSel | id`, so `#at:=` is the
+symbol `#at:` followed by `=`, and `#at::` is `#at:` followed by `:`.
+**This book:** a keyword's `:` is one that no second `:` and no `=`
+follows, inside a symbol as everywhere else, so `#at:=` is the symbol
+`#at` and the refused `:=`, and `#at::` is `#at`, `:` and `:`
+([`lex.keyword`](../language/lexical-structure.md#r-lex.keyword),
+[`lex.symbol`](../language/lexical-structure.md#r-lex.symbol)).
+**Why:** one rule for a keyword wherever it stands. Bracha's own grammar
+notes that a lexer reads `x:=` as a keyword, and that the special
+handling Strongtalk's parser gives it is "In the longterm, … probably the
+way to go" (`prior-art/newspeak/NewspeakGrammar.ns`, lines 478-487).
+Decided with the user on 2026-12-10 (`docs/design/formal-model.md`,
+decision 17).
+
 ## There are no character literals
 
 **Bracha §5.1.4:** a character literal `"c"` is a `Character` of one

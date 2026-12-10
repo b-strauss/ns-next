@@ -111,7 +111,7 @@ lexical model", "The differential run"):
 - the book's lexical structure as a declarative segmentation, proved
   deterministic (`Segments.unique`), and a lexer `lex`, proved to
   compute its one solution (`lex_sound`, `lex_complete`,
-  `segmentation_exists_unique`), 1,552 theorems on Lean's standard
+  `segmentation_exists_unique`), 1,569 theorems on Lean's standard
   axioms only;
 - every lexer diagnostic of `ns-syntax` naming its rule, and
   `dump-tokens` writing the tokens' bytes and the refusals;
@@ -121,8 +121,13 @@ lexical model", "The differential run"):
   sequences of atoms proved to read back as themselves, their near
   misses, and every text of up to four characters over a reduced
   alphabet -- and of the plugin's lexer over a fixed set of them; it
-  found four departures of the Rust and Kotlin lexers from the book,
-  each fixed.
+  found four departures of the Rust and Kotlin lexers from the book:
+  three fixed in the lexers, among them a symbol's keyword ending only
+  in `lex.keyword`'s colon (`#at:=`), which the user kept as a
+  difference from Bracha's `kws`; and `#||`, a symbol in both lexers
+  that the book refused, decided with the user for Bracha's `binSel`,
+  `||` a binary selector wherever the grammar expects one, so that the
+  book now reads `#||` as a symbol (2026-12-10).
 
 The second batch, the grammar, is next: the grammar over the model's
 tokens with its side conditions, the PEG as data and the reference
