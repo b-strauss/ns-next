@@ -123,9 +123,10 @@ impl<'a> Lexer<'a> {
                     self.position += 1 + first_of_either(rest, b'(', b'*').unwrap_or(rest.len());
                 }
                 (None, _) => {
-                    self.diagnostics.push(Diagnostic::error(
+                    self.diagnostics.push(Diagnostic::refusal(
                         Span::from_offsets(start, self.position),
                         "unterminated comment",
+                        "lex.comment.block",
                     ));
                     self.comments.push(Comment {
                         kind: CommentKind::Block,
@@ -211,9 +212,10 @@ impl<'a> Lexer<'a> {
             // because a bare `#` would surface as an unrelated error.
             b'#' if self.peek_at(1) == Some(b'(') => {
                 self.position += 1;
-                self.diagnostics.push(Diagnostic::error(
+                self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
                     "`#( ... )` is not Newspeak syntax; a tuple is written `{ element. element }`",
+                    "lex.literal-array-refused",
                 ));
             }
             b'#' => self.lex_symbol(),
@@ -241,9 +243,10 @@ impl<'a> Lexer<'a> {
                     // `:` and `=` it would surface as an unrelated parse error
                     // further on.
                     self.position += 2;
-                    self.diagnostics.push(Diagnostic::error(
+                    self.diagnostics.push(Diagnostic::refusal(
                         Span::from_offsets(start, self.position),
                         "`:=` is not Newspeak syntax; a setter send is written `name:: expression`",
+                        "lex.assignment-refused",
                     ));
                 } else {
                     self.single(TokenKind::Colon);
@@ -278,9 +281,10 @@ impl<'a> Lexer<'a> {
                     .next()
                     .unwrap_or('\u{FFFD}');
                 self.position += character.len_utf8();
-                self.diagnostics.push(Diagnostic::error(
+                self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
                     format!("unexpected character {character:?}"),
+                    "lex.source",
                 ));
             }
         }
@@ -442,9 +446,12 @@ impl<'a> Lexer<'a> {
         loop {
             match self.peek() {
                 None => {
-                    self.diagnostics.push(Diagnostic::error(
+                    // A `#'` that reaches the end unclosed is refused here
+                    // as well, at its quote: the book refers it to this rule.
+                    self.diagnostics.push(Diagnostic::refusal(
                         Span::from_offsets(start, self.position),
                         "unterminated string literal",
+                        "lex.string.single-quoted",
                     ));
                     break;
                 }
@@ -496,9 +503,10 @@ impl<'a> Lexer<'a> {
                 }
             }
             _ => {
-                self.diagnostics.push(Diagnostic::error(
+                self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
                     "expected symbol after `#`",
+                    "lex.symbol",
                 ));
             }
         }
@@ -527,9 +535,10 @@ impl<'a> Lexer<'a> {
             Some(offset) => self.position += offset + 1,
             None => {
                 self.position = self.source.len();
-                self.diagnostics.push(Diagnostic::error(
+                self.diagnostics.push(Diagnostic::refusal(
                     Span::from_offsets(start, self.position),
                     "unterminated string literal",
+                    "lex.string.double-quoted",
                 ));
             }
         }

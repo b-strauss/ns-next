@@ -22,7 +22,11 @@ inside a comment, a string literal or a symbol quoted as a string,
 begins no token, no whitespace and no comment, ASCII or not, is refused,
 one diagnostic per character, `unexpected character 'é'`: `é`, `$`, a
 backtick, a vertical tab, and every other control character but the
-whitespace of [`lex.whitespace`](#r-lex.whitespace).
+whitespace of [`lex.whitespace`](#r-lex.whitespace). A source has at most
+4,294,967,295 bytes, the largest offset 32 bits hold; a longer one is
+refused whole, at its start and before any token is read; one byte
+longer is refused `source too long: 4294967296 bytes, more than the
+4294967295 a source may have`.
 
 r[lex.whitespace]
 Whitespace is a space, a horizontal tab, a line feed, a form feed or a

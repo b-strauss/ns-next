@@ -184,18 +184,20 @@ fn empty_module() -> Module {
 /// offsets are `u32`, cannot address its end. Lexed, such a source would
 /// wrap its offsets into spans that point at the wrong text, and every count
 /// later bounded by source -- the image format's instruction and statement
-/// counts among them -- would lose that bound. Checked on the length alone,
-/// before a byte is lexed; public for a tool that runs the lexer itself
-/// (`ns-next-analyzer dump-tokens`).
+/// counts among them -- would lose that bound. The book refuses it under
+/// `r[lex.source]`, the rule the diagnostic names. Checked on the length
+/// alone, before a byte is lexed; public for a tool that runs the lexer
+/// itself (`ns-next-analyzer dump-tokens`).
 pub fn source_too_long(length: usize) -> Option<Diagnostic> {
     match u32::try_from(length) {
         Ok(_) => None,
-        Err(_) => Some(Diagnostic::error(
+        Err(_) => Some(Diagnostic::refusal(
             Span::new(0, 0),
             format!(
                 "source too long: {length} bytes, more than the {} a source may have",
                 u32::MAX
             ),
+            "lex.source",
         )),
     }
 }

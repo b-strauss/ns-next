@@ -208,7 +208,10 @@ Modules:
   its usage on stderr and exits with status 2; it never starts the server
   without `lsp`. `lsp` speaks LSP on stdin and stdout. `dump-tokens <files…>`
   prints each file's tokens as JSON (`token_dump.rs`), for the lexer
-  comparison: UTF-16 offsets, the unit the plugin's documents use. It refuses
+  comparison: UTF-16 offsets, the unit the plugin's documents use, and the
+  UTF-8 byte offsets (`bytes`) beside them, with the lexer's refusals, each
+  the book's rule its diagnostic names and its byte offset, the two the
+  formal model's runner compares (`formal-model.md`). It refuses
   a file longer than a span can address (`ns_syntax::source_too_long`) on
   stderr with a failing exit status, as it does an unreadable one.
 - `server.rs` — the message loop over `lsp-server`, synchronous on one thread.
