@@ -29,11 +29,14 @@ tree and the abstract syntax; the canonical type grammar, the sources
 checked against it first, and structured pattern literals, in the model
 and in `ns-syntax`; `ns-syntax`'s parser diagnostics naming their
 rules; `ns-next-analyzer dump-syntax` and the grammar's differential
-tests over the sources and generated programs; and the book's grammar
-blocks generated from the model. Its first language question is known:
-a class header's `[messagePattern]`, which as a PEG never retries
-`class A = B () ()` without a factory pattern. It needs a plan of its
-own.
+tests over the sources and generated programs; the book's grammar
+blocks generated from the model; and the parser joining a selector that
+begins with `||` and goes on, `|||` or `||>`, by the tokens' joined bit
+([issue
+420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md)).
+Its first language question is known: a class header's
+`[messagePattern]`, which as a PEG never retries `class A = B () ()`
+without a factory pattern. It needs a plan of its own.
 
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue

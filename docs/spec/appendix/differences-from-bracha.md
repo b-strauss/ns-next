@@ -185,3 +185,12 @@ only through mirrors. Decided with the user on 2026-11-25
 - **Class declarations as expressions** inside a method or a closure
   (Bracha §6), *Unimplemented* there, are not parsed
   ([`syntax.gap.class-expression`](../language/grammar.md#r-syntax.gap.class-expression)).
+- **A binary selector beginning with `||`** and longer than it (Bracha
+  §4.2, `binSel` and `specialCharacter`), `|||`, `||>` or `||=`, is one
+  selector, and the parser refuses it yet: the lexer reads `||` and the
+  rest as tokens of their own
+  ([`lex.binary-selector`](../language/lexical-structure.md#r-lex.binary-selector)),
+  which the parser does not join where it expects a binary selector
+  ([`syntax.gap.double-bar-selector`](../language/grammar.md#r-syntax.gap.double-bar-selector),
+  [`syntax.binary-operator`](../language/grammar.md#r-syntax.binary-operator),
+  [`syntax.message-pattern`](../language/grammar.md#r-syntax.message-pattern)).

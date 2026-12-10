@@ -218,7 +218,14 @@ What the first batch decided, beside the design above:
   symbols (`r[lex.binary-selector]`, `r[lex.symbol]`); and
   `r[lex.keyword]` holds inside a symbol as everywhere else, so that
   `#at:=` is `#at` and the refused `:=` -- a difference from Bracha's
-  `kws`, which the appendix of differences records.
+  `kws`, which the appendix of differences records. A selector that
+  begins with `||` and goes on, `|||` or `||>`, is one selector, as
+  Bracha's greedy `binSel` reads it; the lexer keeps `||` and the rest
+  apart, and the grammar joins them by their joined bit wherever it
+  expects a binary selector, as it reads a negative number (decision 2),
+  which the second batch builds
+  (`r[syntax.gap.double-bar-selector]`; [issue
+  420](../issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md)).
 - **A radix number's validity is the grammar's.** `16rZZ`, `37r1` and
   `2r12` are each one radix number token to the lexer, as the book
   states the radix's range and the digits' values under

@@ -154,7 +154,11 @@ the grammar accepts each of them as a binary selector where a binary
 message stands. Outside a symbol, two `|` are the token `||`, read before
 any binary selector: `|||` is `||` followed by `|`, and `||=` is `||`
 followed by `=`. The grammar takes that token as a binary selector or as
-the delimiter of simultaneous slots by where it stands. A single `|`
+the delimiter of simultaneous slots by where it stands, and where it
+expects a binary selector it reads `||` and the special characters
+directly after it as one selector, `|||` and `||=` among them, as
+Bracha's `binSel` does
+([`syntax.gap.double-bar-selector`](grammar.md#r-syntax.gap.double-bar-selector)). A single `|`
 begins a binary selector only when a special character other than `|`
 follows it, and not the start of `///`: `|>` is a selector; otherwise it
 is the punctuation `|`. Directly after a `#` no token `||` is read, so a

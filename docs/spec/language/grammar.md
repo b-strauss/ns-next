@@ -344,7 +344,9 @@ keywordMessage → ["<-:"] (keyword primary unaryMessage* binaryMessage*)+
 r[syntax.binary-operator]
 Wherever a binary message can stand, its selector is a binary selector or
 one of the punctuation tokens `=`, `<`, `>`, `|` and `||`: `a = b`,
-`a < b`, `a | b`. A selector with no operand after it is not taken as a
+`a < b`, `a | b`. A `||` with special characters directly after it, as
+in `a ||> b`, is one selector with them, which ns-next does not parse
+yet ([`syntax.gap.double-bar-selector`](#r-syntax.gap.double-bar-selector)). A selector with no operand after it is not taken as a
 message, so the `|` that closes a slot section stays one.
 
 ```text
@@ -493,3 +495,19 @@ r[syntax.gap.class-expression]
 Bracha §6 intends a class declaration to be permitted as an ordinary
 expression inside a method or a closure, and marks it *Unimplemented*.
 ns-next does not parse one there. This is a gap.
+
+r[syntax.gap.double-bar-selector]
+Bracha §4.2's `specialCharacter` includes `|`, and its greedy `binSel →
+(specialCharacter | "-") specialCharacter*` reads a run of special
+characters that begins with `||` and goes on -- `|||`, `||>`, `||=` --
+as one binary selector. So does this book: wherever the grammar expects
+a binary selector -- a binary message
+([`syntax.binary-operator`](#r-syntax.binary-operator)), a cascade's
+binary message, a binary message pattern
+([`syntax.message-pattern`](#r-syntax.message-pattern)) -- the token
+`||` and the special characters directly after it, with no whitespace
+and no comment between them, are one selector, which ends before `///`
+([`lex.binary-selector`](lexical-structure.md#r-lex.binary-selector)).
+Where the grammar expects simultaneous slots, `||` stays the delimiter.
+ns-next's parser does not join them yet: `public ||| other = ( … )` and
+`self ||> 1` are refused. This is a gap.
