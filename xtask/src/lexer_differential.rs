@@ -129,8 +129,11 @@ pub fn compare(
             .map_err(|error| format!("create {}: {error}", directory.display()))?;
     }
     let chunks = chunks_by_length(names, NAME_CHARACTERS_PER_DUMP);
-    let dumped = dump_in_parallel(&analyzer, root, &chunks)?;
-    std::fs::write(&path, dumped.concat())
+    let file = std::fs::File::create(&path)
+        .map_err(|error| format!("create {}: {error}", path.display()))?;
+    let mut buffered = std::io::BufWriter::new(file);
+    dump_in_parallel(&analyzer, root, &chunks, &mut buffered)?;
+    std::io::Write::flush(&mut buffered)
         .map_err(|error| format!("write {}: {error}", path.display()))?;
     let lake = Command::new("lake")
         .args(["build", "lexer-differential"])
@@ -164,28 +167,48 @@ pub fn compare(
     Ok(())
 }
 
-/// Where one chunk's dump lands: empty until a thread has run it.
-type DumpSlot = std::sync::Mutex<Option<Result<Vec<u8>, String>>>;
-
-/// Each chunk's `dump-tokens` output, in the chunks' order, the chunks
-/// shared among as many processes at a time as the machine has threads:
-/// the generated texts run to more than a thousand chunks.
+/// Every chunk's `dump-tokens` output written into `file` in the chunks'
+/// order, the chunks shared among as many processes at a time as the
+/// machine has threads: the generated texts run to more than a thousand
+/// chunks. A chunk is written as soon as every chunk before it is, and a
+/// thread starts no chunk further than `DUMP_WINDOW` chunks per thread
+/// ahead of the writing, so that what waits in memory stays a few chunks'
+/// output rather than the whole dump. The first failure is answered, and
+/// no chunk is started after it.
 fn dump_in_parallel(
     analyzer: &Path,
     root: &Path,
     chunks: &[&[String]],
-) -> Result<Vec<Vec<u8>>, String> {
+    file: &mut impl std::io::Write,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Condvar, Mutex, mpsc};
+
     let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let outputs: Vec<DumpSlot> = chunks.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let window = threads * DUMP_WINDOW;
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let written = Mutex::new(0_usize);
+    let advanced = Condvar::new();
+    let (sender, receiver) = mpsc::channel::<(usize, Result<Vec<u8>, String>)>();
     std::thread::scope(|scope| {
         for _ in 0..threads.min(chunks.len()) {
-            scope.spawn(|| {
+            let sender = sender.clone();
+            let (next, failed, written, advanced) = (&next, &failed, &written, &advanced);
+            scope.spawn(move || {
                 loop {
-                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(chunk) = chunks.get(index) else {
                         break;
                     };
+                    let mut done = written.lock().expect("no dump panics");
+                    while index >= *done + window && !failed.load(Ordering::Relaxed) {
+                        done = advanced.wait(done).expect("no dump panics");
+                    }
+                    drop(done);
+                    if failed.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let outcome = Command::new(analyzer)
                         .arg("dump-tokens")
                         .args(*chunk)
@@ -199,21 +222,49 @@ fn dump_in_parallel(
                                 Err(failure("ns-next-analyzer dump-tokens", &output))
                             }
                         });
-                    *outputs[index].lock().expect("no dump panics") = Some(outcome);
+                    if sender.send((index, outcome)).is_err() {
+                        break;
+                    }
                 }
             });
         }
-    });
-    outputs
-        .into_iter()
-        .map(|output| {
-            output
-                .into_inner()
-                .expect("no dump panics")
-                .expect("every chunk dumped")
-        })
-        .collect()
+        drop(sender);
+        let mut pending = std::collections::BTreeMap::new();
+        let mut first_failure = None;
+        let mut position = 0;
+        for (index, outcome) in receiver {
+            pending.insert(index, outcome);
+            while let Some(outcome) = pending.remove(&position) {
+                if first_failure.is_none() {
+                    let result = outcome.and_then(|output| {
+                        file.write_all(&output)
+                            .map_err(|error| format!("write the dump: {error}"))
+                    });
+                    if let Err(error) = result {
+                        first_failure = Some(error);
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                }
+                position += 1;
+                *written.lock().expect("no dump panics") = position;
+                advanced.notify_all();
+            }
+            if first_failure.is_some() {
+                // Wake every thread waiting on the window, which then stops.
+                advanced.notify_all();
+            }
+        }
+        match first_failure {
+            Some(error) => Err(error),
+            None if position == chunks.len() => Ok(()),
+            None => Err(format!("{} of {} chunks dumped", position, chunks.len())),
+        }
+    })
 }
+
+/// How many chunks per thread may be dumped ahead of the one the dump's
+/// file waits for.
+const DUMP_WINDOW: usize = 4;
 
 /// `names` cut into runs whose names, a separator each, span at most
 /// `characters` characters -- a name longer than that a run of its own.
