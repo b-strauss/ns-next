@@ -3601,13 +3601,14 @@ ns_runtime::for_each_lowering! {
     /// A compaction of the code zone moves the copies a body's
     /// dispatching rows name, and the rows move with them: under the zone
     /// stress mode, which compacts at its safepoints, the program's answer
-    /// holds at every run, and after a compaction between runs the rows
-    /// still name exactly the copies the zone holds. The second half runs
-    /// in an interpreter of its own, without the mode: which bodies the
-    /// first half's compactions left optimized, and which of them inlined
-    /// `sum`, depends on where the mode's schedule fell, and the body must
-    /// have copies before the compaction for the check to say anything.
-    /// Debug builds only, where the zone stress mode exists.
+    /// holds at every run, and after a compaction between runs that frees
+    /// the lean bodies and slides the optimized code down into their room
+    /// the rows name the same copies at their new addresses. The second
+    /// half runs in an interpreter of its own, without the mode: which
+    /// bodies the first half's compactions left optimized, and which of
+    /// them inlined `sum`, depends on where the mode's schedule fell, and
+    /// the body must have copies before the compaction for the check to
+    /// say anything. Debug builds only, where the zone stress mode exists.
     #[cfg(debug_assertions)]
     // spec: vm.machine.dispatching-rows
     // spec: vm.machine.compaction-remaps-every-holder
@@ -3626,12 +3627,25 @@ ns_runtime::for_each_lowering! {
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         let base_class = class_answered(&mut interpreter, &subject, "aClass");
         let before = dispatching_entries(&mut interpreter, &base_class, "sum");
-        interpreter.compact_jit_zone();
+        let copy_count = interpreter.jit_customized_copies(
+            &base_class,
+            MethodSide::Instance,
+            Symbol::intern("sum"),
+        );
+        interpreter.compact_jit_zone_sparing_optimized();
         let (rows, copies) = dispatching_entries(&mut interpreter, &base_class, "sum");
+        let copies_kept = interpreter.jit_customized_copies(
+            &base_class,
+            MethodSide::Instance,
+            Symbol::intern("sum"),
+        );
         assert_eq!(rows, copies, "the rows name the copies where they lie now");
         assert_eq!(send_unary(&mut interpreter, &subject, "run"), 5000);
         if counts_the_copies() {
             assert!(!before.1.is_empty(), "the body had copies before the compaction");
+            assert_eq!(copies_kept, copy_count, "the compaction kept every copy");
+            assert_eq!(before.0.len(), rows.len(), "a row for each copy still");
+            assert_ne!(before.0, rows, "the compaction moved the copies the rows name");
         }
     }
 }

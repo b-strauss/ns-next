@@ -1014,9 +1014,10 @@ carries on from any exit (`r[vm.machine.observers-after-exit]`,
   a twin is freed, abandoned and replaced with its lean body, never alone, the
   lean body's transfer words written afresh wherever the twin moves; a reified
   frame switches into optimized code only through its copy's optimized twin,
-  freed with the copy and named by no cell or row
-  (`r[vm.machine.reify-only-in-twin]`; `execution.md`, "A frame reifies only in
-  its body's twin", "A reified frame enters the copy's twin").
+  freed with the copy and alone when something only it relied on changes,
+  named by no cell or row (`r[vm.machine.reify-only-in-twin]`;
+  `execution.md`, "A frame reifies only in its body's twin", "A reified
+  frame enters the copy's twin").
 - The cut (`cut.rs`), machine code's non-local return, is the one routine that
   reads and pops activations other than its own: it changes nothing before it
   has found the home among the current stretch's compiled frames, pops each as

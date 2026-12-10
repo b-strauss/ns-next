@@ -7,7 +7,7 @@
 //! (decisions 10 and 13), or, for a body with no metadata, its arguments
 //! and the registers the leftover analysis says hold what the frame wrote.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
@@ -774,17 +774,9 @@ fn origin_of<'gc>(
             // A block of a superclass clause runs with the declaring
             // class as its current class, as the clause does.
             own.or_else(|| {
-                heap.nested_mixins(&level).into_iter().find_map(|nested| {
-                    let mixin = running_version(heap, &nested, |version| {
-                        version
-                            .superclass_clause_code
-                            .as_ref()
-                            .is_some_and(|clause| family_holds(clause, code))
-                    })?;
-                    Some(BodyOrigin {
-                        mixin,
-                        member: Member::SuperclassClause,
-                    })
+                Some(BodyOrigin {
+                    mixin: members.nested_clause_holding(heap, &level, code)?,
+                    member: Member::SuperclassClause,
                 })
             })
         }
@@ -836,7 +828,21 @@ pub(crate) struct MemberIndexes {
 /// body's address.
 struct MemberIndex {
     mixin: Weak<Mixin>,
-    members: Rc<IdentityMap<usize, Member>>,
+    members: Rc<VersionIndex>,
+}
+
+/// What a closure frame's placement asks of one mixin version.
+struct VersionIndex {
+    /// The member holding each body of the version's members' families.
+    members: IdentityMap<usize, Member>,
+    /// The nested declaration's version whose superclass clause's family
+    /// holds each body, for a block of a clause, which runs with the
+    /// declaring level as its current class: built on the first such
+    /// frame, since which nested declarations and superseded versions
+    /// there are is the heap's, which only an install changes -- and an
+    /// install clears the cache. Each version held weakly, so that the
+    /// index keeps no superseded version alive.
+    nested_clauses: OnceCell<IdentityMap<usize, Weak<Mixin>>>,
 }
 
 /// The fewest indexes kept before the dead ones are dropped.
@@ -852,17 +858,38 @@ impl MemberIndexes {
         code: &Rc<CompiledCode>,
     ) -> Option<Member> {
         self.members_of(mixin)
+            .members
             .get(&Rc::as_ptr(code).addr())
             .cloned()
     }
 
+    /// The version of a declaration nested in `level` whose superclass
+    /// clause's family holds `code`: the first nested declaration, in the
+    /// heap's order, any of whose versions does, and of its versions the
+    /// one `running_version` would accept first.
+    pub(crate) fn nested_clause_holding(
+        &self,
+        heap: &Heap<'_>,
+        level: &Rc<Mixin>,
+        code: &Rc<CompiledCode>,
+    ) -> Option<Rc<Mixin>> {
+        self.members_of(level)
+            .nested_clauses
+            .get_or_init(|| index_nested_clauses(heap, level))
+            .get(&Rc::as_ptr(code).addr())
+            .and_then(Weak::upgrade)
+    }
+
     /// `mixin`'s index, built on the first ask.
-    fn members_of(&self, mixin: &Rc<Mixin>) -> Rc<IdentityMap<usize, Member>> {
+    fn members_of(&self, mixin: &Rc<Mixin>) -> Rc<VersionIndex> {
         let key = Rc::as_ptr(mixin).addr();
         if let Some(index) = self.indexes.borrow().get(&key) {
             return Rc::clone(&index.members);
         }
-        let members = Rc::new(index_members(mixin));
+        let members = Rc::new(VersionIndex {
+            members: index_members(mixin),
+            nested_clauses: OnceCell::new(),
+        });
         let mut indexes = self.indexes.borrow_mut();
         if indexes.len() >= self.prune_at.get().max(FIRST_PRUNE) {
             indexes.retain(|_, index| index.mixin.strong_count() > 0);
@@ -909,23 +936,81 @@ fn index_members(mixin: &Mixin) -> IdentityMap<usize, Member> {
     }
     let mut members: IdentityMap<usize, Member> = IdentityMap::default();
     for (root, member) in roots {
-        let mut pending = vec![root];
-        let mut seen: HashSet<usize, IdentityBuildHasher> = HashSet::default();
-        while let Some(body) = pending.pop() {
-            let body_address = Rc::as_ptr(&body).addr();
-            if seen.insert(body_address) {
-                members
-                    .entry(body_address)
-                    .or_insert_with(|| member.clone());
-                pending.extend(
-                    body.body()
-                        .created_blocks()
-                        .map(|block| Rc::clone(block.code)),
-                );
+        for_each_in_family(root, |body_address| {
+            members
+                .entry(body_address)
+                .or_insert_with(|| member.clone());
+        });
+    }
+    members
+}
+
+/// Every body of the superclass clauses' families of the declarations
+/// nested in `level`, each by its address with the nested version
+/// `MemberIndexes::nested_clause_holding` answers for it: the nested
+/// declarations in the heap's order, and of each its versions in
+/// `running_version`'s, the first that holds a body keeping it.
+fn index_nested_clauses(heap: &Heap<'_>, level: &Rc<Mixin>) -> IdentityMap<usize, Weak<Mixin>> {
+    let mut holders: IdentityMap<usize, Weak<Mixin>> = IdentityMap::default();
+    for nested in heap.nested_mixins(level) {
+        let id = heap.known_mixin_id(&nested);
+        let superseded = heap
+            .superseded_mixins()
+            .iter()
+            .rev()
+            .filter(|version| id.is_some() && heap.known_mixin_id(version) == id)
+            .cloned();
+        for version in std::iter::once(Rc::clone(&nested)).chain(superseded) {
+            if let Some(clause) = &version.superclass_clause_code {
+                for_each_in_family(Rc::clone(clause), |body_address| {
+                    holders
+                        .entry(body_address)
+                        .or_insert_with(|| Rc::downgrade(&version));
+                });
             }
         }
     }
-    members
+    holders
+}
+
+/// Calls `visit` with the address of `root` and of each block it creates,
+/// transitively, each once. A worklist, not a recursion: an image's
+/// bodies may nest deeper than any text bounds.
+fn for_each_in_family(root: Rc<CompiledCode>, mut visit: impl FnMut(usize)) {
+    let mut pending = vec![root];
+    let mut seen: HashSet<usize, IdentityBuildHasher> = HashSet::default();
+    while let Some(body) = pending.pop() {
+        let body_address = Rc::as_ptr(&body).addr();
+        if seen.insert(body_address) {
+            visit(body_address);
+            pending.extend(
+                body.body()
+                    .created_blocks()
+                    .map(|block| Rc::clone(block.code)),
+            );
+        }
+    }
+}
+
+/// The version of a declaration nested in `level` whose superclass
+/// clause's family holds `code`, found by walking every nested
+/// declaration's versions' clause families: what
+/// `MemberIndexes::nested_clause_holding` answers, its oracle in the
+/// tests.
+#[cfg(test)]
+fn nested_clause_by_walk(
+    heap: &Heap<'_>,
+    level: &Rc<Mixin>,
+    code: &Rc<CompiledCode>,
+) -> Option<Rc<Mixin>> {
+    heap.nested_mixins(level).into_iter().find_map(|nested| {
+        running_version(heap, &nested, |version| {
+            version
+                .superclass_clause_code
+                .as_ref()
+                .is_some_and(|clause| family_holds(clause, code))
+        })
+    })
 }
 
 /// The member of `mixin` whose family holds `code`, found by walking every
@@ -961,7 +1046,8 @@ fn member_holding_by_walk(mixin: &Mixin, code: &Rc<CompiledCode>) -> Option<Memb
 
 /// Whether `code` is `root` or a block `root` creates, transitively. A
 /// worklist, not a recursion: an image's bodies may nest deeper than any
-/// text bounds.
+/// text bounds. The walks' own, the indexes' oracles in the tests.
+#[cfg(test)]
 fn family_holds(root: &Rc<CompiledCode>, code: &Rc<CompiledCode>) -> bool {
     let mut pending = vec![Rc::clone(root)];
     let mut seen: HashSet<usize, IdentityBuildHasher> = HashSet::default();
@@ -1515,7 +1601,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
-    use super::{MemberIndexes, member_holding_by_walk, one_line};
+    use super::{MemberIndexes, member_holding_by_walk, nested_clause_by_walk, one_line};
     use crate::bytecode::CompiledCode;
     use crate::compiler::Lowering;
     use crate::mixin::{MethodEntry, Mixin};
@@ -1583,7 +1669,9 @@ mod tests {
     /// The index answers for every body what the walk of every member's
     /// family answers, over every mixin of every golden, benchmark and
     /// shipped module and every body of the same module -- a body of
-    /// another declaration of it answering no member.
+    /// another declaration of it answering no member -- and so does the
+    /// index of the nested declarations' superclass clauses, which a
+    /// clause's block is placed by.
     #[test]
     fn the_member_index_answers_what_the_walk_answers() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1613,6 +1701,7 @@ mod tests {
         let mut interpreter = crate::Interpreter::bootstrap_with(Lowering::Optimized);
         let indexes = MemberIndexes::default();
         let (mut checked, mut held) = (0usize, 0usize);
+        let (mut clauses_checked, mut clauses_held) = (0usize, 0usize);
         for resolved in &resolved_modules {
             let module = interpreter.compile_module(resolved);
             let mut mixins = Vec::new();
@@ -1629,8 +1718,26 @@ mod tests {
                     held += usize::from(indexed.is_some());
                 }
             }
+            interpreter.enter(|mutator| {
+                for level in &mixins {
+                    for body in &bodies {
+                        let indexed = indexes.nested_clause_holding(&mutator.heap, level, body);
+                        let walked = nested_clause_by_walk(&mutator.heap, level, body);
+                        assert_eq!(
+                            indexed.as_ref().map(Rc::as_ptr),
+                            walked.as_ref().map(Rc::as_ptr)
+                        );
+                        clauses_checked += 1;
+                        clauses_held += usize::from(indexed.is_some());
+                    }
+                }
+            });
         }
         assert!(held > 10_000 && checked > held, "{held} of {checked}");
+        assert!(
+            clauses_held > 100 && clauses_checked > clauses_held,
+            "{clauses_held} of {clauses_checked}"
+        );
     }
 
     /// A call's text is shown on one line, each run of whitespace one

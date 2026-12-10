@@ -1156,7 +1156,12 @@ version's first ask and kept in the metadata cache, the version held
 weakly so that the index goes with it, and cleared at every install with
 the rest: a stop costs its frames, not a walk of every method of the
 level and each method's blocks for each closure frame, which made a long
-module's every stop cost the module (2026-12-09). A version never
+module's every stop cost the module (2026-12-09). The same index
+holds, built at the first block of a nested declaration's clause, every
+body of the families of the clauses of the declarations nested in the
+level, every version of each the heap still holds, to the nested version
+holding it, each held weakly: which nested declarations and superseded
+versions there are only an install changes. A version never
 changes once built -- an install builds a new one -- so its index is
 never stale. The mixin is the version
 whose member holds the frame's body (`stack::running_version`): the
