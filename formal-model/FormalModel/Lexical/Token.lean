@@ -135,7 +135,9 @@ and every case analysis over the rules is exhaustive. -/
 -- spec: lex.literal-array-refused
 -- spec: lex.symbol
 inductive RefusalRule where
-  /-- `lex.source`: a character that begins nothing. -/
+  /-- `lex.source`: a character outside a comment and a string literal
+  that begins no token, no whitespace and no comment; and a text past
+  `u32` byte offsets, refused whole at its start. -/
   | source
   /-- `lex.comment.block`: an unterminated comment. -/
   | blockComment
