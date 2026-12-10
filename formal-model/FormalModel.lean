@@ -1,3 +1,6 @@
+import FormalModel.Lexical.Characters
+import FormalModel.Lexical.Token
+
 /-!
 # The formal model of ns-next
 
