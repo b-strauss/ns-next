@@ -481,9 +481,12 @@ and the index to the files. The group `lean` builds the formal model
 (`lake build` in `formal-model/`, which elaborates it, the kernel
 checking every declaration, and refuses a `sorry` through
 `warningAsError`) and runs `lake exe check-axioms`, which fails naming
-every theorem the model's modules declare, whatever its namespace, that
-depends on an axiom beyond `propext`, `Classical.choice` and
-`Quot.sound` -- a `sorry` or a `native_decide` among them ([formal-model.md](formal-model.md), "Trust") --
+every constant the model's modules declare, theorems, definitions and
+instances alike, whatever its namespace, that depends on an axiom
+beyond `propext`, `Classical.choice` and `Quot.sound` -- a `sorry` or a
+`native_decide` among them --, every one whose compiled code an
+`implemented_by` or an `extern` replaces, and every file under
+`FormalModel/` the root does not import ([formal-model.md](formal-model.md), "Trust"),
 and then the compiled lexer, `lake exe lex-file`, over a comment nested
 10,000 deep and an identifier of one mebibyte, its pieces checked
 (`xtask/src/long_inputs.rs`), the lexer's differential run, which

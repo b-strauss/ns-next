@@ -15,11 +15,14 @@ directory:
 - `lake build`, which elaborates the library `FormalModel`, the kernel
   checking every declaration, and with `warningAsError` refuses a
   `sorry`, which Lean reports only as a warning;
-- `lake exe check-axioms`, which fails naming every theorem a module of
-  the model declares, whatever its namespace and `private` ones
-  included, that depends on an axiom other than `propext`,
-  `Classical.choice` and `Quot.sound` -- a `sorry` the build let through
-  or a `native_decide` among them;
+- `lake exe check-axioms`, which fails naming every constant a module of
+  the model declares -- theorems, definitions and instances alike,
+  whatever its namespace and `private` ones included -- that depends on
+  an axiom other than `propext`, `Classical.choice` and `Quot.sound` (a
+  `sorry` the build let through or a `native_decide` among them), every
+  one whose compiled code an `implemented_by` or an `extern` replaces,
+  but the `ctorIdx` Lean generates for an inductive type, and every file
+  under `FormalModel/` that `FormalModel.lean` does not import;
 - `lake exe lex-file` over two long texts, and the differential run,
   `ns-next-analyzer dump-tokens` over every source compared by
   `lexer-differential`, both from the repository's root

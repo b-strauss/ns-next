@@ -267,17 +267,36 @@ and proved equal to the plain interpreter (decision 18).
 
 ## Trust
 
-No theorem uses `native_decide`: every theorem depends only on Lean's
-standard axioms and on no `sorry`. `lake build` refuses a `sorry`, which
-Lean reports as a warning, through `warningAsError` on the library and
-the executables, and `lake exe check-axioms` (`CheckAxioms.lean`) runs
-Lean's `collectAxioms` on every theorem a module of the model declares
--- whatever its namespace, `private` ones included -- and fails naming
-each that depends on an axiom beyond `propext`, `Classical.choice` and
-`Quot.sound`, a `native_decide`'s among them; a proof by evaluation is
-`decide +kernel`, which the kernel checks. The differential tests are
-tests, run as compiled Lean programs; theorems and tests are never
-mixed (decision 19).
+No proof uses `native_decide`: every constant of the model depends only
+on Lean's standard axioms and on no `sorry`. `lake build` refuses a
+`sorry`, which Lean reports as a warning, through `warningAsError` on
+the library and the executables, and `lake exe check-axioms`
+(`CheckAxioms.lean`) fails naming every case of three ways in which
+what the kernel checked could differ from what the model claims or
+runs:
+
+- a constant a module of the model declares that depends on an axiom
+  beyond `propext`, `Classical.choice` and `Quot.sound`, a `sorry`'s
+  or a `native_decide`'s among them, found by Lean's `collectAxioms`
+  over every constant -- theorems, definitions, instances, inductive
+  types and what the elaborator generates beside them, whatever their
+  namespace, `private` ones included -- since a definition or an
+  instance can hold a proof as a theorem does;
+- a constant of the model with `implemented_by` or `extern`, whose
+  compiled code is another function than the one the proofs speak of,
+  so that `lex-file` and the differential run would run a lexer nothing
+  proved; a compiled replacement is a `@[csimp]` theorem that the two
+  are equal, as `takeBytes_eq_takeBytesLoop` is, and the one `implemented_by`
+  allowed is the one Lean generates for every inductive type's
+  `ctorIdx`, the compiler's own reading of the constructor's index;
+- a file under `formal-model/FormalModel/` that the root,
+  `FormalModel.lean`, does not import, which `lake build` would neither
+  build nor `check-axioms` check while `cargo xtask spec` listed its
+  `-- spec:` declarations beside their rules.
+
+A proof by evaluation is `decide +kernel`, which the kernel checks. The
+differential tests are tests, run as compiled Lean programs; theorems
+and tests are never mixed (decision 19).
 
 ## The differential tests
 

@@ -9922,8 +9922,9 @@ designed with the user on 2026-12-08 and 2026-12-09
 - **The project and its gate**: `formal-model/`, a Lake project of Lean
   v4.36.0, Batteries and Plausible, pinned; `lake build` with
   `warningAsError` on the library and the executables, and `lake exe
-  check-axioms`, every theorem a module of the model declares held to
-  Lean's three standard axioms; `cargo xtask gates lean` and its CI job
+  check-axioms`, every constant a module of the model declares held to
+  Lean's three standard axioms and to no `implemented_by` or `extern` of
+  its own, and every file under `FormalModel/` to the root's imports; `cargo xtask gates lean` and its CI job
   (`.github/workflows/lean.yml`); `cargo xtask spec` reading a
   `-- spec:` line above a Lean declaration, never above an `example`.
 - **The lexical structure** ([formal-model.md](design/formal-model.md),

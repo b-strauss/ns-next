@@ -25,8 +25,9 @@ name = "FormalModel"
 # a library's options do not reach an executable's root module.
 leanOptions = { warningAsError = true }
 
-# The trust check (`docs/design/formal-model.md`, "Trust"): every theorem
-# of the model depends on Lean's standard axioms only.
+# The trust check (`docs/design/formal-model.md`, "Trust"): every constant
+# of the model depends on Lean's standard axioms only, none has compiled
+# code of another function, and the root imports every module.
 [[lean_exe]]
 name = "check-axioms"
 root = "CheckAxioms"
