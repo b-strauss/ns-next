@@ -84,18 +84,23 @@ object NewspeakDocComments {
      * Whether `element` is a metadata comment, `(* :tag: payload *)`, as
      * `ns-syntax`'s `Metadata::read` reads one: the text inside opens, past
      * whitespace, with `:`, then a tag of no whitespace that is never
-     * empty, then a second `:`.
+     * empty, then a second `:`. Whitespace is `lex.whitespace`'s five
+     * characters, not Unicode's.
      */
     private fun isMetadata(element: PsiElement): Boolean {
         if (element.node.elementType != Types.COMMENT) return false
         val text = element.text
         if (text.length < 4 || !text.startsWith("(*") || !text.endsWith("*)")) return false
-        val inside = text.substring(2, text.length - 2).trimStart()
+        val inside = text.substring(2, text.length - 2).trimStart(::isLexicalWhitespace)
         if (!inside.startsWith(':')) return false
         val tagEnd = inside.indexOf(':', startIndex = 1).takeIf { index -> index >= 0 } ?: return false
         val tag = inside.substring(1, tagEnd)
-        return tag.isNotEmpty() && tag.none(Char::isWhitespace)
+        return tag.isNotEmpty() && tag.none(::isLexicalWhitespace)
     }
+
+    /** `lex.whitespace`: a space, a horizontal tab, a line feed, a form feed or a carriage return. */
+    private fun isLexicalWhitespace(character: Char): Boolean = character in " \t\n\u000C\r"
+
 
     /**
      * Every summary of `file` by the 0-based line what its doc comment

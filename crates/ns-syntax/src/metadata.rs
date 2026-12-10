@@ -218,20 +218,31 @@ impl Metadata {
 /// `:`. A tag is a run of characters without whitespace -- §4.3 calls it
 /// an identifier, yet its example writes `baz-metadata` and `x=meta` --
 /// and is never empty. An unterminated comment, which only a recovered
-/// parse has, is no metadata.
+/// parse has, is no metadata. Whitespace is `lex.whitespace`'s five
+/// characters, as everywhere in the lexical structure, not Unicode's:
+/// a vertical tab before the `:` makes no metadata comment, and a
+/// no-break space is a character of a tag.
 fn read(span: Span, source: &str) -> Option<Metadata> {
     let text = source.get(span.start as usize..span.end as usize)?;
     let inside = text.strip_prefix("(*")?.strip_suffix("*)")?;
-    let opened = inside.trim_start().strip_prefix(':')?;
+    let opened = inside
+        .trim_start_matches(is_lexical_whitespace)
+        .strip_prefix(':')?;
     let (tag, payload) = opened.split_once(':')?;
-    if tag.is_empty() || tag.contains(char::is_whitespace) {
+    if tag.is_empty() || tag.contains(is_lexical_whitespace) {
         return None;
     }
     Some(Metadata {
         tag: tag.to_string(),
-        payload: payload.trim().to_string(),
+        payload: payload.trim_matches(is_lexical_whitespace).to_string(),
         span,
     })
+}
+
+/// `lex.whitespace`: a space, a horizontal tab, a line feed, a form feed
+/// or a carriage return, which are ASCII's whitespace.
+fn is_lexical_whitespace(character: char) -> bool {
+    character.is_ascii_whitespace()
 }
 
 /// What the walk over the tree collects: every comment, and the targets
@@ -851,6 +862,33 @@ mod tests {
         assert_eq!(metadata.span, tagged);
         let plain = span_of(source, "(* plain *)", 0);
         assert_eq!(super::Metadata::read(plain, source), None);
+    }
+
+    /// Whitespace is `lex.whitespace`'s five characters: a vertical tab
+    /// before the first `:` makes no metadata comment, a no-break space
+    /// stands in a tag and stays at the payload's ends, and the five are
+    /// trimmed from the payload.
+    // spec: lex.comment.metadata
+    // spec: lex.whitespace
+    #[test]
+    fn metadata_whitespace_is_the_lexical_whitespace() {
+        let read = |source: &str| {
+            Metadata::read(Span::from_offsets(0, source.len()), source)
+                .map(|metadata| (metadata.tag, metadata.payload))
+        };
+        assert_eq!(read("(*\x0b:tag: x*)"), None);
+        assert_eq!(
+            read("(* \t\r\n\x0c:tag: x*)"),
+            Some(("tag".to_string(), "x".to_string()))
+        );
+        assert_eq!(
+            read("(*:a\u{A0}b: x*)"),
+            Some(("a\u{A0}b".to_string(), "x".to_string()))
+        );
+        assert_eq!(
+            read("(*:tag:\u{A0}x\u{A0} \t*)"),
+            Some(("tag".to_string(), "\u{A0}x\u{A0}".to_string()))
+        );
     }
 
     // spec: lex.comment.metadata
