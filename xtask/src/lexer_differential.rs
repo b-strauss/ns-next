@@ -15,7 +15,7 @@ use std::process::Command;
 /// repository's root: every module the repository runs, parses or
 /// ships.
 pub const SOURCE_DIRECTORIES: [&str; 4] = [
-    "corpus/modules",
+    "corpus",
     "goldens",
     "crates/ns-runtime/core-library",
     "benchmarks",

@@ -159,7 +159,7 @@ text begins -- and both lexers stop reading there.
 ### The differential run
 
 The lexer's comparison is built. `cargo xtask gates lean` runs
-`ns-next-analyzer dump-tokens` over every `.ns` under `corpus/modules`,
+`ns-next-analyzer dump-tokens` over every `.ns` under `corpus`,
 `goldens`, `crates/ns-runtime/core-library` and `benchmarks` into
 `target/formal-model/dump-tokens.jsonl`, one JSON document a file, and
 then the compiled `lexer-differential` over it

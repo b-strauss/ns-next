@@ -25,7 +25,7 @@ on:
       - "crates/ns-analyzer/src/token_dump.rs"
       - "crates/ns-analyzer/src/commands/dump_tokens.rs"
       - "crates/ns-runtime/core-library/**"
-      - "corpus/modules/**"
+      - "corpus/**"
       - "goldens/**"
       - "benchmarks/**"
       - "xtask/**"
