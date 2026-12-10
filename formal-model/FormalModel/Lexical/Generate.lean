@@ -467,12 +467,17 @@ def randomTexts (count : Nat) : Gen (List RandomText) :=
     let sequence ← randomSequence
     return ⟨sequence, ← mutations sequence⟩
 
+/-- How many near misses `mutations` makes of each sequence. -/
+def mutationsPerText : Nat := 6
+
 /-- `count` random texts drawn from `seed`: the same on every platform
-and run, so that the checked-in set is written again byte for byte. -/
-def randomTextsFrom (seed count : Nat) : List RandomText :=
+and run, so that the checked-in set is written again byte for byte. A
+generator's failure is answered as the error it is, never as no texts,
+so that a run whose draws failed compares nothing silently. -/
+def randomTextsFrom (seed count : Nat) : Except String (List RandomText) :=
   match ReaderT.run (StateT.run (randomTexts count) (ULift.up (mkStdGen seed))) ⟨maximumAtoms⟩ with
-  | .ok (texts, _) => texts
-  | .error _ => []
+  | .ok (texts, _) => .ok texts
+  | .error (.genError message) => .error message
 
 /-! ## Every short text over a reduced alphabet -/
 

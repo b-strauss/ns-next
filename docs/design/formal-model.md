@@ -373,8 +373,13 @@ run, which its log prints and `NS_NEXT_LEXICAL_SEED` repeats, writes
 every text of up to four characters -- 621,881 files with the near
 misses, into `target/formal-model/generated/` -- and compares them as it
 compares the sources, the dumps run in parallel, in about 90 seconds on
-the development machine. The plugin's lexer comparison reads a fixed set
-of them, 1,000 random texts from seed 417 and every text of up to three
+the development machine. A generator whose draws fail, or a run that
+writes fewer texts than asked, fails twice over: `generate-lexical`
+exits with status 1 when it wrote fewer random texts, near misses or
+exhaustive texts than its arguments ask, and the gate counts the files
+in each directory it had written, so that a failed seed never leaves the
+exhaustive texts alone to compare. The plugin's lexer comparison reads
+a fixed set of them, 1,000 random texts from seed 417 and every text of up to three
 characters, 27,440 files in
 `editors/jetbrains/src/test/resources/generated-lexer-inputs/`, which the
 gate writes again and requires byte for byte, so that Gradle needs no

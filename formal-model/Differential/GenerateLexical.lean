@@ -11,7 +11,8 @@ compares (`docs/design/formal-model.md`, "The differential run"), each a
 - `random/<n>.ns`, `count` random sequences of atoms drawn from `seed`
   and printed, each of which `lex` reads back as its atoms
   (`lex_print_arranged`), and beside each its near misses,
-  `random/<n>-deleted.ns`, `-doubled`, `-swapped` and `-reserved`;
+  `random/<n>-deleted.ns`, `-doubled`, `-swapped`, `-reserved`,
+  `-dollar` and `-byte-order-mark`;
 - `exhaustive/<length>/<n>.ns`, every text of each length from 0 to
   `length` over the reduced alphabet, numbered in the alphabet's order.
 
@@ -19,6 +20,11 @@ A number is written with as many digits as the largest of its kind, so
 that the files sort in their order. The same arguments write the same
 files on every platform, so that a set written once and checked in is
 written again and compared.
+
+It fails, with a status of 1, when the generator fails or writes fewer
+texts than asked -- `count` sequences, `mutationsPerText` near misses
+each, every exhaustive text -- so that a seed whose draws failed cannot
+leave the comparison with the exhaustive texts alone.
 -/
 
 open FormalModel.Lexical
@@ -53,14 +59,18 @@ def readArguments : List String → Option Arguments
              exhaustive := ← exhaustive.toNat?, directory }
   | _ => none
 
-/-- The random texts and their near misses, written; how many of each. -/
+/-- The random texts and their near misses, written; how many of each.
+A generator's failure is thrown. -/
 def writeRandom (directory : System.FilePath) (seed count : Nat) : IO (Nat × Nat) := do
+  let drawn ← match randomTextsFrom seed count with
+    | .ok drawn => pure drawn
+    | .error message => throw (IO.userError s!"the generator failed from seed {seed}: {message}")
   let into := directory / "random"
   IO.FS.createDirAll into
   let width := widthFor count
   let mut texts := 0
   let mut nearMisses := 0
-  for (text, index) in (randomTextsFrom seed count).zipIdx do
+  for (text, index) in drawn.zipIdx do
     let name := padded width index
     writeText (into / s!"{name}.ns") (spellingOf text.sequence)
     texts := texts + 1
@@ -83,17 +93,33 @@ def writeExhaustive (directory : System.FilePath) (length : Nat) : IO Nat := do
       written := written + 1
   return written
 
+/-- How many exhaustive texts of up to `length` characters there are. -/
+def exhaustiveCount (length : Nat) : Nat :=
+  (List.range (length + 1)).foldl
+    (fun total textLength => total + textCount reducedAlphabet textLength) 0
+
 end GenerateLexical
 
 open GenerateLexical in
 def main (arguments : List String) : IO UInt32 := do
   match readArguments arguments with
   | some read =>
-    let (texts, nearMisses) ← writeRandom read.directory read.seed read.random
-    let exhaustive ← writeExhaustive read.directory read.exhaustive
-    IO.println s!"{texts} random texts and {nearMisses} near misses from seed {read.seed}, \
-      {exhaustive} texts up to {read.exhaustive} characters"
-    return 0
+    try
+      let (texts, nearMisses) ← writeRandom read.directory read.seed read.random
+      let exhaustive ← writeExhaustive read.directory read.exhaustive
+      IO.println s!"{texts} random texts and {nearMisses} near misses from seed {read.seed}, \
+        {exhaustive} texts up to {read.exhaustive} characters"
+      let asked := (read.random, read.random * mutationsPerText, exhaustiveCount read.exhaustive)
+      if (texts, nearMisses, exhaustive) == asked then
+        return 0
+      else
+        IO.eprintln s!"generate-lexical: wrote {texts} random texts, {nearMisses} near misses \
+          and {exhaustive} exhaustive texts where {asked.1}, {asked.2.1} and {asked.2.2} \
+          were asked"
+        return 1
+    catch error =>
+      IO.eprintln s!"generate-lexical: {error}"
+      return 1
   | none =>
     IO.eprintln
       "usage: generate-lexical --random <count> --seed <seed> --exhaustive <length> <out-dir>"

@@ -40,6 +40,14 @@ const PLUGIN_RANDOM_TEXTS: u64 = 1_000;
 /// The seed the plugin's set is drawn from.
 const PLUGIN_SEED: u64 = 417;
 
+/// How many near misses the generator writes beside each random text:
+/// `mutationsPerText` in `Generate.lean`.
+const NEAR_MISSES_PER_TEXT: u64 = 6;
+
+/// How many characters the reduced alphabet of the exhaustive texts
+/// holds: `reducedAlphabet` in `Generate.lean`.
+const REDUCED_ALPHABET: u64 = 27;
+
 /// The longest exhaustive texts the plugin's set holds.
 const PLUGIN_EXHAUSTIVE_LENGTH: u64 = 3;
 
@@ -88,16 +96,42 @@ pub fn generator_arguments(random: u64, seed: u64, length: u64, directory: &str)
     ]
 }
 
-/// `directory` emptied, then written by `generate-lexical` with
-/// `arguments`, run in the repository's root; its line is printed.
-fn generate(root: &Path, generator: &Path, arguments: &[String]) -> Result<(), String> {
-    let directory = root.join(arguments.last().expect("a directory"));
+/// How many files `generate-lexical` writes for `random` sequences and
+/// the exhaustive texts up to `length`: each sequence with its near
+/// misses, and every text of each length from 0 over the reduced
+/// alphabet.
+fn expected_files(random: u64, length: u64) -> u64 {
+    let exhaustive: u64 = (0..=length)
+        .map(|text_length| {
+            REDUCED_ALPHABET.pow(u32::try_from(text_length).expect("a short length"))
+        })
+        .sum();
+    random * (1 + NEAR_MISSES_PER_TEXT) + exhaustive
+}
+
+/// `directory`, relative to `root`, emptied, then written by
+/// `generate-lexical` with `random` sequences from `seed` and the
+/// exhaustive texts up to `length`, run in the repository's root; its
+/// line is printed. The files it wrote are counted too, so that a
+/// generator that answered success without writing every text it was
+/// asked for -- a seed whose draws failed, leaving the exhaustive texts
+/// alone to compare -- fails here rather than passing on what it wrote.
+fn generate(
+    root: &Path,
+    generator: &Path,
+    random: u64,
+    seed: u64,
+    length: u64,
+    directory: &str,
+) -> Result<(), String> {
+    let arguments = generator_arguments(random, seed, length, directory);
+    let directory = root.join(directory);
     if directory.exists() {
         std::fs::remove_dir_all(&directory)
             .map_err(|error| format!("remove {}: {error}", directory.display()))?;
     }
     let output = Command::new(generator)
-        .args(arguments)
+        .args(&arguments)
         .current_dir(root)
         .output()
         .map_err(|error| format!("start {}: {error}", generator.display()))?;
@@ -105,6 +139,14 @@ fn generate(root: &Path, generator: &Path, arguments: &[String]) -> Result<(), S
         return Err(failure("generate-lexical", &output));
     }
     print!("{}", String::from_utf8_lossy(&output.stdout));
+    let written = files_under(&directory)?.len() as u64;
+    let expected = expected_files(random, length);
+    if written != expected {
+        return Err(format!(
+            "generate-lexical wrote {written} files into {} where {expected} were asked",
+            directory.display()
+        ));
+    }
     Ok(())
 }
 
@@ -184,17 +226,18 @@ pub fn check(root: &Path, formal_model: &Path) -> Result<(), String> {
     generate(
         root,
         &generator,
-        &generator_arguments(RANDOM_TEXTS, seed, EXHAUSTIVE_LENGTH, GENERATED),
+        RANDOM_TEXTS,
+        seed,
+        EXHAUSTIVE_LENGTH,
+        GENERATED,
     )?;
     generate(
         root,
         &generator,
-        &generator_arguments(
-            PLUGIN_RANDOM_TEXTS,
-            PLUGIN_SEED,
-            PLUGIN_EXHAUSTIVE_LENGTH,
-            PLUGIN_SET_AGAIN,
-        ),
+        PLUGIN_RANDOM_TEXTS,
+        PLUGIN_SEED,
+        PLUGIN_EXHAUSTIVE_LENGTH,
+        PLUGIN_SET_AGAIN,
     )?;
     println!("generated in {:.1?}", started.elapsed());
     let found = differences(&root.join(PLUGIN_SET), &root.join(PLUGIN_SET_AGAIN))?;
@@ -244,10 +287,17 @@ mod tests {
             .iter()
             .filter(|name| name.starts_with("exhaustive/"))
             .count();
-        assert_eq!(random as u64, PLUGIN_RANDOM_TEXTS * 7);
+        assert_eq!(
+            random as u64,
+            PLUGIN_RANDOM_TEXTS * (1 + NEAR_MISSES_PER_TEXT)
+        );
         // Every text of up to three characters over 27: 1 + 27 + 27² + 27³.
         assert_eq!(exhaustive, 1 + 27 + 729 + 19_683);
         assert_eq!(names.len(), random + exhaustive);
+        assert_eq!(
+            names.len() as u64,
+            expected_files(PLUGIN_RANDOM_TEXTS, PLUGIN_EXHAUSTIVE_LENGTH)
+        );
     }
 
     /// Two sets compare equal only when they hold the same files with the
