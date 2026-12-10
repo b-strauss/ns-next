@@ -11,9 +11,23 @@ first layer of [issue 417](../issues/0417-the-grammar-and-the-semantics-are-chec
 the static and the dynamic semantics, algorithms of the runtime and a
 type checker are its later layers.
 
-None of it is built. The design below was decided with the user on
-2026-12-08 and 2026-12-09, one question at a time; each section names
-the decision's reasons and the options it was chosen over.
+The design below was decided with the user on 2026-12-08 and
+2026-12-09, one question at a time; each section names the decision's
+reasons and the options it was chosen over. It is built in batches.
+The first, the lexer, is built: the Lean project `formal-model/` and
+its gate, the lexical structure as a declarative segmentation, a lexer
+proved to compute its one solution, and the comparison of
+`ns-syntax`'s lexer and the plugin's with it over every source of the
+repository and over generated texts ("The lexical model", "The
+differential run"). Not built yet are the grammar over tokens and its
+side conditions, the PEG as data and the reference parser, the theorem
+that composes the lexer with the grammar, the two trees,
+`dump-syntax` and the grammar's differential tests, the rules named by
+`ns-syntax`'s parser diagnostics, the canonical type grammar and the
+structured pattern literals in `ns-syntax`, and the book's grammar
+blocks generated from the model -- the second batch, the grammar
+([issue 417](../issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md);
+[issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md)).
 
 ## Why
 
@@ -112,10 +126,11 @@ state it; ns-next's language is that language with depth at most 128 for
 each of the four kinds `r[syntax.nesting-limit]` names, depth defined
 exactly on the derivation tree, and without the gaps, each a side
 condition whose refusal names its rule. Building a gap later drops its
-condition and changes no production (decisions 14 and 22). Whether
-`ns-syntax` refuses a source past its `u32` offsets is checked while
-modelling; if it does, that limit becomes a rule of the book and of the
-model in the same way.
+condition and changes no production (decisions 14 and 22). A source
+past the 4,294,967,295 bytes `u32` offsets hold is refused whole,
+before any token is read: `ns-syntax` refuses it, so the limit is a
+rule of the book (`r[lex.source]`) and of the model
+(`Segments.tooLong`, `maximumSourceBytes`).
 
 **What the model covers.** Metadata comments are comments to the grammar
 -- the lexer model holds them -- and their payload, their attachment to
@@ -126,6 +141,101 @@ tested through `parse_code_body` (decision 15). `parse_for_editor`'s
 recovery is outside the model and held to two properties over the same
 programs: an input the model accepts gets exactly `parse`'s tree and no
 error, an input it refuses at least one error (decision 16).
+
+## The lexical model
+
+The book's lexical structure, `docs/spec/language/lexical-structure.md`,
+is modelled in `formal-model/FormalModel/Lexical/`, every rule of it
+named by the declarations that state it in a `-- spec:` line, about
+7,500 lines of Lean.
+
+- **Characters and tokens** (`Characters.lean`, `Token.lean`): the
+  character classes by code point, the book's tables row by row as
+  theorems (`special_iff_listed`, `reserved_words_are_six`,
+  `punctuation_is_eighteen_tokens`), `TokenKind` -- the book's kinds of
+  token, a decimal and a radix number, a single- and a double-quoted
+  string apart, no negative number among them (decision 2) --, `Token`
+  with its `joined` bit, `Piece` -- a token, whitespace, or a comment
+  with its metadata bit -- and `Refusal`, whose `RefusalRule` names the
+  refusing rule by a total match (`RefusalRule.identifier_injective`).
+- **The segmentation** (`Segmentation.lean`): each production of the
+  book an inductive over byte positions, its lookahead making it
+  deterministic; `Candidate`, one constructor a token rule, the book's
+  exceptions -- `(` before `(*`, `:` before `:=`, a lone `=`, `<`, `>`
+  or `|`, a selector at `///` or `||`, a radix number after a sign --
+  as premises; `Lexeme`, a candidate no other at its position outstops
+  (`lex.longest-token`); `LexicalRefusal`, one constructor a lexical
+  refusal; and `Segments text result`, the text read left to right
+  into its pieces ending with the `endOfInput` token, or its first
+  refusal. `Determinism.lean` proves `Lexeme.deterministic`,
+  `LexicalRefusal.deterministic`, `Lexeme.not_refused`,
+  `Lexeme.advances` and `Segments.unique`; `Examples.lean` states the
+  book's near ties as named theorems -- `a:=`, `x::=`, `16rZZ`, `2r`,
+  `1e`, `1.`, `-16rFF`, `>>`, `|||`, `////`, `""""`, `(* (* *)`,
+  `'it''s'`, `#'abc`, `#(` among them.
+- **The lexer** (`Lexer.lean`, `LexerProofs.lean`): `lex`, one total
+  function, a scanner a production, every call a tail call, which
+  terminates by the bytes left to read without fuel;
+  `lex_sound`, `lex_complete` and `segmentation_exists_unique` --
+  every text has exactly one segmentation and `lex` computes it -- and
+  each example of `Examples.lean` computed again as `lex_<name>` by
+  `decide +kernel`. `lake exe lex-file <path>` (`LexFile.lean`) prints
+  a file's pieces one a line.
+- **The projection** (`Projection.lean`): `projectToRust` maps the
+  model's tokens onto `ns-syntax`'s 30 kinds, whitespace and comments
+  dropped and a sign merged with its number, by a total table
+  (`kindTable_is_toRust`, `TokenKind.toRust_reaches_every_kind`,
+  `TokenKind.toRust_merges_only_numbers_and_strings`), proved to hide
+  no token (`lexReading_projection_covers`) and to merge only a sign
+  with its number (`projectToRust_merges_only_signs`); `lexReading`
+  is `lex` with the pieces before a refusal kept
+  (`lexReading_result`).
+- **The generated texts** (`Generate.lean`, `GenerateSteps.lean`,
+  `GenerateProofs.lean`): "The differential run", below.
+
+Every one of the 1,552 theorems the model declares depends on Lean's
+standard axioms only.
+
+What the first batch decided, beside the design above:
+
+- **The language** (with the user, 2026-12-10, in the book): an
+  unclosed `#'abc` is refused as its string is, under
+  `r[lex.string.single-quoted]`, and `r[lex.symbol]` says so;
+  `r[lex.source]` refuses every character outside a comment and a
+  string that begins no token, no whitespace and no comment, ASCII or
+  not -- `$`, a backtick and a vertical tab as `é` --, and states the
+  bound above; the grammar lines of `r[lex.comment.block]` and
+  `r[lex.binary-selector]` were corrected to the prose they stood
+  under, a nested comment's `(*` and a selector's leading `///`; and
+  `r[lex.symbol]` refers `#(` to `r[lex.literal-array-refused]`.
+- **A radix number's validity is the grammar's.** `16rZZ`, `37r1` and
+  `2r12` are each one radix number token to the lexer, as the book
+  states the radix's range and the digits' values under
+  `r[syntax.literal.number]`; `ns-syntax`'s parser refuses them, and
+  the second batch holds that refusal to the model.
+- **Every lexer diagnostic names its rule.** `Diagnostic::rule` holds
+  the rule's identifier for every diagnostic of `ns-syntax`'s lexer and
+  for `source_too_long`, and `dump-tokens` writes them with their
+  bytes; the parser's diagnostics name none yet.
+- **The lexers are compared up to the first refusal.** The model's
+  reading ends at its first refusal, so the comparison checks the
+  tokens before it and the first refusal by its rule and its byte, and
+  leaves what `ns-syntax` reads past it, its recovery, alone ("The
+  differential run").
+- **No `example` states a rule.** An `example` never reaches the
+  environment, so neither the axiom check nor the book could see it;
+  `cargo xtask spec` refuses a `-- spec:` line above one, and a rule is
+  stated by a named theorem.
+- **`warningAsError` covers the library and the executables**, so that
+  a `sorry` or an unused variable fails `lake build` in either.
+- **What the comparison found in Rust**, each fixed in `ns-syntax` and
+  in the plugin's lexer to the book: `#||` is a refused `#` followed by
+  `||`, since `||` begins no binary selector; a symbol's keyword ends
+  only in a keyword's colon, one that no `:` and no `=` follows, so
+  that `#at:=` is `#at` and the refused `:=`, and `#at::` is `#at`
+  and two `:`; a symbol's further keyword begins as an identifier, so that
+  `#at:1x:` is `#at:`, `1` and `x:`; and a metadata comment's
+  whitespace is `r[lex.whitespace]`'s five characters, not Unicode's.
 
 ## The reference parser
 
@@ -140,16 +250,24 @@ and proved equal to the plain interpreter (decision 18).
 
 ## Trust
 
-No theorem uses `native_decide`: every exported theorem depends only on
-Lean's standard axioms and on no `sorry`, which the CI checks with
-`#print axioms`. The differential tests are tests, run as a compiled Lean
-program; theorems and tests are never mixed (decision 19).
+No theorem uses `native_decide`: every theorem depends only on Lean's
+standard axioms and on no `sorry`. `lake build` refuses a `sorry`, which
+Lean reports as a warning, through `warningAsError` on the library and
+the executables, and `lake exe check-axioms` (`CheckAxioms.lean`) runs
+Lean's `collectAxioms` on every theorem a module of the model declares
+-- whatever its namespace, `private` ones included -- and fails naming
+each that depends on an axiom beyond `propext`, `Classical.choice` and
+`Quot.sound`, a `native_decide`'s among them; a proof by evaluation is
+`decide +kernel`, which the kernel checks. The differential tests are
+tests, run as compiled Lean programs; theorems and tests are never
+mixed (decision 19).
 
 ## The differential tests
 
 What they compare: on acceptance the abstract tree; on refusal the
 reason -- no derivation, or which side condition, by its book rule.
-`ns-syntax`'s errors name the rule that refuses. The grammar's error
+`ns-syntax`'s errors name the rule that refuses -- its lexer's do, its
+parser's are the second batch's. The grammar's error
 positions are not compared (decision 7): a PEG and a recovering parser
 may report one error at different tokens, both right. The lexer's
 comparison, below, compares the first refusal's byte as well, since the
@@ -246,7 +364,16 @@ gate writes again and requires byte for byte, so that Gradle needs no
 Lean; `.gitattributes` keeps their bytes and no formatter or formatting
 test reads them.
 
-How they run: `ns-next-analyzer dump-syntax <files>`, a new command
+The last run, on 2026-12-10: the sources and the fixtures, 1,110 files,
+846,669 tokens and 37 refusals; the generated texts and the plugin's
+set, 649,321 files, about 2.23 million tokens and 266,000 refusals, the
+counts of the random ones varying with the seed; no disagreement. The
+whole gate took 2 minutes 5 seconds on the development machine, the
+generated texts 93 seconds of it, their writing 52 and their comparison
+39.
+
+The grammar's differential tests are the second batch's, not built
+yet. How they run: `ns-next-analyzer dump-syntax <files>`, a new command
 beside `dump-tokens`, writes for each file the projection of the AST
 onto the abstract syntax as JSON, or the refusal with its rule; a Lean
 program built by `lake` parses the same files, reads the dump through
@@ -263,9 +390,9 @@ SmallCheck) (decision 8). Chains as long as
 are among the generated programs.
 
 The plugin's lexer stays compared with `dump-tokens`, transitively held
-to the model; the generated programs, the exhaustive short sequences
-among them, join its inputs as a fixed set the Lean job writes and
-checks current, so that Gradle needs no Lean (decision 23).
+to the model; the generated texts join its inputs as a fixed set the
+Lean job writes and checks current, so that Gradle needs no Lean, and
+the generated programs join them in the same way (decision 23).
 
 **When they disagree**, the cause decides: where the model's rule follows
 the specification, or the canonical grammar where the specification is
@@ -286,7 +413,10 @@ from it: the declarative grammar with its side conditions as the
 normative text, each production carrying its rule's identifier, and the
 PEG beside it as the procedure proved to recognize the same. The
 generated blocks are checked in and the Lean job checks them current, so
-that the book builds without Lean. This closes issue 4. The normative
+that the book builds without Lean. This closes issue 4. The second
+batch builds it; until then the book's grammar blocks stand as
+written, and each lexical rule lists the model's declarations that
+state it, by their `-- spec:` lines, beside its tests. The normative
 form departs from Bracha's, whose grammar is a PEG, and the content does
 not, which the proof secures; that is an entry in the appendix of
 differences (decision 9). The book stays mdBook; Verso, Lean's
@@ -297,22 +427,35 @@ decision 5).
 
 ## The project and its gate
 
-The project lives in the repository, in a directory of its own, its
-toolchain pinned by `lean-toolchain` to a stable release, its
-dependencies by `lake-manifest.json`, an upgrade a commit of its own. It
+The project lives in the repository, in `formal-model/`, its
+toolchain pinned by `lean-toolchain` to a stable release, Lean
+v4.36.0, its dependencies by `lake-manifest.json`, Batteries and
+Plausible at the tags made for it, an upgrade a commit of its own. It
 uses Lean's core, Batteries and Plausible; Mathlib is not used now, and a
-later layer that needs it decides that then (decisions 10 and 11).
+later layer that needs it decides that then (decisions 10 and 11). Its
+library `FormalModel` holds the model, and four executables run it:
+`check-axioms`, `lex-file`, `lexer-differential` and
+`generate-lexical` (`formal-model/README.md`, "The layout").
 
-A CI job builds the proofs, checks the book's generated blocks and the
-plugin's input set current and runs the differential tests, at every
-pull request that changes the model, `docs/spec/` or `crates/ns-syntax`.
-Locally the group `cargo xtask gates lean` runs the same and is required
-for a commit touching those paths, as `analyzer` and `memory` are; the
-`commit` group needs no Lean (decision 10). The group also runs the
-compiled lexer, `lake exe lex-file`, over a comment nested 10,000 deep
-and an identifier of one mebibyte, and checks their pieces: the proofs
-say nothing of the stack, and a lexer that recursed as deep as its input
-would overflow it on one of them (`xtask/src/long_inputs.rs`).
+The group `cargo xtask gates lean` runs, in this order: `lake build`;
+`lake exe check-axioms` ("Trust"); the compiled lexer, `lake exe
+lex-file`, over a comment nested 10,000 deep and an identifier of one
+mebibyte, their pieces checked -- the proofs say nothing of the stack,
+and a lexer that recursed as deep as its input would overflow it on one
+of them (`xtask/src/long_inputs.rs`); the lexer's differential run over
+the sources and the fixtures; and the generated texts, the plugin's set
+written again and required byte for byte ("The differential run").
+Locally it is required for a commit touching the model or what it is
+held to -- `docs/spec/`, `crates/ns-syntax`, the token dump, a source
+the differential run compares, the plugin's generated set, or the code
+in `xtask/` that defines the group -- as `analyzer` and `memory` are;
+the `commit` group needs no Lean (decision 10). A CI job,
+`.github/workflows/lean.yml`, runs it on Linux at every pull request
+touching those paths, any file under `xtask/` or the workflow, and at
+every push to `master`; its timeout of 30 minutes is an estimate until
+the pull request that adds it measures the job. Checking the book's
+generated grammar blocks current joins the group with them, in the
+second batch.
 
 
 ## Prior art

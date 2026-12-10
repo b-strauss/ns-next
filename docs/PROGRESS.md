@@ -95,6 +95,7 @@ first.
 | The open work as issue files -- 408 issue files under `docs/issues/`, each an item of the former open-work list or, issues 404 to 408, one the design documents left open beside it, checked and indexed by `cargo xtask issues`; the road in `docs/ROADMAP.md`; the design documents' planned sections moved into their issues, a design decided with the user but not built staying in its document and naming its issue, each mechanism naming its issues in an `Open:` paragraph; the skills that file, work on and close an issue | Complete | 2026-12-06 | [open-work-as-issue-files](superpowers/plans/2026-12-06-1830-open-work-as-issue-files.md) |
 | The allocating row stubs -- `Array new:` of a size from 0 to 253 and `String`'s `,` of a result of at most 253 words allocated in eden by row stubs, `Array new:` an optimized node too, a builtin class's accessor its class's machine word, a full eden an exit and no trap, and a decline of `Array new:` recorded at its site -- Storage 66.6%, Havlak 13.4%, DeltaBlue 12.9% and CD 6.3% faster | Complete | 2026-12-07 | [allocating-row-stubs](superpowers/plans/2026-12-07-0900-allocating-row-stubs.md) |
 | Copies across a reclamation, and a trap's repeat per copy -- a full collection keeping every application a live optimized copy relied on once the copy's key lives without it, so that a nested class's application, made per enclosing object, keeps its id and the copies that tested it; a trap counted as a repeat only where its own copy trapped before -- Havlak 8.8% faster | Complete | 2026-12-07 | — |
+| The formal model's first batch, the lexer -- a Lean 4 project, `formal-model/`, of Lean's core, Batteries and Plausible; the book's lexical structure as a declarative segmentation proved deterministic, and a lexer proved to compute its one solution, 1,552 theorems on the standard axioms only; every lexer diagnostic naming its rule; `ns-syntax`'s lexer and the plugin's held to the proved one over every source, fixtures and 649,321 generated texts by `cargo xtask gates lean` and a CI job; four departures of the Rust and Kotlin lexers from the book fixed | Complete | 2026-12-10 | [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md) |
 ## Notes
 
 **Milestone renumbering (2026-09-06).** Language completeness was pulled ahead of
@@ -9909,3 +9910,51 @@ seven decisions and an eighth on 2026-12-08 ([execution.md](design/execution.md)
   `index * 3.0` -- the batch's seventh task, dropped with the user for
   splitting, the next work (issue 75); untagged `SmallInteger` chains
   (issue 415).
+
+## The formal model's first batch: the lexer (2026-12-10)
+
+Plan: [lean-lexer](superpowers/plans/2026-12-09-0858-lean-lexer.md).
+Branch `feature/lean-grammar`. The first batch of the first layer of
+[issue 417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+designed with the user on 2026-12-08 and 2026-12-09
+([formal-model.md](design/formal-model.md)).
+
+- **The project and its gate**: `formal-model/`, a Lake project of Lean
+  v4.36.0, Batteries and Plausible, pinned; `lake build` with
+  `warningAsError` on the library and the executables, and `lake exe
+  check-axioms`, every theorem a module of the model declares held to
+  Lean's three standard axioms; `cargo xtask gates lean` and its CI job
+  (`.github/workflows/lean.yml`); `cargo xtask spec` reading a
+  `-- spec:` line above a Lean declaration, never above an `example`.
+- **The lexical structure** ([formal-model.md](design/formal-model.md),
+  "The lexical model"): the characters, the tokens with their adjacency
+  bit and the refusals; the book's lexical rules as a declarative
+  segmentation, proved deterministic (`Segments.unique`); and `lex`, one
+  total function without fuel, proved to compute the one segmentation
+  of every text (`lex_sound`, `lex_complete`,
+  `segmentation_exists_unique`). 1,552 theorems.
+- **The language** (with the user, 2026-12-10): an unclosed `#'abc`
+  refused under `lex.string.single-quoted`; `lex.source` refusing every
+  character that begins nothing, ASCII or not, and stating the bound of
+  4,294,967,295 bytes; the grammar lines of `lex.comment.block` and
+  `lex.binary-selector` corrected to their prose; `#(` referred to
+  `lex.literal-array-refused`. A radix number's validity is the
+  grammar's, `syntax.literal.number`.
+- **The lexers held to it** ([formal-model.md](design/formal-model.md),
+  "The differential run"): every lexer diagnostic names its rule, and
+  `dump-tokens` writes the tokens' bytes and the refusals; the compiled
+  `lexer-differential` compares `ns-syntax`'s tokens, through a
+  projection proved to hide no token, and its first refusal with the
+  model's over every source and 150 fixtures; `generate-lexical`'s
+  random sequences of atoms, proved to read back as themselves
+  (`lex_print_arranged`), their near misses, and every text of up to
+  four characters over a reduced alphabet -- 649,321 files a run, the
+  plugin's lexer compared over a fixed 27,440 of them. No disagreement
+  remains.
+- **What the comparison fixed**: `#||` a refused `#`; a symbol's
+  keyword ending only in a keyword's colon (`#at:=`, `#at::`); a
+  symbol's further keyword beginning as an identifier (`#at:1x:`); a
+  metadata comment's whitespace the lexical whitespace -- each in
+  `ns-syntax` and in the plugin's lexer.
+- **Left open**: the second batch, the grammar
+  ([OPEN-WORK.md](OPEN-WORK.md), "Next").

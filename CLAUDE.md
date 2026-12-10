@@ -628,15 +628,33 @@ and `cargo xtask spec` refuses a pointer that names no rule of the book.
 `formal-model/` — the formal model, a Lean 4 project no crate depends on
 (`docs/design/formal-model.md`): the grammar modelled and proved, held
 to `ns-syntax` by differential tests, the book's grammar generated from
-it -- today the project alone, the library `FormalModel` whose root
-`FormalModel.lean` imports every module of the model, and
-`CheckAxioms.lean`, the executable `lake exe check-axioms`, which fails
-naming every theorem a module of the model declares -- whatever its
-namespace, `private` ones included -- that depends on an axiom beyond
-`propext`, `Classical.choice` and `Quot.sound`, a `sorry` or a
-`native_decide` among them (formal-model.md, "Trust"); the library and
-the executables build with `warningAsError`, so a `sorry` already fails
-`lake build`. Its
+it, built in batches, of which the first, the lexer, is built and the
+second, the grammar, is next (`docs/OPEN-WORK.md`, "Next"). The library
+`FormalModel`, whose root `FormalModel.lean` imports every module of
+the model, holds the lexical structure under `FormalModel/Lexical/`
+(formal-model.md, "The lexical model"): the book's lexical rules as a
+declarative segmentation, `Segments`, proved deterministic, and the
+lexer `lex`, proved to compute its one solution (`lex_sound`,
+`lex_complete`, `segmentation_exists_unique`); `projectToRust`, the
+model's tokens projected onto `ns-syntax`'s, proved to hide no token;
+and the generated texts' catalogue of atoms, proved to read back as
+themselves (`lex_print_arranged`). Four executables run it:
+`lake exe check-axioms` (`CheckAxioms.lean`), which fails naming every
+theorem a module of the model declares -- whatever its namespace,
+`private` ones included -- that depends on an axiom beyond `propext`,
+`Classical.choice` and `Quot.sound`, a `sorry` or a `native_decide`
+among them (formal-model.md, "Trust"); `lake exe lex-file <path>`
+(`LexFile.lean`), the compiled lexer, which prints a file's pieces one
+a line; `lake exe lexer-differential <dump.jsonl>`
+(`Differential/Lexer.lean`), which compares `ns-next-analyzer
+dump-tokens`' documents with the model -- every token where the model
+accepts a text, the first refusal by rule and byte and the tokens
+before it where it refuses one -- and fails on any disagreement; and
+`lake exe generate-lexical --random <count> --seed <seed> --exhaustive
+<length> <out-dir>` (`Differential/GenerateLexical.lean`), which writes
+the generated texts (formal-model.md, "The differential run"). The
+library and the executables build with `warningAsError`, so a `sorry`
+already fails `lake build`. Its
 toolchain is pinned by `lean-toolchain` to a stable release, Batteries
 and Plausible by `lake-manifest.json` at the tags made for it, an
 upgrade a commit of its own; Lake's directory `.lake/` is gitignored. A

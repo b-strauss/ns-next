@@ -8,15 +8,32 @@ piece of work.
 
 ## Next
 
-**The grammar checked by a formal model** (decided with the user on
-2026-12-08; [issue
-417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md)):
-the lexical structure and the grammar of the specification book as a
-relation in Lean 4, proved unambiguous, and a reference parser proved
-sound and complete that `ns-syntax`'s parser is tested against on the
-corpus, the goldens and generated programs -- the first layer of
-verification-guided development, each later one on it. It needs its
-design questions and a plan of its own.
+**The grammar checked by a formal model, its second batch: the grammar**
+(decided with the user on 2026-12-08 and 2026-12-09; [issue
+417](issues/0417-the-grammar-and-the-semantics-are-checked-by-no-formal-model.md),
+which closes [issue
+4](issues/0004-grammar-peg-stands-in-text-blocks-no-test.md) with it;
+[formal-model.md](design/formal-model.md)). The first batch, the lexer,
+is built (2026-12-10): the book's lexical structure in Lean 4 as a
+declarative segmentation, a lexer proved to compute its one solution,
+and `ns-syntax`'s lexer and the plugin's held to it over every source
+and generated texts by `cargo xtask gates lean`. The second builds on
+it, as `formal-model.md` decides: the grammar of
+`docs/spec/language/grammar.md` over the model's tokens with their
+adjacency bit, its side conditions by kind -- a radix number's range
+and digits (`syntax.literal.number`) among them, which the lexer leaves
+to it -- and the nesting limit and the gaps as conditions; the PEG as
+data, a reference parser proved sound and strongly complete for the
+grammar, and the theorem composing it with the lexer; the derivation
+tree and the abstract syntax; the canonical type grammar, the sources
+checked against it first, and structured pattern literals, in the model
+and in `ns-syntax`; `ns-syntax`'s parser diagnostics naming their
+rules; `ns-next-analyzer dump-syntax` and the grammar's differential
+tests over the sources and generated programs; and the book's grammar
+blocks generated from the model. Its first language question is known:
+a class header's `[messagePattern]`, which as a PEG never retries
+`class A = B () ()` without a factory pattern. It needs a plan of its
+own.
 
 **Splitting at a fast path's merge** (decided with the user on 2026-12-08,
 after road step 9's stage 5; [issue

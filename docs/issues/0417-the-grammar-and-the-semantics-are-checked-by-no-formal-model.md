@@ -101,6 +101,35 @@ the book's one source, its blocks generated from it -- are decided in
 [formal-model.md](../design/formal-model.md), with the user on
 2026-12-08 and 2026-12-09.
 
+The first layer is built in batches. The first, the lexer, is built
+(2026-12-10, branch `feature/lean-grammar`; formal-model.md, "The
+lexical model", "The differential run"):
+
+- the project with Lean's core, Batteries and Plausible pinned, its
+  executables `check-axioms`, `lex-file`, `lexer-differential` and
+  `generate-lexical`, the gate and its CI job;
+- the book's lexical structure as a declarative segmentation, proved
+  deterministic (`Segments.unique`), and a lexer `lex`, proved to
+  compute its one solution (`lex_sound`, `lex_complete`,
+  `segmentation_exists_unique`), 1,552 theorems on Lean's standard
+  axioms only;
+- every lexer diagnostic of `ns-syntax` naming its rule, and
+  `dump-tokens` writing the tokens' bytes and the refusals;
+- the comparison of `ns-syntax`'s lexer with the model, through a
+  projection proved to hide no token, over every source, 150 fixtures
+  of the refusals and near ties, and generated texts -- random
+  sequences of atoms proved to read back as themselves, their near
+  misses, and every text of up to four characters over a reduced
+  alphabet -- and of the plugin's lexer over a fixed set of them; it
+  found four departures of the Rust and Kotlin lexers from the book,
+  each fixed.
+
+The second batch, the grammar, is next: the grammar over the model's
+tokens with its side conditions, the PEG as data and the reference
+parser of item 2, the abstract syntax, `dump-syntax` and the grammar's
+differential tests, and the book's grammar blocks generated, which
+closes issue 4.
+
 ### Prior art
 
 - AWS Cedar: its authorization and validation modelled and proved in

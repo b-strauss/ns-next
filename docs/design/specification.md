@@ -487,7 +487,9 @@ there are no actors: an asynchronous send signals the gap.
   grammar first (issue 417, below); its design -- the Lean grammar the
   book's one source, its blocks generated from it -- is
   [formal-model.md](formal-model.md)'s, and the project, `formal-model/`,
-  is begun, its gate `cargo xtask gates lean`.
+  has its first batch built, the lexical structure modelled and proved
+  and `ns-syntax`'s lexer held to it, its gate `cargo xtask gates
+  lean`; the grammar is the second batch.
 
 Open: [issue 4](../issues/0004-grammar-peg-stands-in-text-blocks-no-test.md),
 the grammar's PEG stands in `text` blocks no test holds to the parser;
