@@ -101,8 +101,8 @@ inductive TokenKind where
 
 /-- The name of a token kind: its constructor's, spelled as written
 here. The lexer's runner prints a token's kind under it, and the
-differential tests' projection names a kind by it, so a spelling is
-changed only together with theirs. -/
+differential run prints the model's side of a disagreement by it, so a
+spelling is changed only together with theirs. -/
 def TokenKind.name : TokenKind → String
   | .identifier => "identifier"
   | .keyword => "keyword"

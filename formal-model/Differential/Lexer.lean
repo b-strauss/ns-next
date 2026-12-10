@@ -28,7 +28,9 @@ and compares:
 
 The model's end-of-input token is dropped before the comparison, as the
 dump leaves `ns-syntax`'s out: both stand at the text's end. Each
-disagreement is printed with the file, the byte and both sides, and any
+disagreement is printed with the file, the byte and both sides -- the
+model's side as its kinds by `TokenKind.name`, then the `ns-syntax` kind
+they project to, `binarySelector+decimalNumber→Number [2, 4]` -- and any
 disagreement fails the run; the last line counts the files, the tokens
 and the refusals compared.
 -/
@@ -66,6 +68,23 @@ def readDumped (line : String) : Except String Dumped := do
 def showToken (kind : String) (start stop : Nat) : String :=
   s!"{kind} [{start}, {stop}]"
 
+/-- A projected token as the model side prints it: the model's kinds, by
+`TokenKind.name`, then the `ns-syntax` kind they project to. -/
+def showModelToken (modelKinds kind : String) (start stop : Nat) : String :=
+  s!"{modelKinds}→{kind} [{start}, {stop}]"
+
+/-- The model's kinds behind each projected token, `done` reversed: one
+kind, or a sign's and its number's where the projection merged the two
+(`Projects`), which a projected token ending past its first model
+token's end shows. A loop, so that a long source needs no stack. -/
+def modelKinds (done : List String) : List Token → List RustToken → List String
+  | token :: next :: rest, projected :: projectedRest =>
+    if projected.stop != token.stop then
+      modelKinds (s!"{token.kind.name}+{next.kind.name}" :: done) rest projectedRest
+    else modelKinds (token.kind.name :: done) (next :: rest) projectedRest
+  | [token], _ :: _ => (token.kind.name :: done).reverse
+  | _, _ => done.reverse
+
 /-- A side's tokens and refusal, or the absence of one, as printed. -/
 def showRefusal : Option (String × Nat) → String
   | some (rule, position) => s!"refused under {rule} at byte {position}"
@@ -73,18 +92,18 @@ def showRefusal : Option (String × Nat) → String
 
 /-- The first token at which the model's and `ns-syntax`'s tokens
 differ, as a line naming the byte and both sides, none when they agree. -/
-def firstTokenDifference (model : List (String × Nat × Nat)) (rust : List (String × Nat × Nat)) :
-    Option String :=
-  let rec walk : List (String × Nat × Nat) → List (String × Nat × Nat) → Option String
+def firstTokenDifference (model : List (String × String × Nat × Nat))
+    (rust : List (String × Nat × Nat)) : Option String :=
+  let rec walk : List (String × String × Nat × Nat) → List (String × Nat × Nat) → Option String
     | [], [] => none
-    | (kind, start, stop) :: _, [] =>
-      some s!"byte {start}: model {showToken kind start stop}, ns-syntax no token"
+    | (kinds, kind, start, stop) :: _, [] =>
+      some s!"byte {start}: model {showModelToken kinds kind start stop}, ns-syntax no token"
     | [], (kind, start, stop) :: _ =>
       some s!"byte {start}: model no token, ns-syntax {showToken kind start stop}"
-    | (kind, start, stop) :: modelRest, (rustKind, rustStart, rustStop) :: rustRest =>
+    | (kinds, kind, start, stop) :: modelRest, (rustKind, rustStart, rustStop) :: rustRest =>
       if kind == rustKind && start == rustStart && stop == rustStop then walk modelRest rustRest
       else
-        some s!"byte {min start rustStart}: model {showToken kind start stop}, \
+        some s!"byte {min start rustStart}: model {showModelToken kinds kind start stop}, \
           ns-syntax {showToken rustKind rustStart rustStop}"
   walk model rust
 
@@ -97,8 +116,10 @@ structure Outcome where
 /-- One file compared. -/
 def compare (dumped : Dumped) (text : String) : Outcome :=
   let reading := lexReading text
-  let model := (projectToRust text reading.pieces).filter (·.kind != .endOfInput)
-    |>.map fun token => (token.kind.name, token.start, token.stop)
+  let projected := projectToRust text reading.pieces
+  let model := (modelKinds [] (tokensOf reading.pieces) projected).zip projected
+    |>.filter (fun (_, token) => token.kind != .endOfInput)
+    |>.map fun (kinds, token) => (kinds, token.kind.name, token.start, token.stop)
   let rustRefused := dumped.refusals[0]?
   let modelRefused := reading.refused.map fun refused => (refused.rule.identifier, refused.position)
   -- Before a refusal only the tokens `ns-syntax` read before its own
