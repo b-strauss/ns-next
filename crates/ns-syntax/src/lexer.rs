@@ -149,6 +149,12 @@ impl<'a> Lexer<'a> {
         self.bytes.get(start..start + 3) == Some(b"///".as_slice())
     }
 
+    /// Whether a `:` that ends a keyword stands `offset` bytes ahead:
+    /// one that no second `:` and no `=` follows (`lex.keyword`).
+    fn keyword_colon_at(&self, offset: usize) -> bool {
+        self.peek_at(offset) == Some(b':') && !matches!(self.peek_at(offset + 1), Some(b':' | b'='))
+    }
+
     /// Whether the punctuation `||` starts `offset` bytes ahead, which
     /// is read before any binary selector (`lex.binary-selector`).
     fn starts_double_bar(&self, offset: usize) -> bool {
@@ -487,17 +493,17 @@ impl<'a> Lexer<'a> {
             // §4.2's `sym → str | kws | binSel | id`: an identifier, or a run
             // of keywords each ending in its colon (`#at:put:`). A word after
             // the last colon belongs to the symbol only when its own colon
-            // follows, so `#at:put` is `#at:` followed by `put`.
+            // follows, so `#at:put` is `#at:` followed by `put`. A colon
+            // ends a keyword only where `lex.keyword` lets it, with no
+            // second `:` and no `=` after it: `#at:=` is `#at` and the
+            // refused `:=`, `#at::` is `#at`, `:` and `:`.
             Some(byte) if byte == b'_' || byte.is_ascii_alphabetic() => {
                 self.eat_word();
-                while self.peek() == Some(b':') {
+                while self.keyword_colon_at(0) {
                     self.position += 1;
                     let after_colon = self.position;
                     self.eat_word();
-                    if self.position == after_colon {
-                        break;
-                    }
-                    if self.peek() != Some(b':') {
+                    if self.position == after_colon || !self.keyword_colon_at(0) {
                         self.position = after_colon;
                         break;
                     }
@@ -1039,6 +1045,69 @@ mod tests {
         let (_, diagnostics) = Lexer::new("#/// x").run();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(diagnostics[0].message, "expected symbol after `#`");
+    }
+
+    /// A symbol's keyword ends in a colon only as a keyword does, with no
+    /// second `:` and no `=` after it, so the symbol stops before such a
+    /// colon: `#at:=` is `#at` and the refused `:=`, `#at::` is `#at`, `:`
+    /// and `:`, and `#at:put::` is `#at:` and the setter keyword `put::`.
+    // spec: lex.symbol
+    // spec: lex.keyword
+    // spec: lex.assignment-refused
+    #[test]
+    fn a_symbols_keyword_ends_only_in_a_keywords_colon() {
+        let read = |source: &'static str| {
+            let (tokens, diagnostics) = Lexer::new(source).run();
+            let tokens: Vec<_> = tokens
+                .iter()
+                .map(|token| (token.kind, token.span.text(source)))
+                .collect();
+            let rules: Vec<_> = diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.rule, diagnostic.span.start))
+                .collect();
+            (tokens, rules)
+        };
+        assert_eq!(
+            read("#at:="),
+            (
+                vec![(Symbol, "#at"), (EndOfInput, "")],
+                vec![(Some("lex.assignment-refused"), 3)]
+            )
+        );
+        assert_eq!(
+            read("#at::"),
+            (
+                vec![
+                    (Symbol, "#at"),
+                    (Colon, ":"),
+                    (Colon, ":"),
+                    (EndOfInput, "")
+                ],
+                vec![]
+            )
+        );
+        assert_eq!(
+            read("#at:put::"),
+            (
+                vec![(Symbol, "#at:"), (SetterKeyword, "put::"), (EndOfInput, "")],
+                vec![]
+            )
+        );
+        assert_eq!(
+            read("#at:put:="),
+            (
+                vec![(Symbol, "#at:"), (Identifier, "put"), (EndOfInput, "")],
+                vec![(Some("lex.assignment-refused"), 7)]
+            )
+        );
+        assert_eq!(
+            read("#at::="),
+            (
+                vec![(Symbol, "#at"), (ColonColonEquals, "::="), (EndOfInput, "")],
+                vec![]
+            )
+        );
     }
 
     /// `||` is the punctuation wherever it stands, so it begins no binary

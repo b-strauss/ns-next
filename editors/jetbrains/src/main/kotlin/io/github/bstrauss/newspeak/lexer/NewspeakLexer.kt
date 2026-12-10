@@ -149,6 +149,10 @@ class NewspeakLexer : LexerBase() {
     private fun startsLineComment(offset: Int): Boolean =
         peek(offset) == '/' && peek(offset + 1) == '/' && peek(offset + 2) == '/'
 
+    /** `keyword_colon_at`: a `:` that ends a keyword, no second `:` and no `=` after it. */
+    private fun keywordColonAt(offset: Int): Boolean =
+        peek(offset) == ':' && peek(offset + 1) != ':' && peek(offset + 1) != '='
+
     /** `starts_double_bar`: the punctuation `||`, read before any binary selector. */
     private fun startsDoubleBar(offset: Int): Boolean = peek(offset) == '|' && peek(offset + 1) == '|'
 
@@ -280,12 +284,11 @@ class NewspeakLexer : LexerBase() {
             next == '\'' -> lexString()
             next != null && (next == '_' || isAsciiLetter(next)) -> {
                 eatWord()
-                while (peek() == ':') {
+                while (keywordColonAt(0)) {
                     position += 1
                     val afterColon = position
                     eatWord()
-                    if (position == afterColon) break
-                    if (peek() != ':') {
+                    if (position == afterColon || !keywordColonAt(0)) {
                         position = afterColon
                         break
                     }
