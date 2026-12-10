@@ -3423,11 +3423,14 @@ mod specification_tests {
     // spec: syntax.gap.object-literal
     // spec: syntax.gap.chain
     // spec: syntax.gap.class-expression
+    // spec: syntax.gap.double-bar-selector
     #[test]
     fn the_gaps_are_refused() {
         refused("probe = ( ^() ( ^1 ) )");
         refused("probe = ( ^self foo :| bar )");
         refused("probe = ( ^class Inner = () () )");
+        refused("probe = ( ^self ||> 1 )");
+        refused("||| other = ( ^other )");
     }
 
     // spec: syntax.statements
