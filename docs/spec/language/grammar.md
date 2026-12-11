@@ -465,8 +465,9 @@ primary is a name the `::` touches ends in that setter keyword,
 `where { E <: B:: arg 1 }`, `where { E <: A | JS B:: arg 1 }`. This is
 no split of a token ([`syntax.closing-angle`](#r-syntax.closing-angle)
 and [`syntax.vertical-bar`](#r-syntax.vertical-bar) name the two places
-a token is split): the productions take the setter keyword as it is. An inference expression is a message selector --
-keywords, a binary operator or a unary selector, `receiverType`,
+a token is split): the productions take the setter keyword as it is. An
+inference expression is a message selector -- keywords, a binary
+operator or a unary selector, `receiverType`,
 `returnType`, `arg` and the reserved words among them, since the
 canonical grammar reads a unary selector there as any identifier --
 `message`, `of` and an inference
