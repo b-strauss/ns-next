@@ -2,7 +2,8 @@
 
 How the tokens of the lexical structure form a module. The grammar is
 written over tokens: a quoted `"x"` is the token spelled `x`, a lowercase
-name is a production, `[x]` is optional, `empty` derives nothing, and
+name is a production, `[x]` is optional, `!x` derives nothing and holds
+only where `x` does not begin there, `empty` derives nothing, and
 `identifier`, `keyword`, `setterKeyword`, `binarySelector`, `number`,
 `string` and `symbol` are the tokens of
 [Lexical structure](lexical-structure.md). `name` is an identifier or one
@@ -92,15 +93,28 @@ The module's class takes no access modifier; only a nested class does:
 
 r[syntax.class-declaration]
 A class declaration is `class`, the class's name, optional type
-parameters, the primary factory's message pattern -- or none --, `=`, and
-then either a class body, or a superclass clause followed by a class body
-or by mixin applications. The alternative with a message pattern is tried
-first, so `class Pair = other = Object new () ()` has the binary factory
-`=`. A declaration without a message pattern has the factory `new`.
+parameters ([`syntax.type-parameters`](#r-syntax.type-parameters)), the
+primary factory's message pattern -- or none --, `=`, and then either a
+class body, or a superclass clause followed by a class body or by mixin
+applications. As Bracha §6 writes it, these are two alternatives, each
+reaching to the end of the declaration: one with a message pattern and
+one without. The one without a message pattern derives a declaration
+only where the one with a message pattern derives none from the same
+tokens; read as [`syntax.peg`](#r-syntax.peg) reads it, the alternative
+with a message pattern is tried over the whole declaration and the other
+only where it fails. So `class Pair = other = Object new () ()` has the
+binary factory `=` with the parameter `other` and the superclass clause
+`Object new`, while `class A = p = S foo bar () ()`, which the first
+alternative does not derive -- its superclass clause would send `S` two
+messages ([`syntax.inheritance-clause`](#r-syntax.inheritance-clause)) --,
+has the factory `new` and the superclass clause `p = S foo bar`: the
+superclass `p` sent `=` with the argument `S foo bar`. A declaration
+without a message pattern has the factory `new`.
 
 ```text
-classDeclaration → "class" name [typeParameters] [messagePattern] "="
-                   (classBody | inheritanceClause (classBody | mixinApplications))
+classDeclaration → "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
+                 | "class" name [classTypeParameters] "=" inheritanceListAndOrBody
+inheritanceListAndOrBody → classBody | inheritanceClause (classBody | mixinApplications)
 ```
 
 r[syntax.inheritance-clause]
@@ -197,7 +211,7 @@ slot's initializer (§6.3.2)``; after an uninitialized slot it is optional.
 
 ```text
 slotDefinition → [accessModifier] slotName [("=" | "::=") expression "." | "."]
-slotName → name [typeAnnotation]
+slotName → name [type]
 ```
 
 r[syntax.lazy-slot]
@@ -225,16 +239,25 @@ method → [accessModifier] messagePattern "=" "(" codeBody ")"
 ```
 
 r[syntax.message-pattern]
-A message pattern is a unary selector; or a binary selector and one
-parameter -- any binary selector, `||`, `=`, `<` and `->` included; or one or more keywords, each with a parameter. A setter keyword
+A message pattern is one or more keywords, each with a parameter, the
+first keyword optionally a generic one
+([`syntax.generic-keyword`](#r-syntax.generic-keyword)); or a binary
+selector and one parameter -- any binary selector, `||`, `=`, `<` and
+`->` included; or a unary selector, optionally with type parameters
+([`syntax.type-parameters`](#r-syntax.type-parameters)). A setter keyword
 never begins a message pattern. A parameter is an identifier with an
-optional type annotation.
+optional type ([`syntax.type`](#r-syntax.type)). After the selector and
+its parameters come an optional return type and an optional where clause
+([`syntax.where-clause`](#r-syntax.where-clause)). The keyword forms are
+tried first, so that `pick[T]: x or: y` is a keyword pattern and not the
+unary `pick[T]`.
 
 ```text
-messagePattern → name [typeParameters] [returnType]
-               | binaryOperator parameter [returnType]
-               | (keyword parameter)+ [returnType]
-parameter → name [typeAnnotation]
+messagePattern → (keywordPattern | binaryPattern | unaryPattern) [returnType] [whereClause]
+keywordPattern → genericKeywordPattern | (keyword parameter)+
+binaryPattern → binaryOperator parameter
+unaryPattern → name [selectorTypeParameters]
+parameter → name [type]
 ```
 
 ## Type annotations
@@ -242,25 +265,188 @@ parameter → name [typeAnnotation]
 r[syntax.type-annotation]
 A type annotation is accepted where Bracha's typed Newspeak writes one and
 has no meaning: a program with its annotations and the same program
-without them are the same program. The forms are `<Type>` after a
-parameter or a slot's name, `^<Type>` after a message pattern, type
-parameters `[T]` after a class's name or a selector, type arguments
-`[E]` after a superclass or a mixin clause's receiver and at a value
-(`Box[Integer] new`, `a foo[E]`, `(Box)[Integer]`), and a `where { … }`
-constraint clause. Inside a `<…>` annotation and a `where { … }` clause,
-`<:` is the bound operator. The productions `typeAnnotation` (`<…>`),
-`returnType` (`^<…>`), `typeParameters` and `typeArguments` (`[…]`) and
-`whereClause` (`where { … }`) each take the tokens up to the bracket that
-closes their own, nested brackets of the same kind included. An annotation is kept as the tokens written; an
-unclosed one is refused, ``unterminated `<...>` type annotation``,
-``unterminated `[...]` type arguments``, ``unterminated `where { ... }`
-clause``.
+without them are the same program. The specification gives types no
+productions, so their forms are those of Bracha's canonical type grammar
+(`NewspeakGrammar.ns`, `TypedNS3Grammar`), whose production names the
+productions of this section keep. An annotation stands in these places
+and in no other:
+
+- after the name of a slot, a lazy slot, a temporary or a parameter -- a
+  message pattern's or a block's --, a type
+  ([`syntax.type`](#r-syntax.type)): `| count <Integer> |`,
+  `[:each <String> | each size]`;
+- after a message pattern, a method's or a factory's, its return type,
+  `^` and a type, `size ^<Integer> = ( ^0 )`, and after that a where
+  clause ([`syntax.where-clause`](#r-syntax.where-clause));
+- after a class's name, its type parameters, and after a unary message
+  pattern's selector, the selector's
+  ([`syntax.type-parameters`](#r-syntax.type-parameters)):
+  `class List[E]`, `echo[R] ^<R> = ( ^self )`;
+- after the first keyword of a keyword message pattern or a keyword
+  message, its type arguments
+  ([`syntax.generic-keyword`](#r-syntax.generic-keyword)):
+  `pick[T]: x <T> or: y <T>`, `self make[Integer]: 3`;
+- type arguments after the name a superclass clause or a mixin
+  application names and after its unary message,
+  `class C = Box[Integer] new[Integer] () ()`
+  ([`syntax.inheritance-clause`](#r-syntax.inheritance-clause)), and at a
+  value after a name -- the reserved words `self`, `super`, `true`,
+  `false` and `nil` included -- and after a unary message's selector,
+  `Box[Integer] new`, `self foo[Integer]`
+  ([`syntax.primary`](#r-syntax.primary),
+  [`syntax.precedence`](#r-syntax.precedence)).
+
+Type arguments after any other primary -- a number, a string, a
+symbol, a tuple, a pattern, a block, a parenthesized expression,
+`(Box)[Integer]`, `3[E]` -- and a type after
+a unary pattern's selector, `run <Integer> = ( ^1 )`, are refused.
+
+```text
+returnType → "^" type
+```
+
+r[syntax.type]
+A type is `<`, a type expression and `>`. A type expression is a type
+term, optionally followed by `|`, `;` or `/` and a type expression, so
+`<A | B | C>` is `A` and the type expression `B | C`. A type term is a
+type factor followed by any number of type primaries, each applied to
+what comes before it: `<JS Array[String]>` is the factor `JS` and the
+primary `Array[String]`. A type factor is a type primary; a block type,
+`[`, then either argument types -- each `:` and a type term -- with
+optionally `|` and a result type, or an optional result type alone, and
+`]`: `<[:A :B | R]>`, `<[R]>`, `<[]>`; a tuple type, `{`, type
+expressions separated by single dots, none after the last, and `}`:
+`<{A. B}>`, `<{}>`; or a type expression in parentheses. A type primary
+is a name and optional type arguments, `[`, type expressions separated
+by `,`, and `]`: `<List[E]>`, `<Map[K, V]>`. The `,`, `/` and `|` are
+the binary selector tokens and the punctuation spelled so
+([`lex.binary-selector`](lexical-structure.md#r-lex.binary-selector),
+[`lex.punctuation`](lexical-structure.md#r-lex.punctuation)). Nothing
+else stands inside a type: `<Foo <: Bar>` and `<List<E>>` are refused.
+Where a type's `>` touches the characters after it, `<Integer>=`,
+[`syntax.closing-angle`](#r-syntax.closing-angle) reads it.
+
+```text
+type → "<" typeExpr ">"
+typeExpr → typeTerm [("|" | ";" | "/") typeExpr]
+typeTerm → typeFactor typePrimary*
+typeFactor → typePrimary | blockType | tupleType | "(" typeExpr ")"
+typePrimary → name [typeArguments]
+typeArguments → "[" typeExpr ("," typeExpr)* "]"
+tupleType → "{" [typeExpr ("." typeExpr)*] "}"
+blockType → "[" (nonEmptyBlockArgList | [blockReturnType]) "]"
+nonEmptyBlockArgList → blockArgType+ ["|" blockReturnType]
+blockArgType → ":" typeTerm
+blockReturnType → typeExpr
+```
 
 r[syntax.type-parameters]
-A class's type parameters are written either as Bracha §6 writes them,
-`class Map <[K, V]> new: capacity <Integer>`, or as Bracha's canonical
-grammar does, `class List[E]`. Both are type annotations
-([`syntax.type-annotation`](#r-syntax.type-annotation)).
+A class's type parameters take one of two forms. Bracha §6's is `<`,
+`[`, names separated by `,`, `]` and `>`: `class Map <[K, V]> new:
+capacity <Integer>`. Bracha's canonical grammar's is `[`, type
+parameters separated by `,`, and `]`, each a name optionally followed by
+`<:` -- the mixin operator's token
+([`lex.punctuation`](lexical-structure.md#r-lex.punctuation)) -- and a
+bound: `class List[E]`, `class Sorted[E <: Comparable] = ( ) ( )`. A
+class takes one form at most: `class M <[K]>[E] = ( ) ( )` is refused.
+A unary message pattern's selector may be followed by type parameters,
+`[`, names separated by `,`, and `]`, which take no bound:
+`echo[R] ^<R> = ( ^self )`, while `echo[R <: Object] = ( ^self )` is
+refused.
+
+```text
+classTypeParameters → "<" "[" name ("," name)* "]" ">" | typeParameterDecl
+typeParameterDecl → "[" typeParameter ("," typeParameter)* "]"
+typeParameter → name ["<:" typeExpr]
+selectorTypeParameters → "[" name ("," name)* "]"
+```
+
+r[syntax.where-clause]
+A where clause, after a message pattern and its return type, is the
+word `where`, `{`, entries separated by `,`, and `}`. An entry is a
+name, optionally `<:` and a bound, `::` and an inference expression:
+`where { E :: returnType of (at: message of (arg 1)) }`. The `::` is two
+`:` tokens, the second touching the first, which the lexer reads apart
+([`lex.punctuation`](lexical-structure.md#r-lex.punctuation)); a name
+the `::` touches is read by the lexer as a setter keyword
+([`lex.setter-keyword`](lexical-structure.md#r-lex.setter-keyword)),
+so a setter keyword stands for the name it spells and the `::`: an
+entry without a bound may be a setter keyword and an inference
+expression, `where { R:: receiverType }`, and a bound whose last type
+primary is a name the `::` touches ends in that setter keyword,
+`where { E <: B:: arg 1 }`, `where { E <: A | JS B:: arg 1 }`. This is
+no split of a token ([`syntax.closing-angle`](#r-syntax.closing-angle)
+names the one place a token is split): the productions take the setter
+keyword as it is. An inference expression is a message selector --
+keywords, a binary operator or a unary selector, `receiverType`,
+`returnType` and `arg` among them -- `message`, `of` and an inference
+expression in parentheses; `arg` and a number, optionally `of` and an
+inference expression in parentheses; `receiverType`; or `returnType`,
+`of` and an inference expression in parentheses. The message form is
+tried first, so that every selector may stand in it:
+`where { R:: receiverType message of (arg 1) }`. The words `where`, `arg`, `of`,
+`receiverType`, `returnType` and `message` are identifiers taken by
+their text, as `lazy` is
+([`syntax.lazy-slot`](#r-syntax.lazy-slot)). Nothing else stands in a
+where clause: `where { E <: Object :: nil }` is refused.
+
+```text
+whereClause → "where" "{" whereClauseEntry ("," whereClauseEntry)* "}"
+whereClauseEntry → name ["<:" typeExpr] ":" ":" inferenceExpr
+                 | setterKeyword inferenceExpr
+                 | name "<:" setterBound inferenceExpr
+setterBound → setterTerm | typeTerm ("|" | ";" | "/") setterBound
+setterTerm → setterKeyword | typeFactor typePrimary* setterKeyword
+inferenceExpr → messageInferenceExpr
+              | argInferenceExpr
+              | receiverTypeInferenceExpr
+              | returnTypeInferenceExpr
+argInferenceExpr → "arg" number ["of" "(" inferenceExpr ")"]
+receiverTypeInferenceExpr → "receiverType"
+returnTypeInferenceExpr → "returnType" "of" "(" inferenceExpr ")"
+messageInferenceExpr → messageSelector "message" "of" "(" inferenceExpr ")"
+messageSelector → keyword+ | binaryOperator | unarySelector
+```
+
+r[syntax.generic-keyword]
+The first keyword of a keyword message or a keyword message pattern may
+carry type arguments: a name, type arguments and `:`, `self
+make[Integer]: 3`, `pick[T]: x <T> or: y <T> ^<T> = ( ^x )`. The lexer
+reads such a keyword as a name, the type arguments' tokens and the
+punctuation `:`
+([`lex.keyword`](lexical-structure.md#r-lex.keyword)). The generic form
+is tried before the plain keyword message and pattern
+([`syntax.precedence`](#r-syntax.precedence),
+[`syntax.message-pattern`](#r-syntax.message-pattern)), and a unary
+message is not taken where a `:` follows it, so `self make[Integer]: 3`
+is one keyword message, not the unary `make[Integer]`. Its arguments
+and parameters are those of the plain forms.
+
+```text
+genericKeyword → name typeArguments ":"
+genericKeywordMessage → ["<-:"] genericKeyword keywordArgument (keyword keywordArgument)*
+genericKeywordPattern → genericKeyword parameter (keyword parameter)*
+keywordArgument → primary unaryMessage* binaryMessage*
+```
+
+r[syntax.closing-angle]
+Where a `>` closes a type ([`syntax.type`](#r-syntax.type)), a class's
+type parameters in Bracha §6's form
+([`syntax.type-parameters`](#r-syntax.type-parameters)) or a pattern
+literal ([`syntax.pattern`](#r-syntax.pattern)), a binary selector that
+begins with `>` is read as that `>` followed by the tokens the lexical
+rules read from the rest of its characters, which a closing `>` further
+out may split again. So `| count <Integer>| … |` closes the slot section
+with the `|` after the type, `[:count <Integer>| count]` ends the block's
+parameters, `| count <Integer>= 1. |` initializes the slot, `|| a <A>||`
+ends the simultaneous section with the `||`, `run ^<Integer>= ( ^1 )`
+reads the method's `=`, and `<x: <y: 1>>` and `<x: <y: <z: 1>>>` close
+each pattern with one `>`. Nowhere else is a binary selector split:
+`a >| b` and `a >= b` send `>|` and `>=`. Bracha's canonical grammar,
+read over characters, takes `>` there as one character
+(`NewspeakGrammar.ns`, `rangleBracket`), as the Java Language
+Specification reduces `>>` to `>` where a type argument list closes
+(JLS §3.2).
 
 ## Metadata
 
@@ -336,9 +522,9 @@ a keyword message is a primary with its unary and binary messages.
 messages → unaryMessage+ binaryMessage* [keywordMessage] [cascade]
          | binaryMessage+ [keywordMessage] [cascade]
          | keywordMessage [cascade]
-unaryMessage → ["<-:"] unarySelector [typeArguments]
+unaryMessage → ["<-:"] unarySelector [typeArguments] !":"
 binaryMessage → ["<-:"] binaryOperator primary unaryMessage*
-keywordMessage → ["<-:"] (keyword primary unaryMessage* binaryMessage*)+
+keywordMessage → genericKeywordMessage | ["<-:"] (keyword primary unaryMessage* binaryMessage*)+
 ```
 
 r[syntax.binary-operator]
@@ -379,18 +565,25 @@ r[syntax.primary]
 A primary is a name, a literal, a block, a parenthesized expression,
 `self`, `super` with its message, or an outer send. A parenthesized
 expression is `(`, an expression and `)`; parentheses change grouping and
-nothing else. Every primary may be followed by type arguments,
-`Box[Integer] new`, `(Box)[Integer]`, which have no meaning
-([`syntax.type-annotation`](#r-syntax.type-annotation)).
+nothing else. Type arguments, which have no meaning
+([`syntax.type-annotation`](#r-syntax.type-annotation)), may follow
+every word Bracha's canonical grammar reads as a name there
+(`NewspeakGrammar.ns`, `TypedNS3Grammar`, `slotName`), the reserved
+words included: a name, `Box[Integer] new`, `self[T]`, `true[T]`,
+`false[T]`, `nil[T]`, and `super` before its message, `super[T] foo`;
+the class an outer send names takes them as a unary message's selector
+does, `outer Bank[T] balance`
+([`syntax.outer.send`](#r-syntax.outer.send)). No other primary takes
+them: `(Box)[Integer]` and `3[E]` are refused.
 
 ```text
-primary → (name
-          | literal
-          | block
-          | "(" expression ")"
-          | "self"
-          | "super" message
-          | outerSend) [typeArguments]
+primary → name [typeArguments]
+        | ("self" | "true" | "false" | "nil") [typeArguments]
+        | literal
+        | block
+        | "(" expression ")"
+        | "super" [typeArguments] message
+        | outerSend
 literal → number | string | symbol | tuple | pattern | "true" | "false" | "nil"
 ```
 
@@ -418,7 +611,7 @@ would send its message to: `outer Bank` alone answers the enclosing
 appendix.
 
 ```text
-outerSend → "outer" name [message]
+outerSend → "outer" name [typeArguments] [message]
 ```
 
 ## Literals
@@ -463,8 +656,8 @@ a symbol, a string or a tuple -- or one or more keywords each with an
 optional value, `_`, a literal, `?` and a name, or a nested pattern; a
 keyword's value may be left out before `>` and before the next keyword,
 `<x:>`, `<x: y: 1>`.
-`<x: <y: 1>>` closes two patterns with the one token `>>`, which the
-parser reads as two `>`. A pattern none of these forms is refused,
+`<x: <y: 1>>` closes two patterns with the one token `>>`, read as two
+`>` ([`syntax.closing-angle`](#r-syntax.closing-angle)). A pattern none of these forms is refused,
 ``expected `_`, a literal or a keyword in a pattern (§5.1.9)``. What a
 pattern literal evaluates to is the semantics' to say
 ([Semantics](semantics.md)).

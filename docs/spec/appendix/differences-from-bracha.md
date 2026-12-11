@@ -94,6 +94,62 @@ own that answers `self`. Decided with the user on 2026-09-27 and adopted
 on 2026-11-23 (`docs/design/dispatch.md`, "Shapes the resolver must
 recognize").
 
+## A class declaration's second reading is a condition
+
+**Bracha §6:** `classDeclaration` is two alternatives, one with the
+primary factory's message pattern and one with `empty` in its place,
+and Bracha's canonical grammar, a parsing expression grammar, tries the
+one with a message pattern first and the other only where it fails
+(`NewspeakGrammar.ns`, `classDecl`, whose comment says why
+`messagePattern opt` would not do).
+**This book:** the same two alternatives, the condition stated outright:
+the one without a message pattern derives a declaration only where the
+one with a message pattern derives none from the same tokens, so
+`class Pair = other = Object new () ()` has the factory `=` and
+`class A = p = S foo bar () ()` the superclass `p` sent `=`
+([`syntax.class-declaration`](../language/grammar.md#r-syntax.class-declaration)).
+**Why:** the book's grammar is to be a declarative one, the formal model
+proving that the parsing expression grammar recognizes the same texts;
+an ordered choice that matters is then a condition the declarative
+grammar states, and the language stays Bracha's. Decided with the user
+on 2026-12-11 (`docs/design/formal-model.md`, "When they disagree",
+decision 25; "The book", decision 9).
+
+## A class's type parameters take two forms
+
+**Bracha §6:** `typeParameterDecl → langleBracket lbracket identifier
+(comma identifier)* rbracket rangleBracket`, as in `class Map <[K, V]>
+new: capacity <Integer>`.
+**This book:** that form and the form of Bracha's canonical grammar,
+`[`, type parameters each with an optional bound after `<:`, and `]`,
+as in `class List[E <: Object]`; a class takes one of them at most
+([`syntax.type-parameters`](../language/grammar.md#r-syntax.type-parameters)).
+**Why:** the specification writes the first form, so the canonical
+grammar does not displace it, and the canonical grammar
+(`NewspeakGrammar.ns`, `TypedNS3Grammar`, `typeParameterDecl`), whose
+type productions this book takes where the specification has none,
+writes the second; both are Bracha's. Decided with the user on
+2026-12-11 (`docs/design/formal-model.md`, "Type annotations follow the
+canonical type grammar", decision 26).
+
+## Every selector stands in a where clause's message form
+
+**Bracha's canonical grammar:** `inferenceExpr = argInferenceExpr |
+receiverTypeInferenceExpr | returnTypeInferenceExpr |
+messageInferenceExpr` (`NewspeakGrammar.ns`, `TypedNS3Grammar`), an
+ordered choice, so in `where { R:: receiverType message of (arg 1) }`
+the bare `receiverType` is taken, the entry then fails at `message`, and
+the clause is refused, though `receiverType` is a unary selector the
+message form takes.
+**This book:** the message form is tried first, so every selector,
+`receiverType` included, stands in it and that clause is accepted
+([`syntax.where-clause`](../language/grammar.md#r-syntax.where-clause)).
+**Why:** the refusal is an artefact of the choice's order, not a rule
+anyone wrote, and a declarative grammar would have to state it as a
+condition of its own. Decided with the user on 2026-12-11
+(`docs/design/formal-model.md`, "Type annotations follow the canonical
+type grammar", decision 32).
+
 ## A non-integral literal is a binary float
 
 **Bracha §5.1.1:** "Non-integral numbers denote an object that obeys the

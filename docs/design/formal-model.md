@@ -151,6 +151,30 @@ user that day:
   annotation's `>` touching the character after it (decision 28,
   above).
 
+Writing the grammar into the book raised four more, decided with the
+user the same day:
+
+- **Type arguments follow every name the canonical `slotName` reads**
+  (decision 29): the reserved words included, `self[T]`, `super[T]
+  foo`, `nil[T]`, `true[T]`, `false[T]`, and `outer N[T]` as a unary
+  message with type arguments (`r[syntax.primary]`). Decision 27's "a
+  name" means the canonical grammar's positions, which these are.
+- **A setter keyword ends a where clause's bound without a split**
+  (decision 30): where the bound's last type primary and the `::`
+  stand, a setter keyword token reads as that name and `::`, a
+  production over the book's tokens as the unbounded `R:: receiverType`
+  is, so `where { E <: B:: arg 1 }` is accepted and decision 28's split
+  stays the one split (`r[syntax.where-clause]`).
+- **A generic keyword pattern takes full type arguments** (decision
+  31): its brackets are the canonical `typeArguments`, so
+  `pick[List[T]]: x` is accepted, as the canonical grammar has it
+  (`r[syntax.generic-keyword]`).
+- **Every selector stands in a where clause's message form** (decision
+  32): the message form is tried before the bare `receiverType`, so
+  `where { R:: receiverType message of (arg 1) }` is accepted, where the
+  canonical grammar's order refuses it -- an artefact of ordered choice,
+  not a rule, recorded in the appendix of differences.
+
 **Two trees.** The relation speaks of derivation trees, and unambiguity
 is proved on them. A function proved in Lean maps a derivation tree to
 an abstract syntax -- declarations, sends, cascades, literals, blocks,
