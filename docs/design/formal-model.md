@@ -588,21 +588,35 @@ it departs from Bracha, an entry in the appendix of differences
 The first such question was decided before the batch began (decision
 25, with the user on 2026-12-11): a class declaration whose name an
 `=` follows reads as §6 writes it, two alternatives, the one with a
-message pattern tried over the whole declaration and the one without
-it only where that fails (`NewspeakGrammar.ns`, `classDecl`, whose
-comment says why `messagePattern opt` does not do). `class A = p = S
-() ()` has the factory `= p` and the superclass `S`, while `class A =
-p = S foo bar () ()`, `class A = p = 3 () ()` and `class A = p = (S)
-() ()` -- which `ns-syntax`'s local look-ahead refuses -- have the
-superclass `p` sent `=` with one argument, a unary expression, as
-Bracha's grammar reads them, `superclassClause` holding at most one
-message as a production there. The declarative grammar states it as a
-condition on the reading without a message pattern: the tokens are not
-derived with one. The book's `[messagePattern]`, which as a PEG never
-retried without it and so contradicted its own prose, becomes the two
-alternatives. Refusing the three left a deviation from §6 for their
-rarity, and refusing every declaration both readings derive refused
-`class Pair = other = Object new () ()`, which §6 allows.
+message pattern tried over the whole declaration, its class body
+included, and the one without it only where that fails
+(`NewspeakGrammar.ns`, `classDecl`, whose comment says why
+`messagePattern opt` does not do). `class A = p = S () ()` has the
+factory `= p` and the superclass `S`, while `class A = p = S foo bar ()
+()`, `class A = p = 3 () ()` and `class A = p = (S) foo () ()` -- which
+`ns-syntax`'s local look-ahead refused -- have the superclass `p` sent
+`=` with one argument, a unary expression, as Bracha's grammar reads
+them, `superclassClause` holding at most one message as a production
+there. Where the alternative with a message pattern matches, it is
+kept, whatever follows the declaration: `class A = p = (S) () ()` is
+the factory `= p` and the header `(S)` followed by a `()` that nothing
+may begin, and is refused, as Bracha's grammar refuses it. The
+declarative grammar states it as a condition on the reading without a
+message pattern: no declaration with one is derived from any prefix of
+the tokens from the declaration's `class` on. The book's
+`[messagePattern]`, which as a PEG never retried without it and so
+contradicted its own prose, becomes the two alternatives. Refusing the
+three left a deviation from §6 for their rarity, and refusing every
+declaration both readings derive refused `class Pair = other = Object
+new () ()`, which §6 allows. The user confirmed on 2026-12-11 that the
+commit is kept as Bracha's PEG has it, over a declarative reading of
+the whole declaration, which accepts `class A = p = (S) () ()`, and
+over a bounded rule that commits to the message pattern wherever its
+header reaches a class body, which refuses `class A = p = (S) foo ()
+()`. `ns-syntax` tries the reading with a message pattern
+speculatively and keeps the reading each declaration takes by its
+position, so that a nest of such declarations is not read both ways
+again at every level ([frontend.md](frontend.md), "Grammar").
 
 ## The book
 

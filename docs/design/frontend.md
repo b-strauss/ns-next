@@ -129,8 +129,24 @@ The productions, and what the parser does with each:
 - `classDeclaration` (§6, `r[syntax.class-declaration]`): `class`, a name,
   an optional `typeParameterDecl` (`<[K, V]>`, kept and ignored, "What is
   kept but ignored, and what a reprint drops"), then the factory's
-  `messagePattern` and `=`, or `=` alone -- tried in that order, so
-  `class Pair = other = Object new () ()` has the binary factory `=`.
+  `messagePattern` and `=`, or `=` alone -- tried in that order, the
+  first over the whole declaration, its class body included, and kept
+  wherever it matches, so `class Pair = other = Object new () ()` has the
+  binary factory `=`, `class A = p = S foo bar () ()` and `class A = p =
+  (S) foo () ()` the superclass `p` sent `=`, and `class A = p = (S) ()
+  ()` is refused, its first reading ending before the last `()`
+  (`formal-model.md`, decision 25). Only an `=` and a name after the
+  class's name begin both readings: `Parser::parse_class_read_both_ways`
+  checks first that the reading with a factory gets past its header
+  cleanly to a `(` or a `<:` -- `class C = Object new ( … ) ( … )` is
+  read once --, then parses that reading speculatively, under a
+  checkpoint whose restore undoes every token split, and the other
+  where it fails; where both fail, the first's error is reported unless
+  the second's first error stands further on. The reading each
+  declaration takes is kept by the offset of its `=`, the innermost
+  recovery bound and the depth (`Parser::class_readings`), so a nest of
+  such declarations that each fail is not read both ways again at every
+  level above it, which took work exponential in its depth.
 - `inheritanceClause → [inheritancePrefix] unarySelector [message]` (§6.1,
   `r[syntax.inheritance-clause]`): a prefix (`outer N`, `self` or `super`),
   the receiver, and at most one message -- unary, binary or keyword, whose

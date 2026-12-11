@@ -358,8 +358,16 @@ impl<'a> Parser<'a> {
                 },
                 span: crate::span::Span::new(start + 1, token.span.end),
             };
-            self.tokens[self.position] = rest;
-            return Some(crate::span::Span::new(start, start + 1));
+            // A split like every other change to the tokens, so that a
+            // restore puts the run back for a reading that parses it anew.
+            self.split_current(
+                crate::token::Token {
+                    kind: TokenKind::GreaterThan,
+                    span: crate::span::Span::new(start, start + 1),
+                },
+                vec![rest],
+            );
+            return Some(self.bump().span);
         }
         self.expect(TokenKind::GreaterThan);
         None

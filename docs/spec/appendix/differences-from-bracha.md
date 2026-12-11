@@ -112,9 +112,10 @@ one with a message pattern first and the other only where it fails
 `messagePattern opt` would not do).
 **This book:** the same two alternatives, the condition stated outright:
 the one without a message pattern derives a declaration only where the
-one with a message pattern derives none from the same tokens, so
-`class Pair = other = Object new () ()` has the factory `=` and
-`class A = p = S foo bar () ()` the superclass `p` sent `=`
+one with a message pattern derives none from any prefix of the same
+tokens, so `class Pair = other = Object new () ()` has the factory `=`,
+`class A = p = S foo bar () ()` the superclass `p` sent `=`, and
+`class A = p = (S) () ()` is refused, as Bracha's grammar refuses it
 ([`syntax.class-declaration`](../language/grammar.md#r-syntax.class-declaration)).
 **Why:** the book's grammar is to be a declarative one, the formal model
 proving that the parsing expression grammar recognizes the same texts;

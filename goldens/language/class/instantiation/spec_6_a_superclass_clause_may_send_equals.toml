@@ -1,0 +1,9 @@
+rules = ["syntax.class-declaration", "syntax.peg", "semantics.superclass.clause", "semantics.instantiation.factory"]
+stdout = '''
+the superclass clause of class A did not evaluate to a class object
+the superclass clause of class B did not evaluate to a class object
+the superclass clause of class C did not evaluate to a class object
+S foo bar
+3
+true
+'''

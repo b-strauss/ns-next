@@ -14,6 +14,16 @@ pub(crate) struct PatternTypes {
     pub(crate) where_clause: Option<WhereClause>,
 }
 
+/// What a class declaration holds before its factory or its `=`, parsed
+/// once and handed to each reading of the rest.
+#[derive(Clone)]
+struct ClassHead {
+    start: crate::span::Span,
+    access: Option<AccessModifier>,
+    name: Identifier,
+    type_parameters: Option<TypeParameters>,
+}
+
 impl<'a> Parser<'a> {
     /// `codeBody → [temporaries] statements` (§5.1.8, and §7.2 for the return), where
     /// `statements → returnStatement | statementSequence | empty`,
@@ -541,19 +551,6 @@ impl<'a> Parser<'a> {
         )
     }
 
-    /// Whether the cursor is at a binary factory pattern whose selector is
-    /// `=`, followed by the header's own `=`.
-    fn at_binary_equals_factory(&mut self) -> bool {
-        if !self.at_binary_selector_pattern() {
-            return false;
-        }
-        let checkpoint = self.checkpoint();
-        let _ = self.parse_message_pattern();
-        let matched = self.at_kind(TokenKind::Equals);
-        self.restore(checkpoint);
-        matched
-    }
-
     /// `returnType → "^" type` (`r[syntax.type-annotation]`), kept without
     /// its caret: `storageKey ^<String> = (...)`. A bare `^` with no `<`
     /// after it is left in place (it is then a syntax error the caller
@@ -879,16 +876,121 @@ impl<'a> Parser<'a> {
         // or the canonical grammar's `class List[E <: Object] ...`
         // (`r[syntax.type-parameters]`).
         let type_parameters = self.take_class_type_parameters();
+        let head = ClassHead {
+            start,
+            access,
+            name,
+            type_parameters,
+        };
         // §6's two alternatives, `messagePattern equalSign ...` before
-        // `empty equalSign ...`: an `=` here is the factory's binary selector
-        // when a parameter and another `=` follow it (`class Pair = other =
-        // Object new () ()`), and otherwise the one that ends the header.
-        let (factory, factory_types) =
-            if self.at_kind(TokenKind::Equals) && !self.at_binary_equals_factory() {
-                (None, PatternTypes::default())
-            } else {
-                self.parse_message_pattern()
-            };
+        // `empty equalSign ...`. Only an `=` and a name after the class's
+        // name begin both; any other token begins one of them at most.
+        if self.at_kind(TokenKind::Equals) && self.at_binary_selector_pattern() {
+            self.parse_class_read_both_ways(head)
+        } else {
+            let with_factory = !self.at_kind(TokenKind::Equals);
+            self.parse_class_declaration_rest(head, with_factory)
+        }
+    }
+
+    /// A class declaration both of §6's alternatives begin, `class A = p =
+    /// ...`, read as Bracha's parsing expression grammar reads it
+    /// (`r[syntax.peg]`, `r[syntax.class-declaration]`): the alternative
+    /// with a message pattern is tried over the whole declaration, its
+    /// class body included, and committed to where it derives one, whatever
+    /// follows -- `class A = p = (S) () ()` is the factory `= p`, the header
+    /// `(S)`, and a `()` no member begins --; the one without only where
+    /// it derives none, `class A = p = (S) foo () ()` the superclass `p`
+    /// sent `=` with `(S) foo`. Where neither derives one, the error is
+    /// the first alternative's, as Bracha's grammar would give it, unless
+    /// the second's first error stands further on: it then names what the
+    /// text is more likely to have meant. The reading chosen is kept
+    /// (`Parser::class_readings`), so that a nest of such declarations is
+    /// not parsed again at each level of it.
+    fn parse_class_read_both_ways(&mut self, head: ClassHead) -> ClassDeclaration {
+        let start = self.current().span.start;
+        let bound = self
+            .bounds
+            .iter()
+            .map(|bound| bound.start)
+            .filter(|bound| *bound > start)
+            .min()
+            .unwrap_or(u32::MAX);
+        let key = (start, bound, self.depth);
+        if let Some(with_factory) = self.class_readings.get(&key).copied() {
+            return self.parse_class_declaration_rest(head, with_factory);
+        }
+        if !self.factory_reading_reaches_a_body() {
+            return self.parse_class_declaration_rest(head, false);
+        }
+        let checkpoint = self.checkpoint();
+        let with_factory = self.parse_class_declaration_rest(head.clone(), true);
+        let (with_factory, declaration) = match self.first_error_since(checkpoint) {
+            None => (true, with_factory),
+            Some(factory_error) => {
+                self.restore(checkpoint);
+                let without_factory = self.parse_class_declaration_rest(head.clone(), false);
+                match self.first_error_since(checkpoint) {
+                    Some(error) if error <= factory_error => {
+                        self.restore(checkpoint);
+                        (true, self.parse_class_declaration_rest(head, true))
+                    }
+                    _ => (false, without_factory),
+                }
+            }
+        };
+        self.class_readings.insert(key, with_factory);
+        declaration
+    }
+
+    /// Whether the reading with a factory gets past its header cleanly: the
+    /// message pattern, the `=`, and the superclass clause if any, up to
+    /// the class body's `(` or a mixin application's `<:`. Where it does
+    /// not, the reading derives no declaration, and nothing of its body is
+    /// parsed: `class C = Object new ( ... ) ( ... )`, whose `= Object`
+    /// could begin a factory, is read once, without one. Nothing is kept.
+    fn factory_reading_reaches_a_body(&mut self) -> bool {
+        let checkpoint = self.checkpoint();
+        let _ = self.parse_message_pattern();
+        let reaches = self.first_error_since(checkpoint).is_none()
+            && self.eat(TokenKind::Equals)
+            && (self.at_kind(TokenKind::LeftParenthesis)
+                || (self.parse_superclass_clause().is_some()
+                    && self.first_error_since(checkpoint).is_none()
+                    && (self.at_kind(TokenKind::LeftParenthesis)
+                        || self.at_kind(TokenKind::MixinOperator))));
+        self.restore(checkpoint);
+        reaches
+    }
+
+    /// Where the first error pushed since `checkpoint` starts, if any.
+    fn first_error_since(&self, checkpoint: super::Checkpoint) -> Option<u32> {
+        self.diagnostics[checkpoint.diagnostics..]
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)
+            .map(|diagnostic| diagnostic.span.start)
+            .next()
+    }
+
+    /// A class declaration after its name and type parameters, read with a
+    /// factory's message pattern or without one: the factory, the `=`, the
+    /// superclass clause, the mixin applications and the class body.
+    fn parse_class_declaration_rest(
+        &mut self,
+        head: ClassHead,
+        with_factory: bool,
+    ) -> ClassDeclaration {
+        let ClassHead {
+            start,
+            access,
+            name,
+            type_parameters,
+        } = head;
+        let (factory, factory_types) = if with_factory {
+            self.parse_message_pattern()
+        } else {
+            (None, PatternTypes::default())
+        };
         self.expect(TokenKind::Equals);
         let superclass = if self.at_kind(TokenKind::LeftParenthesis) {
             None
@@ -1633,7 +1735,7 @@ fn closes_an_opened_block_or_tuple(
 /// stands between the member and the closer that decides it.
 pub(super) struct FreeClosers {
     /// Each token's start. A query names its token by offset: splitting a
-    /// negative number or a run of `>` inserts or shortens tokens after the
+    /// negative number or a run of `>` inserts tokens after the
     /// table is built, but never a bracket.
     starts: Vec<u32>,
     kinds: Vec<TokenKind>,
@@ -3577,6 +3679,104 @@ mod specification_tests {
         );
     }
 
+    /// The class nested in `member`'s module, the first member of its root.
+    fn nested_class(member: &str) -> ClassDeclaration {
+        let module = parse_member(member).unwrap_or_else(|errors| panic!("{member}: {errors:?}"));
+        module
+            .root_class
+            .instance_side
+            .members
+            .into_iter()
+            .find_map(|member| match member {
+                Member::Class(class) => Some(*class),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{member}: no class"))
+    }
+
+    /// §6's two alternatives as Bracha's parsing expression grammar reads
+    /// them: the one with a message pattern is tried over the whole
+    /// declaration, its class body included, and committed to where it
+    /// derives a declaration, whatever follows it; the one without only
+    /// where it derives none.
+    // spec: syntax.class-declaration
+    // spec: syntax.peg
+    #[test]
+    fn a_class_without_a_factory_is_read_only_where_the_one_with_a_factory_fails() {
+        for (member, argument) in [
+            ("class A = p = S foo bar () ()", "S foo bar"),
+            ("class A = p = 3 () ()", "3"),
+            ("class A = p = (S) foo () ()", "(S) foo"),
+            ("class A = p = (S) (| x |) ()", "(S)"),
+            // The run `>>` the reading with a factory split is put back for
+            // the other, which splits it again.
+            ("class A = p = (<x: <y: 1>>) foo () ()", "(<x: <y: 1>>) foo"),
+        ] {
+            let class = nested_class(member);
+            assert!(class.factory.is_none(), "{member}: {:?}", class.factory);
+            let clause = class.superclass.expect("a superclass clause");
+            assert_eq!(clause.receiver.name, "p", "{member}");
+            let [message] = clause.messages.as_slice() else {
+                panic!("{member}: {:?}", clause.messages);
+            };
+            assert_eq!(
+                message.selector,
+                Selector::Binary("=".to_string()),
+                "{member}"
+            );
+            let [sent] = message.arguments.as_slice() else {
+                panic!("{member}: {:?}", message.arguments);
+            };
+            let span = super::super::expression::expression_span(sent);
+            let source = format!("class Root = Object new () (\n  {member}\n) : ()\n");
+            let _ = source;
+            assert_eq!((span.end - span.start) as usize, argument.len(), "{member}");
+        }
+        // The reading with a factory derives `class A = p = (S) ()`, its
+        // header `(S)`; it is committed to, and the `()` after it is no
+        // member.
+        refused("class A = p = (S) () ()");
+        let class = nested_class("class A = p = (S) ()");
+        assert!(matches!(
+            &class.factory,
+            Some(MessagePattern::Binary { selector, parameter })
+                if selector.name == "=" && parameter.name.name == "p"
+        ));
+        assert!(class.superclass.is_none());
+        assert_eq!(class.instance_side.initializer_expressions.len(), 1);
+        let class = nested_class("class Pair = other = Object new () ()");
+        assert!(class.factory.is_some());
+        assert_eq!(
+            class.superclass.map(|clause| clause.receiver.name),
+            Some("Object".to_string())
+        );
+    }
+
+    /// Where neither reading derives the declaration, the error is the
+    /// reading with a factory's, as the alternative Bracha's grammar tries
+    /// first gives it, unless the reading without one got further.
+    // spec: syntax.class-declaration
+    #[test]
+    fn a_class_neither_reading_derives_reports_the_furthest_error() {
+        let first_error = |member: &str| {
+            let source = format!(
+                "class Root = Object new () (
+  {member}
+) : ()
+"
+            );
+            let diagnostics = crate::parse(&source).expect_err("refused");
+            let span = diagnostics[0].span;
+            source[span.start as usize..span.end as usize].to_string()
+        };
+        // The reading with a factory fails at `bar`, a second message to
+        // `S`; the other at `+`, a second message to `p`, further on.
+        assert_eq!(first_error("class A = p = S foo bar + 1 () ()"), "+");
+        // The reading with a factory fails at `3`, which is no member; the
+        // other at the empty parentheses before it.
+        assert_eq!(first_error("class A = p = () ( 3 )"), "3");
+    }
+
     /// §6.3.2's `slotDecls → seqSlotDecls | simSlotDecls` in a class header
     /// and in a code body (§5.1.8's `temporaries → slotDecls`) alike: an
     /// empty sequential section may be written `||`, and a simultaneous one
@@ -3746,6 +3946,39 @@ mod recovery_work_tests {
         let (steps, module) = steps_per_token(&source);
         assert!(steps <= STEPS_PER_TOKEN_AT_MOST, "{steps} steps per token");
         assert_eq!(method_names(&module)[0], "run");
+    }
+
+    /// Classes nested 128 deep, each header read both ways: `ending`
+    /// after each class's instance side.
+    fn nested_headers(ending: &str) -> String {
+        let mut source = String::from("class Root = () (\n");
+        for level in 0..128 {
+            source.push_str(&format!("class C{level} = p = () (\n"));
+        }
+        for _ in 0..128 {
+            source.push_str(&format!(") {ending}\n"));
+        }
+        source.push_str(")\n");
+        source
+    }
+
+    /// A class header an `=` and a name follow is read with a factory over
+    /// the whole declaration first, and without one where that fails. The
+    /// reading each declaration keeps is kept by where it starts, so that
+    /// a nest of them, each failing, is not read both ways again at every
+    /// level above: read so, 128 levels took longer than two minutes.
+    // spec: syntax.class-declaration
+    #[test]
+    fn a_nest_of_class_headers_read_both_ways_is_parsed_in_linear_work() {
+        let started = std::time::Instant::now();
+        for ending in ["", ": x"] {
+            let source = nested_headers(ending);
+            let (steps, _) = steps_per_token(&source);
+            assert!(steps <= STEPS_PER_TOKEN_AT_MOST, "{steps} steps per token");
+            assert_eq!(crate::parse(&source).is_ok(), ending.is_empty());
+            let _ = crate::parse_for_editor(&source);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     /// The walk `inside_block_or_tuple` once took token by token over the

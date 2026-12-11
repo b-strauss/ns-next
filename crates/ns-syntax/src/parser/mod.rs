@@ -70,6 +70,17 @@ pub struct Parser<'a> {
     /// wrong. Each statement of a run of half-typed members asks again for
     /// the members after it.
     member_ends: std::collections::HashMap<(u32, u32), Option<u32>>,
+    /// Whether a class declaration whose name an `=` and a name follow
+    /// was read with a message pattern (`parse_class_declaration`), keyed
+    /// by the offset of that `=`, the innermost bound after it and the
+    /// depth it was parsed at -- all its parse depends on but the budget,
+    /// which only a recovery spends and which a later reading has less of:
+    /// the reading chosen with more is kept, a parse never worse for it.
+    /// Each reading is tried at most once per key, so a nest of such
+    /// declarations that each fail with a factory is parsed again only for
+    /// the reading each level keeps, not anew for every reading of every
+    /// level above it, which took work exponential in the nest's depth.
+    class_readings: std::collections::HashMap<(u32, u32, u32), bool>,
     /// How many times [`Parser::enter`] refused to go deeper: an answer
     /// the depth guard cut short depends on the depth it was asked at, so
     /// `member_ends` does not keep it.
@@ -108,8 +119,9 @@ pub(crate) struct Checkpoint {
 }
 
 /// A token the parser split -- a binary selector into a closing `>` and
-/// the tokens of the rest of its characters, or a negative number into
-/// `-` and the number -- recorded so that `restore` undoes it: the token at
+/// the tokens of the rest of its characters, a pattern literal's run of
+/// `>` into its first and the rest, or a negative number into `-` and the
+/// number -- recorded so that `restore` undoes it: the token at
 /// `index` was `original`, and the `inserted` tokens after it are the
 /// split's. Every change to the token vector is one, so the splits are
 /// undone newest first and each index is exact.
@@ -134,6 +146,7 @@ impl<'a> Parser<'a> {
             recovering: 0,
             free_closers: None,
             member_ends: std::collections::HashMap::new(),
+            class_readings: std::collections::HashMap::new(),
             depth_refusals: 0,
             exclusions: crate::attach::Exclusions::default(),
             pattern_depth: 0,

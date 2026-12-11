@@ -140,16 +140,23 @@ class body, or a superclass clause followed by a class body or by mixin
 applications. As Bracha §6 writes it, these are two alternatives, each
 reaching to the end of the declaration: one with a message pattern and
 one without. The one without a message pattern derives a declaration
-only where the one with a message pattern derives none from the same
-tokens; read as [`syntax.peg`](#r-syntax.peg) reads it, the alternative
-with a message pattern is tried over the whole declaration and the other
-only where it fails. So `class Pair = other = Object new () ()` has the
-binary factory `=` with the parameter `other` and the superclass clause
-`Object new`, while `class A = p = S foo bar () ()`, which the first
-alternative does not derive -- its superclass clause would send `S` two
-messages ([`syntax.inheritance-clause`](#r-syntax.inheritance-clause)) --,
-has the factory `new` and the superclass clause `p = S foo bar`: the
-superclass `p` sent `=` with the argument `S foo bar`. A declaration
+only where the one with a message pattern derives no declaration from
+any prefix of the tokens from the declaration's `class` on: read as
+[`syntax.peg`](#r-syntax.peg) reads it, the alternative with a message
+pattern is tried over the whole declaration, its class body included,
+and where it matches, it is kept, whatever follows. So `class Pair =
+other = Object new () ()` has the binary factory `=` with the parameter
+`other` and the superclass clause `Object new`. `class A = p = S foo bar
+() ()`, which the first alternative does not derive -- its superclass
+clause would send `S` two messages
+([`syntax.inheritance-clause`](#r-syntax.inheritance-clause)) --, has
+the factory `new` and the superclass clause `p = S foo bar`: the
+superclass `p` sent `=` with the argument `S foo bar`; so does `class A
+= p = (S) foo () ()`, whose `(S)` the first alternative takes for the
+class header before `foo` stops it, with the argument `(S) foo`. `class
+A = p = (S) () ()` is refused: the first alternative derives `class A
+= p = (S) ()`, the factory `= p` and the header `(S)`, and the `()`
+after it begins nothing that may follow a declaration. A declaration
 without a message pattern has the factory `new`.
 
 ```text

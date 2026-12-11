@@ -1,0 +1,77 @@
+/// newspeak-spec.pdf 6: classDeclaration tries the alternative with a
+/// message pattern over the whole declaration first, and the one without
+/// it only where that fails. In class A = p = S foo bar () (), the factory
+/// "= p" would leave the superclass clause S foo bar, which sends S two
+/// messages, so the declaration has no message pattern: its superclass is
+/// p, sent "=" with the argument S foo bar. So for p = 3 and p = (S) foo,
+/// where (S) taken for the class header leaves foo before the body. A
+/// superclass clause whose receiver is no class fails when the class is
+/// made (6.1); one whose receiver is a class with the factory "=" makes
+/// it, and the argument reaches that factory.
+class Spec6ASuperclassClauseMaySendEquals = Object new (
+  |
+    p = 'not a class'.
+    S = Source new.
+  |
+) (
+  class Pair = other = Object new (
+    |
+      public held = other.
+    |
+  ) ()
+
+  class Source = Object new () (
+    public foo = (
+      ^self.
+    )
+
+    public bar = (
+      ^'S foo bar'.
+    )
+  )
+
+  class A = p = S foo bar () ()
+
+  class B = p = 3 () ()
+
+  class C = p = (S) foo () ()
+
+  class D = Pair = S foo bar () ()
+
+  class E = Pair = 3 () ()
+
+  class F = Pair = (S) foo () ()
+
+  public main: platform args: arguments = (
+    |
+      transcript = platform transcript.
+    |
+    transcript
+        show: ([
+          A.
+          'made'.
+        ] on: Error do: [:error | error messageText]);
+        newLine.
+    transcript
+        show: ([
+          B.
+          'made'.
+        ] on: Error do: [:error | error messageText]);
+        newLine.
+    transcript
+        show: ([
+          C.
+          'made'.
+        ] on: Error do: [:error | error messageText]);
+        newLine.
+    transcript
+        show: D new held;
+        newLine.
+    transcript
+        show: E new held printString;
+        newLine.
+    transcript
+        show: (F new held == S) printString;
+        newLine.
+  )
+)
