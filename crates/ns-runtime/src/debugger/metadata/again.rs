@@ -650,6 +650,8 @@ impl Pairing<'_> {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
+
     use super::*;
 
     /// The chain carries the dialect of the text it was read from, which
@@ -658,28 +660,19 @@ mod tests {
     #[test]
     fn a_declaration_chain_carries_its_module_s_dialect() {
         let dialect_of = |text: &str| chain_in(text, &[]).map(|chain| chain.dialect);
-        assert_eq!(
-            dialect_of(
-                "NewspeakNext
-class Root = () ()
-"
-            ),
-            Some(ast::Dialect::NewspeakNext)
-        );
-        assert_eq!(
-            dialect_of(
-                "Newspeak3
-class Root = () ()
-"
-            ),
-            Some(ast::Dialect::Newspeak3)
-        );
-        assert_eq!(
-            dialect_of(
-                "class Root = () ()
-"
-            ),
-            Some(ast::Dialect::Newspeak3)
-        );
+        let newspeak_next = indoc! {"
+            NewspeakNext
+            class Root = () ()
+        "};
+        assert_eq!(dialect_of(newspeak_next), Some(ast::Dialect::NewspeakNext));
+        let newspeak3 = indoc! {"
+            Newspeak3
+            class Root = () ()
+        "};
+        assert_eq!(dialect_of(newspeak3), Some(ast::Dialect::Newspeak3));
+        let without_an_id = indoc! {"
+            class Root = () ()
+        "};
+        assert_eq!(dialect_of(without_an_id), Some(ast::Dialect::Newspeak3));
     }
 }

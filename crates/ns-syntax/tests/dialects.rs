@@ -2,7 +2,7 @@
 //! (`docs/spec/language/grammar.md`, "Modules"): Newspeak3 or NewspeakNext,
 //! which derive the same trees until a production says otherwise.
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ns_syntax::ast::{Dialect, Module};
 
 fn parsed(source: &str) -> Module {
@@ -24,16 +24,20 @@ const BODY: &str = indoc! {"
     )
 "};
 
+/// `BODY` after `header`, the module's language id and category.
+fn headed(header: &str) -> String {
+    formatdoc! {"
+        {header}
+        {BODY}"}
+}
+
 // spec: syntax.language-id
 #[test]
 fn no_id_and_newspeak3_select_newspeak3() {
     assert_eq!(parsed(BODY).dialect, Dialect::Newspeak3);
+    assert_eq!(parsed(&headed("Newspeak3")).dialect, Dialect::Newspeak3);
     assert_eq!(
-        parsed(&format!("Newspeak3\n{BODY}")).dialect,
-        Dialect::Newspeak3
-    );
-    assert_eq!(
-        parsed(&format!("Newspeak3\n'Category'\n{BODY}")).dialect,
+        parsed(&headed("Newspeak3 'Category'")).dialect,
         Dialect::Newspeak3
     );
 }
@@ -42,8 +46,8 @@ fn no_id_and_newspeak3_select_newspeak3() {
 // spec: syntax.dialect
 #[test]
 fn newspeak_next_selects_its_dialect_and_derives_what_newspeak3_derives() {
-    let next = parsed(&format!("NewspeakNext\n{BODY}"));
-    let three = parsed(&format!("Newspeak3\n{BODY}"));
+    let next = parsed(&headed("NewspeakNext"));
+    let three = parsed(&headed("Newspeak3"));
     assert_eq!(next.dialect, Dialect::NewspeakNext);
     assert_eq!(
         next.language_id.as_ref().map(|id| id.name.as_str()),
@@ -61,7 +65,7 @@ fn newspeak_next_selects_its_dialect_and_derives_what_newspeak3_derives() {
 #[test]
 fn the_printer_writes_the_language_id_as_written() {
     for id in ["Newspeak3", "NewspeakNext"] {
-        let source = format!("{id}\n{BODY}");
+        let source = headed(id);
         let formatted = ns_syntax::format(&source).expect("formats");
         assert!(formatted.starts_with(&format!("{id}\n")), "{formatted}");
     }
@@ -71,10 +75,32 @@ fn the_printer_writes_the_language_id_as_written() {
 #[test]
 fn an_unknown_language_id_is_refused() {
     for (source, id) in [
-        ("Newspeak2 class Root = () ()\n", "Newspeak2"),
-        ("NewspeakNxt class Root = () ()\n", "NewspeakNxt"),
-        ("class class Root = () ()\n", "class"),
-        ("class\n'T'\nclass Root = () ()\n", "class"),
+        (
+            indoc! {"
+                Newspeak2 class Root = () ()
+            "},
+            "Newspeak2",
+        ),
+        (
+            indoc! {"
+                NewspeakNxt class Root = () ()
+            "},
+            "NewspeakNxt",
+        ),
+        (
+            indoc! {"
+                class class Root = () ()
+            "},
+            "class",
+        ),
+        (
+            indoc! {"
+                class
+                'T'
+                class Root = () ()
+            "},
+            "class",
+        ),
     ] {
         let diagnostics = ns_syntax::parse(source).expect_err(source);
         assert_eq!(
@@ -92,7 +118,9 @@ fn an_unknown_language_id_is_refused() {
 // spec: syntax.language-id.unknown
 #[test]
 fn an_editor_reads_a_module_with_an_unknown_id_as_newspeak3() {
-    let parse = ns_syntax::parse_for_editor("Newspeak2 class Root = () ()\n");
+    let parse = ns_syntax::parse_for_editor(indoc! {"
+        Newspeak2 class Root = () ()
+    "});
     assert_eq!(parse.module.dialect, Dialect::Newspeak3);
     assert_eq!(parse.module.root_class.name.name, "Root");
     assert_eq!(

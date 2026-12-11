@@ -3639,55 +3639,42 @@ mod specification_tests {
                 .language_id
                 .map_or_else(String::new, |identifier| identifier.name)
         };
-        assert_eq!(
-            language_id_of(
-                "class Root = () ()
-"
-            ),
-            ""
-        );
-        assert_eq!(
-            language_id_of(
-                "'T'
-class Root = () ()
-"
-            ),
-            ""
-        );
-        assert_eq!(
-            language_id_of(
-                "class class = () ()
-"
-            ),
-            ""
-        );
-        assert_eq!(
-            language_id_of(
-                "Newspeak3
-class Root = () ()
-"
-            ),
-            "Newspeak3"
-        );
-        assert_eq!(
-            language_id_of(
-                "Newspeak3
-'T'
-class Root = () ()
-"
-            ),
-            "Newspeak3"
-        );
-        for source in [
-            "class class Root = () ()
-",
-            "class
-'T'
-class Root = () ()
-",
-            "public class Root = () ()
-",
-        ] {
+        let without_an_id = indoc::indoc! {"
+            class Root = () ()
+        "};
+        assert_eq!(language_id_of(without_an_id), "");
+        let with_a_category = indoc::indoc! {"
+            'T'
+            class Root = () ()
+        "};
+        assert_eq!(language_id_of(with_a_category), "");
+        let named_class = indoc::indoc! {"
+            class class = () ()
+        "};
+        assert_eq!(language_id_of(named_class), "");
+        let newspeak3 = indoc::indoc! {"
+            Newspeak3
+            class Root = () ()
+        "};
+        assert_eq!(language_id_of(newspeak3), "Newspeak3");
+        let newspeak3_with_a_category = indoc::indoc! {"
+            Newspeak3
+            'T'
+            class Root = () ()
+        "};
+        assert_eq!(language_id_of(newspeak3_with_a_category), "Newspeak3");
+        let class_as_id = indoc::indoc! {"
+            class class Root = () ()
+        "};
+        let class_as_id_with_a_category = indoc::indoc! {"
+            class
+            'T'
+            class Root = () ()
+        "};
+        let public_as_id = indoc::indoc! {"
+            public class Root = () ()
+        "};
+        for source in [class_as_id, class_as_id_with_a_category, public_as_id] {
             let mut parser = Parser::new(source, crate::lex(source).expect("lexes"));
             let module = parser.parse_module();
             let (_, diagnostics) = parser.into_parts();

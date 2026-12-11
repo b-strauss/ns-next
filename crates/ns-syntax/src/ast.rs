@@ -1,4 +1,5 @@
-//! Abstract syntax tree for a Newspeak3 compilation unit.
+//! Abstract syntax tree for a compilation unit of either dialect,
+//! Newspeak3 or NewspeakNext (`Dialect`).
 
 use crate::comment::CommentKind;
 use crate::span::Span;

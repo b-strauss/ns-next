@@ -13008,8 +13008,10 @@ mod evaluation {
         /// read in that module's dialect, which reads it as Newspeak3 does.
         // spec: syntax.dialect
         fn an_evaluation_in_a_newspeak_next_module_reads_a_local(lowering) {
-            let source = format!("NewspeakNext
-    {EVALUATING}");
+            let source = indoc::formatdoc! {"
+                NewspeakNext
+                {EVALUATING}
+            "};
             let (label, answer) = stopped_at(
                 &source,
                 lowering,
