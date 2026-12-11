@@ -297,7 +297,9 @@ jobs:
           - SWITCH
           - NO_JIT
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # About three times the longest run's measured length: COLLECT took
+    # 18 minutes (PR #25), and a slower runner took over 30.
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
