@@ -792,9 +792,13 @@ impl<'a> Parser<'a> {
             self.peek(),
             TokenKind::Public | TokenKind::Protected | TokenKind::Private
         ) {
-            self.push_error(
+            // A condition on the derived tree, as §8.1 states it: the class
+            // declaration below derives the modifier, as Bracha's
+            // `classDecl` does, and is read as it would be without it.
+            self.push_refusal(
                 self.current().span,
                 "a module's class takes no access modifier; only a nested class does (§8.1)",
+                "syntax.module-class-access",
             );
         }
         let root_class = self.parse_class_declaration();
@@ -3803,6 +3807,54 @@ mod specification_tests {
         assert_eq!(
             errors,
             ["`nil` is a reserved word and cannot be a message selector (§4.1)"]
+        );
+    }
+
+    /// The other choices between two readings commit as the class header
+    /// does: a `||` that opens a simultaneous slot section derives one
+    /// whose slot is a reserved word, refused, rather than an empty
+    /// sequential section before a `||` send; a lazy slot whose
+    /// initializer sends a reserved word stays a lazy slot, refused -- a
+    /// side body reports a lazy slot that fails as one, since no method
+    /// begins `lazy x =`, so this outcome is the same either way --; and
+    /// a class header whose factory reading names a parameter `nil`
+    /// keeps that reading, its `()` after the declaration no member.
+    // spec: syntax.slot-section
+    // spec: syntax.lazy-slot
+    // spec: syntax.class-declaration
+    // spec: syntax.reserved-word
+    #[test]
+    fn a_reserved_word_never_steers_a_slot_section_a_lazy_slot_or_a_factory() {
+        let steered: Vec<&str> = [
+            (
+                "probe = ( ^[:x | || nil || x] )",
+                "`nil` is a reserved word and cannot name a slot or a temporary (§4.1)",
+            ),
+            (
+                "m: x = ( || self || x )",
+                "`self` is a reserved word and cannot name a slot or a temporary (§4.1)",
+            ),
+            (
+                "lazy x = 3 nil.",
+                "`nil` is a reserved word and cannot be a message selector (§4.1)",
+            ),
+        ]
+        .into_iter()
+        .filter(|(member, refusal)| parse_member(member) != Err(vec![refusal.to_string()]))
+        .map(|(member, _)| member)
+        .collect();
+        assert!(steered.is_empty(), "read another way: {steered:?}");
+        let member = "class A = p = (S) (foo: nil = (1)) ()";
+        let errors = parse_member(member).map(|_| ()).expect_err(member);
+        assert_eq!(
+            errors[0], "`nil` is a reserved word and cannot name a parameter (§4.1)",
+            "{member}"
+        );
+        assert!(
+            errors[1..]
+                .iter()
+                .any(|error| !error.contains("reserved word")),
+            "{member}, the trailing `()`: {errors:?}"
         );
     }
 

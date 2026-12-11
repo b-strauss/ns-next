@@ -123,9 +123,10 @@ The productions, and what the parser does with each:
 - `compilationUnit → languageId toplevelClass`, `toplevelClass →
   classCategory classDeclaration`, `classCategory → [string]` (§8.1,
   `r[syntax.compilation-unit]`): the language id is optional too ("The
-  module header"), and the module's class takes no access modifier
-  (`r[syntax.module-class-access]`) -- only `nestedClassDecl →
-  [accessModifier] classDeclaration` has one.
+  module header"), and the module's class derives an access modifier, as
+  every `classDecl → accessModifier opt , …` does, which is refused after
+  as a condition on the tree (`r[syntax.module-class-access]`): only a
+  nested class takes one.
 - `classDeclaration` (§6, `r[syntax.class-declaration]`): `class`, a name,
   an optional `typeParameterDecl` (`<[K, V]>`, kept and ignored, "What is
   kept but ignored, and what a reprint drops"), then the factory's
@@ -741,11 +742,16 @@ alternatives begin, a `||` slot section, a lazy slot, a generic keyword
 whether any error was pushed. So `class A = p = nil () ()` keeps its
 factory and is refused for `nil`, and a superclass clause's unary
 message is any name, `Object nil` refused for `nil` rather than as a
-second message. The other refusals are failures to derive, which do
+second message. The module's class's access modifier is the other
+side condition (`r[syntax.module-class-access]`): `parse_module` refuses
+it before the class declaration, which derives the modifier and is
+parsed as it would be without the refusal, and no choice of a reading
+encloses it. The other refusals are failures to derive, which do
 steer: the radix and digit checks, `but not` predicates on terminals;
 decision 27's type refusals, forms the canonical type grammar does not
-derive; the cascade's and the implicit keyword send's, which the book's
-`messages` and `sendExpression` productions do not derive; the
+derive; the cascade's and the implicit keyword send's, which neither
+Bracha's `msgCascade` and `sendExpression` nor the book's `messages`
+and `sendExpression` derive; the
 inheritance clause's one message, a production (decision 25); and the
 nesting limit, where the parser stops deriving.
 

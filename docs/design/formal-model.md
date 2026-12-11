@@ -103,12 +103,21 @@ Verbatim++ (CPP 2022) (decision 3).
 
 **Side conditions by kind**, as ECMA-262 states its own: the token-local
 ones -- a radix's validity, `lazy` and `where` by their text -- as "but
-not" predicates on terminals; the context-dependent ones -- no access
-modifier on a module's class, no cascade of an implicit keyword send, a
-cascade's primary and message -- and a reserved word where a name
-stands as a well-formedness relation over the tree (decision 4). At
-most one message in an inheritance clause is a production (decision
-25). The reserved words moved from the terminals to the tree with the
+not" predicates on terminals; no access modifier on a module's class
+and a reserved word where a name stands as a well-formedness relation
+over the tree (decision 4). Each condition stands where Bracha's PEG
+puts it: the module's class derives its access modifier
+(`NewspeakGrammar.ns`, `classDecl → accessModifier opt , …`,
+`toplevelClass → classCategory , classDecl`, lines 221-222), which §8.1
+refuses of the tree; the cascades are productions -- no cascade of an
+implicit keyword send, a cascade only after a primary and a message to
+it (`msgCascade → nonEmptyMessages , cascadeMsg star`,
+`cascadedMessageExpression → primary , msgCascade opt`,
+`sendExpression → keywordHereSend | cascadedMessageExpression`, lines
+136-139) --; and at most one message in an inheritance clause is a
+production too (decision 25). The controller aligned the cascades and
+the module's access modifier so on 2026-12-11, following the user's
+decisions of that day to read as Bracha does. The reserved words moved from the terminals to the tree with the
 user on 2026-12-11: as Bracha's grammar reads them, a name is any
 identifier and his compiler refuses a reserved word after the parse, so
 a forbidden word is an error, never a reason to read the tokens another

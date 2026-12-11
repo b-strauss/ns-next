@@ -138,11 +138,19 @@ module its frame stands in.
 r[syntax.module-class-access]
 The module's class takes no access modifier; only a nested class does:
 `a module's class takes no access modifier; only a nested class does (§8.1)`.
+Every class declaration derives an optional access modifier, the
+module's class included, as Bracha's grammar has it (`classDecl →
+accessModifier opt …`, `toplevelClass → classCategory classDecl`); the
+refusal is a condition on the derived tree, as §8.1 states it of the
+module's class, and decides no reading:
+`Newspeak3 'T' public class Root = () ()` is derived and then refused.
 
 ## Class declarations
 
 r[syntax.class-declaration]
-A class declaration is `class`, the class's name, optional type
+A class declaration is an optional access modifier
+([`syntax.access-modifier`](#r-syntax.access-modifier)), `class`, the
+class's name, optional type
 parameters ([`syntax.type-parameters`](#r-syntax.type-parameters)), the
 primary factory's message pattern -- or none --, `=`, and then either a
 class body, or a superclass clause followed by a class body or by mixin
@@ -174,8 +182,8 @@ second for `self` and for the `()` after the declaration. A declaration
 without a message pattern has the factory `new`.
 
 ```text
-classDeclaration → "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
-                 | "class" name [classTypeParameters] "=" inheritanceListAndOrBody
+classDeclaration → [accessModifier] "class" name [classTypeParameters] messagePattern "=" inheritanceListAndOrBody
+                 | [accessModifier] "class" name [classTypeParameters] "=" inheritanceListAndOrBody
 inheritanceListAndOrBody → classBody | inheritanceClause (classBody | mixinApplications)
 ```
 
@@ -233,7 +241,7 @@ members (§6.3)``.
 
 ```text
 instanceSide → (nestedClass | lazySlot | method)*
-nestedClass → [accessModifier] classDeclaration
+nestedClass → classDeclaration
 ```
 
 r[syntax.class-side]
@@ -247,7 +255,9 @@ classSide → method*
 
 r[syntax.access-modifier]
 An access modifier is one of `public`, `protected` and `private`. It may
-precede a nested class, a slot, a lazy slot and a method.
+precede a nested class, a slot, a lazy slot and a method; one before the
+module's class is derived and refused
+([`syntax.module-class-access`](#r-syntax.module-class-access)).
 
 ## Slots
 
