@@ -687,9 +687,9 @@ impl<'a> Parser<'a> {
         if self.at_kind(TokenKind::Number) {
             self.split_negative_number();
         }
-        let operator = self.bump();
+        let (operator, operator_span) = self.take_binary_selector();
         let argument = self.parse_unary_message();
-        (self.text(operator).to_string(), operator.span, argument)
+        (operator, operator_span, argument)
     }
 
     /// `keywordMsg → (keyword binaryExpression)+` sent to `receiver`.
@@ -857,8 +857,10 @@ impl<'a> Parser<'a> {
     /// Whether a binary message starts here: a binary selector with an
     /// operand after it. `=`, `<`, `>`, `|` and `||` have tokens of their own
     /// for the declaration syntax but are binary selectors too (§4.2's
-    /// `specialCharacter`), and a negative number against its left operand
-    /// is `-` and a number (§4.2's `binSel`, `3 -4` subtracts). Like the
+    /// `specialCharacter`), a `||` with the special characters touching it is
+    /// one selector (`Parser::binary_selector_end`), and a negative number
+    /// against its left operand is `-` and a number (§4.2's `binSel`, `3 -4`
+    /// subtracts). Like the
     /// PEG's `binaryMsg*`, a selector with no operand after it is not taken:
     /// a slot section's closing `|` stays one.
     pub(super) fn at_binary_operator(&self) -> bool {
@@ -869,7 +871,7 @@ impl<'a> Parser<'a> {
             | TokenKind::LessThan
             | TokenKind::GreaterThan
             | TokenKind::Bar
-            | TokenKind::DoubleBar => starts_primary(self.peek2()),
+            | TokenKind::DoubleBar => starts_primary(self.kind_at(self.binary_selector_end())),
             _ => false,
         }
     }

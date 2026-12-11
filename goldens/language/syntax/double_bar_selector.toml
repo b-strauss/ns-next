@@ -1,0 +1,12 @@
+stdout = '''
+1
+2
+20
+30
+1
+#||
+#||<=
+#|||
+true
+'''
+rules = ["syntax.double-bar-selector", "syntax.binary-operator", "syntax.cascade", "syntax.message-pattern", "syntax.slot-section", "lex.binary-selector", "lex.symbol"]

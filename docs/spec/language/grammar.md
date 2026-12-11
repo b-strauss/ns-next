@@ -616,13 +616,50 @@ r[syntax.binary-operator]
 Wherever a binary message can stand, its selector is a binary selector or
 one of the punctuation tokens `=`, `<`, `>`, `|` and `||`: `a = b`,
 `a < b`, `a | b`. A `||` with special characters directly after it, as
-in `a ||> b`, is one selector with them, which ns-next does not parse
-yet ([`syntax.gap.double-bar-selector`](#r-syntax.gap.double-bar-selector)). A selector with no operand after it is not taken as a
-message, so the `|` that closes a slot section stays one.
+in `a ||> b`, is one selector with them
+([`syntax.double-bar-selector`](#r-syntax.double-bar-selector)). A
+selector with no operand after it is not taken as a message, so the `|`
+that closes a slot section stays one.
 
 ```text
-binaryOperator → binarySelector | "=" | "<" | ">" | "|" | "||"
+binaryOperator → binarySelector | "=" | "<" | ">" | "|" | doubleBarSelector
 ```
+
+r[syntax.double-bar-selector]
+Bracha §4.2's `specialCharacter` includes `|`, and its greedy `binSel →
+(specialCharacter | "-") specialCharacter*` reads a run of special
+characters that begins with `||` and goes on -- `|||`, `||>`, `||=` --
+as one binary selector. So does this book: wherever the grammar expects
+a binary selector -- a binary message
+([`syntax.binary-operator`](#r-syntax.binary-operator)), a cascade's
+binary message ([`syntax.cascade`](#r-syntax.cascade)), a superclass
+clause's binary message
+([`syntax.inheritance-clause`](#r-syntax.inheritance-clause)), a binary
+message pattern ([`syntax.message-pattern`](#r-syntax.message-pattern))
+and a where clause's message form
+([`syntax.where-clause`](#r-syntax.where-clause)) -- the token `||` and
+every token of special characters alone directly after it, with no
+whitespace and no comment between them, are one selector, spelled as
+they are written together. The lexer reads them apart: `|||` is `||` and
+`|`, `||>=` is `||` and `>=`
+([`lex.binary-selector`](lexical-structure.md#r-lex.binary-selector)).
+A token of special characters alone is `=`, `<`, `>`, `|`, `||` or a
+binary selector that does not begin with `-`, since `-` begins a binary
+selector but continues none: `a ||-1` sends `||` with the argument `-1`.
+The selector ends where a whitespace or a comment does, so `a || > b`
+is `a ||` followed by `> b` and refused, and before `///`, which begins
+a line comment. Where the grammar expects simultaneous slots
+([`syntax.slot-section`](#r-syntax.slot-section)), `||` stays the
+delimiter: `|| a = b ||| c. ||` declares the slot `a`, initialized to
+`b ||| c`, and a code body that begins with `|||` begins with an empty
+slot section and a `|` no statement begins with, and is refused.
+
+```text
+doubleBarSelector → "||" (~ specialToken)*
+specialToken → (binarySelector but not minusSelector) | "=" | "<" | ">" | "|" | "||"
+```
+
+`minusSelector` is a binary selector that begins with `-`.
 
 r[syntax.cascade]
 A cascade follows a primary and at least one message sent to it; each
@@ -783,18 +820,3 @@ Bracha §6 intends a class declaration to be permitted as an ordinary
 expression inside a method or a closure, and marks it *Unimplemented*.
 ns-next does not parse one there. This is a gap.
 
-r[syntax.gap.double-bar-selector]
-Bracha §4.2's `specialCharacter` includes `|`, and its greedy `binSel →
-(specialCharacter | "-") specialCharacter*` reads a run of special
-characters that begins with `||` and goes on -- `|||`, `||>`, `||=` --
-as one binary selector. So does this book: wherever the grammar expects
-a binary selector -- a binary message
-([`syntax.binary-operator`](#r-syntax.binary-operator)), a cascade's
-binary message, a binary message pattern
-([`syntax.message-pattern`](#r-syntax.message-pattern)) -- the token
-`||` and the special characters directly after it, with no whitespace
-and no comment between them, are one selector, which ends before `///`
-([`lex.binary-selector`](lexical-structure.md#r-lex.binary-selector)).
-Where the grammar expects simultaneous slots, `||` stays the delimiter.
-ns-next's parser does not join them yet: `public ||| other = ( … )` and
-`self ||> 1` are refused. This is a gap.

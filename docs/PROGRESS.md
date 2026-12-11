@@ -9950,10 +9950,10 @@ designed with the user on 2026-12-08 and 2026-12-09
   difference from Bracha's `kws` the appendix records. A binary selector
   that begins with `||` and goes on, `|||` or `||>`, is one selector, as
   Bracha's greedy `binSel` reads it: the lexer keeps `||` and the rest
-  apart, and the parser is to join them wherever the grammar expects a
-  binary selector, which it does not yet -- the gap
-  `syntax.gap.double-bar-selector`, [issue
-  420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md).
+  apart, and the parser joins them wherever the grammar expects a
+  binary selector, since the formal model's second batch
+  (`syntax.double-bar-selector`, [issue
+  420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md)).
 - **The lexers held to it** ([formal-model.md](design/formal-model.md),
   "The differential run"): every lexer diagnostic names its rule, and
   `dump-tokens` writes the tokens' bytes and the refusals; the compiled
@@ -9974,7 +9974,6 @@ designed with the user on 2026-12-08 and 2026-12-09
   that the book refused, was decided with the user for Bracha's
   `binSel`, so that the book now reads `#||` as a symbol (above).
 - **Left open**: the second batch, the grammar
-  ([OPEN-WORK.md](OPEN-WORK.md), "Next"), which takes up [issue
+  ([OPEN-WORK.md](OPEN-WORK.md), "Next"), which took up [issue
   420](issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md),
-  a binary selector beginning with `||` and longer than it, not parsed
-  yet.
+  a binary selector beginning with `||` and longer than it.

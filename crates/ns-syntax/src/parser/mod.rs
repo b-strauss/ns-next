@@ -412,6 +412,62 @@ impl<'a> Parser<'a> {
         self.tokens.splice(index + 1..index + 1, rest);
     }
 
+    /// The index of the first token past the binary selector that begins
+    /// at the cursor, where the grammar expects one: a `||` and every token
+    /// of special characters alone that touches the one before it, nothing
+    /// -- no whitespace, no comment -- between them, are one selector, as
+    /// Bracha's greedy `binSel` reads `|||`, `||>` and `||=`
+    /// (`r[syntax.double-bar-selector]`). Any other token is a selector of
+    /// its own. The tokens are only read, never joined in place: what
+    /// expects no binary selector -- a slot section's `||` -- reads them
+    /// as the lexer left them.
+    pub(super) fn binary_selector_end(&self) -> usize {
+        let mut end = self.position + 1;
+        if self.peek() != TokenKind::DoubleBar {
+            return end;
+        }
+        while let (Some(previous), Some(next)) = (self.tokens.get(end - 1), self.tokens.get(end))
+            && next.span.start == previous.span.end
+            && self.is_special_characters_alone(*next)
+        {
+            end += 1;
+        }
+        end
+    }
+
+    /// Whether `token` is spelled with special characters alone: `=`, `<`,
+    /// `>`, `|`, `||` or a binary selector that does not begin with `-`,
+    /// the one character that begins a selector but continues none.
+    fn is_special_characters_alone(&self, token: Token) -> bool {
+        match token.kind {
+            TokenKind::Equals
+            | TokenKind::LessThan
+            | TokenKind::GreaterThan
+            | TokenKind::Bar
+            | TokenKind::DoubleBar => true,
+            TokenKind::BinarySelector => !self.text(token).starts_with('-'),
+            _ => false,
+        }
+    }
+
+    /// The kind of the token at `index`, the end of input past the last.
+    pub(super) fn kind_at(&self, index: usize) -> TokenKind {
+        self.tokens
+            .get(index)
+            .map_or(TokenKind::EndOfInput, |token| token.kind)
+    }
+
+    /// Consumes the binary selector at the cursor, its tokens to
+    /// [`Parser::binary_selector_end`], and answers its spelling and span.
+    pub(super) fn take_binary_selector(&mut self) -> (String, crate::span::Span) {
+        let end = self.binary_selector_end();
+        let mut span = self.bump().span;
+        while self.position < end {
+            span = span.merge(self.bump().span);
+        }
+        (span.text(self.source).to_string(), span)
+    }
+
     /// Save the cursor position, the current diagnostics length and the
     /// exclusions' lengths, so a speculative parse can be rewound with
     /// [`Parser::restore`].

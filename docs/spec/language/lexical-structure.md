@@ -158,7 +158,7 @@ the delimiter of simultaneous slots by where it stands, and where it
 expects a binary selector it reads `||` and the special characters
 directly after it as one selector, `|||` and `||=` among them, as
 Bracha's `binSel` does
-([`syntax.gap.double-bar-selector`](grammar.md#r-syntax.gap.double-bar-selector)).
+([`syntax.double-bar-selector`](grammar.md#r-syntax.double-bar-selector)).
 A single `|` begins a binary selector only when a special character
 other than `|` follows it, and not the start of `///`: `|>` is a
 selector; otherwise it is the punctuation `|`. None of these punctuation

@@ -444,7 +444,9 @@ impl<'a> Parser<'a> {
     /// includes them, so `public = other = (...)` / `< other = (...)` /
     /// `> other = (...)` are binary-operator method declarations. In
     /// message-pattern position such a token followed by an identifier is a
-    /// binary selector, not the pattern's `=` terminator.
+    /// binary selector, not the pattern's `=` terminator. A `||` with the
+    /// special characters touching it is one selector
+    /// (`Parser::binary_selector_end`): `||| other = (...)`.
     fn at_binary_selector_pattern(&self) -> bool {
         matches!(
             self.peek(),
@@ -454,7 +456,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::GreaterThan
                 | TokenKind::Bar
                 | TokenKind::DoubleBar
-        ) && super::is_name(self.peek2())
+        ) && super::is_name(self.kind_at(self.binary_selector_end()))
     }
 
     /// A message pattern, or `None` when its selector or a parameter is
@@ -465,7 +467,8 @@ impl<'a> Parser<'a> {
         // Declarations may carry `<Type>` annotations after each parameter name,
         // and a `^<Type>` return annotation before the `=`.
         let pattern = if self.at_binary_selector_pattern() {
-            let selector = self.identifier_from_bump();
+            let (name, span) = self.take_binary_selector();
+            let selector = Identifier { name, span };
             let name = self.declared_identifier("name a parameter");
             let type_annotation = self.take_type();
             name.map(|name| MessagePattern::Binary {
@@ -737,14 +740,6 @@ impl<'a> Parser<'a> {
                     | TokenKind::RightBrace
                     | TokenKind::EndOfInput
             )
-    }
-
-    fn identifier_from_bump(&mut self) -> Identifier {
-        let token = self.bump();
-        Identifier {
-            name: self.text(token).to_string(),
-            span: token.span,
-        }
     }
 }
 
@@ -1221,17 +1216,15 @@ impl<'a> Parser<'a> {
             if self.at_kind(TokenKind::Number) {
                 self.split_negative_number();
             }
-            let operator = self.bump();
+            let (operator, operator_span) = self.take_binary_selector();
             let argument = self.parse_unary_message();
             out.push(MessageSend {
-                selector: Selector::Binary(self.text(operator).to_string()),
+                selector: Selector::Binary(operator),
                 eventual: false,
                 type_arguments: None,
                 comments: Vec::new(),
-                selector_spans: vec![operator.span],
-                span: operator
-                    .span
-                    .merge(super::expression::expression_span(&argument)),
+                selector_spans: vec![operator_span],
+                span: operator_span.merge(super::expression::expression_span(&argument)),
                 arguments: vec![argument],
             });
         }
@@ -3494,14 +3487,19 @@ mod specification_tests {
     // spec: syntax.gap.object-literal
     // spec: syntax.gap.chain
     // spec: syntax.gap.class-expression
-    // spec: syntax.gap.double-bar-selector
     #[test]
     fn the_gaps_are_refused() {
         refused("probe = ( ^() ( ^1 ) )");
         refused("probe = ( ^self foo :| bar )");
         refused("probe = ( ^class Inner = () () )");
-        refused("probe = ( ^self ||> 1 )");
-        refused("||| other = ( ^other )");
+    }
+
+    // spec: syntax.double-bar-selector
+    #[test]
+    fn a_double_bar_selector_is_one_selector() {
+        accepted("probe = ( ^self ||> 1 )");
+        accepted("||| other = ( ^other )");
+        refused("probe = ( ^self || > 1 )");
     }
 
     // spec: syntax.statements
@@ -4729,5 +4727,309 @@ mod selector_span_tests {
             .map(|span| span.text(source))
             .collect();
         assert_eq!(texts, ["x:", "y:"]);
+    }
+}
+
+#[cfg(test)]
+mod double_bar_selector_tests {
+    use super::*;
+    use indoc::{formatdoc, indoc};
+
+    fn parsed(source: &str) -> Module {
+        match crate::parse(source) {
+            Ok(module) => module,
+            Err(diagnostics) => panic!("parse errors: {diagnostics:#?}"),
+        }
+    }
+
+    /// The source of a one-class module whose one method's body is `body`.
+    fn with_body(body: &str) -> String {
+        formatdoc! {"
+            class C = () (
+              public m = ( {body} )
+            )
+        "}
+    }
+
+    /// The first statement of the module's first method.
+    fn first_statement(module: &Module) -> &Expression {
+        let method = module.root_class.instance_side.methods().next().expect("m");
+        match &method.body.statements[0].kind {
+            StatementKind::Expression(expression) | StatementKind::Return(expression) => expression,
+        }
+    }
+
+    /// The selector and the text its spans cover of the send `body` is.
+    fn binary_send(body: &str) -> (Selector, Vec<String>, usize) {
+        let source = with_body(body);
+        let module = parsed(&source);
+        let ExpressionKind::Send(send) = &first_statement(&module).kind else {
+            panic!("a send");
+        };
+        let texts = send
+            .message
+            .selector_spans
+            .iter()
+            .map(|span| span.text(&source).to_string())
+            .collect();
+        (
+            send.message.selector.clone(),
+            texts,
+            send.message.arguments.len(),
+        )
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.binary-operator
+    #[test]
+    fn a_double_bar_and_the_special_characters_touching_it_are_one_selector() {
+        for selector in [
+            "|||", "||>", "||=", "||<", "||||", "||<=", "|||>", "||//", "||,",
+        ] {
+            let (selector_read, spans, arguments) = binary_send(&format!("a {selector} b"));
+            assert_eq!(
+                selector_read,
+                Selector::Binary(selector.to_string()),
+                "{selector}"
+            );
+            assert_eq!(spans, [selector], "{selector}");
+            assert_eq!(arguments, 1, "{selector}");
+        }
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.binary-operator
+    #[test]
+    fn a_double_bar_alone_and_a_sign_after_it_stay_apart() {
+        let (selector_read, _, _) = binary_send("a || b");
+        assert_eq!(selector_read, Selector::Binary("||".to_string()));
+        // `-` is no special character: `||-1` is `||` and the number `-1`.
+        let source = with_body("a ||-1");
+        let module = parsed(&source);
+        let ExpressionKind::Send(send) = &first_statement(&module).kind else {
+            panic!("a send");
+        };
+        assert_eq!(send.message.selector, Selector::Binary("||".to_string()));
+        assert!(matches!(
+            send.message.arguments[0].kind,
+            ExpressionKind::Literal(Literal::Integer { .. })
+        ));
+    }
+
+    // spec: syntax.double-bar-selector
+    #[test]
+    fn a_double_bar_with_whitespace_or_a_comment_before_what_follows_is_two_selectors() {
+        for body in ["a || > b", "a ||(* c *)> b", "a || | b", "a |||  > b"] {
+            assert!(
+                crate::parse(&with_body(body)).is_err(),
+                "`{body}` parsed as one send"
+            );
+        }
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.precedence
+    #[test]
+    fn a_joined_selector_binds_as_a_binary_message() {
+        // `a foo ||| b bar + c` is `((a foo) ||| (b bar)) + c`.
+        let source = with_body("a foo ||| b bar + c");
+        let module = parsed(&source);
+        let ExpressionKind::Send(outer) = &first_statement(&module).kind else {
+            panic!("a send");
+        };
+        assert_eq!(outer.message.selector, Selector::Binary("+".to_string()));
+        let ExpressionKind::Send(inner) = &outer.receiver.kind else {
+            panic!("the joined send");
+        };
+        assert_eq!(inner.message.selector, Selector::Binary("|||".to_string()));
+        // A keyword message's argument takes it as a binary message.
+        let source = with_body("a at: b ||> c put: d");
+        let module = parsed(&source);
+        let ExpressionKind::Send(send) = &first_statement(&module).kind else {
+            panic!("a send");
+        };
+        assert_eq!(
+            send.message.selector,
+            Selector::Keyword("at:put:".to_string())
+        );
+        let ExpressionKind::Send(argument) = &send.message.arguments[0].kind else {
+            panic!("the joined send");
+        };
+        assert_eq!(
+            argument.message.selector,
+            Selector::Binary("||>".to_string())
+        );
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.cascade
+    #[test]
+    fn a_cascade_s_binary_message_joins_its_selector() {
+        let source = with_body("a foo; ||| b; ||= c");
+        let module = parsed(&source);
+        let ExpressionKind::Cascade(cascade) = &first_statement(&module).kind else {
+            panic!("a cascade");
+        };
+        let selectors: Vec<&Selector> = cascade
+            .rest
+            .iter()
+            .map(|message| &message.selector)
+            .collect();
+        assert_eq!(
+            selectors,
+            [
+                &Selector::Binary("|||".to_string()),
+                &Selector::Binary("||=".to_string())
+            ]
+        );
+        assert_eq!(cascade.rest[0].selector_spans[0].text(&source), "|||");
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.message-pattern
+    #[test]
+    fn a_binary_method_pattern_joins_its_selector() {
+        let source = indoc! {"
+            class C = () (
+              public ||| other = ( ^other )
+              ||> other = ( ^other )
+              protected ||= other <Object> ^<Object> = ( ^other )
+            ) : (
+              ||| other = ( ^other )
+            )
+        "};
+        let module = parsed(source);
+        let selectors: Vec<&str> = module
+            .root_class
+            .instance_side
+            .methods()
+            .chain(
+                module
+                    .root_class
+                    .class_side
+                    .as_ref()
+                    .expect("a class side")
+                    .methods(),
+            )
+            .map(|method| match &method.pattern {
+                MessagePattern::Binary { selector, .. } => {
+                    assert_eq!(selector.span.text(source), selector.name);
+                    selector.name.as_str()
+                }
+                other => panic!("a binary pattern, found {other:?}"),
+            })
+            .collect();
+        assert_eq!(selectors, ["|||", "||>", "||=", "|||"]);
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.inheritance-clause
+    #[test]
+    fn a_superclass_clause_s_binary_message_joins_its_selector() {
+        let module = parsed("class C = S ||| 1 ( ) ( )\n");
+        let superclass = module.root_class.superclass.as_ref().expect("S ||| 1");
+        assert_eq!(
+            superclass.messages[0].selector,
+            Selector::Binary("|||".to_string())
+        );
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.where-clause
+    #[test]
+    fn a_where_clause_s_message_form_joins_its_selector() {
+        let source = indoc! {"
+            class C = () (
+              public m: x ^<R> where { R:: ||| message of (arg 1) } = ( ^x )
+            )
+        "};
+        let module = parsed(source);
+        let method = module
+            .root_class
+            .instance_side
+            .methods()
+            .next()
+            .expect("m:");
+        let entry = &method
+            .where_clause
+            .as_ref()
+            .expect("a where clause")
+            .entries[0];
+        let InferenceExpression::Message {
+            selector,
+            selector_spans,
+            ..
+        } = &entry.inference
+        else {
+            panic!("the message form, found {:?}", entry.inference);
+        };
+        assert_eq!(selector, &Selector::Binary("|||".to_string()));
+        assert_eq!(selector_spans[0].text(source), "|||");
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.slot-section
+    #[test]
+    fn simultaneous_slots_keep_their_delimiters_beside_a_joined_selector() {
+        let source = indoc! {"
+            class C = (
+              || a = 1. b = a ||| a. ||
+              a ||| b.
+            ) (
+              public m = ( || x = 1. || ^x ||| x )
+            )
+        "};
+        let module = parsed(source);
+        let slots: Vec<_> = module.root_class.instance_side.slots().collect();
+        assert_eq!(slots.len(), 2);
+        assert!(slots.iter().all(|slot| slot.simultaneous));
+        let Some(Expression {
+            kind: ExpressionKind::Send(initializer),
+            ..
+        }) = &slots[1].initializer
+        else {
+            panic!("`a ||| a`");
+        };
+        assert_eq!(
+            initializer.message.selector,
+            Selector::Binary("|||".to_string())
+        );
+        let method = module.root_class.instance_side.methods().next().expect("m");
+        assert_eq!(method.body.temporaries.len(), 1);
+        assert!(method.body.temporaries[0].simultaneous);
+        let StatementKind::Return(Expression {
+            kind: ExpressionKind::Send(send),
+            ..
+        }) = &method.body.statements[0].kind
+        else {
+            panic!("`^x ||| x`");
+        };
+        assert_eq!(send.message.selector, Selector::Binary("|||".to_string()));
+    }
+
+    // spec: syntax.double-bar-selector
+    // spec: syntax.slot-section
+    // spec: syntax.code-body
+    #[test]
+    fn a_code_body_that_begins_with_three_bars_is_refused() {
+        // A code body begins with its slot section, where `||` is a
+        // delimiter: `|||` is `||`, an empty section, and a `|` no
+        // statement begins with.
+        for body in ["||| a", "|||"] {
+            assert!(crate::parse(&with_body(body)).is_err(), "`{body}` parsed");
+        }
+    }
+
+    // spec: lex.symbol
+    // spec: syntax.double-bar-selector
+    #[test]
+    fn a_symbol_spells_a_joined_selector() {
+        let source = with_body("#|||");
+        let module = parsed(&source);
+        let ExpressionKind::Literal(Literal::Symbol { value, .. }) = &first_statement(&module).kind
+        else {
+            panic!("a symbol");
+        };
+        assert_eq!(value, "|||");
     }
 }

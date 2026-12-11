@@ -351,8 +351,8 @@ What the first batch decided, beside the design above:
   Bracha's greedy `binSel` reads it; the lexer keeps `||` and the rest
   apart, and the grammar joins them by their joined bit wherever it
   expects a binary selector, as it reads a negative number (decision 2),
-  which the second batch builds
-  (`r[syntax.gap.double-bar-selector]`; [issue
+  and `ns-syntax`'s parser joins them there too
+  (`r[syntax.double-bar-selector]`; [issue
   420](../issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md)).
 - **A radix number's validity is the grammar's.** `16rZZ`, `37r1` and
   `2r12` are each one radix number token to the lexer, as the book

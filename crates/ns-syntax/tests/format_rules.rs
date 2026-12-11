@@ -1534,3 +1534,33 @@ fn rule_14_a_comment_beside_a_cascades_semicolon_stays_with_its_message() {
         formats_to_a_fixed_point(&in_method(statement), &method_text(lines));
     }
 }
+
+/// A selector that begins with `||` and goes on prints as the one selector
+/// it is, in a pattern, a send and a cascade, and reads back the same.
+// spec: syntax.double-bar-selector
+#[test]
+fn a_double_bar_selector_prints_as_one_selector() {
+    let input = indoc! {"
+        class A = () (
+        public |||other = ( ^self||>other; ||= other )
+        protected ||<= other = ( || x = other |||other. || ^x )
+        )
+    "};
+    let expected = indoc! {"
+        class A = () (
+          public ||| other = (
+            ^self
+                ||> other;
+                ||= other.
+          )
+
+          protected ||<= other = (
+            ||
+              x = other ||| other.
+            ||
+            ^x.
+          )
+        )
+    "};
+    formats_to_a_fixed_point(input, expected);
+}

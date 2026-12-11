@@ -758,17 +758,17 @@ impl<'a> Parser<'a> {
                 spans.push(keyword.span);
             }
             (Selector::Keyword(selector), spans)
-        } else if self.word_at(self.position + 1, "message")
-            && (self.at_name() || self.at_inference_binary_operator())
-        {
+        } else if self.at_name() && self.word_at(self.position + 1, "message") {
             let token = self.bump();
-            let text = self.text(token).to_string();
-            let selector = if super::is_name(token.kind) {
-                Selector::Unary(text)
-            } else {
-                Selector::Binary(text)
-            };
-            (selector, vec![token.span])
+            (
+                Selector::Unary(self.text(token).to_string()),
+                vec![token.span],
+            )
+        } else if self.at_inference_binary_operator()
+            && self.word_at(self.binary_selector_end(), "message")
+        {
+            let (operator, operator_span) = self.take_binary_selector();
+            (Selector::Binary(operator), vec![operator_span])
         } else {
             return Some(None);
         };
@@ -786,7 +786,9 @@ impl<'a> Parser<'a> {
         }))
     }
 
-    /// `binaryOperator` in a where clause's message form.
+    /// `binaryOperator` in a where clause's message form, a `||` with the
+    /// special characters touching it one selector
+    /// (`Parser::binary_selector_end`).
     fn at_inference_binary_operator(&self) -> bool {
         matches!(
             self.peek(),

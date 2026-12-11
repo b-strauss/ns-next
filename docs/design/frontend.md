@@ -304,11 +304,14 @@ whatever code points it is given and does not depend on it.
   `#` they begin the symbol's selector, `#||` and `#||>` (decided with the
   user on 2026-12-10, `r[lex.binary-selector]`). A selector that begins
   with `||` and goes on, `|||` or `||>`, is one selector, as §4.2's greedy
-  `binSel` reads it: the lexer keeps `||` and the rest apart, and the
-  parser is to join the tokens with nothing between them wherever it
-  expects a binary selector, as it splits a negative number, and does not
-  yet (decided with the user on 2026-12-10,
-  `r[syntax.gap.double-bar-selector]`).
+  `binSel` reads it: the lexer keeps `||` and the rest apart, and wherever
+  the parser expects a binary selector it reads the `||` and every token
+  of special characters alone touching the one before it as one selector
+  (`Parser::binary_selector_end`, `Parser::take_binary_selector`; decided
+  with the user on 2026-12-10, `r[syntax.double-bar-selector]`). It only
+  reads the tokens, never joins them in the token vector, so nothing is
+  logged for `Parser::restore` and a slot section reads its `||` as the
+  lexer left it.
 - *Radix numbers* (`r[lex.number.radix]`). The parser refuses a radix outside 2 to 36 and digits
   not below it (`2r12`, `37r1`), as the canonical parser does while it
   parses. A fraction or an exponent makes any number non-integral, a radix one
@@ -322,9 +325,6 @@ whatever code points it is given and does not depend on it.
   array, and the tuple is §5.1.7's array literal (decided with the user on
   2026-09-27). Its image literal tag, 7, is retired
   ([image-format.md](image-format.md)).
-
-Open: [issue 420](../issues/0420-a-binary-selector-beginning-with-two-bars-is-not-parsed.md),
-a binary selector beginning with `||` and longer than it is not parsed.
 
 ### Comments
 
