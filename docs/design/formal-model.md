@@ -74,10 +74,12 @@ begins with `||` and goes on is the token `||` and the tokens joined
 after it, wherever the grammar expects a binary selector.
 `ns-syntax`'s lexer keeps its tokens; a projection, a sign merged with
 its number, is tested to map the model's tokens onto Rust's (decision
-2). The grammar splits one token only: where a type annotation, `<…>`
-or `^<…>`, closes, a binary selector that begins with `>` is read as
-the closing `>` followed by the rest of its characters, read by the
-lexical rules, so that `| count <Integer>| … |` and
+2). The grammar splits a token at one place only: where a type
+annotation, `<…>` or `^<…>`, or a pattern literal closes, a binary
+selector that begins with `>` is read as the closing `>` followed by
+the rest of its characters, read by the lexical rules -- the book
+already reads a pattern's `>>` so, `<x: <y: 1>>` (`r[syntax.pattern]`)
+-- so that `| count <Integer>| … |` and
 `run ^<Integer>= ( … )` read as Bracha's grammar, which reads without
 a scanner and takes `>` there as one character
 (`NewspeakGrammar.ns`, `rangleBracket`), reads them -- as the Java
