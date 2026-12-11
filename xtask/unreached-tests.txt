@@ -1678,8 +1678,11 @@ ns-syntax lexer::tests::unterminated_string_is_diagnostic
 ns-syntax metadata::tests::a_block_parameter_metadata_belongs_to_the_parameter
 ns-syntax metadata::tests::a_comment_reads_as_metadata_whatever_its_target
 ns-syntax metadata::tests::a_factory_metadata_follows_its_pattern
+ns-syntax metadata::tests::a_factory_metadata_follows_its_return_type_and_where_clause
+ns-syntax metadata::tests::a_metadata_between_the_selector_and_the_return_type_belongs_to_nothing
 ns-syntax metadata::tests::a_metadata_with_anything_but_comments_between_has_no_target
 ns-syntax metadata::tests::a_method_metadata_follows_its_pattern
+ns-syntax metadata::tests::a_method_metadata_follows_its_return_type_and_where_clause
 ns-syntax metadata::tests::a_module_metadata_stands_above_its_class
 ns-syntax metadata::tests::a_nested_class_a_mixin_clause_and_parentheses
 ns-syntax metadata::tests::a_parameter_metadata_belongs_to_the_parameter

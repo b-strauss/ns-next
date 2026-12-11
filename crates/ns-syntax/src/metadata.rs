@@ -46,11 +46,14 @@ pub enum MetadataTarget {
     /// A class, by its declaration's span: the comment stands immediately
     /// after the class's header, before the `(` of its members.
     Class(Span),
-    /// A class's factory, by its pattern's span: the comment stands
-    /// immediately after the pattern.
+    /// A class's factory, by its pattern's span from its selector through
+    /// its last parameter: the comment stands immediately after the
+    /// pattern, its return type and where clause included
+    /// (`messagePattern`, `r[syntax.message-pattern]`).
     Factory(Span),
-    /// A method, by its pattern's span: the comment stands immediately
-    /// after the pattern.
+    /// A method, by its pattern's span from its selector through its last
+    /// parameter: the comment stands immediately after the pattern, its
+    /// return type and where clause included.
     Method(Span),
     /// A parameter of a method, a factory or a block, by its name's span:
     /// the comment stands immediately before the parameter (a block
@@ -283,8 +286,16 @@ impl Targets {
     }
 
     /// A method's or a factory's pattern: its parameters, which a comment
-    /// may precede, and its end, which one may follow.
-    fn pattern(&mut self, pattern: &MessagePattern, target: fn(Span) -> MetadataTarget) {
+    /// may precede, and its end -- after the return type and the where
+    /// clause, which the book's `messagePattern` holds -- which one may
+    /// follow.
+    fn pattern(
+        &mut self,
+        pattern: &MessagePattern,
+        return_type: Option<&TypeAnnotation>,
+        where_clause: Option<&WhereClause>,
+        target: fn(Span) -> MetadataTarget,
+    ) {
         let span = match pattern {
             MessagePattern::Unary {
                 selector,
@@ -312,7 +323,17 @@ impl Targets {
                 span
             }
         };
-        self.after.insert(span.end, target(span));
+        let end = [
+            Some(span),
+            return_type.map(|annotation| annotation.span),
+            where_clause.map(|clause| clause.span),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|part| part.end)
+        .max()
+        .unwrap_or(span.end);
+        self.after.insert(end, target(span));
     }
 }
 
@@ -402,7 +423,12 @@ fn collect(module: &Module, targets: &mut Targets) {
             Node::Class(class) => {
                 targets.comments(&class.comments);
                 if let Some(factory) = &class.factory {
-                    targets.pattern(factory, MetadataTarget::Factory);
+                    targets.pattern(
+                        factory,
+                        class.factory_return_type.as_ref(),
+                        class.factory_where_clause.as_ref(),
+                        MetadataTarget::Factory,
+                    );
                     push_pattern_types(&mut pending, factory);
                 }
                 if let Some(parameters) = &class.type_parameters {
@@ -463,7 +489,12 @@ fn collect(module: &Module, targets: &mut Targets) {
             }
             Node::Method(method) => {
                 targets.comments(&method.comments);
-                targets.pattern(&method.pattern, MetadataTarget::Method);
+                targets.pattern(
+                    &method.pattern,
+                    method.return_type.as_ref(),
+                    method.where_clause.as_ref(),
+                    MetadataTarget::Method,
+                );
                 push_pattern_types(&mut pending, &method.pattern);
                 push_annotation(&mut pending, method.return_type.as_ref());
                 push_where_clause(&mut pending, method.where_clause.as_ref());
@@ -705,6 +736,76 @@ mod tests {
                 "Foo bar: 3"
             )]
         );
+    }
+
+    // spec: syntax.metadata
+    // spec: syntax.message-pattern
+    #[test]
+    fn a_method_metadata_follows_its_return_type_and_where_clause() {
+        // `messagePattern` holds the return type and the where clause, so
+        // a comment after them is immediately after the pattern.
+        let source = indoc! {"
+            class Shape = (
+            ) (
+              size ^<Integer> (* :exemplar: size *) = (
+                ^4
+              )
+              at: index <Integer> ^<E> where { E :: arg 1 } (* :pure: *) = (
+                ^index
+              )
+            )
+        "};
+        assert_eq!(
+            targets(source),
+            [
+                entry(
+                    MetadataTarget::Method(span_of(source, "size", 0)),
+                    "exemplar",
+                    "size"
+                ),
+                entry(
+                    MetadataTarget::Method(span_of(source, "at: index <Integer>", 0)),
+                    "pure",
+                    ""
+                ),
+            ]
+        );
+    }
+
+    // spec: syntax.metadata
+    // spec: syntax.message-pattern
+    #[test]
+    fn a_factory_metadata_follows_its_return_type_and_where_clause() {
+        let source = indoc! {"
+            class Box new: value <E> ^<Box[E]> where { E :: arg 1 } (* :exemplar: Box new: 3 *) = (
+            ) (
+            )
+        "};
+        assert_eq!(
+            targets(source),
+            [entry(
+                MetadataTarget::Factory(span_of(source, "new: value <E>", 0)),
+                "exemplar",
+                "Box new: 3"
+            )]
+        );
+    }
+
+    // spec: syntax.metadata
+    #[test]
+    fn a_metadata_between_the_selector_and_the_return_type_belongs_to_nothing() {
+        // The book's `messagePattern` runs through the return type, so the
+        // comment stands inside the pattern, not immediately after it, and
+        // next to no other target: it belongs to nothing.
+        let source = indoc! {"
+            class Shape = (
+            ) (
+              size (* :exemplar: size *) ^<Integer> = (
+                ^4
+              )
+            )
+        "};
+        assert_eq!(targets(source), []);
     }
 
     // spec: syntax.metadata
