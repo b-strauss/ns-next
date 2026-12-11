@@ -79,8 +79,7 @@
 //! - `Pattern`: `<`; `_`, a literal's token or ‹a tuple›; or each keyword
 //!   and its value -- `_`, a literal's token, ‹a tuple›, `?` and the name,
 //!   or ‹a nested pattern›; `>`, which may be the first character of a run
-//!   the parser split (`r[syntax.closing-angle]`). A tuple's comments stay
-//!   in its text (below).
+//!   the parser split (`r[syntax.closing-angle]`).
 //!
 //! A `.` right after a child goes with that child: it is an own token of
 //! the node around it, but one `Inner(n)` does not count, and as `P` below
@@ -122,10 +121,8 @@
 //!    (dangling, before a closer, or between own tokens).
 //!
 //! A comment before the root class is `Before` it, one after it `After`
-//! it, and one among the prologue's tokens `Inner(n)` on the module. A
-//! comment inside a pattern's tuple is part of the tuple's `text`, which
-//! the formatter writes back as written, and attached nowhere else. Several comments on one node keep their source
-//! order. A comment's `Placement` comes from its line: `OwnLine` when only
+//! it, and one among the prologue's tokens `Inner(n)` on the module.
+//! Several comments on one node keep their source order. A comment's `Placement` comes from its line: `OwnLine` when only
 //! whitespace precedes it there, else `EndOfLine` when only whitespace
 //! follows it up to a line break or the end (a `///` block is always one
 //! of the two), else `Inline` -- other comments beside it on the line
@@ -170,12 +167,10 @@ fn attach(module: &mut Module, tokens: &[Token], comments: &[Comment], source: &
     let mut work = 0;
     let mut parts = Parts::new(tokens, comments);
     let records = prepass(module, &mut parts, &mut work);
-    let (dropped, pattern_tuples) = parts.sorted();
+    let dropped = parts.sorted();
     let kept = Tokens::kept(tokens, &dropped);
     let entries = measure(&records, &kept, &mut work);
-    let placed = (0..comments.len())
-        .filter(|index| !inside_a_pattern_tuple(&pattern_tuples, comments[*index].span))
-        .collect();
+    let placed = (0..comments.len()).collect();
     let context = Context {
         tokens: &kept,
         entries: Some(&entries),
@@ -249,11 +244,9 @@ fn attach_clean(
         return 0;
     }
     let mut work = 0;
-    let (dropped, pattern_tuples) = Parts::from_exclusions(tokens, comments, exclusions).sorted();
+    let dropped = Parts::from_exclusions(tokens, comments, exclusions).sorted();
     let kept = Tokens::kept(tokens, &dropped);
-    let placed = (0..comments.len())
-        .filter(|index| !inside_a_pattern_tuple(&pattern_tuples, comments[*index].span))
-        .collect();
+    let placed = (0..comments.len()).collect();
     let context = Context {
         tokens: &kept,
         entries: None,
@@ -500,8 +493,6 @@ struct Parts<'input> {
     comments: &'input [Comment],
     /// The tokens of the empty parts.
     dropped: Vec<Span>,
-    /// The spans of the patterns' tuples.
-    pattern_tuples: Vec<Span>,
 }
 
 impl<'input> Parts<'input> {
@@ -510,20 +501,14 @@ impl<'input> Parts<'input> {
             tokens,
             comments,
             dropped: Vec::new(),
-            pattern_tuples: Vec::new(),
         }
     }
 
-    /// The dropped tokens and the outermost patterns' tuples, each by
-    /// start: a tuple inside another's text is part of it.
-    fn sorted(self) -> (Vec<Span>, Vec<Span>) {
-        let Parts {
-            mut dropped,
-            pattern_tuples,
-            ..
-        } = self;
+    /// The dropped tokens, by start.
+    fn sorted(self) -> Vec<Span> {
+        let mut dropped = self.dropped;
         dropped.sort_by_key(|span| span.start);
-        (dropped, outermost(pattern_tuples))
+        dropped
     }
 
     /// Drops the tokens of an empty part's `delimiters` when no comment
@@ -588,35 +573,19 @@ impl<'input> Parts<'input> {
             parts.drop_empty_class_side(Some(*delimiters));
         }
         parts
-            .pattern_tuples
-            .extend_from_slice(&exclusions.pattern_tuples);
-        parts
     }
 }
 
 /// What the parser records for the attachment of a parse without an error,
 /// which the walk's prepass otherwise collects: the slot sections and
-/// temporaries without a declaration, the class sides without a member,
-/// and the patterns' tuples, each in the order parsed.
+/// temporaries without a declaration and the class sides without a
+/// member, each in the order parsed.
 /// Whether an empty part's tokens are dropped still depends on the
 /// comments (`Parts::drop_if_empty`).
 #[derive(Debug, Default)]
 pub(crate) struct Exclusions {
     pub(crate) empty_bars: Vec<Delimiters>,
     pub(crate) empty_class_sides: Vec<Delimiters>,
-    pub(crate) pattern_tuples: Vec<Span>,
-}
-
-/// `spans` by start, without those inside another.
-fn outermost(mut spans: Vec<Span>) -> Vec<Span> {
-    spans.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
-    let mut kept: Vec<Span> = Vec::with_capacity(spans.len());
-    for span in spans {
-        if kept.last().is_none_or(|last| span.end > last.end) {
-            kept.push(span);
-        }
-    }
-    kept
 }
 
 /// A commentable node read through a shared reference: what
@@ -833,7 +802,7 @@ fn describe<'tree>(
             &mut block.comments
         }
         Pending::Type(expression) => describe_type(expression, children),
-        Pending::Pattern(pattern) => describe_pattern(pattern, children, parts),
+        Pending::Pattern(pattern) => describe_pattern(pattern, children),
     };
     Description {
         comments,
@@ -959,30 +928,30 @@ fn describe_expression<'tree>(
 }
 
 /// A pattern's children, in source order: its nested patterns and its
-/// tuples, whose spans `parts` records.
+/// tuples.
 fn describe_pattern<'tree>(
     pattern: &'tree mut Pattern,
     children: &mut Vec<Pending<'tree>>,
-    mut parts: Option<&mut Parts<'_>>,
 ) -> &'tree mut Vec<AttachedComment> {
     let Pattern { body, comments, .. } = pattern;
-    let mut literal = |literal: &'tree mut PatternLiteral, children: &mut Vec<Pending<'tree>>| {
-        if let PatternLiteral::Tuple { tuple, .. } = literal {
-            if let Some(parts) = parts.as_deref_mut() {
-                parts.pattern_tuples.push(tuple.span);
-            }
+    match body {
+        PatternBody::Literal(PatternLiteral::Tuple(tuple)) => {
             children.push(Pending::Expression(tuple));
         }
-    };
-    match body {
-        PatternBody::Wildcard(_) => {}
-        PatternBody::Literal(value) => literal(value, children),
+        PatternBody::Wildcard(_) | PatternBody::Literal(_) => {}
         PatternBody::Keywords(keywords) => {
             for keyword in keywords {
                 match &mut keyword.value {
-                    Some(PatternValue::Literal(value)) => literal(value, children),
+                    Some(PatternValue::Literal(PatternLiteral::Tuple(tuple))) => {
+                        children.push(Pending::Expression(tuple));
+                    }
                     Some(PatternValue::Nested(nested)) => children.push(Pending::Pattern(nested)),
-                    Some(PatternValue::Wildcard(_) | PatternValue::Binding(_)) | None => {}
+                    Some(
+                        PatternValue::Wildcard(_)
+                        | PatternValue::Binding(_)
+                        | PatternValue::Literal(_),
+                    )
+                    | None => {}
                 }
             }
         }
@@ -994,15 +963,13 @@ fn describe_pattern<'tree>(
 fn last_pattern_child(pattern: &Pattern) -> Option<Node<'_>> {
     fn child(value: &PatternValue) -> Option<Node<'_>> {
         match value {
-            PatternValue::Literal(PatternLiteral::Tuple { tuple, .. }) => {
-                Some(Node::Expression(tuple))
-            }
+            PatternValue::Literal(PatternLiteral::Tuple(tuple)) => Some(Node::Expression(tuple)),
             PatternValue::Nested(nested) => Some(Node::Pattern(nested)),
             _ => None,
         }
     }
     match &pattern.body {
-        PatternBody::Literal(PatternLiteral::Tuple { tuple, .. }) => Some(Node::Expression(tuple)),
+        PatternBody::Literal(PatternLiteral::Tuple(tuple)) => Some(Node::Expression(tuple)),
         PatternBody::Wildcard(_) | PatternBody::Literal(_) => None,
         PatternBody::Keywords(keywords) => keywords
             .iter()
@@ -1335,16 +1302,6 @@ fn extent_of(
         }
     }
     extent
-}
-
-/// Whether `span` lies inside one of `tuples` (sorted by start, none
-/// inside another): such a comment is part of the tuple's text and
-/// attached nowhere.
-fn inside_a_pattern_tuple(tuples: &[Span], span: Span) -> bool {
-    let before = tuples.partition_point(|tuple| tuple.start <= span.start);
-    before
-        .checked_sub(1)
-        .is_some_and(|index| span.end <= tuples[index].end)
 }
 
 /// What the descent reads.
@@ -2051,10 +2008,11 @@ mod tests {
     }
 
     /// A pattern's tuple holds expressions, and with them pattern literals
-    /// and blocks: all of it is the tuple's text, so a comment in it stays
-    /// in the text, while a comment elsewhere in a pattern is attached.
+    /// and blocks, each a node a comment in it is attached to, the empty
+    /// parts inside it dropped as anywhere: the parser records what the
+    /// prepass collects, and the clean path attaches as the reference.
     #[test]
-    fn a_pattern_s_tuple_keeps_its_comments() {
+    fn a_comment_in_a_pattern_s_tuple_is_attached_as_anywhere() {
         for body in [
             "^<{ <a: 1>. (* c *) 2 }>",
             "^<{ <a: 1> (* c *) }>",
@@ -2063,6 +2021,7 @@ mod tests {
             "^<a: (* c *) { 1 } (* d *) b: (* e *) <c: _ (* f *)>>",
             "^(<{ [ | | ] }> (* c *))",
             "^(<{ [ || ] }> (* c *))",
+            "^<{ [ | (* c *) | ] }>",
         ] {
             let source = format!("class A = () ( m = ( {body} ) )");
             let (mut module, tokens, comments, exclusions) = unattached(&source);
@@ -2074,16 +2033,6 @@ mod tests {
             assert!(actual == expected, "{source}: exclusions differ");
             attaches_cleanly_as_the_reference(&source, &source);
         }
-    }
-
-    /// A tuple inside another pattern's tuple is part of the outer one's
-    /// text: only the outer one counts.
-    #[test]
-    fn a_nested_pattern_tuple_counts_once() {
-        let source = "class A = () ( m = ( ^<{ <x: { 1 }> }> ) )";
-        let (_, tokens, comments, exclusions) = unattached(source);
-        let (_, tuples) = Parts::from_exclusions(&tokens, &comments, &exclusions).sorted();
-        assert_eq!(tuples.len(), 1);
     }
 
     /// The module `source` parses to, attached by `attach_comments` and by
@@ -2151,7 +2100,7 @@ mod tests {
         let mut work = 0;
         let mut parts = Parts::new(tokens, comments);
         let records = prepass(module, &mut parts, &mut work);
-        let kept = Tokens::kept(tokens, &parts.sorted().0);
+        let kept = Tokens::kept(tokens, &parts.sorted());
         measure(&records, &kept, &mut work)
             .iter()
             .map(|entry| entry.extent())
@@ -2197,7 +2146,7 @@ mod tests {
             let mut work = 0;
             let mut parts = Parts::new(&tokens, &comments);
             let records = prepass(&mut module, &mut parts, &mut work);
-            let kept = Tokens::kept(&tokens, &parts.sorted().0);
+            let kept = Tokens::kept(&tokens, &parts.sorted());
             let entries = measure(&records, &kept, &mut work);
             let mut stack = vec![(Pending::Module(&mut module), 0)];
             while let Some((node, index)) = stack.pop() {

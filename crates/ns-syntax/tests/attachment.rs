@@ -352,7 +352,7 @@ fn a_comment_inside_a_pattern_literal_is_the_pattern_s() {
 
 // spec: syntax.pattern
 #[test]
-fn a_comment_inside_a_pattern_s_tuple_stays_in_its_text() {
+fn a_comment_inside_a_pattern_s_tuple_is_its_element_s() {
     let module = parsed(indoc! {"
         class A = () (
             public m = ( ^<at: { 1. (* any *) 2 }> )
@@ -366,12 +366,16 @@ fn a_comment_inside_a_pattern_s_tuple_stays_in_its_text() {
     let PatternBody::Keywords(keywords) = &pattern.body else {
         panic!("a keyword pattern");
     };
-    let Some(PatternValue::Literal(PatternLiteral::Tuple { tuple, text })) = &keywords[0].value
-    else {
+    let Some(PatternValue::Literal(PatternLiteral::Tuple(tuple))) = &keywords[0].value else {
         panic!("a tuple");
     };
-    assert_eq!(text, "{ 1. (* any *) 2 }");
+    let ExpressionKind::DynamicArray { elements, .. } = &tuple.kind else {
+        panic!("a tuple's elements");
+    };
     assert!(tuple.comments.is_empty());
+    // It trails the element before it on its line, as in any tuple.
+    assert_eq!(elements[0].comments.len(), 1);
+    assert_eq!(elements[0].comments[0].anchor, Anchor::After);
 }
 
 #[test]

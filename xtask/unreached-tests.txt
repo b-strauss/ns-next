@@ -1585,12 +1585,11 @@ ns-syntax attach::tests::a_comment_after_the_eventual_operator_is_inner_on_the_m
 ns-syntax attach::tests::a_comment_before_an_eventual_message_trails_the_receiver
 ns-syntax attach::tests::a_comment_before_empty_bars_attaches_as_without_them
 ns-syntax attach::tests::a_comment_between_cascade_messages_leads_the_next
+ns-syntax attach::tests::a_comment_in_a_pattern_s_tuple_is_attached_as_anywhere
 ns-syntax attach::tests::a_crlf_block_comment_has_no_carriage_return
 ns-syntax attach::tests::a_dangling_comment_in_a_method_body_is_inner_on_the_method
 ns-syntax attach::tests::a_line_block_keeps_its_text_after_the_markers
-ns-syntax attach::tests::a_nested_pattern_tuple_counts_once
 ns-syntax attach::tests::a_node_keeps_its_comments_in_source_order_across_two_expansions
-ns-syntax attach::tests::a_pattern_s_tuple_keeps_its_comments
 ns-syntax attach::tests::a_period_after_an_element_is_not_counted
 ns-syntax attach::tests::a_send_s_extent_takes_its_last_message_s_type_arguments
 ns-syntax attach::tests::comments_side_by_side_share_their_placement
@@ -1679,8 +1678,8 @@ ns-syntax metadata::tests::a_block_parameter_metadata_belongs_to_the_parameter
 ns-syntax metadata::tests::a_comment_reads_as_metadata_whatever_its_target
 ns-syntax metadata::tests::a_factory_metadata_follows_its_pattern
 ns-syntax metadata::tests::a_factory_metadata_follows_its_return_type_and_where_clause
+ns-syntax metadata::tests::a_metadata_among_a_pattern_s_tokens_belongs_to_nothing
 ns-syntax metadata::tests::a_metadata_between_the_selector_and_the_return_type_belongs_to_nothing
-ns-syntax metadata::tests::a_metadata_inside_a_pattern_belongs_to_nothing
 ns-syntax metadata::tests::a_metadata_with_anything_but_comments_between_has_no_target
 ns-syntax metadata::tests::a_method_metadata_follows_its_pattern
 ns-syntax metadata::tests::a_method_metadata_follows_its_return_type_and_where_clause
@@ -1908,7 +1907,7 @@ ns-syntax::attachment a_comment_between_a_keyword_and_its_argument_leads_the_arg
 ns-syntax::attachment a_comment_between_a_type_name_and_its_arguments_is_inner_on_the_type
 ns-syntax::attachment a_comment_in_an_empty_block_is_inner_on_the_block
 ns-syntax::attachment a_comment_inside_a_pattern_literal_is_the_pattern_s
-ns-syntax::attachment a_comment_inside_a_pattern_s_tuple_stays_in_its_text
+ns-syntax::attachment a_comment_inside_a_pattern_s_tuple_is_its_element_s
 ns-syntax::attachment a_comment_inside_a_type_annotation_trails_the_type_it_follows
 ns-syntax::attachment a_comment_inside_empty_bars_keeps_them
 ns-syntax::attachment a_comment_right_after_the_caret_leads_the_returned_expression
@@ -2042,6 +2041,7 @@ ns-syntax::parse_snapshot hello_world_ast
 ns-syntax::patterns a_binding_s_mark_and_name_may_stand_apart
 ns-syntax::patterns a_comment_inside_a_pattern_is_attached_to_it
 ns-syntax::patterns a_comment_inside_a_pattern_is_printed_where_it_stood
+ns-syntax::patterns a_comment_that_ends_its_line_in_a_pattern_keeps_ending_it
 ns-syntax::patterns a_keyword_pattern_is_keywords_each_with_an_optional_value
 ns-syntax::patterns a_keyword_s_value_may_be_left_out_before_the_end_and_the_next_keyword
 ns-syntax::patterns a_literal_pattern_is_a_number_a_symbol_a_string_or_a_tuple
@@ -2049,6 +2049,7 @@ ns-syntax::patterns a_metadata_comment_inside_a_pattern_is_kept
 ns-syntax::patterns a_pattern_none_of_the_forms_is_refused_naming_the_rule
 ns-syntax::patterns a_pattern_s_closing_angle_splits_what_touches_it
 ns-syntax::patterns a_pattern_s_layout_is_decided_from_its_structure
+ns-syntax::patterns a_pattern_s_tuple_is_laid_out_as_every_tuple
 ns-syntax::patterns a_tuple_in_a_pattern_holds_its_parsed_elements
 ns-syntax::patterns a_wildcard_pattern_is_an_underscore
 ns-syntax::patterns every_pattern_form_prints_back_as_itself

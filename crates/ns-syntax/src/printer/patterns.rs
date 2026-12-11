@@ -1,17 +1,17 @@
 //! Pattern literals lowered to documents, each written from its structure
 //! and its comments where the attachment put them (`attach.rs`).
 //!
-//! A pattern is never broken (rule 18). Nothing stands inside its angles,
-//! one space follows each keyword and separates the pairs, `?` touches its
-//! name, a literal is spelled as written and a tuple is written as it
-//! stood, comments inside included. A `>` that would join the token before
+//! A pattern breaks only inside its tuple, which is written by rule 17 as
+//! every tuple is (rule 18). Nothing stands inside its angles, one space
+//! follows each keyword and separates the pairs, `?` touches its name and
+//! a literal is spelled as written. A `>` that would join the token before
 //! it into another token is kept apart from it, but for the `>` of a
 //! nested pattern: `>>` closes both (`r[syntax.closing-angle]`).
 
 use super::comments::{OwnTokens, after, before};
 use super::document::{Document, concat, text};
-use super::expressions::as_written;
-use crate::ast::{Literal, Pattern, PatternBody, PatternLiteral, PatternValue};
+use super::expressions::{as_written, expression_alone};
+use crate::ast::{Pattern, PatternBody, PatternLiteral, PatternValue};
 use crate::token::TokenKind;
 
 /// A pattern literal without the comments leading and trailing it.
@@ -103,27 +103,13 @@ impl Writer {
     }
 
     /// A literal, an own token of the pattern `tokens` counts, or a tuple,
-    /// a child written as it stood.
+    /// a child written by rule 17 as every tuple is.
     fn literal(&mut self, literal: &PatternLiteral, tokens: &mut OwnTokens, space: Space) {
         match literal {
-            PatternLiteral::Literal(literal) => {
-                let written = match literal {
-                    Literal::Integer { text, .. }
-                    | Literal::Float { text, .. }
-                    | Literal::String { text, .. }
-                    | Literal::Symbol { text, .. } => text.as_str(),
-                    // The parser puts a number, a string or a symbol there;
-                    // a tree built otherwise is written as best it reads.
-                    Literal::Boolean { value: true, .. } => "true",
-                    Literal::Boolean { value: false, .. } => "false",
-                    Literal::Nil { .. } | Literal::Pattern(_) => "nil",
-                };
-                self.token(tokens.next(), written, space);
-            }
-            PatternLiteral::Tuple { tuple, text } => {
+            PatternLiteral::Tuple(tuple) => {
                 self.items.push(Item::Leading(before(&tuple.comments)));
                 self.items.push(Item::Token {
-                    written: as_written(text),
+                    written: expression_alone(tuple),
                     // What a `>` after it touches.
                     text: "}".to_string(),
                     space,
@@ -131,6 +117,10 @@ impl Writer {
                 self.items.push(Item::Comments(after(&tuple.comments)));
                 tokens.child();
             }
+            PatternLiteral::Integer { text, .. }
+            | PatternLiteral::Float { text, .. }
+            | PatternLiteral::String { text, .. }
+            | PatternLiteral::Symbol { text, .. } => self.token(tokens.next(), text, space),
         }
     }
 

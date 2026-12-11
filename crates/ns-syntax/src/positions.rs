@@ -338,8 +338,11 @@ fn erase_pattern_literal<'tree>(pattern: &'tree mut Pattern, pending: &mut Vec<P
     erase_comments(comments);
     let literal =
         |literal: &'tree mut PatternLiteral, pending: &mut Vec<Pending<'tree>>| match literal {
-            PatternLiteral::Literal(literal) => erase_literal(literal),
-            PatternLiteral::Tuple { tuple, .. } => pending.push(Pending::Expression(tuple)),
+            PatternLiteral::Integer { span, .. }
+            | PatternLiteral::Float { span, .. }
+            | PatternLiteral::String { span, .. }
+            | PatternLiteral::Symbol { span, .. } => *span = NOWHERE,
+            PatternLiteral::Tuple(tuple) => pending.push(Pending::Expression(tuple)),
         };
     match body {
         PatternBody::Wildcard(span) => *span = NOWHERE,

@@ -392,8 +392,7 @@ alone ([formatting.md](formatting.md), rule 21). A comment above a member leads 
 container (`Inner(n)`, after the container's `n`-th own token). The
 anchors count the parser's final tokens, `3 -4` as three, and leave out
 the tokens of an empty slot section, empty temporaries and an empty class
-side, which a reprint drops; a comment inside a pattern's tuple stays in
-the tuple's text, which the formatter writes back as it stood. The class comment (`ClassDeclaration::class_comment`)
+side, which a reprint drops. The class comment (`ClassDeclaration::class_comment`)
 is the first comment in a class header, before any slot or initializer
 expression, in either form; a `///` after the header's `(` on its line is
 a remark there, not the class comment. `Module::without_positions` erases
@@ -439,8 +438,8 @@ the *walk* for a source with an error, which `parse_for_editor` recovers,
 and the *clean path* for one without, which every `parse` and most of an
 editor's parses are. The walk does its work in three steps. A prepass walks the tree once and records, for every commentable node in
 pre-order, its known span, its shape and its parent's index, and records the
-empty parts and the patterns' tuples, since which tokens a comment is
-counted among depends on them. One loop over the records, from the last to
+empty parts, since which tokens a comment is counted among depends on
+them. One loop over the records, from the last to
 the first, then writes for every commentable node an entry of 12 bytes --
 its first and last token and the size of its subtree: a node's descendants
 follow it in pre-order, so its children are finished when the loop reaches
@@ -480,11 +479,9 @@ extent follows the node's last child, that child's last child and on,
 iteratively, until a node that closes itself -- parentheses, a block, a
 method's body, a class side (`widen_by_the_right_edge`, `last_child`,
 which a test holds to the child `describe` appends last). What the
-prepass collected besides, the empty parts and the patterns' tuples, the
-parser records as it parses them (`attach::Exclusions`), rolled back with
-the speculative parses its checkpoints undo; a tuple inside another
-pattern's tuple is part of the outer one's text, and only the outermost
-counts (`Parts::sorted`). A recovered tree's
+prepass collected besides, the empty parts, the parser records as it
+parses them (`attach::Exclusions`), rolled back with the speculative
+parses its checkpoints undo. A recovered tree's
 nodes need not span their children, which is why the walk stays for it.
 The argument is not what holds the clean path: the oracle tests hold it
 to the reference over every source and over hand-written sources for
@@ -605,10 +602,9 @@ What a reader of the source sees beyond the meaning is therefore kept:
   decision 21): `Literal::Pattern` holds a `Pattern`, its `delimiters`, its
   `comments` and a `PatternBody` -- `_`, a `PatternLiteral` or keywords,
   each a `PatternKeyword` with an optional `PatternValue`: `_`, a literal,
-  a binding (`?` and a name) or a nested pattern. A literal keeps its
-  spelling; a tuple keeps its parsed elements and its text, which the
-  formatter writes back as it stood ([formatting.md](formatting.md), rule
-  18). Its closing `>` is taken by `Parser::take_closing_angle`, so
+  a binding (`?` and a name) or a nested pattern. A `PatternLiteral` is
+  a number, a string or a symbol, its spelling kept, or a tuple, an
+  ordinary tuple expression ([formatting.md](formatting.md), rule 18). Its closing `>` is taken by `Parser::take_closing_angle`, so
   `<x: <y: 1>>` closes both patterns with the one token `>>`. The runtime
   lowers a pattern literal to the error naming the gap ("What is kept but
   ignored, and what a reprint drops").
@@ -616,8 +612,7 @@ What a reader of the source sees beyond the meaning is therefore kept:
 - **A lazy slot's modifier order.** `lazy public x` and `public lazy x`
   are the same declaration; `SlotDeclaration::access_before_lazy` records
   which was written.
-- **Every comment**, attached to its node ("Comments"), but those inside
-  a pattern's tuple, which stay in its text.
+- **Every comment**, attached to its node ("Comments").
 - **Empty parts as written.** An empty slot section (`| |`, `|| ||`) keeps
   its `slot_delimiters`, empty temporaries their `temporaries_delimiters`,
   and an empty class side `: ()` is `Some` with no member -- the runtime

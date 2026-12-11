@@ -356,18 +356,20 @@ impl<'a> Parser<'a> {
     fn parse_pattern_literal_value(&mut self) -> Option<PatternLiteral> {
         match self.peek() {
             TokenKind::Number | TokenKind::String | TokenKind::Symbol => {
-                Some(PatternLiteral::Literal(self.parse_literal()))
+                Some(match self.parse_literal() {
+                    Literal::Integer { text, span } => PatternLiteral::Integer { text, span },
+                    Literal::Float { text, span } => PatternLiteral::Float { text, span },
+                    Literal::String { value, text, span } => {
+                        PatternLiteral::String { value, text, span }
+                    }
+                    Literal::Symbol { value, text, span } => {
+                        PatternLiteral::Symbol { value, text, span }
+                    }
+                    other => unreachable!("a number, a string or a symbol reads as {other:?}"),
+                })
             }
             TokenKind::LeftBrace => {
-                let tuple = self.parse_dynamic_array();
-                // The formatter writes the tuple back as written, so the
-                // attachment leaves the comments inside it in its text.
-                let span = tuple.span;
-                self.record_exclusion(|exclusions| exclusions.pattern_tuples.push(span));
-                Some(PatternLiteral::Tuple {
-                    text: span.text(self.source).to_string(),
-                    tuple: Box::new(tuple),
-                })
+                Some(PatternLiteral::Tuple(Box::new(self.parse_dynamic_array())))
             }
             _ => None,
         }

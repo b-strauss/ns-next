@@ -7,7 +7,7 @@ Rust 1.100.0, edition 2024, seven crates:
 - `crates/ns-syntax` — lexer, recursive-descent + Pratt parser, AST, `Span`;
   the AST is lossless except for layout -- parentheses, literal spellings,
   structured types by the canonical type grammar (`parser/types.rs`),
-  structured pattern literals, a pattern's tuple kept as written, the
+  structured pattern literals, the
   closing `>` of a type or a pattern touching what follows split in one
   place (`Parser::take_closing_angle`), the prologue, `<-:`, members in
   source order,

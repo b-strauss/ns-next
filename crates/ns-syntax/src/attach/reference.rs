@@ -32,9 +32,6 @@ pub(super) fn attach_comments(
     let mut tree = Tree::build(module, tokens, comments);
     tree.measure();
     for (index, comment) in comments.iter().enumerate() {
-        if tree.inside_a_pattern_tuple(comment.span) {
-            continue;
-        }
         let (owner, anchor) = tree.place(comment.span, source);
         let placement = placement(comments, index, source);
         tree.nodes[owner]
@@ -110,9 +107,6 @@ enum Pending<'tree> {
 struct Tree<'tree> {
     nodes: Vec<Node<'tree>>,
     tokens: Tokens,
-    /// The spans of the patterns' tuples, in source order, none inside
-    /// another.
-    pattern_tuples: Vec<Span>,
 }
 
 impl<'tree> Tree<'tree> {
@@ -122,7 +116,6 @@ impl<'tree> Tree<'tree> {
             nodes: Vec::new(),
             pending: Vec::new(),
             dropped: Vec::new(),
-            pattern_tuples: Vec::new(),
             tokens,
             comments,
         };
@@ -143,20 +136,9 @@ impl<'tree> Tree<'tree> {
             builder.flatten(node, parent);
         }
         let Builder {
-            nodes,
-            mut dropped,
-            pattern_tuples: mut all_tuples,
-            ..
+            nodes, mut dropped, ..
         } = builder;
         dropped.sort_by_key(|span| span.start);
-        // A tuple inside another's text is part of it.
-        all_tuples.sort_by_key(|span| span.start);
-        let mut pattern_tuples: Vec<Span> = Vec::new();
-        for tuple in all_tuples {
-            if !pattern_tuples.iter().any(|outer| outer.end >= tuple.end) {
-                pattern_tuples.push(tuple);
-            }
-        }
         let mut kept = Tokens {
             starts: Vec::with_capacity(tokens.len()),
             ends: Vec::with_capacity(tokens.len()),
@@ -177,7 +159,6 @@ impl<'tree> Tree<'tree> {
         Tree {
             nodes,
             tokens: kept,
-            pattern_tuples,
         }
     }
 
@@ -236,12 +217,6 @@ impl<'tree> Tree<'tree> {
             node.extent = extent;
             node.children = children;
         }
-    }
-
-    fn inside_a_pattern_tuple(&self, span: Span) -> bool {
-        self.pattern_tuples
-            .iter()
-            .any(|tuple| tuple.start <= span.start && span.end <= tuple.end)
     }
 
     /// The node a comment at `span` belongs to, and where on it.
@@ -354,7 +329,6 @@ struct Builder<'tree, 'input> {
     pending: Vec<(Pending<'tree>, usize)>,
     /// The tokens of the empty parts.
     dropped: Vec<Span>,
-    pattern_tuples: Vec<Span>,
     tokens: &'input [Token],
     comments: &'input [Comment],
 }
@@ -610,10 +584,9 @@ impl<'tree> Builder<'tree, '_> {
     }
 
     /// A pattern's literal: a tuple is a child of the pattern at
-    /// `parent`, its comments left in its text.
+    /// `parent`.
     fn pattern_literal(&mut self, literal: &'tree mut PatternLiteral, parent: usize) {
-        if let PatternLiteral::Tuple { tuple, .. } = literal {
-            self.pattern_tuples.push(tuple.span);
+        if let PatternLiteral::Tuple(tuple) = literal {
             self.pending.push((Pending::Expression(tuple), parent));
         }
     }
@@ -867,8 +840,8 @@ mod tests {
     use crate::attach::tests::every_source;
 
     /// Over every module the repository holds: a node's children lie
-    /// inside it and apart from each other, and every comment but those a
-    /// pattern's tuple holds is attached exactly once.
+    /// inside it and apart from each other, and every comment is attached
+    /// exactly once.
     #[test]
     fn the_reference_attaches_every_comment_once_to_a_tree_of_disjoint_extents() {
         for path in every_source() {
@@ -904,12 +877,7 @@ mod tests {
                 }
             }
             let attached: usize = tree.nodes.iter().map(|node| node.comments.len()).sum();
-            let in_tuples = lexed
-                .comments
-                .iter()
-                .filter(|comment| tree.inside_a_pattern_tuple(comment.span))
-                .count();
-            assert_eq!(attached, lexed.comments.len() - in_tuples, "{name}");
+            assert_eq!(attached, lexed.comments.len(), "{name}");
         }
     }
 }

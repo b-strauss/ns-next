@@ -86,7 +86,7 @@ pub struct Parser<'a> {
     /// the depth guard cut short depends on the depth it was asked at, so
     /// `member_ends` does not keep it.
     depth_refusals: usize,
-    /// The empty parts and patterns' tuples parsed so far, for the
+    /// The empty parts parsed so far, for the
     /// attachment of a parse without an error (`attach::Exclusions`);
     /// rolled back with the cursor by [`Parser::restore`].
     exclusions: crate::attach::Exclusions,
@@ -109,7 +109,6 @@ pub(crate) struct Checkpoint {
     pub(crate) diagnostics: usize,
     empty_bars: usize,
     empty_class_sides: usize,
-    pattern_tuples: usize,
     splits: usize,
 }
 
@@ -422,7 +421,6 @@ impl<'a> Parser<'a> {
             diagnostics: self.diagnostics.len(),
             empty_bars: self.exclusions.empty_bars.len(),
             empty_class_sides: self.exclusions.empty_class_sides.len(),
-            pattern_tuples: self.exclusions.pattern_tuples.len(),
             splits: self.splits.len(),
         }
     }
@@ -438,9 +436,6 @@ impl<'a> Parser<'a> {
         self.exclusions
             .empty_class_sides
             .truncate(checkpoint.empty_class_sides);
-        self.exclusions
-            .pattern_tuples
-            .truncate(checkpoint.pattern_tuples);
         while self.splits.len() > checkpoint.splits {
             let Some(split) = self.splits.pop() else {
                 break;
@@ -455,15 +450,12 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Records an exclusion: an empty part, or a pattern's tuple, whose
-    /// text the formatter keeps. One inside a pattern's tuple is recorded
-    /// too, as the prepass records it (`attach::Parts::sorted` keeps the
-    /// outermost tuple only).
+    /// Records an exclusion, an empty part.
     pub(crate) fn record_exclusion(&mut self, record: impl FnOnce(&mut crate::attach::Exclusions)) {
         record(&mut self.exclusions);
     }
 
-    /// The empty parts and patterns' tuples recorded so far, for the
+    /// The empty parts recorded so far, for the
     /// attachment of a parse without an error.
     pub(crate) fn take_exclusions(&mut self) -> crate::attach::Exclusions {
         std::mem::take(&mut self.exclusions)

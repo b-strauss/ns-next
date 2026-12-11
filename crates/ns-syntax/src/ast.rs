@@ -880,20 +880,47 @@ pub enum PatternValue {
     Nested(Box<Pattern>),
 }
 
-/// A pattern's literal: a number, a symbol or a string, each spelled as
-/// written, or a tuple.
+/// A pattern's literal (`patternLiteral`): a number, a string or a symbol,
+/// each as the literal it is elsewhere, its spelling kept, or a tuple.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PatternLiteral {
-    Literal(Literal),
-    /// A tuple, its elements parsed into `tuple` (a
-    /// `ExpressionKind::DynamicArray`) and written back as `text`, its
-    /// source text from `{` through `}`: the formatter keeps a pattern's
-    /// tuple as written, comments inside included, which the attachment
-    /// therefore leaves in the text (`attach.rs`).
-    Tuple {
-        tuple: Box<Expression>,
+    Integer {
         text: String,
+        span: Span,
     },
+    Float {
+        text: String,
+        span: Span,
+    },
+    /// `value` is unescaped; `text` is as written.
+    String {
+        value: String,
+        text: String,
+        span: Span,
+    },
+    /// `value` is without the `#` and the quotes; `text` is as written.
+    Symbol {
+        value: String,
+        text: String,
+        span: Span,
+    },
+    /// A tuple, an `ExpressionKind::DynamicArray`, attached and printed as
+    /// every tuple is.
+    Tuple(Box<Expression>),
+}
+
+impl PatternLiteral {
+    /// A number's, a string's or a symbol's spelling as written; `None`
+    /// for a tuple.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            PatternLiteral::Integer { text, .. }
+            | PatternLiteral::Float { text, .. }
+            | PatternLiteral::String { text, .. }
+            | PatternLiteral::Symbol { text, .. } => Some(text),
+            PatternLiteral::Tuple(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

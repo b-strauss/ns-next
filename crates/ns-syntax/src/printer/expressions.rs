@@ -79,7 +79,7 @@ fn leads_on_a_line_of_its_own(comments: &[AttachedComment]) -> bool {
 }
 
 /// An expression without the comments leading and trailing it.
-fn expression_alone(expression: &Expression) -> Document {
+pub(super) fn expression_alone(expression: &Expression) -> Document {
     if expression.synthesized {
         return text("");
     }

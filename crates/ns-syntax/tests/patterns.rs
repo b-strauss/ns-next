@@ -7,7 +7,7 @@
 use indoc::indoc;
 use ns_syntax::ast::{
     Anchor, Expression, ExpressionKind, Literal, Module, Pattern, PatternBody, PatternLiteral,
-    PatternValue, Statement, StatementKind,
+    PatternValue, Selector, Statement, StatementKind,
 };
 
 fn module(source: &str) -> Module {
@@ -58,17 +58,16 @@ fn keywords(pattern: &Pattern) -> Vec<(String, Option<PatternValue>)> {
         .collect()
 }
 
-/// The text of a literal a pattern holds.
+/// The text of a literal a pattern holds, a tuple's from the source.
 fn literal_text(literal: &PatternLiteral) -> String {
     match literal {
-        PatternLiteral::Literal(
-            Literal::Integer { text, .. }
-            | Literal::Float { text, .. }
-            | Literal::String { text, .. }
-            | Literal::Symbol { text, .. },
-        ) => text.clone(),
-        PatternLiteral::Tuple { text, .. } => text.clone(),
-        other => panic!("not a pattern's literal: {other:?}"),
+        PatternLiteral::Tuple(tuple) => {
+            let ExpressionKind::DynamicArray { elements, .. } = &tuple.kind else {
+                panic!("a tuple: {tuple:?}");
+            };
+            format!("{{{} elements}}", elements.len())
+        }
+        spelled => spelled.text().expect("a spelling").to_string(),
     }
 }
 
@@ -110,7 +109,7 @@ fn a_literal_pattern_is_a_number_a_symbol_a_string_or_a_tuple() {
         ("<#foo>", "#foo"),
         ("<#at:put:>", "#at:put:"),
         ("<'it''s'>", "'it''s'"),
-        ("<{1. 2}>", "{1. 2}"),
+        ("<{1. 2}>", "{2 elements}"),
     ] {
         let literal = pattern(source);
         let PatternBody::Literal(value) = &literal.body else {
@@ -124,7 +123,7 @@ fn a_literal_pattern_is_a_number_a_symbol_a_string_or_a_tuple() {
 #[test]
 fn a_tuple_in_a_pattern_holds_its_parsed_elements() {
     let literal = pattern("<{1. <a: 2>}>");
-    let PatternBody::Literal(PatternLiteral::Tuple { tuple, .. }) = &literal.body else {
+    let PatternBody::Literal(PatternLiteral::Tuple(tuple)) = &literal.body else {
         panic!("{literal:?}");
     };
     let ExpressionKind::DynamicArray { elements, .. } = &tuple.kind else {
@@ -232,6 +231,9 @@ fn a_pattern_s_closing_angle_splits_what_touches_it() {
         &send.receiver.kind,
         ExpressionKind::Literal(Literal::Pattern(_))
     ));
+    assert_eq!(send.message.selector, Selector::Binary("=".into()));
+    let printed = formatted("class A = () ( m = ( ^<x: 1>= 2 ) )");
+    assert!(printed.contains("^<x: 1> = 2"), "{printed}");
 }
 
 // spec: syntax.pattern
@@ -332,11 +334,11 @@ fn a_metadata_comment_inside_a_pattern_is_kept() {
 fn every_pattern_form_prints_back_as_itself() {
     // The layout is the formatter's (`docs/design/formatting.md`, rule
     // 18): nothing inside the angles, a space after each keyword and
-    // between the pairs, a tuple as written.
+    // between the pairs, a tuple as every tuple is (rule 17).
     let source = indoc! {"
         class A = () (
           m = (
-            ^{<_>. <1>. <#foo>. <'a'>. <{ 1.2 }>. <x:>. <x: y: 1>. <x: ?y z: _>. <x: <y: <z: 1>>>}.
+            ^{<_>. <1>. <#foo>. <'a'>. <{1. 2}>. <x:>. <x: y: 1>. <x: ?y z: _>. <x: <y: <z: 1>>>}.
           )
         )
     "};
@@ -366,4 +368,72 @@ fn a_pattern_s_layout_is_decided_from_its_structure() {
     let printed = formatted(source);
     assert!(printed.contains("^<#+ >."), "{printed}");
     assert_eq!(formatted(&printed), printed);
+}
+
+// spec: syntax.pattern
+#[test]
+fn a_pattern_s_tuple_is_laid_out_as_every_tuple() {
+    let source = indoc! {"
+        class A = () (
+          m = (
+            ^<x: {1.   2}>.
+          )
+        )
+    "};
+    assert!(formatted(source).contains("^<x: {1. 2}>."));
+    // A tuple broken by a comment that ends its line breaks as every
+    // tuple, one element a line, wherever it stood in the source.
+    let source = indoc! {"
+        class A = () (
+          m = (
+        ^<x: {
+        1. /// one
+               2}>.
+          )
+        )
+    "};
+    let expected = indoc! {"
+        class A = () (
+          m = (
+            ^<x: {
+              1. /// one
+              2.
+            }>.
+          )
+        )
+    "};
+    let printed = formatted(source);
+    assert_eq!(printed, expected);
+    assert_eq!(formatted(&printed), printed);
+}
+
+// spec: syntax.pattern
+#[test]
+fn a_comment_that_ends_its_line_in_a_pattern_keeps_ending_it() {
+    let source = indoc! {"
+        class A = () (
+          m = (
+            ^<x: /// first
+            1 y: ? (* c *) z>.
+          )
+        )
+    "};
+    // The pattern goes on at the line's indentation, and a comment
+    // between `?` and its name stays between them (rule 18).
+    let expected = indoc! {"
+        class A = () (
+          m = (
+            ^<x: /// first
+            1 y: ? (* c *)z>.
+          )
+        )
+    "};
+    let printed = formatted(source);
+    assert_eq!(printed, expected);
+    assert_eq!(
+        formatted(&printed),
+        printed,
+        "not idempotent:
+{printed}"
+    );
 }

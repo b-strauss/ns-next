@@ -18,8 +18,9 @@ use std::collections::HashMap;
 use crate::ast::{
     AttachedComment, ClassBody, ClassDeclaration, CodeBody, Expression, ExpressionKind, Literal,
     Member, MessagePattern, MessageSend, MethodDeclaration, Module, Parameter, Pattern,
-    PatternBody, PatternValue, SlotDeclaration, Statement, StatementKind, SuperclassClause,
-    TypeAnnotation, TypeArguments, TypeExpression, TypeExpressionKind, WhereClause,
+    PatternBody, PatternLiteral, PatternValue, SlotDeclaration, Statement, StatementKind,
+    SuperclassClause, TypeAnnotation, TypeArguments, TypeExpression, TypeExpressionKind,
+    WhereClause,
 };
 use crate::comment::CommentKind;
 use crate::span::Span;
@@ -361,9 +362,8 @@ enum Node<'tree> {
     /// A type, whose comments the gaps between tokens hold too, though no
     /// metadata comment inside a type has a target.
     Type(&'tree TypeExpression),
-    /// A pattern literal, as a type: no metadata comment inside it has a
-    /// target. A comment inside its tuple stays in the tuple's text,
-    /// attached nowhere (`attach.rs`).
+    /// A pattern literal, as a type: no metadata comment among its tokens
+    /// has a target. Its tuple is an expression like any other.
     Pattern(&'tree Pattern),
 }
 
@@ -598,11 +598,24 @@ fn collect(module: &Module, targets: &mut Targets) {
             }
             Node::Pattern(pattern) => {
                 targets.comments(&pattern.comments);
-                if let PatternBody::Keywords(keywords) = &pattern.body {
-                    pending.extend(keywords.iter().filter_map(|keyword| match &keyword.value {
-                        Some(PatternValue::Nested(nested)) => Some(Node::Pattern(nested)),
-                        _ => None,
-                    }));
+                match &pattern.body {
+                    PatternBody::Literal(PatternLiteral::Tuple(tuple)) => {
+                        pending.push(Node::Expression(tuple));
+                    }
+                    PatternBody::Wildcard(_) | PatternBody::Literal(_) => {}
+                    PatternBody::Keywords(keywords) => {
+                        for keyword in keywords {
+                            match &keyword.value {
+                                Some(PatternValue::Nested(nested)) => {
+                                    pending.push(Node::Pattern(nested));
+                                }
+                                Some(PatternValue::Literal(PatternLiteral::Tuple(tuple))) => {
+                                    pending.push(Node::Expression(tuple));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1126,12 +1139,13 @@ mod tests {
     }
 
     /// A pattern's values are no expressions: a metadata comment among a
-    /// pattern's tokens, or in its tuple's text, belongs to nothing, and
-    /// one before the pattern to the pattern literal.
+    /// pattern's tokens belongs to nothing, one before the pattern to the
+    /// pattern literal, and one before an element of its tuple to that
+    /// element, as in any tuple.
     // spec: syntax.metadata
     // spec: syntax.pattern
     #[test]
-    fn a_metadata_inside_a_pattern_belongs_to_nothing() {
+    fn a_metadata_among_a_pattern_s_tokens_belongs_to_nothing() {
         let source = indoc! {"
             class Patterned = () (
               run = (
@@ -1141,13 +1155,25 @@ mod tests {
         "};
         let start = source.find("<x:").expect("the pattern");
         let end = source.find("}>").expect("the end") + 2;
+        let mut found = targets(source);
+        found.sort_by_key(|(target, _, _)| match target {
+            MetadataTarget::Expression(span) => span.start,
+            _ => u32::MAX,
+        });
         assert_eq!(
-            targets(source),
-            [entry(
-                MetadataTarget::Expression(Span::from_offsets(start, end)),
-                "whole",
-                ""
-            )]
+            found,
+            [
+                entry(
+                    MetadataTarget::Expression(Span::from_offsets(start, end)),
+                    "whole",
+                    ""
+                ),
+                entry(
+                    MetadataTarget::Expression(span_of(source, "2", 0)),
+                    "tuple",
+                    ""
+                )
+            ]
         );
     }
 

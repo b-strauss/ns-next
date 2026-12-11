@@ -750,7 +750,9 @@ keyword's value may be left out before `>` and before the next keyword,
 `<x:>`, `<x: y: 1>`.
 `<x: <y: 1>>` closes two patterns with the one token `>>`, read as two
 `>` ([`syntax.closing-angle`](#r-syntax.closing-angle)). A pattern none of these forms is refused,
-``expected `_`, a literal or a keyword in a pattern (§5.1.9)``. What a
+``expected `_`, a literal or a keyword in a pattern (§5.1.9)``, and a
+keyword's value none of its forms
+``expected `_`, a literal, `?name` or a nested pattern (§5.1.9)``. What a
 pattern literal evaluates to is the semantics' to say
 ([Semantics](semantics.md)).
 

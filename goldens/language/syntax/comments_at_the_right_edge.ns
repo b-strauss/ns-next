@@ -63,13 +63,15 @@ class CommentsAtTheRightEdge = Object new (
 
   /// Never sent: a pattern literal is not evaluated yet.
   public patterned = (
-    ^<{ <a: 1>. /// inside a pattern literal's tuple
-    2 }>.
+    ^<{
+      <a: 1>. /// inside a pattern literal's tuple
+      2.
+    }>.
   )
 
   /// Never sent, as the method above.
   public patternedWithABlock = (
-    ^(<{ [ | | ] }> /// after a pattern literal holding a block
+    ^(<{[]}> /// after a pattern literal holding a block
     ).
   )
 
